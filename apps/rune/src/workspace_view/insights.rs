@@ -100,12 +100,7 @@ impl Sidebar {
             self.next = now + if self.data.as_ref().is_some_and(|d| d.refreshing) { 6. } else { 65. };
             changed = true;
         }
-        if (self.panel == Panel::Stats
-            || self.next == 0.
-            || self.data.as_ref().is_some_and(|d| d.refreshing) && !self.failed)
-            && now >= self.next
-            && !self.read.is_pending()
-        {
+        if now >= self.next && !self.read.is_pending() {
             let host = host.clone();
             self.read.request(move || host.sidebar_usage(), wake);
         }
@@ -140,6 +135,60 @@ fn metric(name: &str, value: &str, c: &Colors) -> El {
         TextStyle::new(17., 500.).lh(21.),
         c.text,
     ))
+}
+
+fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
+    let height = if compact { 34. } else { 52. };
+    let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
+    let mut chart = row().w_full().gap(if compact { 2. } else { 3. }).h(height);
+    for period in &range.trend {
+        let span = if period.day == period.until {
+            period.day.clone()
+        } else {
+            format!("{} – {}", period.day, period.until)
+        };
+        chart = chart.child(
+            col()
+                .w(0.)
+                .grow(1.)
+                .h(height)
+                .help(format!("{span} · {} tokens", count(period.tokens)))
+                .child(el().grow(1.))
+                .child(
+                    el().w_full()
+                        .h((period.tokens as f32 / peak * height).max(2.))
+                        .radius(3.)
+                        .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
+                        .hover_fill(mint(c))
+                        .frame_motion(RAIL_MOTION),
+                ),
+        );
+    }
+    chart
+}
+
+pub(super) const TOKEN_HEIGHT: f32 = 72.;
+
+pub(super) fn token_summary(s: &State, c: &Colors) -> El {
+    let panel = col().key("sidebar-tokens").w_full().h(TOKEN_HEIGHT).px(9.).py(7.).gap(7.)
+        .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("button").focusable(true).press_on_return().label("Show token usage for the last 28 days")
+        .on_press(|s: &mut State| {
+            s.insights.range = 1;
+            s.insights.open_usage(&mut s.surfaces);
+        });
+    let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
+        return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
+            "Token usage unavailable"
+        } else { "Loading token usage…" }, META, c.muted));
+    };
+    let range = &data.ranges[1];
+    panel.child(row().w_full().gap(5.).items_center()
+        .child(label(&count(range.tokens), NAV, c.text))
+        .child(label("tokens", META, c.secondary))
+        .child(el().grow(1.))
+        .child(label("28 days", META, c.muted)))
+        .child(token_chart(range, c, true))
 }
 
 fn heatmap(data: &Usage, c: &Colors) -> El {
@@ -287,30 +336,7 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
         .gap(10.)
         .child(label("Tokens used", META, c.secondary))
         .child(label(&count(range.tokens), TextStyle::new(25., 500.).lh(28.), c.text));
-    let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
-    let mut chart = row().w_full().gap(3.).h(52.);
-    for period in &range.trend {
-        let span = if period.day == period.until {
-            period.day.clone()
-        } else {
-            format!("{} – {}", period.day, period.until)
-        };
-        chart = chart.child(
-            col()
-                .w(0.)
-                .grow(1.)
-                .h(52.)
-                .help(format!("{span} · {} tokens", count(period.tokens)))
-                .child(el().grow(1.))
-                .child(
-                    el().w_full()
-                        .h((period.tokens as f32 / peak * 52.).max(2.))
-                        .radius(3.)
-                        .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
-                        .frame_motion(RAIL_MOTION),
-                ),
-        );
-    }
+    let chart = token_chart(range, c, false);
     body = body.child(card(models.child(chart), c));
     models = col().w_full().px(9.).gap(8.).child(label("Top models", SECTION, c.secondary));
     for m in &range.models {

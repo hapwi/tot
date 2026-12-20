@@ -1487,9 +1487,10 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             };
             projects = projects.child(label(msg, META, c.muted).padding(10.));
         }
+        let show_tokens = activity_rail && height >= 480.;
         let group = col().key("project-group").w_full().min_h(0.).shrink();
         let group = if activity_rail {
-            let room = (height - 390.).clamp(64., 320.);
+            let room = (height - 390. - if show_tokens { insights::TOKEN_HEIGHT } else { 0. }).clamp(64., 320.);
             let target = (visible.max(1) as f32 * (row_h + 2.) + 4.).min(room);
             let drawer = group.h(if open { target } else { 0. }).frame_motion(RAIL_MOTION)
                 .clip_rounded(0.).child(projects.h(target));
@@ -1503,6 +1504,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             nav.child(header).child(group)
                 .child(chats.frame_motion(RAIL_MOTION)).child(personas.frame_motion(RAIL_MOTION))
                 .child(preview_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
+                .children(show_tokens.then(|| insights::token_summary(s, c)))
         } else {
             nav.child(primary.child(personas).child(chats)).child(header).child(group)
         };
