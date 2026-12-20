@@ -14,6 +14,20 @@ function memory() {
   } as unknown as Pick<Store, "get" | "set">;
 }
 
+test("an empty registered folder is a valid target for new files only within its project", () => {
+  const store = memory();
+  store.set("discovery", { environmentId: "host", projects: [
+    { id: "notes", workspaceRoot: "/projects/notes", repositoryIdentity: null },
+    { id: "git", workspaceRoot: "/projects/git", repositoryIdentity: { id: "repo" } },
+  ] } as unknown as import("../src/shared/settings.ts").DiscoveryRecord);
+  for (const selection of [undefined, { documents: undefined, followup: false }, { documents: undefined, followup: true }]) {
+    const context = projectContextBrief(store, "host", "notes", selection);
+    assert.match(context, /\/projects\/notes.*empty folder.*create and verify.*requires Git or isolation/);
+    assert.equal(projectContextBrief(store, "other", "notes", selection), "");
+    assert.equal(projectContextBrief(store, "host", "git", selection), "");
+  }
+});
+
 test("project context stays within the exact project and host and rejects stale writes", () => {
   const store = memory();
   const edit = (change: unknown) => editProjectContext(store, "host", "project", change);

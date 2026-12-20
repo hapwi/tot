@@ -70,6 +70,8 @@ pub struct Channel {
     #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
     #[serde(default, skip_serializing)]
+    pub subagents: std::collections::HashMap<String, Vec<Worker>>,
+    #[serde(default, skip_serializing)]
     pub settled_workers: Option<Vec<SettledWorker>>,
     #[serde(default)]
     #[serde(skip_serializing)]
@@ -121,12 +123,16 @@ struct Assignment {
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledWorker {
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
     pub thread_id: String,
     pub title: String,
     pub status: Option<String>,
     pub model: Option<String>,
     pub driver_kind: Option<String>,
+    pub reasoning_label: Option<String>,
     pub settled: Option<bool>,
+    pub timing: Option<Timing>,
 }
 
 impl SettledWorker {
@@ -160,12 +166,15 @@ pub struct Worker {
     pub thread_id: String,
     pub title: String,
     pub job: Option<ProjectJob>,
+    pub preview: Option<String>,
     #[serde(flatten)]
     pub run: Run,
 }
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
     pub timing: Option<Timing>,
     pub active_run_id: Option<String>,
     pub run_id: Option<String>,
@@ -194,8 +203,8 @@ pub struct WorkerSnooze {
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timing {
-    start_ms: u64,
-    end_ms: Option<u64>,
+    pub(crate) start_ms: u64,
+    pub(crate) end_ms: Option<u64>,
 }
 impl Timing {
     pub fn is_live(&self) -> bool { self.end_ms.is_none() }
@@ -233,6 +242,18 @@ fn brief(text: &str) -> (Option<&str>, &str) {
 /// boilerplate, cut at its first sentence. A title the host already cut short loses its
 /// partial word instead of showing "integr...".
 fn task_name(text: &str) -> Option<String> {
+    // Thread titles can be clipped mid-JSON. Only surface the assignment goal.
+    let goal;
+    let text = if let Some(raw) = text.strip_prefix(r#"Outcome to review (lead criteria) {"goal":"#) {
+        let mut input = serde_json::Deserializer::from_str(raw);
+        goal = String::deserialize(&mut input).ok().or_else(|| {
+            let prefix = raw.strip_prefix('"')?.strip_suffix("...")?;
+            serde_json::from_str::<String>(&format!("\"{prefix}...\"")).ok()
+        })?;
+        &goal
+    } else if text.starts_with("Outcome to review (lead criteria)") {
+        return None;
+    } else { text };
     let (_, rest) = brief(text);
     let line = rest
         .lines()
@@ -349,6 +370,7 @@ impl Channel {
                     thread_id: id.clone(),
                     title: title.clone(),
                     job: None,
+                    preview: None,
                     run: run.clone(),
                 };
                 if let Some(existing) = self.workers.iter_mut().find(|w| w.thread_id == *id) {
@@ -362,7 +384,12 @@ impl Channel {
                     if worker.run.active_subagent_count.is_none() {
                         worker.run.active_subagent_count = existing.run.active_subagent_count;
                     }
+                    if worker.run.branch.is_none() && worker.run.worktree.is_none() {
+                        worker.run.branch.clone_from(&existing.run.branch);
+                        worker.run.worktree.clone_from(&existing.run.worktree);
+                    }
                     worker.job = existing.job.clone();
+                    worker.preview = existing.preview.clone();
                     *existing = worker;
                 } else {
                     self.workers.push(worker);
@@ -1398,11 +1425,15 @@ impl Host {
             _ => Err("The host did not acknowledge the request.".into()),
         }
     }
-    pub(crate) fn control_project_worker(&self, action: &str, environment: &str, thread: &str, run: &str) -> Result<(), String> {
+    pub(crate) fn control_project_worker(&self, action: &str, environment: &str, thread: &str, run: &str) -> Result<WorkerControl, String> {
         let receipt: Value = self.execute(self.client.post(self.origin.join("/api/agent/native-control").unwrap())
             .header("x-tot-request", "1").json(&json!({
                 "action": action, "environmentId": environment, "threadId": thread, "runId": run,
             })))?;
+        if action == "resume" && receipt["threadId"] == thread && receipt["runId"] == run
+            && receipt["status"] == "waiting-for-checkout" {
+            return Ok(WorkerControl::Waiting);
+        }
         let confirmed = match action {
             "pause" => receipt["runId"] == run && matches!(receipt["status"].as_str(), Some("paused" | "pausing" | "completed")),
             "resume" => receipt["runId"].as_str().is_some_and(|id| !id.is_empty()) && receipt["messageId"].is_string(),
@@ -1412,7 +1443,7 @@ impl Host {
         if receipt["threadId"] != thread || !confirmed {
             return Err("Tot did not confirm the selected worker action.".into());
         }
-        Ok(())
+        Ok(WorkerControl::Accepted)
     }
     pub(crate) fn dismiss_worker(&self, thread_id: &str) -> Result<(), String> {
         let _: Value = self.execute(
@@ -1432,6 +1463,10 @@ impl Host {
             self.client
                 .get(self.origin.join("/api/pending-input").unwrap()),
         )
+    }
+    pub(crate) fn sidebar_usage(&self) -> Result<crate::workspace_view::insights::Usage, String> {
+        self.execute(self.client.get(self.origin.join("/api/usage/sidebar").unwrap())
+            .timeout(Duration::from_secs(60)))
     }
     pub fn coordinator_status(&self) -> Result<CoordinatorStatus, String> {
         self.execute::<CoordinatorStatus>(
@@ -1917,3 +1952,5 @@ mod tests {
         fixture.join().unwrap();
     }
 }
+
+pub(crate) enum WorkerControl { Accepted, Waiting }

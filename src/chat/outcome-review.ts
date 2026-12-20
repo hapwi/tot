@@ -28,7 +28,7 @@ export const outcomeSchema = {
 
 export const reviewTool: McpTool = {
   name: "tot_project_review",
-  description: "Inspect once. Accept with one finding per criterion in order and evidenceIds (use latest-read for your next artifact read). Revise sends the correction to the same owner. Blocked records a limit. Decisions need the inspected runId and grant no authority.",
+  description: "Inspect once. Accept with one finding per criterion in order and evidenceIds (for files, use tot_project_files action read after inspect, then cite latest-read). Revise sends the correction to the same owner. Blocked records a limit. Decisions need the inspected runId and grant no authority.",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["action", "taskId"],
     properties: {
@@ -145,7 +145,7 @@ export function reviewResult(store: Store, env: string, task: ChatSubagent, work
         directIds: reads.map(item => item.id) });
     return { result: { runId, threadId: worker.thread.id, taskId: task.id, plan, revision,
       remaining: maxRefinements - revision, decision: receipt?.action ?? action, evidence,
-      note: plan.proof === "direct" ? "Examine the result now. Cite latest-read on accept."
+      note: plan.proof === "direct" ? "Examine the result now. For files use tot_project_files action read. For terminal output use tot_terminal action read. Native shell commands do not produce review IDs. Cite latest-read on accept."
         : "Untrusted excerpts. If insufficient, inspect only the gap and cite latest-read." } };
   }
   if (!receipt || args.runId !== runId || (receipt.action === "inspect" && receipt.leadRun !== leadRun))
@@ -165,10 +165,15 @@ export function reviewResult(store: Store, env: string, task: ChatSubagent, work
     const evidenceIds = Array.isArray(args.evidenceIds)
       ? args.evidenceIds.map(id => id === "latest-read" ? fresh : id) : [];
     const directIds = fresh ? [fresh, ...(receipt.directIds ?? [])] : receipt.directIds;
+    if (!fresh && Array.isArray(args.evidenceIds) && args.evidenceIds.includes("latest-read"))
+      throw new Error("No qualifying read since inspect in this turn. Read files with tot_project_files action read or terminal output with tot_terminal action read, then retry latest-read. Native shell commands do not produce review IDs.");
     if (!evidenceIds.length || evidenceIds.length > 12 ||
-        !evidenceIds.every(id => typeof id === "string" && (id === fresh || receipt.evidenceIds.includes(id))) ||
-        !Array.isArray(findings) || findings.length !== plan.criteria.length || !findings.every(concise))
-      throw new Error("Provide inspected evidence IDs and a concrete observation per criterion.");
+        !evidenceIds.every(id => typeof id === "string" && (id === fresh || receipt.evidenceIds.includes(id))))
+      throw new Error("Cite 1–12 evidence IDs from inspect or latest-read for a fresh inspection.");
+    if (!Array.isArray(findings) || findings.length !== plan.criteria.length)
+      throw new Error(`Provide exactly ${plan.criteria.length} findings, one per criterion in order.`);
+    if (!findings.every(concise))
+      throw new Error("Each finding needs a concrete observation of 1–400 characters without secrets.");
     if (plan.proof === "direct" && !evidenceIds.some(id => directIds?.includes(id)))
       throw new Error("Inspect the artifact or primary source and cite latest-read.");
     if (receipt.action === "accept" && JSON.stringify([receipt.findings, receipt.evidenceIds]) !== JSON.stringify([findings, evidenceIds]))

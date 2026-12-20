@@ -4,6 +4,7 @@ pub(crate) mod project_context;
 pub(crate) mod group_chat;
 pub(crate) mod review;
 mod settled_workers;
+pub(crate) mod insights;
 mod attention;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
@@ -271,6 +272,74 @@ fn persona_mark(s: &State, p: &Persona, size: f32, c: &Colors) -> El {
     }, size, c)
 }
 
+fn handoff_toggle(s: &State, key: String, button: El, c: &Colors) -> El {
+    let open = s.expanded_messages.contains(&key);
+    button.key(key.clone()).role("button").expanded(open).focusable(true).press_on_return()
+        .items_center().gap(6.).min_h(30.).px(7.).radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.keep_on_screen(key.clone());
+            if !s.expanded_messages.remove(&key) { s.expanded_messages.insert(key.clone()); }
+        })
+}
+
+fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
+    let exchanges = &message.project_handoffs;
+    let incoming = message.role == "assistant";
+    let direction = if incoming { "Message from" } else { "Messaged" };
+    let key = format!("{}/{id}", if incoming { "received" } else { "messaged" });
+    let mut summary = row().child(label(direction, META, c.secondary));
+    for bot in exchanges.iter().take(3) {
+        summary = summary.child(project_mark(s, &bot.id, &bot.name, 17., c).help(bot.name.clone()));
+    }
+    let title = if exchanges.len() == 1 { exchanges[0].name.clone() }
+        else { format!("{} projects", exchanges.len()) };
+    let mut body = col().key(format!("exchanges/{id}")).w_full().items_center().gap(4.)
+        .child(handoff_toggle(s, key.clone(), summary.label(format!("{direction} {title}"))
+            .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1)), c));
+    if !s.expanded_messages.contains(&key) { return body; }
+    let mut list = col().w_full().max_w(490.).padding(5.).gap(2.);
+    for bot in exchanges {
+        let detail = format!("{key}/{}", bot.id);
+        let single = exchanges.len() == 1;
+        let open = single || s.expanded_messages.contains(&detail);
+        let state = if bot.reply.is_some() { "Reported back to Tot" } else { "Sent" };
+        let heading = row().w_full().label(format!("{} · {state}", bot.name))
+            .child(project_mark(s, &bot.id, &bot.name, 18., c))
+            .child(label(&bot.name, LABEL, c.text).min_w(0.).grow(1.).max_lines(1))
+            .child(if open || bot.reply.is_none() { label(state, META, c.secondary) }
+                else { glyph(&icons::CHECK, 14., c.working).help(state) });
+        list = list.child(if single { heading.items_center().gap(6.).px(7.).min_h(30.) }
+            else { handoff_toggle(s, detail.clone(), heading, c) });
+        if !open { continue; }
+        let mut conversation = col().w_full().px(10.).py(8.).gap(6.).radius(7.).fill(c.hover);
+        if let Some(request) = &bot.request {
+            conversation = conversation.child(row().items_center().gap(6.)
+                .child(mark(s, None, 16., c)).child(label(crate::main_chat_name(), META, c.secondary)))
+                .child(label(request, NAV, c.text).w_full().wrap_anywhere());
+        }
+        if let Some(reply) = &bot.reply {
+            conversation = conversation.child(row().items_center().gap(6.)
+                .child(project_mark(s, &bot.id, &bot.name, 16., c)).child(label(&bot.name, META, c.secondary)))
+                .child(label(reply, NAV, c.text).w_full().wrap_anywhere());
+        }
+        if let Some(project) = s.catalog.project_bots.iter().find(|p| p.id == bot.id &&
+            p.thread_id.as_deref() == Some(&bot.thread_id)) {
+            let project = project.id.clone();
+            conversation = conversation.child(feed_action("Open project", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c,
+                move |s| s.open(Page::Project(project.clone()))));
+        }
+        list = list.child(conversation);
+    }
+    body = body.child(well(list, c, 11.));
+    body
+}
+
+fn bot_page(s: &State, id: &str) -> Option<Page> {
+    let bot = composer_commands::Recipient::lookup(&s.catalog, id)?;
+    Some(if bot.project { Page::Project(bot.id) } else { Page::Persona { id: bot.id, thread: None } })
+}
+
 fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, project: Option<&Channel>,
     entry: &str, width: f32, c: &Colors) -> El {
     use crate::transcript::SenderIdentity;
@@ -293,10 +362,18 @@ fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, p
     };
     let mut heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
         .label(kind.map_or_else(|| format!("Message from {name}"), |kind| format!("Message from {name} · {kind}")))
+        .child(label("Message from", META, c.muted))
         .child(avatar.key(format!("{entry}/sender-avatar")))
         .child(label(name, SECTION, c.secondary).min_w(0.).max_lines(1).key(format!("{entry}/sender")));
-    if let Some(kind) = kind {
-        heading = heading.child(label(kind, META, c.muted));
+    let target = match message.sender_identity() {
+        Some(SenderIdentity::Main { .. }) => Some(Page::Main),
+        Some(SenderIdentity::ProjectBot { id, .. } | SenderIdentity::Persona { id, .. }) =>
+            bot_page(s, id),
+        _ => None,
+    };
+    if let Some(page) = target {
+        heading = heading.role("button").cursor(Cursor::Pointer).focusable(true).press_on_return()
+            .on_press(move |s: &mut State| s.open(page.clone()));
     }
     heading
 }
@@ -592,18 +669,24 @@ fn provider_mark(s: &State, kind: Option<&str>, size: f32, c: &Colors) -> El {
 /// Compact identity shared by the team list, In flight, and the worker header: provider
 /// mark and model.
 fn agent_line(s: &State, worker: &Worker, c: &Colors) -> El {
-    let kind = worker.run.driver_kind.as_deref().filter(|k| !k.is_empty());
+    worker_model_line(s, worker.run.driver_kind.as_deref(), worker.run.model.as_deref(), c)
+}
+
+fn worker_model_line(s: &State, driver: Option<&str>, model: Option<&str>, c: &Colors) -> El {
     let mut line = row().shrink().min_w(0.).gap(6.).items_center()
-        .child(provider_mark(s, kind, 14., c));
-    let model = worker_model_label(worker);
-    if !model.is_empty() {
-        line = line.child(label(&model, META, c.secondary).min_w(0.).shrink().max_lines(1));
+        .child(provider_mark(s, driver.filter(|id| !id.is_empty()), 14., c));
+    if let Some(model) = model.map(str::trim).filter(|name| !name.is_empty()) {
+        line = line.child(label(&short_model_label(model), META, c.secondary)
+            .help(model.to_owned()).min_w(0.).shrink().max_lines(1));
     }
     line
 }
 
 /// How long the worker has run (frozen once it stopped), by the host's clock.
 fn elapsed_text(s: &State, worker: &Worker) -> Option<String> {
+    if let Some(time) = worker.run.timing.as_ref().filter(|time| !time.is_live()) {
+        return Some(time.elapsed(0));
+    }
     if worker.run.paused || worker.run.status == "paused" { return Some("Paused".into()); }
     match worker.run.status.as_str() {
         "stopped" | "cancelled" | "canceled" | "interrupted" => return Some("Stopped".into()),
@@ -833,10 +916,415 @@ fn home_trailing(s: &State, c: &Colors) -> El {
         .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
 }
 
-fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
+// The sample feed never dispatches work. Live rows route to the exact project worker.
+struct DemoJob {
+    project: &'static str,
+    title: &'static str,
+    steps: [&'static str; 3],
+    phase: usize,
+    hold: Option<&'static str>,
+}
+
+const DEMO_JOBS: [DemoJob; 8] = [
+    DemoJob { project: "Juniper Notes", title: "Offline sync", phase: 1, hold: None,
+        steps: ["Reproduce the missing edits", "Merge changes from both devices", "Verify the offline edits survived"] },
+    DemoJob { project: "Atlas", title: "CSV import", phase: 0, hold: None,
+        steps: ["Read 120 sample rows", "Skip duplicate addresses", "Check all 24 import cases"] },
+    DemoJob { project: "Relay", title: "Notification copy", phase: 1, hold: Some("Needs you"),
+        steps: ["Draft two notification styles", "Choose short or detailed alerts", "Apply the chosen wording"] },
+    DemoJob { project: "Atlas", title: "Map rendering", phase: 0, hold: None,
+        steps: ["Measure the first frame", "Cache the visible tiles", "Check scrolling at 60 fps"] },
+    DemoJob { project: "Atlas", title: "Search index", phase: 0, hold: None,
+        steps: ["Read the sample places", "Index place names", "Compare the search results"] },
+    DemoJob { project: "Juniper Notes", title: "Editor shortcuts", phase: 1, hold: Some("Paused"),
+        steps: ["List conflicting shortcuts", "Resume to remap the shortcuts", "Test on Mac and Linux"] },
+    DemoJob { project: "Relay", title: "Delivery retries", phase: 3, hold: None,
+        steps: ["Simulate a timeout", "Retry the failed delivery", "Confirm one message arrived"] },
+    DemoJob { project: "Orbit", title: "Dark map colors", phase: 3, hold: Some("Finished"),
+        steps: ["Adjust the night palette", "Check label contrast", "Save the map preview"] },
+];
+
+fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
+    // A provider can wait on a tool between steps without asking the user anything.
+    if matches!(status, "Waiting" | "Starting") {
+        return activity::status_slot(&s.activity, "Working", 17., 22., c);
+    }
+    if status == "Working" && orbit {
+        return el().size(22., 22.).center().child(activity::composer_glyph(&s.activity));
+    }
+    if Colors::needs_attention(status) || status == "Needs you" {
+        return el().size(22., 22.).center().child(glyph(&icons::STATUS_WAITING, 16.,
+            Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }));
+    }
+    activity::status_slot(&s.activity, status, 17., 22., c)
+}
+
+fn feed_run_meta(s: &State, c: &Colors, driver: Option<&str>, model: Option<&str>,
+    effort: Option<&str>, elapsed: Option<String>) -> El {
+    let mut meta = row().w_full().items_center().gap(6.)
+        .child(worker_model_line(s, driver, model, c));
+    if let Some(effort) = effort {
+        meta = meta.child(label(effort, META, c.muted).max_lines(1));
+    }
+    if let Some(time) = elapsed {
+        meta = meta.child(el().grow(1.)).child(label(&time, META.mono(), c.secondary).max_lines(1));
+    }
+    meta
+}
+
+fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
+    preview: &str, orbit: bool) -> El {
+    let summary = if feed_rank(status) == 0 {
+        Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
+    } else { c.secondary };
+    let title_line = label(title, NAV, c.text).w_full().max_lines(1).help(title.to_owned());
+    let body = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") {
+        col().w_full().gap(2.).child(title_line)
+            .child(row().w_full().items_center().gap(6.)
+                .child(project_icon)
+                .child(label(project, META, c.secondary).min_w(0.).grow(1.).truncate().help(project.to_owned()))
+                .child(if feed_rank(status) == 0 {
+                    let badge = if status == "Approval needed" { "Approval" } else { "Needs you" };
+                    label(badge, BADGE, summary).px(6.).py(2.).radius(5.).fill(summary.alpha(0.12))
+                } else if status == "Checkout wait" {
+                    label("Waiting", BADGE, c.paused).px(6.).py(2.).radius(5.).fill(c.paused_bg)
+                } else { feed_icon(s, c, status, orbit) }))
+    } else {
+        let mut copy = col().min_w(0.).grow(1.).gap(2.).child(title_line);
+        if !preview.is_empty() {
+            copy = copy.child(label(preview, META, summary).w_full().max_lines(1).help(preview.to_owned()));
+        }
+        row().w_full().items_center().gap(8.)
+            .child(project_icon.help(project.to_owned())).child(copy)
+            .child(feed_icon(s, c, status, orbit))
+    };
+    item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
+        .role("button").focusable(true).cursor(Cursor::Pointer)
+        .label(format!("{project} · {title} · {status} · {preview}"))
+        .child(body)
+}
+
+fn feed_toggle(s: &mut State, key: &str) {
+    s.feed_menu = None;
+    s.preview_event = (s.preview_event.as_deref() != Some(key)).then(|| key.to_owned());
+}
+
+fn feed_action(name: &'static str, icon: &'static rune::Icon, c: &Colors, run: impl Fn(&mut State) + 'static) -> El {
+    row().min_h(30.).px(8.).gap(6.).items_center().radius(6.).hover_fill(c.hover)
+        .role("button").label(name).cursor(Cursor::Pointer).focusable(true)
+        .on_press(move |s: &mut State| { s.feed_menu = None; run(s); })
+        .child(glyph(icon, 13., c.secondary)).child(label(name, META, c.text))
+}
+
+fn feed_entry(s: &State, key: &str, c: &Colors, head: El, detail: El, actions: Vec<El>) -> El {
+    let expanded = s.preview_event.as_deref() == Some(key);
+    let click = key.to_owned();
+    let menu = click.clone();
+    let target = format!("entry-{key}");
+    let scope = if !s.preview_demo { "worker-scroll" }
+        else if key.parse().ok().is_some_and(|i| demo_state(s, i).1 == "Finished") { "finished-scroll" }
+        else { "sample-scroll" };
+    let head = head.key(format!("feed-{key}")).expanded(expanded)
+        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            feed_toggle(s, &click);
+            if s.preview_event.is_some() {
+                s.feed_return.set((scope != "finished-scroll").then(|| s.feed_scroll.get()));
+                tx.scroll_into_view_in(scope, target.clone());
+            } else if let Some(y) = s.feed_return.take() {
+                tx.scroll_to_with(scope, 0., y, RAIL_MOTION);
+            }
+        })
+        .on_secondary_press(move |s: &mut State, point, _| s.feed_menu = Some((menu.clone(), point)));
+    // As in Finished, move the clip edge and the following rows on one spring.
+    // Keep the contents mounted so reversing direction never creates an exit ghost.
+    let drawer = col().key(format!("details-{key}")).w_full().min_h(0.)
+        .clip_rounded(0.).frame_motion(RAIL_MOTION)
+        .child(col().w_full().pb(4.).child(detail)
+            .child(row().w_full().px(4.).pt(4.).gap(3.)
+                .border_sides([1., 0., 0., 0.], c.edge)
+                .children(actions.into_iter().map(|action| action.grow(1.).justify_center()
+                    .fill(c.text.alpha(0.055)).border(1., c.edge_soft)))));
+    // Keep hover and selection on one surface through both directions of the drawer animation.
+    let entry = col().key(format!("entry-{key}")).w_full().hover_fill(c.active).frame_motion(RAIL_MOTION)
+        .radius(10.).continuous_corners().clip_rounded(10.);
+    let entry = if expanded { rail_selected(entry, c) } else { entry };
+    entry.child(head).child(if expanded { drawer } else { drawer.h(0.).inert().a11y_hidden() })
+}
+
+fn demo_state(s: &State, i: usize) -> (usize, &'static str) {
+    let job = &DEMO_JOBS[i];
+    if let Some(&(phase, status)) = s.demo_overrides.get(&i) { return (phase, status); }
+    let phase = if job.hold.is_some() { job.phase } else {
+        (job.phase + (s.preview_step + i % 2) / 2).min(if matches!(i, 0 | 1 | 3 | 4) { 2 } else { 3 })
+    };
+    (phase, job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" }))
+}
+
+fn demo_actions(s: &State, c: &Colors, i: usize) -> Vec<El> {
+    let (phase, status) = demo_state(s, i);
+    let (name, icon, next) = match status {
+        "Working" => ("Pause", &icons::PAUSE, (phase, "Paused")),
+        "Paused" => ("Resume", &icons::PLAY, (phase, "Working")),
+        "Finished" => ("Replay", &crate::hugeicons::REFRESH, (0, "Working")),
+        "Queued" => ("Start", &icons::PLAY, (0, "Working")),
+        _ => ("Short alerts", &icons::CHECK, (2, "Working")),
+    };
+    let mut actions = vec![feed_action(name, icon, c, move |s| { s.demo_overrides.insert(i, next); })];
+    if status == "Needs you" {
+        actions.push(feed_action("Detailed", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| {
+            s.demo_overrides.insert(i, (2, "Working"));
+        }));
+
+    }
+    actions
+}
+
+fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, status: &str) -> Vec<El> {
+    let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+    let open = match status {
+        "Approval needed" => "Review request",
+        "Needs your response" => "View question",
+        _ => "Open thread",
+    };
+    let mut actions = vec![feed_action(open, &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| s.open(page.clone()))];
+    if s.can_operate
+        && let Some(env) = s.catalog.environment_id.clone()
+        && let Some(run) = worker.run.exact_run_id().map(str::to_owned)
+    {
+        let thread = worker.thread_id.clone();
+        if s.waiting_for_checkout(&thread, &run) {
+            let busy = s.worker_action.is_pending() && s.worker_target.as_ref().is_some_and(|(_, t, r)| t == &thread && r == &run);
+            actions.push(feed_action("Cancel wait", &icons::CLEAR, c, move |s| {
+                s.checkout_waits.retain(|(_, t, r)| t != &thread || r != &run);
+            }).disabled(busy));
+            return actions;
+        }
+        let (action, name, icon) = match status {
+            "Paused" if worker.run.active_run_id.is_some() => {
+                actions.push(feed_action("Pausing…", &icons::PAUSE, c, |_| {}).disabled(true));
+                return actions;
+            }
+            "Paused" => ("resume", "Resume", &icons::PLAY),
+            "Working" | "Starting" | "Waiting" => ("pause", "Pause", &icons::PAUSE),
+            _ => return actions,
+        };
+        actions.push(feed_action(name, icon, c, move |s| {
+            s.control_worker_thread(action, env.clone(), thread.clone(), run.clone());
+        }).disabled(s.worker_action.is_pending()));
+    }
+    actions
+}
+
+fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
+    let (key, point) = s.feed_menu.as_ref()?;
+    let actions = if s.preview_demo {
+        demo_actions(s, c, key.parse().ok()?)
+    } else {
+        s.catalog.project_bots.iter().find_map(|project| {
+            TeamRoster::new(s, project).workers.into_iter().find_map(|(worker, state)| {
+                let state = state?;
+                (worker.thread_id == *key).then(|| worker_actions(s, c, project, worker, state))
+            })
+        })?
+    };
+    let title = if s.preview_event.as_ref() == Some(key) { "Collapse" } else { "Show details" };
+    let key = key.clone();
+    let menu = floating_surface(col().padding(5.).w(176.).gap(2.)
+        .child(feed_action(title, &crate::hugeicons::VIEW, c, move |s| feed_toggle(s, &key)))
+        .children(actions), c, 10.);
+    Some(el().key("feed-menu").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .on_background_press(|s: &mut State| s.feed_menu = None)
+            .on_secondary_press(|s: &mut State, _, _| s.feed_menu = None))
+        .child(menu.absolute(point.x.min(size.0 - 184.), point.y.min(size.1 - 116.))))
+}
+
+fn feed_rank(state: &str) -> u8 {
+    match state {
+        "Needs you" | "Needs your response" | "Approval needed" => 0,
+        "Working" | "Starting" | "Waiting" => 1,
+        "Queued" => 2,
+        "Finished" => 4,
+        _ => 3,
+    }
+}
+
+/// Keep each thread in its original slot through queue, tool waits, pause and resume.
+/// A verified decision can move to the top when nobody is inspecting a row.
+pub(super) fn update_activity_order(s: &mut State) {
+    if s.catalog.activity_workers_current == Some(false) { return; }
+    let mut workers: Vec<_> = s.catalog.project_bots.iter().flat_map(|p| &p.workers).collect();
+    workers.sort_by_key(|w| (
+        s.activity_order.get(&w.thread_id).copied().unwrap_or(usize::MAX),
+        feed_rank(w.run.non_attention_activity().unwrap_or("")),
+    ));
+    if s.preview_event.is_none() && s.feed_menu.is_none() {
+        workers.sort_by_key(|w| s.decisions.live_attention_for_thread(&w.thread_id).is_none());
+    }
+    s.activity_order = workers.into_iter().enumerate().map(|(i,w)| (w.thread_id.clone(), i)).collect();
+}
+
+fn feed_note(c: &Colors, text: &str, status: &str) -> El {
+    let prompt = feed_rank(status) == 0;
+    let block = col().w_full().px(10.).pb(3.);
+    let note = label(text, META, c.text).key("latest-update").w_full().wrap_anywhere().help(text.to_owned());
+    block.child(if prompt { note.max_lines(4) } else { note.h(32.).max_lines(2) })
+}
+
+fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> Option<El> {
+    if let Some(request) = s.decisions.pending_for_thread(&worker.thread_id) {
+        let prompt = request.questions.first().map(|q| q.question.as_str())
+            .or(request.summary.as_deref()).unwrap_or(&request.title);
+        return Some(feed_note(c, prompt, status));
+    }
+    if status == "Checkout wait" {
+        return Some(feed_note(c, "This thread will resume when the folder is free.", status));
+    }
+    let text = (s.feed_update.key == key && s.feed_update.run.as_deref() == worker.run.exact_run_id())
+        .then_some(s.feed_update.text.as_deref()).flatten()
+        .or(worker.preview.as_deref()).filter(|text| !text.trim().is_empty())
+        .unwrap_or(if status == "Paused" { "Resume to continue from this point." } else { "Waiting for the first update…" });
+    Some(feed_note(c, text, status))
+}
+
+fn preview_activity(s: &State, c: &Colors) -> El {
+    let demo = s.preview_demo;
+    let mut live = Vec::new();
+    for project in &s.catalog.project_bots {
+        for (worker, status) in TeamRoster::new(s, project).workers {
+            if let Some(state) = status.filter(|state| *state != "Snoozed") {
+                let waiting = state == "Paused" && worker.run.exact_run_id()
+                    .is_some_and(|run| s.waiting_for_checkout(&worker.thread_id, run));
+                live.push((project, worker, if waiting { "Checkout wait" } else { state }));
+            }
+        }
+    }
+    live.sort_by_key(|(_, w, _)| s.activity_order.get(&w.thread_id).copied().unwrap_or(usize::MAX));
+    let mut samples: Vec<_> = DEMO_JOBS.iter().enumerate().collect();
+    samples.sort_by_key(|(_, job)| feed_rank(job.hold.unwrap_or("Working")));
+    let mut history: Vec<_> = s.catalog.project_bots.iter().filter(|_| !demo).flat_map(|project| {
+        project.settled_workers().iter().filter(move |past|
+            !project.workers.iter().any(|w| w.thread_id == past.thread_id)
+        ).map(move |past| (project, past))
+    }).collect();
+    history.sort_by_key(|(p, _)| &p.name);
+    let finished = if demo { samples.iter().filter(|(i, _)| demo_state(s, *i).1 == "Finished").count() }
+        else { history.len() };
+    let count = if demo { samples.len() - finished } else { live.len() };
+    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
+    let body = col().w_full().grow(1.).min_h(0.);
+    let mut past = col().key("finished-entries").w_full();
+    let expanded_history = s.finished_open && finished > 0;
+    let mut empty_state = None;
+    if demo {
+        for (i, job) in samples {
+            let key = i.to_string();
+            let (phase, status) = demo_state(s, i);
+            let caption = if status == "Finished" { status } else { job.steps[phase.min(2)] };
+            let detail = {
+                let note = if status == "Needs you" {
+                    "Should Relay send short alerts or include the full notification details?"
+                } else { caption };
+                let mut detail = feed_note(c, note, status);
+                if status == "Working" {
+                    let (driver, model, _, age) = insights::demo_run(s, i);
+                    let elapsed = crate::host::Timing { start_ms: 0, end_ms: None }.elapsed(age);
+                    detail = detail.child(feed_run_meta(s, c, Some(driver), Some(model), None, Some(elapsed)).px(10.).py(6.));
+                }
+                detail
+            };
+            let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
+            let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, size, c),
+                status, caption, i % 2 == 0);
+            let actions = demo_actions(s, c, i);
+            let entry = feed_entry(s, &key, c, head, detail, actions);
+            if status == "Finished" { past = past.child(entry); }
+            else { items = items.child(entry); }
+        }
+    } else {
+        if count == 0 {
+            let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
+            if unavailable {
+                empty_state = Some(label("Activity unavailable", META, c.muted).px(10.));
+            }
+        }
+        for (project, worker, status) in live {
+            // A continuation changes the run, but keeps the same drawer and scroll anchor.
+            let key = worker.thread_id.as_str();
+            let expanded = s.preview_event.as_deref() == Some(key);
+            let title = worker.task_title();
+            let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
+            let update = worker.preview.as_deref().filter(distinct);
+            let preview = if expanded { &project.name } else { update.unwrap_or(&project.name) };
+            let detail = {
+                let mut lines = col().w_full().pb(8.).gap(6.)
+                    .children(live_update(s, c, key, worker, status));
+                let time = if let Some(timing) = &worker.run.timing {
+                    let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
+                    Some(timing.elapsed(now))
+                } else { None };
+                lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
+                    worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
+                lines
+            };
+            let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
+            let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
+                status, preview, false);
+            let actions = worker_actions(s, c, project, worker, status);
+            let entry = feed_entry(s, key, c, head, detail, actions);
+            if status == "Finished" { past = past.child(entry); }
+            else { items = items.child(entry); }
+        }
+    }
+    let mut well_body = col().w_full().grow(1.).min_h(0.).mt(10.);
+    if count == 0 {
+        well_body = well_body.children(empty_state)
+            .child(el().key("finished-space").h(0.).grow(if expanded_history { 0. } else { 1. }).frame_motion(RAIL_MOTION));
+    } else {
+        well_body = well_body.pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
+        let offset = s.feed_scroll.clone();
+        let restore = s.feed_return.clone();
+        let active = col().key(if demo { "sample-scroll" } else { "worker-scroll" })
+            .on_scroll_offset(move |pos| {
+                offset.set(pos.offset[1]);
+                if matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum) {
+                    restore.set(None);
+                }
+            })
+            .w_full().h(0.).grow(if expanded_history { 0. } else { 1. }).min_h(0.).frame_motion(RAIL_MOTION)
+            .clip_rounded(0.).scroll(ScrollSpec { stick_bottom: false }).child(items);
+        well_body = well_body.child(if expanded_history { active.inert().a11y_hidden() } else { active });
+    }
+    if finished > 0 {
+        well_body = well_body.child(team_disclosure(s, c, "Finished", finished, expanded_history)
+            .key("feed-finished").min_h(34.).frame_motion(RAIL_MOTION)
+            .on_press(|s: &mut State| {
+                s.finished_open = !s.finished_open;
+                s.preview_event = None;
+            }));
+        if !demo {
+            for (project, worker) in history {
+                let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+                let status = worker.status_label();
+                let item = row().key(format!("finished-{}", worker.thread_id)).hover_fill(c.hover)
+                    .on_press(move |s: &mut State| s.open(page.clone()));
+                past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
+                    mark(s, Some(project), 20., c), status, &project.name, false));
+            }
+        }
+        let drawer = col().key("finished-scroll").w_full().h(0.).min_h(0.)
+            .grow(if expanded_history { 1. } else { 0. }).frame_motion(RAIL_MOTION)
+            .clip_rounded(0.)
+            .scroll(ScrollSpec { stick_bottom: false }).child(past);
+        well_body = well_body.child(if expanded_history { drawer } else { drawer.inert().a11y_hidden() });
+    }
+    body.child(well_body)
+}
+
+fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
-    let mut nav = col()
+    let mut shell = col()
         .key("channels")
         .w(width)
         .h_full()
@@ -845,6 +1333,18 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
+    let activity_rail = !s.embedded && crate::development_directory().is_some();
+    let mut nav = col().w_full().grow(1.).min_h(0.);
+    if activity_rail {
+        // Replace the entire rail body together, keeping the footer fixed.
+        let (key, dx) = match s.insights.panel {
+            insights::Panel::Home => ("rail-home", -12.),
+            insights::Panel::Stats => ("rail-usage", 12.),
+        };
+        nav = nav.key(key).clip_rounded(0.)
+            .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
+            .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT), rune::Anim::INSTANT);
+    }
     let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
     let home_selected = conversation_shown(s) && s.page == Page::Main;
@@ -862,11 +1362,12 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         ).grow(1.))
         .child(home_trailing(s, c))
         .hover_group();
-    primary = primary.child(if narrow && s.embedded {
-        row().w_full().pr(112.).child(home)
+    if activity_rail {
+        shell = shell.child(home);
+        nav = nav.pt(if s.insights.home() { 1. } else { 9. });
     } else {
-        home
-    });
+        primary = primary.child(if narrow && s.embedded { row().w_full().pr(112.).child(home) } else { home });
+    }
 
     let personas_selected = s.show_personas || (conversation_shown(s) && matches!(s.page, Page::Persona { .. }));
     let foreground = if personas_selected { c.text } else { c.secondary };
@@ -886,9 +1387,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
-    let primary = primary.child(if personas_selected {
+    let personas = if personas_selected && (!activity_rail || s.insights.home()) {
         rail_selected(personas.current(rune::Current::Page), c)
-    } else { personas });
+    } else { personas };
     let foreground = if s.show_groups { c.text } else { c.secondary };
     let mut chats = utility("open-groups", "Chats", c)
         .min_h(row_h)
@@ -902,134 +1403,172 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
         chats = chats.child(el().key("sidebar-unread/groups").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
     }
-    let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
-    nav = nav.child(primary);
-
-    let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
-        .gap(3.).items_center()
-        .child(label("Projects", SECTION, c.muted))
-        .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
-        .child(el().grow(1.))
-        .child(project_palette::trigger(c, s.palette.open))
-        .child(add_project::button(s, c).size(28., 28.));
-    nav = nav.child(projects_header);
-
-    // Inset the rows without shifting their icon and status columns.
-    const INSET: f32 = 5.;
-    let mut projects = col().key("project-scroll")
-        .w_full()
-        .shrink()
-        .min_h(0.)
-        .gap(2.)
-        .clip_rounded(8.)
-        .scroll_margin(10.)
-        .scroll_edge_fade(14.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    let visible = s.catalog.project_bots.len();
-    let colors = *c;
-    let project_row = move |s: &State, i: usize| {
-        let c = &colors;
-        let p = &s.catalog.project_bots[i];
-        let selected = conversation_shown(s)
-            && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
-        let menu_id = p.id.clone();
-        let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
-            .hover_fill(if selected { c.active } else { c.hover })
-            .min_h(row_h)
-            .pl(RAIL_ROW_PAD - INSET).pr(RAIL_TRAILING_PAD - INSET)
-            .py(3.)
-            .on_secondary_press(move |s: &mut State, press, tx| {
-                s.pins.open_menu(menu_id.clone(), press);
-                tx.focus_when_shown("project-menu-pin", true);
-            })
-            .child(rail_mark(mark(s, Some(p), 20., c)))
-            .child(
-                label(
-                    &p.name,
-                    if selected { NAV } else { NAV_ITEM },
-                    if selected { c.text } else { c.secondary },
-                )
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .max_lines(1),
-            );
-        if selected && !matches!(s.page, Page::Project(_)) {
-            item = rail_selected(item, c);
-        }
-        if let Some(id) = p.project_id.as_deref() {
-            let count = s.review.pending(Some(id)).count();
-            if count > 0 {
-                let hint = format!("{count} awaiting review");
-                item = item.child(row().key(format!("sidebar-review/{}", p.id))
-                    .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
-                    .role("image").label(&hint).help(&hint)
-                    .child(label(&count.to_string(), BADGE, c.waiting)));
-            }
-        }
-        let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
-        let slot_key = format!("sidebar-status/{}", p.id);
-        let status = activity::channel_sidebar_status(p, &s.decisions);
-        if status.is_some() || p.pinned {
-            item = item.children(unread);
-            if let Some(state) = status {
-                item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key.clone()));
-            }
-            // On the phone a running project is still visibly pinned, even while showing activity.
-            if p.pinned && (s.embedded || status.is_none()) {
-                let pin = el().key(format!("sidebar-pin/{}", p.id))
-                    .size(16., 16.)
-                    .center()
-                    .help("Pinned")
-                    .label("Pinned")
-                    .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75)));
-                item = item.child(if status.is_none() {
-                    el().key(slot_key).size(16., 16.).center().child(pin)
-                } else { pin });
-            }
-        } else {
-            item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
-        }
-        item
-    };
-    if visible > 24 {
-        projects = projects.child(col().w_full().gap(2.).growth(rune::GrowthSpec::default())
-            .virtual_rows(visible, row_h,
-                |s: &State, i| format!("project/{}", s.catalog.project_bots[i].id).into(),
-                project_row).virtual_overscan(0.5, 0.5));
+    let chats = if s.show_groups && (!activity_rail || s.insights.home()) { rail_selected(chats, c) } else { chats };
+    if activity_rail && !s.insights.home() {
+        nav = nav.child(insights::details(s, c, width));
     } else {
-        projects = projects.children((0..visible).map(|i| project_row(s, i)));
-    }
-    if let Some(err) = &s.catalog_error {
-        projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
-    } else if visible == 0 {
-        let msg = if s.refresh.is_pending() {
-            "Loading…"
+        let count = s.catalog.project_bots.len().to_string();
+        let open = activity_rail && s.insights.projects_open;
+        let header = if activity_rail {
+            let projects = utility("open-projects", "Projects", c).min_h(row_h).grow(1.)
+                .expanded(open).cursor(Cursor::Pointer).press_on_return()
+                .on_press(|s: &mut State| {
+                    s.pins.close_menu();
+                    s.insights.projects_open = !s.insights.projects_open;
+                })
+                .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
+                .child(label("Projects", NAV_ITEM, c.secondary).grow(1.))
+                .child(label(&count, META, c.muted))
+                .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted));
+            row().w_full().items_center().child(projects)
         } else {
-            "No projects"
+            row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.).gap(3.).items_center()
+                .child(label("Projects", SECTION, c.muted)).child(label(&count, META, c.muted))
+                .child(el().grow(1.))
         };
-        projects = projects.child(label(msg, META, c.muted).padding(10.));
-    }
-    // Keep the rim outside the scroll viewport so its gutters never scroll or fade.
-    nav = nav.child(list_well(col().key("project-group"), c, 8. + INSET)
-        .w_full().min_h(0.).shrink().padding(INSET)
-        .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
-        .child(projects));
-    if let Some(err) = &s.pins.error {
-        nav = nav.child(project_pin::error_banner(
-            err,
-            c,
-            narrow,
-            |s: &mut State| {
-                s.retry_project_pin();
-            },
-            |s: &mut State| s.pins.dismiss_error(),
-        ));
-    }
-    nav = nav.child(el().grow(1.));
+        let controls = row().key("project-controls").items_center()
+            .child(project_palette::trigger(c, s.palette.open))
+            .child(add_project::button(s, c).size(28., 28.));
+        let header = header.child(if activity_rail {
+            let controls = controls.w(if open { 56. } else { 0. }).clip_rounded(0.).frame_motion(RAIL_MOTION);
+            if open { controls } else { controls.inert().a11y_hidden() }
+        } else { controls });
 
+        // Inset the rows without shifting their icon and status columns.
+        let project_inset = if activity_rail { 0. } else { 5. };
+        let mut projects = col().key("project-scroll")
+            .w_full()
+            .shrink()
+            .min_h(0.)
+            .gap(2.)
+            .clip_rounded(8.)
+            .scroll_margin(10.)
+            .scroll_edge_fade(14.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            });
+        let visible = s.catalog.project_bots.len();
+        let colors = *c;
+        let project_row = move |s: &State, i: usize| {
+            let c = &colors;
+            let p = &s.catalog.project_bots[i];
+            let selected = conversation_shown(s)
+                && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
+            let menu_id = p.id.clone();
+            let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
+                .hover_fill(if selected { c.active } else { c.hover })
+                .min_h(row_h)
+                .pl(RAIL_ROW_PAD - project_inset).pr(RAIL_TRAILING_PAD - project_inset)
+                .py(3.)
+                .on_secondary_press(move |s: &mut State, press, tx| {
+                    s.pins.open_menu(menu_id.clone(), press);
+                    tx.focus_when_shown("project-menu-pin", true);
+                })
+                .child(rail_mark(mark(s, Some(p), 20., c)))
+                .child(
+                    label(
+                        &p.name,
+                        if selected { NAV } else { NAV_ITEM },
+                        if selected { c.text } else { c.secondary },
+                    )
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .max_lines(1),
+                );
+            if selected && !matches!(s.page, Page::Project(_)) {
+                item = rail_selected(item, c);
+            }
+            if let Some(id) = p.project_id.as_deref() {
+                let count = s.review.pending(Some(id)).count();
+                if count > 0 {
+                    let hint = format!("{count} awaiting review");
+                    item = item.child(row().key(format!("sidebar-review/{}", p.id))
+                        .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
+                        .role("image").label(&hint).help(&hint)
+                        .child(label(&count.to_string(), BADGE, c.waiting)));
+                }
+            }
+            let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
+            let slot_key = format!("sidebar-status/{}", p.id);
+            let status = activity::channel_sidebar_status(p, &s.decisions);
+            if status.is_some() || p.pinned {
+                item = item.children(unread);
+                if let Some(state) = status {
+                    item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key.clone()));
+                }
+                // On the phone a running project is still visibly pinned, even while showing activity.
+                if p.pinned && (s.embedded || status.is_none()) {
+                    let pin = el().key(format!("sidebar-pin/{}", p.id))
+                        .size(16., 16.)
+                        .center()
+                        .help("Pinned")
+                        .label("Pinned")
+                        .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75)));
+                    item = item.child(if status.is_none() {
+                        el().key(slot_key).size(16., 16.).center().child(pin)
+                    } else { pin });
+                }
+            } else {
+                item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
+            }
+            item
+        };
+        if visible > 24 {
+            projects = projects.child(col().w_full().gap(2.).growth(rune::GrowthSpec::default())
+                .virtual_rows(visible, row_h,
+                    |s: &State, i| format!("project/{}", s.catalog.project_bots[i].id).into(),
+                    project_row).virtual_overscan(0.5, 0.5));
+        } else {
+            projects = projects.children((0..visible).map(|i| project_row(s, i)));
+        }
+        if let Some(err) = &s.catalog_error {
+            projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
+        } else if visible == 0 {
+            let msg = if s.refresh.is_pending() {
+                "Loading…"
+            } else {
+                "No projects"
+            };
+            projects = projects.child(label(msg, META, c.muted).padding(10.));
+        }
+        let show_tokens = activity_rail && height >= 480.;
+        let group = col().key("project-group").w_full().min_h(0.).shrink();
+        let group = if activity_rail {
+            let room = (height - 390. - if show_tokens { insights::TOKEN_HEIGHT } else { 0. }).clamp(64., 320.);
+            let target = (visible.max(1) as f32 * (row_h + 2.) + 4.).min(room);
+            let drawer = group.h(if open { target } else { 0. }).frame_motion(RAIL_MOTION)
+                .clip_rounded(0.).child(projects.h(target));
+            if open { drawer } else { drawer.inert().a11y_hidden() }
+        } else {
+            list_well(group, c, 8. + project_inset).padding(project_inset)
+                .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
+                .child(projects)
+        };
+        nav = if activity_rail {
+            nav.child(header).child(group)
+                .child(chats.frame_motion(RAIL_MOTION)).child(personas.frame_motion(RAIL_MOTION))
+                .child(preview_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
+                .children(show_tokens.then(|| insights::token_summary(s, c)))
+        } else {
+            nav.child(primary.child(personas).child(chats)).child(header).child(group)
+        };
+        if let Some(err) = &s.pins.error {
+            nav = nav.child(project_pin::error_banner(
+                err,
+                c,
+                narrow,
+                |s: &mut State| {
+                    s.retry_project_pin();
+                },
+                |s: &mut State| s.pins.dismiss_error(),
+            ));
+        }
+        if !activity_rail { nav = nav.child(el().grow(1.)); }
+    }
+
+
+    let mut nav = shell.child(nav);
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
     }
@@ -1066,13 +1605,20 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
+    let dev = !s.embedded && crate::development_directory().is_some();
     let mut usage_row = utility("usage", "Usage", c)
-        .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
+        .on_press(move |s: &mut State| {
+            if dev {
+                s.pins.close_menu();
+                s.insights.open_usage(&mut s.surfaces);
+            } else { s.open_surface(DesktopSurface::Usage); }
+        })
         .grow(1.)
         .min_h(hit)
         .child(rail_mark(glyph(&icons::USAGE, 16., if usage { c.text } else { c.secondary })))
         .child(label("Usage", if usage { NAV } else { NAV_ITEM }, if usage { c.text } else { c.secondary }));
-    if usage {
+    if dev { usage_row = usage_row.grow(0.).gap(7.).pr(11.).cursor(Cursor::Pointer); }
+    if usage || (dev && s.insights.panel == insights::Panel::Stats) {
         usage_row = rail_selected(usage_row, c);
     }
     let popover_open = s.surfaces.sidebar_update_open();
@@ -1154,6 +1700,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .items_center()
         .gap(6.)
         .child(usage_row)
+        .children(dev.then(|| el().grow(1.)))
         .children(update)
         .child(
             gear.size(hit, hit)
@@ -1411,7 +1958,7 @@ fn pinned_usage(s: &State, c: &Colors, x: f32, top: f32, size: (f32, f32)) -> Op
     const TRACK: f32 = 44.;
     let count = meters.len() as f32;
     let width = count * PIN_W + (count - 1.) + 6.;
-    let mut group = well(row().key("chrome-usage-pins").size(width, PIN_H).padding(2.)
+    let mut group = well(row().key("chrome-usage-pins").size(width, PIN_H).justify_center()
         .items_center().instant_changes().instant_entrances(), c, 10.);
     for (index, (id, provider, left, label, reset)) in meters.into_iter().enumerate() {
         if index > 0 {
@@ -1438,7 +1985,7 @@ fn pinned_usage(s: &State, c: &Colors, x: f32, top: f32, size: (f32, f32)) -> Op
         }
         let id = id.to_owned();
         group = group.child(col().key(format!("chrome-usage-pin-{id}"))
-            .size(PIN_W, PIN_H - 6.).gap(2.).center().radius(7.).continuous_corners()
+            .size(PIN_W, PIN_H - 6.).gap(1.).center().radius(7.).continuous_corners()
             .role("button").label(&label).help(if selected { "" } else { &help }).focusable(true).no_window_drag()
             .hover_fill(c.well_hover).focus_ring(2., 1.5, c.secondary).cursor(Cursor::Pointer)
             .checked(selected).press_on_return()
@@ -1565,23 +2112,40 @@ fn persona_back_button(id: &str, embedded: bool, c: &Colors) -> El {
         })
 }
 
+fn directory_welcome(icon: El, c: &Colors, title: &str, lines: [&str; 2], action: El) -> El {
+    let body = col().w_full().max_w(320.).items_center().gap(16.)
+        .child(icon.a11y_hidden())
+        .child(col().w_full().items_center().gap(5.)
+            .child(label(title, TITLE, c.text))
+            .children(lines.map(|line| label(line, NAV_ITEM, c.secondary))))
+        .child(action);
+    col().w_full().grow(1.).min_h(0.).px(24.).py(24.).center()
+        .scroll(ScrollSpec { stick_bottom: false }).child(body)
+}
+
+fn directory_action(key: &'static str, name: &'static str, c: &Colors) -> El {
+    rail_selected(row().key(key).h(33.).px(13.).gap(7.).items_center()
+        .radius(8.).continuous_corners().role("button").label(name)
+        .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
+        .child(glyph(&crate::hugeicons::PLUS, 14., c.secondary))
+        .child(label(name, LABEL, c.text)), c)
+}
+
 fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
     let side = if narrow { 12. } else { 24. };
-    let mut header = col().w_full().px(side).items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft);
+    let mut panel = col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.);
     if s.embedded {
-        header = header.child(row().w_full().max_w(640.).pt(4.).child(open_channels(c)));
+        panel = panel.child(row().w_full().px(12.).pt(4.).child(open_channels(c)));
     }
-    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).gap(8.).items_center()
-        .child(label("Personas", LABEL, c.text))
-        .child(label(&s.catalog.personas.len().to_string(), META, c.muted))
-        .child(el().grow(1.))
-        .child(row().key("persona-new").h(28.).px(10.).gap(6.).items_center().radius(7.).continuous_corners()
-            .fill(c.well).hover_fill(c.hover).focusable(true).press_on_return().cursor(Cursor::Pointer)
-            .role("button").label("New persona").no_window_drag()
-            .child(glyph(&crate::hugeicons::PLUS, 13., c.secondary))
-            .child(label("New persona", SECTION, c.secondary))
-            .on_press(composer_commands::open_creator)));
+    let header = group_chat::header(c).child(label("Personas", LABEL, c.text));
+    let create = directory_action("persona-new", "New persona", c).no_window_drag()
+        .on_press(composer_commands::open_creator);
+    if s.catalog.personas.is_empty() {
+        return panel_frame(panel.child(header).child(directory_welcome(glyph(&icons::PERSONAS, 36., c.secondary), c, "No personas yet",
+            ["Give a persona a role and instructions,", "then chat with it or ask Tot to bring it in."], create)), c);
+    }
+    let header = header.child(label(&s.catalog.personas.len().to_string(), META, c.muted))
+        .child(el().grow(1.)).child(create);
     let now = crate::work_area_project::models::now_secs();
     let mut personas = s.catalog.personas.iter().collect::<Vec<_>>();
     // Busy and unread first, then the most recent conversation.
@@ -1590,16 +2154,9 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
             !p.threads.iter().any(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref() && t.unread == Some(true)));
         rank(a).cmp(&rank(b)).then_with(|| b.latest_reply_at.cmp(&a.latest_reply_at))
     });
-    let body = if personas.is_empty() {
-        col().w_full().max_w(640.).items_center().gap(12.)
-            .child(empty_state(c, &icons::PERSONAS, "No personas yet"))
-            .child(label("A persona is a bot with its own job, instructions and conversation. Tot and your project bots can ask it for help.",
-                META, c.muted).max_w(360.))
-    } else {
-        list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-            .children(personas.iter().map(|p| persona_directory_item(s, p, c, now)))
-    };
-    panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
+    let body = list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
+        .children(personas.iter().map(|p| persona_directory_item(s, p, c, now)));
+    panel_frame(panel
         .child(header)
         .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
             .items_center().px(side).pt(12.).pb(24.)
@@ -2162,19 +2719,6 @@ fn project_team(
     if !roster.current {
         list = list.child(section("Worker status unavailable"));
     }
-    if let Some(err) = &s.worker_action_error {
-        list = list.child(
-            row()
-                .w_full()
-                .px(10.)
-                .py(7.)
-                .radius(8.)
-                .continuous_corners()
-                .fill(c.waiting_bg)
-                .border(1., c.error.alpha(0.35))
-                .child(label(err, META, c.error).w_full().wrap()),
-        );
-    }
     let worker_busy = s.worker_action.is_pending();
     type ProjectJobRow<'a> = (&'a crate::host::ProjectJob, Vec<(&'a Worker, Option<&'a str>)>);
     let mut jobs: Vec<ProjectJobRow<'_>> = Vec::new();
@@ -2390,7 +2934,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let chrome_top = cx.chrome_insets().top;
     let chrome_right = right.max(cx.chrome_insets().trailing);
     let keyboard = cx.keyboard_inset();
-    let rail_width = (width * 0.205).clamp(232., 256.);
+    let rail_width = if crate::development_directory().is_some() {
+        (width * 0.26).clamp(264., 304.)
+    } else { (width * 0.205).clamp(232., 256.) };
     let inset = if narrow { PHONE_INSET } else { INSET };
     let rail = !narrow && !s.rail_hidden;
     let nav_only = narrow && s.sidebar;
@@ -2550,6 +3096,27 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.terminals_menu.open {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
+        if rail { window = window.children(feed_popup(s, &c, window_size)); }
+        if let Some(notice) = &s.worker_notice {
+            let width = (window_size.0 - 32.).min(354.);
+            let mut toast = row().key("worker-notice").w(width).padding(8.).gap(8.).items_center()
+                .child(el().size(6., 6.).radius(3.).fill(if notice.request.is_some() { c.waiting } else { c.error }))
+                .child(label(&notice.text, META, c.text).min_w(0.).grow(1.).wrap().max_lines(2));
+            if let Some((id, page)) = notice.request.clone() {
+                toast = toast.child(utility("view-request", "View", &c).child(label("View", META, c.text))
+                    .on_press(move |s: &mut State| {
+                        s.worker_notice = None;
+                        s.open(page.clone());
+                        s.decisions.focus_decision(&id);
+                    }));
+            }
+            toast = toast.child(utility("dismiss-worker-notice", "Dismiss", &c)
+                .child(glyph(&icons::CLEAR, 12., c.secondary))
+                .on_press(|s: &mut State| s.worker_notice = None));
+            window = window.child(floating_surface(toast, &c, 11.)
+                .absolute(window_size.0 - width - 16., content_y + 10.)
+                .transition(rune::Transition::opacity()));
+        }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
                 .catalog
@@ -2595,7 +3162,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // width is reserved separately so pane reflow, the rail and its toggle share one
         // spring, including mid-flight reversals, with no opacity animation.
         let nav = el().key("rail-slide").w(rail_width).h_full().pl(inset)
-            .child(navigation(s, &c, rail_width - inset, false))
+            .child(navigation(s, &c, rail_width - inset, false, window_size.1))
             .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
             .instant_entrances().paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")
@@ -2605,7 +3172,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(el().key("rail-space").w(rail_width));
         }
     } else if nav_only {
-        root = root.child(navigation(s, &c, content_width, true));
+        root = root.child(navigation(s, &c, content_width, true, window_size.1));
     }
     // The mini chat floats this conversation over the Work area: the same transcript, drafts
     // and composer built below, in a movable frame inside the Work area panel.
@@ -2750,11 +3317,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         _ => None,
     };
+    let finished_worker = match &s.page {
+        Page::Worker { thread, .. } if worker.is_none() =>
+            project.and_then(|p| p.settled_workers().iter().find(|w| &w.thread_id == thread)),
+        _ => None,
+    };
     let worker_status_slot = 24.;
     let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
-        let is_settled = matches!(&s.page, Page::Worker { thread, .. } if
-            project.is_some_and(|p| p.settled_workers().iter().any(|w| &w.thread_id == thread)));
-        let status = worker.map_or(if is_settled { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+        let status = worker.map_or(if finished_worker.is_some() { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., worker_status_slot, &c)
             .key("worker-header-status").role("status").label(status)
@@ -2835,6 +3405,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Split panes can be only 360 pt wide. Let the project name yield space first.
     let actions_min_width = if s.embedded || s.confirm_delete_worker.is_some() { 425. } else { 296. };
     let compact_actions = header_width < actions_min_width;
+    let inline_worker = in_worker && !s.embedded && !mini && !narrow && header_width >= 520.
+        && s.confirm_delete_worker.is_none();
+    let mut worker_back = None;
+    let mut worker_tools = None;
     let mut worker_actions = in_worker
         .then(|| worker_header::actions(s, project, worker, &c))
         .flatten();
@@ -2860,11 +3434,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
             &c,
         );
-        let tools = row().gap(8.).items_center()
+        let tools = row().gap(6.).items_center()
+            .children(inline_worker.then(|| chat_find::trigger(&c)))
             .children(roster.as_ref().map(|roster| open_team_button(s, roster, &c, wide_project)))
             .children(if compact_actions { None } else { worker_actions.take() });
-        header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
-            .items_center().child(back).child(el().grow(1.)).child(tools));
+        if inline_worker {
+            worker_back = Some(back.max_w(148.));
+            worker_tools = Some(tools);
+        } else {
+            header_col = header_col.child(row().key("worker-navigation").w_full().gap(8.)
+                .items_center().child(back).child(el().grow(1.)).child(tools));
+        }
     }
 
     // Worker task titles may span several lines. Project identity stays on one line.
@@ -2879,7 +3459,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.embedded && !mini && let Some(id) = persona_id {
         heading = heading.child(persona_back_button(id, false, &c));
     }
-    if let Some(status) = worker_status() {
+    if let Some(back) = worker_back {
+        heading = heading.child(back);
+    } else if let Some(status) = worker_status() {
         heading = heading.child(status);
     } else if let Some(p) = persona {
         heading = heading.child(persona_mark(s, p, 24., &c).key("conversation-persona-mark"));
@@ -2925,13 +3507,27 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if in_worker {
         if let Some(w) = worker {
-            meta = meta.child(agent_line(s, w, &c));
+            meta = meta.child(agent_line(s, w, &c).key("worker-model"));
             if let Some(reasoning) = &w.run.reasoning_label {
                 meta = meta.child(label(reasoning, META, c.secondary)
                     .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
             }
             if let Some(time) = elapsed_text(s, w) {
                 meta = meta.child(label(&time, CODE_META, c.muted));
+            }
+            has_meta = true;
+        } else if let Some(w) = finished_worker {
+            if w.model.is_some() || w.driver_kind.is_some() {
+                meta = meta.child(worker_model_line(s, w.driver_kind.as_deref(), w.model.as_deref(), &c)
+                    .key("worker-model"));
+            }
+            if let Some(reasoning) = &w.reasoning_label {
+                meta = meta.child(label(reasoning, META, c.secondary)
+                    .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
+            }
+            meta = meta.child(label(w.status_label(), META, c.muted));
+            if let Some(time) = w.timing.as_ref().filter(|time| !time.is_live()) {
+                meta = meta.child(label(&time.elapsed(0), CODE_META, c.secondary).key("worker-duration"));
             }
             has_meta = true;
         }
@@ -2962,13 +3558,21 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .grow(1.)
             .shrink()
             .gap(3.)
-            .pt(3.)
+            .pt(if inline_worker { 5. } else { 3. })
             .items_start()
-            .child(name.w_full().wrap().max_lines(3));
+            .child(name.w_full().wrap().max_lines(if inline_worker { 1 } else { 3 }).help(title.to_owned()));
+        if inline_worker {
+            let status = live_status.or_else(|| worker.map(|w| w.run.status_label()))
+                .or_else(|| finished_worker.map(|w| w.status_label())).unwrap_or("Idle");
+            meta = meta.key("worker-header-status").role("status").label(status);
+            if worker.is_some() {
+                meta = meta.child(label(status, META, c.secondary).max_lines(1));
+            }
+        }
         if has_meta {
             headings = headings.child(meta);
         }
-        heading = heading.child(headings);
+        heading = heading.child(headings).children(worker_tools);
     } else {
         heading = heading.child(name.shrink().min_w(0.).max_lines(1));
         if has_meta {
@@ -3009,7 +3613,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             })
             .child(face));
     }
-    if !s.embedded && !constrained && !mini {
+    if !inline_worker && !s.embedded && !constrained && !mini {
         has_tools = true;
         tools = tools.child(chat_find::trigger(&c));
     }
@@ -3162,8 +3766,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else { None };
         if let Some((key, text)) = notice {
             // It leaves at once when history lands rather than folding out above the rows.
+            let brief_open = opening && s.transcript_opening.as_ref().is_some_and(|o| o.loading_after.is_some());
             transcript = transcript.child(label(text, META, c.secondary).key(key)
-                .role("status").w(column).py(6.).transition(rune::Transition::none()));
+                .role("status").w(column).py(6.).opacity(if brief_open { 0. } else { 1. })
+                .transition(rune::Transition::none()));
         }
     }
     let project_chat = matches!(s.page, Page::Project(_));
@@ -3216,6 +3822,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
+    let mut participants = Vec::new();
     while let Some((index, message)) = entries.next() {
         while outgoing_slots.peek().is_some_and(|(slot, _)| *slot <= index) {
             transcript = render_outgoing(transcript, outgoing_slots.next().unwrap().1);
@@ -3288,6 +3895,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
+        if mine || !message.project_handoffs.is_empty() || handoff {
+            participants.clear();
+            participants.extend(message.project_handoffs.iter().map(|bot| (bot.name.clone(), bot.id.clone())));
+            if let Some((id, _)) = message.addressed_recipient()
+                && let Some(bot) = composer_commands::Recipient::lookup(&s.catalog, &id) {
+                participants.push((bot.name, bot.id));
+            }
+            if let Some(crate::transcript::SenderIdentity::ProjectBot { id, name }
+                | crate::transcript::SenderIdentity::Persona { id, name }) = message.sender_identity() {
+                participants.push((name.clone(), id.clone()));
+            }
+        }
+        if main_assistant && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
+            transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
+                .fold_glide(RAIL_MOTION).fold_feather(0.));
+        }
         if mine {
             latest_user_run = message.run_id.as_deref();
             user_runs.extend(latest_user_run);
@@ -3375,7 +3998,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let shown = overview.map_or(paced_body, |(_, _, body)| body);
                 let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
                 let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys {
-                    entry: &entry, palette: &palette.id, verified_merges, live_prs,
+                    entry: &entry, palette: &palette.id, verified_merges, live_prs, participants: &participants,
                 }, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
@@ -3384,10 +4007,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
                         });
                         let role = if to.project { "Project" } else { "Persona" };
-                        heading = heading.role("group").label(format!("{} · {role}", to.name))
-                            .child(recipient_mark(s, &to, 20., &c).key(format!("{entry}/avatar")))
-                            .child(label(speaker, LABEL, c.text))
-                            .child(label(role, META, c.muted));
+                        heading = heading.role("group").label(format!("Message from {} · {role}", to.name))
+                            .child(label("Message from", META, c.muted))
+                            .child(recipient_mark(s, &to, 17., &c).key(format!("{entry}/avatar")))
+                            .child(label(speaker, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
+                        if let Some(page) = bot_page(s, id) {
+                            heading = heading.role("button").focusable(true).press_on_return()
+                                .cursor(Cursor::Pointer).on_press(move |s: &mut State| s.open(page.clone()));
+                        }
                     } else {
                         heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
                     }
@@ -3480,7 +4107,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rune::memo::memo(
                 &entry,
                 (
-                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
+                    (&s.page, &participants, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
                     (found, expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges, live_prs.version()),
                 ),
@@ -3499,6 +4126,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
         transcript = transcript.child(if mine || message.role == "assistant" { item.arrives_whole().instant_changes() } else { item.arrives_whole() });
         rendered_entries += 1;
+        if main && mine && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
+            transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
+                .fold_glide(RAIL_MOTION).fold_feather(0.));
+        }
     }
 
     if worker_view {

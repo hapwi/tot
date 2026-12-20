@@ -549,7 +549,7 @@ fn room_mark(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
     }.a11y_hidden()
 }
 
-fn header(c: &Colors) -> El {
+pub(super) fn header(c: &Colors) -> El {
     row().w_full().min_h(52.).pr(12.).pl(12.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
@@ -1189,39 +1189,16 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
-/// Chats before the first one: what a chat is for, with a few of the bots it could hold.
 fn welcome(s: &State, c: &Colors) -> El {
-    let picks = candidates(s).into_iter().skip(1).take(4).collect::<Vec<_>>();
-    let size = 40.;
-    let ring = 3.;
-    let step = size * 0.7;
-    let count = picks.len() + 1;
-    let mut stack = el().w(size + 2. * ring + (count - 1) as f32 * step).h(size + 2. * ring);
-    let faces = std::iter::once((TOT.to_owned(), "Tot".to_owned())).chain(picks.into_iter().map(|(id, name, _)| (id, name)));
-    for (i, (id, name)) in faces.collect::<Vec<_>>().into_iter().enumerate().rev() {
-        stack = stack.child(el().size(size + 2. * ring, size + 2. * ring).center().radius(size / 2. + ring)
-            .fill(c.panel).absolute(i as f32 * step, 0.).child(member_mark(s, &id, &name, size, c)));
-    }
-    let point = |text: &str| row().w_full().gap(10.).items_start()
-        .child(el().size(5., 5.).mt(7.).radius(3.).fill(c.accent))
-        .child(label(text, META, c.secondary).grow(1.).min_w(0.).wrap());
-    let body = col().w_full().max_w(400.).items_start().gap(14.)
-        .child(stack.a11y_hidden())
-        .child(label("Get your bots in one room", TITLE, c.text))
-        .child(label("Put project bots, personas and Tot in one conversation so they can plan together, then each one takes its part back to its own project.",
-            META, c.muted).w_full().wrap())
-        .child(col().w_full().gap(8.).py(6.).px(4.)
-            .child(point("Ask a question, name a member or use @everyone to hear from everyone."))
-            .child(point("Bots @mention each other to hand off, and pause after a few turns until you reply."))
-            .child(point("Add Tot when you want your lead in the room too.")))
-        .child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+    let action = directory_action("group-start", "Start a chat", c)
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
             s.group_chat.creator = Some(Creator::default());
             tx.focus_when_shown("group-create-name", true);
-        }));
+        });
     col().key("group-welcome").w_full().h_full().min_h(0.)
         .child(header(c).child(label("Chats", LABEL, c.text).grow(1.)))
-        .child(col().w_full().grow(1.).min_h(0.).px(24.).py(24.).center()
-            .scroll(ScrollSpec { stick_bottom: false }).child(body))
+        .child(directory_welcome(mark(s, None, 36., c), c, "No chats yet",
+            ["Bring Tot, projects and personas", "into one conversation."], action))
 }
 
 fn empty_main(c: &Colors) -> El {

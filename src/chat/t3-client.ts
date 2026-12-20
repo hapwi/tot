@@ -166,6 +166,7 @@ import type { Store } from "../store.ts";
 const run = promisify(execFile);
 const scopes = [
   "orchestration:read",
+  "diagnostics:read",
   "orchestration:operate",
   "settings:write",
   "providers:manage",

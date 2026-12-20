@@ -84,6 +84,7 @@ type ThreadOptions = {
   mayDispatch?: (projection?: ChatProjection) => boolean;
 };
 type Pending = {
+  summaryFor?: { workId: string; sessionId: string; epoch: string; environmentId: string };
   observedRunId?: string;
   projectConversation?: boolean;
   voiceReadback?: boolean;
@@ -142,10 +143,11 @@ function replyRun(runs: Run[], messageId: string, observedId?: string | null) {
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
 type ShellThread = Extract<ShellEvent, { kind: "thread.updated" }>["thread"];
-type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel" | "snooze"> & {
+type LiveProjectWorker = Pick<WorkspaceWorker["run"], "branch" | "worktree" | "attention" | "heldQueueCount" | "paused" | "timing" | "reasoningLabel" | "snooze"> & {
   threadId: string;
   parentThreadId: string;
   activeSubagentCount?: number;
+  preview?: string;
   title: string;
   model?: string;
   status: string;
@@ -186,7 +188,12 @@ function projectReplyRoute(projection: ChatProjection, runId: string) {
   };
 }
 
-function mostRecentProjectReply(projection: ChatProjection) {
+function projectReplies(projection: ChatProjection, isDirect: (id: string) => boolean) {
+  // A worker wake inherits the original conversation. A later steer in the
+  // same run only changes the recipient for messages that follow it.
+  const inputs = new Map<string, string>();
+  const direct = new Map<string, boolean>();
+  let latestDirect: ChatMessage | undefined;
   const byId = new Map(projection.messages.map((message) => [message.id, message]));
   const runs = new Map(projection.runs.map((run) => [run.id, run]));
   const replyIds = new Set(projection.turnItems.flatMap((item) =>
@@ -199,6 +206,8 @@ function mostRecentProjectReply(projection: ChatProjection) {
     const run = message.runId ? runs.get(message.runId) : undefined;
     if (run?.status === "rolled_back") continue;
     if (message.role !== "assistant") {
+      if (message.runId && message.role === "user" && !message.notification && !message.delegatedCompletion)
+        inputs.set(message.runId, message.id);
       if (message.role === "user" && (!message.notification ||
           (message.notification.outcome === "completed" &&
             ["delegated_task", "monitor"].includes(message.notification.source.kind ?? ""))))
@@ -217,8 +226,15 @@ function mostRecentProjectReply(projection: ChatProjection) {
       continue;
     previous = classified && text && !hasAttachments ? { runId: message.runId, text } : undefined;
     latest = message;
+    const origin = run && (run.restartContinuationOfRunId || (run.userMessageId && byId.get(run.userMessageId)?.delegatedCompletion))
+      ? projectBotOriginRun(projection, run.id) : run;
+    const input = run && (inputs.get(run.id) ?? (origin && inputs.get(origin.id)) ?? origin?.userMessageId);
+    if (input) {
+      if (!direct.has(input)) direct.set(input, isDirect(input));
+      if (direct.get(input)) latestDirect = message;
+    }
   }
-  return latest;
+  return { latest, latestDirect };
 }
 
 function publicReplies(
@@ -526,14 +542,19 @@ export class PersonaThreads {
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
         !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
       .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
-      .map(({ threadId, title, model, status, driverKind, settled }) => ({ threadId, title, model, status, driverKind, settled }));
+      .map(({ threadId, title, model, status, driverKind, reasoningLabel, branch, worktree, settled, timing }) => ({ threadId, title, model, status, driverKind, reasoningLabel, branch, worktree, settled, timing }));
+  }
+
+  projectReplyId(threadId: string) {
+    return this.main.store.get<{ id: string }>(`project-direct-reply:${threadId}`)?.id ?? null;
   }
 
   markReplyRead(environmentId: string, threadId: string, messageId: string) {
     if (this.main.session()?.environmentId !== environmentId || !this.actAs.ownsThread(threadId))
       return false;
-    if (this.main.store.get(`project-last-reply:${threadId}`)?.id !== messageId)
-      return false;
+    const latest = threadId.startsWith("tot-project-bot:") ? this.projectReplyId(threadId)
+      : this.main.store.get(`project-last-reply:${threadId}`)?.id;
+    if (latest !== messageId) return false;
     const key = `persona-read:${environmentId}:${threadId}` as const;
     if (this.main.store.get(key) !== messageId) {
       this.main.store.set(key, messageId);
@@ -548,7 +569,28 @@ export class PersonaThreads {
     const waiting = new Set(live?.filter((worker) =>
       !worker.paused && ACTIVE.includes(worker.status) &&
       !(worker.status === "queued" && worker.heldQueueCount)).map((worker) => worker.parentThreadId));
-    return { live, waiting, activeChildren: activeSubagentCounts(this.workspaceWorkers) };
+    // Index direct child threads once per shell snapshot. Keep finished children
+    // attached to their worker without counting them as top-level project work.
+    const children = new Map<string, Map<string, Array<{
+      threadId: string; title: string; status: string; model?: string; driverKind?: string;
+      timing?: { startMs: number; endMs?: number }; paused?: boolean; attention?: string;
+    }>>>();
+    const environment = this.main.session()?.environmentId;
+    for (const [threadId, child] of this.workspaceWorkers ?? []) {
+      const parent = this.workspaceWorkers?.get(child.parent);
+      if (!parent || parent.projectId !== child.projectId || child.parent === threadId ||
+          (environment && this.main.store.get(`dismissed-worker:${environment}:${threadId}`))) continue;
+      const settled = this.settledWorkerShells.get(threadId);
+      if (!settled && child.run.status === "closed") continue;
+      const byParent = children.get(parent.parent) ?? new Map();
+      const siblings = byParent.get(child.parent) ?? [];
+      const { title, status, model, driverKind, timing, paused, attention } = child.run;
+      siblings.push({ threadId, title: title || "Subagent", status: settled?.status ?? status,
+        model, driverKind, timing: settled?.timing ?? timing, paused, attention });
+      byParent.set(child.parent, siblings);
+      children.set(parent.parent, byParent);
+    }
+    return { live, waiting, children, activeChildren: activeSubagentCounts(this.workspaceWorkers) };
   }
 
   activity(id: string, projectId?: string, snapshot = this.activitySnapshot()) {
@@ -556,7 +598,8 @@ export class PersonaThreads {
     const pending = this.pending(id);
     const environmentId = this.main.session()?.environmentId;
     const threads = this.actAs.threadIdsOf(id).map((threadId) => {
-      const latestReplyId = this.main.store.get(`project-last-reply:${threadId}`)?.id ?? null;
+      const latestReplyId = projectBot ? this.projectReplyId(threadId)
+        : this.main.store.get(`project-last-reply:${threadId}`)?.id ?? null;
       const unread = Boolean(environmentId && latestReplyId &&
         this.main.store.get(`persona-read:${environmentId}:${threadId}`) !== latestReplyId);
       return {
@@ -582,6 +625,9 @@ export class PersonaThreads {
         : undefined;
     const rootIds = new Set(threads.map((thread) => thread.threadId));
     const { activeChildren, live } = snapshot;
+    const subagents = projectId ? [...rootIds].flatMap(root =>
+      [...(snapshot.children.get(root) ?? [])].filter(([parent]) =>
+        this.workspaceWorkers?.get(parent)?.projectId === projectId)) : [];
     const workers = live
       ? live
           .filter((worker) => rootIds.has(worker.parentThreadId))
@@ -639,6 +685,7 @@ export class PersonaThreads {
         const job = projectWorkerJob(this.main.store, environmentId, projectId, worker.threadId);
         return job ? { ...worker, job } : worker;
       }) : workers,
+      ...(subagents.length ? { subagents: Object.fromEntries(subagents) } : {}),
       threads: visibleThreads,
       threadIds: visibleThreads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),
@@ -949,6 +996,8 @@ export class PersonaThreads {
         messageId: pending.messageId,
         threadId: pending.threadId,
         persona: pending.personaName,
+        ...(pending.summaryFor && pending.dispatch?.command.type === "message.dispatch"
+          ? { request: pending.dispatch.command.text } : {}),
         ...(pending.observedRunId ? { observedRunId: pending.observedRunId } : {}),
       });
     this.main.store.set(
@@ -1279,10 +1328,8 @@ export class PersonaThreads {
         ? "The registered Tot repository is a source reference. Delegate independent Git edits in isolated worktrees. Keep existing work in its exact owner checkout and use shared only when the assignment requires it. For a release comparison use its verified tag and commit. Existing workers, registered edits, the installed host and the iPhone build each have their own version."
         : "";
       const projectEvidence = persona.projectBot
-        ? (options.room ? "For substantial work, "
-          : options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. For substantial work, "
-          : "For implementation or multi-step investigation, briefly acknowledge the scope first, then ") +
-          "steer the unfinished owner or use delegate_task. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
+        ? (options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. " : "") +
+          "You coordinate and review. For every implementation, even creating one small file in an empty folder, steer the unfinished owner or use delegate_task. Never implement via shell, scripts or file edits yourself unless the user explicitly requests direct work. You can answer questions and inspect results directly. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1369,6 +1416,9 @@ export class PersonaThreads {
       }
       if (!maySend()) return { delivered: false };
       const pending: Pending = previous ?? {
+        ...(persona.projectBot && options.fromTot && sourceWorkId && !options.continuation &&
+          !options.voiceReadback && !options.projectConversation && !assignment && !options.room && !options.jobKey
+          ? { summaryFor: { workId: sourceWorkId, sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId } } : {}),
         ...(observedRunId ? { observedRunId } : {}),
         ...(options.projectConversation ? { projectConversation: true } : {}),
         ...(options.voiceReadback ? { voiceReadback: true } : {}),
@@ -1629,13 +1679,19 @@ export class PersonaThreads {
     if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused && !snooze)) return;
     const owner = ownerOf(parentThreadId);
     if (!owner?.projectBot || owner.projectId !== thread.projectId) return;
+    const latest = thread.latestVisibleMessage;
+    const preview = latest?.role === "assistant"
+      ? latest.text.trim().replace(/\s+/gu, " ").slice(0, 240) : "";
     return {
+      ...(preview ? { preview } : {}),
       threadId: thread.id,
       parentThreadId,
       title: thread.title || "Worker thread",
       ...(typeof run.model === "string" && run.model ? { model: run.model } : {}),
       ...(run.reasoningLabel ? { reasoningLabel: run.reasoningLabel } : {}),
       ...(run.timing ? { timing: run.timing } : {}),
+      ...(run.branch ? { branch: run.branch } : {}),
+      ...(run.worktree ? { worktree: run.worktree } : {}),
       status,
       ...(attention ? { attention } : {}),
       ...(paused ? { paused } : {}),
@@ -1938,7 +1994,22 @@ export class PersonaThreads {
         const projection = await read(threadId);
         if (projection?.thread?.id !== threadId || (bot.projectBot && projection.thread.projectId !== bot.projectId))
           continue;
-        const reply = bot.projectBot ? mostRecentProjectReply(projection) : projection.messages.findLast(
+        const replies = bot.projectBot ? projectReplies(projection, input =>
+          !!this.main.store.get(`project-conversation:${input}`) &&
+          this.main.store.get(`persona-request-kind:${threadId}:${input}`) === "user" &&
+          !this.main.store.get(`group-member-thread:${threadId}`)) : null;
+        const direct = replies?.latestDirect;
+        if (direct) {
+          const key = `project-direct-reply:${threadId}`;
+          const prior = this.main.store.get<{ id: string; at: string }>(key);
+          // Never resurrect an older read reply when upgrading a routed thread.
+          const baseline = prior ?? this.main.store.get(`project-last-reply:${threadId}`);
+          if (prior?.id !== direct.id && (!baseline || baseline.at <= direct.updatedAt)) {
+            this.main.store.set(key, { id: direct.id, at: direct.updatedAt });
+            this.actAs.changed();
+          }
+        }
+        const reply = replies ? replies.latest : projection.messages.findLast(
           (message) => message.role === "assistant" && !message.streaming && (message.text.trim() || message.attachments?.length),
         );
         if (reply && this.recordProjectReply(threadId, reply.id, reply.updatedAt)) this.actAs.changed();
@@ -1970,7 +2041,7 @@ export class PersonaThreads {
             const startedAt = workingRun?.startedAt ?? null;
             const previous = this.projectBotPhases.get(pending.threadId);
             const activeRunId = workingRun?.id ?? projection.runs.findLast(r => r.status === "waiting")?.id ?? null;
-            const step = workingRun ? projectStep(itemsOf(projection), workingRun.id) : undefined;
+            const step = workingRun ? projectStep(itemsOf(projection), workingRun.id, projection.subagents) : undefined;
             if (activeRunId !== previous?.activeRunId || state !== previous?.state || queued !== previous?.queued || startedAt !== previous?.startedAt || step !== previous?.step) {
               this.projectBotPhases.set(pending.threadId, { state, queued, startedAt, activeRunId, step });
               this.actAs.changed();
@@ -2149,8 +2220,7 @@ export class PersonaThreads {
           ) {
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) {
-              // Keep the request open for worker results, but publish the lead's dispatch
-              // acknowledgement even if its entire turn finished between projection reads.
+              // Keep the request open until the worker outcome arrives.
               if (!projectBot || run.status !== "completed" || this.completedBeforeProjectRelay(run)) continue;
               awaitingWorker = true;
             } else run = outcome;
@@ -2198,15 +2268,18 @@ export class PersonaThreads {
               if (reply.messageId && !(reply.id && pending.progressIds?.includes(reply.id)))
                 reply.id = reply.messageId;
           if (awaitingWorker || !terminalRunStatuses.has(run.status)) {
-            // Project leads relay completed public text immediately. The final-result path
-            // reuses its receipt when the provider subsequently closes the run.
+            // Main already owns the acknowledgement for a routed request. Keep routine
+            // progress in the project thread while forwarding decisions and attachments.
+            const routed = projectBot && this.main.store.get(
+              `tot-handoff-sender:${this.main.requireSession().environmentId}:${pending.threadId}:${pending.messageId}`,
+            );
             for (const item of awaitingWorker ? replies.slice(-1) : replies) {
               const attachments = item.attachments.filter(
                 (attachment) => !pending.attachmentIds?.includes(attachment.id),
               );
               // Automatic follow-through is already visible as work activity. Keep its
               // intermediate prose in the owner thread, but never withhold an attachment.
-              if (pending.continuation && !attachments.length) continue;
+              if (!attachments.length && (pending.continuation || (routed && !attention))) continue;
               const alreadyRelayed = item.id && pending.progressIds?.includes(item.id);
               if (
                 !item.id ||
@@ -2326,11 +2399,16 @@ export class PersonaThreads {
           };
           const resultKey = `act-as-result:${pending.messageId}` as const;
           if (!silentCompletion) this.main.store.set(resultKey, result);
-          if (!silentCompletion && !workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
+          const owner = pending.summaryFor;
+          const current = this.main.session();
+          const grouped = owner && current && current.id === owner.sessionId && current.epoch === owner.epoch &&
+            current.environmentId === owner.environmentId && !silentCompletion && !workerUpdateDelivered &&
+            !alreadyPublished && !publicImages.size && !visuals.published && text ? current : null;
+          if (!grouped && !silentCompletion && !workerUpdateDelivered) this.rememberRelay(id, pending.threadId, result.messageId);
           const summary = handoff && result.messageId === handoff.summaryId ? handoff : null;
           const environment = summary ? this.main.session()?.environmentId : undefined;
           const relayed =
-            silentCompletion || workerUpdateDelivered || (alreadyPublished && !attachments.length)
+            grouped || silentCompletion || workerUpdateDelivered || (alreadyPublished && !attachments.length)
               ? true
               : await this.main
                   .recordFact({
@@ -2344,7 +2422,7 @@ export class PersonaThreads {
                   .catch(() => null);
           if (!relayed) continue;
           const session = pending.threadId.startsWith("tot-project-bot:") ? this.main.session() : null;
-          if (session && !silentCompletion) {
+          if (session && !silentCompletion && !grouped) {
             const originId = projectBotOriginRun(projection, run.id)?.id ?? run.id;
             this.main.nativeMcp.worktreeCleanup.attach(
               session.id,
@@ -2355,6 +2433,9 @@ export class PersonaThreads {
           }
           this.projectWorkers.delete(pending.messageId);
           this.main.store.transaction(() => {
+            if (grouped && owner) this.main.personaTot.queueProjectResult(grouped, owner.workId, {
+              personaId: id, personaName: name, threadId: pending.threadId, runId: run.id, text,
+            });
             if (!silentCompletion) this.main.store.set(resultKey, { ...result, delivered: true });
             else if (!this.main.store.get<{ delivered: boolean }>(resultKey)?.delivered)
               this.main.store.delete(resultKey);
@@ -2368,6 +2449,7 @@ export class PersonaThreads {
             );
           });
           this.actAs.changed();
+          if (grouped) queueMicrotask(() => this.main.recover());
         }
       }
     } finally {
@@ -2411,6 +2493,7 @@ export class PersonaThreads {
         message.role === "user" && message.runId === anchor.id && !message.delegatedCompletion);
       if (this.main.store.get(`project-conversation:${source}`) ||
           (lastInput && this.main.store.get(`project-conversation:${lastInput.id}`))) continue;
+      if (pending.get(source)?.summaryFor || (lastInput && pending.get(lastInput.id)?.summaryFor)) continue;
       const outstanding = pending.has(source);
       const key = `act-as-result:${source}` as const;
       const prior = this.main.store.get<{ delivered: boolean; runId: string }>(key);

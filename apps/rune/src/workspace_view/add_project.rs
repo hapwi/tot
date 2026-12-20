@@ -293,7 +293,6 @@ pub(super) fn button(s: &State, c: &Colors) -> El {
         .radius(6.)
         .continuous_corners()
         .hover_fill(c.hover)
-        .focus_fill(c.hover)
         .cursor(Cursor::Pointer)
         .role("button")
         .label("Add project")
@@ -460,7 +459,7 @@ pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
             .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
             .role("button").label("Close").focusable(true).press_on_return()
             .on_press_tx(close).child(glyph(&icons::CLEAR, 12., c.secondary)));
-    let mut card = col().key("add-project").w_full().min_h(0.).shrink()
+    let mut card = col().key("add-project").w_full().min_h(0.).shrink().grow(1.)
         .child(header).child(el().w_full().h(1.).fill(c.edge));
 
     if !a.naming && matches!(a.local, Local::Available(_)) {
@@ -505,7 +504,7 @@ pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
     }
 
     let mut list = col().key(LIST).role("listbox").label("Folders and actions")
-        .w_full().max_h(296.).min_h(0.).shrink().gap(1.).px(7.).mb(6.).scroll(ScrollSpec::default());
+        .w_full().grow(1.).min_h(0.).shrink().gap(1.).px(7.).mb(6.).scroll(ScrollSpec::default());
     let mut blank = None;
     for (i, item) in rows.iter().enumerate() {
         let action = item.action.clone();

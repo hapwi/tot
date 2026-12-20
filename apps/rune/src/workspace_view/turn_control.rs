@@ -430,6 +430,11 @@ pub(super) fn button(s: &State, touch: bool, c: &Colors) -> Option<El> {
     let target = Target::current(s)?;
     if let Target::Paused { environment, thread, run } = &target {
         let (environment, thread, run) = (environment.clone(), thread.clone(), run.clone());
+        if s.waiting_for_checkout(&thread, &run) {
+            return Some(super::worker_header::action("cancel-checkout-wait", "Cancel checkout wait", touch, s.worker_action.is_pending(), c)
+                .child(label("Cancel wait", META, c.secondary))
+                .on_press(move |s: &mut State| s.checkout_waits.retain(|(_, t, r)| t != &thread || r != &run)));
+        }
         return Some(super::worker_header::action("resume-worker", "Resume worker", touch, s.worker_action.is_pending(), c)
             .child(glyph(&icons::PLAY, 11., c.secondary).a11y_hidden())
             .child(label("Resume", META, c.secondary).a11y_hidden())

@@ -92,7 +92,7 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description: [
-      "Send each specialist or project bot its part once. Continue related work in its existing thread. Replies appear directly. Skip dispatch announcements and repeated answers.",
+      "Send each specialist or project bot its part once. Continue related work in its existing thread. Routed project results return to Tot for one combined reply. Specialist replies appear directly. Skip dispatch announcements and repeated answers.",
       "Honor direct requests by name, @name or /command. Mere mentions of a persona, app or topic are not assignments. Answer direct questions and questions about extensions, connections, settings or a persona's capabilities as Tot. Keep other bots’ transcripts private.",
       "Host <tot-act-as> hints: invoke means already delivered, stay silent. available lists options. create starts setup.",
       "List or get personas, read their threads, or route by expertise. Delete leaves routines and active work intact. Schedule only with consent via tot_routine using actAs.",
@@ -663,6 +663,9 @@ export class ActAs {
             voiceConfirmation: `I sent that to ${persona.name}.`,
           };
         });
+      if (mainHandoff) return delivery.then(receipt => isRecord(receipt) && receipt.delivered === true ? {
+        ...receipt, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
+      } : receipt);
       return delivery;
     }
     if (args.action === "get") return this.detail(args.id);

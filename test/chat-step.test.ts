@@ -17,6 +17,11 @@ test("the status line names the coordinator's current step from its recorded act
 
 test("project activity follows only the current run and distinguishes dispatch from a running worker", () => {
   const tool = { id: "1", runId: "r", type: "mcp_tool_call", toolName: "mcp__tot__delegate_task", status: "running", input: "private" };
+  const queued = { runId: "r", origin: "app_owned", completionDelivery: { state: "claimed", observedByRunId: null } };
+  const message = { runId: "r", type: "assistant_message" };
+  assert.equal(projectStep([message], "r", [queued]), "Worker result queued");
+  assert.equal(projectStep([message], "review", [queued]), "Waiting for first reply…");
+  assert.equal(projectStep([message], "r", [{ ...queued, completionDelivery: { state: "claimed", observedByRunId: "r" } }]), "Responding…");
   assert.equal(projectStep([tool], "new"), "Waiting for first reply…");
   assert.equal(projectStep([tool], "r"), "Starting a worker…");
   assert.equal(projectStep([{ ...tool, toolName: "t3_thread_send" }], "r"), "Updating a worker…");

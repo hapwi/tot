@@ -6641,9 +6641,12 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     s.catalog.project_bots[0].workers.clear();
     s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
         thread_id: "child".into(), title: "Saved worker".into(),
+        model: Some("gpt-6-astra".into()), driver_kind: Some("codex".into()), reasoning_label: Some("High".into()),
         ..Default::default()
     }]);
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "open-team");
     settle(&mut rt);
     press(&mut rt, "team-settled-toggle");
     settle(&mut rt);
@@ -6651,6 +6654,9 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     rt.state.next_read = f64::MAX;
     rt.poll = Some(poll);
     assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
+    settle(&mut rt);
+    assert!(find(&rt, "worker-model").is_some());
+    assert!(find(&rt, "worker-reasoning").is_some());
     pump(&mut rt, "worker reply", |s| s.messages.iter().any(|m| m.text == "Saved worker reply"));
     settle(&mut rt);
     assert!(find(&rt, "composer").is_none());
@@ -7760,4 +7766,51 @@ fn chat_find_reveals_loaded_matches_and_preserves_the_draft() {
     settle(&mut rt);
     assert!(!rt.state.chat_find.open);
     assert_eq!(rt.state.editor.text, "draft");
+}
+
+#[test]
+fn main_project_exchanges_expand_only_the_selected_report() {
+    let mut s = many_projects(10);
+    let names = ["Juniper Notes", "Atlas", "Mosaic", "Lighthouse", "Relay", "Orbit", "Field Guide", "Beacon", "Harbor", "Pocket Studio"];
+    let bots: Vec<_> = names.iter().enumerate().map(|(i,n)| json!({"name":n,"id":format!("p{i}"),"threadId":format!("t{i}"),"request":"Add ten new short stories and preserve existing files.","reply":"Created and verified ten new stories. The original eleven are unchanged."})).collect();
+    s.messages = serde_json::from_value(json!([{"id":"msg","role":"user","text":"10 more stories in each","projectHandoffs":bots},{"id":"response","role":"assistant","text":"All ten projects reported back. Each added ten stories."}])).unwrap();
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    assert!(find(&rt,"messaged/msg/p0").is_none());
+    press(&mut rt,"messaged/msg");
+    settle(&mut rt);
+    press(&mut rt,"messaged/msg/p0");
+    settle(&mut rt);
+    capture_surface(&mut rt,"exchange",1100,734);
+    assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Reported back to Tot")).count(), 1);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.starts_with("Created and verified"))));
+}
+
+#[test]
+fn bot_exchange_receipts_open_independently_around_tots_reply() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let bot = json!({"id":"project","name":"Field Notes","threadId":"bot-thread",
+        "request":"Check the index and verify each link.","reply":"All links are working."});
+    s.messages = serde_json::from_value(json!([
+        {"id":"ask","role":"user","text":"Can you check the index?","projectHandoffs":[bot]},
+        {"id":"sent","role":"assistant","text":"I asked Field Notes to check the index and verify each link."},
+        {"id":"answer","role":"assistant","text":"Field Notes verified all 24 links. The index is ready.","projectHandoffs":[bot]}
+    ])).unwrap();
+    let mut rt = Runtime::new(s, view, (980., 650.), Env::new(true,1.));
+    settle(&mut rt);
+    capture_surface(&mut rt, "bot-tags", 980, 650);
+    assert!(find(&rt,"messaged/ask").unwrap()[1] < find(&rt,"received/answer").unwrap()[1]);
+    press(&mut rt,"received/answer");
+    settle(&mut rt);
+    assert!(rt.state.expanded_messages.contains("received/answer"));
+    assert!(!rt.state.expanded_messages.contains("messaged/ask"));
+    press(&mut rt, "received/answer");
+    settle(&mut rt);
+    let [x, y, _, h] = rt.elements().into_iter().find(|e|
+        e.text.as_deref().is_some_and(|text| text.starts_with("Field Notes verified"))).unwrap().rect;
+    rt.pointer_move(x + 12., y + h / 2.);
+    rt.pointer_down(x + 12., y + h / 2.);
+    rt.pointer_up(x + 12., y + h / 2.);
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Project("project".into()));
 }

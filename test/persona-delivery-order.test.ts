@@ -54,6 +54,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   const recorded: string[] = [];
   const contexts = new Map<string, { records: readonly unknown[] }>();
   const visuals = new Map<string, unknown>();
+  const reports: string[] = [];
   const followThroughs: { runId: string; sourceWorkId?: string }[] = [];
   let loseAcceptance = false;
   let loseFactAcceptance = false;
@@ -111,7 +112,8 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
       ],
     }),
     nativeMcp: { bindPersonaBrowser() {}, worktreeCleanup: { attach() {} } },
-    personaTot: { followThrough: (input: { runId: string; sourceWorkId?: string }) => {
+    recover() {},
+    personaTot: { queueProjectResult: (_session: unknown, _work: string, report: { text: string }) => reports.push(report.text), followThrough: (input: { runId: string; sourceWorkId?: string }) => {
       followThroughs.push({ runId: input.runId, sourceWorkId: input.sourceWorkId });
     } },
     rpc: {
@@ -196,6 +198,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     recorded,
     contexts,
     visuals,
+    reports,
     followThroughs,
     childResults,
     mainSession,
@@ -837,6 +840,13 @@ test("internal replies and exact worker duplicates never replace a visible proje
   add("report", "repeated-final", "assistant", "The calendar account needs read access.", 6);
   await check();
   assert.equal(f.store.get(key)?.id, "first-report");
+  assert.equal(f.threads.projectReplyId(threadId), "prior-visible");
+  const routed = await f.threads.send(bot.id, "Check a new event.", "routed", "main", [], { fromTot: true });
+  f.projection.runs.push(nativeRun("main", threadId, "completed", { userMessageId: routed.messageId! }));
+  add("main", "answer-to-tot", "assistant", "I reported to Tot.", 7);
+  await check();
+  assert.equal(f.store.get(key)?.id, "answer-to-tot");
+  assert.equal(f.threads.projectReplyId(threadId), "prior-visible");
 });
 
 test("a direct project reply after a main-chat request stays in the project across restart", async (t) => {
@@ -887,6 +897,24 @@ test("automatic project follow-through posts the result without echoing its prog
 
 I checked all 18 workspaces.`],
   ]);
+});
+
+test("a project handoff from Tot relays the result without a second acknowledgement", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const request = await f.threads.send(bot.id, "Create a README.", "readme", "readme", [], { fromTot: true });
+  const run = nativeRun("readme-run", request.threadId!, "running", { userMessageId: request.messageId! });
+  f.projection.runs.push(run);
+  f.projection.turnItems.push({ id: "ack", runId: run.id, type: "assistant_message", text: "I'll create it." });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.deepEqual(f.recorded, []);
+  run.status = "completed";
+  f.projection.turnItems.push({ id: "result", runId: run.id, type: "assistant_message", text: "Created README.md." });
+  await check();
+  await check();
+  assert.deepEqual([...f.replies], []);
+  assert.deepEqual(f.reports, ["Created README.md."]);
 });
 
 test("a project bot relays identical commentary and final text once to Main", async (t) => {
@@ -1323,13 +1351,20 @@ test("composer worker evidence is scoped to live owned runs and cleared on recon
     lineage: { relationshipToParent: "subagent", parentThreadId },
   });
   assert.equal(f.threads.composerWorkers(coordinator), null);
-  const running = child("running", root);
+  const running = { ...child("running", root),
+    latestVisibleMessage: { role: "assistant", text: "Checking\n the README." } };
   const direct = child("research", coordinator);
   streams[0]!.emit({ kind: "snapshot", snapshot: { threads: [
     running, direct, child("nested", "running"), child("queued", root, "queued"),
     child("waiting", root, "waiting"), child("unconfirmed", root, "running", "calendar", null),
     child("wrong-project", root, "running", "shop"), child("other", "unregistered"),
   ] } });
+  const preview = () => f.threads.activitySnapshot().live?.find(w => w.threadId === "running")?.preview;
+  assert.equal(preview(), "Checking the README.");
+  streams[0]!.emit({ kind: "thread.updated", location: "active", thread: {
+    ...running, latestVisibleMessage: { role: "user", text: "Internal assignment" },
+  } });
+  assert.equal(preview(), undefined);
   assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId, rootThreadId }) => [threadId, rootThreadId]),
     [["running", root], ["research", coordinator], ["nested", root]]);
 
@@ -1640,9 +1675,13 @@ test("native project workers stay visible while the lead is idle and the shell r
   const roster = () => f.threads.activity(bot.id).workers;
   assert.equal(roster().length, 1);
   assert.equal(roster()[0]?.activeSubagentCount, 2);
+  const children = () => f.threads.activity(bot.id, worker.projectId).subagents?.[worker.id];
+  assert.deepEqual(children()?.map(child => child.threadId), ["design-helper", "second-helper"]);
+  assert.equal(f.threads.activity(bot.id, "shop").subagents, undefined);
   streams[0]!.emit({ kind: "thread.removed", location: "active", threadId: "second-helper" });
   streams[0]!.emit({ kind: "thread.updated", location: "active", thread: { ...helper, status: "completed", activeRunId: null } });
   assert.equal(roster()[0]?.activeSubagentCount, undefined);
+  assert.deepEqual(children()?.map(child => child.status), ["completed"]);
   streams[0]!.disconnect(new Error("Shell connection lost"));
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.threads.activity(bot.id).workers[0]?.threadId, worker.id);

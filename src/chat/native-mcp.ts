@@ -60,6 +60,7 @@ import { projectWorkerHapMode } from "./project-worker-hapmode.ts";
 import { defaultWorkerSelection } from "./requested-provider.ts";
 import {
   projectDelegateDescription,
+  projectDelegateNext,
   projectOrchestrationTool,
   projectOrchestrationTools,
   workerReferences,
@@ -1843,6 +1844,14 @@ export class NativeMcp {
             projectId: projection.thread.projectId,
             dispatch: `project-bot-delegate:${delegate ? value.taskId : value.runId}`,
           });
+        }
+        if (delegate && receipt.status === "running" && receipt.workState !== "result_available" && !receipt.next) {
+          const launch = {
+            ...receipt,
+            ...(replacedThread ? { replacesThreadId: replacedThread } : {}),
+            next: projectDelegateNext,
+          };
+          return { ...result, structuredContent: launch, content: [{ type: "text", text: JSON.stringify(launch) }] };
         }
       }
       if (replacedThread && !result.isError && isRecord(receipt))

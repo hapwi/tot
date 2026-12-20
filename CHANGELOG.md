@@ -5,7 +5,60 @@ Candidate: 2.30.2
 
 ### Added
 
+- Chat shows who Tot messaged and who replied. Open an exchange for details or click a highlighted participant name to visit their conversation.
+
+- A confirmed Grok command termination now clears its background activity, including previously recorded stops that could keep a shared project folder busy.
+
+- Provider details expand with aligned dividers and grouped model limits. Pinned meters have centered hover highlights. Project search and Add project share a stable dialog and show focus rings for keyboard navigation.
+
+- Usage groups the date range, token chart and model breakdown together. Activity stats adapt to the sidebar width.
+
+- Narrow Tot Dev windows keep the same collapsible Projects, running tasks, Finished list, token graph and Usage panel as wider windows.
+- Empty Personas now uses the Personas icon, with a centered New persona button and no zero count. Expanded tasks show updates directly, with yellow indicators for pauses and checkout waits.
+
+- Resuming work keeps the sidebar card open and the timer in place. Quick thread switches skip the loading flash.
+- Create a persona uses the same icon as Personas in the sidebar.
+- Running tasks have a full-width title above the project and spinner. Expand a task for its provider, model, reasoning effort and elapsed time. The highlight stays steady when you open or close a hovered task.
+- Worker cards flag questions and approvals and show a short update or pending request.
+- Tot Dev shows 28 days of token usage above Usage. Hover to see daily totals or click the graph for the model breakdown.
+- Finished uses the whole sidebar work area. Active cards return when it closes. The separate Activity menu and lanes view have been removed.
+- Desktop Resume waits for a busy checkout while the app stays open. Cancel wait leaves the thread paused. Worker errors and input requests appear in temporary notices.
+- Projects expands inline with search and add controls. Projects and Usage stay open when you switch conversations, and Finished sits above the footer.
+- Usage preloads provider limits and token totals. Expand a provider to see its subscription tier and reset times. The streak card includes lifetime active days and sessions.
+
+- Empty Chats now shows Tot and a single neutral Start a chat button.
+
+- During replies, hover over the model picker to see when changes take effect. Sending a message no longer adds a “For next turn” label.
+
+- Open **Messaged** in Main to see which projects Tot contacted and read their replies. Project unread dots now track replies to your direct messages.
+
 - Search folders or paste a path in Add project. Use the arrow keys and Enter to browse, then confirm the project name or start a blank project.
+- Finished opens and closes smoothly in Activity. Live rows keep their order and slide open to show the latest worker update. Closing a row restores your place unless you scrolled.
+- Worker threads have a compact desktop header with search, model details and the elapsed or final runtime.
+- Tot combines routed project reports into one follow-up. Project leads are instructed to delegate small edits as well as larger tasks.
+- Project reviews explain which reads count as evidence and which findings need correction.
+
+- Activity rows show the project icon and a preview of the worker’s latest visible reply.
+
+- When Tot hands off a request, routine project progress stays in the project thread and the result appears in Main.
+
+- Expanded Activity rows show elapsed time beside the worker model, including while you are in another chat.
+- Project bots and workers now recognize empty registered folders as valid destinations for requested new files without requiring Git.
+
+- Finished worker threads and expanded Activity rows show the provider, model and recorded reasoning level.
+
+- Choose a model or adjust reasoning while Tot replies. The new settings apply on the next turn in the same conversation.
+- Expanded Activity rows keep the task, worker details and controls together without repeating the title.
+
+- Opening the model picker retries provider discovery when the selected model was unavailable at startup.
+
+- Tot Dev groups finished worker threads across projects under **Finished** in Activity. Work that needs your attention appears first.
+
+- The Chrome Web Store button has a clearer background and outline in Extensions.
+
+- The model picker stays open while you adjust models and options. Click outside or press Escape to dismiss it. Access controls are no longer in the picker.
+
+- New Tot setups start with Full access for chat and inherited project work. Changing models keeps your saved access choice.
 
 - Project bots in Chats can follow up on useful answers without another @mention. They check for agreement, repeated questions and work already in progress before asking for another reply.
 
@@ -103,6 +156,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Project bots are prompted to end their turn after dispatching work. Project chat shows when a worker result is queued for review.
 - Latest update checks now look for newly published desktop builds directly on GitHub so a cached feed is less likely to show “Up to date” after a release.
 
 - New Git editing tasks use their own worktree even for small fixes, dependent work and local repositories with uncommitted changes.

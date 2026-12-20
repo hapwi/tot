@@ -186,7 +186,7 @@ pub(super) fn search(s: &mut State, tx: &mut Tx) {
 
 pub(crate) fn close(s: &mut State, tx: &mut Tx) {
     if let Some(key) = s.palette.return_focus.take() {
-        tx.focus_when_shown(key, true);
+        tx.focus_when_shown(key, tx.by_keys());
     }
     s.add_project.close();
     s.palette.open = false;
@@ -247,7 +247,7 @@ pub(super) fn trigger(c: &Colors, open_now: bool) -> El {
         .expanded(open_now).help(format!("Search workspace ({})", shortcut()))
         .focusable(true).press_on_return().cursor(Cursor::Pointer)
         .on_press_tx(|s: &mut State, tx| open(s, tx, Some("project-search")))
-        .size(28., 28.).center().radius(7.).hover_fill(c.hover).focus_fill(c.hover)
+        .size(28., 28.).center().radius(7.).hover_fill(c.hover)
         .child(glyph(&icons::SEARCH, 14., c.secondary))
 }
 
@@ -321,7 +321,7 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
             }
         }});
     let scrolled = s.palette.scrolled.clone();
-    let mut list = col().key(SCROLL).w_full().min_h(0.).shrink().max_h(296.)
+    let mut list = col().key(SCROLL).w_full().min_h(0.).shrink().grow(1.)
         .gap(1.).px(7.).scroll(ScrollSpec::default())
         .on_scroll_offset(move |pos| scrolled.set(pos.offset[1] > 0.));
     if rows.is_empty() {
@@ -366,7 +366,7 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
         .child(label("Add project", LABEL, c.text).grow(1.))
         .child(glyph(&icons::CHEVRON_RIGHT, 13., c.muted))
         .on_press_tx(add);
-    col().w_full().min_h(0.).shrink()
+    col().key("palette-search-pane").w_full().min_h(0.).shrink().grow(1.)
         .child(row().w_full().items_center().gap(10.).px(14.).py(6.)
             .child(glyph(&icons::SEARCH, 17., c.secondary)).child(query)
             .child(el().key("project-palette-close").role("button").label("Close workspace search")
@@ -375,7 +375,7 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
                 .center().radius(7.).hover_fill(c.hover).on_press_tx(close)
                 .child(glyph(&icons::CLEAR, 12., c.secondary))))
         .child(col().key(RESULTS).role("listbox").label("Projects and actions")
-            .min_h(0.).shrink()
+            .min_h(0.).shrink().grow(1.)
             .child(el().w_full().h(1.).fill(c.edge))
             .child(list.mt(6.).mb(6.))
             .child(col().w_full().px(7.).py(6.).border_sides([1., 0., 0., 0.], c.edge).child(add_row)))
@@ -402,10 +402,13 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], n
     let [top, right, bottom, left] = safe;
     let adding = s.add_project.open;
     let body = if adding { add_project::pane(s, c, narrow) } else { search_view(s, c, narrow) };
+    let body = body.instant_changes()
+        .transition(rune::Transition::offset(if adding { 10. } else { -10. }, 0.).combined(rune::Transition::opacity()))
+        .transition_motion(rune::Curve::tween(0.16, rune::Easing::EASE_OUT), rune::Anim::INSTANT);
     let dialog = floating_surface(
         col().key(DIALOG).role("dialog").label(if adding { "Add project" } else { "Search workspace" })
             .w((size.0 - left - right - 24.).clamp(0., 500.))
-            .max_h((size.1 - top - bottom - 24.).max(0.)).min_h(0.)
+            .h((size.1 - top - bottom - 24.).clamp(0., 452.)).min_h(0.).clip_rounded(14.)
             .modal_tx(true, close)
             .on_key_preview(|s: &mut State, ev, tx| {
                 if ev.is_command('k') && !ev.mods.shift && !ev.mods.alt {

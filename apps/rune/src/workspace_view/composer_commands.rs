@@ -266,7 +266,7 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
                         let c = &colors;
                         let choice = &choices[i];
                         let (name, glyph, shortcut) = match choice {
-                            Choice::Create => ("Create a persona", el().size(18., 18.).center().child(glyph(&icons::SPARK, 14., c.secondary)), "/actas".into()),
+                            Choice::Create => ("Create a persona", el().size(18., 18.).center().child(glyph(&icons::PERSONAS, 16., c.secondary)), "/actas".into()),
                             Choice::Address { to, command } => (to.name.as_str(), recipient_mark(s, to, 18., c), format!("/{command}")),
                         };
                         let key = choice.key();

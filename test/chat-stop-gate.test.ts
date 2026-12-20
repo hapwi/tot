@@ -322,6 +322,20 @@ for (const invalid of ["expired", "other environment"])
     assert.equal(discover.mock.callCount(), 1);
   });
 
+test("fresh model selection defaults to full access and respects a saved lower grant", async (t) => {
+  const f = fixture(t);
+  f.store.delete("chat-current-session");
+  t.mock.method(f.chat, "discover", async () => ({
+    environmentId: "tot",
+    providers: [{ instanceId: "provider", enabled: true, models: [{ slug: "old" }] }],
+  } as never));
+  const input = { providerId: "provider", modelId: "old" };
+  assert.equal((await f.chat.select(input)).runtimeMode, "full-access");
+  assert.equal(f.store.get("chat-access-ceiling"), "full-access");
+  await f.chat.select({ ...input, runtimeMode: "approval-required" }, { authorizeRuntimeMode: true });
+  assert.equal((await f.chat.select(input)).runtimeMode, "approval-required");
+});
+
 test("explicit authenticated access selection updates the ceiling while programmatic escalation stays gated", async (t) => {
   const f = fixture(t);
   f.store.set("chat-catalog", {

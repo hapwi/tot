@@ -1461,9 +1461,6 @@ impl DesktopSurfacesState {
                 Ok(MutationOutcome::WorkerModelSelected(model)) => {
                     self.settings_error = None;
                     self.settings_notice = None;
-                    if self.worker_model_picker_open && model.is_none() {
-                        self.close_composer_model_picker();
-                    }
                     if let Some(lm) = self.lead_model_data.as_mut() {
                         self.lead_model_load.cancel();
                         lm.worker_model = model;
@@ -1473,9 +1470,6 @@ impl DesktopSurfacesState {
                     }
                 }
                 Ok(MutationOutcome::LeadModelSelected(msg, selection)) => {
-                    self.lead_model_picker_open = false;
-                    self.composer_model_open = false;
-                    self.composer_model_search = TextEdit::new("");
                     self.composer_model_switching = false;
                     self.composer_model_error = None;
                     self.settings_notice = Some(msg);
@@ -2956,7 +2950,9 @@ impl DesktopSurfacesState {
     fn refresh_model_picker(&mut self) {
         if self.lead_model_load.is_pending() { return; }
         let refresh_catalog = self.client.scopes().can_write_settings
-            && self.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && lm.ready_providers().is_empty());
+            && self.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && (
+                lm.ready_providers().is_empty() || (lm.selection.is_some() && lm.current_model().is_none())
+            ));
         let client = self.client.clone();
         self.lead_model_load.request((), move |_| {
             if refresh_catalog {
@@ -2973,8 +2969,6 @@ impl DesktopSurfacesState {
         self.choose_lead_model(provider_id, model_id, label);
         if let Some(error) = &self.settings_error {
             self.composer_model_error = Some(error.clone());
-        } else if !self.lead_model_picker_open {
-            self.composer_model_open = false;
         }
     }
 
@@ -3021,22 +3015,6 @@ impl DesktopSurfacesState {
             let updated = client.write_lead_selection(&selection.provider_id, &selection.model_id, use_tot_t3,
                 Some(options), selection.runtime_mode.as_deref())?;
             Ok(MutationOutcome::LeadModelSelected(format!("{label} updated."), updated))
-        });
-    }
-
-    pub(crate) fn set_composer_access(&mut self, mode: &str) {
-        if self.mutation.is_pending() || self.lead_model_lock().is_some() { return; }
-        let Some(lm) = &self.lead_model_data else { return };
-        let Some((sel, _)) = lm.current_model() else { return };
-        if !lm.access_modes().iter().any(|(id, _)| *id == mode) { return; }
-        let sel = sel.clone();
-        let mode = mode.to_owned();
-        let native = lm.is_tot_t3();
-        self.composer_model_switching = true;
-        let client = self.client.clone();
-        self.mutation.request((), move |_| {
-            client.write_lead_selection(&sel.provider_id, &sel.model_id, native, Some(sel.options), Some(&mode))?;
-            Ok(MutationOutcome::ModelPreferencesUpdated)
         });
     }
 
@@ -3154,7 +3132,6 @@ impl DesktopSurfacesState {
             .as_ref()
             .is_some_and(|s| s.provider_id == provider_id && s.model_id == model_id)
         {
-            self.lead_model_picker_open = false;
             return;
         }
         let use_tot_t3 = lm.is_tot_t3();

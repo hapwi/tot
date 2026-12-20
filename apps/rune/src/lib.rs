@@ -193,6 +193,7 @@ struct TranscriptPosition {
 }
 
 struct TranscriptOpening {
+    loading_after: Option<std::time::Instant>,
     position: Option<TranscriptPosition>,
     expires: std::time::Instant,
     check_unread: bool,
@@ -204,6 +205,7 @@ impl TranscriptOpening {
     fn new(position: Option<TranscriptPosition>, check_unread: bool) -> Self {
         Self {
             position, check_unread,
+            loading_after: Some(std::time::Instant::now() + Duration::from_millis(180)),
             expires: std::time::Instant::now() + Duration::from_secs(8),
             cached: false, previewed: false,
         }
@@ -304,6 +306,18 @@ struct State {
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
+    preview_step: usize,
+    preview_next: f64,
+    insights: workspace_view::insights::Sidebar,
+    preview_demo: bool,
+    finished_open: bool,
+    feed_update: FeedUpdate,
+    feed_scroll: std::rc::Rc<std::cell::Cell<f32>>,
+    feed_return: std::rc::Rc<std::cell::Cell<Option<f32>>>,
+    activity_order: std::collections::HashMap<String, usize>,
+    preview_event: Option<String>,
+    feed_menu: Option<(String, rune::PointerPress)>,
+    demo_overrides: std::collections::HashMap<usize, (usize, &'static str)>,
     show_flight_inspector: bool,
     show_personas: bool,
     /// Chats (group rooms) own the main pane.
@@ -322,11 +336,15 @@ struct State {
     terminals_menu: workspace_view::terminals_menu::TerminalsMenu,
     stash: workspace_view::composer_stash::Stash,
     turn_control: workspace_view::turn_control::Control,
-    worker_action: Latest<Result<Option<Page>, String>>,
+    worker_action: Latest<Result<(Option<Page>, host::WorkerControl), String>>,
+    worker_target: Option<(String, String, String)>,
+    checkout_waits: std::collections::VecDeque<(String, String, String)>,
+    next_checkout: f64,
     attention: in_flight::Attention,
-    project_model_save: Latest<(String, bool, Result<Option<host::ProjectModel>, String>)>,
+    project_model_save: Latest<(String, Result<Option<host::ProjectModel>, String>)>,
     confirm_delete_worker: Option<String>,
-    worker_action_error: Option<String>,
+    worker_notice: Option<WorkerNotice>,
+    seen_requests: Vec<decisions::DecisionId>,
     media: workspace_view::chat_media::Media,
     reply_drafts: HashMap<Page, workspace_view::message_actions::Reply>,
     message_actions: Option<(Page,String)>,
@@ -723,8 +741,32 @@ impl State {
             Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
             _ => None,
         };
+        // A host returns finished workers for the requested project only. Refresh other
+        // histories when their worker inventory or project activity changes.
+        let history = (!self.embedded && development_directory().is_some()).then(|| {
+            self.catalog.project_bots.iter().map(|p| {
+                (p.id.clone(), (p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
+                    p.workers.iter().map(|w| w.thread_id.clone()).collect::<Vec<_>>()))
+            }).collect::<std::collections::HashMap<_, _>>()
+        });
         self.refresh.request(move || {
-            let catalog = host.catalog(false, settled_project.as_deref())?;
+            let mut catalog = host.catalog(false, settled_project.as_deref())?;
+            if let Some(history) = history && catalog.activity_workers_current == Some(true) {
+                for project in &mut catalog.project_bots {
+                    if project.settled_workers.is_some() || project.thread_id.is_none() { continue; }
+                    if history.get(&project.id).is_some_and(|(root, activity, loaded, ids)| {
+                        *loaded && *activity == project.last_activity_at_ms && root == &project.thread_id &&
+                            ids.iter().all(|id| project.workers.iter().any(|w| &w.thread_id == id))
+                    }) { continue; }
+                    if let Ok(snapshot) = host.catalog(false, Some(&project.id))
+                        && snapshot.environment_id == catalog.environment_id
+                        && let Some(found) = snapshot.project_bots.into_iter().find(|p|
+                            p.id == project.id && p.thread_id == project.thread_id && p.project_id == project.project_id)
+                    {
+                        project.settled_workers = found.settled_workers;
+                    }
+                }
+            }
             if let Some(cache) = cache
                 && let Ok(text) = serde_json::to_string(&catalog)
             {
@@ -1145,6 +1187,10 @@ impl State {
                 let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
+                if !self.embedded && development_directory().is_some() {
+                    if !same_environment { self.checkout_waits.clear(); self.worker_notice = None; self.seen_requests.clear(); self.insights = Default::default(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
+                    workspace_view::update_activity_order(self);
+                }
                 self.initialize_read_receipts();
                 if changed_environment || self.target() != previous_target {
                     self.unread_visit = None;
@@ -1273,27 +1319,32 @@ impl State {
             self.wake.as_ref(),
         )
     }
+    fn waiting_for_checkout(&self, thread: &str, run: &str) -> bool {
+        self.checkout_waits.iter().any(|(env, id, source)| self.catalog.environment_id.as_ref() == Some(env)
+            && id == thread && source == run)
+    }
     pub(crate) fn control_worker_thread(
         &mut self, action: &'static str, environment: String, thread_id: String, run_id: String,
     ) {
         if self.worker_action.is_pending() || !self.can_operate { return; }
-        self.worker_action_error = None;
+        if !self.waiting_for_checkout(&thread_id, &run_id) { self.worker_notice = None; }
+        self.worker_target = Some((environment.clone(), thread_id.clone(), run_id.clone()));
         self.confirm_delete_worker = None;
         if let Some(wake) = &self.wake {
             self.worker_action.set_waker(wake.clone());
         }
         let host = self.host.clone();
         self.worker_action.request((), move |_| {
-            host.control_project_worker(action, &environment, &thread_id, &run_id)?;
-            Ok(None)
+            host.control_project_worker(action, &environment, &thread_id, &run_id).map(|result| (None, result))
         });
     }
     pub(crate) fn dismiss_worker_thread(&mut self, project_id: String, thread_id: String) {
         if self.worker_action.is_pending() || !self.can_operate {
             return;
         }
-        self.worker_action_error = None;
+        self.worker_notice = None;
         self.confirm_delete_worker = None;
+        self.worker_target = None;
         let navigate_to = match &self.page {
             Page::Worker { thread, .. } if thread == &thread_id => Some(Page::Project(project_id)),
             _ => None,
@@ -1304,7 +1355,7 @@ impl State {
         let host = self.host.clone();
         self.worker_action.request((), move |_| {
             host.dismiss_worker(&thread_id)?;
-            Ok(navigate_to)
+            Ok((navigate_to, host::WorkerControl::Accepted))
         });
     }
     fn open(&mut self, page: Page) {
@@ -2132,6 +2183,7 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.feed_menu.take().is_some() { return true; }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
         host_quit::request(s, tx);
         return true;
@@ -2248,6 +2300,56 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     true
 }
+struct WorkerNotice {
+    text: String,
+    expires: f64,
+    request: Option<(decisions::DecisionId, Page)>,
+}
+
+#[derive(Default)]
+struct FeedUpdate {
+    run: Option<String>,
+    read: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
+    key: String,
+    text: Option<String>,
+    next: f64,
+}
+
+impl FeedUpdate {
+    fn poll(&mut self, worker: &host::Worker, host: &Host, now: f64, wake: Option<rune::Waker>) -> bool {
+        let run = worker.run.exact_run_id();
+        if self.key != worker.thread_id || self.run.as_deref() != run {
+            self.read.cancel();
+            self.key.clone_from(&worker.thread_id);
+            self.run = run.map(str::to_owned);
+            self.text = None;
+            self.next = 0.;
+        }
+        let mut changed = false;
+        if let Some(result) = self.read.take(|| Err(HistoryError::BackendUnavailable)) {
+            let text = result.ok().and_then(|page| Self::latest(&page.messages, worker.run.exact_run_id()));
+            changed = self.text != text;
+            self.text = text;
+        }
+        if !self.read.is_pending() && now >= self.next {
+            let (host, thread) = (host.clone(), worker.thread_id.clone());
+            self.read.request_async(async move {
+                host.read_thread(&thread, false, None, None, None, true).await
+            }, wake);
+            self.next = now + 2.;
+        }
+        changed
+    }
+
+    fn latest(rows: &[crate::transcript::Message], run: Option<&str>) -> Option<String> {
+        let run = run?;
+        let message = rows.iter().rev().find(|m| m.role == "assistant"
+            && m.run_id.as_deref() == Some(run) && !m.text.trim().is_empty())?;
+        let text = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(text.chars().take(600).collect())
+    }
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.appearance.take_font_change() {
         let (ui, mono) = desktop_families(s.surfaces.appearance.uses_inter());
@@ -2482,21 +2584,47 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= workspace_view::composer_stash::poll(s);
     changed |= workspace_view::turn_control::poll(s, now);
     if let Some(result) = s.worker_action.take() {
+        let target = s.worker_target.as_ref();
+        s.checkout_waits.retain(|wait| Some(wait) != target);
         match result {
-            Ok(Some(page)) => {
-                s.worker_action_error = None;
-                s.open(page);
-                s.refresh_catalog();
+            Ok((_, host::WorkerControl::Waiting)) => {
+                if let Some(target) = target { s.checkout_waits.push_back(target.clone()); }
+                s.next_checkout = now + 2.;
             }
-            Ok(None) => {
-                s.worker_action_error = None;
+            Ok((page, host::WorkerControl::Accepted)) => {
+                if let Some(page) = page { s.open(page); }
                 s.refresh_catalog();
             }
             Err(err) => {
-                s.worker_action_error = Some(err);
+                let project = target.and_then(|(_, thread, _)| s.catalog.project_bots.iter()
+                    .find(|p| p.workers.iter().any(|w| &w.thread_id == thread)));
+                let reason = if err.contains("on hold") { "This request is on hold." }
+                    else if err.contains("pending decision") { "Answer the pending request first." }
+                    else if err.contains("another run") || err.contains("completed") { "The run changed. Refreshing its status." }
+                    else if err.contains("unavailable") { "The worker is unavailable. Try again shortly." }
+                    else { "Couldn’t update this worker. Check the thread." };
+                s.worker_notice = Some(WorkerNotice {
+                    text: project.map_or_else(|| reason.to_owned(), |p| format!("{} · {reason}", p.name)),
+                    expires: now + 7., request: None,
+                });
+                s.refresh_catalog();
             }
         }
         changed = true;
+    }
+    if !s.checkout_waits.is_empty() {
+        tx.wake_after(Duration::from_secs(1));
+        if now >= s.next_checkout && !s.worker_action.is_pending() && s.catalog_error.is_none()
+            && s.catalog.activity_workers_current != Some(false) {
+            s.checkout_waits.retain(|(env, thread, run)| s.can_operate
+                && s.catalog.environment_id.as_ref() == Some(env)
+                && s.catalog.project_bots.iter().flat_map(|p| &p.workers).any(|w|
+                    w.thread_id == *thread && w.run.exact_run_id() == Some(run.as_str()) && w.run.paused));
+            if let Some((env, thread, run)) = s.checkout_waits.front().cloned() {
+                s.control_worker_thread("resume", env, thread, run);
+            }
+            changed = true;
+        }
     }
     changed |= s.changes_menu.poll();
     changed |= s.add_project.poll();
@@ -2510,7 +2638,30 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.quit();
         return true;
     }
-    changed |= s.decisions.poll(&s.catalog);
+    let decisions_changed = s.decisions.poll(&s.catalog);
+    changed |= decisions_changed;
+    if decisions_changed && !s.embedded {
+        let mut pending = Vec::new();
+        for p in &s.catalog.project_bots {
+            for w in &p.workers {
+                let Some(card) = s.decisions.pending_for_thread(&w.thread_id) else { continue };
+                pending.push(card.id.clone());
+                if !s.seen_requests.contains(&card.id) && s.worker_notice.as_ref().is_none_or(|n| n.request.is_some()) {
+                    s.worker_notice = Some(WorkerNotice {
+                        text: format!("{} · {}", p.name, card.badge_label()), expires: now + 8.,
+                        request: Some((card.id.clone(), Page::Worker { project: p.id.clone(), thread: w.thread_id.clone() })),
+                    });
+                }
+            }
+        }
+        s.seen_requests = pending;
+    }
+    if let Some(notice) = &s.worker_notice {
+        if now >= notice.expires || notice.request.as_ref().is_some_and(|(id, _)| !s.seen_requests.contains(id)) {
+            s.worker_notice = None;
+            changed = true;
+        } else { tx.wake_after(Duration::from_secs_f64(notice.expires - now)); }
+    }
     if let Some(target) = &s.update_decision_focus {
         if !matches!(s.target(), History::Thread(thread) | History::OwnedWorker { thread, .. }
             if thread == target.thread_id)
@@ -2891,6 +3042,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.place_unread_divider();
     }
     let landed = s.land_transcript(tx);
+    if let Some(opening) = &mut s.transcript_opening
+        && let Some(deadline) = opening.loading_after {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            opening.loading_after = None;
+            changed = true;
+        } else {
+            tx.wake_after(remaining);
+        }
+    }
     changed |= landed;
     if landed || (unread_inputs_changed && changed) {
         tx.wake_after(Duration::from_millis(16));
@@ -2901,12 +3062,27 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.prefetch_history();
     }
     s.warm_recent_project();
-    let ticking = s.catalog.project_bots.iter().any(|c| {
+    let expanded_worker = (!s.rail_hidden && !s.preview_demo)
+        .then_some(s.preview_event.as_deref()).flatten();
+    let selected = expanded_worker.filter(|_| s.window_actions.visible && s.catalog_error.is_none())
+        .and_then(|key| s.catalog.project_bots.iter().flat_map(|p| &p.workers)
+            .find(|w| w.thread_id == key));
+    if let Some(worker) = selected.filter(|_| s.catalog.activity_workers_current != Some(false)) {
+        changed |= s.feed_update.poll(worker, &s.host, now, s.wake.clone());
+    } else {
+        // Stop reading immediately, but retain the visible text during the closing slide.
+        s.feed_update.read.cancel();
+    }
+    let ticking = (s.preview_demo && s.preview_event.is_some() && !s.rail_hidden && s.insights.home())
+        || s.catalog.project_bots.iter().any(|c| {
         let visible = s.flight_activity_shown() || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
             Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
         };
-        visible && c.workers.iter().any(|w| w.run.timing.as_ref().is_some_and(host::Timing::is_live))
+        c.workers.iter().any(|w| {
+            w.run.timing.as_ref().is_some_and(host::Timing::is_live)
+                && (visible || expanded_worker.is_some_and(|key| key == w.thread_id))
+        })
     });
     if ticking && now >= s.next_timer_tick {
         s.next_timer_tick = now + 1.;
@@ -2991,6 +3167,26 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if s.surfaces.is_waiting_for_pairing() {
         next_wake = next_wake.min(Duration::from_secs(1));
+    }
+    if !s.embedded && !s.rail_hidden && development_directory().is_some() {
+        changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces);
+    }
+    if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()
+        && development_directory().is_some() {
+        if now >= s.preview_next {
+            if s.preview_next > 0. {
+                s.preview_step = (s.preview_step + 1).min(8);
+                for (phase, status) in s.demo_overrides.values_mut() {
+                    if *status == "Working" {
+                        *phase += 1;
+                        if *phase >= 3 { *status = "Finished"; }
+                    }
+                }
+                changed = true;
+            }
+            s.preview_next = now + 4.0;
+        }
+        next_wake = next_wake.min(Duration::from_secs_f64(s.preview_next - now));
     }
     tx.wake_after(next_wake);
     changed
@@ -3265,6 +3461,18 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
+            preview_step: 0,
+            preview_next: 0.,
+            finished_open: false,
+            feed_update: Default::default(),
+            feed_scroll: Default::default(),
+            feed_return: Default::default(),
+            activity_order: Default::default(),
+            insights: Default::default(),
+            preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
+            preview_event: None,
+            feed_menu: None,
+            demo_overrides: Default::default(),
             show_flight_inspector: false,
             show_personas: false,
             show_groups: false,
@@ -3281,10 +3489,14 @@ impl State {
             stash: Default::default(),
             turn_control: Default::default(),
             worker_action: Latest::default(),
+            worker_target: None,
+            checkout_waits: Default::default(),
+            next_checkout: 0.,
             attention: Default::default(),
             project_model_save: Latest::default(),
             confirm_delete_worker: None,
-            worker_action_error: None,
+            worker_notice: None,
+            seen_requests: Vec::new(),
             media: Default::default(),
             reply_drafts: HashMap::new(),
             message_actions: None,

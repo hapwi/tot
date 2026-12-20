@@ -181,6 +181,7 @@ const writes: Record<string, string> = {
 const reads = new Set([
   "/api/terminals",
   "/api/usage/limits",
+  "/api/usage/sidebar",
   "/api/host-links",
   "/api/fleet",
   "/api/fleet/events",

@@ -18,6 +18,7 @@ import {
 } from "./shared/usage-limits.ts";
 import { stashFile } from "./chat/stash-files.ts";
 import { WorkbenchSimulator } from "./chat/workbench-simulator.ts";
+import { sidebarUsageReader } from "./chat/sidebar-usage.ts";
 import { readUsageConfig } from "./chat/usage.ts";
 import { usageLimits } from "./shared/usage.ts";
 import { keepIdleConnections } from "./http-keepalive.ts";
@@ -334,6 +335,7 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const readSidebarUsage = sidebarUsageReader(chatProvider);
 const workbenchSimulator = new WorkbenchSimulator(chatProvider.rpc, () => chatProvider.session()?.threadId);
 const hostLinks = new TotHostLinks(store, () => publicOrigin);
 const hostFleet = new TotHostFleet(chatProvider);
@@ -2890,13 +2892,7 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await chatProvider.discover());
       if (url.pathname === "/api/chat/selection") {
         const selected = await chatProvider.select(
-          selectionInput({
-            ...input,
-            runtimeMode:
-              input.runtimeMode ??
-              chatProvider.session()?.selection.runtimeMode ??
-              store.get("chat-access-ceiling", "approval-required"),
-          }),
+          selectionInput(input),
           { authorizeRuntimeMode: Object.hasOwn(input, "runtimeMode") },
         );
         if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {
@@ -3445,6 +3441,11 @@ const server = createServer(async (req, res) => {
         canStop: deviceControls,
       });
     }
+    if (url.pathname === "/api/usage/sidebar" && req.method === "GET") {
+      if (!deviceControls) return json(res, 403, { error: "Provider usage requires full control access." });
+      res.setHeader("Cache-Control", "private, no-store");
+      return json(res, 200, await readSidebarUsage());
+    }
     if (url.pathname === "/api/usage/limits") {
       if (!deviceControls)
         return json(res, 403, { error: "Provider account limits require full control access." });
@@ -3906,7 +3907,7 @@ const server = createServer(async (req, res) => {
             pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId,
-            latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
+            latestReplyId: threadId ? personaThreads.projectReplyId(threadId) : null,
             ...personaThreads.activity(bot.id, bot.projectId, snapshot),
             ...(environment && settledProject === bot.id
               ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }

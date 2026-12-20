@@ -319,8 +319,10 @@ fn store_button<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &Th
             b.new_tab(STORE);
         }
     })
-    .gap(5.)
-    .child(icon(&crate::hugeicons::ARROW_UP_RIGHT, 13.).color(c.secondary))
+    .min_h(32.).px(12.).gap(6.)
+    .fill(c.text.alpha(0.09)).border_gradient(1., c.text.alpha(0.22), c.text.alpha(0.12))
+    .hover_fill(c.text.alpha(0.15))
+    .child(icon(&crate::hugeicons::ARROW_UP_RIGHT, 14.).color(c.secondary))
     .help("Browse the Chrome Web Store in a new tab")
 }
 
@@ -328,7 +330,7 @@ fn empty<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColo
     col().w_full().items_center().gap(10.).py(14.)
         .child(icon(&PUZZLE, 28.).color(c.secondary))
         .child(text("No extensions yet").font(SECTION_TITLE).color(c.text))
-        .child(store_button(b, get, c).fill(c.hover))
+        .child(store_button(b, get, c))
 }
 
 fn menu<S: 'static>(b: &Browser, get: fn(&mut S) -> &mut Browser, c: &ThemeColors) -> El {

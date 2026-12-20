@@ -136,6 +136,85 @@ impl DesktopSurfacesState {
             self.usage.as_ref().is_some_and(|u| u.accounts.iter().any(|a| a.id == instance))
     }
 
+    pub(crate) fn load_rail_limits(&mut self, manual: bool) {
+        if !self.scopes().can_manage_limits { return; }
+        if !self.providers_load.is_pending() { self.request_providers_load(); }
+        if !self.usage_load.is_pending() { self.request_usage_load(); }
+        self.trigger_usage_refresh(manual);
+    }
+
+    pub(crate) fn rail_limits<S: 'static>(&self, expanded: Option<&str>,
+        toggle: fn(&mut S, Option<String>), write: fn(&mut S) -> &mut Self, c: &ThemeColors) -> Option<El> {
+        if !self.scopes().can_manage_limits { return None; }
+        let now = crate::work_area_project::models::now_secs();
+        let accounts = self.usage.as_ref().map_or(&[][..], |u| u.accounts.as_slice());
+        let motion = rune::Spring::smooth(0.3, 0.);
+        let mut list = col().w_full().px(6.).py(5.).label("Provider limits").frame_motion(motion);
+        let mut entries = Vec::new();
+        if let Some(data) = &self.providers_data {
+            for provider in data.providers.iter().filter(|p| p.enabled) {
+                entries.push((&provider.instance_id, &provider.driver, &provider.name));
+            }
+        } else {
+            entries.extend(accounts.iter().map(|a| (&a.id, &a.provider, &a.label)));
+        }
+        if entries.is_empty() {
+            let status = if self.providers_load.is_pending() { "Reading limits…" }
+                else if self.providers_data.as_ref().is_some_and(|d| d.available) { "No providers enabled" }
+                else { "Limits unavailable" };
+            list = list.child(txt(status, META, c.muted).px(5.));
+        }
+        for (index, (id, driver, name)) in entries.into_iter().enumerate() {
+            let mut entry = col().key(format!("limit-entry-{id}")).w_full().frame_motion(motion);
+            if index > 0 {
+                entry = entry.child(el().w_full().px(5.).child(el().w_full().h(1.).fill(c.text.alpha(0.13))));
+            }
+            let account = accounts.iter().find(|a| &a.id == id);
+            let open = expanded == Some(id.as_str());
+            let mut line = row().key(format!("limit-{id}")).instant_changes().instant_entrances().w_full().h(35.).px(5.).gap(6.).items_center()
+                .child(el().size(15., 15.).center().children(super::ui::provider_brand_mark(driver, 15., c)))
+                .child(txt(if name.is_empty() { driver } else { name }, LABEL, c.text).shrink().min_w(0.).truncate());
+            if let Some(account) = account {
+                let visible = open || self.usage_pinned.contains(id);
+                line = line.child(el().size(20., 20.).children(visible.then(|| usage_pin(self, account, write, c, true))));
+            }
+            line = line.child(el().grow(1.));
+            if let Some((left, window, reset)) = account.and_then(|a| tightest_window(a, now)) {
+                let stale = self.usage_read_failed || account.is_some_and(|a| a.stale);
+                let tone = if stale { c.muted } else { super::ui::usage_tone(left, c) };
+                let hint = reset.map_or_else(|| window.to_owned(), |v| format!("{window} · {}", reset_label(v)));
+                if !open { line = line.help(hint); }
+                line = line.child(super::ui::meter_arc(left, 14., 2., tone, c))
+                    .child(txt(&format!("{left:.0}% {}", if stale { "last known" } else { "left" }), META_ON, tone));
+            } else {
+                let reason = self.usage.as_ref().and_then(|u| u.notices.iter().find(|n|
+                    n.provider.as_ref() == Some(driver) && n.label.as_ref().is_none_or(|l| l == name)))
+                    .and_then(|n| n.message.as_deref()).unwrap_or("No limit data reported");
+                line = line.help(reason).child(txt("No data", META, c.muted));
+            }
+            if let Some(account) = account {
+                let next = (!open).then(|| id.clone());
+                line = line.radius(6.).hover_fill(c.hover).cursor(Cursor::Pointer).role("button")
+                    .label(format!("{name} limit details")).focusable(true).press_on_return()
+                    .on_press(move |root: &mut S| toggle(root, next.clone()));
+                let drawer = col().key(format!("limit-details-{id}")).w_full().min_h(0.)
+                    .clip_rounded(0.).frame_motion(motion)
+                    .child(usage_account_card(self, account, write, c, self.usage_action.is_pending(), true));
+                entry = entry.child(line.expanded(open))
+                    .child(if open { drawer } else { drawer.h(0.).inert().a11y_hidden() });
+            } else {
+                entry = entry.child(line);
+            }
+            list = list.child(entry);
+        }
+        if let Some(error) = self.usage_error.as_deref() {
+            list = list.child(txt(error, META, c.error).w_full().wrap());
+        } else if let Some(note) = self.usage_notice.as_deref() {
+            list = list.child(txt(note, META, c.secondary).w_full().wrap());
+        }
+        Some(list)
+    }
+
     pub(crate) fn pinned_usage_meters(&self) -> Vec<PinnedMeter<'_>> {
         let now = crate::work_area_project::models::now_secs();
         self.usage_pinned.iter().filter_map(|id| {
@@ -474,6 +553,7 @@ pub fn usage_view<S: 'static>(
                             write,
                             c,
                             refreshing,
+                            false,
                         ));
                     }
                 }
@@ -596,32 +676,79 @@ fn account_windows(mut card: El, account: &UsageAccount, c: &ThemeColors) -> El 
     card
 }
 
+fn usage_pin<S: 'static>(
+    s: &DesktopSurfacesState,
+    account: &UsageAccount,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    compact: bool,
+) -> El {
+    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
+    let pin_id = account.id.clone();
+    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
+    let pin = el().key(format!("usage-pin-{}", account.id)).center().continuous_corners();
+    if compact {
+        pin.size(20., 20.).radius(5.).hover_fill(c.text.alpha(0.09))
+    } else {
+        inset_control(pin.size(32., 32.).radius(8.), pinned, false, c)
+    }
+        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
+        .child(icon(&crate::hugeicons::PIN, if compact { 12. } else { 15. }).color(if compact && pinned { c.text } else if pinned { c.action } else { c.secondary }))
+        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id))
+}
+
 fn usage_account_card<S: 'static>(
     s: &DesktopSurfacesState,
     account: &UsageAccount,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
     busy: bool,
+    compact: bool,
 ) -> El {
-    let (mut header, last_known) = account_header(s, account, c);
-    let pinned = s.usage_pinned.iter().any(|id| id == &account.id);
-    let pin_id = account.id.clone();
-    let pin_label = if pinned { format!("Unpin {} from the top bar", account.label) } else { format!("Pin {} to the top bar", account.label) };
-    let pin = inset_control(el().key(format!("usage-pin-{}", account.id)).size(32., 32.).center().radius(8.).continuous_corners(),
-        pinned, false, c)
-        .role("button").label(&pin_label).help(&pin_label).checked(pinned).focusable(true).cursor(Cursor::Pointer)
-        .child(icon(&crate::hugeicons::PIN, 15.).color(if pinned { c.action } else { c.secondary }))
-        .on_press(move |root: &mut S| write(root).toggle_usage_pin(&pin_id));
-    header = header.child(pin);
-
-    let mut card = col()
-        .key(format!("usage-account-{}", account.id))
-        .w_full()
-        .padding(16.)
-        .gap(14.)
-        .child(header);
-
-    card = account_windows(card, account, c);
+    let card = col().key(format!("usage-account-{}", account.id)).w_full();
+    let (mut card, last_known) = if compact {
+        let mut details = card.pl(26.).pr(6.).pt(2.).pb(11.).gap(7.).instant_changes().instant_entrances();
+        let plan = account.plan.as_deref().unwrap_or("").trim();
+        let tier = plan.strip_prefix("ChatGPT ").unwrap_or(plan);
+        let tier = tier.strip_suffix(" Subscription").unwrap_or(tier);
+        if !tier.is_empty() && !tier.eq_ignore_ascii_case("account")
+            && !tier.eq_ignore_ascii_case(&format!("{} account", account.label))
+            && !tier.eq_ignore_ascii_case(&account.label)
+        {
+            details = details.child(txt(tier, META_ON, c.secondary).help(plan).w_full().truncate());
+        }
+        let now = crate::work_area_project::models::now_secs();
+        let mut groups: Vec<(&str, Vec<_>)> = Vec::new();
+        for window in &account.windows {
+            let (family, label) = window.label.split_once(" · ").unwrap_or(("", &window.label));
+            if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == family) {
+                rows.push((label, window));
+            } else {
+                groups.push((family, vec![(label, window)]));
+            }
+        }
+        for (i, (family, windows)) in groups.into_iter().enumerate() {
+            if i > 0 { details = details.child(el().w_full().h(1.).fill(c.edge_soft)); }
+            if !family.is_empty() {
+                details = details.child(txt(family, META_ON, c.text).w_full().truncate());
+            }
+            for (label, window) in windows {
+                let reset = match reset_in(window.resets_at.as_deref(), now) {
+                    Some(t) if t > 0 => reset_label(t),
+                    Some(_) => "Awaiting update".into(),
+                    None => "Reset unknown".into(),
+                };
+                details = details.child(row().w_full().gap(6.).items_center()
+                    .child(txt(label, META, c.secondary).grow(1.).min_w(0.).truncate())
+                    .child(txt(&reset, META, c.muted).max_lines(1)));
+            }
+        }
+        (details, account.stale || s.usage_read_failed)
+    } else {
+        let (header, stale) = account_header(s, account, c);
+        let header = header.child(usage_pin(s, account, write, c, false));
+        (account_windows(card.padding(16.).gap(14.).child(header), account, c), stale)
+    };
 
     if let (Some(credits), Some(credit_id)) = (account.credits, account.credit_id.as_ref())
         && !last_known
@@ -686,7 +813,7 @@ fn usage_account_card<S: 'static>(
         }
     }
 
-    card_box(card, c, 12.)
+    if compact { card } else { card_box(card, c, 12.) }
 }
 
 #[cfg(test)]

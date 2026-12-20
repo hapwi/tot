@@ -1,0 +1,378 @@
+use super::*;
+use crate::{Host, worker_history::ForegroundRead};
+use serde::Deserialize;
+
+#[derive(Default, PartialEq)]
+pub(crate) enum Panel {
+    #[default]
+    Home,
+    Stats,
+}
+
+#[derive(Default)]
+pub(crate) struct Sidebar {
+    pub(crate) panel: Panel,
+    limit: Option<String>,
+    pub(super) projects_open: bool,
+    next_limits: f64,
+    range: usize,
+    read: ForegroundRead<Result<Usage, String>>,
+    data: Option<Usage>,
+    failed: bool,
+    next: f64,
+    tick: u64,
+    demo_started: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Usage {
+    days: Vec<Day>,
+    ranges: [Range; 3],
+    streak: usize,
+    best: usize,
+    active: usize,
+    sessions: usize,
+    first: Option<String>,
+    readable: bool,
+    refreshing: bool,
+    partial: bool,
+}
+#[derive(Deserialize)]
+struct Day {
+    day: String,
+    tokens: u64,
+}
+#[derive(Deserialize)]
+struct Range {
+    tokens: u64,
+    models: Vec<Model>,
+    trend: Vec<Period>,
+}
+#[derive(Deserialize)]
+struct Period {
+    day: String,
+    until: String,
+    tokens: u64,
+}
+#[derive(Deserialize)]
+struct Model {
+    model: String,
+    provider: String,
+    tokens: u64,
+}
+
+impl Sidebar {
+    pub(crate) fn home(&self) -> bool {
+        self.panel == Panel::Home
+    }
+    pub(super) fn open_usage(&mut self, surfaces: &mut desktop_surfaces::DesktopSurfacesState) {
+        if self.panel != Panel::Stats {
+            self.panel = Panel::Stats;
+            surfaces.pending_credit_redeem = None;
+        }
+    }
+    pub(crate) fn poll(
+        &mut self,
+        host: &Host,
+        now: f64,
+        wake: Option<rune::Waker>,
+        surfaces: &mut desktop_surfaces::DesktopSurfacesState,
+    ) -> bool {
+        if self.next_limits == 0. || (self.panel == Panel::Stats && now >= self.next_limits) {
+            surfaces.load_rail_limits(false);
+            self.next_limits = now + 60.;
+        }
+        let mut changed = false;
+        self.tick = now as u64;
+        self.demo_started.get_or_insert(self.tick);
+        if let Some(result) = self.read.take(|| Err(String::new())) {
+            self.failed = result.is_err();
+            if let Ok(data) = result
+                && (data.readable || !data.refreshing || self.data.is_none())
+            {
+                self.data = Some(data);
+            }
+            self.next = now + if self.data.as_ref().is_some_and(|d| d.refreshing) { 6. } else { 65. };
+            changed = true;
+        }
+        if now >= self.next && !self.read.is_pending() {
+            let host = host.clone();
+            self.read.request(move || host.sidebar_usage(), wake);
+        }
+        changed
+    }
+}
+
+pub(super) fn card(node: El, c: &Colors) -> El {
+    node.radius(13.).continuous_corners().fill(c.panel.mix(c.active, 0.32)).border_gradient(
+        1.,
+        c.edge_top,
+        c.edge_soft,
+    )
+}
+
+fn count(n: u64) -> String {
+    for (unit, suffix) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
+        if n >= unit {
+            return format!("{:.2}{suffix}", n as f64 / unit as f64);
+        }
+    }
+    n.to_string()
+}
+
+pub(super) fn mint(c: &Colors) -> Color {
+    if c.dark { Color { r: 0.32, g: 0.76, b: 0.55, a: 1. } } else { Color { r: 0.05, g: 0.49, b: 0.34, a: 1. } }
+}
+
+fn metric(name: &str, value: &str, c: &Colors) -> El {
+    col().w(0.).grow(1.).gap(3.).child(label(name, META, c.secondary)).child(label(
+        value,
+        TextStyle::new(17., 500.).lh(21.),
+        c.text,
+    ))
+}
+
+fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
+    let height = if compact { 34. } else { 52. };
+    let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
+    let mut chart = row().w_full().gap(if compact { 2. } else { 3. }).h(height);
+    for period in &range.trend {
+        let span = if period.day == period.until {
+            period.day.clone()
+        } else {
+            format!("{} – {}", period.day, period.until)
+        };
+        chart = chart.child(
+            col()
+                .w(0.)
+                .grow(1.)
+                .h(height)
+                .help(format!("{span} · {} tokens", count(period.tokens)))
+                .child(el().grow(1.))
+                .child(
+                    el().w_full()
+                        .h((period.tokens as f32 / peak * height).max(2.))
+                        .radius(3.)
+                        .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
+                        .hover_fill(mint(c))
+                        .frame_motion(RAIL_MOTION),
+                ),
+        );
+    }
+    chart
+}
+
+pub(super) const TOKEN_HEIGHT: f32 = 72.;
+
+pub(super) fn token_summary(s: &State, c: &Colors) -> El {
+    let panel = col().key("sidebar-tokens").w_full().h(TOKEN_HEIGHT).px(9.).py(7.).gap(7.)
+        .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .role("button").focusable(true).press_on_return().label("Show token usage for the last 28 days")
+        .on_press(|s: &mut State| {
+            s.insights.range = 1;
+            s.insights.open_usage(&mut s.surfaces);
+        });
+    let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
+        return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
+            "Token usage unavailable"
+        } else { "Loading token usage…" }, META, c.muted));
+    };
+    let range = &data.ranges[1];
+    panel.child(row().w_full().gap(5.).items_center()
+        .child(label(&count(range.tokens), NAV, c.text))
+        .child(label("tokens", META, c.secondary))
+        .child(el().grow(1.))
+        .child(label("28 days", META, c.muted)))
+        .child(token_chart(range, c, true))
+}
+
+fn heatmap(data: &Usage, c: &Colors, wide: bool) -> El {
+    let mut grid = row().w_full().gap(3.);
+    let max = data.days.iter().map(|d| d.tokens).max().unwrap_or(0).max(1) as f32;
+    for week in data.days.chunks(7) {
+        let mut column = col().w(0.).grow(1.).gap(if wide { 3. } else { 2. });
+        for day in week {
+            let intensity = if day.tokens == 0 { 0. } else { 0.18 + 0.82 * (day.tokens as f32 / max).sqrt() };
+            column = column.child(
+                el().w_full().h(if wide { 8. } else { 6. }).radius(2.).fill(c.text.alpha(0.09).mix(mint(c), intensity)).help(format!(
+                    "{} · {} tokens",
+                    day.day,
+                    count(day.tokens)
+                )),
+            );
+        }
+        grid = grid.child(column);
+    }
+    grid
+}
+
+fn usage_state(s: &State, c: &Colors) -> El {
+    let text = if s.insights.failed {
+        "Usage unavailable"
+    } else if s.insights.data.as_ref().is_none_or(|d| d.refreshing) {
+        "Reading provider usage…"
+    } else {
+        "No recorded usage"
+    };
+    label(text, META, c.secondary)
+}
+
+pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
+    let header = row()
+        .w_full()
+        .items_center()
+        .pb(9.)
+        .child(
+            utility("usage-back", "Back to activity", c)
+                .px(9.)
+                .gap(8.)
+                .cursor(Cursor::Pointer)
+                .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
+                .child(label("AI usage", NAV, c.text))
+                .on_press(|s: &mut State| {
+                    s.surfaces.cancel_redeem_credit();
+                    s.insights.panel = Panel::Home;
+                }),
+        )
+        .child(el().grow(1.))
+        .child(
+            utility("usage-refresh", "Refresh usage", c)
+                .px(8.)
+                .gap(4.)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.insights.next = 0.;
+                    s.surfaces.load_rail_limits(true);
+                })
+                .child(glyph(&crate::hugeicons::REFRESH, 15., c.secondary)),
+        );
+    let panel = col().w_full().grow(1.).min_h(0.).child(header);
+    let loading = (s.insights.data.is_none() && !s.insights.failed)
+        || (s.surfaces.usage.is_none() && s.surfaces.usage_load.is_pending())
+        || (s.surfaces.providers_data.is_none() && s.surfaces.providers_load.is_pending());
+    if loading {
+        let mut placeholder = col().w_full().gap(10.);
+        for height in [104., 258., 156.] {
+            placeholder = placeholder.child(el().w_full().h(height).radius(12.).fill(c.text.alpha(0.045)));
+        }
+        return panel.child(placeholder.a11y_hidden());
+    }
+    let mut body = col()
+        .key("usage-content")
+        .transition(rune::Transition::offset(0., 5.).combined(rune::Transition::opacity()))
+        .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+        .w_full()
+        .min_h(0.)
+        .grow(1.)
+        .gap(10.)
+        .pb(14.)
+        .scroll_edge_fade(8.)
+        .scroll(ScrollSpec { stick_bottom: false });
+    if let Some(limits) = s.surfaces.rail_limits(
+        s.insights.limit.as_deref(),
+        |s: &mut State, id| {
+            s.insights.limit = id;
+            s.surfaces.pending_credit_redeem = None;
+        },
+        |s| &mut s.surfaces,
+        c,
+    ) {
+        body = body.child(card(limits, c));
+    }
+    let Some(d) = s.insights.data.as_ref().filter(|d| d.readable) else {
+        return panel.child(body.child(usage_state(s, c)));
+    };
+    let mut ranges = row().w_full().padding(3.);
+    for (i, name) in ["7 days", "28 days", "Lifetime"].into_iter().enumerate() {
+        let button = el()
+            .key(format!("usage-range-{i}"))
+            .w(0.)
+            .grow(1.)
+            .h(26.)
+            .center()
+            .radius(6.)
+            .role("button")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .label(name)
+            .hover_fill(c.hover)
+            .on_press(move |s: &mut State| s.insights.range = i)
+            .child(label(name, META, c.text));
+        ranges = ranges.child(if i == s.insights.range { rail_selected(button, c) } else { button });
+    }
+    let range = &d.ranges[s.insights.range];
+    let wide = width >= 360.;
+    let mut summary = col().w_full().padding(11.).gap(if wide { 9. } else { 7. })
+        .child(well(ranges, c, 9.))
+        .child(row().w_full().items_center().gap(7.)
+            .child(label(&count(range.tokens), TextStyle::new(23., 500.).lh(28.), c.text))
+            .child(label("tokens", META, c.secondary)))
+        .child(token_chart(range, c, !wide));
+    if let (Some(first), Some(last)) = (range.trend.first(), range.trend.last()) {
+        summary = summary.child(row().w_full().items_center()
+            .child(label(&first.day, BADGE, c.muted))
+            .child(el().grow(1.))
+            .child(label(&last.until, BADGE, c.muted)));
+    }
+    if !range.models.is_empty() {
+        summary = summary.child(el().w_full().h(1.).fill(c.edge_soft))
+            .child(label("Top models", SECTION, c.secondary));
+    }
+    for m in &range.models {
+        let fraction = (m.tokens as f32 / range.tokens.max(1) as f32).min(1.);
+        let bar = row().w(if wide { 100. } else { 42. }).h(5.).radius(3.).fill(c.text.alpha(0.08))
+            .help(format!("{:.1}% of tokens", fraction * 100.))
+            .child(el().w(0.).grow(fraction).h(5.).radius(3.).fill(mint(c)))
+            .child(el().w(0.).grow(1. - fraction));
+        summary = summary.child(row().w_full().items_center().gap(7.)
+            .child(worker_model_line(s, Some(&m.provider), Some(&m.model), c))
+            .child(el().grow(1.)).child(bar)
+            .child(col().w(57.).items_end().child(label(&count(m.tokens), META, c.text))));
+    }
+    body = body.child(card(summary, c).key("token-breakdown").frame_motion(RAIL_MOTION));
+
+    let mut history = col().w_full().padding(11.).gap(if wide { 10. } else { 7. })
+        .help(format!("Lifetime usage across providers since {} · Includes cached tokens",
+            d.first.as_deref().unwrap_or("first activity")))
+        .child(row().w_full().items_center()
+            .child(label("Activity", SECTION, c.text))
+            .child(el().grow(1.))
+            .child(label("Last 21 weeks", META, c.secondary)))
+        .child(heatmap(d, c, wide))
+        .child(el().w_full().h(1.).fill(c.edge_soft));
+    let stats = [
+        ("Streak", format!("{}d", d.streak)),
+        ("Best", format!("{}d", d.best)),
+        ("Active days", d.active.to_string()),
+        ("Sessions", d.sessions.to_string()),
+    ];
+    for group in stats.chunks(if wide { 4 } else { 2 }) {
+        history = history.child(row().w_full().gap(6.)
+            .children(group.iter().map(|(name, value)| {
+                if wide { metric(name, value, c) } else {
+                    row().w(0.).grow(1.).items_center().gap(5.)
+                        .child(label(name, META, c.secondary))
+                        .child(label(value, META, c.text))
+                }
+            })));
+    }
+    body = body.child(card(history, c).key("usage-history").frame_motion(RAIL_MOTION));
+    if s.insights.failed {
+        body = body.child(label("Refresh failed · Showing last usage", META, c.waiting));
+    } else if d.partial || d.refreshing {
+        body = body.child(label(if d.refreshing { "Updating…" } else { "Partial usage data" }, META, c.waiting));
+    }
+    panel.child(body)
+}
+
+pub(super) fn demo_run(s: &State, i: usize) -> (&'static str, &'static str, u64, u64) {
+    let (driver, model) = match i {
+        3 => ("antigravity", "gemini-4-neon"),
+        4 => ("grok", "grok-4.7"),
+        1 => ("codex", "gpt-6.1-terra"),
+        _ => ("codex", "gpt-6-astra"),
+    };
+    let initial = [260, 158, 185, 115, 62, 285, 256, 202][i] * 1000;
+    let age = initial + s.insights.tick.saturating_sub(s.insights.demo_started.unwrap_or(0)) * 1000;
+    (driver, model, initial, age)
+}

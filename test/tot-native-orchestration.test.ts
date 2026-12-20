@@ -2837,6 +2837,8 @@ test("a project bot delegates in its project and keeps authority when the native
       assert.equal(receipt.isolation, jobs[index]!.isolation);
       assert.deepEqual(receipt.target, jobs[index]!.target ?? { providerInstanceId: "codex", model: "terra", options: [] });
       assert.equal(receipt.mode, "async");
+      assert.match(receipt.next, /end this turn immediately/);
+      assert.equal(JSON.parse(response.result.content[0].text).next, receipt.next);
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
     }
   } finally {
@@ -5063,6 +5065,43 @@ test("worker delete preserves held work and retries only after a confirmed nativ
   assert.notEqual(attempts[0], attempts[1]);
   assert.equal(attempts[1], attempts[2]);
   assert.ok(f.store.get(`closed-worker:native:${threadId}`));
+});
+
+test("desktop resume waits for a shared checkout and continues the paused child once as the user", async (t) => {
+  const { f, source } = contextualAssignmentFixture(t);
+  const threadId = "paused-child";
+  const runId = "interrupted-run";
+  const thread = nativeThread(threadId, { projectId: "sender",
+    lineage: { parentThreadId: source.thread.id, rootThreadId: source.thread.id, relationshipToParent: "subagent" } });
+  f.projections.set(threadId, nativeProjection({ thread, runs: [nativeRun(runId, threadId, "interrupted")] }));
+  bindActingFor(f.store, {
+    environmentId: "native", threadId, runId, projectId: "sender", originId: "history",
+    route: "child", dispatch: "accepted",
+  });
+  f.store.set(`stopped-run:${runId}`, { threadId, stopMode: "pause", pausedQueueRunIds: [] });
+  let shared = true;
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: [{ id: "sender", workspaceRoot: process.cwd() }],
+    threads: [{ ...thread, id: "writer", activeRunId: "running", worktreePath: shared ? null : process.cwd() + "/src" }],
+  }));
+  const rpc = f.chat.rpc.request.bind(f.chat.rpc);
+  const sends: Record<string, unknown>[] = [];
+  t.mock.method(f.chat.rpc, "request", async (method: string, input: Record<string, unknown>) => {
+    if (method !== "orchestration.sendToThread") return rpc(method as never, input as never);
+    sends.push(input);
+    return { threadId, messageId: input.messageId, runId: "continued", delivery: "started" };
+  });
+  const resume = () => controlProjectWorker(f.chat, { action: "resume", environmentId: "native", threadId, runId },
+    undefined, undefined, undefined, { deviceId: null });
+  assert.equal((await resume()).status, "waiting-for-checkout");
+  assert.equal(sends.length, 0);
+  shared = false;
+  await resume();
+  await resume();
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].resumeRunId, runId);
+  assert.equal(sends[0].senderThreadId, undefined);
+  assert.match(String(sends[0].commandId), /^tot-user-resume:/);
 });
 
 test("native worker controls pause, save Sol and resume the same thread without a project connection", async (t) => {
@@ -9366,7 +9405,9 @@ test("outcome reviews inspect the exact native result, correct twice and require
     assert.doesNotMatch(JSON.stringify(inspect), /Looks perfect|password|hidden|old-browser/);
     const findings = ["Saw the form submit.", "Text fits at 375px."];
     assert.equal((await review("accept", { findings, evidenceIds: ["probe" + i] })).isError, true);
-    assert.equal((await review("accept", { findings, evidenceIds: ["latest-read"] })).isError, true);
+    const missingRead = await review("accept", { findings, evidenceIds: ["latest-read"] });
+    assert.equal(missingRead.isError, true);
+    assert.match(JSON.stringify(missingRead), /tot_project_files action read/);
     assert.equal((await call("tot_thread_send", { threadId: "child", message: "Try again" })).isError, true);
     const reason = "The composer is static. Animate the send and replay at phone width.";
     assert.equal((await review("revise", { reason, runId: "stale" })).isError, true);

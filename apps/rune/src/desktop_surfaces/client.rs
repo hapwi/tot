@@ -789,8 +789,11 @@ impl DesktopClient {
         if !self.scopes.can_write_settings {
             return Err("Refreshing model catalog requires settings:write access.".into());
         }
+        // The picker reads discovery.providers. A chat refresh alone leaves the
+        // worker snapshot unchanged when a provider finishes starting late.
+        let workers = self.get_json::<Value>("/api/runtime/workers");
         let _: Value = self.post_json("/api/chat/catalog", &json!({}))?;
-        Ok(())
+        workers.map(|_| ())
     }
 
     #[cfg(test)]

@@ -47,6 +47,38 @@ const exec = promisify(execFile);
 const unit = "tot-chat.service";
 const marker = "# Tot Chat owned backend v1";
 
+// Pre-fix Grok hosts can report a killed command as live indefinitely. An
+// upgrade must be able to prove the stop using the old host's own records.
+async function confirmedGrokStops(
+  client: T3ChatClient,
+  threadId: string,
+  tasks: readonly { kind: string; taskId: string }[],
+) {
+  if (!tasks.every(task => task.kind === "command" && task.taskId)) return false;
+  const p = await client.request("orchestration.getThreadProjection", { threadId });
+  if (p.thread.id !== threadId || !p.providerSessions.length ||
+    p.providerSessions.some(session => session.status !== "stopped") ||
+    p.providerThreads.some(thread => thread.pendingBackgroundTasks?.length) ||
+    p.runs.some(run => !["completed", "failed", "interrupted", "cancelled"].includes(run.status)) ||
+    p.runtimeRequests.some(request => request.status === "pending")) return false;
+  for (const { taskId } of tasks) {
+    const commands = p.turnItems.filter(item => item.type === "command_execution" &&
+      item.nativeItemRef?.driver === "grok" && item.nativeItemRef.nativeId === taskId);
+    const command = commands[0];
+    if (commands.length !== 1 || !command?.providerThreadId || command.status !== "running") return false;
+    const kill = p.turnItems.find(item => item.type === "dynamic_tool" &&
+      item.providerThreadId === command.providerThreadId && item.nativeItemRef?.driver === "grok" &&
+      item.ordinal > command.ordinal && item.status === "completed" &&
+      isRecord(item.input) && item.input.variant === "KillTask" && item.input.task_id === taskId);
+    if (!kill) return false;
+    const { item } = await client.request("orchestration.getTurnItem", { threadId, itemId: kill.id });
+    if (item?.id !== kill.id || item.type !== "dynamic_tool" || !isRecord(item.output) ||
+        item.output.type !== "KillTask" || !isRecord(item.output.Result) ||
+        item.output.Result.task_id !== taskId || item.output.Result.outcome !== "killed") return false;
+  }
+  return true;
+}
+
 async function readControlledUpdate(store: Store, client: T3ChatClient, session: ChatProviderSession, retainedMain: boolean) {
   const config = await client.config();
   if (config.environment.environmentId !== session.environmentId)
@@ -665,18 +697,18 @@ export class TotChatRuntime {
         throw new Error("The exact Tot Chat thread could not be verified for this update.");
       if (this.store.get("connection")?.owner === "tot") {
         const shell = await client.shellSnapshot();
-        const live = [...shell.threads, ...shell.archivedThreads].some(
-          (thread) =>
-            thread.activeRunId ||
+        for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+          if (thread.activeRunId ||
             ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
             (thread.pendingRuntimeRequest && (thread.pendingRuntimeRequest.kind !== "user_input" ||
               (forQuit && thread.id !== session.threadId))) ||
-            Boolean(thread.pendingBackgroundTasks?.length),
-        );
-        if (live)
-          throw new HostUpdateBusyError(
-            "Waiting for Tot's project and background threads to finish.",
-          );
+            (thread.pendingBackgroundTasks?.length &&
+              !(thread.status === "completed" && !forQuit &&
+                await confirmedGrokStops(client, thread.id, thread.pendingBackgroundTasks))))
+            throw new HostUpdateBusyError(
+              "Waiting for Tot's project and background threads to finish.",
+            );
+        }
       }
       if (
         projection.runs.some((run) => !terminal(run.status)) ||
