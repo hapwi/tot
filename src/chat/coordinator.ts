@@ -5031,8 +5031,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             threadId: session.threadId,
           }),
         );
-        // Reject changes during the RPC, then reconcile its authoritative snapshot.
-        assertInvocation();
+        assertInvocation(projection);
+        const sourceRunId = this.requireSession().activeRunId;
         if (this.store?.get("chat-native-client-since")) {
           this.observeNativeSelection(projection.thread);
           for (const current of projection.runs ?? [])
@@ -5056,6 +5056,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
         if (
           !run ||
+          (sourceRunId && run.id !== sourceRunId) ||
           claims.providerInstanceId !==
             (providerThread?.providerInstanceId ?? this.requireSession().selection.providerId) ||
           terminalRunStatuses.has(run.status) ||

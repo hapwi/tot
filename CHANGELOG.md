@@ -171,6 +171,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Tot can ask a project bot for an update while the main chat is still catching up to the active turn.
+
 - Tot sees the time since the previous turn and asks the project bot for a fresh read-only update when you ask for the latest. It labels older reports as last known when it can’t verify them.
 
 - In Chats, the Details button has a visible outline at rest. The details panel slides in from the right and back out without fading a second copy of the conversation over the first.

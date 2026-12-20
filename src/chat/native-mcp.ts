@@ -476,18 +476,26 @@ export class NativeMcp {
     const generation = [session.id, session.epoch, session.environmentId, session.threadId];
     const input = session.activeInputId;
     const run = session.activeRunId;
+    const arrivedAt = Date.now();
     const initialChildState = this.childStates.get(String(claims.threadId));
-    return () => {
+    return (source?: ChatProjection) => {
       const current = this.chat.requireSession();
       const state = this.childStates.get(String(claims.threadId));
       const receipt =
         state && this.chat.store.get<ChildReceipt>(`chat-child-receipt:${state.taskId}`);
-      const liveRun = !child && run && this.chat.store.get(`chat-run:${session.id}:${run}`);
+      // The event stream can first observe the caller while its projection is in flight.
+      // Only bind an unassigned call to a run already executing at arrival.
+      const caughtUp = !child && !run && current.activeRunId && source?.thread.id === session.threadId &&
+        source.runs.find((candidate) => candidate.id === current.activeRunId &&
+          candidate.threadId === session.threadId && candidate.startedAt &&
+          Date.parse(candidate.startedAt) <= arrivedAt && !terminalRunStatuses.has(candidate.status));
+      const expectedRun = caughtUp ? caughtUp.id : run;
+      const liveRun = !child && expectedRun && this.chat.store.get(`chat-run:${session.id}:${expectedRun}`);
       const originalInput = !child && input && this.chat.store.get(`provider-input:${input}`);
       const sameTurnSteer =
         originalInput &&
         originalInput.sessionId === session.id &&
-        originalInput.runId === run &&
+        originalInput.runId === expectedRun &&
         originalInput.phase === "accepted";
       if (
         !this.chat.active() ||
@@ -496,7 +504,8 @@ export class NativeMcp {
         JSON.stringify([current.id, current.epoch, current.environmentId, current.threadId]) !==
           JSON.stringify(generation) ||
         (!child &&
-          (current.activeRunId !== run || (current.activeInputId !== input && !sameTurnSteer))) ||
+          (current.activeRunId !== expectedRun ||
+            (current.activeInputId !== input && !sameTurnSteer && !(caughtUp && !input)))) ||
         (liveRun &&
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
             liveRun.status,

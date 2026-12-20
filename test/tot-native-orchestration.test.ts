@@ -8099,6 +8099,37 @@ test("a gateway projection can reconcile steering before pinning its invocation"
   assert.deepEqual(result.result.structuredContent.providers, ["codex", "claude"]);
 });
 
+test("a project bot call can catch up to its first live run during the source read", async (t) => {
+  const f = fixture(t);
+  const live = f.chat.requireSession();
+  f.chat.saveSession({ ...live, state: "idle", activeInputId: null, activeRunId: null });
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.saveSession(live);
+    f.chat.adoptNativeMessage(nativeMessage("steer", { runId: "run", text: "the project" }));
+    return f.parent;
+  });
+  const dispatch = t.mock.method(f.chat, "tool", async () => ({ sent: true }));
+  const result = await f.invoke("tot_act_as", { action: "send", message: "Check the latest" });
+  assert.notEqual(result.result.isError, true, JSON.stringify(result));
+  assert.equal(dispatch.mock.callCount(), 1);
+});
+
+test("an idle gateway cannot transfer a project bot call to a later run", async (t) => {
+  const f = fixture(t);
+  const live = f.chat.requireSession();
+  f.chat.saveSession({ ...live, state: "idle", activeInputId: null, activeRunId: null });
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.saveSession(live);
+    return { ...f.parent, runs: f.parent.runs.map((run) => ({
+      ...run, startedAt: new Date(Date.now() + 1000).toISOString(),
+    })) };
+  });
+  const dispatch = t.mock.method(f.chat, "tool", async () => ({ sent: true }));
+  const result = await f.invoke("tot_act_as", { action: "send", message: "Check the latest" });
+  assert.equal(result.result.isError, true);
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
 test("a session change during gateway projection still rejects before native dispatch", async (t) => {
   const f = fixture(t);
   t.mock.method(f.chat.rpc, "request", async () => {
