@@ -85,7 +85,18 @@ export function chatStep(activity: { type?: string; title?: string; status?: str
 
 // Project chats share the coordinator's public step vocabulary. A tool name
 // or payload must never become the status text sent to a client.
-export function projectStep(items: readonly { runId?: string | null; type: string; toolName?: unknown; status?: unknown }[], runId: string) {
+export function projectStep(
+  items: readonly { runId?: string | null; type: string; toolName?: unknown; status?: unknown }[],
+  runId: string,
+  tasks: readonly {
+    runId?: string | null;
+    origin?: string;
+    completionDelivery?: { state: string; observedByRunId: string | null } | null;
+  }[] = [],
+) {
+  if (tasks.some(task => task.runId === runId && task.origin === "app_owned" &&
+      task.completionDelivery?.state === "claimed" && !task.completionDelivery.observedByRunId))
+    return "Worker result queued";
   const item = items.findLast(i => i.runId === runId);
   if (!item || item.type === "user_message") return "Waiting for first reply…";
   if (item.type === "assistant_message") return "Responding…";

@@ -131,6 +131,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Project bots are prompted to end their turn after dispatching work. Project chat shows when a worker result is queued for review.
+
 - New Git editing tasks use their own worktree even for small fixes, dependent work and local repositories with uncommitted changes.
 
 - Independent project workers can start from the remote default branch while unrelated local edits stay in your checkout. Shared dev previews default to local main, with separate previews available for unmerged work.

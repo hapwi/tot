@@ -2837,6 +2837,8 @@ test("a project bot delegates in its project and keeps authority when the native
       assert.equal(receipt.isolation, jobs[index]!.isolation);
       assert.deepEqual(receipt.target, jobs[index]!.target ?? { providerInstanceId: "codex", model: "terra", options: [] });
       assert.equal(receipt.mode, "async");
+      assert.match(receipt.next, /end this turn immediately/);
+      assert.equal(JSON.parse(response.result.content[0].text).next, receipt.next);
       assert.equal(actingFor(f.store, { environmentId: "native", threadId: receipt.childThreadId })?.originId, "calendar-request");
     }
   } finally {

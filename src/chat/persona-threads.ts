@@ -2014,7 +2014,7 @@ export class PersonaThreads {
             const startedAt = workingRun?.startedAt ?? null;
             const previous = this.projectBotPhases.get(pending.threadId);
             const activeRunId = workingRun?.id ?? projection.runs.findLast(r => r.status === "waiting")?.id ?? null;
-            const step = workingRun ? projectStep(itemsOf(projection), workingRun.id) : undefined;
+            const step = workingRun ? projectStep(itemsOf(projection), workingRun.id, projection.subagents) : undefined;
             if (activeRunId !== previous?.activeRunId || state !== previous?.state || queued !== previous?.queued || startedAt !== previous?.startedAt || step !== previous?.step) {
               this.projectBotPhases.set(pending.threadId, { state, queued, startedAt, activeRunId, step });
               this.actAs.changed();
