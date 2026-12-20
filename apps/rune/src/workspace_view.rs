@@ -909,12 +909,15 @@ fn feed_entry(s: &State, key: &str, c: &Colors, mut head: El, details: Option<El
     head = head.key(format!("feed-{key}")).expanded(expanded)
         .on_press(move |s: &mut State| feed_toggle(s, &click))
         .on_secondary_press(move |s: &mut State, point, _| s.feed_menu = Some((menu.clone(), point)));
-    let mut entry = col().key(format!("entry-{key}")).w_full();
+    let mut entry = col().key(format!("entry-{key}")).w_full()
+        .fold_glide(RAIL_MOTION).fold_feather(0.);
     if let Some(detail) = details {
         let target = format!("entry-{key}");
         let scope = if s.preview_demo { "sample-scroll" } else { "worker-scroll" };
         entry = entry.child(rail_selected(head, c))
             .child(col().key(format!("details-{key}")).w_full().px(6.).pb(5.)
+                .transition(rune::Transition::offset(0., -32.))
+                .transition_motion(RAIL_MOTION, RAIL_MOTION)
                 .on_mount(move |_: &mut State, tx| tx.scroll_into_view_in(scope, target.clone()))
                 .child(detail)
                 .child(row().gap(3.).children(actions)));
@@ -998,7 +1001,7 @@ fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
         .child(menu.absolute(point.x.min(size.0 - 184.), point.y.min(size.1 - 116.))))
 }
 
-fn preview_activity(s: &State, c: &Colors) -> El {
+fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
     let demo = s.preview_demo;
     let mut live = Vec::new();
     for project in &s.catalog.project_bots {
@@ -1026,7 +1029,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
         .child(label(&count.to_string(), META, c.muted))
         .child(el().grow(1.))
         .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
-    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
+    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full().growth(rune::GrowthSpec::default());
     let body = col().w_full().grow(1.).min_h(0.).child(header);
     if demo {
         for (i, job) in DEMO_JOBS.iter().enumerate() {
@@ -1054,12 +1057,17 @@ fn preview_activity(s: &State, c: &Colors) -> El {
         }
     } else {
         if count == 0 {
-            let msg = if s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false) {
-                "Worker status unavailable"
-            } else { "No active workers" };
-            items = items.child(row().w_full().px(10.).py(9.).gap(9.).items_center()
-                .child(glyph(&crate::hugeicons::CHART_LINE, 16., c.muted))
-                .child(label(msg, NAV_ITEM, c.secondary)));
+            let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
+            let (icon, title, hint) = if unavailable {
+                (glyph(&crate::hugeicons::NETWORK, 22., c.secondary), "Worker status unavailable", "Check the host connection.")
+            } else {
+                (mark(s, None, 30., c), "No active workers", "Project work will appear here.")
+            };
+            let mut empty = col().w_full().grow(1.).min_h(0.).items_center().justify_center().gap(5.);
+            if height >= 510. { empty = empty.child(icon).child(el().h(3.)); }
+            empty = empty.child(label(title, NAV, c.text));
+            if height >= 470. { empty = empty.child(label(hint, META, c.secondary)); }
+            return body.child(list_well(empty, c, 13.));
         }
         for (project, worker, status) in live {
             let key = worker_key(worker);
@@ -1289,7 +1297,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             |s: &mut State| s.pins.dismiss_error(),
         ));
     }
-    nav = nav.child(if activity_rail { preview_activity(s, c) } else { el().grow(1.) });
+    nav = nav.child(if activity_rail { preview_activity(s, c, height) } else { el().grow(1.) });
 
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
