@@ -1,8 +1,9 @@
 import { PROJECT_UPDATE_PREFIX, projectWorkerUpdateKind } from "@t3tools/contracts";
-import type { OrchestrationV2ConversationMessage, OrchestrationV2ProviderThread, ThreadId } from "@t3tools/contracts";
+import type { OrchestrationV2ConversationMessage, OrchestrationV2ProviderThread, OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
 import { totSkillInvocation, totSkillInvocationGuidance, totSkillSelector } from "@t3tools/shared/totSkillInvocation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import type { ProjectionStoreV2Shape } from "./orchestration-v2/ProjectionStore.ts";
@@ -85,6 +86,7 @@ export const totConversationInput = Effect.fn("totConversationInput")(function* 
   message: Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "creationSource" | "notification" | "senderThreadId">,
   steering?: Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "createdBy" | "createdAt">,
   outcomePrefix?: string,
+  runs?: ReadonlyArray<Pick<OrchestrationV2Run, "completedAt" | "promotedToRunId">>,
 ) {
   let text = projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] });
   // Both initial turns and live steers pass here. Keep references out of the
@@ -146,6 +148,16 @@ ${text}`;
     ].filter(Boolean).join("\n\n");
   }
   if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId.startsWith("tot-chat:")) return text;
+  // Use the turn projection already loaded for starts and steers. Keep the clock
+  // out of saved messages, shared instructions and slash commands.
+  if (runs && message.createdBy === "user" && !message.notification && !text.trimStart().startsWith("/")) {
+    const now = yield* DateTime.now;
+    const previous = runs.reduce((latest, run) => run.completedAt && !run.promotedToRunId
+      ? Math.max(latest, DateTime.toEpochMillis(run.completedAt)) : latest, 0);
+    const seconds = Math.floor((DateTime.toEpochMillis(now) - previous) / 1000);
+    const gap = previous && seconds >= 0 ? `, previous turn ended ${Duration.format(Duration.seconds(seconds))} ago` : "";
+    text = `Host time: ${DateTime.formatIso(now)}${gap}.\n\nUser message:\n${text}`;
+  }
   const input = outcomePrefix ? `${outcomePrefix}\n\nCurrent message:\n${text}` : text;
   if (!isVoice(message)) return input;
   const cue = message.context?.totVoiceCue;

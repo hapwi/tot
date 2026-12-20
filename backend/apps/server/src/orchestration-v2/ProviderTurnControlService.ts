@@ -350,12 +350,12 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          const text = yield* totConversationInput(projections, input.threadId, message, message);
           const { runs, turnItems, runtimeRequests } = yield* projections.getThreadRecords(
             input.threadId, ["runs", "turnItems", "runtimeRequests"],
             { runtimeRequestStatuses: ["pending"], turnItemRunIds: [run.id],
               turnItemTypes: ["run_interrupt_request", "compaction"] },
           );
+          const text = yield* totConversationInput(projections, input.threadId, message, message, undefined, runs);
           let blockedByDecision = false;
           for (const request of runtimeRequests) {
             if (request.status !== "pending" || request.kind === "dynamic_tool_call" ||

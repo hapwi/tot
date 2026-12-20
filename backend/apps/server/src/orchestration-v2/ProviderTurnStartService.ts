@@ -996,7 +996,7 @@ export const layer: Layer.Layer<
             ),
           ));
       const userText = workerRestart ? resumeWorkerAssignment : yield* totConversationInput(
-        projectionStore, input.threadId, message, undefined, outcomes?.prefix,
+        projectionStore, input.threadId, message, undefined, outcomes?.prefix, projection.runs,
       );
       const restartCancelledWork = pendingRestartCancelledBackgroundWork({
         runs: projection.runs,
