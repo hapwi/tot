@@ -87,7 +87,11 @@ type PendingBackgroundWorkTurnItem = {
   readonly runId?: OrchestrationV2Run["id"] | string | null;
   readonly nativeItemRef?: {
     readonly nativeId: string | null;
+    readonly driver?: string;
   } | null;
+  readonly providerThreadId?: string | null;
+  readonly ordinal?: number;
+  readonly output?: unknown;
   readonly input?: unknown;
   readonly prompt?: string | undefined;
   readonly childThreadId?: ThreadId | null;
@@ -172,10 +176,30 @@ export function pendingBackgroundTurnItems<Item extends PendingBackgroundWorkTur
   const rolledBackRunIds = new Set(
     (input.runs ?? []).filter((run) => run.status === "rolled_back").map((run) => String(run.id)),
   );
+  // Older Grok sessions recorded the kill as a separate tool without ending the
+  // command. Match the provider's full ID, never the abbreviated display title.
+  const killed = new Map<string, number>();
+  for (const item of input.turnItems) {
+    if (item.type !== "dynamic_tool" || item.status !== "completed" ||
+        item.nativeItemRef?.driver !== "grok" || !item.providerThreadId ||
+        item.ordinal === undefined || (item.runId && rolledBackRunIds.has(item.runId))) continue;
+    const output = item.output;
+    if (!output || typeof output !== "object" || Reflect.get(output, "type") !== "KillTask") continue;
+    const result = Reflect.get(output, "Result");
+    if (!result || typeof result !== "object" || Reflect.get(result, "outcome") !== "killed") continue;
+    const id = Reflect.get(result, "task_id");
+    if (typeof id !== "string" || !id || !item.input || typeof item.input !== "object" ||
+        Reflect.get(item.input, "task_id") !== id) continue;
+    const key = JSON.stringify([item.providerThreadId, id]);
+    killed.set(key, Math.max(killed.get(key) ?? -1, item.ordinal));
+  }
   return input.turnItems.filter(
     (item) =>
       BACKGROUND_TURN_ITEM_TYPES.has(item.type) &&
       isOrchestrationV2WorkActive(item.status) &&
+      !(item.type === "command_execution" && item.nativeItemRef?.driver === "grok" &&
+        item.providerThreadId && item.ordinal !== undefined &&
+        (killed.get(JSON.stringify([item.providerThreadId, item.nativeItemRef.nativeId])) ?? -1) > item.ordinal) &&
       !(item.type === "dynamic_tool" && isPersistentDynamicToolInput(item.input)) &&
       (item.runId === undefined ||
         item.runId === null ||

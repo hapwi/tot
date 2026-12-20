@@ -409,8 +409,16 @@ export function extractXAiKilledBackgroundTasks(toolCall: AcpToolCallState): Rea
   const title = titleKey(toolCall);
   const rawInput = unknownRecord(toolCall.data.rawInput);
   const variant = nonEmptyString(rawInput?.variant)?.toLowerCase();
-  if (!title.includes("kill_command_or_subagent") && variant !== "kill") return [];
   if (toolCall.status !== "completed") return [];
+  const output = unknownRecord(toolCall.data.rawOutput);
+  if (output?.type === "KillTask") {
+    const result = unknownRecord(output.Result);
+    const id = nonEmptyString(result?.task_id);
+    return id && id === rawInput?.task_id && result?.outcome === "killed"
+      ? [{ taskId: id, status: "completed", appendOutput: "" }]
+      : [];
+  }
+  if (!title.includes("kill_command_or_subagent") && variant !== "kill") return [];
   const taskIds: string[] = [];
   const push = (value: unknown) => {
     const id = nonEmptyString(value);

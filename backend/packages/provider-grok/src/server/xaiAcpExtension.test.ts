@@ -795,6 +795,23 @@ describe("XAiAcpExtension", () => {
     ]);
   });
 
+  it("uses the exact confirmed KillTask result even when Grok abbreviates the title", () => {
+    const kill = (task_id: string, outcome: string) => extractXAiKilledBackgroundTasks({
+      toolCallId: "kill-1",
+      title: "kill call-73a (killed)",
+      status: "completed",
+      data: {
+        rawInput: { variant: "KillTask", task_id: "call-73a-full" },
+        rawOutput: { type: "KillTask", Result: { task_id, outcome } },
+      },
+    });
+    expect(kill("call-73a-full", "killed")).toEqual([
+      { taskId: "call-73a-full", status: "completed", appendOutput: "" },
+    ]);
+    expect(kill("call-73a-other", "killed")).toEqual([]);
+    expect(kill("call-73a-full", "failed")).toEqual([]);
+  });
+
   it("tombstones confirmed kills and ignores failed kill calls", () => {
     expect(
       extractXAiKilledBackgroundTasks({

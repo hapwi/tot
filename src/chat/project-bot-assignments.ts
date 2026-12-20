@@ -539,7 +539,7 @@ async function assignmentStatus(chat: T3ChatCoordinator, assignment: ProjectBotA
       runId: run.id,
       ...(run.queueHeld ? { held: true } : {}),
       note: assignment.kind === "question" ? "The question is queued in the recipient project. Its answer will return here."
-        : "The assignment is in the recipient's queue. No acceptance or worker start is confirmed.",
+        : "The project received the message. Say you contacted the project. Only report workers as queued or started when their own records confirm it.",
     };
   if (["cancelled", "interrupted", "rolled_back", "failed"].includes(run.status))
     return { ...base, status: run.status, runId: run.id };

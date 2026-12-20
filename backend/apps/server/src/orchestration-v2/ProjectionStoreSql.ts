@@ -5434,6 +5434,26 @@ export const makeProjectionStoreSql: Effect.Effect<
         pendingTurnItemsByThreadId.set(threadId, existing);
       }
 
+      // The shell normally reads active items only. Fetch terminal evidence only
+      // for threads with an outstanding Grok command, including pre-fix history.
+      const candidates = [...pendingTurnItemsByThreadId].filter(([, items]) =>
+        items.some((item) => item.type === "command_execution" && item.nativeItemRef?.driver === "grok"),
+      ).map(([id]) => id);
+      if (candidates.length > 0) {
+        const kills = yield* sql<PayloadRow & { readonly thread_id: string }>`
+          SELECT i.thread_id, i.payload_json
+          FROM orchestration_v2_projection_turn_items i
+          JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id
+          WHERE i.thread_id IN ${sql.in(candidates)}
+            AND i.type = 'dynamic_tool' AND i.status = 'completed'
+            AND r.status <> 'rolled_back'
+            AND json_extract(i.payload_json, '$.output.type') = 'KillTask'
+        `;
+        for (const row of kills) {
+          const item = yield* decodeTurnItemPayload(row.payload_json);
+          pendingTurnItemsByThreadId.get(ThreadId.make(row.thread_id))?.push(item);
+        }
+      }
       return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
     });
 

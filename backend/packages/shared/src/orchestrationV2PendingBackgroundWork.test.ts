@@ -8,6 +8,7 @@ import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   turnItemUpdateCanEndBackgroundWork,
+  pendingBackgroundTurnItems,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
 describe("turnItemUpdateCanEndBackgroundWork", () => {
@@ -41,6 +42,24 @@ describe("backgroundWorkHoldsCompletion", () => {
   ] as const)("with %s pending, holds completion: %s", (_case, holds, tasks) => {
     expect(backgroundWorkHoldsCompletion(tasks)).toBe(holds);
   });
+});
+
+it("reconciles only a prior Grok command killed in the same provider thread", () => {
+  const cmd = {
+    id: "cmd", title: null, type: "command_execution", status: "running", ordinal: 1,
+    providerThreadId: "grok-1", nativeItemRef: { driver: "grok", nativeId: "call-full" },
+  } as const;
+  const kill = {
+    ...cmd, id: "kill", type: "dynamic_tool", status: "completed", ordinal: 2,
+    input: { task_id: "call-full" },
+    output: { type: "KillTask", Result: { task_id: "call-full", outcome: "killed" } },
+  } as const;
+  const other = { ...cmd, providerThreadId: "grok-2" };
+  const later = { ...cmd, ordinal: 3 };
+  const live = { ...cmd, nativeItemRef: { driver: "grok", nativeId: "call-other" } };
+  expect(pendingBackgroundTurnItems({ turnItems: [kill, cmd, other, later, live] })).toEqual([other, later, live]);
+  expect(pendingBackgroundTurnItems({ turnItems: [cmd, { ...kill, status: "failed" }] })).toEqual([cmd]);
+  expect(pendingBackgroundTurnItems({ turnItems: [cmd, { ...kill, output: null }] })).toEqual([cmd]);
 });
 
 describe("derivePendingBackgroundWork", () => {

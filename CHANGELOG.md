@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- A confirmed Grok command termination now clears its background activity, including previously recorded stops that could keep a shared project folder busy.
+
 - Provider details expand with aligned dividers and grouped model limits. Pinned meters have centered hover highlights. Project search and Add project share a stable dialog and show focus rings for keyboard navigation.
 
 - Usage groups the date range, token chart and model breakdown together. Activity stats adapt to the sidebar width.
