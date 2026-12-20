@@ -10,7 +10,7 @@ import { resolveProjectScripts } from "../backend/packages/shared/src/projectScr
 import { T3, validateEndpoint } from "./t3.ts";
 import type { Store } from "./store.ts";
 import type { ConnectionRecord, RuntimeRecord } from "./shared/settings.ts";
-import type { T3ChatClient } from "./chat/t3-client.ts";
+import { renewalLeadMs, type T3ChatClient } from "./chat/t3-client.ts";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import { PREVIOUS_T3_LABEL } from "./shared/environments.ts";
 import type {
@@ -163,13 +163,29 @@ export class TotProjects {
       this.initializing = null;
     }));
   }
-  recover() {
-    if (
-      this.client.connection()?.owner === "tot" &&
-      this.client.connection()!.expiresAt <= Date.now() + 60000
-    )
-      return this.initialize();
-    return Promise.resolve();
+  async recover() {
+    const connection = this.client.connection();
+    if (connection?.owner !== "tot") return;
+    const runtime = this.store.get("chat-t3-runtime");
+    if (runtime?.phase !== "ready" || runtime.environmentId !== connection.environmentId ||
+        runtime.endpoint !== connection.endpoint) return;
+    if (connection.expiresAt <= Date.now() + renewalLeadMs) return this.initialize();
+    // Chat and project grants have independent lifetimes. Chat-only rotation
+    // also updates the worker stream without rediscovering or importing projects.
+    if (!this.rpc.authorized(renewalLeadMs)) await this.rpc.provisionAuthorization();
+    else this.syncWorkerAuthorization(connection);
+  }
+
+  private syncWorkerAuthorization(connection: ConnectionRecord) {
+    const auth = this.store.get("chat-t3-auth");
+    if (!auth || auth.environmentId !== connection.environmentId || auth.endpoint !== connection.endpoint)
+      return;
+    const stream = this.store.get("worker-stream-auth");
+    if (stream && stream.grantId === auth.grantId && stream.expiresAt === auth.expiresAt &&
+        stream.accessToken === auth.accessToken && stream.endpoint === auth.endpoint &&
+        stream.environmentId === auth.environmentId) return;
+    const { scopes: _, ...credential } = auth;
+    this.store.set("worker-stream-auth", credential);
   }
 
   private async authorize(): Promise<ConnectionRecord> {
@@ -192,7 +208,7 @@ export class TotProjects {
       saved &&
       saved.environmentId === runtime.environmentId &&
       saved.endpoint === runtime.endpoint &&
-      saved.expiresAt > Date.now() + 60000
+      saved.expiresAt > Date.now() + renewalLeadMs
     )
       return saved;
     if (hash(await readFile(runtime.executable)) !== runtime.executableSha256)
@@ -227,6 +243,8 @@ export class TotProjects {
         "--label",
         "Tot project execution",
         "--json",
+        "--log-level",
+        "error",
         ...scopes.flatMap((scope) => ["--scope", scope]),
       ],
       { timeout: 15000, maxBuffer: 65536 },
@@ -302,15 +320,7 @@ export class TotProjects {
         });
       if (this.store.get("discovery")?.environmentId !== connection.environmentId)
         this.store.set("discovery", null);
-      const auth = this.store.get("chat-t3-auth");
-      if (auth?.environmentId === connection.environmentId)
-        this.store.set("worker-stream-auth", {
-          environmentId: auth.environmentId,
-          endpoint: auth.endpoint,
-          accessToken: auth.accessToken,
-          expiresAt: auth.expiresAt,
-          grantId: auth.grantId,
-        });
+      this.syncWorkerAuthorization(connection);
     });
     this.client.roles?.syncRemotes();
     await this.client.discover();

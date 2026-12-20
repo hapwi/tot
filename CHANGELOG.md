@@ -160,6 +160,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Long-running hosts renew chat, worker stream and project access before expiration, including when their credentials expire at different times.
+
 - Project bots are prompted to end their turn after dispatching work. Project chat shows when a worker result is queued for review.
 - Latest update checks now look for newly published desktop builds directly on GitHub so a cached feed is less likely to show “Up to date” after a release.
 
