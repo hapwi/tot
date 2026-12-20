@@ -1578,14 +1578,11 @@ fn client_self_update_section<S: 'static>(
         .children(has_target.then(|| txt("→", META, c.secondary).a11y_hidden()))
         .children(has_target.then(|| txt(&format!("v{version}"), LABEL.mono(), c.action)
             .key("client-updates-target-version").min_w(0.).shrink().wrap_anywhere()));
-    let adaptive = row().w(188.).min_w(0.).items_center()
-        .child(action.unwrap_or_else(|| settings_updates_actions(s, write, c)).w_full());
+    let action = action.unwrap_or_else(|| settings_updates_actions(s, write, c));
     let mut card = col().key("client-updates-card").w_full()
-        .child(row().w_full().flex_wrap().gap(10.).items_start().padding(12.).instant_changes()
-            .child(col().grow(1.).min_w(160.).gap(4.)
-                .child(version_line)
-                .child(desktop_update_status_for(s, false, c)))
-            .child(adaptive))
+        .child(col().w_full().min_w(0.).gap(4.).padding(12.).instant_changes()
+            .child(version_line)
+            .child(desktop_update_status_for(s, false, c)))
         .child(desktop_update_channel_row(s, write, c).padding(12.)
             .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
 
@@ -1637,7 +1634,9 @@ fn client_self_update_section<S: 'static>(
 
     card = card.children(confirmation.map(|review| review.padding(12.)));
     col().w_full().gap(8.)
-        .child(txt("App", SETTINGS_HEADING, c.text).px(3.).role("heading").level(2))
+        .child(row().w_full().min_h(super::ui::BUTTON_H).items_center().justify_between().gap(8.)
+            .child(txt("App", SETTINGS_HEADING, c.text).px(3.).role("heading").level(2))
+            .child(action))
         .child(settings_group(card, c, 10.))
         .children(include_notes.then(|| offer.and_then(|offer| desktop_notes_inset(s, offer, write, c))).flatten())
 }
