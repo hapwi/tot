@@ -283,6 +283,10 @@ fn model_strip(s: &State, c: &Colors) -> El {
             "Change this persona’s model"
         } else if bot.is_some() {
             "Change this project bot’s model"
+        } else if s.page == Page::Main && main_reply_in_progress(s)
+            && surfaces.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && !lm.active_work)
+        {
+            "Model changes apply to the next turn"
         } else {
             "Tot’s lead model for this conversation"
         });
@@ -340,10 +344,6 @@ fn model_strip(s: &State, c: &Colors) -> El {
         Some(("Switching model…".to_owned(), c.muted))
     } else if let Some(error) = &surfaces.composer_model_error {
         Some((error.clone(), c.waiting))
-    } else if s.page == Page::Main && main_reply_in_progress(s)
-        && surfaces.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && !lm.active_work)
-    {
-        Some(("For next turn".to_owned(), c.muted))
     } else { None };
     if let Some((message, color)) = status {
         strip = strip.child(
@@ -1290,6 +1290,7 @@ mod tests {
         })));
         rt.frame(0.);
         assert!(super::main_reply_in_progress(&rt.state));
+        assert!(element(&rt, "composer-model-status").is_none());
         press(&mut rt, "composer-model");
         press(&mut rt, "composer-model-opt/codex/gpt-5-mini");
         pump(&mut rt, |s| s.surfaces.lead_model_label().as_deref() == Some("GPT-5 Mini"));

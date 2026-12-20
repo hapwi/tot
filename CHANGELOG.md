@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- During replies, hover over the model picker to see when changes take effect. Sending a message no longer adds a “For next turn” label.
+
 - Open **Messaged** in Main to see which projects Tot contacted and read their replies. Project unread dots now track replies to your direct messages.
 
 - Search folders or paste a path in Add project. Use the arrow keys and Enter to browse, then confirm the project name or start a blank project.
