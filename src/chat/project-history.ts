@@ -30,7 +30,7 @@ export async function hasCommittedSource(root: string): Promise<boolean> {
   );
 }
 
-/** An automatic worktree must contain the project's source, including local edits. */
+/** A checkout-based snapshot must include the local source unless a specific base was selected. */
 export async function canIsolateProject(root: string, strategy?: unknown): Promise<boolean> {
   if (!existsSync(root)) return true; // External folders are inspected by their own host.
   // An explicit branch or commit is independent of uncommitted changes in the project checkout.
@@ -76,14 +76,27 @@ export async function canIsolateProject(root: string, strategy?: unknown): Promi
   }
 }
 
+/** Independent remote work does not depend on the contents of the current checkout.
+ * Keep local-only projects in place when their source cannot be isolated safely. */
+export async function automaticWriterBase(root: string) {
+  if (!existsSync(root)) return { baseRef: "HEAD", offline: false };
+  if (!(await hasCommittedHistory(root))) return null;
+  const remotes = await run("git", ["-C", root, "remote"], { timeout: 5000 })
+    .then(({ stdout }) => stdout.trim().split("\n"), () => []);
+  if (!remotes.includes("origin") && !(await canIsolateProject(root))) return null;
+  const base = await independentWriterBase(root, remotes);
+  const { stdout } = await run("git", ["-C", root, "ls-tree", base.baseRef], { timeout: 5000 });
+  return stdout.trim() ? base : null;
+}
+
 /** Pin the advertised default without modifying the user's checkout. Only for independent work. */
-export async function independentWriterBase(root: string) {
+export async function independentWriterBase(root: string, knownRemotes?: string[]) {
   const git = async (...args: string[]) => (await run("git", ["-C", root, ...args], {
     timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
   })).stdout.trim();
   const commit = (ref: string) =>
     git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").catch(() => null);
-  const remotes = (await git("remote")).split("\n");
+  const remotes = knownRemotes ?? (await git("remote")).split("\n");
   if (!remotes.includes("origin")) return { baseRef: (await commit("refs/heads/main")) ?? "HEAD", offline: false };
   const advertised = await git("ls-remote", "--symref", "origin", "HEAD").catch(() => "");
   const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];

@@ -1,5 +1,5 @@
 import { ownerRequestId, recordRequestOwner, requestProgress } from "./request-owner.ts";
-import { canIsolateProject, existingWorktreeBinding } from "./chat/project-history.ts";
+import { automaticWriterBase, canIsolateProject, existingWorktreeBinding } from "./chat/project-history.ts";
 import { verifyFreshTaskResume, taskResumeCurrent, withTaskLaunch } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
@@ -995,11 +995,12 @@ export class ProjectRouter {
       const reusedCheckout = localProject
         ? await existingWorktreeBinding(workspaceRoot, requestedWorkspace)
         : null;
-      const localRootRequired =
-        localProject &&
-        !reusedCheckout &&
-        !projectId.startsWith("tot-group:") &&
-        !(await canIsolateProject(workspaceRoot, requestedWorkspace));
+      const singleProject = localProject && !reusedCheckout && !projectId.startsWith("tot-group:");
+      const base = singleProject && !requestedWorkspace && !input.coordination?.dependsOn?.length && !contract.readOnly
+        ? await automaticWriterBase(workspaceRoot)
+        : undefined;
+      const localRootRequired = base === null ||
+        (base === undefined && singleProject && !(await canIsolateProject(workspaceRoot, requestedWorkspace)));
       if (reusedCheckout) input.workspaceStrategy = reusedCheckout;
       input.workspaceStrategy ??= { type: "root" };
       if (
@@ -1018,9 +1019,9 @@ export class ProjectRouter {
           ? { type: "root" }
           : requestedWorkspace
             ? workspaceBinding(input.workspaceStrategy)
-            : isolatedWorkspace(workId),
+            : { ...isolatedWorkspace(workId), ...(base && { baseRef: base.baseRef }) },
         title: `${title} [tot:${routeId}]`,
-        message: workerMessage,
+        message: base?.offline ? workerMessage + "\nUsing the cached origin default. Refresh and verify against the live default before integration." : workerMessage,
       };
       // An omitted model uses the same known evidence as native launches, so the worker's effort is
       // recorded rather than left to T3's default. The saved route keeps the request's own shape.

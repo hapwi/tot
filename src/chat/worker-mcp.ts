@@ -15,7 +15,7 @@ import { bindActingFor } from "../acting-for.ts";
 import { controlAgent } from "../job-control.ts";
 import {
   canIsolateProject,
-  independentWriterBase,
+  automaticWriterBase,
   existingWorktreeBinding,
   foldWorkspaceArguments,
   isLocalEnvironment,
@@ -1323,10 +1323,12 @@ export class WorkerMcp {
                 }
               : undefined,
           );
-        // Local source absent from HEAD must stay in the project folder: an automatic
-        // worktree would silently omit uncommitted/untracked files or an empty initial tree.
-        const localRootRequired =
-          !existing && localRoot && !projectId?.startsWith("tot-group:") && !(await canIsolateProject(localRoot, args.workspaceStrategy));
+        const singleRoot = !existing && localRoot && !projectId?.startsWith("tot-group:") ? localRoot : undefined;
+        const base = singleRoot && !args.workspaceStrategy && !selectedBrief?.coordination?.dependsOn?.length && !replacement
+          ? await automaticWriterBase(singleRoot)
+          : undefined;
+        const localRootRequired = base === null ||
+          (base === undefined && singleRoot && !(await canIsolateProject(singleRoot, args.workspaceStrategy)));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
         const requested: WorkspaceBinding =
@@ -1336,10 +1338,7 @@ export class WorkerMcp {
             : args.workspaceStrategy
               ? workspaceBinding(args.workspaceStrategy)
               : isolatedWorkspace(requestWorkId));
-        if (!existing && !args.workspaceStrategy && localRoot && !projectId?.startsWith("tot-group:") &&
-            requested.type === "worktree" && !selectedBrief?.coordination?.dependsOn?.length &&
-            !replacement) {
-          const base = await independentWriterBase(localRoot);
+        if (base && requested.type === "worktree") {
           requested.baseRef = base.baseRef;
           if (base.offline && typeof args.message === "string")
             args.message += "\nUsing the cached origin default. Refresh and verify against the live default before integration.";

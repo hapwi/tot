@@ -91,6 +91,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Independent project workers can start from the remote default branch while unrelated local edits stay in your checkout. Shared dev previews default to local main, with separate previews available for unmerged work.
+
 - Main can send a clearly named or selected project the original request without retyping it. Follow-ups can find a finished worker with an open PR. Ask Main or the project bot which worker handled a request, where its PR stands, or why its checkout was kept.
 
 - A PR keeps its links to separate requests across concurrent refreshes, repeat links and task changes. Reading someone else's PR does not claim it.
