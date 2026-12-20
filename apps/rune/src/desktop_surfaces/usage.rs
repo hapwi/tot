@@ -148,8 +148,7 @@ impl DesktopSurfacesState {
         if !self.scopes().can_manage_limits { return None; }
         let now = crate::work_area_project::models::now_secs();
         let accounts = self.usage.as_ref().map_or(&[][..], |u| u.accounts.as_slice());
-        let mut list = col().w_full().gap(2.).px(6.).py(6.)
-            .child(txt("Provider limits", LABEL_STRONG, c.secondary).px(5.).py(4.));
+        let mut list = col().w_full().gap(2.).px(6.).py(5.).label("Provider limits");
         let mut entries = Vec::new();
         if let Some(data) = &self.providers_data {
             for provider in data.providers.iter().filter(|p| p.enabled) {

@@ -1348,7 +1348,7 @@ impl State {
         });
     }
     fn open(&mut self, page: Page) {
-        self.insights.timeline = false;
+        self.insights.lanes_open = false;
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
         }
@@ -2173,7 +2173,7 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == Key::Escape && s.insights.timeline { s.insights.timeline = false; return true; }
+    if ev.key == Key::Escape && s.insights.lanes_open { s.insights.lanes_open = false; return true; }
     if ev.key == Key::Escape && s.feed_menu.take().is_some() { return true; }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
         host_quit::request(s, tx);
@@ -3093,7 +3093,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if !s.embedded && !s.rail_hidden && development_directory().is_some() {
         changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces);
-        if s.insights.timeline { next_wake = next_wake.min(Duration::from_secs(1)); }
+        if s.insights.lanes_open { next_wake = next_wake.min(Duration::from_secs(1)); }
     }
     if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()
         && development_directory().is_some() {

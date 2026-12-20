@@ -5,7 +5,9 @@ Candidate: 2.30.2
 
 ### Added
 
-- Tot Dev now shows recorded AI usage, model totals and daily streaks. Usage separates enabled providers with dividers and places the pin beside the provider name. Expand a row to see the subscription tier and reset times. Projects and Usage stay open when you switch conversations, and Finished sits above the footer. The compact Agent tree connects native subagents to their parent threads and keeps current threads visible. Drag to explore or switch to the live timeline.
+- Open Activity in Tot Dev to see live agent lanes. Running tasks shimmer as they advance, and dotted lines connect native subagents to their parent threads. Select a task to open its thread.
+- Projects expands inline with search and add controls. Projects and Usage stay open when you switch conversations, and Finished sits above the footer.
+- Usage preloads provider limits and token totals. Expand a provider to see its subscription tier and reset times. The streak card includes lifetime active days and sessions.
 
 - Empty Chats now shows Tot and a single neutral Start a chat button.
 

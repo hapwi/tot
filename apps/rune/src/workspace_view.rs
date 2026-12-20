@@ -1167,10 +1167,10 @@ fn preview_activity(s: &State, c: &Colors) -> El {
     let finished = if demo { samples.iter().filter(|(i, _)| demo_state(s, *i).1 == "Finished").count() }
         else { history.len() };
     let count = if demo { samples.len() - finished } else { live.len() };
-    let header = utility("activity-timeline", "Agent tree", c).w_full().mt(3.).cursor(Cursor::Pointer)
-        .on_press(insights::open_tree)
-        .child(rail_mark(glyph(&insights::TREE, 17., c.secondary)))
-        .child(label(if demo { "Agent tree · Demo" } else { "Agent tree" }, NAV_ITEM, c.text).grow(1.))
+    let header = utility("activity-lanes", "Activity", c).w_full().mt(3.).cursor(Cursor::Pointer)
+        .on_press(insights::open_lanes)
+        .child(rail_mark(glyph(&insights::LANES, 17., c.secondary)))
+        .child(label(if demo { "Activity · Demo" } else { "Activity" }, NAV_ITEM, c.text).grow(1.))
         .children((count > 0).then(|| label(&count.to_string(), META, c.secondary)))
         .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
     let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
@@ -1276,7 +1276,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
     body.child(well_body)
 }
 
-fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> El {
+fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
     let mut shell = col()
@@ -1294,12 +1294,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
         // Replace the entire rail body together, keeping the footer fixed.
         let (key, dx) = match s.insights.panel {
             insights::Panel::Home => ("rail-home", -12.),
-            insights::Panel::Projects => ("rail-projects", 12.),
             insights::Panel::Stats => ("rail-usage", 12.),
         };
         nav = nav.key(key).clip_rounded(0.)
             .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
-            .transition_motion(rune::Curve::tween(0.16, rune::Easing::EASE_OUT), rune::Anim::INSTANT);
+            .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT), rune::Anim::INSTANT);
     }
     let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
@@ -1360,39 +1359,35 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
             .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
     }
     let chats = if s.show_groups && (!activity_rail || s.insights.home()) { rail_selected(chats, c) } else { chats };
-    if activity_rail && s.insights.home() {
-        let projects = utility("open-projects", "Projects", c).min_h(row_h)
-            .on_press(|s: &mut State| s.insights.panel = insights::Panel::Projects)
-            .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
-            .child(label("Projects", NAV_ITEM, c.secondary).grow(1.))
-            .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
-            .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
-        primary = primary.child(projects).child(chats).child(personas);
-    } else if !activity_rail {
-        primary = primary.child(personas).child(chats);
-    }
-    if !activity_rail || s.insights.home() { nav = nav.child(primary); }
-    if activity_rail && s.insights.home() {
-        nav = nav.child(preview_activity(s, c));
-    } else if activity_rail && s.insights.panel == insights::Panel::Stats {
+    if activity_rail && !s.insights.home() {
         nav = nav.child(insights::details(s, c));
     } else {
         let count = s.catalog.project_bots.len().to_string();
+        let open = activity_rail && s.insights.projects_open;
         let header = if activity_rail {
-            row().w_full().items_center().pr(4.).pb(8.).gap(3.)
-                .child(utility("projects-back", "Back to activity", c).px(9.).gap(8.).cursor(Cursor::Pointer)
-                    .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
-                    .child(label("Projects", NAV, c.text))
-                    .child(label(&count, META, c.secondary))
-                    .on_press(|s: &mut State| { s.pins.close_menu(); s.insights.panel = insights::Panel::Home; }))
+            let projects = utility("open-projects", "Projects", c).min_h(row_h).grow(1.)
+                .expanded(open).cursor(Cursor::Pointer).press_on_return()
+                .on_press(|s: &mut State| {
+                    s.pins.close_menu();
+                    s.insights.projects_open = !s.insights.projects_open;
+                })
+                .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
+                .child(label("Projects", NAV_ITEM, c.secondary).grow(1.))
+                .child(label(&count, META, c.muted))
+                .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted));
+            row().w_full().items_center().child(projects)
         } else {
             row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.).gap(3.).items_center()
                 .child(label("Projects", SECTION, c.muted)).child(label(&count, META, c.muted))
+                .child(el().grow(1.))
         };
-        let projects_header = header.child(el().grow(1.))
+        let controls = row().key("project-controls").items_center()
             .child(project_palette::trigger(c, s.palette.open))
             .child(add_project::button(s, c).size(28., 28.));
-        nav = nav.child(projects_header);
+        let header = header.child(if activity_rail {
+            let controls = controls.w(if open { 56. } else { 0. }).clip_rounded(0.).frame_motion(RAIL_MOTION);
+            if open { controls } else { controls.inert().a11y_hidden() }
+        } else { controls });
 
         // Inset the rows without shifting their icon and status columns.
         let project_inset = if activity_rail { 0. } else { 5. };
@@ -1493,13 +1488,24 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
             projects = projects.child(label(msg, META, c.muted).padding(10.));
         }
         let group = col().key("project-group").w_full().min_h(0.).shrink();
-        nav = nav.child(if activity_rail {
-            group.grow(1.).child(projects.grow(1.))
+        let group = if activity_rail {
+            let room = (height - 390.).clamp(64., 320.);
+            let target = (visible.max(1) as f32 * (row_h + 2.) + 4.).min(room);
+            let drawer = group.h(if open { target } else { 0. }).frame_motion(RAIL_MOTION)
+                .clip_rounded(0.).child(projects.h(target));
+            if open { drawer } else { drawer.inert().a11y_hidden() }
         } else {
             list_well(group, c, 8. + project_inset).padding(project_inset)
                 .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
                 .child(projects)
-        });
+        };
+        nav = if activity_rail {
+            nav.child(header).child(group)
+                .child(chats.frame_motion(RAIL_MOTION)).child(personas.frame_motion(RAIL_MOTION))
+                .child(preview_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
+        } else {
+            nav.child(primary.child(personas).child(chats)).child(header).child(group)
+        };
         if let Some(err) = &s.pins.error {
             nav = nav.child(project_pin::error_banner(
                 err,
@@ -3047,7 +3053,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
         if rail { window = window.children(feed_popup(s, &c, window_size)); }
-        if rail && s.insights.timeline { window = window.child(insights::timeline(s, &c, window_size)); }
+        if rail && s.insights.lanes_open { window = window.child(insights::lanes_popover(s, &c, window_size)); }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
                 .catalog
