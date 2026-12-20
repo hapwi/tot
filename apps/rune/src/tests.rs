@@ -6641,9 +6641,12 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     s.catalog.project_bots[0].workers.clear();
     s.catalog.project_bots[0].settled_workers = Some(vec![host::SettledWorker {
         thread_id: "child".into(), title: "Saved worker".into(),
+        model: Some("gpt-6-astra".into()), driver_kind: Some("codex".into()), reasoning_label: Some("High".into()),
         ..Default::default()
     }]);
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "open-team");
     settle(&mut rt);
     press(&mut rt, "team-settled-toggle");
     settle(&mut rt);
@@ -6651,6 +6654,9 @@ fn worker_history_recovers_in_place_after_backend_interruption() {
     rt.state.next_read = f64::MAX;
     rt.poll = Some(poll);
     assert_eq!(rt.state.page, Page::Worker { project: "project".into(), thread: "child".into() });
+    settle(&mut rt);
+    assert!(find(&rt, "worker-model").is_some());
+    assert!(find(&rt, "worker-reasoning").is_some());
     pump(&mut rt, "worker reply", |s| s.messages.iter().any(|m| m.text == "Saved worker reply"));
     settle(&mut rt);
     assert!(find(&rt, "composer").is_none());

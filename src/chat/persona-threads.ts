@@ -526,7 +526,7 @@ export class PersonaThreads {
       .filter((worker) => worker.projectId === bot.projectId && roots.has(worker.parentThreadId) &&
         !this.main.store.get(`dismissed-worker:${environmentId}:${worker.threadId}`))
       .sort((a, b) => b.settledAt.localeCompare(a.settledAt) || a.threadId.localeCompare(b.threadId))
-      .map(({ threadId, title, model, status, driverKind, settled }) => ({ threadId, title, model, status, driverKind, settled }));
+      .map(({ threadId, title, model, status, driverKind, reasoningLabel, settled }) => ({ threadId, title, model, status, driverKind, reasoningLabel, settled }));
   }
 
   markReplyRead(environmentId: string, threadId: string, messageId: string) {

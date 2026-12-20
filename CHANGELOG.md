@@ -5,6 +5,11 @@ Candidate: 2.30.2
 
 ### Added
 
+- Finished worker threads and expanded Activity rows show the provider, model and recorded reasoning level.
+
+- Choose a model or adjust reasoning while Tot replies. The new settings apply on the next turn in the same conversation.
+- Expanded Activity rows keep the task, worker details and controls together without repeating the title.
+
 - Opening the model picker retries provider discovery when the selected model was unavailable at startup.
 
 - Tot Dev groups finished worker threads across projects under **Finished** in Activity. Work that needs your attention appears first.

@@ -94,23 +94,20 @@ fn choose_model(s: &mut State, provider_id: String, model_id: String, label: Str
             .is_some_and(|(_, model)| model.reasoning().is_some());
         s.surfaces.composer_model_options_pane = has_reasoning;
         save_project_model(s, Some(selection));
-    } else if let Some(reason) = turn_lock(s) {
-        s.surfaces.composer_model_error = Some(reason.to_owned());
     } else if s.page == Page::Main || s.surfaces.lead_model_picker_open {
         s.surfaces.choose_composer_model(provider_id, model_id, label);
     }
 }
 
 /// Tot's own turn in progress: its session keeps the model it started with.
-fn turn_lock(s: &State) -> Option<&'static str> {
-    let replying = s.outbox.is_sending(&Page::Main)
+fn main_reply_in_progress(s: &State) -> bool {
+    s.outbox.is_sending(&Page::Main)
         || activity::active_thread_working(
             &Page::Main,
             &s.catalog,
             &s.decisions,
             s.activity.coordinator_session(),
-        );
-    replying.then_some("Tot is replying. Change the model once this turn finishes.")
+        )
 }
 
 /// The composer with its model row under it. The model list and saved prompts float above
@@ -341,7 +338,13 @@ fn model_strip(s: &State, c: &Colors) -> El {
 
     let status = if switching {
         Some(("Switching model…".to_owned(), c.muted))
-    } else { surfaces.composer_model_error.as_ref().map(|err| (err.clone(), c.waiting)) };
+    } else if let Some(error) = &surfaces.composer_model_error {
+        Some((error.clone(), c.waiting))
+    } else if s.page == Page::Main && main_reply_in_progress(s)
+        && surfaces.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && !lm.active_work)
+    {
+        Some(("For next turn".to_owned(), c.muted))
+    } else { None };
     if let Some((message, color)) = status {
         strip = strip.child(
             text(message)
@@ -478,8 +481,6 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
                         model.options.insert(id.clone(), value.clone());
                         save_project_model(s, Some(model));
                     } else if s.page != Page::Main && !s.surfaces.lead_model_picker_open {
-                    } else if let Some(reason) = turn_lock(s) {
-                        s.surfaces.composer_model_error = Some(reason.to_owned());
                     } else {
                         s.surfaces.choose_composer_option(&id, value.clone());
                     }
@@ -497,8 +498,6 @@ fn side_column(s: &State, c: &Colors) -> Option<El> {
                 move |s: &mut State| {
                     if s.surfaces.worker_model_picker_open {
                         s.surfaces.save_worker_option(&id, serde_json::Value::Bool(!on));
-                    } else if let Some(reason) = turn_lock(s) {
-                        s.surfaces.composer_model_error = Some(reason.to_owned());
                     } else {
                         s.surfaces.choose_composer_option(&id, serde_json::Value::Bool(!on));
                     }
@@ -1276,6 +1275,27 @@ mod tests {
         assert_eq!(element(&rt, "composer-model").unwrap().label.as_deref(), Some("Model: GPT-5 Mini"));
         // Settings › Providers reads the same choice.
         assert_eq!(rt.state.surfaces.lead_model_label().as_deref(), Some("GPT-5 Mini"));
+    }
+
+    #[test]
+    fn main_picker_accepts_a_next_turn_model_during_a_reply() {
+        let mut data: serde_json::Value = serde_json::from_str(&host_state("tot-t3", "gpt-5", "[]")).unwrap();
+        data["coordinator"]["session"] = serde_json::json!({"state": "running"});
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let origin = fixture(Arc::new(Mutex::new(data.to_string())), posts.clone());
+        let mut rt = runtime(&origin, Page::Main, false);
+        rt.update(|s, _| s.activity.set_coordinator_session_for_test(Some(crate::host::CoordinatorSession {
+            id: "main".into(), state: "running".into(), thread_id: Some("thread".into()),
+            active_run_id: Some("run".into()), ..Default::default()
+        })));
+        rt.frame(0.);
+        assert!(super::main_reply_in_progress(&rt.state));
+        press(&mut rt, "composer-model");
+        press(&mut rt, "composer-model-opt/codex/gpt-5-mini");
+        pump(&mut rt, |s| s.surfaces.lead_model_label().as_deref() == Some("GPT-5 Mini"));
+        assert_eq!(selection_posts(&posts).len(), 1);
+        assert!(rt.state.surfaces.composer_model_open);
+        assert!(rt.state.surfaces.composer_model_error.is_none());
     }
 
     #[test]

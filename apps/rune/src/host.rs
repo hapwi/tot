@@ -126,6 +126,7 @@ pub struct SettledWorker {
     pub status: Option<String>,
     pub model: Option<String>,
     pub driver_kind: Option<String>,
+    pub reasoning_label: Option<String>,
     pub settled: Option<bool>,
 }
 

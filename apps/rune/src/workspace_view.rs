@@ -592,12 +592,15 @@ fn provider_mark(s: &State, kind: Option<&str>, size: f32, c: &Colors) -> El {
 /// Compact identity shared by the team list, In flight, and the worker header: provider
 /// mark and model.
 fn agent_line(s: &State, worker: &Worker, c: &Colors) -> El {
-    let kind = worker.run.driver_kind.as_deref().filter(|k| !k.is_empty());
+    worker_model_line(s, worker.run.driver_kind.as_deref(), worker.run.model.as_deref(), c)
+}
+
+fn worker_model_line(s: &State, driver: Option<&str>, model: Option<&str>, c: &Colors) -> El {
     let mut line = row().shrink().min_w(0.).gap(6.).items_center()
-        .child(provider_mark(s, kind, 14., c));
-    let model = worker_model_label(worker);
-    if !model.is_empty() {
-        line = line.child(label(&model, META, c.secondary).min_w(0.).shrink().max_lines(1));
+        .child(provider_mark(s, driver.filter(|id| !id.is_empty()), 14., c));
+    if let Some(model) = model.map(str::trim).filter(|name| !name.is_empty()) {
+        line = line.child(label(&short_model_label(model), META, c.secondary)
+            .help(model.to_owned()).min_w(0.).shrink().max_lines(1));
     }
     line
 }
@@ -916,13 +919,17 @@ fn feed_entry(s: &State, key: &str, c: &Colors, mut head: El, details: Option<El
         let scope = if !s.preview_demo { "worker-scroll" }
             else if key.parse().ok().is_some_and(|i| demo_state(s, i).1 == "Finished") { "finished-scroll" }
             else { "sample-scroll" };
-        entry = entry.child(rail_selected(head, c))
-            .child(col().key(format!("details-{key}")).w_full().px(6.).pb(5.)
+        entry = rail_selected(entry.radius(10.).continuous_corners().clip_rounded(10.), c)
+            .child(head)
+            .child(col().key(format!("details-{key}")).w_full().pb(4.)
                 .transition(rune::Transition::offset(0., -32.))
                 .transition_motion(RAIL_MOTION, RAIL_MOTION)
                 .on_mount(move |_: &mut State, tx| tx.scroll_into_view_in(scope, target.clone()))
                 .child(detail)
-                .child(row().gap(3.).children(actions)));
+                .child(row().w_full().px(4.).pt(4.).gap(3.)
+                    .border_sides([1., 0., 0., 0.], c.edge)
+                    .children(actions.into_iter().map(|action| action.grow(1.).justify_center()
+                        .fill(c.text.alpha(0.055)).border(1., c.edge_soft)))));
     } else {
         entry = entry.child(head);
     }
@@ -1105,14 +1112,18 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let expanded = s.preview_event.as_ref() == Some(&key);
             let title = worker.task_title();
             let detail = expanded.then(|| {
-                let mut lines = col().w_full().px(8.).py(7.).gap(5.);
-                if let Some(job) = &worker.job && job.title != title {
-                    lines = lines.child(label(&job.title, META, c.text).wrap());
+                let mut lines = col().w_full().px(10.).pb(10.).gap(7.);
+                if let Some(job) = &worker.job && !job.title.trim().is_empty() && job.title.trim() != title.trim() {
+                    lines = lines.child(label(&job.title, META, c.secondary).wrap_anywhere());
                 }
-                let meta = [worker.role(), worker.run.model.clone(), elapsed_text(s, worker)]
-                    .into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                lines = lines.child(label(&title, META, c.text).wrap());
-                if !meta.is_empty() { lines = lines.child(label(&meta, META, c.secondary).wrap()); }
+                let mut meta = row().w_full().items_center().gap(6.).child(agent_line(s, worker, c));
+                if let Some(reasoning) = &worker.run.reasoning_label {
+                    meta = meta.child(label(reasoning, META, c.secondary).max_lines(1));
+                }
+                if let Some(time) = elapsed_text(s, worker) {
+                    meta = meta.child(el().grow(1.)).child(label(&time, CODE_META, c.muted));
+                }
+                lines = lines.child(meta);
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             });
@@ -3081,11 +3092,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         _ => None,
     };
+    let finished_worker = match &s.page {
+        Page::Worker { thread, .. } if worker.is_none() =>
+            project.and_then(|p| p.settled_workers().iter().find(|w| &w.thread_id == thread)),
+        _ => None,
+    };
     let worker_status_slot = 24.;
     let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
-        let is_settled = matches!(&s.page, Page::Worker { thread, .. } if
-            project.is_some_and(|p| p.settled_workers().iter().any(|w| &w.thread_id == thread)));
-        let status = worker.map_or(if is_settled { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+        let status = worker.map_or(if finished_worker.is_some() { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., worker_status_slot, &c)
             .key("worker-header-status").role("status").label(status)
@@ -3256,7 +3270,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if in_worker {
         if let Some(w) = worker {
-            meta = meta.child(agent_line(s, w, &c));
+            meta = meta.child(agent_line(s, w, &c).key("worker-model"));
             if let Some(reasoning) = &w.run.reasoning_label {
                 meta = meta.child(label(reasoning, META, c.secondary)
                     .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
@@ -3264,6 +3278,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if let Some(time) = elapsed_text(s, w) {
                 meta = meta.child(label(&time, CODE_META, c.muted));
             }
+            has_meta = true;
+        } else if let Some(w) = finished_worker {
+            if w.model.is_some() || w.driver_kind.is_some() {
+                meta = meta.child(worker_model_line(s, w.driver_kind.as_deref(), w.model.as_deref(), &c)
+                    .key("worker-model"));
+            }
+            if let Some(reasoning) = &w.reasoning_label {
+                meta = meta.child(label(reasoning, META, c.secondary)
+                    .key("worker-reasoning").min_w(0.).shrink().max_lines(1));
+            }
+            meta = meta.child(label(w.status_label(), META, c.muted));
             has_meta = true;
         }
     } else if let Some(st) = live_status.filter(|status| {
