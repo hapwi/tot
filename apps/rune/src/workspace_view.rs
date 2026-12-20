@@ -881,14 +881,124 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, status:
     item.w_full().h(56.).items_center().px(9.).gap(10.).radius(9.).hover_fill(c.hover)
         .role("button").focusable(true).cursor(Cursor::Pointer)
         .label(format!("{title} · {project} · {caption}"))
-        .child(feed_icon(s, c, status, orbit))
         .child(col().grow(1.).min_w(0.).gap(3.)
             .child(label(title, NAV, c.text).max_lines(1))
             .child(row().items_center().gap(5.)
                 .child(label(project, META, c.secondary).min_w(0.).shrink().max_lines(1))
                 .child(label("·", META, c.muted))
                 .child(label(caption, META, color).max_lines(1))))
-        .child(glyph(&icons::CHEVRON_RIGHT, 11., c.muted))
+        .child(feed_icon(s, c, status, orbit))
+}
+
+fn feed_toggle(s: &mut State, key: &str) {
+    s.feed_menu = None;
+    s.preview_event = (s.preview_event.as_deref() != Some(key)).then(|| key.to_owned());
+}
+
+fn feed_action(name: &'static str, icon: &'static rune::Icon, c: &Colors, run: impl Fn(&mut State) + 'static) -> El {
+    row().min_h(30.).px(8.).gap(6.).items_center().radius(6.).hover_fill(c.hover)
+        .role("button").label(name).cursor(Cursor::Pointer).focusable(true)
+        .on_press(move |s: &mut State| { s.feed_menu = None; run(s); })
+        .child(glyph(icon, 13., c.secondary)).child(label(name, META, c.text))
+}
+
+fn feed_entry(s: &State, key: &str, c: &Colors, mut head: El, details: Option<El>, actions: Vec<El>) -> El {
+    let expanded = details.is_some();
+    let click = key.to_owned();
+    let menu = click.clone();
+    head = head.key(format!("feed-{key}")).expanded(expanded)
+        .on_press(move |s: &mut State| feed_toggle(s, &click))
+        .on_secondary_press(move |s: &mut State, point, _| s.feed_menu = Some((menu.clone(), point)));
+    let mut entry = col().key(format!("entry-{key}")).w_full();
+    if let Some(detail) = details {
+        let target = format!("entry-{key}");
+        let scope = if s.preview_demo { "sample-scroll" } else { "worker-scroll" };
+        entry = entry.child(rail_selected(head, c))
+            .child(col().key(format!("details-{key}")).w_full().px(6.).pb(5.)
+                .on_mount(move |_: &mut State, tx| tx.scroll_into_view_in(scope, target.clone()))
+                .child(detail)
+                .child(row().gap(3.).children(actions)));
+    } else {
+        entry = entry.child(head);
+    }
+    entry
+}
+
+fn demo_state(s: &State, i: usize) -> (usize, &'static str) {
+    let job = &DEMO_JOBS[i];
+    if let Some(&(phase, status)) = s.demo_overrides.get(&i) { return (phase, status); }
+    let phase = if job.hold.is_some() { job.phase } else { (job.phase + (s.preview_step + i % 2) / 2) % 4 };
+    (phase, job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" }))
+}
+
+fn demo_actions(s: &State, c: &Colors, i: usize) -> Vec<El> {
+    let (phase, status) = demo_state(s, i);
+    let (name, icon, next) = match status {
+        "Working" => ("Pause", &icons::PAUSE, (phase, "Paused")),
+        "Paused" => ("Resume", &icons::PLAY, (phase, "Working")),
+        "Finished" => ("Replay", &crate::hugeicons::REFRESH, (0, "Working")),
+        "Queued" => ("Start", &icons::PLAY, (0, "Working")),
+        _ => ("Use short alerts", &icons::CHECK, (2, "Working")),
+    };
+    let mut actions = vec![feed_action(name, icon, c, move |s| { s.demo_overrides.insert(i, next); })];
+    if status == "Needs you" {
+        actions.push(feed_action("Detailed", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| {
+            s.demo_overrides.insert(i, (2, "Working"));
+        }));
+    } else if status == "Working" {
+        actions.push(feed_action("Next step", &icons::CHECK, c, move |s| {
+            s.demo_overrides.insert(i, (phase + 1, if phase == 2 { "Finished" } else { "Working" }));
+        }));
+    }
+    actions
+}
+
+fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, status: &str) -> Vec<El> {
+    let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+    let mut actions = vec![feed_action("Open thread", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| s.open(page.clone()))];
+    if s.can_operate && !s.worker_action.is_pending()
+        && let Some(env) = s.catalog.environment_id.clone()
+        && let Some(run) = worker.run.exact_run_id().map(str::to_owned)
+    {
+        let thread = worker.thread_id.clone();
+        let (action, name, icon) = match status {
+            "Paused" if worker.run.active_run_id.is_none() => ("resume", "Resume", &icons::PLAY),
+            "Working" | "Starting" | "Waiting" => ("pause", "Pause", &icons::PAUSE),
+            _ => return actions,
+        };
+        actions.push(feed_action(name, icon, c, move |s| {
+            s.control_worker_thread(action, env.clone(), thread.clone(), run.clone());
+        }));
+    }
+    actions
+}
+
+fn worker_key(worker: &Worker) -> String {
+    format!("{}:{}", worker.thread_id, worker.run.exact_run_id().unwrap_or_default())
+}
+
+fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
+    let (key, point) = s.feed_menu.as_ref()?;
+    let actions = if s.preview_demo {
+        demo_actions(s, c, key.parse().ok()?)
+    } else {
+        s.catalog.project_bots.iter().find_map(|project| {
+            TeamRoster::new(s, project).workers.into_iter().find_map(|(worker, state)| {
+                let state = state?;
+                (worker_key(worker) == *key).then(|| worker_actions(s, c, project, worker, state))
+            })
+        })?
+    };
+    let title = if s.preview_event.as_ref() == Some(key) { "Collapse" } else { "Show details" };
+    let key = key.clone();
+    let menu = floating_surface(col().padding(5.).w(176.).gap(2.)
+        .child(feed_action(title, &crate::hugeicons::VIEW, c, move |s| feed_toggle(s, &key)))
+        .children(actions), c, 10.);
+    Some(el().key("feed-menu").pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .child(el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .on_background_press(|s: &mut State| s.feed_menu = None)
+            .on_secondary_press(|s: &mut State, _, _| s.feed_menu = None))
+        .child(menu.absolute(point.x.min(size.0 - 184.), point.y.min(size.1 - 116.))))
 }
 
 fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
@@ -921,23 +1031,14 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
         .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
     let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
     let mut body = col().w_full().child(header);
-    let mut detail = None;
     let viewport = (height - 490.).clamp(100., 294.);
     if demo {
         for (i, job) in DEMO_JOBS.iter().enumerate() {
-            let phase = if job.hold.is_some() { job.phase } else { (job.phase + (s.preview_step + i % 2) / 2) % 4 };
-            let status = job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" });
-            let caption = job.hold.unwrap_or(["Starting", "Working", "Verifying", "Finished"][phase]);
-            if s.preview_event == Some(i) {
-                let back = utility("demo-back", "Back to activity", c).w_full()
-                    .on_press(|s: &mut State| { s.preview_event = None; s.preview_next = 0.; })
-                    .child(glyph(&icons::CHEVRON_LEFT, 12., c.secondary))
-                    .child(label("All activity", META, c.secondary));
-                let mut summary = col().w_full().gap(3.).child(back)
-                    .child(row().items_center().px(9.).gap(9.)
-                        .child(feed_icon(s, c, status, i % 2 == 0))
-                        .child(col().gap(2.).child(label(job.title, NAV, c.text))
-                            .child(label(&format!("{} · {caption}", job.project), META, c.secondary))));
+            let key = i.to_string();
+            let (phase, status) = demo_state(s, i);
+            let caption = if status == "Working" { ["Starting", "Working", "Verifying"][phase] } else { status };
+            let expanded = s.preview_event.as_ref() == Some(&key);
+            let detail = expanded.then(|| {
                 const BRANCHES: rune::Icon = rune::Icon {
                     name: "demo-steps", view: 108.,
                     body: r#"<path d="M19 18H15Q6 18 6 27V81Q6 90 15 90H19 M6 45Q6 54 15 54H19" stroke="currentColor" stroke-width="1.5" fill="none"/>"#,
@@ -949,12 +1050,11 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                         .child(feed_icon(s, c, state, false))
                         .child(label(step, META, if n == phase { c.text } else { c.secondary }).wrap().min_w(0.).shrink()));
                 }
-                summary = summary.child(steps);
-                detail = Some(col().key("sample-detail").absolute(5., 5.).pin(Some(5.), Some(5.), Some(5.), Some(5.))
-                    .scroll(ScrollSpec { stick_bottom: false }).child(summary));
-            }
-            let item = row().key(format!("sample-{i}")).on_press(move |s: &mut State| s.preview_event = Some(i));
-            items = items.child(feed_row(s, c, item, job.title, job.project, status, caption, i % 2 == 0));
+                steps
+            });
+            let head = feed_row(s, c, row(), job.title, job.project, status, caption, i % 2 == 0);
+            let actions = if expanded { demo_actions(s, c, i) } else { vec![] };
+            items = items.child(feed_entry(s, &key, c, head, detail, actions));
         }
     } else {
         if count == 0 {
@@ -966,17 +1066,30 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                 .child(label(msg, NAV_ITEM, c.secondary)));
         }
         for (project, worker, status) in live {
-            let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
-            let item = row().key(format!("feed-worker/{}", worker.thread_id))
-                .on_press(move |s: &mut State| s.open(page.clone()));
+            let key = worker_key(worker);
+            let expanded = s.preview_event.as_ref() == Some(&key);
+            let title = worker.task_title();
+            let detail = expanded.then(|| {
+                let mut lines = col().w_full().px(8.).py(7.).gap(5.);
+                if let Some(job) = &worker.job && job.title != title {
+                    lines = lines.child(label(&job.title, META, c.text).wrap());
+                }
+                let meta = [worker.role(), worker.run.model.clone(), elapsed_text(s, worker)]
+                    .into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                lines = lines.child(label(&title, META, c.text).wrap());
+                if !meta.is_empty() { lines = lines.child(label(&meta, META, c.secondary).wrap()); }
+                if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
+                lines
+            });
             let caption = if Colors::needs_attention(status) { "Needs you" } else { status };
-            items = items.child(feed_row(s, c, item, &worker.task_title(), &project.name, status, caption, false));
+            let head = feed_row(s, c, row(), &title, &project.name, status, caption, false);
+            let actions = if expanded { worker_actions(s, c, project, worker, status) } else { vec![] };
+            items = items.child(feed_entry(s, &key, c, head, detail, actions));
         }
     }
-    let list = col().key(if demo { "sample-scroll" } else { "worker-scroll" }).w_full().h(viewport.min(count as f32 * 56.)).clip_rounded(9.)
-        .scroll_edge_fade(12.).scroll(ScrollSpec { stick_bottom: false }).child(items);
-    let list = if detail.is_some() { list.opacity(0.).inert() } else { list };
-    body = body.child(list_well(col().w_full().padding(5.).child(list).children(detail), c, 13.));
+    let list = col().key(if demo { "sample-scroll" } else { "worker-scroll" }).w_full()
+        .max_h(viewport).scroll(ScrollSpec { stick_bottom: false }).child(items);
+    body = body.child(list_well(col().w_full().padding(5.).child(list), c, 13.));
     body
 }
 
@@ -2703,6 +2816,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if s.terminals_menu.open {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
+        if rail { window = window.children(feed_popup(s, &c, window_size)); }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
                 .catalog

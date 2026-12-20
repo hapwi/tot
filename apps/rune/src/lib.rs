@@ -307,7 +307,9 @@ struct State {
     preview_step: usize,
     preview_next: f64,
     preview_demo: bool,
-    preview_event: Option<usize>,
+    preview_event: Option<String>,
+    feed_menu: Option<(String, rune::PointerPress)>,
+    demo_overrides: std::collections::HashMap<usize, (usize, &'static str)>,
     show_flight_inspector: bool,
     show_personas: bool,
     /// Chats (group rooms) own the main pane.
@@ -2136,6 +2138,7 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.feed_menu.take().is_some() { return true; }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
         host_quit::request(s, tx);
         return true;
@@ -2996,11 +2999,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.is_waiting_for_pairing() {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
-    if !s.embedded && !s.rail_hidden && s.preview_demo && s.preview_event.is_none()
+    if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none()
         && development_directory().is_some() {
         if now >= s.preview_next {
             if s.preview_next > 0. {
                 s.preview_step = (s.preview_step + 1) % 8;
+                for (phase, status) in s.demo_overrides.values_mut() {
+                    if *status == "Working" {
+                        *phase += 1;
+                        if *phase >= 3 { *status = "Finished"; }
+                    }
+                }
                 changed = true;
             }
             s.preview_next = now + 4.0;
@@ -3284,6 +3293,8 @@ impl State {
             preview_next: 0.,
             preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
             preview_event: None,
+            feed_menu: None,
+            demo_overrides: Default::default(),
             show_flight_inspector: false,
             show_personas: false,
             show_groups: false,
