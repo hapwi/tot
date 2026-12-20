@@ -972,7 +972,7 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
                     let badge = if status == "Approval needed" { "Approval" } else { "Needs you" };
                     label(badge, BADGE, summary).px(6.).py(2.).radius(5.).fill(summary.alpha(0.12))
                 } else if status == "Checkout wait" {
-                    label("Waiting", BADGE, c.waiting).px(6.).py(2.).radius(5.).fill(c.waiting_bg)
+                    label("Waiting", BADGE, c.paused).px(6.).py(2.).radius(5.).fill(c.paused_bg)
                 } else { feed_icon(s, c, status, orbit) }))
     } else {
         let mut copy = col().min_w(0.).grow(1.).gap(2.).child(title_line);
@@ -1151,18 +1151,7 @@ pub(super) fn update_activity_order(s: &mut State) {
 
 fn feed_note(c: &Colors, text: &str, status: &str) -> El {
     let prompt = feed_rank(status) == 0;
-    let mut block = col().w_full().px(10.).pb(3.).gap(4.);
-    if !prompt {
-        let (name, tint) = match status {
-            "Paused" => ("Paused", c.waiting),
-            "Checkout wait" => ("Waiting for checkout", c.waiting),
-            "Queued" => ("Queued", c.muted),
-            _ => ("Latest update", insights::mint(c)),
-        };
-        block = block.child(row().w_full().gap(6.).items_center()
-            .child(el().size(5., 5.).radius(3.).fill(tint))
-            .child(label(name, META, c.secondary)));
-    }
+    let block = col().w_full().px(10.).pb(3.);
     let note = label(text, META, c.text).key("latest-update").w_full().wrap_anywhere().help(text.to_owned());
     block.child(if prompt { note.max_lines(4) } else { note.h(32.).max_lines(2) })
 }
@@ -2108,23 +2097,40 @@ fn persona_back_button(id: &str, embedded: bool, c: &Colors) -> El {
         })
 }
 
+fn directory_welcome(s: &State, c: &Colors, title: &str, lines: [&str; 2], action: El) -> El {
+    let body = col().w_full().max_w(320.).items_center().gap(16.)
+        .child(mark(s, None, 36., c).a11y_hidden())
+        .child(col().w_full().items_center().gap(5.)
+            .child(label(title, TITLE, c.text))
+            .children(lines.map(|line| label(line, NAV_ITEM, c.secondary))))
+        .child(action);
+    col().w_full().grow(1.).min_h(0.).px(24.).py(24.).center()
+        .scroll(ScrollSpec { stick_bottom: false }).child(body)
+}
+
+fn directory_action(key: &'static str, name: &'static str, c: &Colors) -> El {
+    rail_selected(row().key(key).h(33.).px(13.).gap(7.).items_center()
+        .radius(8.).continuous_corners().role("button").label(name)
+        .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
+        .child(glyph(&crate::hugeicons::PLUS, 14., c.secondary))
+        .child(label(name, LABEL, c.text)), c)
+}
+
 fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
     let side = if narrow { 12. } else { 24. };
-    let mut header = col().w_full().px(side).items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft);
+    let mut panel = col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.);
     if s.embedded {
-        header = header.child(row().w_full().max_w(640.).pt(4.).child(open_channels(c)));
+        panel = panel.child(row().w_full().px(12.).pt(4.).child(open_channels(c)));
     }
-    header = header.child(row().w_full().max_w(640.).min_h(48.).px(12.).gap(8.).items_center()
-        .child(label("Personas", LABEL, c.text))
-        .child(label(&s.catalog.personas.len().to_string(), META, c.muted))
-        .child(el().grow(1.))
-        .child(row().key("persona-new").h(28.).px(10.).gap(6.).items_center().radius(7.).continuous_corners()
-            .fill(c.well).hover_fill(c.hover).focusable(true).press_on_return().cursor(Cursor::Pointer)
-            .role("button").label("New persona").no_window_drag()
-            .child(glyph(&crate::hugeicons::PLUS, 13., c.secondary))
-            .child(label("New persona", SECTION, c.secondary))
-            .on_press(composer_commands::open_creator)));
+    let header = group_chat::header(c).child(label("Personas", LABEL, c.text));
+    let create = directory_action("persona-new", "New persona", c).no_window_drag()
+        .on_press(composer_commands::open_creator);
+    if s.catalog.personas.is_empty() {
+        return panel_frame(panel.child(header).child(directory_welcome(s, c, "No personas yet",
+            ["Give a persona a role and instructions,", "then chat with it or ask Tot to bring it in."], create)), c);
+    }
+    let header = header.child(label(&s.catalog.personas.len().to_string(), META, c.muted))
+        .child(el().grow(1.)).child(create);
     let now = crate::work_area_project::models::now_secs();
     let mut personas = s.catalog.personas.iter().collect::<Vec<_>>();
     // Busy and unread first, then the most recent conversation.
@@ -2133,16 +2139,9 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
             !p.threads.iter().any(|t| Some(t.thread_id.as_str()) == p.thread_id.as_deref() && t.unread == Some(true)));
         rank(a).cmp(&rank(b)).then_with(|| b.latest_reply_at.cmp(&a.latest_reply_at))
     });
-    let body = if personas.is_empty() {
-        col().w_full().max_w(640.).items_center().gap(12.)
-            .child(empty_state(c, &icons::PERSONAS, "No personas yet"))
-            .child(label("A persona is a bot with its own job, instructions and conversation. Tot and your project bots can ask it for help.",
-                META, c.muted).max_w(360.))
-    } else {
-        list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
-            .children(personas.iter().map(|p| persona_directory_item(s, p, c, now)))
-    };
-    panel_frame(col().key("persona-directory").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
+    let body = list_well(col(), c, 12.).w_full().max_w(640.).padding(4.).gap(2.)
+        .children(personas.iter().map(|p| persona_directory_item(s, p, c, now)));
+    panel_frame(panel
         .child(header)
         .child(col().key("persona-directory-scroll").w_full().grow(1.).shrink().min_h(0.)
             .items_center().px(side).pt(12.).pb(24.)

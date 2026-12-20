@@ -549,7 +549,7 @@ fn room_mark(s: &State, room: &GroupRoom, size: f32, c: &Colors) -> El {
     }.a11y_hidden()
 }
 
-fn header(c: &Colors) -> El {
+pub(super) fn header(c: &Colors) -> El {
     row().w_full().min_h(52.).pr(12.).pl(12.).gap(8.).items_center()
         .border_sides([0., 0., 1., 0.], c.edge_soft)
 }
@@ -1190,24 +1190,15 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
 }
 
 fn welcome(s: &State, c: &Colors) -> El {
-    let body = col().w_full().max_w(320.).items_center().gap(16.)
-        .child(member_mark(s, TOT, "Tot", 36., c).a11y_hidden())
-        .child(col().w_full().items_center().gap(5.)
-            .child(label("No chats yet", TITLE, c.text))
-            .child(label("Bring Tot, projects and personas", NAV_ITEM, c.secondary))
-            .child(label("into one conversation.", NAV_ITEM, c.secondary)))
-        .child(rail_selected(row().key("group-start").h(33.).px(13.).gap(7.).items_center()
-            .radius(8.).continuous_corners().role("button").label("Start a chat")
-            .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
-            .child(glyph(&crate::hugeicons::PLUS, 14., c.secondary))
-            .child(label("Start a chat", LABEL, c.text)), c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+    let action = directory_action("group-start", "Start a chat", c)
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
             s.group_chat.creator = Some(Creator::default());
             tx.focus_when_shown("group-create-name", true);
-        }));
+        });
     col().key("group-welcome").w_full().h_full().min_h(0.)
         .child(header(c).child(label("Chats", LABEL, c.text).grow(1.)))
-        .child(col().w_full().grow(1.).min_h(0.).px(24.).py(24.).center()
-            .scroll(ScrollSpec { stick_bottom: false }).child(body))
+        .child(directory_welcome(s, c, "No chats yet",
+            ["Bring Tot, projects and personas", "into one conversation."], action))
 }
 
 fn empty_main(c: &Colors) -> El {
