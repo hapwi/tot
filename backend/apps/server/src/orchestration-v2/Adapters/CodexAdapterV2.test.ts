@@ -423,7 +423,7 @@ describe("CodexAdapterV2 runtime policy", () => {
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         });
         assert.equal(lead.approvalPolicy, "never");
-        assert.equal(lead.sandboxPolicy?.type, "dangerFullAccess");
+        assert.equal(lead.sandboxPolicy?.type, "readOnly");
         const approvalLead = yield* build("tot-project-bot:calendar", "/tmp/other-project");
         assert.equal(approvalLead.sandboxPolicy?.type, "readOnly");
         const unrelated = yield* build("project-worker", "/tmp/other-project");

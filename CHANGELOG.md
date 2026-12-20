@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Pull requests from tracked projects appear in chat when opened and stay in place as their status changes to merged or closed. Select a pull request to see its details. The composer no longer shows a review banner.
+
 - Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
 
 - Main chat shows requests to personas and their replies alongside project bot exchanges. Ask Tot to check with a busy persona and it will report back after the current work.
@@ -174,6 +176,8 @@ Candidate: 2.30.2
 ### Fixed
 
 - Tot asks the project again when you repeat a request for news, even shortly after an earlier report. Questions about what was said still use chat history. Tot also recognizes short names in questions like “What’s the latest in the BBP project?”
+- Project bots coordinate work and review results. Project threads handle execution, including research, setup and previews.
+- Project workers can use subagents when you ask or when independent work would save time or improve verification. Routine work stays with the worker, and your delegation limits still apply.
 - Tot keeps the original question when you clarify that you mean the project, even if the previous turn just finished.
 
 - Tot sees the time since the previous turn and asks the project bot for a fresh read-only update when you ask for the latest. It labels older reports as last known when it can’t verify them.

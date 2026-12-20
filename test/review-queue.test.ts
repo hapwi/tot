@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ReviewQueue, reviewStatus, type Detail, type Ref } from "../src/review-queue.ts";
+import { ReviewQueue, recordPullEvents, reviewStatus, type Detail, type Ref } from "../src/review-queue.ts";
 import { Store } from "../src/store.ts";
 
 const REF: Ref = { projectId: "p1", host: "github.com", repository: "me/app", number: 7 };
@@ -55,6 +55,28 @@ function queue(t: test.TestContext, current: { detail: Detail },
   });
   return { review, store, actions, sent, comments, proofDir, detailReads };
 }
+
+test("tracked PR events survive missing pages and restart independently of review decisions", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-pull-events-"));
+  let store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const draft = { ...detail({ isDraft: true }), host: "github.com" };
+  const read = (entries: typeof draft[]) => recordPullEvents(store, "env", new Set(["p1"]), entries);
+  assert.deepEqual(read([draft]).map(row => row.state), ["draft"]);
+  store.close();
+  store = new Store(directory);
+  assert.equal(read([])[0]?.state, "draft");
+  for (const state of ["open", "closed", "open", "merged"] as const) {
+    const rows = read([{ ...draft, isDraft: false, state }]);
+    assert.deepEqual(rows.map(row => [row.createdAt, row.state]), [[draft.createdAt, state]]);
+  }
+  assert.equal(read([draft])[0]?.state, "merged");
+  assert.deepEqual(recordPullEvents(store, "env", new Set(), []), []);
+  assert.deepEqual(recordPullEvents(store, "other", new Set(["p1"]), []), []);
+});
 
 test("chat link observations include exact registered draft and terminal PRs without extra details", async (t) => {
   const at = Date.now() - 1000;

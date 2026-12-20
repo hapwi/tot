@@ -1,16 +1,15 @@
 import { routineProviderInput } from "./routine-trigger-facts.ts";
-import { officeTool, runOffice, officeWrite } from "../office-tool.ts";
-import { authorizedProject as officeProject } from "../workbench.ts";
 import { exposeTotTools, nativeTotToolName } from "./tot-tool-catalog.ts";
 import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts";
 import { projectBoard, projectBoardTool } from "./project-board.ts";
 import { projectWorkerDetails } from "../shared/project-worker-details.ts";
+import { reviewingWorkerResult } from "./outcome-review.ts";
 import { projectBotExecutionTool } from "../tool-boundaries.ts";
 import { selectedChatProject } from "../shared/chat-recipients.ts";
 import { requestCommand } from "../request-commands.ts";
 import { workerResultLinks } from "../worker-facts.ts";
 import { ownerRequestId } from "../request-owner.ts";
-import { AgentTerminals, mainTerminalTool, terminalTool } from "./agent-terminals.ts";
+import { AgentTerminals, mainTerminalTool, terminalEvidenceTool, terminalTool } from "./agent-terminals.ts";
 import { PrivateNetwork } from "../private-network.ts";
 import { controlProjectWorker, projectWorkerControlTool, workerControlEvidence } from "./project-worker-control.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -31,7 +30,7 @@ import {
 } from "./routine-continuation.ts";
 import { projectPullRequestsTool, readRegisteredProjectPullRequests } from "./project-pull-requests.ts";
 import { issueTools, isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
-import { inspectProjectFiles, projectFilesTool, editProjectFile } from "./project-files-tool.ts";
+import { inspectProjectFiles, projectFilesTool } from "./project-files-tool.ts";
 import { projectMemory, projectMemoryTool } from "./project-memory-tool.ts";
 import { projectEvidenceCommand, projectEvidenceTool, type CorrectionInput } from "../project-evidence.ts";
 import { discoverSkills } from "./skill-discovery.ts";
@@ -4559,24 +4558,22 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (monitor && !isPullRequestWatchRead(body.params?.name))
           throw new Error("Pull request watches can read status and report updates. Further action needs an authorized request.");
       }
-      let nativeImageThread: string | undefined;
       if (projectBot && childProjection && body.method === "tools/call") {
         const args = isRecord(body.params?.arguments) ? body.params.arguments : undefined;
         const tool = body.params?.name;
         const resultRead = tool === "task_status" && isRecord(args);
-        const workerRead = (tool==="tot_project_dev_server" && isRecord(args) && args.action==="commands") || tool === projectWorkersTool.name ||
+        const workerRead = tool === projectWorkersTool.name ||
           (tool === projectWorkerControlTool.name && isRecord(args) && ["read", "list"].includes(String(args.action)));
         const owner = this.personaCollaboration.owner(claims, childProjection, resultRead || workerRead);
-        if (owner.run.userMessageId && isProjectQuestion(this.store, owner.run.userMessageId) &&
-            !(tool === officeTool.name && isRecord(args) && !officeWrite(args.action)) &&
+        const question = owner.run.userMessageId && isProjectQuestion(this.store, owner.run.userMessageId);
+        if (question &&
             !(tool === projectFilesTool.name && (args?.action === "list" || args?.action === "read")) &&
             !(tool === projectEvidenceTool.name && args?.action === "recall") &&
             !isPullRequestWatchRead(tool))
           throw new Error("This project question is read-only. Answer from your own files, evidence or pull requests.");
-        if (tool === projectFilesTool.name && args?.action === "write") {
-          const ref = childProjection.providerThreads.find(thread => thread.id === owner.run.providerThreadId)?.nativeThreadRef;
-          if (ref?.driver === "codex" && ref.strength === "strong" && typeof ref.nativeId === "string") nativeImageThread = ref.nativeId;
-        }
+        if (!question && (tool === projectFilesTool.name || (tool === terminalTool.name && args?.action === "read")) &&
+            !reviewingWorkerResult(this.store, session.environmentId, childProjection, owner.run.id))
+          throw new Error("Delegate new work to a worker. Inspect its result with tot_project_review before reading evidence.");
         const monitor = prWatchNotice(childProjection.messages.find((message) =>
           message.id === owner.run.userMessageId));
         const canContinue = () => {
@@ -4636,8 +4633,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           Promise.resolve().then(read).catch(() => [] as T[]);
         const [appTools, nativeTools, projectTools] = await Promise.all([
           discover(async () => {
-            // Grants are per exact session; a project bot sees only what the user granted it.
-            if (child && !persona) return [];
+            if (projectBot || (child && !persona)) return [];
             const tools = this.appConnections?.tools({
               environmentId: session.environmentId,
               threadId: claims.threadId,
@@ -4681,14 +4677,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(!child || persona ? [usageTool] : []),
             sharedSkillTool,
             ...(!consultation ? [threadFindingsTool] : []),
-            ...(!consultation ? [child ? terminalTool : mainTerminalTool] : []),
+            ...(!consultation ? [projectBot ? terminalEvidenceTool : child ? terminalTool : mainTerminalTool] : []),
             ...(!consultation ? shadcnTools : []),
             ...appTools,
             ...(child
               ? nativeTools.filter(
                   (tool) =>
                     (!consultation || consultationToolAllowed(tool.name)) &&
-                    !(projectBot && tool.name === "t3_project_create"),
+                    !(projectBot && projectBotExecutionTool(tool.name)),
                 )
               : nativeTools),
             ...(persona
@@ -4707,7 +4703,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             ...(consultationWorker ? [personaCollaborationTool] : []),
             ...(persona ? [readPullRequestTool] : []),
             ...(persona && this.routines ? [projectBot ? projectBotRoutineTool : personaRoutineTool] : []),
-            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, officeTool, {
+            ...(persona && projectBot ? [projectBoardTool, projectBotAssignmentTool, projectMemoryTool, projectEvidenceTool, projectFilesTool, {
               ...projectPullRequestsTool,
               description: "Read live pull requests for your own project. Omit projectIds. Default state is open. Follow nextCursors for additional pages.",
             }, ...issueTools.filter((tool) => isIssueRead(tool.name))] : []),
@@ -4731,7 +4727,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       } else if (body.method === "tools/call") {
         const params = body.params;
         if (projectBot && typeof params?.name === "string" &&
-            projectBotExecutionTool(params.name))
+            (projectBotExecutionTool(params.name) ||
+              (params.name === terminalTool.name && (!isRecord(params.arguments) || params.arguments.action !== "read"))))
           throw new Error("Delegate project execution to the owning worker thread.");
         if (
           !params?.name ||
@@ -4878,29 +4875,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
           } });
         }
-        if (params.name === projectFilesTool.name || (projectBot && params.name === officeTool.name)) {
+        if (params.name === projectFilesTool.name) {
           if (!registeredPersona() || !projectBot || !childProjection?.thread.projectId)
             throw new Error("Only a registered project bot can inspect its checkout.");
           assertInvocation();
           if (this.store.get("connection")?.environmentId !== session.environmentId)
             throw new Error("The registered checkout belongs to a different host.");
           const args = (params.arguments ?? {}) as Record<string, unknown>;
-          const edit = args.action === "write" || args.action === "delete" || (params.name === officeTool.name && officeWrite(args.action));
-          if (edit) {
-            const modes = [childProjection.thread.runtimeMode, session.selection.runtimeMode,
-              this.store.get("chat-access-ceiling")];
-            if (childProjection.thread.interactionMode === "plan" ||
-                modes.some(mode => mode != null && !["auto-accept-edits", "auto", "full-access"].includes(String(mode))))
-              throw new Error("Direct project edits require an edit-enabled run. Use the project's approval-aware worker for this change.");
-          }
-          const value = params.name === officeTool.name
-            ? await runOffice({
-              root:officeProject(this.store,childProjection.thread.projectId).workspaceRoot,
-              dataDir:this.dataDir,owner:JSON.stringify([claims.threadId,this.personaCollaboration.owner(claims,childProjection,false).run.id]),
-              guard:assertInvocation,
-            },args)
-            : edit ? editProjectFile(this.store, childProjection.thread.projectId, args, nativeImageThread)
-            : await inspectProjectFiles(this.store, childProjection.thread.projectId, args);
+          const value = await inspectProjectFiles(this.store, childProjection.thread.projectId, args);
           assertInvocation();
           return reply(200, { jsonrpc: "2.0", id: body.id, result: {
             structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }],
@@ -5198,7 +5180,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 const primary = this.actAs.threadOf(bot.id);
                 if (!primary || this.store.get(`project-bot-thread:${primary}`) !== bot.id ||
                     this.store.get(`act-as-thread-project:${primary}`) !== projectId)
-                  throw new Error("No active project terminal owner. Ask this project bot via tot_act_as to run tot_terminal.");
+                  throw new Error("No active project terminal owner. Ask this project bot via tot_act_as to assign a terminal worker.");
                 owner = primary;
               }
             }

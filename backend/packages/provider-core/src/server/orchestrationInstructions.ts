@@ -33,7 +33,7 @@ function totOrchestrationInstructions(threadId?: string) {
     : threadId.startsWith("tot-project-bot:") ? project : main;
   return totToolWording(`
 
-## Tot tool routing
+## Tot tool routing for Main and project leads only
 
 ${route}
 
@@ -68,11 +68,11 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = process.env.TOT_CHAT_GATEWAY_UR
 
 /**
  * In Tot mode, coordinator routing applies only to coordinators and project bots.
- * Private delegated workers, personas, and voice calls do not orchestrate other threads.
+ * Workers have their own subagent routing in runtimeInstructions.
  */
 export function shouldIncludeTotOrchestrationInstructions(threadId?: string): boolean {
   if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId) return true;
-  return !/^(thread:delegated-task:|tot-persona:|tot-voice-call:)/.test(threadId);
+  return /^(tot-chat|tot-background|tot-project-bot):/.test(threadId);
 }
 
 function activeOrchestrationInstructions(threadId?: string): string {

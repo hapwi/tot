@@ -4,10 +4,8 @@ import { outcomeSchema, requireReviewed, reviewResult, reviewTool } from "./outc
 import { workerMemoryBrief } from "../personal-memory.ts";
 import { workerReviewPending } from "../worker-pull-requests.ts";
 import { normalizeModelSelection } from "../model-options.ts";
-import { checkoutDevCommand } from "./project-files-tool.ts";
 import { workerProjectEvidence } from "../project-evidence.ts";
 import { projectResetTool, runProjectReset } from "./project-reset.ts";
-import { projectDevServerTool } from "./project-dev-server-tool.ts";
 import { applyLocalWorkerCommit } from "./project-worker-integration.ts";
 import { resolveResetAuthority, hasPendingProjectDecision, projectDecisionRunId } from "./project-reset-authority.ts";
 import { retainDelegatedRequest } from "./requests.ts";
@@ -430,7 +428,6 @@ export class NativeMcp {
       reviewTool,
       projectCheckoutTool,
       projectQaWaitTool,
-      projectDevServerTool,
       projectResetTool,
       projectWorkerControlTool,
       ...projectOrchestrationTools.filter((tool) => !names.has(tool.name)).map(withOutcome),
@@ -995,7 +992,6 @@ export class NativeMcp {
     const settle = projectBot && name === "t3_thread_organize";
     const cleanup = projectBot && name === worktreeCleanupTool.name;
     const applyWorker = projectBot && name === projectApplyWorkerTool.name;
-    const previewCommand = projectBot && name === projectDevServerTool.name;
     const reset = projectBot && name === projectResetTool.name;
     const workers = projectBot && name === projectWorkersTool.name;
     const review = projectBot && name === reviewTool.name;
@@ -1003,7 +999,7 @@ export class NativeMcp {
     const qaWait = projectBot && name === projectQaWaitTool.name;
     const workerControl = projectBot && name === projectWorkerControlTool.name;
     const answerQuestion = projectBot && name === projectWorkerQuestionTool.name;
-    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !review && !checkout && !qaWait && !workerControl && !previewCommand && !reset && !answerQuestion)
+    if (!nativeToolAllowed(name) && !settle && !cleanup && !applyWorker && !workers && !review && !checkout && !qaWait && !workerControl && !reset && !answerQuestion)
       throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
@@ -1163,29 +1159,6 @@ export class NativeMcp {
       const value = await runProjectReset(this.chat, { environmentId: env, projectId: project!.id,
         root: project!.workspaceRoot, threadId }, authority, current, refresh);
       return { structuredContent: value, content: [{ type: "text", text: JSON.stringify(value) }] };
-    }
-    if (previewCommand) {
-      const project = (await this.chat.rpc.projectSnapshot()).find(
-        (p) => p.id === projection.thread.projectId,
-      );
-      if (!project) throw new Error("Project unavailable.");
-      if (args.action === "open") {
-        const url = typeof args.url === "string" ? URL.parse(args.url) : null;
-        if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password)
-          throw new Error("Choose a verified project dev URL.");
-        const preview = new URL(await this.chat.terminals.browserPreviewUrl(url.href, projection.thread.id, project.id));
-        const pages = await this.chat.terminals.pages(undefined, new Set(), undefined, project.id);
-        if (!pages.some((page) => URL.parse(page.url)?.origin === preview.origin))
-          throw new Error("That server is not a running preview of this project. Check its terminal output and available pages.");
-        assertCurrent();
-        name = "tot_browser_open";
-        args = { url: preview.href, open: true };
-      } else {
-        if (args.action !== "commands") throw new Error("Use commands or open.");
-        assertCurrent();
-        const result = { checkout: { root: project.workspaceRoot, defaultBranchSync: this.chat.store.get(`default-branch-sync:${project.id}`), terminal: "tot_terminal", ...await checkoutDevCommand(this.chat.store, project.id).catch(() => null), guidance: "Inspect the manifest and lockfile with tot_project_files. Use vp run dev for Vite+ and the declared manager for dependencies. Start the requested command with tot_terminal from this project." } };
-        return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
-      }
     }
     let correctionRun: string | undefined;
     if (review) {
