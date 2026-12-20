@@ -42,7 +42,8 @@ struct ChannelsDrawer: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            header
             List {
                 if offline {
                     HStack(spacing: 10) {
@@ -54,63 +55,30 @@ struct ChannelsDrawer: View {
                     .foregroundStyle(.secondary)
                 }
                 if query.isEmpty {
-                    Section {
-                        destination("Tot chat", id: "main", selected: activeChannel == nil, action: main) {
-                            CompanionView().frame(width: 30, height: 30)
-                        }
-                        destination("Personas", id: "personas", selected: personaSelected,
-                                    unread: personaUnread, action: personas) {
-                            Image(systemName: "person.2")
-                        }
-                        if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
-                            destination("Chats", id: "chats", unread: unreadChats, action: chats) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                            }
-                            destination("Review", id: "review", action: review) {
-                                Image(systemName: "checklist")
-                            }
-                        }
-                    }
+                    shortcuts
                 }
                 projects
-                if query.isEmpty {
-                    if !offline { activity }
-                    if store.connection?.fullControl == true {
-                        TokenUsageView(openUsage: usage)
-                    }
-                }
+                if query.isEmpty, !offline { activity }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             .background(theme.background)
             .scrollDismissesKeyboard(.interactively)
             .accessibilityIdentifier("tot.channels.projects")
-            .navigationTitle("Channels")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "Find projects, workers or messages")
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .toolbar {
-                if store.connection?.scopes.contains("settings:write") == true {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Add project", systemImage: "plus") { projectEntry = .add }
-                            .disabled(offline)
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Close channels", systemImage: "xmark", action: close)
-                        .accessibilityIdentifier("tot.channels.close")
-                }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    utility("Usage", symbol: "chart.bar", id: "usage", action: usage)
-                    Spacer()
-                    utility("Terminals", symbol: "terminal", id: "terminals", action: terminals)
-                    Spacer()
-                    utility("Settings", symbol: "gearshape", id: "settings", action: settings)
-                }
+            .listSectionSpacing(8)
+            .contentMargins(.vertical, 4, for: .scrollContent)
+            .contentMargins(.horizontal, 10, for: .scrollContent)
+            Divider().padding(.horizontal, 14)
+            HStack(spacing: 4) {
+                TokenUsageView(openUsage: usage)
+                Spacer(minLength: 0)
+                utility("Terminals", symbol: "terminal", id: "terminals", action: terminals)
+                utility("Settings", symbol: "gearshape", id: "settings", action: settings)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
         }
+        .background(theme.background)
         .sheet(isPresented: Binding(get: { projectEntry != nil }, set: { if !$0 { projectEntry = nil } }),
                onDismiss: {
             refreshedFolders = store.api?.projectFolders.rows
@@ -169,6 +137,60 @@ struct ChannelsDrawer: View {
             guard store.api === api else { return }
             refreshedFolders = api.projectFolders.rows
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search", text: $query)
+                    .accessibilityLabel("Find projects, workers or messages")
+                    .accessibilityAddTraits(.isSearchField)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                if !query.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 36)
+            .background(theme.muted, in: .rect(cornerRadius: 11))
+            .padding(.trailing, 4)
+            if store.connection?.scopes.contains("settings:write") == true {
+                utility("Add project", symbol: "plus", id: "add") { projectEntry = .add }
+                    .disabled(offline)
+            }
+            utility("Close channels", symbol: "xmark", id: "close", action: close)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+    }
+
+    private var shortcuts: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 200 : 132), spacing: 4)], spacing: 0) {
+            destination("Tot chat", id: "main", selected: activeChannel == nil, action: main) {
+                CompanionView().frame(width: 22, height: 22)
+            }
+            destination("Personas", id: "personas", selected: personaSelected, unread: personaUnread, action: personas) {
+                Image(systemName: "person.2")
+            }
+            if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
+                destination("Chats", id: "chats", unread: unreadChats, action: chats) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                }
+                destination("Review", id: "review", action: review) {
+                    Image(systemName: "checklist")
+                }
+            }
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
     }
 
     private var availableTools: [(String, () -> Void)] {
@@ -281,8 +303,10 @@ struct ChannelsDrawer: View {
                         unread: unread, working: project.working, action: {
                 if let route { openChannel(route) } else { projectEntry = .settings(project.id) }
             }) {
-                ProjectIconView(projectId: project.id, size: 28, name: project.title)
+                ProjectIconView(projectId: project.id, size: 22, name: project.title)
             }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
             .contextMenu {
                 if let route {
                     Button("Open chat", systemImage: "bubble.left") { openChannel(route) }
@@ -334,70 +358,94 @@ struct ChannelsDrawer: View {
             if !running.isEmpty || !extra.isEmpty {
                 Section("Running tasks (\(running.count + extra.count))", isExpanded: $runningExpanded) {
                     ForEach(running, id: \.0.id) { reference, worker in
-                        workRow(reference, row: ProjectWorkerRow(worker), note: worker.preview)
+                        workRow(reference, status: worker.snooze?.detail ?? worker.statusLabel,
+                                started: worker.timing?.endMs == nil ? worker.timing?.startMs : nil,
+                                waiting: worker.paused == true || worker.snooze != nil || worker.attention != nil)
+                            .contextMenu {
+                                Button("Open thread", systemImage: "bubble.left") { openWorker(reference) }
+                            } preview: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ProjectWorkerRow(worker)
+                                    if let note = worker.preview, !note.isEmpty {
+                                        Text(note).font(.footnote).lineLimit(5)
+                                    }
+                                }
+                                .padding().frame(maxWidth: 320)
+                            }
                     }
                     ForEach(extra) { agent in
-                        workRow(agent.reference, row: ProjectWorkerRow(agent))
+                        workRow(agent.reference, status: agent.activityStatusLabel,
+                                waiting: agent.attention != nil || agent.activityStatusLabel == "Paused")
                     }
                 }
             }
             if !finished.isEmpty {
                 Section("Finished (\(finished.count))", isExpanded: $finishedExpanded) {
                     ForEach(finished) { worker in
-                        workRow(worker, row: ProjectWorkerRow(worker))
+                        workRow(worker, status: worker.status.capitalized, finished: true)
                     }
                 }
             }
         }
     }
 
-    private func workRow(_ worker: WorkerReference, row: ProjectWorkerRow, note: String? = nil) -> some View {
+    private func workRow(_ worker: WorkerReference, status: String, started: Double? = nil,
+                         waiting: Bool = false, finished: Bool = false) -> some View {
         Button { openWorker(worker) } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                if let project = worker.projectTitle {
-                    Text(project).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            HStack(spacing: 9) {
+                Circle().fill(waiting ? theme.waiting : finished ? theme.mutedForeground : theme.settled)
+                    .frame(width: 7, height: 7).frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(worker.title).font(.subheadline)
+                    Text([worker.projectTitle, status].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                row
-                if let note, !note.isEmpty {
-                    Text(note).font(.footnote).lineLimit(3)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                Spacer(minLength: 0)
+                if !waiting, !textSize.isAccessibilitySize, let started,
+                   case let date = Date(timeIntervalSince1970: started / 1000), date <= .now {
+                    Text(date, style: .timer).font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary).fixedSize()
                 }
-            }.padding(.vertical, 3)
-        }.buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
     }
 
     private func destination<Icon: View>(_ title: String, id: String, selected: Bool = false,
                                         unread: Bool = false, working: Bool = false,
                                         action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                icon().font(.title3).frame(width: 30).accessibilityHidden(true)
-                Text(title).font(.body.weight(selected ? .semibold : .regular))
-                    .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+            HStack(spacing: 9) {
+                icon().font(.body).frame(width: 22).accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(selected ? .semibold : .regular))
+                    .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 Spacer(minLength: 0)
                 if working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                 if unread { UnreadIndicator() }
-                if selected {
-                    Image(systemName: "checkmark").font(.footnote.bold()).accessibilityHidden(true)
-                }
             }
             .foregroundStyle(selected ? Color.accentColor : theme.foreground)
-            .frame(minHeight: 46)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowBackground(RoundedRectangle(cornerRadius: 14).fill(selected ? Color.accentColor.opacity(0.13) : .clear))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("tot.channels." + id)
     }
 
     private func utility(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.body)
-                if !textSize.isAccessibilitySize { Text(title).font(.caption2).lineLimit(1) }
-            }
-            .frame(minWidth: 44, minHeight: 44)
+            Image(systemName: symbol).font(.body)
+                .frame(width: 44, height: 44).contentShape(.rect)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
         .accessibilityIdentifier("tot.channels." + id)
     }
