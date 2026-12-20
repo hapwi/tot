@@ -957,37 +957,27 @@ fn feed_run_meta(s: &State, c: &Colors, driver: Option<&str>, model: Option<&str
     meta
 }
 
-fn feed_run_summary(s: &State, c: &Colors, project: &str, driver: Option<&str>, model: Option<&str>,
-    elapsed: Option<String>) -> El {
-    let mut line = row().w_full().items_center().gap(6.)
-        .child(label(project, META, c.secondary).min_w(0.).shrink().truncate().help(project.to_owned()));
-    if let Some(driver) = driver.filter(|d| !d.is_empty()) {
-        line = line.child(provider_mark(s, Some(driver), 13., c).help(model.unwrap_or(driver).to_owned()));
-    }
-    if let Some(time) = elapsed {
-        line = line.child(el().grow(1.)).child(label(&time, META.mono(), c.secondary).max_lines(1));
-    }
-    line
-}
-
 fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
-    preview: &str, orbit: bool, expanded: bool, meta: Option<El>) -> El {
+    preview: &str, orbit: bool, expanded: bool) -> El {
     let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
-    let mut copy = col().min_w(0.).grow(1.).gap(2.)
-        .child(row().w_full().items_center().gap(8.)
-            .child(label(title, NAV, c.text).min_w(0.).grow(1.).truncate().help(title.to_owned()))
-            .children(meta.is_some().then(|| feed_icon(s, c, status, orbit))));
-    let mut body = row().w_full().items_center().gap(8.).child(project_icon.help(project.to_owned()));
-    if let Some(line) = meta {
-        body = body.child(copy.child(line));
+    let title_line = label(title, NAV, c.text).w_full().max_lines(1).help(title.to_owned());
+    let body = if feed_rank(status) == 1 {
+        col().w_full().gap(2.).child(title_line)
+            .child(row().w_full().items_center().gap(6.)
+                .child(project_icon)
+                .child(label(project, META, c.secondary).min_w(0.).grow(1.).truncate().help(project.to_owned()))
+                .child(feed_icon(s, c, status, orbit)))
     } else {
+        let mut copy = col().min_w(0.).grow(1.).gap(2.).child(title_line);
         if !preview.is_empty() {
             copy = copy.child(label(preview, META, summary).w_full().max_lines(1).help(preview.to_owned()));
         }
-        body = body.child(copy).child(feed_icon(s, c, status, orbit));
-    }
+        row().w_full().items_center().gap(8.)
+            .child(project_icon.help(project.to_owned())).child(copy)
+            .child(feed_icon(s, c, status, orbit))
+    };
     let item = if expanded { item } else { item.hover_fill(c.hover) };
     item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
@@ -1162,18 +1152,19 @@ fn feed_steps(s: &State, c: &Colors, steps: &[(&str, &str)]) -> El {
     body
 }
 
-fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> El {
+fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> Option<El> {
     const THREAD: rune::Icon = rune::Icon { name: "worker-update", view: 24., body: r#"<path d="M6 0V5Q6 14 15 14H18" stroke="currentColor" stroke-width="1.5" fill="none"/>"# };
     let update = (s.feed_update.key == key).then_some(s.feed_update.text.as_deref()).flatten()
         .or_else(|| worker.preview.as_deref().filter(|text| !text.trim().is_empty()));
-    let text = update.unwrap_or(match status {
-        "Approval needed" | "Needs your response" | "Paused" | "Queued" => status,
-        _ => "No worker update yet",
-    });
-    col().w_full().pl(26.).pr(9.).pt(5.).h(74.)
+    let text = match update.filter(|text| !text.trim().is_empty()) {
+        Some(text) => text,
+        None if matches!(status, "Approval needed" | "Needs your response" | "Paused" | "Queued") => status,
+        None => return None,
+    };
+    Some(col().w_full().pl(26.).pr(9.).pt(5.).pb(2.)
         .child(glyph(&THREAD, 24., c.muted).absolute(3., 0.))
         .child(label(text, META, if update.is_some() { c.text } else { c.secondary })
-            .key("latest-update").w_full().wrap_anywhere().max_lines(4).help(text.to_owned()))
+            .key("latest-update").w_full().wrap_anywhere().max_lines(4).help(text.to_owned())))
 }
 
 fn preview_activity(s: &State, c: &Colors) -> El {
@@ -1219,14 +1210,17 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 let steps: Vec<_> = job.steps.iter().enumerate().map(|(n, step)| {
                     (*step, if n < phase { "Finished" } else if n == phase { status } else { "Queued" })
                 }).collect();
-                feed_steps(s, c, &steps)
-            };
-            let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, 20., c),
-                status, caption, i % 2 == 0, expanded, (status == "Working").then(|| {
+                let mut detail = feed_steps(s, c, &steps);
+                if status == "Working" {
                     let (driver, model, _, age) = insights::demo_run(s, i);
                     let elapsed = crate::host::Timing { start_ms: 0, end_ms: None }.elapsed(age);
-                    feed_run_summary(s, c, job.project, Some(driver), Some(model), Some(elapsed))
-                }));
+                    detail = detail.child(feed_run_meta(s, c, Some(driver), Some(model), None, Some(elapsed)).px(10.).py(6.));
+                }
+                detail
+            };
+            let size = if feed_rank(status) == 1 { 16. } else { 20. };
+            let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, size, c),
+                status, caption, i % 2 == 0, expanded);
             let actions = demo_actions(s, c, i);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1248,18 +1242,16 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             let preview = if expanded { &project.name } else { update.unwrap_or(&project.name) };
             let detail = {
                 let mut lines = col().w_full().pb(8.).gap(6.)
-                    .child(live_update(s, c, &key, worker, status));
-                let time = if feed_rank(status) == 1 { None } else { elapsed_text(s, worker) };
+                    .children(live_update(s, c, &key, worker, status));
+                let time = elapsed_text(s, worker);
                 lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
                     worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             };
-            let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), 20., c),
-                status, preview, false, expanded, (feed_rank(status) == 1).then(|| {
-                    feed_run_summary(s, c, &project.name, worker.run.driver_kind.as_deref(),
-                        worker.run.model.as_deref(), elapsed_text(s, worker))
-                }));
+            let size = if feed_rank(status) == 1 { 16. } else { 20. };
+            let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
+                status, preview, false, expanded);
             let actions = worker_actions(s, c, project, worker, status);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1297,7 +1289,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 let item = row().key(format!("finished-{}", worker.thread_id))
                     .on_press(move |s: &mut State| s.open(page.clone()));
                 past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
-                    mark(s, Some(project), 20., c), status, &project.name, false, false, None));
+                    mark(s, Some(project), 20., c), status, &project.name, false, false));
             }
         }
         let drawer = col().key("finished-scroll").w_full().h(0.).min_h(0.)
