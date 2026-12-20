@@ -75,6 +75,12 @@ The final update boundary checks all Tot project and background threads as well 
 
 Focused fixtures cover twenty-folder import, restart deduplication, unavailable folders, retained external identities, cross-environment writer protection, independent foreground/background dispatch, delegated scope and stops, result deduplication, and patched backend role selection. They do not constitute an installed-provider execution or desktop folder-picker acceptance run. No live state is migrated by those tests.
 
+### Primary checkout sync
+
+The backend refreshes remote-tracking refs after merges and on its configured background schedule. The host checks those refs at startup and during the minute-by-minute PR refresh, including projects without Tot PRs. When a primary checkout is behind, Tot verifies the live remote default and matching upstream, checks for active owners and local edits, then fast-forwards in place. Keep the default branch checked out and tracking its same-named remote branch to participate. Local commits, pending Git operations, other branches and linked worktrees stay in place. Blocked updates retry on later passes.
+
+Project status and dev-server command results include `defaultBranchSync` for tracked checkouts. A running managed preview is checked for reachability after sync. This does not prove that the app reloaded the new code. Tot does not restart it automatically.
+
 ### Reconcile checks and cleanup
 
 Use `tot_reconcile_checks` with the accepted work, thread and run to read actual command IDs and exits. Worker activity intentionally omits command execution items. Missing IDs in worker tool outputs do not mean native evidence is absent. Supply `itemIds` in the original check order to correct a handoff that abbreviates commands. Tot reads the exact native input and exit, retains the original receipt, and independently verifies the replacement. All reported checks remain accounted for. A compound command proves only its own exit, not the exits of individual commands joined with semicolons. Unavailable evidence remains a blocker. Reconciliation does not complete work, grant approval or lift a stop.

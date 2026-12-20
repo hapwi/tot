@@ -1152,7 +1152,7 @@ export class NativeMcp {
       } else {
         if (args.action !== "commands") throw new Error("Use commands or open.");
         assertCurrent();
-        const result = { checkout: { root: project.workspaceRoot, terminal: "tot_terminal", ...await checkoutDevCommand(this.chat.store, project.id).catch(() => null), guidance: "Inspect the manifest and lockfile with tot_project_files. Use vp run dev for Vite+ and the declared manager for dependencies. Start the requested command with tot_terminal from this project." } };
+        const result = { checkout: { root: project.workspaceRoot, defaultBranchSync: this.chat.store.get(`default-branch-sync:${project.id}`), terminal: "tot_terminal", ...await checkoutDevCommand(this.chat.store, project.id).catch(() => null), guidance: "Inspect the manifest and lockfile with tot_project_files. Use vp run dev for Vite+ and the declared manager for dependencies. Start the requested command with tot_terminal from this project." } };
         return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
       }
     }

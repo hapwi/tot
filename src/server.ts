@@ -93,7 +93,8 @@ import { deliveredAssignmentSource } from "./chat/project-bot-assignments.ts";
 import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
-import { TotProjects, settingsProjects } from "./projects.ts";
+import { syncDefaultBranch } from "./default-branch-sync.ts";
+import { TotProjects, settingsProjects, assertExternalProjectIdle } from "./projects.ts";
 import { editProjectContext, projectContext } from "./project-context.ts";
 import { readRegisteredProjectPullRequests } from "./chat/project-pull-requests.ts";
 import { CursorReviews, ORIGIN_HOST } from "./cursor-reviews.ts";
@@ -4463,9 +4464,69 @@ const pruneTemporary = () => {
     void pruneChatTemporaryCache(join(dataDir, "chat", "tmp")).catch(() => {});
 };
 const cacheCleanup = setInterval(pruneTemporary, 24 * 60 * 60 * 1000);
+// Poll registered repositories independently of PR cards. A teammate's merge
+// may have no Tot worker, and a slow remote must not hold up cleanup or launches.
+let syncingBranches = false;
+async function refreshDefaultBranches() {
+  if (syncingBranches || closing || engine.stopped) return;
+  syncingBranches = true;
+  try {
+    const rpc = chatProvider.rpc;
+    const runtime = rpc.runtime();
+    const current = () => {
+      const connection = store.get("connection");
+      return !closing && !engine.stopped && connection?.owner === "tot" &&
+        connection.environmentId === runtime.environmentId &&
+        store.get("chat-t3-runtime")?.environmentId === runtime.environmentId;
+    };
+    if (!current()) return;
+    const queue = settingsProjects(await rpc.projectSnapshot(), runtime)
+      .filter(p => !p.deletedAt && p.workspaceRoot && !p.id.startsWith("tot-group:"));
+    const next = async () => {
+      while (current()) {
+        const project = queue.shift();
+        if (!project) return;
+        const { id, workspaceRoot: root } = project;
+        const key = `default-branch-sync:${id}`;
+        try {
+          const result = await syncDefaultBranch(root, async () => {
+            const snapshot = await rpc.shellSnapshot();
+            if (!current() || !snapshot.projects.some(p =>
+              p.id === id && !p.deletedAt && p.workspaceRoot === root)) return false;
+            assertExternalProjectIdle(store, id, runtime.environmentId);
+            return ![...snapshot.threads, ...snapshot.archivedThreads].some(thread =>
+              !thread.deletedAt && thread.projectId === id && (!thread.worktreePath || thread.worktreePath === root) &&
+              (thread.activeRunId || thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length ||
+                ["queued", "preparing", "starting", "running", "waiting"].includes(thread.activityRunStatus ?? thread.status)));
+          });
+          if (!current()) return;
+          if (result.status === "unmanaged") {
+            store.delete(key);
+            continue;
+          }
+          const previous = store.get<{ commit?: string; preview?: string; status?: string }>(key);
+          let preview = previous?.commit === result.commit ? previous?.preview : undefined;
+          if (result.status === "updated" || (result.status === "tracking-current" && previous &&
+              (previous.commit !== result.commit || previous.status === "busy" || preview === "unverified")))
+            preview = await chatProvider.terminals.recheckPreview(root).catch(() => "unverified");
+          if (current()) store.set(key, { ...result, preview });
+        } catch {
+          // Transport errors can contain credentials. Retry on the next refresh.
+          if (current()) store.set(key, { status: "sync-unavailable" });
+        }
+      }
+    };
+    await Promise.all([next(), next(), next()]);
+  } catch {
+    // The host may be reconnecting. The next refresh takes a new inventory.
+  } finally {
+    syncingBranches = false;
+  }
+}
 void backendReady.then(async () => {
   if (startup.signal.aborted) return;
   pruneTemporary();
+  void refreshDefaultBranches();
   await retryWorkerLinks(store, chatProvider.ownPullRequests());
   await mergedWorktreeCleanup.reconcile();
 }).catch((error) => {
@@ -4649,6 +4710,7 @@ let refreshingPullRequests = false;
 const pullRequestRefresh = setInterval(async () => {
   if (refreshingPullRequests || engine.stopped) return;
   refreshingPullRequests = true;
+  void refreshDefaultBranches();
   try {
     await retryWorkerLinks(store, chatProvider.ownPullRequests());
     const ids = new Set(
