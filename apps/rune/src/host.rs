@@ -70,6 +70,8 @@ pub struct Channel {
     #[serde(skip_serializing)]
     pub workers: Vec<Worker>,
     #[serde(default, skip_serializing)]
+    pub subagents: std::collections::HashMap<String, Vec<Worker>>,
+    #[serde(default, skip_serializing)]
     pub settled_workers: Option<Vec<SettledWorker>>,
     #[serde(default)]
     #[serde(skip_serializing)]

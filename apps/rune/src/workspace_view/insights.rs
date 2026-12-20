@@ -367,7 +367,9 @@ impl Lane<'_> {
         matches!(self.status, "Working" | "Starting" | "Waiting")
     }
     fn tint(&self, c: &Colors) -> Color {
-        if feed_rank(self.status) == 0 {
+        if self.status == "Failed" {
+            c.error
+        } else if feed_rank(self.status) == 0 {
             Color { r: 0.96, g: 0.69, b: 0.33, a: 1. }
         } else if self.running() {
             blue(c)
@@ -611,6 +613,55 @@ fn reveal(node: El, edge: rune::Edge, delay: f32, duration: f32) -> El {
         .transition_motion(rune::Curve::tween(duration, rune::Easing::EASE_OUT).delay(delay), rune::Anim::INSTANT)
 }
 
+fn child_lanes<'a>(s: &'a State, lane: &Lane<'a>) -> Vec<Lane<'a>> {
+    if s.preview_demo && lane.thread == "0" {
+        return ["Reproduce missing edits", "Check the merged notes"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| Lane {
+                id: "",
+                project: lane.project,
+                thread: format!("demo-helper-{i}"),
+                title: title.into(),
+                status: if i == 0 { "Finished" } else { lane.status },
+                preview: None,
+                driver: Some("codex"),
+                model: Some("gpt-6-astra"),
+                start: lane.start,
+                end: if i == 0 { lane.start.map(|t| t + 32_000) } else { lane.end },
+            })
+            .collect();
+    }
+    let Some(children) =
+        s.catalog.project_bots.iter().find(|p| p.id == lane.id).and_then(|p| p.subagents.get(&lane.thread))
+    else {
+        return Vec::new();
+    };
+    children
+        .iter()
+        .map(|child| {
+            let run = &child.run;
+            let status = if run.attention.is_some() {
+                "Needs you"
+            } else {
+                run.non_attention_activity().unwrap_or_else(|| run.status_label())
+            };
+            Lane {
+                id: lane.id,
+                project: lane.project,
+                thread: child.thread_id.clone(),
+                title: child.task_title(),
+                status,
+                preview: None,
+                driver: run.driver_kind.as_deref(),
+                model: run.model.as_deref(),
+                start: run.timing.as_ref().map(|t| t.start_ms),
+                end: run.timing.as_ref().and_then(|t| t.end_ms),
+            }
+        })
+        .collect()
+}
+
 fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
     let mut groups = Vec::new();
     for lane in list {
@@ -622,16 +673,16 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
     // A thread finishing must not move its whole project across the canvas.
     groups.sort_by_key(|&(id, name)| (name, id));
     let visible = &groups;
-    let w = 298.;
-    let spacing = 24.;
+    let w = 252.;
+    let spacing = 18.;
     let viewport = width;
     let width = viewport.max((w + spacing) * groups.len() as f32 - spacing + 48.);
     let ink = blue(c).alpha(0.75);
-    let root = row().w(width).h(54.).justify_center().items_center().child(card(
+    let root = row().w(width).h(42.).justify_center().items_center().child(card(
         row()
             .key("tree-root")
             .w(w)
-            .h(52.)
+            .h(42.)
             .px(12.)
             .items_center()
             .gap(8.)
@@ -715,7 +766,7 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
         let children: Vec<_> = list.iter().filter(|l| (l.id, l.project) == (id, project)).collect();
 
         let running = children.iter().filter(|l| l.running()).count();
-        let header = card(row().w_full().h(64.).gap(10.).items_center().px(13.), c)
+        let header = card(row().w_full().h(44.).gap(7.).items_center().px(10.), c)
             .role("button")
             .focusable(true)
             .cursor(Cursor::Pointer)
@@ -727,20 +778,13 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
                     s.insights.folded.insert(key.clone());
                 }
             })
-            .child(project_mark(s, id, project, 28., c))
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(3.)
-                    .child(label(project, TextStyle::new(15., 550.).lh(20.), c.text).max_lines(1))
-                    .child(label(
-                        &format!("{} thread{}", children.len(), if children.len() == 1 { "" } else { "s" }),
-                        META,
-                        c.secondary,
-                    )),
-            )
-            .children((running > 0).then(|| label(&format!("{running} running"), META, blue(c))))
+            .child(project_mark(s, id, project, 21., c))
+            .child(label(project, NAV, c.text).grow(1.).min_w(0.).truncate())
+            .child(if running > 0 {
+                label(&format!("{running} running"), META, blue(c))
+            } else {
+                label(&children.len().to_string(), META, c.secondary)
+            })
             .child(glyph(if folded { &icons::CHEVRON_RIGHT } else { &icons::CHEVRON_DOWN }, 12., c.secondary));
         let mut branch = col()
             .key(format!("branch-{id}-{project}"))
@@ -754,70 +798,93 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
         if !folded {
             let group_key = if id.is_empty() { project } else { id }.to_owned();
             let all = s.insights.expanded.contains(&group_key);
-            let limit = if all { children.len() } else { children.len().min(3) };
+            let limit = if all {
+                children.len()
+            } else {
+                // Keep every current thread visible, even on a busy project.
+                let current = children.iter().rposition(|l| l.end.is_none()).map_or(0, |i| i + 1);
+                children.len().min(current.max(3))
+            };
             for (index, lane) in children.iter().take(limit).enumerate() {
-                let preview = lane.preview.filter(|t| !t.is_empty() && *t != lane.title);
-                let mut item = col()
-                    .w(w - 29.)
-                    .h(124.)
-                    .padding(13.)
-                    .gap(7.)
-                    .radius(12.)
-                    .border(1., c.edge_top)
-                    .fill(c.panel.mix(c.active, 0.26))
-                    .hover_fill(c.active)
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .gap(5.)
-                            .child(worker_model_line(s, lane.driver, lane.model, c))
-                            .child(el().grow(1.))
-                            .child(lane.badge(c)),
-                    )
-                    .child(
-                        label(&lane.title, TextStyle::new(14., 500.).lh(19.), c.text)
-                            .wrap_anywhere()
-                            .max_lines(if preview.is_some() { 2 } else { 3 })
-                            .w_full(),
-                    );
-                if let Some(text) = preview {
-                    item = item.child(label(text, META, c.secondary).max_lines(1).w_full());
-                }
-                item = item.child(el().grow(1.)).child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .child(label(&lane.elapsed(now), CODE_META, c.secondary))
-                        .child(el().grow(1.))
-                        .children((!lane.id.is_empty()).then(|| glyph(&icons::CHEVRON_RIGHT, 11., c.muted))),
-                );
-                let mut link = el()
-                    .size(29., 138.)
-                    .child(el().absolute(11., 0.).size(1.5, 38.).fill(ink))
-                    .child(glyph(&CURL, 20., ink).absolute(9.75, 38.));
-                if index == 0 {
-                    link = link.child(dot().absolute(8., -3.));
-                }
-                if index + 1 < limit {
-                    link = link.child(el().absolute(11., 38.).size(1.5, 100.).fill(ink));
-                }
+                let nested = child_lanes(s, lane);
                 let at = delay + 0.12 + 0.07 * index.min(4) as f32;
-                let link = reveal(link.key(format!("link-{}", lane.thread)), rune::Edge::Top, at, 0.19);
-                let item = item
-                    .mt(14.)
-                    .key(format!("card-{}", lane.thread))
-                    .transition(rune::Transition::offset(-10., -6.).combined(rune::Transition::opacity()))
-                    .transition_motion(
-                        rune::Curve::tween(0.23, rune::Easing::EASE_OUT).delay(at + 0.07),
-                        rune::Anim::INSTANT,
-                    );
-                branch = branch.child(
-                    lane.action(row().w_full().h(138.).child(link).child(item))
-                        .transition(rune::Transition::none()),
-                );
+                let mut thread = col().w(w).key(format!("thread-{}", lane.thread));
+                for (depth, task) in std::iter::once(*lane).chain(nested.iter()).enumerate() {
+                    let child = depth > 0;
+                    let extra = task.preview.filter(|t| !t.is_empty() && *t != task.title);
+                    let height = if extra.is_some() { 94. } else { 75. };
+                    let step = height + 8.;
+                    let indent = if child { 29. } else { 0. };
+                    let mut item = col()
+                        .w(w - 29. - indent)
+                        .h(height)
+                        .px(10.)
+                        .py(8.)
+                        .gap(5.)
+                        .radius(10.)
+                        .border(1., c.edge_top)
+                        .fill(c.panel.mix(c.active, 0.26))
+                        .child(
+                            row()
+                                .w_full()
+                                .items_center()
+                                .gap(5.)
+                                .child(worker_model_line(s, task.driver, task.model, c))
+                                .child(el().grow(1.))
+                                .child(label(&task.elapsed(now), CODE_META, c.secondary))
+                                .child(task.badge(c)),
+                        )
+                        .child(
+                            label(&task.title, TextStyle::new(13., 500.).lh(17.), c.text)
+                                .wrap_anywhere()
+                                .max_lines(2)
+                                .w_full(),
+                        );
+                    if let Some(text) = extra {
+                        item = item.child(label(text, META, c.secondary).max_lines(1).w_full());
+                    }
+                    let mut link = el()
+                        .size(29., step)
+                        .child(el().absolute(11., 0.).size(1.5, 16.).fill(ink))
+                        .child(glyph(&CURL, 20., ink).absolute(9.75, 16.));
+                    if (!child && index == 0) || depth == 1 {
+                        link = link.child(dot().absolute(8., -3.));
+                    }
+                    let continues = if child { depth < nested.len() } else { index + 1 < limit };
+                    if continues {
+                        link = link.child(el().absolute(11., 16.).size(1.5, step - 16.).fill(ink));
+                    }
+                    let start = at + 0.09 * depth.min(4) as f32;
+                    let link = reveal(link.key(format!("link-{}", task.thread)), rune::Edge::Top, start, 0.19);
+                    let item = item
+                        .mt(8.)
+                        .key(format!("card-{}", task.thread))
+                        .transition(rune::Transition::offset(-10., -6.).combined(rune::Transition::opacity()))
+                        .transition_motion(
+                            rune::Curve::tween(0.23, rune::Easing::EASE_OUT).delay(start + 0.07),
+                            rune::Anim::INSTANT,
+                        );
+                    let mut node = row().w_full().h(step);
+                    if child {
+                        let mut rail = el().size(indent, step);
+                        if index + 1 < limit {
+                            rail = rail.child(el().absolute(11., 0.).size(1.5, step).fill(ink));
+                        }
+                        node = node.child(rail);
+                    }
+                    node = node.child(link);
+                    let node = if child {
+                        node.child(item)
+                            .key(format!("subagent-{}", task.thread))
+                            .help(format!("Subagent · {} · {}", task.title, task.status))
+                    } else {
+                        lane.action(node.child(item.hover_fill(c.active)))
+                    };
+                    thread = thread.child(node.transition(rune::Transition::none()));
+                }
+                branch = branch.child(thread);
             }
-            if children.len() > 3 {
+            if all || limit < children.len() {
                 let name = if all {
                     "Show fewer".to_string()
                 } else {

@@ -569,7 +569,28 @@ export class PersonaThreads {
     const waiting = new Set(live?.filter((worker) =>
       !worker.paused && ACTIVE.includes(worker.status) &&
       !(worker.status === "queued" && worker.heldQueueCount)).map((worker) => worker.parentThreadId));
-    return { live, waiting, activeChildren: activeSubagentCounts(this.workspaceWorkers) };
+    // Index direct child threads once per shell snapshot. Keep finished children
+    // attached to their worker without counting them as top-level project work.
+    const children = new Map<string, Map<string, Array<{
+      threadId: string; title: string; status: string; model?: string; driverKind?: string;
+      timing?: { startMs: number; endMs?: number }; paused?: boolean; attention?: string;
+    }>>>();
+    const environment = this.main.session()?.environmentId;
+    for (const [threadId, child] of this.workspaceWorkers ?? []) {
+      const parent = this.workspaceWorkers?.get(child.parent);
+      if (!parent || parent.projectId !== child.projectId || child.parent === threadId ||
+          (environment && this.main.store.get(`dismissed-worker:${environment}:${threadId}`))) continue;
+      const settled = this.settledWorkerShells.get(threadId);
+      if (!settled && child.run.status === "closed") continue;
+      const byParent = children.get(parent.parent) ?? new Map();
+      const siblings = byParent.get(child.parent) ?? [];
+      const { title, status, model, driverKind, timing, paused, attention } = child.run;
+      siblings.push({ threadId, title: title || "Subagent", status: settled?.status ?? status,
+        model, driverKind, timing: settled?.timing ?? timing, paused, attention });
+      byParent.set(child.parent, siblings);
+      children.set(parent.parent, byParent);
+    }
+    return { live, waiting, children, activeChildren: activeSubagentCounts(this.workspaceWorkers) };
   }
 
   activity(id: string, projectId?: string, snapshot = this.activitySnapshot()) {
@@ -604,6 +625,9 @@ export class PersonaThreads {
         : undefined;
     const rootIds = new Set(threads.map((thread) => thread.threadId));
     const { activeChildren, live } = snapshot;
+    const subagents = projectId ? [...rootIds].flatMap(root =>
+      [...(snapshot.children.get(root) ?? [])].filter(([parent]) =>
+        this.workspaceWorkers?.get(parent)?.projectId === projectId)) : [];
     const workers = live
       ? live
           .filter((worker) => rootIds.has(worker.parentThreadId))
@@ -661,6 +685,7 @@ export class PersonaThreads {
         const job = projectWorkerJob(this.main.store, environmentId, projectId, worker.threadId);
         return job ? { ...worker, job } : worker;
       }) : workers,
+      ...(subagents.length ? { subagents: Object.fromEntries(subagents) } : {}),
       threads: visibleThreads,
       threadIds: visibleThreads.map((thread) => thread.threadId),
       ...(attention ? { attention } : {}),

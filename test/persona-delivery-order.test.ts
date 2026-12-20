@@ -1675,9 +1675,13 @@ test("native project workers stay visible while the lead is idle and the shell r
   const roster = () => f.threads.activity(bot.id).workers;
   assert.equal(roster().length, 1);
   assert.equal(roster()[0]?.activeSubagentCount, 2);
+  const children = () => f.threads.activity(bot.id, worker.projectId).subagents?.[worker.id];
+  assert.deepEqual(children()?.map(child => child.threadId), ["design-helper", "second-helper"]);
+  assert.equal(f.threads.activity(bot.id, "shop").subagents, undefined);
   streams[0]!.emit({ kind: "thread.removed", location: "active", threadId: "second-helper" });
   streams[0]!.emit({ kind: "thread.updated", location: "active", thread: { ...helper, status: "completed", activeRunId: null } });
   assert.equal(roster()[0]?.activeSubagentCount, undefined);
+  assert.deepEqual(children()?.map(child => child.status), ["completed"]);
   streams[0]!.disconnect(new Error("Shell connection lost"));
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.threads.activity(bot.id).workers[0]?.threadId, worker.id);
