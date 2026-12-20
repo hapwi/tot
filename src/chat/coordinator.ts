@@ -4525,7 +4525,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         !child && session.activeInputId
           ? this.store.get(`provider-input:${session.activeInputId}`)
           : null;
-      const assertSource = this.nativeMcp.invocationGuard(claims);
+      const sending = !child && body.method === "tools/call" &&
+        body.params?.name === "tot_act_as" && body.params.arguments?.action === "send";
+      const assertSource = this.nativeMcp.invocationGuard(claims, sending);
       let assertInvocation: () => void = assertSource;
       const registeredPersona = () => Boolean(child && this.actAs?.ownsThread(claims.threadId));
       const projectBot = child && claims.threadId.startsWith("tot-project-bot:");
@@ -4542,7 +4544,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               projectBot && body.params?.name === "task_status",
             )
           : undefined;
-      assertInvocation();
+      // A missed steer can leave a completed target in the local session. The send
+      // must validate its live successor against the projection before dispatch.
+      if (!sending) assertInvocation();
       if (childProjection && body.method === "tools/call" && registeredPersona()) {
         const provider = childProjection.providerThreads.find((thread) =>
           thread.providerInstanceId === claims.providerInstanceId &&

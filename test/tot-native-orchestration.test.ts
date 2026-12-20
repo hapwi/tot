@@ -940,12 +940,12 @@ test("a user's workspace activity question reaches the registered bot's read-onl
 test("a project update keeps the original evidence after a same-run project clarification", (t) =>
   workspaceQuestion(t, true));
 
-for (const mode of ["accepted", "stopped", "corrected"] as const) {
+for (const mode of ["accepted", "completed target", "stopped", "corrected"] as const) {
   test(`project update keeps host-steered evidence only when authorized: ${mode}`, (t) =>
     workspaceQuestion(t, true, mode));
 }
 
-async function workspaceQuestion(t: test.TestContext, clarify: boolean, host?: "accepted" | "stopped" | "corrected") {
+async function workspaceQuestion(t: test.TestContext, clarify: boolean, host?: "accepted" | "completed target" | "stopped" | "corrected") {
   const f = fixture(t);
   const question = "Why do these workspaces show activity? What is active?";
   f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: question });
@@ -1008,6 +1008,11 @@ async function workspaceQuestion(t: test.TestContext, clarify: boolean, host?: "
       f.chat.receiveMessage(message);
     }
     assert.equal(f.chat.requireSession().activeInputId, "steer");
+    if (host === "completed target") {
+      f.parent.runs.unshift(nativeRun("previous", "thread", "completed", { ordinal: 0 }));
+      f.store.set("chat-run:session:previous", { id: "previous", ordinal: 0, status: "completed" });
+      f.chat.saveSession({ ...f.session, activeRunId: "previous", activeInputId: "previous-input" });
+    }
     if (host === "stopped") f.store.set("stop:input", { requestedAt: "now" });
   } else if (clarify) {
     f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
@@ -8198,7 +8203,9 @@ for (const timing of ["stream", "projection"]) {
         f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!,
           delivery: "steer", targetRunId: "previous" });
       }
-      if (scenario === "later run") f.parent.runs[0]!.startedAt = new Date(Date.now() + 60000).toISOString();
+      if (scenario === "later run") f.parent.runs[0] = {
+        ...f.parent.runs[0]!, startedAt: new Date(Date.now() + 60000).toISOString(),
+      };
       t.mock.method(f.chat.rpc, "request", async () => {
         if (timing === "stream") {
           if (stale) f.chat.receiveRun(f.parent.runs[0]!);

@@ -171,7 +171,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
-- Tot can ask a project bot for an update while the main chat is still catching up to the active turn.
+- Tot keeps the original question when you clarify that you mean the project, even if the previous turn just finished.
 
 - Tot sees the time since the previous turn and asks the project bot for a fresh read-only update when you ask for the latest. It labels older reports as last known when it can’t verify them.
 

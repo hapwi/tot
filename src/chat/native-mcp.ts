@@ -467,7 +467,7 @@ export class NativeMcp {
     return advertised;
   }
   /** Local generation checks survive async gaps; this closure is never cached across calls. */
-  invocationGuard(claims: unknown) {
+  invocationGuard(claims: unknown, allowMissedSteer = false) {
     if (!isRecord(claims)) throw new Error("Missing native invocation identity.");
     const session = this.chat.requireSession();
     const identity = JSON.stringify(claims);
@@ -491,16 +491,19 @@ export class NativeMcp {
           Date.parse(candidate.startedAt) <= arrivedAt && !terminalRunStatuses.has(candidate.status));
       // V2 can start a fresh turn for a steer sent after its target finished.
       // The coordinator may still be observing that target when the new turn calls in.
-      const previous = !child && run && source?.thread.id === session.threadId &&
+      const previous = allowMissedSteer && !child && run && source?.thread.id === session.threadId &&
         source.runs.find((candidate) => candidate.id === run && candidate.threadId === session.threadId);
-      const successor = previous && previous.status === "completed" && previous.completedAt &&
+      const completedAt = previous && previous.status === "completed" && previous.completedAt
+        ? Date.parse(previous.completedAt) : NaN;
+      const successor = previous && completedAt <= arrivedAt && !this.chat.store.get(`stopped-run:${run}`) &&
         source?.runs.find((candidate) => {
           if (candidate.threadId !== session.threadId || candidate.ordinal <= previous.ordinal ||
               !candidate.startedAt || Date.parse(candidate.startedAt) > arrivedAt ||
-              !(Date.parse(previous.completedAt!) <= Date.parse(candidate.startedAt)) ||
+              !(completedAt <= Date.parse(candidate.startedAt)) ||
               terminalRunStatuses.has(candidate.status) || candidate.status === "queued") return false;
-          const steer = this.chat.store.get(`provider-input:${candidate.userMessageId}`);
-          return steer?.sessionId === session.id && steer.messageId === candidate.userMessageId &&
+          const id = this.chat.store.get(`chat-message-input:${session.id}:${candidate.userMessageId}`);
+          const steer = id && this.chat.store.get(`provider-input:${id}`);
+          return !!steer && steer.sessionId === session.id && steer.messageId === candidate.userMessageId &&
             steer.kind === "user" && steer.delivery === "steer" && steer.targetRunId === run &&
             steer.phase === "accepted" && (!steer.runId || steer.runId === candidate.id) &&
             !this.chat.store.get(`stop:${steer.workId}`) && !this.chat.store.get(`stopped-run:${candidate.id}`);
