@@ -615,3 +615,81 @@ test("Main Tot cannot post to a project-only chat or consume another notificatio
   groups.postAsTot(room.id, "Second answer", notifications[1]);
   assert.equal(groups.messages(room.id).at(-1)?.replyToId, next.id);
 });
+
+test("project discussion stops on agreement, courtesy and waiting even with an eager selector", async t => {
+  for (const line of ["Thanks!", "Agreed.", "Sounds good!", "Waiting for the worker to finish.", "No reply needed."]) {
+    const { groups, sent, replies } = rooms(t, async () => ({ intent: "answer", recipients: ["m0"] }), projects);
+    const room = groups.create("Release", ["app", "site"]);
+    groups.post(room.id, "@Tot Plan the release", crypto.randomUUID());
+    await settle();
+    replies.set("m-1", "@Built by Pete " + line);
+    await groups.check();
+    await settle();
+    assert.equal(sent.length, 1, line);
+    assert.deepEqual(groups.list()[0]!.working, []);
+  }
+});
+
+test("project selector sees the owner's goal, follows useful answers and ends paraphrased loops", async t => {
+  const decisions: { projectExchange: { ownerRequest: string }; eligible: unknown[]; prior: unknown[] }[] = [];
+  const { groups, sent, replies } = rooms(t, async (_, context) => {
+    const input = JSON.parse(context);
+    decisions.push(input);
+    if (decisions.length === 3) return { intent: "quiet", recipients: [] };
+    return { intent: "answer", recipients: ["m0"] };
+  }, projects);
+  const room = groups.create("Launch", ["app", "site"]);
+  groups.post(room.id, "@everyone Plan the manifest. Don't deploy.", crypto.randomUUID());
+  await settle();
+  replies.set("m-1", "@Built by Pete Which fields are required?");
+  replies.set("m-2", "The download page reads a manifest.");
+  await groups.check();
+  await settle();
+  await groups.check();
+  await settle();
+  replies.set("m-3", "Use version and SHA256 for the manifest.");
+  await groups.check();
+  await settle();
+  replies.set("m-4", "@Built by Pete What keys must the manifest contain?");
+  await groups.check();
+  await settle();
+  assert.deepEqual(sent.map(m => m.id), ["app", "site", "site", "app"]);
+  assert.equal(decisions.length, 3);
+  for (const input of decisions) {
+    assert.equal(input.projectExchange.ownerRequest, "@everyone Plan the manifest. Don't deploy.");
+    assert.equal(input.eligible.length, 1);
+  }
+  assert.match(JSON.stringify(decisions[2]!.prior), /Which fields/);
+  assert.deepEqual(groups.list()[0]!.working, []);
+});
+
+test("a late project decision cannot revive an interrupted conversation", async t => {
+  const decision = Promise.withResolvers<unknown>();
+  const { groups, sent, replies } = rooms(t, () => decision.promise, projects);
+  const room = groups.create("Launch", ["app", "site"]);
+  groups.post(room.id, "@Tot Plan this", crypto.randomUUID());
+  await settle();
+  replies.set("m-1", "@Built by Pete Which fields do we need?");
+  await groups.check();
+  assert.equal(groups.list()[0]!.routing, true);
+  groups.post(room.id, "Stop", crypto.randomUUID());
+  decision.resolve({ intent: "answer", recipients: ["m0"] });
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal(groups.list()[0]!.routing, false);
+});
+
+test("a failed selector forwards explicit project questions but stops ambiguous reports", async t => {
+  const { groups, sent, replies } = rooms(t, async () => { throw Error("offline"); }, projects);
+  const room = groups.create("Launch", ["app", "site"]);
+  groups.post(room.id, "@Tot Plan this", crypto.randomUUID());
+  await settle();
+  replies.set("m-1", "@Built by Pete Which endpoint?");
+  await groups.check();
+  await settle();
+  assert.equal(sent[1]?.id, "site");
+  replies.set("m-2", "Work is still in progress.");
+  await groups.check();
+  await settle();
+  assert.equal(sent.length, 2);
+});
