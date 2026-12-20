@@ -1306,7 +1306,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const runId = current?.run_id;
     const evidence = args.evidence.trim();
     if (
-      input?.kind !== "user" || !input.nativeClient || input.phase !== "accepted" ||
+      input?.kind !== "user" || (!input.nativeClient && !send) || input.phase !== "accepted" ||
       !current || !runId || current.request.includes(evidence) ||
       this.store.get(`report-only:${current.id}`) ||
       this.store.get(`work-kind:${current.id}`)?.endsWith("control")
@@ -1332,6 +1332,28 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.store.all("work", "run_id=?", runId).some((row) =>
             row.id !== current.id && row.id !== ownerId && row.created_at >= owner.created_at &&
             this.store.get(`provider-input:${row.id}`)?.kind === "user")) return;
+    }
+    // Host-dispatched steers have live receipts instead of retained native requests.
+    // Verify both sources independently, without transferring their authority.
+    if (send && !input.nativeClient) {
+      const primary = projection.runs.find((run) => run.id === runId)?.userMessageId;
+      const live = (id: string) => {
+        const receipt = this.store.get(`provider-input:${id}`);
+        return receipt?.sessionId === sessionId && receipt.workId === id &&
+          receipt.kind === "user" && receipt.delivery === "steer" &&
+          receipt.runId === runId && receipt.phase === "accepted" &&
+          !this.store.get(`report-only:${id}`) && !continuationGate(this.store, id);
+      };
+      if (!primary || this.store.get(`chat-message-work:${sessionId}:${primary}`) !== ownerId ||
+          !live(ownerId) || !live(current.id)) return;
+      const original = this.source({ workId: ownerId, coordinatorRunId: runId });
+      const clarification = this.source({ workId: current.id, coordinatorRunId: runId });
+      await Promise.all([original.verify(projection), clarification.verify(projection)]);
+      original.assertCurrent();
+      clarification.assertCurrent();
+      if (!live(ownerId) || !live(current.id) || this.requireSession(sessionId).activeInputId !== input.id)
+        throw new Error("The project request is no longer current.");
+      return actAs.command(args, ownerId);
     }
     const allowed = () => {
       const request = this.store.get(`chat-retained-request:${ownerId}`);

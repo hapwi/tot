@@ -940,7 +940,12 @@ test("a user's workspace activity question reaches the registered bot's read-onl
 test("a project update keeps the original evidence after a same-run project clarification", (t) =>
   workspaceQuestion(t, true));
 
-async function workspaceQuestion(t: test.TestContext, clarify: boolean) {
+for (const mode of ["accepted", "stopped", "corrected"] as const) {
+  test(`project update keeps host-steered evidence only when authorized: ${mode}`, (t) =>
+    workspaceQuestion(t, true, mode));
+}
+
+async function workspaceQuestion(t: test.TestContext, clarify: boolean, host?: "accepted" | "stopped" | "corrected") {
   const f = fixture(t);
   const question = "Why do these workspaces show activity? What is active?";
   f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: question });
@@ -985,7 +990,26 @@ async function workspaceQuestion(t: test.TestContext, clarify: boolean) {
     }));
     return { sequence: 1 };
   });
-  if (clarify) {
+  if (host) {
+    const text = host === "corrected" ? "Don't ask the project" : "the project";
+    const createdAt = "2026-10-20T00:00:01Z";
+    f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, id: "steer",
+      message_id: "steer", request: text, created_at: createdAt });
+    f.store.set("work-source:steer", { ...f.store.get("work-source:input")!, messageId: "steer" });
+    f.store.set("chat-message-work:session:steer", "steer");
+    f.store.set("chat-message-input:session:steer", "steer");
+    f.parent.messages.push(nativeMessage("input", { runId: "run", text: question }),
+      nativeMessage("steer", { runId: "run", text, createdAt }));
+    f.chat.receiveRun(f.parent.runs[0]!);
+    for (const message of f.parent.messages) {
+      f.store.set(`provider-input:${message.id}`, { ...f.store.get("provider-input:input")!,
+        id: message.id, messageId: message.id, workId: message.id, delivery: "steer", targetRunId: "previous",
+        createdAt: message.createdAt, nativeMessageSha256: undefined });
+      f.chat.receiveMessage(message);
+    }
+    assert.equal(f.chat.requireSession().activeInputId, "steer");
+    if (host === "stopped") f.store.set("stop:input", { requestedAt: "now" });
+  } else if (clarify) {
     f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, nativeClient: true });
     const { observeRequest } = await import("../src/chat/requests.ts");
     observeRequest(f.store, f.session, "input", "run");
@@ -1000,7 +1024,13 @@ async function workspaceQuestion(t: test.TestContext, clarify: boolean) {
     action: "send", id: bot.id, message: question, evidence: question,
     ...(clarify ? { threadId: current, userEvidence: [question] } : {}),
   });
+  if (host === "stopped" || host === "corrected") {
+    assert.equal(dispatched.result.isError, true);
+    assert.equal(project.runs.length, 0);
+    return;
+  }
   assert.notEqual(dispatched.result.isError, true, dispatched.result.content[0].text);
+  assert.equal(project.runs.length, 1);
   assert.match(context, /"activeRunId":"run:child"/);
   const claims = { threadId: current, runtimeProviderSessionId: "bot-session" };
   const inspect = () => f.invoke("tot_project_workers", { view: "activity" }, claims);
