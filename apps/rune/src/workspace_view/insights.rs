@@ -18,6 +18,9 @@ pub(crate) struct Sidebar {
     next_limits: f64,
     range: usize,
     window_index: usize,
+    history_end: Option<u64>,
+    drag_start: (u64, Option<u64>),
+    history_height: f32,
     read: ForegroundRead<Result<Usage, String>>,
     data: Option<Usage>,
     failed: bool,
@@ -178,7 +181,8 @@ const WINDOWS: [(u64, &str); 8] = [
 
 pub(super) fn open_lanes(s: &mut State) {
     s.insights.lanes_open = true;
-    s.insights.window_index = if s.preview_demo { 5 } else { 2 };
+    s.insights.window_index = 3;
+    s.insights.history_end = None;
 }
 
 fn usage_state(s: &State, c: &Colors) -> El {
@@ -443,14 +447,14 @@ fn blue(c: &Colors) -> Color {
     if c.dark { Color { r: 0.07, g: 0.47, b: 1., a: 1. } } else { c.accent }
 }
 
-fn lanes(s: &State, now: u64, window: u64) -> Vec<Lane<'_>> {
+fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
     if s.preview_demo {
         return DEMO_JOBS
             .iter()
             .enumerate()
             .map(|(i, job)| {
                 let status = demo_state(s, i).1;
-                let initial = [1420, 820, 1110, 730, 440, 1600, 1520, 1240][i] * 1000;
+                let initial = [260, 158, 185, 115, 62, 285, 256, 202][i] * 1000;
                 let age = initial + s.insights.tick.saturating_sub(s.insights.demo_started.unwrap_or(0)) * 1000;
                 Lane {
                     project: job.project,
@@ -486,9 +490,7 @@ fn lanes(s: &State, now: u64, window: u64) -> Vec<Lane<'_>> {
         }
         for w in p.settled_workers() {
             let Some(t) = &w.timing else { continue };
-            if !t.end_ms.is_some_and(|end| end >= now.saturating_sub(window))
-                || p.workers.iter().any(|live| live.thread_id == w.thread_id)
-            {
+            if t.end_ms.is_none() || p.workers.iter().any(|live| live.thread_id == w.thread_id) {
                 continue;
             }
             list.push(Lane {
@@ -523,8 +525,8 @@ fn child_lanes<'a>(s: &'a State, lane: &Lane<'a>) -> Vec<Lane<'a>> {
                 preview: None,
                 driver: Some("codex"),
                 model: Some("gpt-6-astra"),
-                start: lane.start.map(|t| t + if i == 0 { 100_000 } else { 780_000 }),
-                end: if i == 0 { lane.start.map(|t| t + 730_000) } else { lane.end },
+                start: lane.start.map(|t| t + if i == 0 { 26_000 } else { 148_000 }),
+                end: if i == 0 { lane.start.map(|t| t + 138_000) } else { lane.end },
             })
             .collect();
     }
@@ -563,13 +565,13 @@ struct Track<'a> {
     parent: Option<usize>,
 }
 
-fn tracks<'a>(s: &'a State, mut list: Vec<Lane<'a>>, origin: u64) -> Vec<Track<'a>> {
+fn tracks<'a>(s: &'a State, mut list: Vec<Lane<'a>>, origin: u64, end: u64) -> Vec<Track<'a>> {
     // Share a row for sequential runs. Concurrent threads need distinct hit targets.
     list.sort_by_key(|l| (l.project, l.id, l.start));
     let mut rows: Vec<Track> = Vec::new();
     for lane in list {
         let mut helpers = child_lanes(s, &lane);
-        helpers.retain(|child| child.end.is_none_or(|end| end >= origin));
+        helpers.retain(|child| child.start.is_none_or(|t| t <= end) && child.end.is_none_or(|t| t > origin));
         helpers.sort_by_key(|child| child.start);
         if helpers.is_empty()
             && let Some(row) = rows.last_mut()
@@ -589,40 +591,74 @@ fn tracks<'a>(s: &'a State, mut list: Vec<Lane<'a>>, origin: u64) -> Vec<Track<'
 }
 
 const ROW: f32 = 52.;
-fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, now: u64, window: u64, height: f32, live: bool) -> El {
+#[derive(Clone, Copy)]
+struct LaneWindow {
+    end: u64,
+    latest: u64,
+    earliest: u64,
+    span: u64,
+    clock: u64,
+}
+
+fn time_ago(ms: u64) -> String {
+    let seconds = ms / 1000;
+    if seconds >= 86400 {
+        format!("{}d {}h", seconds / 86400, seconds / 3600 % 24)
+    } else if seconds >= 3600 {
+        format!("{}h {}m", seconds / 3600, seconds / 60 % 60)
+    } else if seconds >= 60 && seconds % 60 != 0 {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    } else if seconds >= 60 {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, view: LaneWindow, viewport: f32) -> El {
+    let LaneWindow { end: now, latest, earliest, span: window, clock } = view;
+    let live = now == clock;
     let left = (width * 0.29).clamp(144., 190.);
     let plot = width - left;
-    let steps = if window == 300000 || window == 900000 {
-        5
-    } else if plot < 440. {
+    let steps = if plot < 440. {
         3
+    } else if window == 300000 || window == 900000 {
+        5
     } else {
         6
     };
     let origin = now.saturating_sub(window);
     let x = |t: u64| (t.saturating_sub(origin) as f32 / window as f32).min(1.) * plot;
-    let mut axis = el().w(width).h(26.);
+    let mut axis = el().w(width).h(30.).child(label("Drag to explore", META, c.muted).absolute(0., 6.));
     let sky = blue(c).mix(c.text, if c.dark { 0.25 } else { 0. });
-    for i in 1..steps {
-        let seconds = window / 1000 * (steps - i) / steps;
-        let text = if seconds >= 3600 {
-            format!("−{}h", seconds / 3600)
-        } else if seconds >= 60 && seconds % 60 != 0 {
-            format!("−{}:{:02}", seconds / 60, seconds % 60)
-        } else if seconds % 60 == 0 {
-            format!("−{}m", seconds / 60)
+    let age_label = |offset: u64| {
+        let age = clock - now + offset;
+        if window < 300_000 && age >= 3_600_000 {
+            format!("−{}:{:02}:{:02}", age / 3_600_000, age / 60_000 % 60, age / 1000 % 60)
         } else {
-            format!("−{seconds}s")
-        };
-        axis = axis.child(label(&text, META, c.muted).absolute(left + plot * i as f32 / steps as f32 - 14., 5.));
+            let precision = if window >= 300_000 { 60_000 } else { 1000 };
+            let rounded = (age + precision / 2) / precision * precision;
+            format!("−{}", time_ago(if rounded == 0 { age } else { rounded }))
+        }
+    };
+    for i in 0..steps {
+        let offset = window * (steps - i) / steps;
+        let text = age_label(offset);
+        axis = axis.child(
+            el().size(78., 24.)
+                .center()
+                .absolute(left + plot * i as f32 / steps as f32 - 39., 2.)
+                .child(label(&text, META, c.muted)),
+        );
     }
+    let edge = if live { "now".to_owned() } else { age_label(0) };
     axis = axis.child(
-        label(if live { "now" } else { "end" }, BADGE, sky)
-            .px(5.)
-            .py(2.)
-            .radius(5.)
-            .fill(blue(c).alpha(0.16))
-            .absolute(width - 32., 4.),
+        row()
+            .w(width)
+            .h(29.)
+            .items_center()
+            .child(el().grow(1.))
+            .child(label(&edge, BADGE, sky).px(5.).py(2.).radius(5.).fill(blue(c).alpha(0.16))),
     );
     let mut body = col().w(width);
     let motion = s.activity.motion_allowed(s.surfaces.motion_enabled());
@@ -686,7 +722,7 @@ fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, now: u64, window: u6
                 );
             }
         }
-        let mut previous = 0.;
+
         for task in &track.tasks {
             let right = x(task.end.unwrap_or(now));
             let start = task.start.map(x).unwrap_or(right);
@@ -730,59 +766,55 @@ fn chart(s: &State, c: &Colors, rows: &[Track], width: f32, now: u64, window: u6
                     );
                 }
             }
-            if w > 26. {
-                bar = bar.px(if w > 40. { 8. } else { 5. }).gap(5.).child(provider_mark(s, task.driver, 13., c));
-                if w > 68. {
-                    let caption = if w < 154.
-                        && let Some(model) = task.model
-                    {
-                        let name = short_model_label(model);
-                        if w < 100. {
-                            name.split([' ', '-'])
-                                .rev()
-                                .find(|part| part.chars().all(char::is_alphabetic))
-                                .map(str::to_owned)
-                                .unwrap_or(name)
-                        } else {
-                            name
-                        }
-                    } else {
-                        task.title.clone()
-                    };
-                    bar = bar.child(label(&caption, SECTION, tone).min_w(0.).grow(1.).truncate());
+            // Keep short runs to a centered mark. Never float a title into a different time slot.
+            if w >= 23. {
+                if w < 122. {
+                    bar = bar.center().child(provider_mark(s, task.driver, 14., c));
+                } else {
+                    bar = bar
+                        .px(8.)
+                        .gap(6.)
+                        .child(provider_mark(s, task.driver, 14., c))
+                        .child(label(&task.title, SECTION, tone).min_w(0.).grow(1.).truncate());
                 }
             }
-            // Extend the hit target to include the caption for short tasks.
-            let after = plot - right;
-            let before = pos - previous;
-            let space = (after.max(before) - 9.).min(300.);
-            let target = if w <= 68. && task.thread == latest.thread && space > 60. {
-                let caption = label(&task.title, META, tone).w(space).truncate();
-                let pair = row().size(w + space + 5., 30.).items_center().gap(5.);
-                if after >= before {
-                    pair.absolute(left + pos, 11.).child(bar).child(caption)
-                } else {
-                    pair.absolute(left + pos - space - 5., 11.).child(caption).child(bar)
-                }
-            } else {
-                el().size(w, 30.).absolute(left + pos, 11.).child(bar)
-            };
-            previous = right;
+            let target = el().size(w, 30.).absolute(left + pos, 11.).child(bar);
             line = line.child(if sub {
                 target.help(format!("{} · {} · {}", task.title, task.status, task.elapsed(now)))
             } else {
-                task.action(target, now)
+                task.action(target, clock)
             });
         }
         body = body.child(line);
     }
-    col().w_full().px(18.).pb(12.).child(axis).child(
-        col()
-            .w(width)
-            .h((rows.len() as f32 * ROW).min((height - 174.).max(65.)))
-            .scroll(ScrollSpec { stick_bottom: false })
-            .child(body),
-    )
+    if rows.is_empty() {
+        body = body.child(el().w_full().h(viewport).center().child(label(
+            "No runs in this interval",
+            META,
+            c.secondary,
+        )));
+    }
+    col()
+        .key("lane-pan")
+        .w_full()
+        .px(18.)
+        .pb(12.)
+        .cursor(Cursor::Grab)
+        .on_drag(move |s: &mut State, d, _| {
+            let state = &mut s.insights;
+            if d.phase == rune::Phase::Down {
+                state.drag_start = (now, state.history_end);
+                state.history_height = viewport;
+            } else if d.cancelled() {
+                state.history_end = state.drag_start.1;
+            } else if d.dx.abs() > 3. || state.history_end != state.drag_start.1 {
+                let shift = (d.dx as f64 * window as f64 / plot as f64).round() as i64;
+                let next = state.drag_start.0.saturating_add_signed(-shift).clamp(earliest, latest);
+                state.history_end = (next < latest).then_some(next);
+            }
+        })
+        .child(axis)
+        .child(col().w(width).h(viewport).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
 pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
@@ -790,13 +822,24 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
     let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
     let (window, window_name) = WINDOWS[s.insights.window_index];
     // Follow the clock during work. Once idle, keep the latest batch in view.
-    let mut list = lanes(s, now, WINDOWS.last().unwrap().0);
-    let latest = list.iter().map(|l| l.end.unwrap_or(now)).max().unwrap_or(now).min(now);
-    let live = now - latest < 15_000;
-    let end = if live { now } else { latest };
+    let mut list = lanes(s, now);
+    let last = list.iter().map(|l| l.end.unwrap_or(now)).max().unwrap_or(now).min(now);
+    let latest = if now - last < 15_000 { now } else { last };
+    let earliest = list.iter().filter_map(|l| l.start).min().unwrap_or(latest).saturating_add(window).min(latest);
+    let end = s.insights.history_end.unwrap_or(latest).clamp(earliest, latest);
+    let browsing = s.insights.history_end.is_some();
+    let live = end == now;
     let origin = end.saturating_sub(window);
-    list.retain(|l| l.end.is_none_or(|t| t > origin));
-    let rows = tracks(s, list, origin);
+    let previous = list.iter().filter_map(|l| l.end).filter(|t| *t <= origin).max();
+    let next = list.iter().filter_map(|l| l.start).filter(|t| *t > end).min();
+    list.retain(|l| l.start.map_or(!browsing, |t| t <= end) && l.end.is_none_or(|t| t > origin));
+    let rows = tracks(s, list, origin, end);
+    let view = LaneWindow { end, latest, earliest, span: window, clock: now };
+    let viewport = if browsing {
+        s.insights.history_height.min((size.1 - 174.).max(65.))
+    } else {
+        (rows.len() as f32 * ROW).max(108.).min((size.1 - 174.).max(65.))
+    };
     let all = rows.iter().flat_map(|row| row.tasks.iter());
     let running = all.clone().filter(|l| l.running()).count();
     let header = row()
@@ -810,17 +853,12 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
         .child(label("Agents", NAV, c.text))
         .child(el().size(6., 6.).radius(3.).fill(if running > 0 { blue(c) } else { c.muted }))
         .child(label(
-            &if live {
+            &if browsing {
+                "History".to_owned()
+            } else if live {
                 format!("{running} running")
             } else {
-                let age = (now - latest) / 1000;
-                if age < 60 {
-                    format!("Ended {age}s ago")
-                } else if age < 3600 {
-                    format!("Ended {}m ago", age / 60)
-                } else {
-                    format!("Ended {}h ago", age / 3600)
-                }
+                format!("Ended {} ago", time_ago(now - latest))
             },
             META,
             c.secondary,
@@ -836,7 +874,11 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
             })
         })
         .child(el().grow(1.))
-        .child(
+        .child(if browsing {
+            utility("lane-latest", "Return to latest activity", c)
+                .child(label("Latest", SECTION, blue(c)))
+                .on_press(|s: &mut State| s.insights.history_end = None)
+        } else {
             utility("activity-demo", "Toggle demo activity", c)
                 .child(label(
                     if s.preview_demo { "Exit demo" } else { "Demo" },
@@ -851,7 +893,28 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
                     s.preview_step = 0;
                     s.insights.demo_started = Some(s.insights.tick);
 
-                    s.insights.window_index = if s.preview_demo { 5 } else { 2 };
+                    s.insights.window_index = 3;
+                    s.insights.history_end = None;
+                })
+        })
+        .child(
+            utility("lane-earlier", "Earlier runs", c)
+                .px(6.)
+                .disabled(end <= earliest)
+                .child(glyph(&icons::CHEVRON_LEFT, 13., c.secondary))
+                .on_press(move |s: &mut State| {
+                    s.insights.history_height = viewport;
+                    s.insights.history_end = Some(previous.unwrap_or(origin).max(earliest));
+                }),
+        )
+        .child(
+            utility("lane-later", "Later runs", c)
+                .px(6.)
+                .disabled(!browsing)
+                .child(glyph(&icons::CHEVRON_RIGHT, 13., c.secondary))
+                .on_press(move |s: &mut State| {
+                    let to = next.unwrap_or(end).saturating_add(window);
+                    s.insights.history_end = (to < latest).then_some(to);
                 }),
         )
         .child(well(
@@ -859,28 +922,28 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
                 .padding(2.)
                 .items_center()
                 .child(
-                    utility("lane-zoom-out", "Zoom out", c)
-                        .px(0.)
-                        .min_h(24.)
-                        .w(26.)
-                        .center()
-                        .disabled(s.insights.window_index + 1 == WINDOWS.len())
-                        .child(el().size(11., 1.5).radius(1.).fill(c.secondary))
-                        .on_press(|s: &mut State| {
-                            s.insights.window_index = (s.insights.window_index + 1).min(WINDOWS.len() - 1)
-                        }),
-                )
-                .child(el().w(38.).center().child(label(window_name, SECTION, c.text)))
-                .child(
-                    utility("lane-zoom-in", "Zoom in", c)
+                    utility("lane-shorter", "Show less time", c)
                         .px(0.)
                         .min_h(24.)
                         .w(26.)
                         .center()
                         .disabled(s.insights.window_index == 0)
-                        .child(glyph(&crate::hugeicons::PLUS, 14., c.secondary))
+                        .child(el().size(11., 1.5).radius(1.).fill(c.secondary))
                         .on_press(|s: &mut State| {
                             s.insights.window_index = s.insights.window_index.saturating_sub(1)
+                        }),
+                )
+                .child(el().w(38.).center().child(label(window_name, SECTION, c.text)))
+                .child(
+                    utility("lane-longer", "Show more time", c)
+                        .px(0.)
+                        .min_h(24.)
+                        .w(26.)
+                        .center()
+                        .disabled(s.insights.window_index + 1 == WINDOWS.len())
+                        .child(glyph(&crate::hugeicons::PLUS, 14., c.secondary))
+                        .on_press(|s: &mut State| {
+                            s.insights.window_index = (s.insights.window_index + 1).min(WINDOWS.len() - 1)
                         }),
                 ),
             c,
@@ -891,14 +954,14 @@ pub(super) fn lanes_popover(s: &State, c: &Colors, size: (f32, f32)) -> El {
                 .child(glyph(&crate::hugeicons::CANCEL, 15., c.secondary))
                 .on_press(|s: &mut State| s.insights.lanes_open = false),
         );
-    let content = if rows.is_empty() {
+    let content = if rows.is_empty() && !browsing {
         col().w_full().h(155.).center().gap(10.).child(mark(s, None, 30., c)).child(label(
             "No activity in this window",
             NAV,
             c.secondary,
         ))
     } else {
-        chart(s, c, &rows, width - 36., end, window, size.1, live)
+        chart(s, c, &rows, width - 36., view, viewport)
     };
     let panel = floating_surface(
         col().key("activity-window").w(width).max_h(size.1 - 60.).child(header).child(content),
