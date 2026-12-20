@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- The Tot Dev sidebar token graph starts at seven days. Switch between 7d, 28d and Life without opening Usage.
+
 - Chat shows who Tot messaged and who replied. Open an exchange for details or click a highlighted participant name to visit their conversation.
 
 - A confirmed Grok command termination now clears its background activity, including previously recorded stops that could keep a shared project folder busy.

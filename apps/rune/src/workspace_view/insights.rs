@@ -165,25 +165,31 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
 pub(super) const TOKEN_HEIGHT: f32 = 72.;
 
 pub(super) fn token_summary(s: &State, c: &Colors) -> El {
-    let panel = col().key("sidebar-tokens").w_full().h(TOKEN_HEIGHT).px(9.).py(7.).gap(7.)
-        .radius(9.).hover_fill(c.hover).cursor(Cursor::Pointer)
-        .role("button").focusable(true).press_on_return().label("Show token usage for the last 28 days")
-        .on_press(|s: &mut State| {
-            s.insights.range = 1;
-            s.insights.open_usage(&mut s.surfaces);
-        });
+    let panel = col().key("sidebar-tokens").w_full().h(TOKEN_HEIGHT).px(9.).py(6.).gap(4.);
     let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
         return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
             "Token usage unavailable"
         } else { "Loading token usage…" }, META, c.muted));
     };
-    let range = &data.ranges[1];
-    panel.child(row().w_full().gap(5.).items_center()
+    let range = &data.ranges[s.insights.range];
+    let mut header = row().w_full().gap(3.).items_center()
         .child(label(&count(range.tokens), NAV, c.text))
         .child(label("tokens", META, c.secondary))
-        .child(el().grow(1.))
-        .child(label("28 days", META, c.muted)))
-        .child(token_chart(range, c, true))
+        .child(el().grow(1.));
+    for (i, (short, name)) in [("7d", "Last 7 days"), ("28d", "Last 28 days"), ("Life", "Lifetime")].into_iter().enumerate() {
+        let selected = s.insights.range == i;
+        let button = el().key(format!("sidebar-token-range-{i}"))
+            .h(22.).px(5.).center().radius(5.)
+            .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .label(name).help(name).hover_fill(c.hover)
+            .on_press(move |s: &mut State| s.insights.range = i)
+            .child(label(short, META, if selected { c.text } else { c.muted }));
+        header = header.child(if selected { rail_selected(button, c) } else { button });
+    }
+    panel.child(header).child(token_chart(range, c, true)
+        .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
+        .label("Open token usage")
+        .on_press(|s: &mut State| s.insights.open_usage(&mut s.surfaces)))
 }
 
 fn heatmap(data: &Usage, c: &Colors, wide: bool) -> El {
