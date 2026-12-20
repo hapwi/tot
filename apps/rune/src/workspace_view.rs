@@ -3696,14 +3696,26 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut latest_has_live_work = false;
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
     let mut participants = Vec::new();
-    let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) }
-        .into_iter().peekable();
+    let pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
+    // A verified merge can arrive before the next project refresh. Update the
+    // opening in place and keep standalone merge notices for older PRs.
+    let mut merged_events = std::collections::HashSet::new();
+    if !pr_events.is_empty() {
+        let visible = pr_events.iter().map(|(_, item)| item.url.as_str()).collect::<std::collections::HashSet<_>>();
+        for (_, message) in entries.clone() {
+            merged_events.extend(pull_request_links::verified_urls(message).filter(|url| visible.contains(url)));
+        }
+    }
+    let pr_row = |item: &review::PullEvent| review::chat_event(
+        item, merged_events.contains(item.url.as_str()), column, s.embedded, &c,
+    );
+    let mut pr_events = pr_events.into_iter().peekable();
     while let Some((index, message)) = entries.next() {
         if pr_events.peek().is_some()
             && let Some(at) = message.chronology().and_then(|(at, _)| crate::work_area_project::models::parse_timestamp(at))
         {
             while let Some((_, item)) = pr_events.next_if(|(opened, _)| *opened <= at) {
-                transcript = transcript.child(review::chat_event(item, column, s.embedded, &c));
+                transcript = transcript.child(pr_row(item));
                 previous_speaker = None;
                 previous_project_reply = None;
                 rendered_entries += 1;
@@ -3740,7 +3752,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             continue;
         }
         if !message.merged_pull_requests.is_empty() {
-            transcript = transcript.child(merge_events::row(message, &entry, column, &c, s.embedded));
+            let remaining = message.merged_pull_requests.iter()
+                .filter(|pr| !merged_events.contains(pr.url.as_str()));
+            if remaining.clone().next().is_none() { continue; }
+            transcript = transcript.child(merge_events::row(remaining, &entry, column, &c, s.embedded));
             merge_run = message.thread_run().filter(|_| message.merge_starts_run);
             previous_speaker = None;
             previous_project_reply = None;
@@ -4069,7 +4084,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     for (_, item) in pr_events {
-        transcript = transcript.child(review::chat_event(item, column, s.embedded, &c));
+        transcript = transcript.child(pr_row(item));
         rendered_entries += 1;
     }
     for (_, entry) in outgoing_slots {

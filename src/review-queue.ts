@@ -54,6 +54,7 @@ type ListEntry = {
   url: string;
   state: string;
   isDraft: boolean;
+  createdAt?: string;
   updatedAt: string;
   observedAt?: number;
   checksState?: "passing" | "failing" | "pending";
@@ -63,7 +64,7 @@ export type Ref = { projectId: string; host?: string; repository: string; number
 export type ReviewQueueHost = {
   store: Store;
   /** Open (and recent) pull requests on Tot's registered projects. */
-  list: () => Promise<{ entries: ListEntry[]; errors: { projectTitle: string; message: string }[] }>;
+  list: () => Promise<{ registeredIds?: Set<string>; environmentId?: string; entries: ListEntry[]; errors: { projectTitle: string; message: string }[] }>;
   detail: (ref: Ref) => Promise<Detail>;
   action: (ref: Ref, action: string, options?: { mergeMethod?: string; expectedHead?: string }) => Promise<unknown>;
   comment: (ref: Ref, body: string) => Promise<unknown>;
@@ -99,6 +100,50 @@ const failing = (check: Check) => ["failure", "cancelled", "action-required"].in
 const pending = (check: Check) => check.status === "pending";
 export const prKey = (ref: { host?: string; repository: string; number: number }) =>
   `${(ref.host ?? "github.com").toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
+
+type PullEvent = {
+  key: string;
+  ref: Ref;
+  url: string;
+  projectTitle: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  state: string;
+};
+
+// The forge list is a moving window. Missing rows (including failed reads) are
+// never evidence of closure. Keep one opening per PR across refreshes and restarts.
+export function recordPullEvents(store: Store, environmentId: string, registeredIds: Set<string>, entries: ListEntry[]) {
+  const events: PullEvent[] = [];
+  for (const projectId of registeredIds) {
+    const key = `pull-events:${JSON.stringify([environmentId, projectId])}`;
+    const saved = store.get<{ since: number; events: PullEvent[] }>(key);
+    const since = saved?.since ?? Date.now();
+    const rows = new Map(saved?.events.map(event => [event.key, event]));
+    let changed = !saved;
+    for (const entry of entries) {
+      if (entry.projectId !== projectId || !entry.createdAt || !(Date.parse(entry.createdAt) > 0) ||
+          !Number.isFinite(Date.parse(entry.updatedAt)) || !["open", "closed", "merged"].includes(entry.state)) continue;
+      const id = prKey(entry);
+      const previous = rows.get(id);
+      // Seed active work without importing old completed PRs. Include PRs that
+      // opened and finished between two observations.
+      if (!previous && entry.state !== "open" && Date.parse(entry.createdAt) < since) continue;
+      if (previous && (previous.state === "merged" || Date.parse(previous.updatedAt) > Date.parse(entry.updatedAt))) continue;
+      const state = entry.state === "open" && entry.isDraft ? "draft" : entry.state;
+      if (previous && previous.updatedAt === entry.updatedAt && previous.state === state &&
+          previous.title === entry.title && previous.projectTitle === entry.projectTitle) continue;
+      const { host, repository, number, projectTitle, title, updatedAt } = entry;
+      rows.set(id, { key: id, url: entry.url, ref: { projectId, host, repository, number }, projectTitle, title,
+        createdAt: previous?.createdAt ?? entry.createdAt, updatedAt, state });
+      changed = true;
+    }
+    if (changed) store.set(key, { since, events: [...rows.values()] });
+    events.push(...rows.values());
+  }
+  return events;
+}
 
 function freshObservation(at: number | undefined, now: number): at is number {
   return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= CHAT_OBSERVATION_MS;
@@ -267,7 +312,6 @@ export class ReviewQueue {
       additions: detail.additions,
       deletions: detail.deletions,
       changedFiles: detail.changedFiles,
-      createdAt: detail.createdAt,
       updatedAt: detail.updatedAt,
       mergedAt: detail.mergedAt,
       checks: {
@@ -289,7 +333,8 @@ export class ReviewQueue {
 
   /** The queue: open pull requests on Tot's projects, plus ones decided in the last week. */
   async list() {
-    const { entries, errors } = await this.host.list();
+    const { entries, errors, registeredIds, environmentId } = await this.host.list();
+    const pullEvents = registeredIds && environmentId ? recordPullEvents(this.store, environmentId, registeredIds, entries) : [];
     const recentCutoff = Date.now() - DONE_DAYS * 86_400_000;
     const decisions = this.decisions();
     const wanted = entries.filter((entry) => (entry.state === "open" && (!entry.isDraft || decisions[prKey(entry)]?.state === "rejected")) ||
@@ -342,6 +387,7 @@ export class ReviewQueue {
       items,
       waiting,
       chatPullRequests,
+      pullEvents,
       errors: [...errors.map((error) => ({ title: error.projectTitle, message: error.message })), ...failures],
     };
   }

@@ -37,7 +37,7 @@ type PullRequest = {
   checksState?: "passing" | "failing" | "pending";
 };
 
-type ListOptions = { maxBytes?: number; includeObservation?: boolean };
+type ListOptions = { maxBytes?: number; includeObservation?: boolean; registeredIds?: Set<string> };
 
 export type ProjectPullRequestListPage = {
   entries: PullRequest[];
@@ -60,6 +60,7 @@ export async function readRegisteredProjectPullRequests(
   const projects = await rpc.projectSnapshot();
   const registered = settingsProjects(projects, runtime).filter(p => !p.deletedAt && p.workspaceRoot);
   const ids = new Set(registered.map(project => project.id));
+  for (const id of ids) options.registeredIds?.add(id);
   return readProjectPullRequests(input, async (request) => {
     assertCurrent();
     if (rpc.runtime().environmentId !== runtime.environmentId)
@@ -198,6 +199,7 @@ export async function readProjectPullRequests(
       isDraft,
       baseBranch,
       headBranch,
+      createdAt,
       updatedAt,
       mergedAt,
       observedAt,
@@ -217,6 +219,7 @@ export async function readProjectPullRequests(
         headBranch,
         updatedAt,
         mergedAt,
+        ...(includeObservation && createdAt ? { createdAt } : {}),
         ...(includeObservation && observedAt !== undefined ? { observedAt } : {}),
         ...(includeObservation && checksState !== undefined ? { checksState } : {}),
       });

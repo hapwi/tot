@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
-- Pending pull requests appear where they opened in chat, with a green icon, project name, number and title. Select one to see its details. The composer no longer shows a review banner.
+- Pull requests from tracked projects appear in chat when opened and stay in place as their status changes to merged or closed. Select a pull request to see its details. The composer no longer shows a review banner.
 
 - Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
 

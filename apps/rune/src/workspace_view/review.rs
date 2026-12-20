@@ -91,8 +91,6 @@ pub(crate) struct Item {
     #[serde(default)]
     changed_files: u32,
     #[serde(default)]
-    created_at: String,
-    #[serde(default)]
     updated_at: String,
     #[serde(default)]
     checks: Counts,
@@ -117,8 +115,23 @@ pub(crate) struct Problem {
     message: String,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PullEvent {
+    key: String,
+    #[serde(rename = "ref")]
+    pr: PrRef,
+    project_title: String,
+    pub(super) url: String,
+    title: String,
+    created_at: String,
+    state: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub(crate) struct Queue {
+    #[serde(default, rename = "pullEvents")]
+    pull_events: Vec<PullEvent>,
     #[serde(default)]
     items: Vec<Item>,
     #[serde(default)]
@@ -619,7 +632,7 @@ fn segments(s: &State, c: &Colors) -> El {
     bar
 }
 
-pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec<(i64, &'a Item)> {
+pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec<(i64, &'a PullEvent)> {
     use crate::work_area_project::models::parse_timestamp;
     let scope = match &s.page {
         Page::Main => None,
@@ -631,38 +644,45 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
     };
     let oldest = s.older.as_ref().and_then(|_| s.older_messages.iter().chain(&s.messages)
         .find_map(|m| parse_timestamp(m.chronology()?.0)));
-    let mut events = s.review.pending(scope).filter_map(|item| {
-        let opened = parse_timestamp(&item.created_at)?;
-        (item.state == "open" && oldest.is_none_or(|start| opened >= start)).then_some((opened, item))
-    }).collect::<Vec<_>>();
+    let mut events = s.review.queue.iter().flat_map(|queue| &queue.pull_events)
+        .filter(|item| scope.is_none_or(|id| id == item.pr.project_id))
+        .filter_map(|item| {
+            let opened = parse_timestamp(&item.created_at)?;
+            oldest.is_none_or(|start| opened >= start).then_some((opened, item))
+        }).collect::<Vec<_>>();
     events.sort_by_key(|(opened, item)| (*opened, &item.key));
     events
 }
 
-pub(super) fn chat_event(item: &Item, column: f32, embedded: bool, c: &Colors) -> El {
+pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, embedded: bool, c: &Colors) -> El {
     let pr = item.pr.clone();
-    let name = item.project.title.as_deref().unwrap_or(&pr.repository).to_owned();
+    let name = item.project_title.clone();
     let caption = format!("{name} #{}", pr.number);
     let key = item.key.clone();
-    let green = crate::work_area_project::view::status_color("open", c);
+    let state = if verified_merge { "merged" } else { &item.state };
+    let tone = crate::work_area_project::view::status_color(state, c);
+    let (status, icon) = match state {
+        "merged" => ("Merged", &crate::hugeicons::GIT_MERGE),
+        "closed" => ("Closed", &crate::hugeicons::GIT_PULL_REQUEST),
+        "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
+        _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
+    };
     row().key(format!("chat-review/{key}")).max_w(column).min_w(0.)
         .min_h(if embedded { 44. } else { 28. }).px(7.).gap(7.).items_center().radius(5.)
-        .fill(green.alpha(0.08)).hover_fill(green.alpha(0.15)).focus_ring(2., 1.5, green)
+        .fill(tone.alpha(0.08)).hover_fill(tone.alpha(0.15)).focus_ring(2., 1.5, tone)
         .role("link").cursor(Cursor::Pointer).focusable(true).press_on_return()
-        .label(format!("Opened pull request {caption}: {}", item.title)).help(&item.title)
-        .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 14., green).a11y_hidden())
-        .child(label("Opened", META, green))
+        .label(format!("{status} pull request {caption}: {}", item.title)).help(&item.title)
+        .child(glyph(icon, 14., tone).a11y_hidden())
+        .child(label(status, META, tone))
         .child(label(&caption, LABEL, c.text).max_lines(1).max_w((column - 145.).clamp(50., 230.)).min_w(0.).shrink())
         .child(label(&item.title, META, c.secondary).max_lines(1).min_w(0.).shrink())
         .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary).a11y_hidden())
         .on_press(move |s: &mut State| {
             if s.embedded {
-                let current = s.review.pending(None).find(|i| i.key == key).cloned();
-                if let Some(item) = current {
-                    s.open_review();
-                    s.review.filter = Filter::ToReview;
-                    select(s, &item);
-                }
+                s.open_review();
+                s.review.deselect();
+                s.review.selected = Some(key.clone());
+                load_detail(s, pr.clone());
             } else {
                 s.show_project_pulls(&pr.project_id, &name, Some((&pr.repository, pr.number)));
             }
@@ -1124,7 +1144,7 @@ mod tests {
             "project": {"id": "p1", "title": project}, "title": format!("Change {number}"),
             "url": format!("https://github.com/me/app/pull/{number}"), "state": "open", "headSha": "abc",
             "headBranch": "t3/x", "baseBranch": "main", "additions": 4, "deletions": 1, "changedFiles": 2,
-            "createdAt": "2026-12-08T10:00:00Z", "updatedAt": "2026-12-09T10:00:00Z", "checks": {"passed": 3, "failed": 0, "pending": 0, "total": 3},
+            "updatedAt": "2026-12-09T10:00:00Z", "checks": {"passed": 3, "failed": 0, "pending": 0, "total": 3},
             "mergeability": "mergeable", "blockers": [], "status": status, "byTot": true, "proofCount": 0,
             "task": {"id": "w1", "title": "Add dark mode"},
         })
@@ -1134,12 +1154,16 @@ mod tests {
     fn chat_reviews_follow_the_project_and_open_beside_the_conversation() {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog.project_bots[0].project_id = Some("p1".into());
-        let mut other = item(3, "updated", "Site");
-        other["ref"]["projectId"] = json!("p2");
-        other["project"]["id"] = json!("p2");
+        let event = |number, project, state| json!({
+            "key": format!("github.com/me/app#{number}"),
+            "ref": {"projectId": project, "repository": "me/app", "number": number},
+            "projectTitle": "App", "title": "Change", "state": state,
+            "url": format!("https://github.com/me/app/pull/{number}"),
+            "createdAt": "2026-12-08T10:00:00Z",
+        });
         s.review.load_for_test(json!({
-            "items": [item(1, "needs-review", "App"), item(2, "changes-requested", "App"), other],
-            "waiting": 2,
+            "items": [item(4, "needs-review", "App")], "waiting": 1,
+            "pullEvents": [event(1, "p1", "merged"), event(2, "p1", "closed"), event(3, "p2", "open"), event(5, "p2", "draft")],
         }), None);
         s.page = Page::Main;
         s.messages = [("before", "09"), ("after", "11")].map(|(id, hour)| {
@@ -1155,7 +1179,10 @@ mod tests {
         assert!(find(&rt, "entry/before").unwrap()[1] < event_y);
         assert!(event_y < find(&rt, "entry/after").unwrap()[1]);
         assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Needs review")));
-        assert!(find(&rt, "chat-review/github.com/me/app#2").is_none());
+        assert!(find(&rt, "chat-review/github.com/me/app#4").is_none());
+        for status in ["Opened", "Merged", "Closed", "Draft"] {
+            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
+        }
         rt.update(|s, _| s.page = Page::Project("project".into()));
         settle(&mut rt);
         assert!(find(&rt, "chat-review/github.com/me/app#3").is_none());
