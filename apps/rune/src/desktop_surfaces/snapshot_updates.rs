@@ -503,6 +503,18 @@ pub(super) fn check(
     )
 }
 
+// The raw branch URL can serve the previous signed pointer for five minutes,
+// even with no-store. Ask GitHub for the branch contents directly instead.
+fn github_pointer_request(http: &Client, target: &str) -> reqwest::blocking::RequestBuilder {
+    http.get(format!(
+        "https://api.github.com/repos/hapwi/tot-releases/contents/latest-{target}.json?ref=latest-feed"
+    ))
+    .header("User-Agent", "Tot-Desktop")
+    .header("Accept", "application/vnd.github.raw+json")
+    .header("Cache-Control", "no-cache, no-store")
+    .timeout(Duration::from_secs(12))
+}
+
 fn check_feed(
     base: &Url,
     key: &VerifyingKey,
@@ -516,15 +528,25 @@ fn check_feed(
         .target_slug()
         .ok_or("Latest is not available on this platform.")?;
     let http = direct_cdn_client()?;
-    let response = http
-        .get(
+    let fetch_direct = || {
+        http.get(
             base.join(&format!("latest-{target}.json"))
                 .map_err(|_| "Could not resolve the Latest feed URL.")?,
         )
         .timeout(Duration::from_secs(12))
         .header("cache-control", "no-store")
         .send()
-        .map_err(|_| "Could not reach the Latest feed.")?;
+        .map_err(|_| "Could not reach the Latest feed.")
+    };
+    let response = if base.as_str() == GITHUB_FEED_BASE {
+        match github_pointer_request(&http, target).send() {
+            Ok(response) if response.status().is_success() => response,
+            // Keep updates available when the unauthenticated API is rate limited or down.
+            _ => fetch_direct()?,
+        }
+    } else {
+        fetch_direct()?
+    };
     if !response.status().is_success() {
         return Err("No verified Latest snapshot is available for this platform.".into());
     }
@@ -634,10 +656,13 @@ mod tests {
         ] {
             let snapshot = verify(&signed(&value, &key), &key.verifying_key(), platform, 1_020).unwrap();
             let name = &snapshot.assets.archive.name;
+            let request = github_pointer_request(&direct_cdn_client().unwrap(), target).build().unwrap();
             assert_eq!(
-                base.join(&format!("latest-{target}.json")).unwrap().as_str(),
-                format!("{GITHUB_FEED_BASE}latest-{target}.json"),
+                request.url().as_str(),
+                format!("https://api.github.com/repos/hapwi/tot-releases/contents/latest-{target}.json?ref=latest-feed"),
             );
+            assert_eq!(request.headers()["accept"], "application/vnd.github.raw+json");
+            assert_eq!(request.headers()["cache-control"], "no-cache, no-store");
             assert_eq!(
                 snapshot.asset_url(&base, name).unwrap().as_str(),
                 format!("{GITHUB_ASSETS_BASE}snapshot-50-{}-{target}/{name}", "a".repeat(40)),
