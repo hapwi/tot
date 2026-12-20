@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Open **Messaged** in Main to see which projects Tot contacted and read their replies. Project unread dots now track replies to your direct messages.
+
 - Search folders or paste a path in Add project. Use the arrow keys and Enter to browse, then confirm the project name or start a blank project.
 - Finished opens and closes smoothly in Activity. Live rows keep their order and slide open to show the latest worker update. Closing a row restores your place unless you scrolled.
 - Worker threads have a compact desktop header with search, model details and the elapsed or final runtime.

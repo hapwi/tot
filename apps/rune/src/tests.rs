@@ -7767,3 +7767,21 @@ fn chat_find_reveals_loaded_matches_and_preserves_the_draft() {
     assert!(!rt.state.chat_find.open);
     assert_eq!(rt.state.editor.text, "draft");
 }
+
+#[test]
+fn main_project_exchanges_expand_only_the_selected_report() {
+    let mut s = many_projects(10);
+    let names = ["Juniper Notes", "Atlas", "Mosaic", "Lighthouse", "Relay", "Orbit", "Field Guide", "Beacon", "Harbor", "Pocket Studio"];
+    let bots: Vec<_> = names.iter().enumerate().map(|(i,n)| json!({"name":n,"id":format!("p{i}"),"threadId":format!("t{i}"),"request":"Add ten new short stories and preserve existing files.","reply":"Created and verified ten new stories. The original eleven are unchanged."})).collect();
+    s.messages = serde_json::from_value(json!([{"id":"msg","role":"user","text":"10 more stories in each","projectHandoffs":bots},{"id":"response","role":"assistant","text":"All ten projects reported back. Each added ten stories."}])).unwrap();
+    let mut rt = Runtime::new(s, view, (1100.,734.), Env::new(true,1.));
+    settle(&mut rt);
+    assert!(find(&rt,"messaged/msg/p0").is_none());
+    press(&mut rt,"messaged/msg");
+    settle(&mut rt);
+    press(&mut rt,"messaged/msg/p0");
+    settle(&mut rt);
+    capture_surface(&mut rt,"exchange",1100,734);
+    assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Reported back to Tot")).count(), 1);
+    assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.starts_with("Created and verified"))));
+}

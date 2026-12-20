@@ -3900,7 +3900,7 @@ const server = createServer(async (req, res) => {
             pinned: pins.has(bot.projectId!),
             lastActivityAtMs: Date.parse(recent[bot.projectId!] ?? "") || 0,
             threadId,
-            latestReplyId: threadId ? store.get(`project-last-reply:${threadId}`)?.id ?? null : null,
+            latestReplyId: threadId ? personaThreads.projectReplyId(threadId) : null,
             ...personaThreads.activity(bot.id, bot.projectId, snapshot),
             ...(environment && settledProject === bot.id
               ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }

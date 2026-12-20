@@ -7,6 +7,8 @@ use serde_json::Value;
 pub struct Message {
     #[serde(default)]
     pub streaming: bool,
+    #[serde(default)]
+    pub(crate) project_handoffs: Vec<ProjectHandoff>,
     pub role: String,
     pub text: String,
     pub(crate) question_answers: Option<Vec<QuestionAnswer>>,
@@ -41,6 +43,16 @@ pub struct Message {
     pub photos: Vec<Attachment>,
     #[serde(default)]
     pub(crate) attachment_run_pending: bool,
+}
+
+#[derive(PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectHandoff {
+    pub id: String,
+    pub name: String,
+    pub thread_id: String,
+    pub request: Option<String>,
+    pub reply: Option<String>,
 }
 
 #[derive(PartialEq, Eq, Deserialize)]
@@ -373,6 +385,7 @@ impl ThreadItem {
         }
         (worker_activity.is_some() || role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
             streaming: self.streaming,
+            project_handoffs: vec![],
             role: role.into(),
             text: if worker_activity.is_some() { String::new() } else { text.into() },
             question_answers: self.question_answers,

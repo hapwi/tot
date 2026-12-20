@@ -840,6 +840,13 @@ test("internal replies and exact worker duplicates never replace a visible proje
   add("report", "repeated-final", "assistant", "The calendar account needs read access.", 6);
   await check();
   assert.equal(f.store.get(key)?.id, "first-report");
+  assert.equal(f.threads.projectReplyId(threadId), "prior-visible");
+  const routed = await f.threads.send(bot.id, "Check a new event.", "routed", "main", [], { fromTot: true });
+  f.projection.runs.push(nativeRun("main", threadId, "completed", { userMessageId: routed.messageId! }));
+  add("main", "answer-to-tot", "assistant", "I reported to Tot.", 7);
+  await check();
+  assert.equal(f.store.get(key)?.id, "answer-to-tot");
+  assert.equal(f.threads.projectReplyId(threadId), "prior-visible");
 });
 
 test("a direct project reply after a main-chat request stays in the project across restart", async (t) => {

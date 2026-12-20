@@ -418,6 +418,36 @@ export class StateProjector {
       ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get()?.id;
     return typeof id === "string" ? id : null;
   }
+  // Read only acknowledged Main handoffs for the visible user requests. The
+  // delivery and its reply share a message ID even across retries and restarts.
+  private projectHandoffs(page: MessageRow[]) {
+    const work = page.filter(row => row.role === "user" && row.work_id).map(row => row.work_id);
+    const groups = new Map<string, { id: string; name: string; threadId: string; request?: string; reply?: string }[]>();
+    if (!work.length) return groups;
+    const rows = this.store.statement(`
+      SELECT w.value AS work, substr(d.key, length('act-as-delivered:project-bot:' || w.value || ':') + 1) AS bot,
+        json_extract(d.value,'$.persona') AS name, json_extract(d.value,'$.threadId') AS thread,
+        json_extract(d.value,'$.request') AS request,
+        CASE WHEN json_extract(r.value,'$.delivered') THEN json_extract(r.value,'$.text') END AS reply
+      FROM json_each(?) w
+      CROSS JOIN settings src ON src.key = 'work-source:' || w.value
+      CROSS JOIN settings d ON d.key >= 'act-as-delivered:project-bot:' || w.value || ':project-bot-'
+        AND d.key < 'act-as-delivered:project-bot:' || w.value || ':project-bot.'
+      JOIN settings sender ON sender.key = 'tot-handoff-sender:' || json_extract(src.value,'$.environmentId')
+        || ':' || json_extract(d.value,'$.threadId') || ':' || json_extract(d.value,'$.messageId')
+      LEFT JOIN settings r ON r.key = 'act-as-result:' || json_extract(d.value,'$.messageId')
+      ORDER BY d.rowid`).all(JSON.stringify(work));
+    for (const row of rows) {
+      if (typeof row.work !== "string" || typeof row.bot !== "string" || typeof row.name !== "string" ||
+          typeof row.thread !== "string" || !row.thread.startsWith("tot-project-bot:")) continue;
+      const group = groups.get(row.work) ?? [];
+      group.push({ id: row.bot, name: row.name, threadId: row.thread,
+        ...(typeof row.request === "string" ? { request: row.request } : {}),
+        ...(typeof row.reply === "string" && row.reply ? { reply: row.reply } : {}) });
+      groups.set(row.work, group);
+    }
+    return groups;
+  }
   messages(limit = MESSAGE_WINDOW, before: string | null = null, store = reader(this.store)) {
     let boundary: [string, number] | null = null;
     if (before) {
@@ -452,8 +482,11 @@ export class StateProjector {
         ? Buffer.from(JSON.stringify([first.created_at, first.position])).toString("base64url")
         : null;
     store.preloadMessages(page);
+    const handoffs = this.projectHandoffs(page);
     const messages = page.map(({ position, ...row }) => ({
       ...this.message(row, store),
+      ...(row.role === "user" && row.work_id && handoffs.has(row.work_id)
+        ? { projectHandoffs: handoffs.get(row.work_id) } : {}),
       position: position as number | null,
     }));
     // Native replies do not use these legacy previews. Probe the settings index
@@ -755,6 +788,7 @@ function entities(before: Entity[], after: Entity[], patches = false): EntityDel
 }
 export function changeTopics(table: string, key = "") {
   if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack", "work"];
+  if (/^act-as-(delivered:project-bot:|result:persona:)/.test(key)) return ["messages"];
   if (key === "act-as-revision") return ["personas"];
   if (table === "routines" || table === "routine-runs") return ["routines"];
   if (/^act-as-(routine|runs|outcome):/.test(key)) return ["routines"];

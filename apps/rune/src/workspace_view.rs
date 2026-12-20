@@ -271,6 +271,67 @@ fn persona_mark(s: &State, p: &Persona, size: f32, c: &Colors) -> El {
     }, size, c)
 }
 
+fn handoff_toggle(s: &State, key: String, button: El, c: &Colors) -> El {
+    let open = s.expanded_messages.contains(&key);
+    button.key(key.clone()).role("button").expanded(open).focusable(true).press_on_return()
+        .items_center().gap(6.).min_h(30.).px(7.).radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted))
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.keep_on_screen(key.clone());
+            if !s.expanded_messages.remove(&key) { s.expanded_messages.insert(key.clone()); }
+        })
+}
+
+fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
+    let exchanges = &message.project_handoffs;
+    let key = format!("messaged/{id}");
+    let mut summary = row().child(label("Messaged", META, c.secondary));
+    for bot in exchanges.iter().take(3) {
+        summary = summary.child(project_mark(s, &bot.id, &bot.name, 17., c).help(bot.name.clone()));
+    }
+    let title = if exchanges.len() == 1 { exchanges[0].name.clone() }
+        else { format!("{} projects", exchanges.len()) };
+    let mut body = col().key(format!("exchanges/{id}")).w_full().items_center().gap(4.)
+        .child(handoff_toggle(s, key.clone(), summary.label(format!("Messaged {title}"))
+            .child(label(&title, META, c.secondary).shrink().min_w(0.).max_lines(1)), c));
+    if !s.expanded_messages.contains(&key) { return body; }
+    let mut list = col().w_full().max_w(490.).padding(5.).gap(2.);
+    for bot in exchanges {
+        let detail = format!("{key}/{}", bot.id);
+        let single = exchanges.len() == 1;
+        let open = single || s.expanded_messages.contains(&detail);
+        let state = if bot.reply.is_some() { "Reported back to Tot" } else { "Sent" };
+        let heading = row().w_full().label(format!("{} · {state}", bot.name))
+            .child(project_mark(s, &bot.id, &bot.name, 18., c))
+            .child(label(&bot.name, LABEL, c.text).min_w(0.).grow(1.).max_lines(1))
+            .child(if open || bot.reply.is_none() { label(state, META, c.secondary) }
+                else { glyph(&icons::CHECK, 14., c.working).help(state) });
+        list = list.child(if single { heading.items_center().gap(6.).px(7.).min_h(30.) }
+            else { handoff_toggle(s, detail.clone(), heading, c) });
+        if !open { continue; }
+        let mut conversation = col().w_full().px(10.).py(8.).gap(6.).radius(7.).fill(c.hover);
+        if let Some(request) = &bot.request {
+            conversation = conversation.child(row().items_center().gap(6.)
+                .child(mark(s, None, 16., c)).child(label(crate::main_chat_name(), META, c.secondary)))
+                .child(label(request, NAV, c.text).w_full().wrap_anywhere());
+        }
+        if let Some(reply) = &bot.reply {
+            conversation = conversation.child(row().items_center().gap(6.)
+                .child(project_mark(s, &bot.id, &bot.name, 16., c)).child(label(&bot.name, META, c.secondary)))
+                .child(label(reply, NAV, c.text).w_full().wrap_anywhere());
+        }
+        if let Some(project) = s.catalog.project_bots.iter().find(|p| p.id == bot.id &&
+            p.thread_id.as_deref() == Some(&bot.thread_id)) {
+            let project = project.id.clone();
+            conversation = conversation.child(feed_action("Open project", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c,
+                move |s| s.open(Page::Project(project.clone()))));
+        }
+        list = list.child(conversation);
+    }
+    body = body.child(well(list, c, 11.));
+    body
+}
+
 fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, project: Option<&Channel>,
     entry: &str, width: f32, c: &Colors) -> El {
     use crate::transcript::SenderIdentity;
@@ -3949,6 +4010,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
         transcript = transcript.child(if mine || message.role == "assistant" { item.arrives_whole().instant_changes() } else { item.arrives_whole() });
         rendered_entries += 1;
+        if main && mine && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
+            transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
+                .fold_glide(RAIL_MOTION).fold_feather(0.));
+        }
     }
 
     if worker_view {

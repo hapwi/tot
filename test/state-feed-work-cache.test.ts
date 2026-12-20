@@ -343,3 +343,24 @@ test("history seeks across equal timestamps without losing or repeating a messag
   }
   assert.deepEqual(ids, Array.from({ length: 11 }, (_, i) => String(i)));
 });
+
+test("Main groups only confirmed project exchanges for the originating request", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-exchange-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const projector = new StateProjector({ store } as never);
+  store.put("messages", { id: "question", role: "user", text: "Check both", work_id: "work", project_id: "__workspace__", created_at: "1" });
+  store.set("work-source:work", { backend: "tot-t3", environmentId: "env" });
+  for (const name of ["Atlas", "Beacon", "Private"]) {
+    const threadId = "tot-project-bot:" + name;
+    store.set("act-as-delivered:project-bot:work:project-bot-" + name, {
+      persona: name, threadId, messageId: name, request: "Check " + name,
+    });
+    if (name !== "Private") store.set("tot-handoff-sender:env:" + threadId + ":" + name, true);
+    store.set("act-as-result:" + name, { delivered: name !== "Beacon", text: "Done" });
+  }
+  assert.deepEqual(projector.messages().messages[0]?.projectHandoffs, [
+    { id: "project-bot-Atlas", name: "Atlas", threadId: "tot-project-bot:Atlas", request: "Check Atlas", reply: "Done" },
+    { id: "project-bot-Beacon", name: "Beacon", threadId: "tot-project-bot:Beacon", request: "Check Beacon" },
+  ]);
+});

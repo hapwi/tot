@@ -188,7 +188,12 @@ function projectReplyRoute(projection: ChatProjection, runId: string) {
   };
 }
 
-function mostRecentProjectReply(projection: ChatProjection) {
+function projectReplies(projection: ChatProjection, isDirect: (id: string) => boolean) {
+  // A worker wake inherits the original conversation. A later steer in the
+  // same run only changes the recipient for messages that follow it.
+  const inputs = new Map<string, string>();
+  const direct = new Map<string, boolean>();
+  let latestDirect: ChatMessage | undefined;
   const byId = new Map(projection.messages.map((message) => [message.id, message]));
   const runs = new Map(projection.runs.map((run) => [run.id, run]));
   const replyIds = new Set(projection.turnItems.flatMap((item) =>
@@ -201,6 +206,8 @@ function mostRecentProjectReply(projection: ChatProjection) {
     const run = message.runId ? runs.get(message.runId) : undefined;
     if (run?.status === "rolled_back") continue;
     if (message.role !== "assistant") {
+      if (message.runId && message.role === "user" && !message.notification && !message.delegatedCompletion)
+        inputs.set(message.runId, message.id);
       if (message.role === "user" && (!message.notification ||
           (message.notification.outcome === "completed" &&
             ["delegated_task", "monitor"].includes(message.notification.source.kind ?? ""))))
@@ -219,8 +226,15 @@ function mostRecentProjectReply(projection: ChatProjection) {
       continue;
     previous = classified && text && !hasAttachments ? { runId: message.runId, text } : undefined;
     latest = message;
+    const origin = run && (run.restartContinuationOfRunId || (run.userMessageId && byId.get(run.userMessageId)?.delegatedCompletion))
+      ? projectBotOriginRun(projection, run.id) : run;
+    const input = run && (inputs.get(run.id) ?? (origin && inputs.get(origin.id)) ?? origin?.userMessageId);
+    if (input) {
+      if (!direct.has(input)) direct.set(input, isDirect(input));
+      if (direct.get(input)) latestDirect = message;
+    }
   }
-  return latest;
+  return { latest, latestDirect };
 }
 
 function publicReplies(
@@ -531,11 +545,16 @@ export class PersonaThreads {
       .map(({ threadId, title, model, status, driverKind, reasoningLabel, settled, timing }) => ({ threadId, title, model, status, driverKind, reasoningLabel, settled, timing }));
   }
 
+  projectReplyId(threadId: string) {
+    return this.main.store.get<{ id: string }>(`project-direct-reply:${threadId}`)?.id ?? null;
+  }
+
   markReplyRead(environmentId: string, threadId: string, messageId: string) {
     if (this.main.session()?.environmentId !== environmentId || !this.actAs.ownsThread(threadId))
       return false;
-    if (this.main.store.get(`project-last-reply:${threadId}`)?.id !== messageId)
-      return false;
+    const latest = threadId.startsWith("tot-project-bot:") ? this.projectReplyId(threadId)
+      : this.main.store.get(`project-last-reply:${threadId}`)?.id;
+    if (latest !== messageId) return false;
     const key = `persona-read:${environmentId}:${threadId}` as const;
     if (this.main.store.get(key) !== messageId) {
       this.main.store.set(key, messageId);
@@ -558,7 +577,8 @@ export class PersonaThreads {
     const pending = this.pending(id);
     const environmentId = this.main.session()?.environmentId;
     const threads = this.actAs.threadIdsOf(id).map((threadId) => {
-      const latestReplyId = this.main.store.get(`project-last-reply:${threadId}`)?.id ?? null;
+      const latestReplyId = projectBot ? this.projectReplyId(threadId)
+        : this.main.store.get(`project-last-reply:${threadId}`)?.id ?? null;
       const unread = Boolean(environmentId && latestReplyId &&
         this.main.store.get(`persona-read:${environmentId}:${threadId}`) !== latestReplyId);
       return {
@@ -951,6 +971,8 @@ export class PersonaThreads {
         messageId: pending.messageId,
         threadId: pending.threadId,
         persona: pending.personaName,
+        ...(pending.summaryFor && pending.dispatch?.command.type === "message.dispatch"
+          ? { request: pending.dispatch.command.text } : {}),
         ...(pending.observedRunId ? { observedRunId: pending.observedRunId } : {}),
       });
     this.main.store.set(
@@ -1945,7 +1967,22 @@ export class PersonaThreads {
         const projection = await read(threadId);
         if (projection?.thread?.id !== threadId || (bot.projectBot && projection.thread.projectId !== bot.projectId))
           continue;
-        const reply = bot.projectBot ? mostRecentProjectReply(projection) : projection.messages.findLast(
+        const replies = bot.projectBot ? projectReplies(projection, input =>
+          !!this.main.store.get(`project-conversation:${input}`) &&
+          this.main.store.get(`persona-request-kind:${threadId}:${input}`) === "user" &&
+          !this.main.store.get(`group-member-thread:${threadId}`)) : null;
+        const direct = replies?.latestDirect;
+        if (direct) {
+          const key = `project-direct-reply:${threadId}`;
+          const prior = this.main.store.get<{ id: string; at: string }>(key);
+          // Never resurrect an older read reply when upgrading a routed thread.
+          const baseline = prior ?? this.main.store.get(`project-last-reply:${threadId}`);
+          if (prior?.id !== direct.id && (!baseline || baseline.at <= direct.updatedAt)) {
+            this.main.store.set(key, { id: direct.id, at: direct.updatedAt });
+            this.actAs.changed();
+          }
+        }
+        const reply = replies ? replies.latest : projection.messages.findLast(
           (message) => message.role === "assistant" && !message.streaming && (message.text.trim() || message.attachments?.length),
         );
         if (reply && this.recordProjectReply(threadId, reply.id, reply.updatedAt)) this.actAs.changed();
