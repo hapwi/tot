@@ -1,7 +1,8 @@
 use crate::{
     appearance::ThemeColors,
     host::{Channel, Host},
-    icons,
+    State, Page, icons, hugeicons,
+    desktop_surfaces::{DesktopSurface, SettingsTab},
 };
 use rune::{
     Cursor, El, Latest, PointerPress, TextStyle, Waker, col, el, icon, row, text,
@@ -328,21 +329,23 @@ pub fn error_banner<S: 'static>(
 }
 
 /// Floating context menu anchored at the secondary press / long-press / keyboard menu point.
-#[allow(clippy::too_many_arguments)]
-pub fn context_menu_overlay<S: 'static>(
+pub fn context_menu_overlay(
+    state: &State,
     menu: &ProjectMenu,
     project: &Channel,
-    can_chat: bool,
-    pending: bool,
     c: &ThemeColors,
     window_size: (f32, f32),
     narrow: bool,
-    on_close: impl Fn(&mut S) + Clone + 'static,
-    on_toggle: impl Fn(&mut S, String, bool) + 'static,
 ) -> El {
-    let menu_w = if narrow { 190. } else { 154. };
-    let item_h = if narrow { 44. } else { 30. };
-    let menu_h = item_h + 10. + if can_chat { 0. } else { 22. };
+    let menu_w = if narrow { 218. } else { 198. };
+    let item_h = if narrow { 44. } else { 32. };
+    let registered = project.project_id.is_some();
+    let can_remove = registered && state.can_chat && state.surfaces.scopes().can_manage_limits;
+    let count = 3 + usize::from(registered) + usize::from(can_remove);
+    let menu_h = (item_h + 2.) * count as f32
+        + 10.
+        + if can_remove { 9. } else { 0. }
+        + if state.can_chat { 0. } else { 22. };
     let x = menu
         .anchor
         .x
@@ -352,68 +355,144 @@ pub fn context_menu_overlay<S: 'static>(
         .y
         .clamp(8., (window_size.1 - menu_h - 8.).max(8.));
 
-    let action_label = if project.pinned {
+    let item = |key: &'static str,
+                label: &'static str,
+                glyph: &'static rune::Icon,
+                disabled: bool,
+                danger: bool| {
+        let color = if disabled {
+            c.muted.alpha(0.6)
+        } else if danger {
+            c.error
+        } else {
+            c.text
+        };
+        let button = row()
+            .key(key)
+            .w_full()
+            .h(item_h)
+            .px(10.)
+            .gap(9.)
+            .items_center()
+            .radius(5.)
+            .continuous_corners()
+            .role("menuitem")
+            .label(label)
+            .focus_ring(0., 0., c.hover)
+            .focus_fill(c.hover)
+            .focusable(!disabled)
+            .press_on_return()
+            .disabled(disabled)
+            .child(icon(glyph, 14.).color(if disabled || danger {
+                color
+            } else {
+                c.secondary
+            }))
+            .child(text(label.to_owned()).font(MENU_LABEL).color(color));
+        if disabled {
+            button
+        } else {
+            button.hover_fill(c.hover).cursor(Cursor::Pointer)
+        }
+    };
+    let pin_label = if project.pinned {
         "Unpin project"
     } else {
         "Pin project"
     };
+    let pending = state.pins.is_pending(&project.id);
     let next_pinned = !project.pinned;
-    let project_id = project.id.clone();
-    let disabled = !can_chat || pending;
-
-    let mut action = row()
-        .key("project-menu-pin")
-        .w_full()
-        .min_h(item_h)
-        .px(10.)
-        .gap(8.)
-        .items_center()
-        .radius(4.)
-        .continuous_corners()
-        .role("menuitem")
-        .focus_ring(0., 0., c.hover)
-        .focus_fill(c.hover)
-        .label(action_label)
-        .focusable(true)
-        .disabled(disabled)
-        .child(
-            icon(&icons::PIN, 13.).color(if disabled {
-                c.muted.alpha(0.55)
-            } else {
-                c.secondary
-            }),
-        )
-        .child(
-            text(action_label.to_owned())
-                .font(MENU_LABEL)
-                .color(if disabled {
-                    c.muted.alpha(0.65)
-                } else {
-                    c.text
-                }),
-        );
-    if !disabled {
-        action = action
-            .hover_fill(c.hover)
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut S| on_toggle(s, project_id.clone(), next_pinned));
-    }
-
+    let bot_id = project.id.clone();
+    let chat_id = project.id.clone();
+    let name = project.name.clone();
     let mut card = col()
         .key("project-context-menu")
         .absolute(x, y)
         .w(menu_w)
         .padding(4.)
         .gap(2.)
-        .radius(6.)
+        .radius(8.)
         .continuous_corners()
         .fill(c.well)
         .border_gradient(1., c.edge_top, c.edge)
         .shadow(2., 6., c.shadow)
         .role("menu")
         .label(format!("{} actions", project.name))
-        .child(action);
-    if !can_chat {
+        .child(
+            item(
+                "project-menu-pin",
+                pin_label,
+                &icons::PIN,
+                !state.can_chat || pending,
+                false,
+            )
+            .on_press(move |s: &mut State| {
+                s.set_project_pinned(&bot_id, next_pinned);
+            }),
+        )
+        .child(
+            item(
+                "project-menu-chat",
+                "Open project chat",
+                &hugeicons::MESSAGE_SQUARE_TEXT,
+                false,
+                false,
+            )
+            .on_press(move |s: &mut State| {
+                s.pins.close_menu();
+                s.open(Page::Project(chat_id.clone()));
+            }),
+        )
+        .child(
+            item(
+                "project-menu-copy",
+                "Copy project name",
+                &hugeicons::COPY,
+                false,
+                false,
+            )
+            .on_press_tx(move |s: &mut State, tx| {
+                tx.copy(name.clone());
+                s.pins.close_menu();
+            }),
+        );
+    if let Some(id) = &project.project_id {
+        let busy = state.surfaces.mutation.is_pending();
+        let settings_id = id.clone();
+        card = card.child(
+            item(
+                "project-menu-settings",
+                "Project settings",
+                &icons::SETTINGS,
+                busy,
+                false,
+            )
+            .on_press(move |s: &mut State| {
+                s.open_surface(DesktopSurface::Settings);
+                s.surfaces.select_settings_tab(SettingsTab::Projects);
+                s.surfaces.open_project_details(settings_id.clone());
+            }),
+        );
+        if can_remove {
+            let remove_id = id.clone();
+            card = card
+                .child(el().w_full().h(1.).my(3.).fill(c.edge_soft))
+                .child(
+                    item(
+                        "project-menu-remove",
+                        "Remove project…",
+                        &hugeicons::DELETE,
+                        busy || pending,
+                        true,
+                    )
+                    .on_press(move |s: &mut State| {
+                        s.open_surface(DesktopSurface::Settings);
+                        s.surfaces.request_project_removal(remove_id.clone());
+                    }),
+                );
+        }
+    }
+    if !state.can_chat {
         card = card.child(
             text("Read-only connection".to_owned())
                 .font(META)
@@ -422,15 +501,17 @@ pub fn context_menu_overlay<S: 'static>(
                 .pb(4.),
         );
     }
-
-    let close_secondary = on_close.clone();
     el().key("project-menu-layer")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .child(
             el().key("project-menu-backdrop")
                 .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-                .on_background_press(on_close)
-                .on_secondary_press(move |s: &mut S, _, _| close_secondary(s)),
+                .on_background_press(|s: &mut State| {
+                    s.pins.close_menu();
+                })
+                .on_secondary_press(|s: &mut State, _, _| {
+                    s.pins.close_menu();
+                }),
         )
         .child(card)
 }

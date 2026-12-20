@@ -2321,7 +2321,7 @@ impl DesktopSurfacesState {
         }
     }
 
-    fn open_project_details(&mut self, id: String) {
+    pub(crate) fn open_project_details(&mut self, id: String) {
         if self.mutation.is_pending() { return; }
         self.prepare_project_details(&id);
         if self.scopes().can_manage_limits && !self.project_profile_is_fresh(&id) {

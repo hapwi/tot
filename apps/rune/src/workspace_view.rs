@@ -1357,6 +1357,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             let selected = conversation_shown(s)
                 && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
             let menu_id = p.id.clone();
+            let focus_pin = s.can_chat && !s.pins.is_pending(&p.id);
             let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
                 .hover_fill(if selected { c.active } else { c.hover })
                 .min_h(row_h)
@@ -1364,7 +1365,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .py(3.)
                 .on_secondary_press(move |s: &mut State, press, tx| {
                     s.pins.open_menu(menu_id.clone(), press);
-                    tx.focus_when_shown("project-menu-pin", true);
+                    tx.focus_when_shown(if focus_pin { "project-menu-pin" } else { "project-menu-chat" }, true);
                 })
                 .child(rail_mark(mark(s, Some(p), 20., c)))
                 .child(
@@ -3027,19 +3028,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .find(|ch| ch.id == menu.project_id)
         {
             window = window.child(project_pin::context_menu_overlay(
-                menu,
-                project,
-                s.can_chat,
-                s.pins.is_pending(&project.id),
-                &c,
-                window_size,
-                narrow,
-                |s: &mut State| {
-                    s.pins.close_menu();
-                },
-                |s: &mut State, id, pinned| {
-                    s.set_project_pinned(&id, pinned);
-                },
+                s, menu, project, &c, window_size, narrow,
             ));
         }
         if s.show_flight_inspector {
