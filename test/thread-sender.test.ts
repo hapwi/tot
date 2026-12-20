@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { deliveredAssignmentSource } from "../src/chat/project-bot-assignments.ts";
-import { threadSender } from "../src/chat/thread-sender.ts";
+import { projectRequests, threadSender } from "../src/chat/thread-sender.ts";
 import { Store } from "../src/store.ts";
 
 type Item = Parameters<typeof threadSender>[0];
@@ -62,4 +62,24 @@ test("cross-project attribution requires the exact accepted assignment delivery"
   assert.deepEqual(deliveredAssignmentSource(store, target), source);
   for (const key of ["environmentId", "threadId", "messageId", "botId", "projectId"] as const)
     assert.equal(deliveredAssignmentSource(store, { ...target, [key]: "unrelated" }), undefined, key);
+});
+
+test("project replies use the public Tot request only for the matching delivery and run", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-project-request-"));
+  const store = new Store(directory);
+  t.after(() => { store.db.close(); rmSync(directory, { recursive: true, force: true }); });
+  store.set("act-as-delivered:project-bot:work:bot", {
+    messageId: "ask", threadId: "target", persona: "Bot", request: "Check the layout.",
+  });
+  store.set("tot-handoff-sender:env:target:ask", true);
+  const reply = { ...item, type: "assistant_message" as const, runId: "run" };
+  store.set("act-as-pending:bot", [{ messageId: "ask", threadId: "target", runId: "run" }]);
+  assert.equal(projectRequests(store, "env", "target", "bot", [reply]).get("run"), "Check the layout.");
+  store.set("act-as-pending:bot", []);
+  store.set("act-as-result:ask", { runId: "run", messageId: "reply", text: "Done", delivered: true });
+  assert.equal(projectRequests(store, "env", "target", "bot", [reply]).get("run"), "Check the layout.");
+  assert.equal(projectRequests(store, "other", "target", "bot", [reply]).size, 0);
+  assert.equal(projectRequests(store, "env", "target", "bot", [{ ...reply, runId: "direct" }]).size, 0);
+  assert.equal(projectRequests(store, "env", "target", "bot",
+    [reply, { ...item, createdBy: "user", runId: "run" }]).size, 0);
 });

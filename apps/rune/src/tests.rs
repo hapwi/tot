@@ -7815,3 +7815,27 @@ fn bot_exchange_receipts_open_independently_around_tots_reply() {
     settle(&mut rt);
     assert_eq!(rt.state.page, Page::Project("project".into()));
 }
+
+#[test]
+fn project_tot_activity_expands_without_hiding_direct_chat() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.messages = serde_json::from_value(json!([
+        {"id":"report","role":"assistant","text":"Checked the layout.","projectRequest":"Check the layout.",
+         "sourceThreadId":"bot-thread","runId":"run"},
+        {"id":"direct","role":"assistant","text":"Your direct reply."}
+    ])).unwrap();
+    let mut rt = Runtime::new(s, view, (980., 650.), Env::new(true,1.));
+    settle(&mut rt);
+    assert!(find(&rt, "entry/direct").is_some());
+    assert!(find(&rt, "received/entry/report").is_some());
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checked the layout.")));
+    press(&mut rt, "messaged/entry/report");
+    settle(&mut rt);
+    for text in ["Check the layout.", "Checked the layout."] {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)));
+    }
+    press(&mut rt, "messaged/entry/report");
+    settle(&mut rt);
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checked the layout.")));
+}

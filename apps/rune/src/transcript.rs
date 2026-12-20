@@ -9,6 +9,7 @@ pub struct Message {
     pub streaming: bool,
     #[serde(default)]
     pub(crate) project_handoffs: Vec<ProjectHandoff>,
+    pub(crate) project_request: Option<String>,
     pub role: String,
     pub text: String,
     pub(crate) question_answers: Option<Vec<QuestionAnswer>>,
@@ -325,6 +326,7 @@ pub struct ThreadItem {
     sender_label: Option<String>,
     sender_identity: Option<SenderIdentity>,
     context: Option<Value>,
+    project_request: Option<String>,
     run_id: Option<String>,
     source_thread_id: Option<String>,
     #[serde(default)]
@@ -386,6 +388,7 @@ impl ThreadItem {
         (worker_activity.is_some() || role == "notification" || !text.is_empty() || !self.photos.is_empty()).then(|| Message {
             streaming: self.streaming,
             project_handoffs: vec![],
+            project_request: self.project_request,
             role: role.into(),
             text: if worker_activity.is_some() { String::new() } else { text.into() },
             question_answers: self.question_answers,
