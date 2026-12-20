@@ -3696,7 +3696,19 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut latest_has_live_work = false;
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
     let mut participants = Vec::new();
+    let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) }
+        .into_iter().peekable();
     while let Some((index, message)) = entries.next() {
+        if pr_events.peek().is_some()
+            && let Some(at) = message.chronology().and_then(|(at, _)| crate::work_area_project::models::parse_timestamp(at))
+        {
+            while let Some((_, item)) = pr_events.next_if(|(opened, _)| *opened <= at) {
+                transcript = transcript.child(review::chat_event(item, column, s.embedded, &c));
+                previous_speaker = None;
+                previous_project_reply = None;
+                rendered_entries += 1;
+            }
+        }
         while outgoing_slots.peek().is_some_and(|(slot, _)| *slot <= index) {
             transcript = render_outgoing(transcript, outgoing_slots.next().unwrap().1);
             previous_speaker = None;
@@ -4056,6 +4068,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         rendered_entries += 1;
     }
 
+    for (_, item) in pr_events {
+        transcript = transcript.child(review::chat_event(item, column, s.embedded, &c));
+        rendered_entries += 1;
+    }
     for (_, entry) in outgoing_slots {
         transcript = render_outgoing(transcript, entry);
         rendered_entries += 1;
@@ -4175,9 +4191,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(col().w_full().px(margin).items_center().child(col().w(column).child(status)));
     }
 
-    if !compact && let Some(reviews) = review::chat_requests(s, project, &c) {
-        body = body.child(col().w_full().px(margin).pt(6.).items_center().child(reviews.max_w(column)));
-    }
     // Open questions and approvals for this conversation, pinned above the composer.
     let environment_id = &s.catalog.environment_id;
     let thread_scope = |thread_id: String| DrawerScope::Thread {

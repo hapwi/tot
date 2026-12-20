@@ -267,6 +267,7 @@ export class ReviewQueue {
       additions: detail.additions,
       deletions: detail.deletions,
       changedFiles: detail.changedFiles,
+      createdAt: detail.createdAt,
       updatedAt: detail.updatedAt,
       mergedAt: detail.mergedAt,
       checks: {

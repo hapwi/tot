@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Pending pull requests appear where they opened in chat, with a green icon, project name, number and title. Select one to see its details. The composer no longer shows a review banner.
+
 - Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
 
 - Main chat shows requests to personas and their replies alongside project bot exchanges. Ask Tot to check with a busy persona and it will report back after the current work.
