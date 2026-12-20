@@ -148,27 +148,27 @@ const windows = (words: string[], size: number) =>
   Array.from({ length: Math.max(0, words.length - size + 1) }, (_, index) =>
     words.slice(index, index + size),
   );
-// Keep tool links in the original handoff, but out of destination matching.
-// Only remove repository roots. A PR or issue is independent routing evidence.
+// A link supplies context by default. Only a standalone destination or a direct
+// request to work on the linked repository should constrain the project ID.
 function routingReferences(text: string) {
-  const feeds = new Set([...text.matchAll(/https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)\/releases\/latest\b/gi)]
-    .map(match => "github.com/" + match[1]!.toLowerCase()));
-  const references = new Set(feeds);
-  const words = tokens(text).join(" ");
-  const targets = text.replace(/https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?(?=[\s)]|$)/gi,
-    (link, owner, repo, offset) => {
-      const tool = tokens(repo).join(" ");
-      if (!tool || !(new RegExp(`\\b(?:use|using|with|via) (?:the )?${tool}\\b`).test(words) ||
-          /\b(?:use|using|with|via)\s+$/i.test(text.slice(0, offset)))) return link;
-      references.add(`github.com/${owner}/${repo}`.toLowerCase());
-      return " ";
-    });
-  return { references, urls: repositoryUrls(targets).filter(url => !feeds.has(url)) };
+  const references = new Set<string>();
+  const targets = new Set<string>();
+  for (const match of text.matchAll(/(?<![\w.-])(?:https?:\/\/)?(?:api\.github\.com\/repos|github\.com)\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|[.,;:!]*(?:\s|$))/giu)) {
+    const repository = `github.com/${match[1]}/${match[2]}`.toLowerCase();
+    const before = text.slice(0, match.index).trimEnd();
+    const after = text.slice(match.index + match[0].length);
+    const standalone = !before && /^\S*\s*$/.test(after);
+    const direct = /\b(?:review|inspect|check|fix|edit|update|modify|audit|merge|work on)(?:\s+(?:this|the|that|repo|repository|project|pr|pull request|issue))*[\s:(]*$/i.test(before);
+    if ((standalone || direct) && !/^\/releases\/latest\b/i.test(after)) targets.add(repository);
+    else references.add(repository);
+  }
+  for (const target of targets) references.delete(target);
+  return { references, urls: [...targets] };
 }
 
 /** Resolve each mention independently. A longer alias only shadows the words it covers. */
-function namedProjects<T extends ProjectNames>(text: string, projects: readonly T[]) {
-  const { references, urls } = routingReferences(text);
+function namedProjects<T extends ProjectNames>(text: string, projects: readonly T[], links = routingReferences(text)) {
+  const { references, urls } = links;
   // Match a forge URL by its full identity. A repository basename alone can name a fork.
   const prose = tokens(text.replace(/https?:\/\/[^\s)]+|(?:api\.github\.com\/repos|github\.com)\/[^\s)]+/gi, " "));
   const spans: { project: T; start: number; end: number }[] = [];
@@ -317,15 +317,6 @@ function nearName(words: string[], project: ProjectNames) {
   }
   return undefined;
 }
-function repositoryUrls(text: string) {
-  const repositories = new Set<string>();
-  // Match the full host first. In the REST API, "repos" is a route prefix.
-  for (const match of text.matchAll(/(?<![\w.-])(?:api\.github\.com\/repos|github\.com)\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|$)/giu)) {
-    repositories.add(`github.com/${match[1]}/${match[2]}`.toLowerCase());
-  }
-  return [...repositories];
-}
-
 const lookupGuidance = (named: string) =>
   `Resolve "${named}" before any handoff. Call tot_context kind=projects with query set to the name or exact checkout path: named.registered lists exact title, folder or repository matches, and named.localCheckouts lists same-named checkouts beside registered projects on this host with their git origin. If neither answers, use your read-only host tools to locate the named local checkout and verify its folder and git remote origin. A project tool that only covers registered projects is not the limit of your host access. Use only an exact registered match and name its verified repository in the handoff. If the verified checkout is not registered, say so and offer to register it; never register it or pick a similarly named project yourself. If it is still ambiguous, ask one short question naming the candidates. Do the lookup now rather than promising it.`;
 
@@ -339,14 +330,17 @@ export function projectHandoffConflict(
   projects: readonly ProjectNames[],
 ): string | null {
   const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!;
-  const words = tokens(plain);
-  const { named, urls, ambiguous } = namedProjects(plain, projects);
+  const words = tokens(plain.replace(/https?:\/\/\S+/gi, " "));
+  const { named, urls, ambiguous, inferred, references } = namedProjects(plain, projects);
   if (ambiguous) return `Multiple projects match. No handoff was sent. Ask which project the user means: ${named.map(item => item.name).join(", ")}.`;
   if (named.some(candidate => candidate.id === project.id)) return null;
   const label = [project.name, project.repository].filter(Boolean).join(", ");
   if (project.repository && urls.length && !urls.includes(project.repository.toLowerCase()))
     return `This request references ${urls.join(", ")}, not ${label}. No handoff was sent. ${lookupGuidance(urls[0]!)}`;
-  const other = named.find(candidate => !candidate.selfSource);
+  // Suggestions cannot overrule a registered destination chosen in context.
+  if (inferred && project.repository && references.has(project.repository.toLowerCase()) && named.length)
+    return `This request cites ${label} as a reference. No handoff was sent. Check the intended project against the conversation.`;
+  const other = !inferred && named.find(candidate => !candidate.selfSource);
   if (other)
     return `This request names ${other.name}, not ${label}. No handoff was sent. Send it to the exactly named project instead.`;
   const near = nearName(words, project);
@@ -412,37 +406,43 @@ export function routeSpecialists(
   };
   if (selection.id) return explicit(entries.find((entry) => entry.id === selection.id));
   const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!.slice(0, 4000);
-  const invocation = personaInvocation(plain, entries);
-  if (invocation.type === "invoke")
-    return explicit(entries.find((entry) => entry.id === invocation.id));
+  // A tool title leading a sentence ("Use X …") is also valid persona syntax.
+  // Keep referenced projects out of that shortcut and the later topic ranking.
+  const links = routingReferences(plain);
+  const candidates = entries.filter(entry => !entry.repository || !links.references.has(entry.repository.toLowerCase()));
+  const invocation = personaInvocation(plain, candidates);
+  const invoked = invocation.type === "invoke" ? candidates.find(entry => entry.id === invocation.id) : undefined;
+  if (invoked?.role === "Persona" || invocation.type === "create") return explicit(invoked);
   const hostTools = appControlTools(plain);
-  const source = entries.filter(entry => entry.selfSource);
+  if (selection.projectId) {
+    const selected = entries.find(entry => entry.role === "Project bot" && entry.projectId === selection.projectId);
+    return explicit(hostTools && selected?.selfSource ? undefined : selected);
+  }
+  if (invoked) return explicit(invoked);
+  const source = candidates.filter(entry => entry.selfSource);
   if (!hostTools && source.length === 1 && /\b(?:hapwi\/tot(?![.\w-])|tot(?:['’]s)? (?:source(?: code)?|repo(?:sitory)?|codebase))\b/i.test(plain) &&
       /\b(?:edit|add|fix|implement|build|develop|change|review|inspect|test|work on)\b/i.test(plain))
     return explicit(source[0]);
   if (
-    invocation.type === "create" ||
     addressesTot(plain) ||
-    entries.some((entry) => namesRecipient(plain, entry.name))
+    candidates.some((entry) => namesRecipient(plain, entry.name))
   )
     return explicit(undefined);
-  if (selection.projectId && !(hostTools && entries.some(e => e.selfSource && e.projectId === selection.projectId)))
-    return explicit(
-      entries.find(
-        (entry) => entry.role === "Project bot" && entry.projectId === selection.projectId,
-      ),
-    );
-  const projects = entries.filter(
+  const projects = candidates.filter(
     (entry) => entry.role === "Project bot" && !entry.selfSource && entry.projectId,
   );
-  const { named, unknown, references, inferred } = namedProjects(plain, projects);
+  const { named, unknown, inferred } = namedProjects(plain, projects, links);
   if (unknown) return { ...explicit(undefined), alternatives: named.map(candidate), lookup: lookupGuidance(unknown) };
   if (named.length === 1)
     return { status: "matched" as const, recipient: candidate(named[0]!), alternatives: [],
       // An inferred recipient still needs the coordinator to supply user evidence.
       ...(!inferred ? { matchedBy: "project" as const } : {}) };
+  if (inferred && named.length > 1)
+    return { ...explicit(undefined), alternatives: named.map(candidate),
+      lookup: "Several registered projects fit this shorthand. Use the conversation to resolve the destination or ask which one." };
+  const prose = plain.replace(/https?:\/\/\S+/gi, " ");
   const near = projects.flatMap((entry) => {
-    const phrase = named.length ? undefined : nearName(tokens(plain), entry);
+    const phrase = named.length ? undefined : nearName(tokens(prose), entry);
     return phrase ? [{ entry, phrase }] : [];
   });
   if (named.length > 1 || near.length)
@@ -452,9 +452,9 @@ export function routeSpecialists(
       alternatives: (named.length ? named : near.map(({ entry }) => entry)).map(candidate),
       lookup: lookupGuidance(near[0]?.phrase ?? named.map((entry) => entry.name).join(" or ")),
     };
-  const terms = words(plain);
-  const ranked = entries
-    .filter(entry => (!entry.selfSource || !hostTools) && !references.has(entry.repository?.toLowerCase() ?? ""))
+  const terms = words(prose);
+  const ranked = candidates
+    .filter(entry => !entry.selfSource || !hostTools)
     .map((entry) => ({
       entry,
       score:

@@ -1858,7 +1858,7 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.equal(dispatched.length, 0, "disambiguation happens before either recipient gets a message");
 
   // 3. Authorized project delegation forwards verified userEvidence identically to text chat and is idempotent.
-  const calText = "Ask Atlas to fix the timezone offset without deploying.";
+  const calText = "Ask Atlas to fix the timezone offset without deploying. Reference https://github.com/example/timezone-docs";
   const calSent = await voice.projectRequest!(calText, "v-cal-1", () => true);
   assert.deepEqual(calSent, { id: "v-cal-1" });
   assert.equal(dispatched.length, 1);

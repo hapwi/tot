@@ -432,14 +432,6 @@ export function mainVoiceChat(
         answer: conflict.split(". No handoff was sent.")[0] + ". No handoff was sent.",
       });
     }
-    const repoUrls = [...text.matchAll(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/#?\s)"'`]|$)/giu)]
-      .map((match) => `github.com/${match[1]}/${match[2]}`.toLowerCase());
-    if (bot.projectIdentity?.repository && repoUrls.length &&
-        !repoUrls.includes(bot.projectIdentity.repository.toLowerCase())) {
-      return Promise.resolve({
-        answer: `This request references ${repoUrls.join(", ")}, not ${bot.name}. No handoff was sent.`,
-      });
-    }
     // Mirror text chat's multi-recipient guard: never forward a combined instruction addressed to another project bot.
     const myAliases = new Set(botNames(bot).flatMap((alias) => (alias ? [spokenProjectName(alias)] : [])));
     const spokenText = spokenProjectName(text);

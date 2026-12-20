@@ -277,7 +277,7 @@ test("Main distinguishes independent named asks from a longer project name and a
   assert.equal(route("Update Calendar.").recipient, undefined);
 });
 
-test("a tool repository stays context when the user specifies the destination project", t => {
+test("a tool repository stays context when the user specifies the destination project", async t => {
   const directory = mkdtempSync(join(tmpdir(), "tot-tool-routing-"));
   const store = new Store(directory);
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -300,6 +300,35 @@ on the pickem project please`;
     assert.equal(projectHandoffConflict(request, projectIdentity(target), projects.map(projectIdentity)), null);
     assert.ok(projectHandoffConflict(request, projectIdentity(tool), projects.map(projectIdentity)));
   }
+  const sent: string[] = [];
+  actAs.delivery = { send: async id => { sent.push(id); return "delivered"; },
+    read: async () => ({}), working: () => false };
+  const at = new Date().toISOString();
+  const [nfl] = actAs.projectBots();
+  for (const text of [
+    request,
+    "Same one as yesterday. Try this there https://github.com/aidenybai/tla-ts",
+    "Can we do that in our football app? Docs https://github.com/aidenybai/tla-ts/blob/main/README.md",
+    "Check that against this example https://github.com/aidenybai/tla-ts/pull/123",
+    "TLA-ts (https://github.com/aidenybai/tla-ts) would be useful here. Same project as before.",
+  ]) {
+    store.put("work", { id: "req", project_id: "__workspace__", coordinator_id: "c", request: text, prompt: text,
+      status: "running", thread_id: null, run_id: null, message_id: null, credential_id: null, result: null,
+      error: null, activity: "", created_at: at, updated_at: at });
+    assert.notEqual(actAs.route(store, text).recipient?.projectId, "tool", text);
+    assert.equal(await actAs.command({ action: "send", id: nfl!.id, message: text, evidence: text }, "req"), "delivered", text);
+  }
+  assert.deepEqual(sent, Array(5).fill(nfl!.id));
+
+  // An attached project binds the destination even if the message starts with
+  // another bot's name. It does not authorize forwarding that message implicitly.
+  const comparison = "TLA-ts, review https://github.com/aidenybai/tla-ts/pull/123 as a reference";
+  store.set("chat-selected-project:req", "nfl");
+  store.db.prepare("UPDATE work SET request=? WHERE id='req'").run(comparison);
+  const selected = actAs.route(store, comparison, { projectId: "nfl" });
+  assert.equal(selected.recipient?.projectId, "nfl");
+  assert.equal("matchedBy" in selected, false);
+  assert.equal(await actAs.command({ action: "send", id: nfl!.id, message: comparison, evidence: comparison }, "req"), "delivered");
   const projects = [target, { id: "other", title: "College Pickem" }, tool];
   store.set("discovery", { projects } as never);
   assert.equal(actAs.route(store, request).recipient, undefined);

@@ -107,7 +107,7 @@ export const actAsTools = [
         message: {
           type: "string",
           description:
-            `send: address the recipient directly. ${briefingGuidance} For a named project, match the exact title, checkout or repository. For existing PR work include the verified repository and head branch.`,
+            `send: address the recipient directly. ${briefingGuidance} Infer the destination from the conversation and registered projects. Pass its exact ID. Links may be tools or examples. For existing PR work include the verified repository and head branch.`,
         },
         id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
         threadId: {
@@ -594,7 +594,8 @@ export class ActAs {
           return { status: "handle_in_tot", delivered: false,
             message: `Handle this in Tot using ${tools}. No project handoff was sent.` };
       }
-      if (persona.projectBot && sourceWorkId && !continuationId) {
+      if (persona.projectBot && sourceWorkId && !continuationId &&
+          this.store.get(`chat-selected-project:${sourceWorkId}`) !== persona.projectId) {
         const source = this.store.statement("SELECT request FROM work WHERE id=?").get(sourceWorkId);
         const conflict = typeof source?.request === "string" &&
           projectHandoffConflict(
