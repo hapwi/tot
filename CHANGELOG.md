@@ -167,6 +167,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- In Chats, the Details button has a visible outline at rest. The details panel slides in from the right and back out without fading a second copy of the conversation over the first.
+
 - Latest updates now remain eligible for publication when more changes land during a build. A newer published update always takes precedence.
 
 - Long-running hosts renew chat, worker stream and project access before expiration, including when their credentials expire at different times.

@@ -957,7 +957,7 @@ fn room_view(s: &State, room: &GroupRoom, c: &Colors, narrow: bool, width: f32) 
     let mut header = header(c);
     if narrow { header = header.child(back_button(c, s.embedded)); }
     let details = row().key("group-details").h(28.).px(9.).gap(6.).items_center().radius(8.).no_window_drag()
-        .continuous_corners().border(1., c.edge_soft)
+        .continuous_corners().fill(c.raised).border_gradient(1., c.edge_top, c.edge)
         .hover_fill(c.hover).cursor(Cursor::Pointer).focusable(true).press_on_return().role("button")
         .expanded(panel.details).label(format!("{people}. Show chat details")).help("Members and chat details")
         .child(glyph(&crate::hugeicons::USER_MULTIPLE, 15., c.secondary).a11y_hidden())
@@ -1050,7 +1050,7 @@ fn save_goal(s: &mut State) {
 fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
     let panel = &s.group_chat;
     let busy = panel.job.is_pending();
-    let mut body = col().w_full().gap(14.).px(14.).py(12.)
+    let mut body = col().w_full().gap(16.).px(16.).py(16.)
         .children(panel.error.as_ref().map(|error| label(error, META, c.error).wrap().role("alert")));
     // Name.
     body = body.child(match &panel.rename {
@@ -1159,7 +1159,8 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
             .child(add)));
     }
     let closed = room.closed;
-    body = body.child(col().w_full().gap(6.).items_start()
+    body = body.child(el().w_full().h(1.).fill(c.edge))
+        .child(col().w_full().gap(6.).items_start()
         .child(quiet_button("group-toggle-closed", if closed { "Reopen chat" } else { "Close chat" }, c.text, c)
             .disabled(busy).on_press(move |s: &mut State| {
                 s.group_chat.confirm_delete = false;
@@ -1211,7 +1212,9 @@ fn empty_main(c: &Colors) -> El {
 }
 
 /// The whole Chats page.
-pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
+pub(super) fn page(s: &State, c: &Colors, width: f32, motion: rune::Anim) -> El {
+    const LIST: f32 = 280.;
+    const DETAILS: f32 = 300.;
     let panel = &s.group_chat;
     let narrow = width < 760.;
     panel.single_pane.set(narrow);
@@ -1221,21 +1224,33 @@ pub(super) fn page(s: &State, c: &Colors, width: f32) -> El {
     let main = if let Some(creator) = &panel.creator {
         Some(creator_view(s, creator, c, narrow))
     } else {
-        room(s).map(|room| room_view(s, room, c, narrow, width - if list_shown { 280. } else { 0. } - if details_open && !narrow { 300. } else { 0. }))
+        room(s).map(|room| room_view(s, room, c, narrow, width - if list_shown { LIST } else { 0. } - if details_open && !narrow { DETAILS } else { 0. }))
     };
+    // Rune normally fades outgoing panes throughout the slide. Keep text solid until offscreen.
+    let slide = |pane: El, dx| pane.transition(rune::Transition::offset(dx, 0.).fade_last(0.01))
+        .transition_motion(motion, motion);
     let details = details_open.then(|| room(s)).flatten().map(|room| details_view(s, room, c));
     let body = if main.is_none() && s.catalog.groups.is_empty() {
         welcome(s, c)
     } else if narrow {
-        details.or(main).unwrap_or_else(|| room_list(s, c))
+        if let Some(details) = details {
+            slide(details.fill(c.panel), width)
+        } else {
+            let content = main.unwrap_or_else(|| room_list(s, c));
+            slide(col().key("group-primary").w_full().h_full().min_h(0.).child(content), -width)
+        }
     } else {
         let mut layout = row().w_full().h_full().min_h(0.);
         if list_shown {
-            layout = layout.child(col().w(280.).h_full().min_h(0.).border_sides([0., 1., 0., 0.], c.edge_soft).child(room_list(s, c)));
+            layout = layout.child(slide(col().key("group-list-slot").w(LIST).h_full().min_h(0.), -LIST)
+                .border_sides([0., 1., 0., 0.], c.edge_soft).child(room_list(s, c)));
         }
-        layout = layout.child(col().grow(1.).shrink().min_w(0.).h_full().min_h(0.).child(main.unwrap_or_else(|| empty_main(c))));
+        // Keep the transcript mounted when the list steps aside for Details.
+        layout = layout.child(col().key("group-main-slot").grow(1.).shrink().min_w(0.).h_full().min_h(0.)
+            .clip_rounded(0.).frame_motion(motion).child(main.unwrap_or_else(|| empty_main(c))));
         if let Some(details) = details {
-            layout = layout.child(col().w(300.).h_full().min_h(0.).border_sides([0., 0., 0., 1.], c.edge_soft).child(details));
+            layout = layout.child(slide(col().key("group-details-slot").w(DETAILS).h_full().min_h(0.), DETAILS)
+                .fill(c.raised).border_sides([0., 0., 0., 1.], c.edge).child(details));
         }
         layout
     };
@@ -1548,7 +1563,7 @@ mod tests {
 
     #[test]
     fn back_from_group_details_restores_the_chat_and_its_draft() {
-        for width in [1440., 700., 390.] {
+        for width in [1440., 1250., 700., 390.] {
             let mut s = room_state();
             s.catalog.groups[0].name = "Long conversation name ".repeat(3);
             s.catalog.groups[0].project = Some(serde_json::from_value(json!({"id":"project","name":"Field Notes"})).unwrap());
