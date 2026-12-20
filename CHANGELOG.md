@@ -6,7 +6,7 @@ Candidate: 2.30.2
 ### Added
 
 - Search folders or paste a path in Add project. Use the arrow keys and Enter to browse, then confirm the project name or start a blank project.
-- Finished opens and closes smoothly in Activity. Live rows keep their order and expand to show recent worker steps.
+- Finished opens and closes smoothly in Activity. Live rows keep their order and slide open to show the latest worker update. Closing a row restores your place unless you scrolled.
 - Worker threads have a compact desktop header with search, model details and the elapsed or final runtime.
 - Tot combines routed project reports into one follow-up. Project leads are instructed to delegate small edits as well as larger tasks.
 - Project reviews explain which reads count as evidence and which findings need correction.

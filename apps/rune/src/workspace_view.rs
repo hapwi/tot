@@ -890,7 +890,7 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
     let heading = row().w_full().items_center().gap(7.)
         .child(project_icon.help(project.to_owned()))
         .child(label(title, NAV, c.text).grow(1.).min_w(0.).wrap_anywhere()
-            .max_lines(if expanded { 2 } else { 1 }))
+            .max_lines(1).help(title.to_owned()))
         .child(feed_icon(s, c, status, orbit));
     let mut body = col().w_full().gap(4.).child(heading);
     if !preview.is_empty() {
@@ -898,7 +898,7 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
             .max_lines(1));
     }
     let item = if expanded { item } else { item.hover_fill(c.hover) };
-    item.w_full().min_h(54.).py(if expanded { 6. } else { 8. }).px(9.).items_center().radius(9.)
+    item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
         .label(format!("{project} · {title} · {status} · {preview}"))
         .child(body)
@@ -916,35 +916,38 @@ fn feed_action(name: &'static str, icon: &'static rune::Icon, c: &Colors, run: i
         .child(glyph(icon, 13., c.secondary)).child(label(name, META, c.text))
 }
 
-fn feed_entry(s: &State, key: &str, c: &Colors, mut head: El, details: Option<El>, actions: Vec<El>) -> El {
-    let expanded = details.is_some();
+fn feed_entry(s: &State, key: &str, c: &Colors, head: El, detail: El, actions: Vec<El>) -> El {
+    let expanded = s.preview_event.as_deref() == Some(key);
     let click = key.to_owned();
     let menu = click.clone();
-    head = head.key(format!("feed-{key}")).expanded(expanded)
-        .on_press(move |s: &mut State| feed_toggle(s, &click))
+    let target = format!("entry-{key}");
+    let scope = if !s.preview_demo { "worker-scroll" }
+        else if key.parse().ok().is_some_and(|i| demo_state(s, i).1 == "Finished") { "finished-scroll" }
+        else { "sample-scroll" };
+    let head = head.key(format!("feed-{key}")).expanded(expanded)
+        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            feed_toggle(s, &click);
+            if s.preview_event.is_some() {
+                s.feed_return.set((scope != "finished-scroll").then(|| s.feed_scroll.get()));
+                tx.scroll_into_view_in(scope, target.clone());
+            } else if let Some(y) = s.feed_return.take() {
+                tx.scroll_to_with(scope, 0., y, RAIL_MOTION);
+            }
+        })
         .on_secondary_press(move |s: &mut State, point, _| s.feed_menu = Some((menu.clone(), point)));
-    let mut entry = col().key(format!("entry-{key}")).w_full()
-        .fold_glide(RAIL_MOTION).fold_feather(0.);
-    if let Some(detail) = details {
-        let target = format!("entry-{key}");
-        let scope = if !s.preview_demo { "worker-scroll" }
-            else if key.parse().ok().is_some_and(|i| demo_state(s, i).1 == "Finished") { "finished-scroll" }
-            else { "sample-scroll" };
-        entry = rail_selected(entry.radius(10.).continuous_corners().clip_rounded(10.), c)
-            .child(head)
-            .child(col().key(format!("details-{key}")).w_full().pb(4.)
-                .transition(rune::Transition::offset(0., -32.))
-                .transition_motion(RAIL_MOTION, RAIL_MOTION)
-                .on_mount(move |_: &mut State, tx| tx.scroll_into_view_in(scope, target.clone()))
-                .child(detail)
-                .child(row().w_full().px(4.).pt(4.).gap(3.)
-                    .border_sides([1., 0., 0., 0.], c.edge)
-                    .children(actions.into_iter().map(|action| action.grow(1.).justify_center()
-                        .fill(c.text.alpha(0.055)).border(1., c.edge_soft)))));
-    } else {
-        entry = entry.child(head);
-    }
-    entry
+    // As in Finished, move the clip edge and the following rows on one spring.
+    // Keep the contents mounted so reversing direction never creates an exit ghost.
+    let drawer = col().key(format!("details-{key}")).w_full().min_h(0.)
+        .clip_rounded(0.).frame_motion(RAIL_MOTION)
+        .child(col().w_full().pb(4.).child(detail)
+            .child(row().w_full().px(4.).pt(4.).gap(3.)
+                .border_sides([1., 0., 0., 0.], c.edge)
+                .children(actions.into_iter().map(|action| action.grow(1.).justify_center()
+                    .fill(c.text.alpha(0.055)).border(1., c.edge_soft)))));
+    let entry = col().key(format!("entry-{key}")).w_full().frame_motion(RAIL_MOTION)
+        .radius(10.).continuous_corners().clip_rounded(10.);
+    let entry = if expanded { rail_selected(entry, c) } else { entry };
+    entry.child(head).child(if expanded { drawer } else { drawer.h(0.).inert().a11y_hidden() })
 }
 
 fn demo_state(s: &State, i: usize) -> (usize, &'static str) {
@@ -1068,36 +1071,18 @@ fn feed_steps(s: &State, c: &Colors, steps: &[(&str, &str)]) -> El {
     body
 }
 
-fn live_steps(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> El {
-    use crate::transcript::WorkerActivityKind as Kind;
-    let mut steps = Vec::new();
-    if s.feed_log_key.as_deref() == Some(key) {
-        for message in s.feed_log.segments.iter().rev().flat_map(|segment| segment.rows.iter().rev()) {
-            if worker.run.exact_run_id().is_some_and(|run| message.run_id.as_deref() != Some(run)) { continue; }
-            let Some(step) = &message.worker_activity else { continue };
-            if matches!(step.kind, Kind::Thought | Kind::Event) { continue; }
-            let state = match step.status {
-                "Completed" | "Recovered" | "No matches" => "Finished",
-                "Failed" | "Declined" => "Failed",
-                "Cancelled" | "Stopped" => "Stopped",
-                _ if step.active => "Working",
-                _ => "Idle",
-            };
-            steps.push((step.title.as_str(), state));
-            if steps.len() == 3 { break; }
-        }
-    }
-    steps.reverse();
-    if steps.is_empty() {
-        let title = match status {
-            "Approval needed" | "Needs your response" | "Paused" | "Queued" => status,
-            _ if s.feed_log.error.is_some() => "Activity unavailable",
-            _ if !s.feed_log.initialized => "Loading activity…",
-            _ => "No recorded actions yet",
-        };
-        steps.push((title, status));
-    }
-    feed_steps(s, c, &steps)
+fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) -> El {
+    const THREAD: rune::Icon = rune::Icon { name: "worker-update", view: 24., body: r#"<path d="M6 0V5Q6 14 15 14H18" stroke="currentColor" stroke-width="1.5" fill="none"/>"# };
+    let update = (s.feed_update.key == key).then_some(s.feed_update.text.as_deref()).flatten()
+        .or_else(|| worker.preview.as_deref().filter(|text| !text.trim().is_empty()));
+    let text = update.unwrap_or(match status {
+        "Approval needed" | "Needs your response" | "Paused" | "Queued" => status,
+        _ => "No worker update yet",
+    });
+    col().w_full().pl(26.).pr(9.).pt(5.).h(74.)
+        .child(glyph(&THREAD, 24., c.muted).absolute(3., 0.))
+        .child(label(text, META, if update.is_some() { c.text } else { c.secondary })
+            .key("latest-update").w_full().wrap_anywhere().max_lines(4).help(text.to_owned()))
 }
 
 fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
@@ -1140,9 +1125,9 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
         .child(label(&count.to_string(), META, c.muted))
         .child(el().grow(1.))
         .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
-    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full().growth(rune::GrowthSpec::default());
+    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
     let body = col().w_full().grow(1.).min_h(0.).child(header);
-    let mut past = col().key("finished-entries").w_full().growth(rune::GrowthSpec::default());
+    let mut past = col().key("finished-entries").w_full();
     let expanded_history = s.finished_open && finished > 0;
     let mut empty_state = None;
     if demo {
@@ -1151,15 +1136,15 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let (phase, status) = demo_state(s, i);
             let caption = if status == "Finished" { status } else { job.steps[phase.min(2)] };
             let expanded = s.preview_event.as_ref() == Some(&key);
-            let detail = expanded.then(|| {
+            let detail = {
                 let steps: Vec<_> = job.steps.iter().enumerate().map(|(n, step)| {
                     (*step, if n < phase { "Finished" } else if n == phase { status } else { "Queued" })
                 }).collect();
                 feed_steps(s, c, &steps)
-            });
+            };
             let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, 20., c),
                 status, caption, i % 2 == 0, expanded);
-            let actions = if expanded { demo_actions(s, c, i) } else { vec![] };
+            let actions = demo_actions(s, c, i);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
             else { items = items.child(entry); }
@@ -1184,10 +1169,10 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let title = worker.task_title();
             let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
             let update = worker.preview.as_deref().filter(distinct);
-            let preview = update.unwrap_or(&project.name);
-            let detail = expanded.then(|| {
+            let preview = if expanded { &project.name } else { update.unwrap_or(&project.name) };
+            let detail = {
                 let mut lines = col().w_full().pb(8.).gap(6.)
-                    .child(live_steps(s, c, &key, worker, status));
+                    .child(live_update(s, c, &key, worker, status));
                 let mut meta = row().w_full().px(10.).items_center().gap(6.).child(agent_line(s, worker, c));
                 if let Some(reasoning) = &worker.run.reasoning_label {
                     meta = meta.child(label(reasoning, META, c.secondary).max_lines(1));
@@ -1198,10 +1183,10 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                 lines = lines.child(meta);
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
-            });
+            };
             let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), 20., c),
                 status, preview, false, expanded);
-            let actions = if expanded { worker_actions(s, c, project, worker, status) } else { vec![] };
+            let actions = worker_actions(s, c, project, worker, status);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
             else { items = items.child(entry); }
@@ -1215,7 +1200,15 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             .frame_motion(RAIL_MOTION).child(empty.opacity(if expanded_history { 0. } else { 1. })
                 .opacity_motion(rune::Spring::smooth(0.18, 0.))));
     } else {
+        let offset = s.feed_scroll.clone();
+        let restore = s.feed_return.clone();
         well_body = well_body.child(col().key(if demo { "sample-scroll" } else { "worker-scroll" })
+            .on_scroll_offset(move |pos| {
+                offset.set(pos.offset[1]);
+                if matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum) {
+                    restore.set(None);
+                }
+            })
             .w_full().h(0.).grow(1.).min_h(0.).frame_motion(RAIL_MOTION).scroll(ScrollSpec { stick_bottom: false }).child(items));
     }
     if finished > 0 {

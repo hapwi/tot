@@ -236,6 +236,18 @@ fn brief(text: &str) -> (Option<&str>, &str) {
 /// boilerplate, cut at its first sentence. A title the host already cut short loses its
 /// partial word instead of showing "integr...".
 fn task_name(text: &str) -> Option<String> {
+    // Thread titles can be clipped mid-JSON. Only surface the assignment goal.
+    let goal;
+    let text = if let Some(raw) = text.strip_prefix(r#"Outcome to review (lead criteria) {"goal":"#) {
+        let mut input = serde_json::Deserializer::from_str(raw);
+        goal = String::deserialize(&mut input).ok().or_else(|| {
+            let prefix = raw.strip_prefix('"')?.strip_suffix("...")?;
+            serde_json::from_str::<String>(&format!("\"{prefix}...\"")).ok()
+        })?;
+        &goal
+    } else if text.starts_with("Outcome to review (lead criteria)") {
+        return None;
+    } else { text };
     let (_, rest) = brief(text);
     let line = rest
         .lines()

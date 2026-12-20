@@ -308,8 +308,9 @@ struct State {
     preview_next: f64,
     preview_demo: bool,
     finished_open: bool,
-    feed_log: worker_history::WorkerLog,
-    feed_log_key: Option<String>,
+    feed_update: FeedUpdate,
+    feed_scroll: std::rc::Rc<std::cell::Cell<f32>>,
+    feed_return: std::rc::Rc<std::cell::Cell<Option<f32>>>,
     activity_order: std::collections::HashMap<String, usize>,
     preview_event: Option<String>,
     feed_menu: Option<(String, rune::PointerPress)>,
@@ -1180,7 +1181,7 @@ impl State {
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
                 if !self.embedded && development_directory().is_some() {
-                    if !same_environment { self.activity_order.clear(); self.feed_log.close(); self.feed_log_key = None; self.preview_event = None; }
+                    if !same_environment { self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
                     workspace_view::update_activity_order(self);
                 }
                 self.initialize_read_receipts();
@@ -2287,6 +2288,48 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     true
 }
+#[derive(Default)]
+struct FeedUpdate {
+    read: worker_history::ForegroundRead<Result<HistoryPage, HistoryError>>,
+    key: String,
+    text: Option<String>,
+    next: f64,
+}
+
+impl FeedUpdate {
+    fn poll(&mut self, worker: &host::Worker, host: &Host, now: f64, wake: Option<rune::Waker>) -> bool {
+        let key = workspace_view::worker_key(worker);
+        if self.key != key {
+            self.read.cancel();
+            self.key = key;
+            self.text = None;
+            self.next = 0.;
+        }
+        let mut changed = false;
+        if let Some(result) = self.read.take(|| Err(HistoryError::BackendUnavailable)) {
+            let text = result.ok().and_then(|page| Self::latest(&page.messages, worker.run.exact_run_id()));
+            changed = self.text != text;
+            self.text = text;
+        }
+        if !self.read.is_pending() && now >= self.next {
+            let (host, thread) = (host.clone(), worker.thread_id.clone());
+            self.read.request_async(async move {
+                host.read_thread(&thread, false, None, None, None, true).await
+            }, wake);
+            self.next = now + 2.;
+        }
+        changed
+    }
+
+    fn latest(rows: &[crate::transcript::Message], run: Option<&str>) -> Option<String> {
+        let run = run?;
+        let message = rows.iter().rev().find(|m| m.role == "assistant"
+            && m.run_id.as_deref() == Some(run) && !m.text.trim().is_empty())?;
+        let text = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(text.chars().take(600).collect())
+    }
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.appearance.take_font_change() {
         let (ui, mono) = desktop_families(s.surfaces.appearance.uses_inter());
@@ -2945,25 +2988,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let selected = expanded_worker.filter(|_| s.window_actions.visible && s.catalog_error.is_none())
         .and_then(|key| s.catalog.project_bots.iter().flat_map(|p| &p.workers)
             .find(|w| workspace_view::worker_key(w) == key));
-    let log_key = selected.and(expanded_worker);
-    if s.feed_log_key.as_deref() != log_key {
-        s.feed_log.close();
-        s.feed_log_key = log_key.map(str::to_owned);
-        changed = true;
-    }
-    if let Some(worker) = selected {
-        if let Some(result) = s.feed_log.poll(|_| false) {
-            if result.is_err() {
-                s.feed_log.close();
-                s.feed_log.error = Some("Activity unavailable".into());
-                s.feed_log.next_refresh = now + 5.;
-            }
-            changed = true;
-        }
-        if !s.feed_log.pending() && now >= s.feed_log.next_refresh {
-            s.feed_log.load(&s.host, &worker.thread_id, None, s.wake.clone());
-            s.feed_log.next_refresh = now + 2.;
-        }
+    if let Some(worker) = selected.filter(|_| s.catalog.activity_workers_current != Some(false)) {
+        changed |= s.feed_update.poll(worker, &s.host, now, s.wake.clone());
+    } else {
+        // Stop reading immediately, but retain the visible text during the closing slide.
+        s.feed_update.read.cancel();
     }
     let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.flight_activity_shown() || match &s.page {
@@ -3352,8 +3381,9 @@ impl State {
             preview_step: 0,
             preview_next: 0.,
             finished_open: false,
-            feed_log: Default::default(),
-            feed_log_key: None,
+            feed_update: Default::default(),
+            feed_scroll: Default::default(),
+            feed_return: Default::default(),
             activity_order: Default::default(),
             preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
             preview_event: None,
