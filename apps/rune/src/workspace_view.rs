@@ -944,8 +944,21 @@ fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
     activity::status_slot(&s.activity, status, 17., 22., c)
 }
 
+fn feed_run_meta(s: &State, c: &Colors, driver: Option<&str>, model: Option<&str>,
+    effort: Option<&str>, elapsed: Option<String>) -> El {
+    let mut meta = row().w_full().items_center().gap(6.)
+        .child(worker_model_line(s, driver, model, c));
+    if let Some(effort) = effort {
+        meta = meta.child(label(effort, META, c.muted).max_lines(1));
+    }
+    if let Some(time) = elapsed {
+        meta = meta.child(el().grow(1.)).child(label(&time, META.mono(), c.secondary).max_lines(1));
+    }
+    meta
+}
+
 fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
-    preview: &str, orbit: bool, expanded: bool) -> El {
+    preview: &str, orbit: bool, expanded: bool, meta: Option<El>) -> El {
     let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
@@ -961,7 +974,8 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
     item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
         .label(format!("{project} · {title} · {status} · {preview}"))
-        .child(body)
+        .child(col().w_full().gap(5.).child(body)
+            .children(meta.map(|line| line.pl(28.))))
 }
 
 fn feed_toggle(s: &mut State, key: &str) {
@@ -1191,7 +1205,11 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 feed_steps(s, c, &steps)
             };
             let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, 20., c),
-                status, caption, i % 2 == 0, expanded);
+                status, caption, i % 2 == 0, expanded, (status == "Working").then(|| {
+                    let (driver, model, _, age) = insights::demo_run(s, i);
+                    let elapsed = crate::host::Timing { start_ms: 0, end_ms: None }.elapsed(age);
+                    feed_run_meta(s, c, Some(driver), Some(model), None, Some(elapsed))
+                }));
             let actions = demo_actions(s, c, i);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1214,19 +1232,18 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             let detail = {
                 let mut lines = col().w_full().pb(8.).gap(6.)
                     .child(live_update(s, c, &key, worker, status));
-                let mut meta = row().w_full().px(10.).items_center().gap(6.).child(agent_line(s, worker, c));
-                if let Some(reasoning) = &worker.run.reasoning_label {
-                    meta = meta.child(label(reasoning, META, c.secondary).max_lines(1));
+                if feed_rank(status) != 1 {
+                    lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(), worker.run.model.as_deref(),
+                        worker.run.reasoning_label.as_deref(), elapsed_text(s, worker)).px(10.));
                 }
-                if let Some(time) = elapsed_text(s, worker) {
-                    meta = meta.child(el().grow(1.)).child(label(&time, CODE_META, c.secondary).key("feed-elapsed").max_lines(1));
-                }
-                lines = lines.child(meta);
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             };
             let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), 20., c),
-                status, preview, false, expanded);
+                status, preview, false, expanded, (feed_rank(status) == 1).then(|| {
+                    feed_run_meta(s, c, worker.run.driver_kind.as_deref(), worker.run.model.as_deref(),
+                        worker.run.reasoning_label.as_deref().filter(|_| expanded), elapsed_text(s, worker))
+                }));
             let actions = worker_actions(s, c, project, worker, status);
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1264,7 +1281,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 let item = row().key(format!("finished-{}", worker.thread_id))
                     .on_press(move |s: &mut State| s.open(page.clone()));
                 past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
-                    mark(s, Some(project), 20., c), status, &project.name, false, false));
+                    mark(s, Some(project), 20., c), status, &project.name, false, false, None));
             }
         }
         let drawer = col().key("finished-scroll").w_full().h(0.).min_h(0.)

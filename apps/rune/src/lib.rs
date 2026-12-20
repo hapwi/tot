@@ -2997,8 +2997,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // Stop reading immediately, but retain the visible text during the closing slide.
         s.feed_update.read.cancel();
     }
-    let ticking = s.catalog.project_bots.iter().any(|c| {
-        let visible = s.flight_activity_shown() || match &s.page {
+    let feed_visible = !s.embedded && !s.rail_hidden && s.window_actions.visible
+        && development_directory().is_some() && s.insights.home();
+    let ticking = (feed_visible && s.preview_demo) || s.catalog.project_bots.iter().any(|c| {
+        let visible = (feed_visible && !s.preview_demo) || s.flight_activity_shown() || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
             Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
         };

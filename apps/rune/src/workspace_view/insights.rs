@@ -67,7 +67,7 @@ struct Model {
 }
 
 impl Sidebar {
-    pub(super) fn home(&self) -> bool {
+    pub(crate) fn home(&self) -> bool {
         self.panel == Panel::Home
     }
     pub(super) fn open_usage(&mut self, surfaces: &mut desktop_surfaces::DesktopSurfacesState) {
@@ -475,6 +475,18 @@ fn blue(c: &Colors) -> Color {
     if c.dark { Color { r: 0.07, g: 0.47, b: 1., a: 1. } } else { c.accent }
 }
 
+pub(super) fn demo_run(s: &State, i: usize) -> (&'static str, &'static str, u64, u64) {
+    let (driver, model) = match i {
+        3 => ("antigravity", "gemini-4-neon"),
+        4 => ("grok", "grok-4.7"),
+        1 => ("codex", "gpt-6.1-terra"),
+        _ => ("codex", "gpt-6-astra"),
+    };
+    let initial = [260, 158, 185, 115, 62, 285, 256, 202][i] * 1000;
+    let age = initial + s.insights.tick.saturating_sub(s.insights.demo_started.unwrap_or(0)) * 1000;
+    (driver, model, initial, age)
+}
+
 fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
     if s.preview_demo {
         return DEMO_JOBS
@@ -482,14 +494,7 @@ fn lanes(s: &State, now: u64) -> Vec<Lane<'_>> {
             .enumerate()
             .map(|(i, job)| {
                 let status = demo_state(s, i).1;
-                let (driver, model) = match i {
-                    3 => ("antigravity", "gemini-4-neon"),
-                    4 => ("grok", "grok-4.7"),
-                    1 => ("codex", "gpt-6.1-terra"),
-                    _ => ("codex", "gpt-6-astra"),
-                };
-                let initial = [260, 158, 185, 115, 62, 285, 256, 202][i] * 1000;
-                let age = initial + s.insights.tick.saturating_sub(s.insights.demo_started.unwrap_or(0)) * 1000;
+                let (driver, model, initial, age) = demo_run(s, i);
                 Lane {
                     branch: Some(
                         [
