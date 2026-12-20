@@ -8,7 +8,7 @@
 use super::*;
 use crate::desktop_surfaces::{
     DesktopClient,
-    ui::{input_field, primary_button, secondary_button, segment, segment_track},
+    ui::{primary_button, segment, segment_track},
 };
 use rune::{HasPopup, Latest, TextEdit, Tx};
 use std::path::PathBuf;
@@ -105,6 +105,8 @@ pub(crate) struct AddProject {
     pub filter: TextEdit,
     pub title: TextEdit,
     blank: bool,
+    pub(super) naming: bool,
+    cursor: usize,
     request_id: String,
     pub error: Option<String>,
     pub notice: Option<String>,
@@ -122,6 +124,8 @@ impl Default for AddProject {
             filter: TextEdit::new(""),
             title: TextEdit::new(""),
             blank: false,
+            naming: false,
+            cursor: 0,
             request_id: uuid::Uuid::new_v4().to_string(),
             error: None,
             notice: None,
@@ -251,7 +255,8 @@ impl AddProject {
         match result {
             Ok(Done::Folders(dir)) => {
                 self.path = TextEdit::new(&dir.path);
-                self.filter = TextEdit::new("");
+                if self.listing.is_some() { self.filter = TextEdit::new(""); }
+                self.cursor = 0;
                 self.listing = Some((place, dir));
             }
             Ok(Done::Added { machine, title }) => {
@@ -312,145 +317,222 @@ fn place_name(a: &AddProject, place: Place) -> String {
     }
 }
 
+use super::project_palette::{keycap, option, search, close};
+
+const QUERY: &str = "add-project-path";
+const TITLE_INPUT: &str = "add-project-title";
+const LIST: &str = "add-project-folders";
+
+pub(super) fn back(s: &mut State, tx: &mut Tx) {
+    let a = &mut s.add_project;
+    if a.naming && a.notice.is_none() {
+        a.naming = false;
+        a.blank = false;
+        a.error = None;
+        a.title = TextEdit::default();
+        tx.focus_when_shown(QUERY, false);
+    } else {
+        search(s, tx);
+    }
+}
+
+#[derive(Clone)]
+enum Action {
+    Browse(String),
+    UseFolder,
+    Blank,
+}
+
+struct Choice {
+    key: String,
+    name: String,
+    detail: &'static str,
+    action: Action,
+}
+
+fn choices(a: &AddProject) -> Vec<Choice> {
+    let mut rows = Vec::new();
+    let query = a.filter.text.trim();
+    if query.contains(['/', '\\']) || query == ".." {
+        let path = if query == ".." {
+            a.selected().and_then(|d| d.parent.clone())
+        } else {
+            Some(query.strip_prefix("~/").unwrap_or(query).to_owned())
+        };
+        if let Some(path) = path {
+            rows.push(Choice { key: "add-project-go".into(), name: query.into(), detail: "Open path", action: Action::Browse(path) });
+        }
+        return rows;
+    }
+    let term = query.to_lowercase();
+    if let Some(dir) = a.selected() {
+        if term.is_empty() {
+            rows.push(Choice { key: "add-project-use".into(), name: "Use this folder".into(),
+                detail: "", action: Action::UseFolder });
+            if let Some(parent) = &dir.parent {
+                rows.push(Choice { key: "add-project-parent".into(), name: "Parent folder".into(),
+                    detail: "↑", action: Action::Browse(parent.clone()) });
+            }
+        }
+        for folder in dir.folders.iter().filter(|f| f.name.to_lowercase().contains(&term)) {
+            rows.push(Choice { key: format!("add-project-folder/{}", folder.path), name: folder.name.clone(),
+                detail: if folder.repository { "Git" } else { "" }, action: Action::Browse(folder.path.clone()) });
+        }
+    }
+    if "blank project".contains(&term) {
+        rows.push(Choice { key: "add-project-blank-mode".into(), name: "Blank project".into(),
+            detail: "No folder", action: Action::Blank });
+    }
+    rows
+}
+
+fn activate(s: &mut State, tx: &mut Tx, action: &Action) {
+    let a = &mut s.add_project;
+    if a.busy() { return; }
+    match action {
+        Action::Browse(path) => {
+            a.browse(&s.surfaces.client, path.clone());
+            tx.scroll_to_instant(LIST, 0., 0.);
+            tx.focus_when_shown(QUERY, false);
+        }
+        Action::Blank | Action::UseFolder => {
+            a.naming = true;
+            a.blank = matches!(action, Action::Blank);
+            a.request_id = uuid::Uuid::new_v4().to_string();
+            a.error = None;
+            tx.focus_when_shown(TITLE_INPUT, false);
+        }
+    }
+}
+
 pub(super) fn pane(s: &State, c: &Colors, narrow: bool) -> El {
     let a = &s.add_project;
     let busy = a.busy();
-    let can_manage = match a.place {
-        Place::Connected => s.surfaces.client.scopes().can_manage_limits,
-        Place::ThisComputer => true,
-    };
-
-    let header = row().w_full().items_center().gap(8.)
-        .child(el().key("add-project-back").size(34., 34.).center().radius(7.)
+    let can_manage = a.place == Place::ThisComputer || s.surfaces.client.scopes().can_manage_limits;
+    let rows = std::rc::Rc::new(if a.naming { Vec::new() } else { choices(a) });
+    let current = a.cursor.min(rows.len().saturating_sub(1));
+    let added = !busy && a.notice.is_some();
+    let disabled = busy || !can_manage || if a.blank { a.title.text.trim().is_empty() } else { a.selected().is_none() };
+    let style = TextStyle::new(16., 400.).lh(22.);
+    let input = if a.naming {
+        let default_name = if a.blank { "Name your project".into() } else { folder_name(&a.path.text) };
+        text_input(&a.title, style).key(TITLE_INPUT).role("textbox").label("Project name")
+            .placeholder(default_name, c.muted).disabled(a.notice.is_some())
+            .on_edit(|s: &mut State| &mut s.add_project.title)
+            .on_submit(move |s: &mut State, tx| {
+                if !disabled && !tx.key_repeat() { s.add_project.submit(&s.surfaces.client); }
+            })
+    } else {
+        let items = rows.clone();
+        text_input(&a.filter, style).key(QUERY).role("combobox").label("Find a project folder")
+            .placeholder(if narrow { "Find folder or paste path…" } else { "Search folders or paste a path…" }, c.muted)
+            .has_popup(HasPopup::Listbox).expanded(true).controls(LIST)
+            .active_descendant(rows.get(current).map(|r| r.key.clone()).unwrap_or_default())
+            .on_edit(|s: &mut State| &mut s.add_project.filter)
+            .on_input_change(|s: &mut State, tx| {
+                s.add_project.cursor = 0;
+                tx.scroll_to_instant(LIST, 0., 0.);
+            })
+            .on_input_key(move |s: &mut State, ev, tx| {
+                if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || ev.mods.shift || items.is_empty() { return false; }
+                match ev.key {
+                    Key::Up | Key::Down => {
+                        let len = items.len();
+                        let next = (current + if ev.key == Key::Up { len - 1 } else { 1 }) % len;
+                        s.add_project.cursor = next;
+                        if !matches!(items[next].action, Action::Blank) {
+                            tx.scroll_into_view_in(LIST, items[next].key.clone());
+                        }
+                    }
+                    Key::Enter => if can_manage && !tx.key_repeat() { activate(s, tx, &items[current].action); },
+                    _ => return false,
+                }
+                true
+            })
+    }.color(c.text).autofocus().grow(1.).min_w(0.).h(40.).py(9.);
+    let header = row().w_full().items_center().gap(6.).px(9.).py(6.)
+        .child(el().key("add-project-back").size(30., 30.).center().radius(7.)
             .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
-            .role("button").label("Back to project search").focusable(true).press_on_return()
-            .on_press_tx(super::project_palette::search)
-            .child(glyph(&icons::CHEVRON_LEFT, 15., c.secondary)))
-        .child(label("Add project", TITLE, c.text).grow(1.))
-        .child(el().key("add-project-close").size(34., 34.).center().radius(7.)
+            .role("button").label("Back").focusable(true).press_on_return()
+            .on_press_tx(back).child(glyph(&icons::CHEVRON_LEFT, 15., c.secondary)))
+        .child(input)
+        .child(el().key("add-project-close").size(30., 30.).center().radius(7.)
             .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
             .role("button").label("Close").focusable(true).press_on_return()
-            .on_press_tx(super::project_palette::close)
-            .child(glyph(&icons::CLEAR, 12., c.secondary)));
+            .on_press_tx(close).child(glyph(&icons::CLEAR, 12., c.secondary)));
     let mut card = col().key("add-project").w_full().min_h(0.).shrink()
-        .padding(12.).gap(8.).child(header);
+        .child(header).child(el().w_full().h(1.).fill(c.edge));
 
-    match &a.local {
-        Local::Available(_) => {
-            let connected = if a.place == Place::Connected { place_name(a, Place::Connected) } else { "Connected host".into() };
-            card = card.child(segment_track("add-project-places", c).label("Add a folder from")
-                .child(segment("add-project-place-connected".into(), &connected, a.place == Place::Connected, busy, c,
-                    |s: &mut State| { let client = s.surfaces.client.clone(); s.add_project.choose(&client, Place::Connected) }))
-                .child(segment("add-project-place-local".into(), "This computer", a.place == Place::ThisComputer, busy, c,
-                    |s: &mut State| { let client = s.surfaces.client.clone(); s.add_project.choose(&client, Place::ThisComputer) })));
-        }
-        Local::Unavailable(_) | Local::Same => {
-            let folders = label(&format!("Folders on {}", place_name(a, Place::Connected)), META, c.secondary).px(6.);
-            card = card.child(if let Local::Unavailable(reason) = &a.local {
-                folders.help(format!("Local folders unavailable. {reason}"))
-            } else { folders });
-        }
+    if !a.naming && matches!(a.local, Local::Available(_)) {
+        let connected = if a.place == Place::Connected { place_name(a, Place::Connected) } else { "Connected host".into() };
+        card = card.child(segment_track("add-project-places", c).mt(6.).label("Add a folder from")
+            .child(segment("add-project-place-connected".into(), &connected, a.place == Place::Connected, busy, c,
+                |s: &mut State| { let client = s.surfaces.client.clone(); s.add_project.choose(&client, Place::Connected) }))
+            .child(segment("add-project-place-local".into(), "This computer", a.place == Place::ThisComputer, busy, c,
+                |s: &mut State| { let client = s.surfaces.client.clone(); s.add_project.choose(&client, Place::ThisComputer) })));
     }
-
+    let machine = place_name(a, a.place);
+    let location = if a.blank { "Blank project".into() } else if busy && !a.naming {
+        "Loading folders…".into()
+    } else { a.path.text.clone() };
+    let mut context = row().w_full().px(16.).py(9.).gap(8.).items_center()
+        .child(label(&machine, META, c.secondary).max_w(132.).max_lines(1))
+        .child(label(&location, META, c.muted).grow(1.).min_w(0.).max_lines(1).help(location.clone()));
+    if let Local::Unavailable(reason) = &a.local {
+        context = context.help(format!("Local folders unavailable. {reason}"));
+    }
+    card = card.child(context);
     if !can_manage {
-        card = card.child(label("Adding projects needs full control of this Tot host. Pair again with full control, or add it on the host.",
-            META, c.secondary).wrap().px(6.).role("alert"));
+        return card.child(label("Adding projects requires full control of this host.", META, c.secondary).wrap().padding(12.).role("alert"));
     }
-
-    card = card.child(segment_track("add-project-mode", c).label("Project kind")
-        .child(segment("add-project-folder-mode".into(), "Existing folder", !a.blank, busy, c,
-            |s: &mut State| { s.add_project.blank = false; s.add_project.notice = None; s.add_project.error = None; }))
-        .child(segment("add-project-blank-mode".into(), "Blank project", a.blank, busy, c,
-            |s: &mut State| {
-                s.add_project.blank = true; s.add_project.notice = None; s.add_project.error = None;
-                s.add_project.request_id = uuid::Uuid::new_v4().to_string();
-            })));
-
-    if a.blank {
-        card = card.child(label("A project chat, shared context, and its own space for work. No repository required.",
-            META, c.secondary).wrap().px(6.));
-    } else {
-
-    let go = |s: &mut State| {
-        if s.add_project.busy() { return; }
-        let client = s.surfaces.client.clone();
-        let path = s.add_project.path.text.trim().to_owned();
-        s.add_project.browse(&client, path);
-    };
-    card = card.child(row().w_full().gap(6.).items_center()
-        .child(text_input(&a.path, NAV_ITEM).key("add-project-path").role("textbox")
-            .label("Folder location").color(c.text).placeholder("Folder path", c.muted)
-            .autofocus().grow(1.).min_w(0.).h(36.).px(10.).py(8.)
-            .radius(8.).fill(c.well).border(1., c.edge)
-            .on_edit(|s: &mut State| &mut s.add_project.path)
-            .on_submit(move |s: &mut State, _: &mut Tx| {
-                if can_manage { go(s); }
-            }))
-        .child(secondary_button("add-project-go".into(), "Go", false, busy || !can_manage, c, go)));
-
-    let mut folders = col().key("add-project-folders").w_full().max_h(220.).min_h(0.).shrink().gap(1.)
-        .scroll(ScrollSpec { stick_bottom: false });
-    match &a.listing {
-        Some((place, dir)) if *place == a.place => {
-            card = card.child(input_field("add-project-filter", &a.filter, "Filter folders", "Find a folder here…", c,
-                |s: &mut State| &mut s.add_project.filter));
-            let row_for = |key: String, name: &str, detail: &str, path: String| {
-                row().key(key).w_full().min_h(if narrow { 40. } else { 32. }).px(8.).gap(8.).items_center().radius(6.)
-                    .hover_fill(c.hover).focus_fill(c.hover).cursor(Cursor::Pointer)
-                    .role("button").label(name.to_owned()).focusable(true).press_on_return().disabled(busy || !can_manage)
-                    .child(label(name, NAV_ITEM, c.text).grow(1.).min_w(0.).max_lines(1))
-                    .child(label(detail, META, c.muted))
-                    .on_press(move |s: &mut State| {
-                        let client = s.surfaces.client.clone();
-                        s.add_project.browse(&client, path.clone());
-                    })
-            };
-            if let Some(parent) = &dir.parent {
-                folders = folders.child(row_for("add-project-parent".into(), "Parent folder", "↑", parent.clone()));
-            }
-            let filter = a.filter.text.trim().to_lowercase();
-            let mut shown = 0;
-            for folder in dir.folders.iter().filter(|f| f.name.to_lowercase().contains(&filter)) {
-                shown += 1;
-                folders = folders.child(row_for(format!("add-project-folder/{}", folder.path), &folder.name,
-                    if folder.repository { "Git ›" } else { "›" }, folder.path.clone()));
-            }
-            if shown == 0 {
-                folders = folders.child(label(if filter.is_empty() { "No folders here." } else { "No folders match." }, META, c.muted)
-                    .padding(8.).key("add-project-no-folders"));
-            }
-            card = card.child(well(folders, c, 8.).padding(3.).min_h(0.).shrink());
-        }
-        _ if a.error.is_none() => {
-            card = card.child(label("Loading folders…", META, c.secondary).padding(8.).role("status"));
-        }
-        _ => {}
-    }
-
-    }
-    card = card.child(input_field("add-project-title", &a.title, "Project name",
-        if a.blank { "Name your project" } else { "Use the folder name" }, c,
-        |s: &mut State| &mut s.add_project.title));
     if let Some(error) = &a.error {
-        card = card.child(label(error, META, c.error).wrap().px(6.).role("alert").key("add-project-error"));
+        card = card.child(label(error, META, c.error).wrap().padding(12.).role("alert").key("add-project-error"));
     } else if let Some(notice) = &a.notice {
-        card = card.child(label(notice, META, c.secondary).wrap().px(6.).role("status").key("add-project-notice"));
+        card = card.child(label(notice, META, c.secondary).wrap().padding(12.).role("status").key("add-project-notice"));
     }
-    let disabled = busy || !can_manage || if a.blank { a.title.text.trim().is_empty() } else { a.selected().is_none() };
-    let added = !busy && a.notice.is_some();
-    let footer = row().w_full().gap(8.).justify_end();
-    card.child(if added {
-        footer.child(primary_button("add-project-done", "Done", false, c, |_: &mut State| {})
-            .press_on_return().on_press_tx(super::project_palette::search))
-    } else {
-        footer
-            .child(secondary_button("add-project-cancel".into(), "Cancel", false, false, c, |_: &mut State| {})
-                .press_on_return().on_press_tx(super::project_palette::search))
-            .child(primary_button("add-project-submit", if a.blank { "Create project" } else { "Add project" }, disabled, c, |s: &mut State| {
-                let client = s.surfaces.client.clone();
-                s.add_project.submit(&client);
-            }).press_on_return())
-    })
+    let footer = row().w_full().gap(7.).items_center().px(14.).py(7.)
+        .border_sides([1., 0., 0., 0.], c.edge);
+    if a.naming {
+        let button = if added {
+            primary_button("add-project-done", "Done", false, c, |_: &mut State| {})
+                .on_press_tx(search)
+        } else {
+            primary_button("add-project-submit", if a.blank { "Create project" } else { "Add project" }, disabled, c,
+                |s: &mut State| s.add_project.submit(&s.surfaces.client))
+        };
+        return card.child(footer.child(label("Project name", META, c.secondary))
+            .child(el().grow(1.)).child(button.press_on_return()));
+    }
+
+    let mut list = col().key(LIST).role("listbox").label("Folders and actions")
+        .w_full().max_h(296.).min_h(0.).shrink().gap(1.).px(7.).mb(6.).scroll(ScrollSpec::default());
+    let mut blank = None;
+    for (i, item) in rows.iter().enumerate() {
+        let action = item.action.clone();
+        let is_blank = matches!(action, Action::Blank);
+        let leading = if matches!(action, Action::Browse(_)) {
+            glyph(&crate::hugeicons::FOLDER, 16., c.secondary)
+        } else { icon(&work_area_view::ICON_PLUS, 14.).color(c.text) };
+        let entry = option(item.key.clone(), &item.name, current == i, narrow, c)
+            .disabled(busy)
+            .child(el().size(22., 22.).center().child(leading))
+            .child(label(&item.name, LABEL, c.text).grow(1.).min_w(0.).max_lines(1))
+            .child(label(item.detail, META, c.secondary))
+            .child(glyph(&icons::CHEVRON_RIGHT, 13., c.muted))
+            .on_press_tx(move |s: &mut State, tx| activate(s, tx, &action));
+        if is_blank { blank = Some(entry); } else { list = list.child(entry); }
+    }
+    if rows.is_empty() && !busy {
+        list = list.child(label("No matching folders", NAV_ITEM, c.secondary).padding(12.).role("status"));
+    }
+    card = card.child(list);
+    if let Some(entry) = blank {
+        card = card.child(col().w_full().px(7.).py(6.).border_sides([1., 0., 0., 0.], c.edge).child(entry));
+    }
+    card.child(footer.child(label("Add project", META, c.secondary)).child(el().grow(1.))
+        .children((!narrow).then(|| row().items_center().gap(7.)
+            .child(keycap("↑ ↓", c)).child(label("Navigate", META, c.secondary))
+            .child(keycap("↵", c)).child(label("Open", META, c.secondary)))))
 }
 
 #[cfg(test)]

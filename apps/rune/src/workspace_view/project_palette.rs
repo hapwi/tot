@@ -251,7 +251,7 @@ pub(super) fn trigger(c: &Colors, open_now: bool) -> El {
         .child(glyph(&icons::SEARCH, 14., c.secondary))
 }
 
-fn keycap(text: &str, c: &Colors) -> El {
+pub(super) fn keycap(text: &str, c: &Colors) -> El {
     el().px(5.).py(1.).radius(4.).fill(c.well)
         .border_gradient(1., c.edge, c.edge_soft).child(label(text, META, c.muted))
 }
@@ -389,7 +389,7 @@ fn search_view(s: &State, c: &Colors, narrow: bool) -> El {
                 .child(keycap("↵", c)).child(label("Open", META, c.secondary)))))
 }
 
-fn option(key: String, title: &str, active: bool, narrow: bool, c: &Colors) -> El {
+pub(super) fn option(key: String, title: &str, active: bool, narrow: bool, c: &Colors) -> El {
     let selected_fill = if c.dark { c.active } else { c.accent.alpha(0.12) };
     row().key(key).role("option").label(title.to_owned()).focusable(true).press_on_return()
         .focus_selected(active).cursor(Cursor::Pointer)
@@ -415,7 +415,7 @@ pub(super) fn overlay(s: &State, c: &Colors, size: (f32, f32), safe: [f32; 4], n
                 if s.add_project.open && ev.key == Key::Escape &&
                     !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd
                 {
-                    search(s, tx);
+                    add_project::back(s, tx);
                     return true;
                 }
                 false
