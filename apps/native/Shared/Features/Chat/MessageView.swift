@@ -853,8 +853,8 @@ struct ProjectExchanges: View {
                     .lineLimit(2)
             }
             .font(.footnote)
-            .padding(12)
-            .background(.secondary.opacity(0.08), in: .rect(cornerRadius: 14))
+            .tint(.secondary)
+            .padding(.vertical, 3)
         }
     }
 }

@@ -111,7 +111,7 @@ export const actAsTools = [
           type: "string", minLength: 1, maxLength: 160,
           description: "Project send only. Give each new message its own ID and reuse it on retry. Omit to start a fresh send.",
         },
-        id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
+        id: { type: "string", description: "Exact recipient ID. Reuse the registered bot ID from an earlier receipt for follow-ups. Omit for route to match the current user request." },
         threadId: {
           type: "string",
           description:
@@ -671,7 +671,7 @@ export class ActAs {
           };
         });
       if (mainHandoff) return delivery.then(receipt => isRecord(receipt) && receipt.delivered === true ? {
-        ...receipt, clientRequestId, projectId: persona.projectId, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
+        ...receipt, id: persona.id, clientRequestId, projectId: persona.projectId, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
       } : receipt);
       return delivery;
     }

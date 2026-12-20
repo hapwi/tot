@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ActAs } from "../src/act-as.ts";
 import { Store } from "../src/store.ts";
 import { applyMemoryCandidates, rememberFact } from "../src/personal-memory.ts";
-import { specialistIndex } from "../src/chat/specialist-routing.ts";
+import { routeSpecialists, specialistIndex } from "../src/chat/specialist-routing.ts";
 
 test("routing follows current approved metadata and falls back when a source disappears", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-specialist-routing-"));
@@ -155,6 +155,28 @@ test("Tot keeps app control suggestions separate from an explicit source project
   assert.equal(actAs.route(store,"Add a regression test in Tot’s source code for the Claude routine").recipient?.id,source.id);
   assert.equal(await send(),"delivered");
   assert.equal(sent.length,2);
+});
+
+test("short project aliases need an explicit label and cannot reuse another project's receipt", () => {
+  const bot = (name: string, folder: string) => ({
+    id: name, projectId: name, name, folder, role: "Project bot" as const, source: "project registration" as const,
+    description: "", capabilities: [], knowledge: [], updatedAt: "",
+  });
+  const bbp = bot("Built By Pete", "bbp");
+  const other = bot("ledger-lib", "ledger-lib");
+  const bots = [bbp, other];
+  const question = "what was the latest in the bbp project";
+  const match = routeSpecialists(bots, question);
+  assert.equal(match.recipient?.id, bbp.id);
+  assert.equal("matchedBy" in match && match.matchedBy, "project");
+  assert.equal("matchedBy" in routeSpecialists(bots, question, { projectId: other.id }), false);
+  const ambiguous = routeSpecialists([...bots, bot("Other checkout", "bbp")], question);
+  assert.equal(ambiguous.status, "fallback");
+  assert.equal(ambiguous.recipient, undefined);
+  assert.equal("matchedBy" in routeSpecialists(bots, "any news on bbp?"), false);
+  for (const word of ["app", "web", "this"]) {
+    assert.equal("matchedBy" in routeSpecialists([bot("Example", word)], `what changed in the ${word} project?`), false);
+  }
 });
 
 test("project suggestions do not veto explicit bot IDs", async t => {

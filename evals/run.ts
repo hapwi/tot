@@ -4,6 +4,17 @@ import { DevTot } from "./driver.ts";
 import { dev, reset, stop } from "./dev.ts";
 import { scenarios, type Trace } from "./scenarios.ts";
 
+// The projection exposes only threadId and messageId. Verify delivery
+// against the registered lead's actual conversation before grading.
+function projectReceipt(item: Record<string, unknown>, leads: Awaited<ReturnType<DevTot["projectLeads"]>>) {
+  if (item.status !== "completed" || item.toolName !== "tot.tot_act_as" ||
+      !item.output || typeof item.output !== "object") return;
+  const { threadId, messageId } = item.output as Record<string, unknown>;
+  const lead = leads.find(candidate => candidate.lane === threadId);
+  if (lead && typeof lead.title === "string" && lead.messages.some(m => m.id === messageId && m.role === "user"))
+    return { persona: lead.title, threadId: lead.lane };
+}
+
 // Runs each scenario against a freshly restored dev Tot and reports what Tot actually did.
 // Usage: node evals/run.ts [scenario-name ...]
 Object.assign(process.env, dev);
@@ -22,32 +33,54 @@ for (const scenario of chosen) {
   try {
     await tot.connect();
     start = Date.now();
+    const settle = async () => {
+      // Wait for the conversation to go quiet, including worker updates that come back later.
+      let quietSince = Date.now();
+      while (Date.now() - start < scenario.timeout * 1000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const projection = await tot.projection();
+        const busyWork = tot.db
+          .prepare("SELECT count(*) AS n FROM work WHERE status IN ('queued','sending','running','waiting_for_workers','recovering')")
+          .get() as { n: number };
+        const leads = scenario.projectLeads ? await tot.projectLeads() : [];
+        const coordinating = leads.some(lead => lead.runs.some(run => active(run.status)) ||
+          lead.subagents?.some(task => task.origin === "app_owned" && !["completed", "failed", "cancelled", "interrupted"].includes(task.status)));
+        if (coordinating || projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
+        else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) return true;
+      }
+      return false;
+    };
     for (const step of scenario.steps) {
-      const wait = start + step.at * 1000 - Date.now();
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      if (step.at === "settled") {
+        if (!await settle()) throw new Error("Conversation did not settle before the next step");
+      } else {
+        const wait = start + step.at * 1000 - Date.now();
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      }
+      step.prepare?.();
       sends.push(await tot.send(step.say));
     }
-    // Wait for the conversation to go quiet, including worker updates that come back later.
-    let quietSince = Date.now();
-    while (Date.now() - start < scenario.timeout * 1000) {
-      await new Promise((r) => setTimeout(r, 3000));
-      const projection = await tot.projection();
-      const busyWork = tot.db
-        .prepare("SELECT count(*) AS n FROM work WHERE status IN ('queued','sending','running','waiting_for_workers','recovering')")
-        .get() as { n: number };
-      const leads = scenario.projectLeads ? await tot.projectLeads() : [];
-      const coordinating = leads.some(lead => lead.runs.some(run => active(run.status)) ||
-        lead.subagents?.some(task => task.origin === "app_owned" && !["completed", "failed", "cancelled", "interrupted"].includes(task.status)));
-      if (coordinating || projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
-      else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) break;
-    }
+    await settle();
     const projection = await tot.projection();
     const background = tot.backgroundThreadId();
     const backgroundItems = background
       ? (await tot.projection(background).catch(() => ({ turnItems: [] }))).turnItems.map((item) => ({ ...item, lane: "background" }))
       : [];
-    const projectItems = scenario.projectLeads ? (await tot.projectLeads()).flatMap(lead =>
-      lead.turnItems.map(item => ({ ...item, lane: lead.lane }))) : [];
+    const leads = scenario.projectLeads ? await tot.projectLeads() : [];
+    const projectItems = leads.flatMap(lead => lead.turnItems.map(item => ({ ...item, lane: lead.lane })));
+    // A lead can have its worker verify the checkout. Keep command evidence
+    // scoped to that lead without counting worker messages as new handoffs.
+    if (scenario.workerEvidence) {
+      for (const lead of leads) {
+        const children = new Set(lead.subagents?.flatMap(task =>
+          task.origin === "app_owned" && task.childThreadId ? [task.childThreadId] : []));
+        for (const child of children) {
+          const worker = await tot.projection(child);
+          for (const item of worker.turnItems)
+            if (item.type === "command_execution") projectItems.push({ ...item, lane: lead.lane });
+        }
+      }
+    }
     const t0 = sends[0]!;
     const trace: Trace = {
       sends: sends.map((at) => (at - t0) / 1000),
@@ -61,6 +94,7 @@ for (const scenario of chosen) {
           status: String(item.status),
           text: typeof item.text === "string" ? item.text : undefined,
           input: item.input,
+          receipt: projectReceipt(item, leads),
         }))
         .filter((item) => item.t >= -1)
         .sort((a, b) => a.t - b.t),
