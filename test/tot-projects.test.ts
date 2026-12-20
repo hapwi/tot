@@ -10,7 +10,7 @@ import { T3 } from "../src/t3.ts";
 import { TotProjects, assertExternalProjectIdle } from "../src/projects.ts";
 import { editProjectContext, projectContext } from "../src/project-context.ts";
 import { isNativeRequest } from "../src/chat/web-client.ts";
-import type { T3ChatClient } from "../src/chat/t3-client.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { DiscoveryRecord } from "../src/shared/settings.ts";
 
 test("Tot project-list and registration routes reach its own authenticated handlers", () => {
@@ -45,7 +45,7 @@ async function fixture(t: test.TestContext) {
   const executable = join(directory, "pairing");
   await writeFile(
     executable,
-    `#!${process.execPath}\nconsole.log(JSON.stringify({credential:"private-test-code"}));\n`,
+    `#!${process.execPath}\nconsole.log(JSON.stringify({id:"grant",credential:"private-test-code",scopes:process.argv.filter((_,i,a)=>a[i-1]==="--scope")}));\n`,
     { mode: 0o700 },
   );
   const { readFile } = await import("node:fs/promises");
@@ -59,6 +59,7 @@ async function fixture(t: test.TestContext) {
       .digest("hex"),
     baseDir: directory,
   };
+  store.set("chat-t3-runtime", { ...runtime, phase: "ready" } as never);
   const projects: { id: string; title: string; workspaceRoot: string; deletedAt: null }[] = [];
   // Mirrors the backend: deleted rows keep their id, and a command id replays its first receipt.
   const deleted: { id: string; title: string; workspaceRoot: string; deletedAt: string }[] = [];
@@ -132,6 +133,7 @@ async function fixture(t: test.TestContext) {
       return project;
     },
   };
+  const exchange = { calls: 0, fail: false };
   t.mock.method(
     globalThis,
     "fetch",
@@ -152,7 +154,17 @@ async function fixture(t: test.TestContext) {
           authorization_endpoint: `${runtime.endpoint}/authorize`,
           token_endpoint: `${runtime.endpoint}/token`,
         };
-      else if (url.pathname === "/register") value = { client_id: "tot-only" };
+      else if (url.pathname === "/api/auth/websocket-ticket") {
+        assert.equal(new Headers(options?.headers).get("Authorization"), "Bearer chat-" + exchange.calls);
+        throw new Error("Reached ticket request with renewed access");
+      } else if (url.pathname === "/oauth/token") {
+        exchange.calls++;
+        if (exchange.fail) return new Response(null, { status: 503 });
+        value = {
+          token_type: "Bearer", access_token: "chat-" + exchange.calls, expires_in: 3600,
+          scope: (options?.body as URLSearchParams).get("scope"),
+        };
+      } else if (url.pathname === "/register") value = { client_id: "tot-only" };
       else if (url.pathname === "/oauth/mcp/decision") {
         const body = JSON.parse(String(options?.body));
         assert.equal(body.decision.code, "private-test-code");
@@ -185,6 +197,7 @@ async function fixture(t: test.TestContext) {
   });
   return {
     directory,
+    exchange,
     store,
     roles,
     rpc,
@@ -198,6 +211,51 @@ async function fixture(t: test.TestContext) {
     service: new TotProjects(store, roles.worker, rpc as unknown as T3ChatClient),
   };
 }
+
+test("owned host renews chat independently, shares retries and keeps worker access in sync", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  const project = f.store.get("connection")!;
+  const rpc = new T3ChatClient(f.store);
+  const service = new TotProjects(f.store, f.roles.worker, rpc);
+  await service.recover();
+  const initial = f.store.get("chat-t3-auth")!;
+  assert.equal(initial.accessToken, "chat-1");
+  f.store.set("worker-stream-auth", { ...initial, accessToken: "stale", expiresAt: 0 });
+  await service.recover();
+  assert.equal(f.store.get("worker-stream-auth")?.accessToken, initial.accessToken);
+  assert.equal(f.exchange.calls, 1);
+
+  f.store.set("chat-t3-auth", { ...initial, expiresAt: Date.now() + 120_000 });
+  f.exchange.fail = true;
+  await assert.rejects(service.recover(), /exact chat scopes/);
+  assert.equal(rpc.authorized(), true);
+  assert.equal(f.store.get("worker-stream-auth")?.accessToken, initial.accessToken);
+  f.exchange.fail = false;
+  await Promise.all([service.recover(), new T3ChatClient(f.store).provisionAuthorization()]);
+  assert.equal(f.exchange.calls, 3);
+  assert.equal(f.store.get("chat-t3-auth")?.accessToken, "chat-3");
+  assert.equal(f.store.get("worker-stream-auth")?.accessToken, "chat-3");
+  assert.deepEqual(f.store.get("connection"), project);
+
+  f.store.set("chat-t3-auth", { ...initial, expiresAt: Date.now() - 1 });
+  await assert.rejects(rpc.connect(), /Reached ticket request with renewed access/);
+  assert.equal(f.store.get("worker-stream-auth")?.accessToken, "chat-4");
+});
+
+test("owned project access rotates early without replacing external grants", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  const project = { ...f.store.get("connection")!, expiresAt: Date.now() + 120_000 };
+  f.store.set("connection", project);
+  f.store.set("tot-project-connection", project);
+  await f.service.recover();
+  assert.notEqual(f.store.get("connection")?.credentialId, project.credentialId);
+  const external = { ...project, owner: undefined, expiresAt: 0 };
+  f.store.set("connection", external);
+  await f.service.recover();
+  assert.equal(f.store.get("connection")?.credentialId, project.credentialId);
+});
 
 test("imports current T3 registrations through a separate read-only source without replacing Tot's connection", async (t) => {
   const f = await fixture(t);

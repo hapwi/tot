@@ -164,6 +164,9 @@ import { resolvePhotoPath } from "../photos.ts";
 import type { Store } from "../store.ts";
 
 const run = promisify(execFile);
+export const renewalLeadMs = 5 * 60_000;
+// The coordinator and background readers share one persisted host credential.
+const provisioning = new WeakMap<Store, Promise<void>>();
 const scopes = [
   "orchestration:read",
   "diagnostics:read",
@@ -223,17 +226,29 @@ export class T3ChatClient {
       throw new Error("The dedicated Tot chat environment identity changed.");
     return value;
   }
-  authorized() {
+  authorized(leadMs = 0) {
     const auth = this.store.get("chat-t3-auth");
+    if (!auth) return false;
+    const runtime = this.runtime();
     return Boolean(
-      auth &&
-      auth.environmentId === this.runtime().environmentId &&
-      auth.expiresAt > Date.now() &&
+      auth.environmentId === runtime.environmentId &&
+      auth.endpoint === runtime.endpoint &&
+      auth.expiresAt > Date.now() + leadMs &&
       scopes.every((scope) => auth.scopes.includes(scope)),
     );
   }
   async provisionAuthorization() {
-    if (this.authorized()) return this.view();
+    if (!this.authorized(renewalLeadMs)) {
+      let pending = provisioning.get(this.store);
+      if (!pending) {
+        pending = this.exchangeAuthorization().finally(() => provisioning.delete(this.store));
+        provisioning.set(this.store, pending);
+      }
+      await pending;
+    }
+    return this.view();
+  }
+  private async exchangeAuthorization() {
     const runtime = this.runtime();
     await this.descriptor();
     if (digest(await readFile(runtime.executable)) !== runtime.executableSha256)
@@ -284,15 +299,24 @@ export class T3ChatClient {
       result.scope.split(" ").sort().join(" ") !== [...scopes].sort().join(" ")
     )
       throw new Error("The Tot chat backend did not authorize its exact chat scopes.");
-    this.store.set("chat-t3-auth", {
+    const current = this.runtime();
+    if (current.environmentId !== runtime.environmentId || current.endpoint !== runtime.endpoint ||
+        current.executableSha256 !== runtime.executableSha256 || current.baseDir !== runtime.baseDir)
+      throw new Error("The Tot backend changed during authorization.");
+    const auth = {
       environmentId: runtime.environmentId,
       endpoint: runtime.endpoint,
       accessToken: result.access_token,
       expiresAt: Date.now() + result.expires_in * 1000,
       grantId: grant.id,
-      scopes,
+    };
+    this.store.transaction(() => {
+      this.store.set("chat-t3-auth", { ...auth, scopes });
+      const connection = this.store.get("connection");
+      if (connection?.owner === "tot" && connection.environmentId === auth.environmentId &&
+          connection.endpoint === auth.endpoint)
+        this.store.set("worker-stream-auth", auth);
     });
-    return this.view();
   }
   async connect() {
     if (this.closed) throw new Error("The Tot chat connection is closed.");
@@ -450,10 +474,14 @@ export class T3ChatClient {
 
   async open() {
     await this.descriptor();
-    if (!this.authorized())
-      throw new Error(
-        "Authorize the dedicated Tot chat backend. Normal T3 project authorization is separate.",
-      );
+    // A suspended host can reconnect before its next scheduled recovery pass.
+    if (!this.authorized()) {
+      const saved = this.store.get("chat-t3-auth");
+      const runtime = this.runtime();
+      if (!saved || saved.environmentId !== runtime.environmentId || saved.endpoint !== runtime.endpoint)
+        throw new Error("Authorize the dedicated Tot chat backend. Normal T3 project authorization is separate.");
+      await this.provisionAuthorization();
+    }
     const auth = this.store.get("chat-t3-auth");
     if (!auth) throw new Error("Authorize the dedicated Tot chat backend.");
     const response = await fetch(auth.endpoint + "/api/auth/websocket-ticket", {
