@@ -89,7 +89,7 @@ import { Coordinators } from "./chat/coordinators.ts";
 import { TotChatRuntime } from "./chat/runtime.ts";
 import { TotChatHandoff } from "./chat/handoff.ts";
 import { validBotName, botName } from "./bot-name.ts";
-import { threadSender } from "./chat/thread-sender.ts";
+import { projectRequests, threadSender } from "./chat/thread-sender.ts";
 import { deliveredAssignmentSource } from "./chat/project-bot-assignments.ts";
 import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
@@ -4076,6 +4076,8 @@ const server = createServer(async (req, res) => {
             : undefined;
           const heldRuns = new Set(data.recentRuns.filter((run) => run.queueHeld).map((run) => run.runId));
           let answeredInputs: PendingInputRecord[] | undefined;
+          const requests = projectConversation && botId
+            ? projectRequests(store, nativeEnvironment, threadId, botId, data.items) : undefined;
           const presentItem = (item: typeof data.items[number]) => {
             const intake = item.messageId ? store.get(`worker-attachment-intake:${item.messageId}`) : null;
             const clientRequestId = intake?.environmentId === nativeEnvironment && intake.threadId === threadId
@@ -4103,6 +4105,8 @@ const server = createServer(async (req, res) => {
               ? questionAnswerPairs(item.text, answered.questions, attempt.answers) : undefined;
             return {
               ...visible,
+              ...(item.type === "assistant_message" && item.sourceThreadId === threadId && item.runId && requests?.has(item.runId)
+                ? { projectRequest: requests.get(item.runId) } : {}),
               ...(scheduledRoutine ? { scheduledRoutine } : {}),
               ...(questionAnswers ? { questionAnswers } : {}),
               ...(item.attachments?.length ? {

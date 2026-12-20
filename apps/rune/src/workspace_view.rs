@@ -283,6 +283,13 @@ fn handoff_toggle(s: &State, key: String, button: El, c: &Colors) -> El {
         })
 }
 
+fn tot_activity(s: &State, key: String, direction: &str, name: &str, c: &Colors) -> El {
+    handoff_toggle(s, key, row().label(format!("{direction} {name}"))
+        .child(label(direction, META, c.secondary))
+        .child(mark(s, None, 17., c))
+        .child(label(name, SECTION, c.secondary).shrink().min_w(0.).max_lines(1)), c)
+}
+
 fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
     let exchanges = &message.project_handoffs;
     let avatar = |bot: &crate::transcript::ProjectHandoff, size| {
@@ -3647,6 +3654,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
         .chain(worker_rows).enumerate().peekable();
+    let mut shown_requests = std::collections::HashSet::new();
     let mut revealing_runs = std::collections::HashSet::new();
     let mut merged_pr_runs = std::collections::HashMap::<_, Vec<_>>::new();
     for (_, message) in entries.clone() {
@@ -3787,6 +3795,47 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             && reply_run.is_some_and(|run| {
                 latest_user_run.is_some_and(|latest| latest != run) && user_runs.contains(run)
             });
+        let from_main = project_chat && handoff && matches!(message.sender_identity(),
+            Some(crate::transcript::SenderIdentity::Main { .. }));
+        let request = message.project_request.as_deref().filter(|_| project_chat && message.role == "assistant");
+        if (from_main || request.is_some()) && message.photos.is_empty() && message.queue_status.is_none() {
+            let mut activity = col().key(entry.clone()).w(column).items_center().gap(4.);
+            let name = crate::main_chat_name();
+            let found = s.chat_find.current.as_deref() == Some(&entry);
+            let first = request.filter(|_| message.thread_run().is_none_or(|run| shown_requests.insert(run)));
+            if let Some(text) = first {
+                matches.record(&entry, &format!("{text}\n{paced_body}"));
+            } else {
+                matches.record(&entry, paced_body);
+            }
+            if let Some(text) = first.or(from_main.then_some(paced_body)) {
+                let key = format!("received/{entry}");
+                activity = activity.child(tot_activity(s, key.clone(), "Message from", name, &c));
+                if found || s.expanded_messages.contains(&key) {
+                    activity = activity.child(well(col().w_full().max_w(490.).padding(10.)
+                        .child(label(text, NAV, c.text).w_full().wrap_anywhere()), &c, 11.));
+                }
+            }
+            if let Some(text) = request {
+                let key = format!("messaged/{entry}");
+                activity = activity.child(tot_activity(s, key.clone(), "Messaged", name, &c));
+                if found || s.expanded_messages.contains(&key) {
+                    activity = activity.child(well(col().w_full().max_w(490.).padding(10.).gap(6.)
+                        .child(label(name, META, c.secondary))
+                        .child(label(text, NAV, c.text).w_full().wrap_anywhere())
+                        .child(label(speaker, META, c.secondary))
+                        .child(label(paced_body, NAV, c.text).w_full().wrap_anywhere())
+                        .child(feed_action("Open main chat", &crate::hugeicons::MESSAGE_SQUARE_TEXT, &c,
+                            |s| s.open(Page::Main))), &c, 11.));
+                }
+            }
+            transcript = transcript.child(activity.fold_glide(RAIL_MOTION).fold_feather(0.));
+            previous_speaker = None;
+            previous_project_reply = None;
+            merge_run = None;
+            rendered_entries += 1;
+            continue;
+        }
         let project_reply = if project_chat && message.role == "assistant" {
             message.thread_run().map(|run| (run, sender_id))
         } else {

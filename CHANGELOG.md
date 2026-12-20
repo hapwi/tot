@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
+
 - Main chat shows requests to personas and their replies alongside project bot exchanges. Ask Tot to check with a busy persona and it will report back after the current work.
 - NFL slate research checks the saved matchup evidence and follows up on missing coverage automatically. Unverified research stays marked incomplete.
 - Personas open in one continuous conversation. Chats and Personas stay above Projects on desktop, and the expanded Projects header is highlighted.

@@ -41,3 +41,36 @@ export function threadSender(item: Item, scope: {
   if (name && !/^(?:Act as the |You are )/iu.test(name))
     return { kind: "worker", name: Array.from(name).slice(0, 120).join("") };
 }
+
+// Project history omits internal briefs. Recover only the public requests used
+// by Main, keyed by the exact run that returned the result or is still working.
+export function projectRequests(store: Pick<import("../store.ts").Store, "statement">,
+  environment: string, thread: string, bot: string, items: readonly Item[]) {
+  const requests = new Map<string, string>();
+  const runs = new Set(items.flatMap(item =>
+    item.type === "assistant_message" && item.sourceThreadId === thread && item.runId ? [item.runId] : []));
+  for (const item of items) {
+    if (item.type === "user_message" && item.createdBy === "user" && item.runId) runs.delete(item.runId);
+  }
+  if (!runs.size) return requests;
+  const rows = store.statement(`
+    WITH deliveries AS (
+      SELECT json_extract(d.value,'$.messageId') AS message, json_extract(d.value,'$.request') AS request
+      FROM settings d
+      JOIN settings sender ON sender.key = 'tot-handoff-sender:' || ? || ':' || ? || ':' || json_extract(d.value,'$.messageId')
+      WHERE d.key GLOB 'act-as-delivered:project-bot:*'
+        AND json_extract(d.value,'$.threadId') = ?
+    )
+    SELECT json_extract(r.value,'$.runId') AS run, d.request FROM deliveries d
+      JOIN settings r ON r.key = 'act-as-result:' || d.message
+    UNION ALL
+    SELECT json_extract(p.value,'$.runId'), d.request FROM settings pending, json_each(pending.value) p
+      JOIN deliveries d ON d.message = json_extract(p.value,'$.messageId')
+      WHERE pending.key = 'act-as-pending:' || ? AND json_extract(p.value,'$.threadId') = ?
+  `).all(environment, thread, thread, bot, thread);
+  for (const { run, request } of rows) {
+    if (typeof run === "string" && runs.has(run) && typeof request === "string" && request.trim())
+      requests.set(run, request);
+  }
+  return requests;
+}
