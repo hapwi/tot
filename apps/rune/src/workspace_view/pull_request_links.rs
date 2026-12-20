@@ -236,6 +236,7 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
     let open = status_color("open", c);
     let neutral = status_color("draft", c);
     let closed = status_color("closed", c);
+    let bot = if c.dark { rune::color::hex("#B59BFF").unwrap() } else { rune::color::hex("#6941B5").unwrap() };
     let wash = if c.dark { Color::WHITE } else { Color::BLACK };
     let lifecycle = |url: &str, proof: &[String], statuses: &[LiveStatus]| {
         if has_proof(url, proof) { return Some(Lifecycle::Merged); }
@@ -243,6 +244,10 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
     };
     markdown
         .link_style(move |url| {
+            if url.starts_with("tot-bot:") {
+                return Some((Span::new(0, 0).color(bot).weight(500.),
+                    LinkPaint::new().bg(bot.alpha(0.12)).underline(bot)));
+            }
             exact_github_pull(url)?;
             let (ink, fill, bg, hover) = match lifecycle(url, &verified, &live) {
                 Some(Lifecycle::Merged) => (merged, merged, 0.11, 0.19),
@@ -259,6 +264,7 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
             ))
         })
         .link_help(move |url| {
+            if url.starts_with("tot-bot:") { return Some("Open conversation".into()); }
             let pr = exact_github_pull(url)?;
             let kind = lifecycle(url, &proof_for_help, &live_for_help).map_or("Pull request", Lifecycle::help);
             let failure = live_for_help.iter().find(|entry| entry.url.eq_ignore_ascii_case(url))

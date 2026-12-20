@@ -7785,3 +7785,32 @@ fn main_project_exchanges_expand_only_the_selected_report() {
     assert_eq!(rt.elements().iter().filter(|e| e.text.as_deref() == Some("Reported back to Tot")).count(), 1);
     assert!(rt.elements().iter().any(|e|e.text.as_deref().is_some_and(|t|t.starts_with("Created and verified"))));
 }
+
+#[test]
+fn bot_exchange_receipts_open_independently_around_tots_reply() {
+    let mut s = state("http://127.0.0.1:1", false);
+    let bot = json!({"id":"project","name":"Field Notes","threadId":"bot-thread",
+        "request":"Check the index and verify each link.","reply":"All links are working."});
+    s.messages = serde_json::from_value(json!([
+        {"id":"ask","role":"user","text":"Can you check the index?","projectHandoffs":[bot]},
+        {"id":"sent","role":"assistant","text":"I asked Field Notes to check the index and verify each link."},
+        {"id":"answer","role":"assistant","text":"Field Notes verified all 24 links. The index is ready.","projectHandoffs":[bot]}
+    ])).unwrap();
+    let mut rt = Runtime::new(s, view, (980., 650.), Env::new(true,1.));
+    settle(&mut rt);
+    capture_surface(&mut rt, "bot-tags", 980, 650);
+    assert!(find(&rt,"messaged/ask").unwrap()[1] < find(&rt,"received/answer").unwrap()[1]);
+    press(&mut rt,"received/answer");
+    settle(&mut rt);
+    assert!(rt.state.expanded_messages.contains("received/answer"));
+    assert!(!rt.state.expanded_messages.contains("messaged/ask"));
+    press(&mut rt, "received/answer");
+    settle(&mut rt);
+    let [x, y, _, h] = rt.elements().into_iter().find(|e|
+        e.text.as_deref().is_some_and(|text| text.starts_with("Field Notes verified"))).unwrap().rect;
+    rt.pointer_move(x + 12., y + h / 2.);
+    rt.pointer_down(x + 12., y + h / 2.);
+    rt.pointer_up(x + 12., y + h / 2.);
+    settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Project("project".into()));
+}

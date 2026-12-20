@@ -422,6 +422,19 @@ export class StateProjector {
   // delivery and its reply share a message ID even across retries and restarts.
   private projectHandoffs(page: MessageRow[]) {
     const work = page.filter(row => row.role === "user" && row.work_id).map(row => row.work_id);
+    // Attach returns to Tot's first answer for that delivery, even when the
+    // original request is on an older history page.
+    const incoming = new Map<string, { source: string; senders: Set<string> }>();
+    for (const row of page) {
+      const id = row.work_id;
+      if (row.role !== "assistant" || !id?.startsWith("persona-message-") || incoming.has(id)) continue;
+      const delivery = this.store.get<string>(`persona-tot-delivery:${id}`);
+      if (!delivery || id !== `persona-message-${delivery}`) continue;
+      const note = this.store.get<import("./chat/persona-tot-messages.ts").PersonaTotMessage>(`persona-tot-message:${delivery}`);
+      if (!note?.sourceWorkId || !note.projectResults?.length || note.phase !== "sent") continue;
+      incoming.set(id, { source: note.sourceWorkId, senders: new Set(note.projectResults.map(r => r.personaId)) });
+      if (!work.includes(note.sourceWorkId)) work.push(note.sourceWorkId);
+    }
     const groups = new Map<string, { id: string; name: string; threadId: string; request?: string; reply?: string }[]>();
     if (!work.length) return groups;
     const rows = this.store.statement(`
@@ -445,6 +458,10 @@ export class StateProjector {
         ...(typeof row.request === "string" ? { request: row.request } : {}),
         ...(typeof row.reply === "string" && row.reply ? { reply: row.reply } : {}) });
       groups.set(row.work, group);
+    }
+    for (const [id, { source, senders }] of incoming) {
+      const replies = groups.get(source)?.filter(bot => bot.reply && senders.has(bot.id));
+      if (replies?.length) groups.set(id, replies);
     }
     return groups;
   }
@@ -483,9 +500,10 @@ export class StateProjector {
         : null;
     store.preloadMessages(page);
     const handoffs = this.projectHandoffs(page);
-    const messages = page.map(({ position, ...row }) => ({
+    const messages = page.map(({ position, ...row }, index) => ({
       ...this.message(row, store),
-      ...(row.role === "user" && row.work_id && handoffs.has(row.work_id)
+      ...(row.work_id && handoffs.has(row.work_id) && (row.role === "user" ||
+          (row.role === "assistant" && row.work_id.startsWith("persona-message-") && page[index - 1]?.work_id !== row.work_id))
         ? { projectHandoffs: handoffs.get(row.work_id) } : {}),
       position: position as number | null,
     }));

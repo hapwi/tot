@@ -285,16 +285,18 @@ fn handoff_toggle(s: &State, key: String, button: El, c: &Colors) -> El {
 
 fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
     let exchanges = &message.project_handoffs;
-    let key = format!("messaged/{id}");
-    let mut summary = row().child(label("Messaged", META, c.secondary));
+    let incoming = message.role == "assistant";
+    let direction = if incoming { "Message from" } else { "Messaged" };
+    let key = format!("{}/{id}", if incoming { "received" } else { "messaged" });
+    let mut summary = row().child(label(direction, META, c.secondary));
     for bot in exchanges.iter().take(3) {
         summary = summary.child(project_mark(s, &bot.id, &bot.name, 17., c).help(bot.name.clone()));
     }
     let title = if exchanges.len() == 1 { exchanges[0].name.clone() }
         else { format!("{} projects", exchanges.len()) };
     let mut body = col().key(format!("exchanges/{id}")).w_full().items_center().gap(4.)
-        .child(handoff_toggle(s, key.clone(), summary.label(format!("Messaged {title}"))
-            .child(label(&title, META, c.secondary).shrink().min_w(0.).max_lines(1)), c));
+        .child(handoff_toggle(s, key.clone(), summary.label(format!("{direction} {title}"))
+            .child(label(&title, SECTION, c.secondary).shrink().min_w(0.).max_lines(1)), c));
     if !s.expanded_messages.contains(&key) { return body; }
     let mut list = col().w_full().max_w(490.).padding(5.).gap(2.);
     for bot in exchanges {
@@ -333,6 +335,11 @@ fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, 
     body
 }
 
+fn bot_page(s: &State, id: &str) -> Option<Page> {
+    let bot = composer_commands::Recipient::lookup(&s.catalog, id)?;
+    Some(if bot.project { Page::Project(bot.id) } else { Page::Persona { id: bot.id, thread: None } })
+}
+
 fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, project: Option<&Channel>,
     entry: &str, width: f32, c: &Colors) -> El {
     use crate::transcript::SenderIdentity;
@@ -355,10 +362,18 @@ fn handoff_sender(s: &State, message: &crate::transcript::Message, name: &str, p
     };
     let mut heading = row().key(format!("{entry}/sender-heading")).max_w(width).gap(6.).items_center().role("group")
         .label(kind.map_or_else(|| format!("Message from {name}"), |kind| format!("Message from {name} · {kind}")))
+        .child(label("Message from", META, c.muted))
         .child(avatar.key(format!("{entry}/sender-avatar")))
         .child(label(name, SECTION, c.secondary).min_w(0.).max_lines(1).key(format!("{entry}/sender")));
-    if let Some(kind) = kind {
-        heading = heading.child(label(kind, META, c.muted));
+    let target = match message.sender_identity() {
+        Some(SenderIdentity::Main { .. }) => Some(Page::Main),
+        Some(SenderIdentity::ProjectBot { id, .. } | SenderIdentity::Persona { id, .. }) =>
+            bot_page(s, id),
+        _ => None,
+    };
+    if let Some(page) = target {
+        heading = heading.role("button").cursor(Cursor::Pointer).focusable(true).press_on_return()
+            .on_press(move |s: &mut State| s.open(page.clone()));
     }
     heading
 }
@@ -3807,6 +3822,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
+    let mut participants = Vec::new();
     while let Some((index, message)) = entries.next() {
         while outgoing_slots.peek().is_some_and(|(slot, _)| *slot <= index) {
             transcript = render_outgoing(transcript, outgoing_slots.next().unwrap().1);
@@ -3879,6 +3895,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
+        if mine || !message.project_handoffs.is_empty() || handoff {
+            participants.clear();
+            participants.extend(message.project_handoffs.iter().map(|bot| (bot.name.clone(), bot.id.clone())));
+            if let Some((id, _)) = message.addressed_recipient()
+                && let Some(bot) = composer_commands::Recipient::lookup(&s.catalog, &id) {
+                participants.push((bot.name, bot.id));
+            }
+            if let Some(crate::transcript::SenderIdentity::ProjectBot { id, name }
+                | crate::transcript::SenderIdentity::Persona { id, name }) = message.sender_identity() {
+                participants.push((name.clone(), id.clone()));
+            }
+        }
+        if main_assistant && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
+            transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
+                .fold_glide(RAIL_MOTION).fold_feather(0.));
+        }
         if mine {
             latest_user_run = message.run_id.as_deref();
             user_runs.extend(latest_user_run);
@@ -3966,7 +3998,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 let shown = overview.map_or(paced_body, |(_, _, body)| body);
                 let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
                 let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys {
-                    entry: &entry, palette: &palette.id, verified_merges, live_prs,
+                    entry: &entry, palette: &palette.id, verified_merges, live_prs, participants: &participants,
                 }, message, streaming);
                 if overview.is_none() && main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
@@ -3975,10 +4007,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             id: id.to_owned(), name: speaker.to_owned(), project: id.starts_with("project-bot-"),
                         });
                         let role = if to.project { "Project" } else { "Persona" };
-                        heading = heading.role("group").label(format!("{} · {role}", to.name))
-                            .child(recipient_mark(s, &to, 20., &c).key(format!("{entry}/avatar")))
-                            .child(label(speaker, LABEL, c.text))
-                            .child(label(role, META, c.muted));
+                        heading = heading.role("group").label(format!("Message from {} · {role}", to.name))
+                            .child(label("Message from", META, c.muted))
+                            .child(recipient_mark(s, &to, 17., &c).key(format!("{entry}/avatar")))
+                            .child(label(speaker, SECTION, c.secondary).shrink().min_w(0.).max_lines(1));
+                        if let Some(page) = bot_page(s, id) {
+                            heading = heading.role("button").focusable(true).press_on_return()
+                                .cursor(Cursor::Pointer).on_press(move |s: &mut State| s.open(page.clone()));
+                        }
                     } else {
                         heading = heading.child(mark(s, None, 20., &c)).child(label(speaker, LABEL, c.text));
                     }
@@ -4071,7 +4107,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             rune::memo::memo(
                 &entry,
                 (
-                    (&s.page, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
+                    (&s.page, &participants, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
                     (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
                     (found, expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges, live_prs.version()),
                 ),
