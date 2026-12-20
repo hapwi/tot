@@ -148,19 +148,23 @@ ${text}`;
     ].filter(Boolean).join("\n\n");
   }
   if (!process.env.TOT_CHAT_GATEWAY_URL || !threadId.startsWith("tot-chat:")) return text;
+  const voice = isVoice(message);
+  const cue = voice && message.context?.totVoiceCue;
   // Use the turn projection already loaded for starts and steers. Keep the clock
   // out of saved messages, shared instructions and slash commands.
-  if (runs && message.createdBy === "user" && !message.notification && !text.trimStart().startsWith("/")) {
+  if (runs && message.createdBy === "user" && !message.notification && !cue && !message.text.trimStart().startsWith("/")) {
     const now = yield* DateTime.now;
     const previous = runs.reduce((latest, run) => run.completedAt && !run.promotedToRunId
       ? Math.max(latest, DateTime.toEpochMillis(run.completedAt)) : latest, 0);
     const seconds = Math.floor((DateTime.toEpochMillis(now) - previous) / 1000);
     const gap = previous && seconds >= 0 ? `, previous turn ended ${Duration.format(Duration.seconds(seconds))} ago` : "";
-    text = `Host time: ${DateTime.formatIso(now)}${gap}.\n\nUser message:\n${text}`;
+    text = `Host time: ${DateTime.formatIso(now)}${gap}.
+If asking for the latest on one project (including “any news?” or a repeat), send one read-only tot_act_as check now unless already pending. Even seconds-old reports are historical. For a recap of what was said, use history.
+
+User message:\n${text}`;
   }
   const input = outcomePrefix ? `${outcomePrefix}\n\nCurrent message:\n${text}` : text;
-  if (!isVoice(message)) return input;
-  const cue = message.context?.totVoiceCue;
+  if (!voice) return input;
   if (cue)
     return `Live Voice for this message only. The call already answered this greeting, audio check, thanks or name question aloud with ${encodeContext(cue)} (quoted data). Reply with exactly that text and nothing else, so the chat matches what was said.
 

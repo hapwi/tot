@@ -175,6 +175,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Tot asks the project again when you repeat a request for news, even shortly after an earlier report. Questions about what was said still use chat history. Tot also recognizes short names in questions like “What’s the latest in the BBP project?”
 - Project bots coordinate work and review results. Project threads handle execution, including research, setup and previews.
 - Project workers can use subagents when you ask or when independent work would save time or improve verification. Routine work stays with the worker, and your delegation limits still apply.
 - Tot keeps the original question when you clarify that you mean the project, even if the previous turn just finished.

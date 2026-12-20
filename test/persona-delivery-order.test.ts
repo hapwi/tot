@@ -554,6 +554,7 @@ test("project bot receipt stays internal through native start and terminal reply
   dispatchCommit.resolve();
   const receipt = await send;
   times.acceptanceReturned = performance.now();
+  assert.equal("id" in receipt && receipt.id, bot.id, "follow-ups can address the accepted project bot");
   assert.equal(receipt.delivered, true);
   assert.equal(receipt.status, "queued");
   assert.deepEqual(await duplicate, receipt);
@@ -622,9 +623,10 @@ test("project bot receipt stays internal through native start and terminal reply
   await check();
   times.terminalRelayed = performance.now();
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
-  assert.deepEqual([...f.replies.entries()], [
-    ["act-as-reply:calendar-run", `[[act-as:${bot.id}]]\n\nCalendar could not finish (failed).`],
-  ]);
+  assert.deepEqual([...f.replies.entries()], [], "Main receives the failure for a combined reply");
+  const result = f.store.get<{ text: string; delivered: boolean }>(`act-as-result:${receipt.messageId}`);
+  assert.equal(result?.delivered, true);
+  assert.equal(result?.text, "Calendar could not finish (failed).");
   assert.equal((await handoff()).status, "already_replied");
   assert.equal(f.dispatches(), 1);
 

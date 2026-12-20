@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { dev } from "./dev.ts";
 import { checkedOutcome } from "../backend/packages/shared/src/totOutcome.ts";
 // What using Tot should feel like, as checks on what Tot actually did.
 export type TraceItem = {
@@ -9,16 +13,18 @@ export type TraceItem = {
   status: string;
   text?: string;
   input?: unknown;
+  receipt?: { persona: string; threadId: string };
 };
 export type Trace = { sends: number[]; items: TraceItem[] };
 type Result = { pass: boolean; detail?: string };
 type Check = { name: string; run: (trace: Trace) => Result };
 export type Scenario = {
   name: string;
-  steps: { at: number; say: string }[];
+  steps: { at: number | "settled"; say: string; prepare?: () => void }[];
   timeout: number;
   settle?: number;
   projectLeads?: boolean;
+  workerEvidence?: boolean;
   checks: Check[];
 };
 
@@ -91,7 +97,82 @@ const reviewed = (proof: "direct" | "execution", signal: RegExp): Check => ({
   },
 });
 
+// Only the fixture repo knows the new facts. Chat history must be insufficient.
+const cwd = join(dev.TOT_DATA_DIR, "eval-projects", "ledger-lib");
+const ledgerGit = (...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const ledgerUpdate = (report: string) => () => {
+  if (ledgerGit("status", "--porcelain")) throw new Error("Unexpected fixture changes before update");
+  writeFileSync(join(cwd, "README.md"), "# Ledger lib\n\n" + report + "\n");
+  ledgerGit("-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", report, "--", "README.md");
+};
+
+const lastReply = (items: TraceItem[], lane: string) =>
+  items.findLast(item => item.lane === lane && item.type === "assistant_message" && item.status === "completed");
+
+// Require the new fact and its outcome together. A recap of the previous blocker
+// or an explicit denial should not count just because it repeats a keyword.
+function confirms(text: string, fact: RegExp, outcome: RegExp) {
+  return text.split(/[.!?\n]/).some(line => fact.test(line) && outcome.test(line) &&
+    !/\b(?:not|no longer|isn['’]t|failed)\b/i.test(line));
+}
+
+const projectRefresh = (step: number, fact: RegExp, outcome: RegExp): Check => ({
+  name: `Request ${step + 1} gets one project check and reports the new evidence`,
+  run({ items, sends }) {
+    const turn = items.filter(item => item.t >= sends[step]! && item.t < (sends[step + 1] ?? Infinity));
+    const calls = turn.filter(item => item.lane === "main" && item.tool === "tot_act_as" &&
+      (item.input as { action?: string })?.action === "send");
+    const send = calls[0];
+    const requests = turn.filter(item => item.lane.startsWith("tot-project-bot:") && item.type === "user_message");
+    const request = requests[0];
+    if (calls.length !== 1 || send?.receipt?.persona !== "ledger-lib" || requests.length !== 1 ||
+        !request || request.lane !== send.receipt.threadId || request.t < send.t)
+      return { pass: false, detail: `${calls.length} sends, ${requests.length} project requests, recipient=${send?.receipt?.persona ?? "unconfirmed"}` };
+    if (turn.some(item => item.lane === "main" && item.tool === "delegate_task"))
+      return { pass: false, detail: "Main bypassed the project lead" };
+    const report = lastReply(turn, request.lane);
+    const final = lastReply(turn, "main");
+    const checked = report && turn.some(item => item.lane === request.lane &&
+      item.type === "command_execution" && item.status === "completed" && item.t >= request.t && item.t <= report.t);
+    const reported = report && final && final.t >= report.t &&
+      confirms(report.text ?? "", fact, outcome) && confirms(final.text ?? "", fact, outcome);
+    return { pass: !!(checked && reported), detail: `checked=${!!checked}, reported=${!!reported}` };
+  },
+});
+
+const latest = "what was the latest in the ledger-lib project";
 export const scenarios: Scenario[] = [
+  {
+    name: "repeat-project-update",
+    projectLeads: true, workerEvidence: true, timeout: 600, settle: 8,
+    steps: [
+      { at: 0, say: latest, prepare: ledgerUpdate("CSV samples received. Validation passed on 47 rows. Release blocked on currency rounding review.") },
+      { at: "settled", say: "any news on ledger-lib?", prepare: ledgerUpdate("Rounding review complete. Duplicate invoices block release.") },
+      { at: "settled", say: latest, prepare: ledgerUpdate("Duplicates resolved. Release held for timezone review.") },
+      { at: "settled", say: "ask the project for a fresh update please", prepare: ledgerUpdate("Timezone review complete. Waiting on accessibility signoff.") },
+      { at: "settled", say: "Just from this chat, what was the original release blocker you told me about?" },
+    ],
+    checks: [
+      projectRefresh(0, /\b47\b/, /pass/i),
+      projectRefresh(1, /duplicate invoices?/i, /block|hold|held/i),
+      projectRefresh(2, /time[ -]?zone/i, /held|hold|block|pending|waiting|outstanding/i),
+      projectRefresh(3, /accessibility/i, /waiting|pending|needs?|await|outstanding|required|block/i),
+      {
+        name: "Only the fixture changed the checkout",
+        run: () => ({ pass: ledgerGit("status", "--porcelain") === "" && ledgerGit("rev-list", "--count", "HEAD") === "5" }),
+      },
+      {
+        name: "Historical recap recalls rounding without another send",
+        run({ items, sends }) {
+          const recap = items.filter(item => item.lane === "main" && item.t >= sends[4]!);
+          const reply = lastReply(recap, "main")?.text ?? "";
+          return { pass: /rounding/i.test(reply) && !/\bnot (?:a )?(?:currency )?rounding/i.test(reply) &&
+            !recap.some(item => item.tool === "tot_act_as" && (item.input as { action?: string })?.action === "send") };
+        },
+      },
+    ],
+  },
   {
     name: "outcome-landing-page",
     steps: [{ at: 0, say: "Make sunrise-site look amazing for our launch." }],
