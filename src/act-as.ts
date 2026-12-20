@@ -118,7 +118,7 @@ export const actAsTools = [
         evidence: {
           type: "string",
           description:
-            "Omit for a single clearly named or selected project send. Tot carries the verified request. For other sends and deletes, quote a short contiguous excerpt of the current user message. Optional for save. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
+            "Omit only if the current message names one project or it is selected. For “the project” inferred from history, use the earlier receipt’s id and quote the new request in evidence. For other sends and deletes, quote a short contiguous excerpt of the current user message. Optional for save. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
         },
         userEvidence: {
           type: "array", items: { ...string, minLength: 1, maxLength: 1000 }, maxItems: 4,
@@ -661,7 +661,8 @@ export class ActAs {
           };
         });
       if (mainHandoff) return delivery.then(receipt => isRecord(receipt) && receipt.delivered === true ? {
-        ...receipt, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
+        ...receipt, id: persona.id,
+        note: "Project results will return to Tot for a combined reply. Skip dispatch announcements. For a later request that implies this project without naming it, send with this id and evidence quoting that new request.",
       } : receipt);
       return delivery;
     }
