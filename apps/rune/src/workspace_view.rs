@@ -913,7 +913,9 @@ fn feed_entry(s: &State, key: &str, c: &Colors, mut head: El, details: Option<El
         .fold_glide(RAIL_MOTION).fold_feather(0.);
     if let Some(detail) = details {
         let target = format!("entry-{key}");
-        let scope = if s.preview_demo { "sample-scroll" } else { "worker-scroll" };
+        let scope = if !s.preview_demo { "worker-scroll" }
+            else if key.parse().ok().is_some_and(|i| demo_state(s, i).1 == "Finished") { "finished-scroll" }
+            else { "sample-scroll" };
         entry = entry.child(rail_selected(head, c))
             .child(col().key(format!("details-{key}")).w_full().px(6.).pb(5.)
                 .transition(rune::Transition::offset(0., -32.))
@@ -930,7 +932,9 @@ fn feed_entry(s: &State, key: &str, c: &Colors, mut head: El, details: Option<El
 fn demo_state(s: &State, i: usize) -> (usize, &'static str) {
     let job = &DEMO_JOBS[i];
     if let Some(&(phase, status)) = s.demo_overrides.get(&i) { return (phase, status); }
-    let phase = if job.hold.is_some() { job.phase } else { (job.phase + (s.preview_step + i % 2) / 2) % 4 };
+    let phase = if job.hold.is_some() { job.phase } else {
+        (job.phase + (s.preview_step + i % 2) / 2).min(if i == 0 || i == 3 { 2 } else { 3 })
+    };
     (phase, job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" }))
 }
 
@@ -1001,6 +1005,16 @@ fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
         .child(menu.absolute(point.x.min(size.0 - 184.), point.y.min(size.1 - 116.))))
 }
 
+fn feed_rank(state: &str) -> u8 {
+    match state {
+        "Needs you" | "Needs your response" | "Approval needed" | "Waiting" => 0,
+        "Working" | "Starting" => 1,
+        "Queued" => 2,
+        "Finished" => 4,
+        _ => 3,
+    }
+}
+
 fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
     let demo = s.preview_demo;
     let mut live = Vec::new();
@@ -1011,13 +1025,25 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             }
         }
     }
-    let count = if demo { DEMO_JOBS.len() } else { live.len() };
+    live.sort_by_key(|(p, w, state)| (feed_rank(state), &p.name, &w.thread_id));
+    let mut samples: Vec<_> = DEMO_JOBS.iter().enumerate().collect();
+    samples.sort_by_key(|(i, _)| feed_rank(demo_state(s, *i).1));
+    let mut history: Vec<_> = s.catalog.project_bots.iter().filter(|_| !demo).flat_map(|project| {
+        project.settled_workers().iter().filter(move |past|
+            !project.workers.iter().any(|w| w.thread_id == past.thread_id)
+        ).map(move |past| (project, past))
+    }).collect();
+    history.sort_by_key(|(p, _)| &p.name);
+    let finished = if demo { samples.iter().filter(|(i, _)| demo_state(s, *i).1 == "Finished").count() }
+        else { history.len() };
+    let count = if demo { samples.len() - finished } else { live.len() };
     let tab = |name: &'static str, target| {
         let selected = target == demo;
         let button = row().key(format!("feed-{name}")).h(23.).px(9.).items_center().radius(6.)
             .role("button").label(name).focusable(true).cursor(Cursor::Pointer).hover_fill(c.hover)
             .on_press(move |s: &mut State| {
                 s.preview_demo = target;
+                s.finished_open = false;
                 s.preview_event = None;
                 s.preview_next = 0.;
             })
@@ -1031,8 +1057,11 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
         .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
     let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full().growth(rune::GrowthSpec::default());
     let body = col().w_full().grow(1.).min_h(0.).child(header);
+    let mut past = col().key("finished-entries").w_full().growth(rune::GrowthSpec::default());
+    let expanded_history = s.finished_open && finished > 0;
+    let mut empty_state = None;
     if demo {
-        for (i, job) in DEMO_JOBS.iter().enumerate() {
+        for (i, job) in samples {
             let key = i.to_string();
             let (phase, status) = demo_state(s, i);
             let caption = if status == "Working" { ["Starting", "Working", "Verifying"][phase] } else { status };
@@ -1053,7 +1082,9 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             });
             let head = feed_row(s, c, row(), job.title, job.project, status, caption, i % 2 == 0);
             let actions = if expanded { demo_actions(s, c, i) } else { vec![] };
-            items = items.child(feed_entry(s, &key, c, head, detail, actions));
+            let entry = feed_entry(s, &key, c, head, detail, actions);
+            if status == "Finished" { past = past.child(entry); }
+            else { items = items.child(entry); }
         }
     } else {
         if count == 0 {
@@ -1067,7 +1098,7 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             if height >= 510. { empty = empty.child(icon).child(el().h(3.)); }
             empty = empty.child(label(title, NAV, c.text));
             if height >= 470. { empty = empty.child(label(hint, META, c.secondary)); }
-            return body.child(list_well(empty, c, 13.));
+            empty_state = Some(empty);
         }
         for (project, worker, status) in live {
             let key = worker_key(worker);
@@ -1088,12 +1119,40 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let caption = if Colors::needs_attention(status) { "Needs you" } else { status };
             let head = feed_row(s, c, row(), &title, &project.name, status, caption, false);
             let actions = if expanded { worker_actions(s, c, project, worker, status) } else { vec![] };
-            items = items.child(feed_entry(s, &key, c, head, detail, actions));
+            let entry = feed_entry(s, &key, c, head, detail, actions);
+            if status == "Finished" { past = past.child(entry); }
+            else { items = items.child(entry); }
         }
     }
-    let list = col().key(if demo { "sample-scroll" } else { "worker-scroll" }).w_full()
-        .grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(items);
-    body.child(list_well(col().w_full().grow(1.).min_h(0.).padding(5.).child(list), c, 13.))
+    let mut well_body = col().w_full().grow(1.).min_h(0.).padding(5.);
+    if let Some(empty) = empty_state {
+        if !expanded_history { well_body = well_body.child(empty); }
+    } else {
+        well_body = well_body.child(col().key(if demo { "sample-scroll" } else { "worker-scroll" })
+            .w_full().h(0.).grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(items));
+    }
+    if finished > 0 {
+        well_body = well_body.child(team_disclosure(s, c, "Finished", finished, expanded_history)
+            .key("feed-finished").min_h(34.)
+            .on_press(|s: &mut State| {
+                s.finished_open = !s.finished_open;
+                s.preview_event = None;
+            }));
+        if expanded_history {
+            if !demo {
+                for (project, worker) in history {
+                    let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+                    let status = worker.status_label();
+                    let item = row().key(format!("finished-{}", worker.thread_id))
+                        .on_press(move |s: &mut State| s.open(page.clone()));
+                    past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name, status, status, false));
+                }
+            }
+            well_body = well_body.child(col().key("finished-scroll").w_full().h(0.).min_h(0.).grow(1.)
+                .scroll(ScrollSpec { stick_bottom: false }).child(past));
+        }
+    }
+    body.child(list_well(well_body, c, 13.))
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {

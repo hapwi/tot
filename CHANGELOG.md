@@ -5,6 +5,10 @@ Candidate: 2.30.2
 
 ### Added
 
+- Tot Dev groups finished worker threads across projects under **Finished** in Activity. Work that needs your attention appears first.
+
+- The Extensions popover separates the Chrome Web Store button from the Manage extensions row.
+
 - The model picker stays open while you adjust models and options. Click outside or press Escape to dismiss it. Access controls are no longer in the picker.
 
 - New Tot setups start with Full access for chat and inherited project work. Changing models keeps your saved access choice.

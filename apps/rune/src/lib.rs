@@ -307,6 +307,7 @@ struct State {
     preview_step: usize,
     preview_next: f64,
     preview_demo: bool,
+    finished_open: bool,
     preview_event: Option<String>,
     feed_menu: Option<(String, rune::PointerPress)>,
     demo_overrides: std::collections::HashMap<usize, (usize, &'static str)>,
@@ -729,8 +730,32 @@ impl State {
             Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
             _ => None,
         };
+        // A host returns finished workers for the requested project only. Refresh other
+        // histories when their worker inventory or project activity changes.
+        let history = (!self.embedded && development_directory().is_some()).then(|| {
+            self.catalog.project_bots.iter().map(|p| {
+                (p.id.clone(), (p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
+                    p.workers.iter().map(|w| w.thread_id.clone()).collect::<Vec<_>>()))
+            }).collect::<std::collections::HashMap<_, _>>()
+        });
         self.refresh.request(move || {
-            let catalog = host.catalog(false, settled_project.as_deref())?;
+            let mut catalog = host.catalog(false, settled_project.as_deref())?;
+            if let Some(history) = history && catalog.activity_workers_current == Some(true) {
+                for project in &mut catalog.project_bots {
+                    if project.settled_workers.is_some() || project.thread_id.is_none() { continue; }
+                    if history.get(&project.id).is_some_and(|(root, activity, loaded, ids)| {
+                        *loaded && *activity == project.last_activity_at_ms && root == &project.thread_id &&
+                            ids.iter().all(|id| project.workers.iter().any(|w| &w.thread_id == id))
+                    }) { continue; }
+                    if let Ok(snapshot) = host.catalog(false, Some(&project.id))
+                        && snapshot.environment_id == catalog.environment_id
+                        && let Some(found) = snapshot.project_bots.into_iter().find(|p|
+                            p.id == project.id && p.thread_id == project.thread_id && p.project_id == project.project_id)
+                    {
+                        project.settled_workers = found.settled_workers;
+                    }
+                }
+            }
             if let Some(cache) = cache
                 && let Ok(text) = serde_json::to_string(&catalog)
             {
@@ -2999,11 +3024,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.is_waiting_for_pairing() {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
-    if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none()
+    if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()
         && development_directory().is_some() {
         if now >= s.preview_next {
             if s.preview_next > 0. {
-                s.preview_step = (s.preview_step + 1) % 8;
+                s.preview_step = (s.preview_step + 1).min(8);
                 for (phase, status) in s.demo_overrides.values_mut() {
                     if *status == "Working" {
                         *phase += 1;
@@ -3291,6 +3316,7 @@ impl State {
             away_from_latest: false,
             preview_step: 0,
             preview_next: 0.,
+            finished_open: false,
             preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
             preview_event: None,
             feed_menu: None,
