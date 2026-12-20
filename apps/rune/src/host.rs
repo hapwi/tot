@@ -161,6 +161,7 @@ pub struct Worker {
     pub thread_id: String,
     pub title: String,
     pub job: Option<ProjectJob>,
+    pub preview: Option<String>,
     #[serde(flatten)]
     pub run: Run,
 }
@@ -350,6 +351,7 @@ impl Channel {
                     thread_id: id.clone(),
                     title: title.clone(),
                     job: None,
+                    preview: None,
                     run: run.clone(),
                 };
                 if let Some(existing) = self.workers.iter_mut().find(|w| w.thread_id == *id) {
@@ -364,6 +366,7 @@ impl Channel {
                         worker.run.active_subagent_count = existing.run.active_subagent_count;
                     }
                     worker.job = existing.job.clone();
+                    worker.preview = existing.preview.clone();
                     *existing = worker;
                 } else {
                     self.workers.push(worker);

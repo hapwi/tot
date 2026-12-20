@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Activity rows show the project icon and a preview of the worker’s latest visible reply.
+
 - When Tot hands off a request, routine project progress stays in the project thread and the result appears in Main.
 
 - Expanded Activity rows show elapsed time beside the worker model, including while you are in another chat.

@@ -875,22 +875,26 @@ fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
     activity::status_slot(&s.activity, status, 17., 22., c)
 }
 
-fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, status: &str, caption: &str, orbit: bool) -> El {
-    let color = match status {
-        "Finished" => c.working,
-        "Needs you" | "Approval needed" | "Needs your response" => Color { r: 0.96, g: 0.73, b: 0.41, a: 1. },
-        _ => c.secondary,
-    };
-    item.w_full().h(56.).items_center().px(9.).gap(10.).radius(9.).hover_fill(c.hover)
+fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
+    preview: &str, orbit: bool, expanded: bool) -> El {
+    let summary = if Colors::needs_attention(status) || status == "Needs you" {
+        Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
+    } else { c.secondary };
+    let heading = row().w_full().items_center().gap(7.)
+        .child(project_icon.help(project.to_owned()))
+        .child(label(title, NAV, c.text).grow(1.).min_w(0.).wrap_anywhere()
+            .max_lines(if expanded { 3 } else { 1 }))
+        .child(feed_icon(s, c, status, orbit));
+    let mut body = col().w_full().gap(4.).child(heading);
+    if !preview.is_empty() {
+        body = body.child(label(preview, META, summary).w_full().wrap_anywhere()
+            .max_lines(if expanded { 3 } else { 1 }));
+    }
+    item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.).hover_fill(c.hover)
         .role("button").focusable(true).cursor(Cursor::Pointer)
-        .label(format!("{title} · {project} · {caption}"))
-        .child(col().grow(1.).min_w(0.).gap(3.)
-            .child(label(title, NAV, c.text).max_lines(1))
-            .child(row().items_center().gap(5.)
-                .child(label(project, META, c.secondary).min_w(0.).shrink().max_lines(1))
-                .child(label("·", META, c.muted))
-                .child(label(caption, META, color).max_lines(1))))
-        .child(feed_icon(s, c, status, orbit))
+        .label(format!("{project} · {title} · {status} · {preview}"))
+        .help(project.to_owned())
+        .child(body)
 }
 
 fn feed_toggle(s: &mut State, key: &str) {
@@ -1071,7 +1075,7 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
         for (i, job) in samples {
             let key = i.to_string();
             let (phase, status) = demo_state(s, i);
-            let caption = if status == "Working" { ["Starting", "Working", "Verifying"][phase] } else { status };
+            let caption = if status == "Finished" { status } else { job.steps[phase.min(2)] };
             let expanded = s.preview_event.as_ref() == Some(&key);
             let detail = expanded.then(|| {
                 const BRANCHES: rune::Icon = rune::Icon {
@@ -1087,7 +1091,8 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                 }
                 steps
             });
-            let head = feed_row(s, c, row(), job.title, job.project, status, caption, i % 2 == 0);
+            let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, 20., c),
+                status, caption, i % 2 == 0, expanded);
             let actions = if expanded { demo_actions(s, c, i) } else { vec![] };
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1111,11 +1116,12 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             let key = worker_key(worker);
             let expanded = s.preview_event.as_ref() == Some(&key);
             let title = worker.task_title();
+            let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
+            let update = worker.preview.as_deref().filter(distinct);
+            let job = worker.job.as_ref().map(|j| j.title.as_str()).filter(distinct);
+            let preview = update.or(job).unwrap_or(&project.name);
             let detail = expanded.then(|| {
                 let mut lines = col().w_full().px(10.).pb(10.).gap(7.);
-                if let Some(job) = &worker.job && !job.title.trim().is_empty() && job.title.trim() != title.trim() {
-                    lines = lines.child(label(&job.title, META, c.secondary).wrap_anywhere());
-                }
                 let mut meta = row().w_full().items_center().gap(6.).child(agent_line(s, worker, c));
                 if let Some(reasoning) = &worker.run.reasoning_label {
                     meta = meta.child(label(reasoning, META, c.secondary).max_lines(1));
@@ -1127,8 +1133,8 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                 if let Some(error) = &s.worker_action_error { lines = lines.child(label(error, META, c.error).wrap()); }
                 lines
             });
-            let caption = if Colors::needs_attention(status) { "Needs you" } else { status };
-            let head = feed_row(s, c, row(), &title, &project.name, status, caption, false);
+            let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), 20., c),
+                status, preview, false, expanded);
             let actions = if expanded { worker_actions(s, c, project, worker, status) } else { vec![] };
             let entry = feed_entry(s, &key, c, head, detail, actions);
             if status == "Finished" { past = past.child(entry); }
@@ -1156,7 +1162,8 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
                     let status = worker.status_label();
                     let item = row().key(format!("finished-{}", worker.thread_id))
                         .on_press(move |s: &mut State| s.open(page.clone()));
-                    past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name, status, status, false));
+                    past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
+                        mark(s, Some(project), 20., c), status, status, false, false));
                 }
             }
             well_body = well_body.child(col().key("finished-scroll").w_full().h(0.).min_h(0.).grow(1.)

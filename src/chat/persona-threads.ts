@@ -146,6 +146,7 @@ type LiveProjectWorker = Pick<WorkspaceWorker["run"], "attention" | "heldQueueCo
   threadId: string;
   parentThreadId: string;
   activeSubagentCount?: number;
+  preview?: string;
   title: string;
   model?: string;
   status: string;
@@ -1629,7 +1630,11 @@ export class PersonaThreads {
     if (status === "closed" || (!ACTIVE.includes(status) && !attention && !paused && !snooze)) return;
     const owner = ownerOf(parentThreadId);
     if (!owner?.projectBot || owner.projectId !== thread.projectId) return;
+    const latest = thread.latestVisibleMessage;
+    const preview = latest?.role === "assistant"
+      ? latest.text.trim().replace(/\s+/gu, " ").slice(0, 240) : "";
     return {
+      ...(preview ? { preview } : {}),
       threadId: thread.id,
       parentThreadId,
       title: thread.title || "Worker thread",

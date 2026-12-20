@@ -1340,13 +1340,20 @@ test("composer worker evidence is scoped to live owned runs and cleared on recon
     lineage: { relationshipToParent: "subagent", parentThreadId },
   });
   assert.equal(f.threads.composerWorkers(coordinator), null);
-  const running = child("running", root);
+  const running = { ...child("running", root),
+    latestVisibleMessage: { role: "assistant", text: "Checking\n the README." } };
   const direct = child("research", coordinator);
   streams[0]!.emit({ kind: "snapshot", snapshot: { threads: [
     running, direct, child("nested", "running"), child("queued", root, "queued"),
     child("waiting", root, "waiting"), child("unconfirmed", root, "running", "calendar", null),
     child("wrong-project", root, "running", "shop"), child("other", "unregistered"),
   ] } });
+  const preview = () => f.threads.activitySnapshot().live?.find(w => w.threadId === "running")?.preview;
+  assert.equal(preview(), "Checking the README.");
+  streams[0]!.emit({ kind: "thread.updated", location: "active", thread: {
+    ...running, latestVisibleMessage: { role: "user", text: "Internal assignment" },
+  } });
+  assert.equal(preview(), undefined);
   assert.deepEqual(f.threads.composerWorkers(coordinator)?.map(({ threadId, rootThreadId }) => [threadId, rootThreadId]),
     [["running", root], ["research", coordinator], ["nested", root]]);
 
