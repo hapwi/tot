@@ -304,7 +304,9 @@ struct State {
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
-    preview_jobs_open: bool,
+    preview_step: usize,
+    preview_next: f64,
+    preview_paused: bool,
     preview_event: Option<usize>,
     show_flight_inspector: bool,
     show_personas: bool,
@@ -2994,6 +2996,18 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.is_waiting_for_pairing() {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
+    if !s.embedded && !s.rail_hidden && !s.preview_paused && s.preview_event.is_none()
+        && development_directory().is_some() {
+        if now >= s.preview_next {
+            if s.preview_next > 0. {
+                s.preview_step = (s.preview_step + 1) % 9;
+                if s.activity.motion_allowed(s.surfaces.motion_enabled()) { tx.animated(); }
+                changed = true;
+            }
+            s.preview_next = now + 3.6;
+        }
+        next_wake = next_wake.min(Duration::from_secs_f64(s.preview_next - now));
+    }
     tx.wake_after(next_wake);
     changed
 }
@@ -3267,7 +3281,9 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
-            preview_jobs_open: false,
+            preview_step: 0,
+            preview_next: 0.,
+            preview_paused: false,
             preview_event: None,
             show_flight_inspector: false,
             show_personas: false,

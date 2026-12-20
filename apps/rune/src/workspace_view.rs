@@ -833,75 +833,73 @@ fn home_trailing(s: &State, c: &Colors) -> El {
         .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
 }
 
-// Local design study for a fresh Tot Dev session. Never mix examples with real projects.
+// Simulated events are separate from the native project destinations.
 fn preview_activity(s: &State, c: &Colors) -> El {
-    use crate::hugeicons::{BOOK_OPEN, GLOBE, CHART_LINE};
+    const THREAD: rune::Icon = rune::Icon {
+        name: "preview-thread", view: 180.,
+        body: r#"<path d="M24 30H22Q10 30 10 42V138Q10 150 22 150H24 M10 78Q10 90 22 90H24" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/>"#,
+    };
+    let paused = s.preview_paused || s.preview_event.is_some();
+    let toggle = utility("preview-play", if paused { "Play simulation" } else { "Pause simulation" }, c)
+        .gap(6.).px(6.).min_h(26.)
+        .on_press(move |s: &mut State| {
+            s.preview_paused = !paused;
+            s.preview_event = None;
+            s.preview_next = 0.;
+        })
+        .child(label("Simulation", META, c.muted))
+        .child(glyph(if paused { &icons::PLAY } else { &icons::PAUSE }, 12., c.secondary));
+    let header = row().w_full().items_center().pl(10.).pr(4.).pt(13.).pb(5.)
+        .child(label("Latest activity", SECTION, c.secondary).grow(1.)).child(toggle);
+    let mut timeline = col().w_full().h(180.)
+        .child(glyph(&THREAD, 180., c.secondary.alpha(0.55)).absolute(0., 0.));
     let amber = Color { r: 0.96, g: 0.73, b: 0.41, a: 1. };
-    let blue = c.accent.mix(c.text, 0.36);
-    let mut body = col().w_full().min_h(0.).shrink().scroll(ScrollSpec { stick_bottom: false })
-        .child(row().items_center().px(11.).pt(19.).pb(9.)
-            .child(label("Latest activity", SECTION, c.secondary).grow(1.))
-            .child(glyph(&CHART_LINE, 15., c.muted).help("Sample activity")));
+    let blue = c.accent.mix(c.text, 0.38);
     let events = [
-        ("designs", "Two designs ready", "Juniper Notes · Needs you", "Now", "Choose an empty state for new notes."),
-        ("imports", "Import tests started", "Atlas · Running", "3m", "Checking duplicate rows and date formats."),
-        ("sync", "Sync fix started", "Juniper Notes · Running", "8m", "Investigating edits made while offline."),
+        ("designs", "Empty state", "Juniper Notes", ["Drawing two layouts", "Choose a layout", "Layout approved"]),
+        ("imports", "Import tests", "Atlas", ["Reading the fixtures", "Running 24 checks", "24 checks passed"]),
+        ("sync", "Offline sync", "Juniper Notes", ["Reproducing the bug", "Testing the fix", "Sync restored"]),
     ];
-    let mut timeline = col().w_full().padding(5.);
-    for (i, (key, title, project, time, detail)) in events.into_iter().enumerate() {
+    let mut detail = None;
+    for position in 0..3 {
+        let tick = (s.preview_step + 9 - position) % 9;
+        let i = tick % 3;
+        let phase = tick / 3;
+        let (key, title, project, steps) = events[i];
+        let (status, tint) = match (i, phase) {
+            (_, 2) => ("Done", c.working),
+            (0, 1) => ("Needs you", amber),
+            (_, 0) => ("Started", blue),
+            _ => ("Testing", blue),
+        };
         let selected = s.preview_event == Some(i);
-        let tint = if i == 0 { amber } else { blue };
-        let segment = |visible| el().size(1., 22.).fill(c.text.alpha(if visible { 0.23 } else { 0. }));
-        let track = col().items_center().w(14.).gap(4.)
-            .child(segment(i != 0))
+        let text = col().key(format!("stage-{i}-{phase}")).grow(1.).min_w(0.).gap(4.)
+            .child(row().w_full().items_center()
+                .child(label(title, NAV, c.text).grow(1.))
+                .child(label(status, META, tint)))
+            .child(label(project, META, c.secondary));
+        let text = if s.activity.motion_allowed(s.surfaces.motion_enabled()) {
+            text.transition(rune::Transition::offset(0., -8.).combined(rune::Transition::opacity()))
+                .transition_motion(rune::Curve::tween(0.36, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
+                .enter_in_instant()
+        } else { text };
+        let event = utility(key, title, c).w_full().h(60.).pl(22.).pr(10.).gap(10.)
+            .frame_motion(rune::Curve::tween(0.42, rune::Easing::EASE_OUT))
+            .on_press(move |s: &mut State| {
+                s.preview_event = (!selected).then_some(i);
+                s.preview_next = 0.;
+            })
             .child(el().size(8., 8.).radius(4.).gradient(tint.mix(c.text, 0.3), tint)
                 .shadow(0., 5., tint.alpha(0.35)))
-            .child(segment(i != 2));
-        let text = col().grow(1.).min_w(0.).gap(4.)
-            .child(row().w_full().items_center()
-                .child(label(title, NAV, c.text).grow(1.).max_lines(1))
-                .child(label(time, META, c.muted)))
-            .child(label(project, META, c.secondary).max_lines(1));
-        let event = utility(key, title, c).w_full().gap(10.).pr(11.)
-            .on_press(move |s: &mut State| s.preview_event = (!selected).then_some(i))
-            .child(track).child(text);
-        timeline = timeline.child(if selected { rail_selected(event, c) } else { event });
+            .child(text);
+        timeline = timeline.child(event);
         if selected {
-            timeline = timeline.child(label(detail, META, c.secondary).wrap().w_full().pl(34.).pr(12.).py(10.));
+            detail = Some(rail_selected(row().w_full().px(12.).py(10.).radius(8.)
+                .child(label(&format!("{title} · {}", steps[phase]), META, c.text).wrap()), c));
         }
     }
-    body = body.child(list_well(timeline, c, 13.))
-        .child(row().w_full().items_center().pl(11.).pr(5.).pt(15.).pb(4.)
-            .child(label("Pinned projects", SECTION, c.secondary).grow(1.))
-            .child(add_project::button(s, c).size(28., 28.)));
-    for (i, name, icon) in [(0, "Juniper Notes", &BOOK_OPEN), (1, "Atlas", &GLOBE)] {
-        let pin = utility(if i == 0 { "preview-juniper" } else { "preview-atlas" }, name, c)
-            .w_full().min_h(41.)
-            .on_press(move |s: &mut State| s.preview_event = Some(i))
-            .child(identity_mark(name, None, Some(icon), 24., c))
-            .child(label(name, NAV_ITEM, c.text).grow(1.))
-            .child(glyph(&icons::CHEVRON_RIGHT, 11., c.muted));
-        body = body.child(if s.preview_event.is_some_and(|n| n % 2 == i) { rail_selected(pin, c) } else { pin });
-    }
-    body
-}
-
-fn preview_jobs(s: &State, c: &Colors) -> El {
-    let mut jobs = col().w_full().gap(2.).pb(5.);
-    if s.preview_jobs_open {
-        for (i, key, name, time) in [(1, "atlas-job", "Atlas · Import tests", "3m"), (2, "notes-job", "Juniper · Sync fix", "8m")] {
-            jobs = jobs.child(utility(key, name, c).w_full()
-                .on_press(move |s: &mut State| s.preview_event = Some(i))
-                .child(el().size(6., 6.).radius(3.).fill(c.accent))
-                .child(label(name, META, c.secondary).grow(1.))
-                .child(label(time, META, c.muted)));
-        }
-    }
-    jobs.child(rail_selected(utility("preview-jobs", "2 jobs running", c).w_full().min_h(41.)
-        .on_press(|s: &mut State| s.preview_jobs_open = !s.preview_jobs_open)
-        .child(glyph(&icons::STATUS_WORKING, 16., c.accent.mix(c.text, 0.38)))
-        .child(label("2 jobs running", NAV, c.text).grow(1.))
-        .child(glyph(if s.preview_jobs_open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_UP }, 13., c.secondary)), c))
+    col().w_full().child(header)
+        .child(list_well(col().w_full().padding(5.).child(timeline).children(detail), c, 13.))
 }
 
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
@@ -976,9 +974,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool) -> El {
     let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
     nav = nav.child(primary);
 
-    if !narrow && crate::development_directory().is_some() && s.catalog.project_bots.is_empty() {
-        return nav.child(preview_activity(s, c)).child(el().grow(1.))
-            .child(preview_jobs(s, c)).child(sidebar_footer(s, c));
+    if !narrow && crate::development_directory().is_some() {
+        nav = nav.child(preview_activity(s, c));
     }
 
     let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
@@ -2466,7 +2463,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let chrome_top = cx.chrome_insets().top;
     let chrome_right = right.max(cx.chrome_insets().trailing);
     let keyboard = cx.keyboard_inset();
-    let rail_width = if crate::development_directory().is_some() && s.catalog.project_bots.is_empty() {
+    let rail_width = if crate::development_directory().is_some() {
         (width * 0.26).clamp(264., 304.)
     } else { (width * 0.205).clamp(232., 256.) };
     let inset = if narrow { PHONE_INSET } else { INSET };
