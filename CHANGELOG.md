@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Right-click or long-press a sidebar project to open its chat or settings, copy its name, pin it, or review and confirm removal without deleting files on disk.
+
 - Project bots can distinguish a new request delegated by Tot from a background update, even when the user asks for another batch in a few words.
 
 - The desktop sidebar shows token usage for the last 28 days. Click the graph to change the time range in Usage or see a model breakdown.
