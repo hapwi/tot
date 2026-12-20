@@ -489,7 +489,23 @@ export class NativeMcp {
         source.runs.find((candidate) => candidate.id === current.activeRunId &&
           candidate.threadId === session.threadId && candidate.status !== "queued" && candidate.startedAt &&
           Date.parse(candidate.startedAt) <= arrivedAt && !terminalRunStatuses.has(candidate.status));
-      const expectedRun = caughtUp ? caughtUp.id : run;
+      // V2 can start a fresh turn for a steer sent after its target finished.
+      // The coordinator may still be observing that target when the new turn calls in.
+      const previous = !child && run && source?.thread.id === session.threadId &&
+        source.runs.find((candidate) => candidate.id === run && candidate.threadId === session.threadId);
+      const successor = previous && previous.status === "completed" && previous.completedAt &&
+        source?.runs.find((candidate) => {
+          if (candidate.threadId !== session.threadId || candidate.ordinal <= previous.ordinal ||
+              !candidate.startedAt || Date.parse(candidate.startedAt) > arrivedAt ||
+              !(Date.parse(previous.completedAt!) <= Date.parse(candidate.startedAt)) ||
+              terminalRunStatuses.has(candidate.status) || candidate.status === "queued") return false;
+          const steer = this.chat.store.get(`provider-input:${candidate.userMessageId}`);
+          return steer?.sessionId === session.id && steer.messageId === candidate.userMessageId &&
+            steer.kind === "user" && steer.delivery === "steer" && steer.targetRunId === run &&
+            steer.phase === "accepted" && (!steer.runId || steer.runId === candidate.id) &&
+            !this.chat.store.get(`stop:${steer.workId}`) && !this.chat.store.get(`stopped-run:${candidate.id}`);
+        });
+      const expectedRun = successor ? successor.id : caughtUp ? caughtUp.id : run;
       const liveRun = !child && expectedRun && this.chat.store.get(`chat-run:${session.id}:${expectedRun}`);
       const originalInput = !child && input && this.chat.store.get(`provider-input:${input}`);
       const sameTurnSteer =
@@ -503,8 +519,9 @@ export class NativeMcp {
         JSON.stringify(this.chat.rpc.runtime()) !== runtime ||
         JSON.stringify([current.id, current.epoch, current.environmentId, current.threadId]) !==
           JSON.stringify(generation) ||
-        (!child &&
-          (current.activeRunId !== expectedRun ||
+        (!child && (successor
+          ? current.activeRunId !== run && current.activeRunId !== null && current.activeRunId !== successor.id
+          : current.activeRunId !== expectedRun ||
             (caughtUp ? input && !sameTurnSteer : current.activeInputId !== input && !sameTurnSteer))) ||
         (liveRun &&
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
@@ -519,6 +536,7 @@ export class NativeMcp {
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(state.status))
       )
         throw new Error("The native invocation session changed or is no longer active.");
+      return expectedRun;
     };
   }
   observeChildState(child: ChatSubagent) {

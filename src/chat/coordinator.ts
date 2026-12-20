@@ -4489,7 +4489,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         !child && session.activeInputId
           ? this.store.get(`provider-input:${session.activeInputId}`)
           : null;
-      let assertInvocation = this.nativeMcp.invocationGuard(claims);
+      const assertSource = this.nativeMcp.invocationGuard(claims);
+      let assertInvocation: () => void = assertSource;
       const registeredPersona = () => Boolean(child && this.actAs?.ownsThread(claims.threadId));
       const projectBot = child && claims.threadId.startsWith("tot-project-bot:");
       // A registered persona may be resuming its provider while MCP initializes. Reading its
@@ -5031,8 +5032,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             threadId: session.threadId,
           }),
         );
-        assertInvocation(projection);
-        const sourceRunId = this.requireSession().activeRunId;
+        const sourceRunId = assertSource(projection);
         if (this.store?.get("chat-native-client-since")) {
           this.observeNativeSelection(projection.thread);
           for (const current of projection.runs ?? [])
@@ -5052,7 +5052,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         this.receiveNativeChildren(projection.subagents ?? []);
         // Import itself may be the first observation of the source run.
-        if (!sourceRunId) assertInvocation(projection);
+        if (!sourceRunId) assertSource(projection);
         const run = projection.runs.find((run) => run.id === this.requireSession().activeRunId);
         const providerThread =
           run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
