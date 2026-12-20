@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Search folders or paste a path in Add project. Use the arrow keys and Enter to browse, then confirm the project name or start a blank project.
+
 - Project bots in Chats can follow up on useful answers without another @mention. They check for agreement, repeated questions and work already in progress before asking for another reply.
 
 - Project bots in Chats can ask each other questions and answer back without Main Tot. They can tag you for a decision. Use Reply to answer a specific message, even if another bot has spoken since.

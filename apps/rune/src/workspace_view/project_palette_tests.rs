@@ -151,6 +151,8 @@ fn project_palette_fixture_snapshots() {
     for (name, size, dims, theme) in [
         ("palette-desktop", "1280x800", (1280., 800.), "dark"),
         ("palette-narrow", "390x720", (390., 720.), "light"),
+        ("palette-add", "1280x800", (1280., 800.), "dark"),
+        ("palette-add-confirm", "1280x800", (1280., 800.), "dark"),
         ("palette-add-narrow", "390x720", (390., 720.), "dark"),
         ("settled-desktop", "1280x800", (1280., 800.), "dark"),
         ("settled-narrow", "390x720", (390., 720.), "light"),
@@ -168,6 +170,7 @@ fn project_palette_fixture_snapshots() {
                 s.palette.open = true;
                 if name.contains("add") {
                     s.add_project.open = true;
+                    s.add_project.naming = name.ends_with("confirm");
                     s.add_project.path = TextEdit::new("/home/avery/Projects");
                     s.add_project.listing = Some((add_project::Place::Connected, add_project::ProjectFolders {
                         path: "/home/avery/Projects".into(),
