@@ -1953,6 +1953,7 @@ impl State {
     }
     /// Usage occupies a pane. Settings is a separate page in the same window.
     fn open_surface(&mut self, surface: desktop_surfaces::DesktopSurface) {
+        self.surfaces.usage_popup = None;
         if surface == desktop_surfaces::DesktopSurface::Settings {
             self.prepare_settings();
         } else {
@@ -2081,6 +2082,7 @@ impl State {
     }
     /// Steps back one level through the open overlay or conversation.
     fn back(&mut self) -> bool {
+        if self.surfaces.usage_popup.take().is_some() { return true; }
         if self.message_actions.take().is_some() { return true; }
         if self.stash.open { self.stash.open = false; return true; }
         if self.surfaces.composer_model_open { self.surfaces.close_composer_model_picker(); return true; }
@@ -2186,7 +2188,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.focus_when_shown("settings-search", true);
         return true;
     }
-    if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && (s.changes_menu.open || s.terminals_menu.open) {
+    if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && (s.surfaces.usage_popup.is_some() || s.changes_menu.open || s.terminals_menu.open) {
         return s.back();
     }
     if s.changes_menu.open || s.terminals_menu.open {
