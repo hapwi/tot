@@ -2950,7 +2950,9 @@ impl DesktopSurfacesState {
     fn refresh_model_picker(&mut self) {
         if self.lead_model_load.is_pending() { return; }
         let refresh_catalog = self.client.scopes().can_write_settings
-            && self.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && lm.ready_providers().is_empty());
+            && self.lead_model_data.as_ref().is_some_and(|lm| lm.is_tot_t3() && (
+                lm.ready_providers().is_empty() || (lm.selection.is_some() && lm.current_model().is_none())
+            ));
         let client = self.client.clone();
         self.lead_model_load.request((), move |_| {
             if refresh_catalog {

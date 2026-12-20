@@ -1014,6 +1014,12 @@ mod tests {
                 let body = String::from_utf8_lossy(&body).into_owned();
                 let reply = if method == "GET" && path.starts_with("/api/state?") {
                     state.lock().unwrap().clone()
+                } else if method == "GET" && path == "/api/runtime/workers" {
+                    let mut stored = state.lock().unwrap();
+                    let mut current: serde_json::Value = serde_json::from_str(&stored).unwrap();
+                    current["discovery"]["providers"][0]["canRunChildTask"] = true.into();
+                    *stored = current.to_string();
+                    current["discovery"].to_string()
                 } else if method == "GET" && path.starts_with("/api/act-as") {
                     let stored: serde_json::Value = serde_json::from_str(&state.lock().unwrap()).unwrap();
                     stored["catalog"].to_string()
@@ -1699,6 +1705,26 @@ mod tests {
         assert!(visible_model_keys(&rt).is_empty());
         assert!(element(&rt, "composer-refresh-providers").is_some());
         assert!(selection_posts(&posts).is_empty());
+    }
+
+    #[test]
+    fn picker_recovers_selected_provider_while_another_is_ready() {
+        let mut state: serde_json::Value = serde_json::from_str(&host_state("tot-t3", "gpt-5", "[]")).unwrap();
+        state["discovery"]["providers"][0]["canRunChildTask"] = false.into();
+        state["discovery"]["providers"].as_array_mut().unwrap().push(serde_json::json!({
+            "providerInstanceId": "claudeAgent", "canRunChildTask": true, "models": [{"id": "opus"}]
+        }));
+        state["catalog"] = serde_json::json!({
+            "projectModelPicker": true, "projectBots": [{"id": "notes", "name": "Notes"}]
+        });
+        let origin = fixture(Arc::new(Mutex::new(state.to_string())), Default::default());
+        let mut rt = runtime_sized(&origin, Page::Project("notes".into()), true, (1100., 734.));
+        rt.state.catalog = rt.state.host.catalog(false, Some("notes")).unwrap();
+        rt.invalidate();
+        rt.frame(0.);
+        press(&mut rt, "composer-model");
+        pump(&mut rt, |s| s.surfaces.lead_model_data.as_ref().unwrap().current_model().is_some());
+        assert!(element(&rt, "composer-model-opt/codex/gpt-5").is_some());
     }
 
     #[test]

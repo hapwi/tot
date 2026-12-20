@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Opening the model picker retries provider discovery when the selected model was unavailable at startup.
+
 - Tot Dev groups finished worker threads across projects under **Finished** in Activity. Work that needs your attention appears first.
 
 - The Chrome Web Store button has a clearer background and outline in Extensions.
