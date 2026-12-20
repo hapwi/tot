@@ -306,6 +306,7 @@ struct State {
     can_operate: bool,
     preview_step: usize,
     preview_next: f64,
+    insights: workspace_view::insights::Sidebar,
     preview_demo: bool,
     finished_open: bool,
     feed_update: FeedUpdate,
@@ -1181,7 +1182,7 @@ impl State {
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
                 if !self.embedded && development_directory().is_some() {
-                    if !same_environment { self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
+                    if !same_environment { self.insights = Default::default(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
                     workspace_view::update_activity_order(self);
                 }
                 self.initialize_read_receipts();
@@ -1347,6 +1348,8 @@ impl State {
         });
     }
     fn open(&mut self, page: Page) {
+        if page == Page::Main { self.insights.panel = Default::default(); }
+        self.insights.timeline = false;
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
         }
@@ -2171,6 +2174,7 @@ impl State {
 }
 /// Window shortcuts with the platform's primary modifier (⌘ on macOS, Ctrl elsewhere).
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.insights.timeline { s.insights.timeline = false; return true; }
     if ev.key == Key::Escape && s.feed_menu.take().is_some() { return true; }
     if !s.embedded && ev.is_command('q') && !ev.mods.shift && !ev.mods.alt {
         host_quit::request(s, tx);
@@ -3088,6 +3092,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.is_waiting_for_pairing() {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
+    if !s.embedded && !s.rail_hidden && development_directory().is_some() {
+        changed |= s.insights.poll(&s.host, now, s.wake.clone());
+        if s.insights.timeline { next_wake = next_wake.min(Duration::from_secs(1)); }
+    }
     if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()
         && development_directory().is_some() {
         if now >= s.preview_next {
@@ -3385,6 +3393,7 @@ impl State {
             feed_scroll: Default::default(),
             feed_return: Default::default(),
             activity_order: Default::default(),
+            insights: Default::default(),
             preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
             preview_event: None,
             feed_menu: None,

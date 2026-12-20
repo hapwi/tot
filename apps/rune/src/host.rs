@@ -197,8 +197,8 @@ pub struct WorkerSnooze {
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timing {
-    start_ms: u64,
-    end_ms: Option<u64>,
+    pub(crate) start_ms: u64,
+    pub(crate) end_ms: Option<u64>,
 }
 impl Timing {
     pub fn is_live(&self) -> bool { self.end_ms.is_none() }
@@ -1449,6 +1449,10 @@ impl Host {
             self.client
                 .get(self.origin.join("/api/pending-input").unwrap()),
         )
+    }
+    pub(crate) fn sidebar_usage(&self) -> Result<crate::workspace_view::insights::Usage, String> {
+        self.execute(self.client.get(self.origin.join("/api/usage/sidebar").unwrap())
+            .timeout(Duration::from_secs(60)))
     }
     pub fn coordinator_status(&self) -> Result<CoordinatorStatus, String> {
         self.execute::<CoordinatorStatus>(

@@ -4,6 +4,7 @@ pub(crate) mod project_context;
 pub(crate) mod group_chat;
 pub(crate) mod review;
 mod settled_workers;
+pub(crate) mod insights;
 mod attention;
 pub(crate) mod changes_menu;
 pub(crate) mod terminals_menu;
@@ -948,16 +949,14 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
     let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
-    let heading = row().w_full().items_center().gap(7.)
-        .child(project_icon.help(project.to_owned()))
-        .child(label(title, NAV, c.text).grow(1.).min_w(0.).wrap_anywhere()
-            .max_lines(1).help(title.to_owned()))
-        .child(feed_icon(s, c, status, orbit));
-    let mut body = col().w_full().gap(4.).child(heading);
+    let mut copy = col().min_w(0.).grow(1.).gap(2.)
+        .child(label(title, NAV, c.text).w_full().max_lines(1).help(title.to_owned()));
     if !preview.is_empty() {
-        body = body.child(label(preview, META, summary).w_full().wrap_anywhere()
-            .max_lines(1));
+        copy = copy.child(label(preview, META, summary).w_full().max_lines(1).help(preview.to_owned()));
     }
+    let body = row().w_full().items_center().gap(8.)
+        .child(project_icon.help(project.to_owned())).child(copy)
+        .child(feed_icon(s, c, status, orbit));
     let item = if expanded { item } else { item.hover_fill(c.hover) };
     item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
@@ -1146,7 +1145,7 @@ fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) 
             .key("latest-update").w_full().wrap_anywhere().max_lines(4).help(text.to_owned()))
 }
 
-fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
+fn preview_activity(s: &State, c: &Colors) -> El {
     let demo = s.preview_demo;
     let mut live = Vec::new();
     for project in &s.catalog.project_bots {
@@ -1168,24 +1167,12 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
     let finished = if demo { samples.iter().filter(|(i, _)| demo_state(s, *i).1 == "Finished").count() }
         else { history.len() };
     let count = if demo { samples.len() - finished } else { live.len() };
-    let tab = |name: &'static str, target| {
-        let selected = target == demo;
-        let button = row().key(format!("feed-{name}")).h(23.).px(9.).items_center().radius(6.)
-            .role("button").label(name).focusable(true).cursor(Cursor::Pointer).hover_fill(c.hover)
-            .on_press(move |s: &mut State| {
-                s.preview_demo = target;
-                s.finished_open = false;
-                s.preview_event = None;
-                s.preview_next = 0.;
-            })
-            .child(label(name, META, if selected { c.text } else { c.secondary }));
-        if selected { rail_selected(button, c) } else { button }
-    };
-    let header = row().w_full().items_center().pl(10.).pr(3.).pt(14.).pb(7.).gap(6.)
-        .child(label("Activity", SECTION, c.secondary))
-        .child(label(&count.to_string(), META, c.muted))
-        .child(el().grow(1.))
-        .child(well(row().padding(2.).child(tab("Live", false)).child(tab("Demo", true)), c, 8.));
+    let header = utility("activity-timeline", "Agent tree", c).w_full().mt(3.).cursor(Cursor::Pointer)
+        .on_press(insights::open_tree)
+        .child(rail_mark(glyph(&insights::TREE, 17., c.secondary)))
+        .child(label(if demo { "Agent tree · Demo" } else { "Agent tree" }, NAV_ITEM, c.text).grow(1.))
+        .children((count > 0).then(|| label(&count.to_string(), META, c.secondary)))
+        .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
     let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
     let body = col().w_full().grow(1.).min_h(0.).child(header);
     let mut past = col().key("finished-entries").w_full();
@@ -1213,16 +1200,9 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
     } else {
         if count == 0 {
             let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
-            let (icon, title, hint) = if unavailable {
-                (glyph(&crate::hugeicons::NETWORK, 22., c.secondary), "Worker status unavailable", "Check the host connection.")
-            } else {
-                (mark(s, None, 30., c), "No active workers", "Project work will appear here.")
-            };
-            let mut empty = col().w_full().grow(1.).min_h(0.).items_center().justify_center().gap(5.);
-            if height >= 510. { empty = empty.child(icon).child(el().h(3.)); }
-            empty = empty.child(label(title, NAV, c.text));
-            if height >= 470. { empty = empty.child(label(hint, META, c.secondary)); }
-            empty_state = Some(empty);
+            empty_state = Some(row().w_full().h(30.).items_center().gap(8.).px(10.)
+                .child(el().size(5.,5.).radius(3.).fill(if unavailable { c.waiting } else { c.muted }))
+                .child(label(if unavailable { "Activity unavailable" } else { "No active threads" }, META, c.muted)));
         }
         for (project, worker, status) in live {
             let key = worker_key(worker);
@@ -1253,11 +1233,11 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             else { items = items.child(entry); }
         }
     }
-    let mut well_body = col().w_full().grow(1.).min_h(0.).padding(5.);
+    let mut well_body = col().w_full().grow(1.).min_h(0.).mt(12.).pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
     if let Some(empty) = empty_state {
         // The two clipped regions share a moving edge. Keep them mounted on reversal.
         well_body = well_body.child(col().key("feed-idle").w_full().h(0.).min_h(0.)
-            .grow(if expanded_history { 0. } else { 1. }).clip_rounded(0.)
+            .h(if expanded_history { 0. } else { 30. }).clip_rounded(0.)
             .frame_motion(RAIL_MOTION).child(empty.opacity(if expanded_history { 0. } else { 1. })
                 .opacity_motion(rune::Spring::smooth(0.18, 0.))));
     } else {
@@ -1295,10 +1275,10 @@ fn preview_activity(s: &State, c: &Colors, height: f32) -> El {
             .scroll(ScrollSpec { stick_bottom: false }).child(past);
         well_body = well_body.child(if expanded_history { drawer } else { drawer.inert().a11y_hidden() });
     }
-    body.child(list_well(well_body, c, 13.))
+    body.child(well_body)
 }
 
-fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {
+fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
     let mut nav = col()
@@ -1333,6 +1313,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         home
     });
 
+    let activity_rail = !narrow && crate::development_directory().is_some();
     let personas_selected = s.show_personas || (conversation_shown(s) && matches!(s.page, Page::Persona { .. }));
     let foreground = if personas_selected { c.text } else { c.secondary };
     let mut personas = utility("open-personas", "Personas", c)
@@ -1351,9 +1332,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         personas = personas.child(el().key("sidebar-unread/personas").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread persona replies"));
     }
-    let primary = primary.child(if personas_selected {
+    let personas = if personas_selected && (!activity_rail || s.insights.home()) {
         rail_selected(personas.current(rune::Current::Page), c)
-    } else { personas });
+    } else { personas };
     let foreground = if s.show_groups { c.text } else { c.secondary };
     let mut chats = utility("open-groups", "Chats", c)
         .min_h(row_h)
@@ -1367,139 +1348,158 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         chats = chats.child(el().key("sidebar-unread/groups").size(6., 6.).radius(3.)
             .fill(c.accent.alpha(0.85)).role("image").label("Unread chat replies"));
     }
-    let primary = primary.child(if s.show_groups { rail_selected(chats, c) } else { chats });
+    let chats = if s.show_groups && (!activity_rail || s.insights.home()) { rail_selected(chats, c) } else { chats };
+    if activity_rail && s.insights.home() {
+        let projects = utility("open-projects", "Projects", c).min_h(row_h)
+            .on_press(|s: &mut State| s.insights.panel = insights::Panel::Projects)
+            .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
+            .child(label("Projects", NAV_ITEM, c.secondary).grow(1.))
+            .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
+            .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted));
+        primary = primary.child(projects).child(chats).child(personas);
+    } else if !activity_rail {
+        primary = primary.child(personas).child(chats);
+    }
     nav = nav.child(primary);
-
-    let activity_rail = !narrow && crate::development_directory().is_some();
-
-    let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
-        .gap(3.).items_center()
-        .child(label("Projects", SECTION, c.muted))
-        .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
-        .child(el().grow(1.))
-        .child(project_palette::trigger(c, s.palette.open))
-        .child(add_project::button(s, c).size(28., 28.));
-    nav = nav.child(projects_header);
-
-    // Inset the rows without shifting their icon and status columns.
-    let project_inset = if activity_rail { 0. } else { 5. };
-    let mut projects = col().key("project-scroll")
-        .w_full()
-        .shrink()
-        .min_h(0.)
-        .gap(2.)
-        .clip_rounded(8.)
-        .scroll_margin(10.)
-        .scroll_edge_fade(14.)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    let visible = s.catalog.project_bots.len();
-    let colors = *c;
-    let project_row = move |s: &State, i: usize| {
-        let c = &colors;
-        let p = &s.catalog.project_bots[i];
-        let selected = conversation_shown(s)
-            && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
-        let menu_id = p.id.clone();
-        let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
-            .hover_fill(if selected { c.active } else { c.hover })
-            .min_h(row_h)
-            .pl(RAIL_ROW_PAD - project_inset).pr(RAIL_TRAILING_PAD - project_inset)
-            .py(3.)
-            .on_secondary_press(move |s: &mut State, press, tx| {
-                s.pins.open_menu(menu_id.clone(), press);
-                tx.focus_when_shown("project-menu-pin", true);
-            })
-            .child(rail_mark(mark(s, Some(p), 20., c)))
-            .child(
-                label(
-                    &p.name,
-                    if selected { NAV } else { NAV_ITEM },
-                    if selected { c.text } else { c.secondary },
-                )
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .max_lines(1),
-            );
-        if selected && !matches!(s.page, Page::Project(_)) {
-            item = rail_selected(item, c);
-        }
-        if let Some(id) = p.project_id.as_deref() {
-            let count = s.review.pending(Some(id)).count();
-            if count > 0 {
-                let hint = format!("{count} awaiting review");
-                item = item.child(row().key(format!("sidebar-review/{}", p.id))
-                    .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
-                    .role("image").label(&hint).help(&hint)
-                    .child(label(&count.to_string(), BADGE, c.waiting)));
-            }
-        }
-        let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
-        let slot_key = format!("sidebar-status/{}", p.id);
-        let status = activity::channel_sidebar_status(p, &s.decisions);
-        if status.is_some() || p.pinned {
-            item = item.children(unread);
-            if let Some(state) = status {
-                item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key.clone()));
-            }
-            // On the phone a running project is still visibly pinned, even while showing activity.
-            if p.pinned && (s.embedded || status.is_none()) {
-                let pin = el().key(format!("sidebar-pin/{}", p.id))
-                    .size(16., 16.)
-                    .center()
-                    .help("Pinned")
-                    .label("Pinned")
-                    .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75)));
-                item = item.child(if status.is_none() {
-                    el().key(slot_key).size(16., 16.).center().child(pin)
-                } else { pin });
-            }
-        } else {
-            item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
-        }
-        item
-    };
-    if visible > 24 {
-        projects = projects.child(col().w_full().gap(2.).growth(rune::GrowthSpec::default())
-            .virtual_rows(visible, row_h,
-                |s: &State, i| format!("project/{}", s.catalog.project_bots[i].id).into(),
-                project_row).virtual_overscan(0.5, 0.5));
+    if activity_rail && s.insights.home() {
+        nav = nav.child(preview_activity(s, c));
+    } else if activity_rail && s.insights.panel == insights::Panel::Stats {
+        nav = nav.child(insights::details(s, c));
     } else {
-        projects = projects.children((0..visible).map(|i| project_row(s, i)));
-    }
-    if let Some(err) = &s.catalog_error {
-        projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
-    } else if visible == 0 {
-        let msg = if s.refresh.is_pending() {
-            "Loading…"
-        } else {
-            "No projects"
+        let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
+            .gap(3.).items_center()
+            .child(if activity_rail {
+                utility("projects-back", "Back to activity", c).px(0.).gap(7.)
+                    .child(glyph(&crate::hugeicons::ARROW_LEFT, 15., c.secondary))
+                    .child(label("Projects", NAV, c.text))
+                    .on_press(|s: &mut State| { s.pins.close_menu(); s.insights.panel = insights::Panel::Home; })
+            } else { label("Projects", SECTION, c.muted) })
+            .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
+            .child(el().grow(1.))
+            .child(project_palette::trigger(c, s.palette.open))
+            .child(add_project::button(s, c).size(28., 28.));
+        nav = nav.child(projects_header);
+
+        // Inset the rows without shifting their icon and status columns.
+        let project_inset = if activity_rail { 0. } else { 5. };
+        let mut projects = col().key("project-scroll")
+            .w_full()
+            .shrink()
+            .min_h(0.)
+            .gap(2.)
+            .clip_rounded(8.)
+            .scroll_margin(10.)
+            .scroll_edge_fade(14.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            });
+        let visible = s.catalog.project_bots.len();
+        let colors = *c;
+        let project_row = move |s: &State, i: usize| {
+            let c = &colors;
+            let p = &s.catalog.project_bots[i];
+            let selected = conversation_shown(s)
+                && matches!(&s.page, Page::Project(id) | Page::Worker { project: id, .. } if id == &p.id);
+            let menu_id = p.id.clone();
+            let mut item = button(Page::Project(p.id.clone()), s, c, p.name.clone())
+                .hover_fill(if selected { c.active } else { c.hover })
+                .min_h(row_h)
+                .pl(RAIL_ROW_PAD - project_inset).pr(RAIL_TRAILING_PAD - project_inset)
+                .py(3.)
+                .on_secondary_press(move |s: &mut State, press, tx| {
+                    s.pins.open_menu(menu_id.clone(), press);
+                    tx.focus_when_shown("project-menu-pin", true);
+                })
+                .child(rail_mark(mark(s, Some(p), 20., c)))
+                .child(
+                    label(
+                        &p.name,
+                        if selected { NAV } else { NAV_ITEM },
+                        if selected { c.text } else { c.secondary },
+                    )
+                    .grow(1.)
+                    .shrink()
+                    .min_w(0.)
+                    .max_lines(1),
+                );
+            if selected && !matches!(s.page, Page::Project(_)) {
+                item = rail_selected(item, c);
+            }
+            if let Some(id) = p.project_id.as_deref() {
+                let count = s.review.pending(Some(id)).count();
+                if count > 0 {
+                    let hint = format!("{count} awaiting review");
+                    item = item.child(row().key(format!("sidebar-review/{}", p.id))
+                        .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
+                        .role("image").label(&hint).help(&hint)
+                        .child(label(&count.to_string(), BADGE, c.waiting)));
+                }
+            }
+            let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
+            let slot_key = format!("sidebar-status/{}", p.id);
+            let status = activity::channel_sidebar_status(p, &s.decisions);
+            if status.is_some() || p.pinned {
+                item = item.children(unread);
+                if let Some(state) = status {
+                    item = item.child(activity::status_slot(&s.activity, state, 12., 16., c).key(slot_key.clone()));
+                }
+                // On the phone a running project is still visibly pinned, even while showing activity.
+                if p.pinned && (s.embedded || status.is_none()) {
+                    let pin = el().key(format!("sidebar-pin/{}", p.id))
+                        .size(16., 16.)
+                        .center()
+                        .help("Pinned")
+                        .label("Pinned")
+                        .child(glyph(&icons::PIN, 11., c.muted.alpha(0.75)));
+                    item = item.child(if status.is_none() {
+                        el().key(slot_key).size(16., 16.).center().child(pin)
+                    } else { pin });
+                }
+            } else {
+                item = item.child(el().key(slot_key).size(16., 16.).center().children(unread));
+            }
+            item
         };
-        projects = projects.child(label(msg, META, c.muted).padding(10.));
+        if visible > 24 {
+            projects = projects.child(col().w_full().gap(2.).growth(rune::GrowthSpec::default())
+                .virtual_rows(visible, row_h,
+                    |s: &State, i| format!("project/{}", s.catalog.project_bots[i].id).into(),
+                    project_row).virtual_overscan(0.5, 0.5));
+        } else {
+            projects = projects.children((0..visible).map(|i| project_row(s, i)));
+        }
+        if let Some(err) = &s.catalog_error {
+            projects = projects.child(label(err, META, c.waiting).w_full().wrap().padding(10.));
+        } else if visible == 0 {
+            let msg = if s.refresh.is_pending() {
+                "Loading…"
+            } else {
+                "No projects"
+            };
+            projects = projects.child(label(msg, META, c.muted).padding(10.));
+        }
+        let group = col().key("project-group").w_full().min_h(0.).shrink();
+        nav = nav.child(if activity_rail {
+            group.grow(1.).child(projects.grow(1.))
+        } else {
+            list_well(group, c, 8. + project_inset).padding(project_inset)
+                .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
+                .child(projects)
+        });
+        if let Some(err) = &s.pins.error {
+            nav = nav.child(project_pin::error_banner(
+                err,
+                c,
+                narrow,
+                |s: &mut State| {
+                    s.retry_project_pin();
+                },
+                |s: &mut State| s.pins.dismiss_error(),
+            ));
+        }
+        if !activity_rail { nav = nav.child(el().grow(1.)); }
     }
-    let group = col().key("project-group").w_full().min_h(0.).shrink();
-    nav = nav.child(if activity_rail {
-        // Let long project lists scroll independently of the workers below.
-        group.child(projects.max_h(((height - 300.) * 0.45).max(row_h)))
-    } else {
-        list_well(group, c, 8. + project_inset).padding(project_inset)
-            .mb(if shows_sidebar_footer(s) { 0. } else { 4. })
-            .child(projects)
-    });
-    if let Some(err) = &s.pins.error {
-        nav = nav.child(project_pin::error_banner(
-            err,
-            c,
-            narrow,
-            |s: &mut State| {
-                s.retry_project_pin();
-            },
-            |s: &mut State| s.pins.dismiss_error(),
-        ));
-    }
-    nav = nav.child(if activity_rail { preview_activity(s, c, height) } else { el().grow(1.) });
+
 
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
@@ -1537,13 +1537,20 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
+    let dev = !s.embedded && !s.narrow.get() && crate::development_directory().is_some();
     let mut usage_row = utility("usage", "Usage", c)
-        .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
+        .on_press(move |s: &mut State| {
+            if dev {
+                s.pins.close_menu();
+                s.insights.panel = if s.insights.panel == insights::Panel::Stats { insights::Panel::Home } else { insights::Panel::Stats };
+            } else { s.open_surface(DesktopSurface::Usage); }
+        })
         .grow(1.)
         .min_h(hit)
         .child(rail_mark(glyph(&icons::USAGE, 16., if usage { c.text } else { c.secondary })))
         .child(label("Usage", if usage { NAV } else { NAV_ITEM }, if usage { c.text } else { c.secondary }));
-    if usage {
+    if dev { usage_row = usage_row.grow(0.).gap(7.).pr(11.).cursor(Cursor::Pointer); }
+    if usage || (dev && s.insights.panel == insights::Panel::Stats) {
         usage_row = rail_selected(usage_row, c);
     }
     let popover_open = s.surfaces.sidebar_update_open();
@@ -1625,6 +1632,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .items_center()
         .gap(6.)
         .child(usage_row)
+        .children(dev.then(|| el().grow(1.)))
         .children(update)
         .child(
             gear.size(hit, hit)
@@ -3024,6 +3032,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.child(terminals_menu::overlay(s, &c, window_size, content_y, actions_x + CHROME_BUTTON_W));
         }
         if rail { window = window.children(feed_popup(s, &c, window_size)); }
+        if rail && s.insights.timeline { window = window.child(insights::timeline(s, &c, window_size)); }
         if let Some(menu) = &s.pins.menu
             && let Some(project) = s
                 .catalog

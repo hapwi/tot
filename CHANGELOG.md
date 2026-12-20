@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Tot Dev now shows recorded AI usage, model totals and daily streaks. Open Projects for direct chats, or Agent tree to follow threads in a collapsible tree or on a live timeline.
+
 - During replies, hover over the model picker to see when changes take effect. Sending a message no longer adds a “For next turn” label.
 
 - Open **Messaged** in Main to see which projects Tot contacted and read their replies. Project unread dots now track replies to your direct messages.
