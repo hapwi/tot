@@ -235,7 +235,13 @@ pub(super) struct FleetRun {
 
 impl FleetRun {
     fn can_start_linked(&self) -> bool {
-        self.connected_host.as_ref().is_none_or(|h| !h.dispatched || h.status.is_done())
+        self.connected_host_ready()
+            && self.desktop.as_ref().is_none_or(|d| !d.coordinates_local_host || d.status.is_done())
+    }
+
+    fn can_install_desktop(&self) -> bool {
+        self.connected_host_ready()
+            && (self.desktop.as_ref().is_some_and(|d| d.coordinates_local_host) || self.peers_all_done())
     }
 
     pub(super) fn connected_host_blocked(&self) -> bool {
@@ -1390,7 +1396,7 @@ impl DesktopSurfacesState {
         let mut in_progress_host = None;
         let mut local_host_target = None;
 
-        // Include the connected computer, but keep its connection alive while linked peers update.
+        // A hosting desktop and its bundled host share one install.
         if let Some(data) = &self.updates_data
             && let Some(view) = &data.host_update
         {
@@ -1928,7 +1934,7 @@ impl DesktopSurfacesState {
             .fleet
             .run
             .as_ref()
-            .filter(|r| r.connected_host_ready() && r.peers_all_done())
+            .filter(|r| r.can_install_desktop())
             .and_then(|r| r.desktop.as_ref())
             .filter(|d| !d.install_dispatched)
         else {
@@ -2132,8 +2138,8 @@ impl DesktopSurfacesState {
                 changed = true;
             }
 
-            // The connected host carries the links and may authorize this desktop's download.
-            // Keep it up until linked hosts have recovered and the desktop has its files.
+            // A local install persists a host recovery step across relaunch.
+            // Both host paths must verify recovery before dispatching linked installs.
             if run.can_start_linked() && !self.fleet.peer_starts.is_pending() {
                 for peer in &mut run.peers {
                     if matches!(peer.status, StepStatus::Waiting) && !peer.dispatched {
@@ -2148,7 +2154,7 @@ impl DesktopSurfacesState {
                 persist_needed |= !dispatch_peers.is_empty();
             }
 
-            if run.peers_all_done() && desktop_ready {
+            if desktop_ready {
                 if let Some(host) = run.connected_host.as_mut()
                     && matches!(host.status, StepStatus::Waiting)
                     && !host.dispatched
@@ -2163,7 +2169,7 @@ impl DesktopSurfacesState {
                     persist_needed = true;
                 }
 
-                trigger_install = run.connected_host_ready() && run.desktop.as_ref().is_some_and(|d|
+                trigger_install = run.can_install_desktop() && run.desktop.as_ref().is_some_and(|d|
                     !d.install_dispatched && !d.status.is_terminal()
                     && matches!(&self.client_update_phase,
                         ClientUpdatePhase::Ready { offer, staged } if d.matches_offer(offer) && d.matches_staged(staged)));
@@ -2900,30 +2906,34 @@ fn sidebar_offer_card<S: 'static>(
         ));
     }
 
-    for target in plan.hosts.iter().filter(|target| target.peer.is_some()) {
-        row_count += 1;
-        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.display_version(), "", c));
-    }
     for target in plan.hosts.iter().filter(|target| target.peer.is_none()) {
         row_count += 1;
-        let note = if has_peers { "Restarts after linked computers" } else { "" };
+        let note = if has_peers { "Restarts first" } else { "" };
         rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.display_version(), note, c));
     }
 
-    if let Some(version) = &plan.desktop {
-        let note = if row_count > 0 { "Restarts last" } else { "" };
+    let mut desktop_row = plan.desktop.as_ref().map(|version| {
+        let note = if local_hosted && has_peers { "Restarts first" }
+            else if !local_hosted && (row_count > 0 || has_peers) { "Restarts last" } else { "" };
         row_count += 1;
         let next = plan.desktop_snapshot.as_ref().map(HostSnapshotTarget::display_version).unwrap_or_else(|| version.clone());
         let installed = s.client_update_env.installed_build_label();
-        rows = rows.child(plan_row(
+        plan_row(
             if local_hosted { "This desktop & host" } else { "This desktop" },
             Some(installed.trim_start_matches('v')),
             &next,
             note,
             c,
-        ));
+        )
+    });
+    if local_hosted { rows = rows.children(desktop_row.take()); }
+
+    for target in plan.hosts.iter().filter(|target| target.peer.is_some()) {
+        row_count += 1;
+        rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.display_version(), "", c));
     }
 
+    rows = rows.children(desktop_row);
     if row_count > 0 {
         details = details.child(card_box(rows, c, 10.));
     }
@@ -3040,7 +3050,7 @@ fn sidebar_offer_card<S: 'static>(
             footer = footer.child(primary_button("sidebar-update-download", label, busy, c,
                 move |root: &mut S| write(root).request_client_update_download()));
         }
-        if count > 1 && plan.desktop_snapshot.is_some() && s.can_prepare_fleet(&plan) {
+        if count > 1 && s.can_prepare_fleet(&plan) {
             footer = footer.child(secondary_button("sidebar-update-prepare-all".into(), "Download all",
                 false, busy, c, move |root: &mut S| write(root).prepare_fleet(None)));
         }
@@ -3048,7 +3058,7 @@ fn sidebar_offer_card<S: 'static>(
             let reviewed = plan.clone();
             let key = if retry_or_switch.is_some() { "sidebar-update-review-fleet" } else { "sidebar-update-confirm" };
             let label = if ready_to_install { "Install & relaunch" }
-                else if count > 1 { "Update devices & restart" } else { "Update & restart" };
+                else if count > 1 { "Update all" } else { "Update & restart" };
             footer = footer.child(primary_button(key, label,
                 busy || s.waiting_for_preparation(&plan), c, move |root: &mut S| {
                     let state = write(root);
@@ -3205,8 +3215,7 @@ fn sidebar_run_card<S: 'static>(
 
     let can_manual_restart_desktop = !run.is_active()
         && run.has_failures()
-        && run.connected_host_ready()
-        && run.peers_all_done()
+        && run.can_install_desktop()
         && run.desktop.as_ref().is_some_and(|d| {
             !d.install_dispatched
                 && !d.status.is_done()

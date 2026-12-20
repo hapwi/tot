@@ -2518,19 +2518,78 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
     let build = all_text.find("Build Box\n").expect("second linked computer is visible");
     let host = all_text.find("Hosting computer\n").expect("connected host is visible");
     let desktop = all_text.find("This desktop\n").expect("initiating desktop is visible");
-    assert!(studio < host && build < host && host < desktop, "confirmation order: {all_text}");
-    assert!(all_text.contains("Restarts after linked computers") && all_text.contains("Restarts last"));
+    assert!(host < studio && host < build && build < desktop, "confirmation order: {all_text}");
+    assert!(all_text.contains("Restarts first") && all_text.contains("Restarts last"));
 
     // 2. Confirm fleet update (and click again to verify zero duplicate starts!).
     click_key(&mut rt, "sidebar-update-confirm");
     rt.state.surfaces.confirm_sidebar_fleet_update();
 
     let mut clock = 10.0;
+    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| {
+        state.lock().unwrap().host_posts == 1 && s.fleet.run.as_ref().is_some_and(|r| {
+            r.connected_host.as_ref().is_some_and(|h| h.status.is_in_flight())
+        })
+    });
+    assert_eq!(desktop_installs.load(Ordering::SeqCst), 0, "paired desktop still waits for its host");
+    // Simulate host disconnect (502) AND disappearing offers: sidebar must stay visible & actionable!
+    state.lock().unwrap().host_offline_502 = true;
+    rt.state.surfaces.updates_data = None;
+    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| {
+        s.fleet.host_read_error.is_some()
+            && s.sidebar_update_capsule()
+                .is_some_and(|c| c.label.contains("Host reconnecting"))
+    });
+    assert!(rt.state.surfaces.sidebar_update_visible(), "sidebar stays visible when host drops & offers disappear");
+    assert!(state.lock().unwrap().peer_posts.is_empty(), "no peer starts during host disconnect");
+
+    // Simulate partial host recovery: backend updated, appVersion still old -> still blocked!
+    {
+        let mut st = state.lock().unwrap();
+        st.host_offline_502 = false;
+        st.host_view = json!({
+            "instanceId": "inst-host",
+            "backendVersion": "0.81.0",
+            "appVersion": "0.80.0",
+            "available": true,
+            "request": { "id": "req-host-1", "version": "0.81.0", "phase": "installing" }
+        });
+    }
+    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| {
+        s.fleet.host_read_error.is_none()
+            && s.updates_data
+                .as_ref()
+                .and_then(|d| d.host_update.as_ref())
+                .is_some_and(|v| v.backend_version == "0.81.0")
+    });
+    assert!(state.lock().unwrap().peer_posts.is_empty(), "no peer starts during partial host recovery");
+
+    // Both versions match, but phase is still "installing" (not completed) -> still blocked!
+    state.lock().unwrap().host_view = json!({
+        "instanceId": "inst-host",
+        "backendVersion": "0.81.0",
+        "appVersion": "0.81.0",
+        "available": true,
+        "request": { "id": "req-host-1", "version": "0.81.0", "phase": "installing" }
+    });
+    for _ in 0..3 {
+        clock += 2.0;
+        rt.state.surfaces.poll(clock);
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.lock().unwrap().peer_posts.is_empty(), "no peer starts before completed status");
+
+
+    {
+        let mut st = state.lock().unwrap();
+        st.events.push("host_verified_completed".into());
+        st.host_view["request"]["phase"] = json!("completed");
+    }
     poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |_| {
         let st = state.lock().unwrap();
         st.peer_posts.get("peer-1") == Some(&1) && st.peer_posts.get("peer-2") == Some(&1)
     });
-    assert_eq!(state.lock().unwrap().host_posts, 0, "the connected host carries the links");
+    assert_eq!(state.lock().unwrap().host_posts, 1, "the connected host restarted first");
     assert_eq!(state.lock().unwrap().peer_posts.len(), 2, "only controllable available peers dispatched");
 
     // 7. Peer-1 disconnects briefly while restarting; Peer-2 completes -> desktop STILL waits!
@@ -2597,65 +2656,6 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
             }
         ]);
     }
-    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| {
-        state.lock().unwrap().host_posts == 1 && s.fleet.run.as_ref().is_some_and(|r| {
-            r.connected_host.as_ref().is_some_and(|h| h.status.is_in_flight())
-        })
-    });
-    assert_eq!(desktop_installs.load(Ordering::SeqCst), 0, "paired desktop still waits for its host");
-    // Simulate host disconnect (502) AND disappearing offers: sidebar must stay visible & actionable!
-    state.lock().unwrap().host_offline_502 = true;
-    rt.state.surfaces.updates_data = None;
-    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| {
-        s.fleet.host_read_error.is_some()
-            && s.sidebar_update_capsule()
-                .is_some_and(|c| c.label.contains("Host reconnecting"))
-    });
-    assert!(rt.state.surfaces.sidebar_update_visible(), "sidebar stays visible when host drops & offers disappear");
-    assert!(state.lock().unwrap().peer_posts.len() == 2, "no duplicate peer starts during host disconnect");
-
-    // Simulate partial host recovery: backend updated, appVersion still old -> still blocked!
-    {
-        let mut st = state.lock().unwrap();
-        st.host_offline_502 = false;
-        st.host_view = json!({
-            "instanceId": "inst-host",
-            "backendVersion": "0.81.0",
-            "appVersion": "0.80.0",
-            "available": true,
-            "request": { "id": "req-host-1", "version": "0.81.0", "phase": "installing" }
-        });
-    }
-    poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| {
-        s.fleet.host_read_error.is_none()
-            && s.updates_data
-                .as_ref()
-                .and_then(|d| d.host_update.as_ref())
-                .is_some_and(|v| v.backend_version == "0.81.0")
-    });
-    assert!(state.lock().unwrap().peer_posts.len() == 2, "no duplicate peer starts during partial host recovery");
-
-    // Both versions match, but phase is still "installing" (not completed) -> still blocked!
-    state.lock().unwrap().host_view = json!({
-        "instanceId": "inst-host",
-        "backendVersion": "0.81.0",
-        "appVersion": "0.81.0",
-        "available": true,
-        "request": { "id": "req-host-1", "version": "0.81.0", "phase": "installing" }
-    });
-    for _ in 0..3 {
-        clock += 2.0;
-        rt.state.surfaces.poll(clock);
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(state.lock().unwrap().peer_posts.len() == 2, "no duplicate peer starts before completed status");
-
-
-    {
-        let mut st = state.lock().unwrap();
-        st.events.push("host_verified_completed".into());
-        st.host_view["request"]["phase"] = json!("completed");
-    }
     poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| s.pending_quit);
 
     assert_eq!(desktop_installs.load(Ordering::SeqCst), 1, "paired desktop restarted exactly once");
@@ -2670,7 +2670,7 @@ fn fleet_paired_remote_ordering_verified_recovery_and_sidebar_persistence() {
     let pos_p2 = events.iter().position(|e| e == "peer_post:peer-2").unwrap();
     let pos_peers_ok = events.iter().position(|e| e == "peers_verified_completed").unwrap();
     let pos_desktop = events.iter().position(|e| e == "desktop_install").unwrap();
-    assert!(pos_peers_ok < pos_host && pos_host < pos_host_ok && pos_host_ok < pos_desktop);
+    assert!(pos_host < pos_host_ok && pos_host_ok < pos_p1 && pos_host_ok < pos_p2);
     assert!(pos_p1 < pos_peers_ok && pos_p2 < pos_peers_ok && pos_peers_ok < pos_desktop);
     assert!(scratch.path().join("work/fleet-update-run.json").is_file());
 }
@@ -2786,7 +2786,7 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_fails_host(
             })
     });
     assert_eq!(host_posts.load(Ordering::SeqCst), 1, "must NOT re-POST on ambiguous 502");
-    assert_eq!(peer_posts.load(Ordering::SeqCst), 1, "the linked computer finished first");
+    assert_eq!(peer_posts.load(Ordering::SeqCst), 0, "wait for host recovery");
 
     // Part B: Now simulate host returning a DIFFERENT instanceId -> fails immediately without repeating either request.
     *host_instance.lock().unwrap() = "inst-CHANGED".into();
@@ -2794,7 +2794,7 @@ fn fleet_ambiguous_disconnect_no_duplicate_start_and_instance_change_fails_host(
     poll_surfaces_until(&mut surfaces, &mut clock, |s| {
         s.fleet.run.as_ref().is_some_and(|r| r.connected_host_blocked())
     });
-    assert_eq!(peer_posts.load(Ordering::SeqCst), 1, "instance change must not redispatch the peer");
+    assert_eq!(peer_posts.load(Ordering::SeqCst), 0, "instance change must block peers");
     assert_eq!(host_posts.load(Ordering::SeqCst), 1);
     let cap = surfaces.sidebar_update_capsule().unwrap();
     assert_eq!(cap.tone, super::fleet::SidebarUpdateTone::Error);
@@ -2919,14 +2919,11 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
 
     surfaces.confirm_sidebar_fleet_update();
     let mut clock = 1.0;
-    poll_surfaces_until(&mut surfaces, &mut clock, |_| peer_posts.load(Ordering::SeqCst) == 1);
-    assert_eq!(local_installs.load(Ordering::SeqCst), 0, "local host stays up until the peer recovers");
-    peer_done.store(true, Ordering::SeqCst);
     poll_surfaces_until(&mut surfaces, &mut clock, |s| s.pending_quit);
 
     assert_eq!(local_installs.load(Ordering::SeqCst), 1, "local coordinated install ran once");
     assert_eq!(host_posts.load(Ordering::SeqCst), 0, "must NOT race install_local with POST /api/host-app-update");
-    assert_eq!(peer_posts.load(Ordering::SeqCst), 1, "the linked peer finished before local restart");
+    assert_eq!(peer_posts.load(Ordering::SeqCst), 0, "wait for local restart");
     let saved_file = work_dir.join("fleet-update-run.json");
     assert!(saved_file.is_file(), "durable fleet run must be saved before local restart");
 
@@ -2951,14 +2948,14 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
         rolled_back.poll(rb_clock);
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(peer_posts.load(Ordering::SeqCst), 1, "rollback must not dispatch the peer again");
+    assert_eq!(peer_posts.load(Ordering::SeqCst), 0, "rollback must block peers");
     assert!(rolled_back.sidebar_update_visible(), "sidebar shows rollback error without offers");
     assert_eq!(
         rolled_back.sidebar_update_capsule().unwrap().tone,
         super::fleet::SidebarUpdateTone::Error
     );
 
-    // Step 2B: Verify the local restart without redispatching its already-updated peer.
+    // Step 2B: Verify the local restart before dispatching the peer.
     fs::write(work_dir.join("last-update.txt"), "ok 0.81.0").unwrap();
     *host_view.lock().unwrap() = json!({
         "instanceId": "inst-local",
@@ -2980,7 +2977,7 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
         resumed.poll(ok_clock);
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(peer_posts.load(Ordering::SeqCst), 1, "local recovery cannot redispatch the peer");
+    assert_eq!(peer_posts.load(Ordering::SeqCst), 0, "wait for local host recovery");
 
     // Verify actual local host recovery before reporting the fleet complete.
     *host_view.lock().unwrap() = json!({
@@ -2992,6 +2989,8 @@ fn fleet_locally_hosted_durable_coordination_recovery_and_rollback() {
     });
     assert_eq!(host_posts.load(Ordering::SeqCst), 0, "never POST /api/host-app-update for local coordinated host");
 
+    poll_surfaces_until(&mut resumed, &mut ok_clock, |_| peer_posts.load(Ordering::SeqCst) == 1);
+    peer_done.store(true, Ordering::SeqCst);
     poll_surfaces_until(&mut resumed, &mut ok_clock, |s| {
         s.fleet.run.as_ref().is_some_and(|r| r.all_done())
     });
@@ -3203,12 +3202,12 @@ fn fleet_peer_failure_pauses_paired_desktop_and_retries_without_duplicate_starts
     assert_eq!(cap.tone, super::fleet::SidebarUpdateTone::Error);
     assert!(cap.label.contains("Peer 2 failed"), "got: {}", cap.label);
 
-    // Retry only Peer 2, then install the connected host and finally this desktop.
+    // Retry only Peer 2, then install this desktop.
     p2_should_fail.store(false, Ordering::SeqCst);
     click_key(&mut rt, "sidebar-update-retry");
     poll_surfaces_until(&mut rt.state.surfaces, &mut clock, |s| s.pending_quit);
 
-    assert_eq!(host_posts.load(Ordering::SeqCst), 1, "the connected host starts once, after the peer retry");
+    assert_eq!(host_posts.load(Ordering::SeqCst), 1, "the connected host starts only once across the peer retry");
     assert_eq!(p1_posts.load(Ordering::SeqCst), 1, "peer-1 was already done; zero duplicate starts");
     assert_eq!(p2_posts.load(Ordering::SeqCst), 2, "only failed peer-2 was retried");
     assert_eq!(desktop_installs.load(Ordering::SeqCst), 1, "paired desktop restarted last after retry succeeded");
@@ -3472,6 +3471,44 @@ fn stable_return_shipped_mac_identity_is_accepted_for_both_channels() {
     assert_eq!(verify_snapshot(raw.clone()), Ok(()));
     raw["bundleId"] = json!("com.hapwi.tot.rune");
     assert!(verify_snapshot(raw).unwrap_err().contains("bundle identifier"));
+}
+
+#[test]
+fn fleet_latest_settings_review_includes_same_version_host_and_linked_snapshot() {
+    let scratch = ScratchDir::new("latest-fleet-review");
+    let mut surfaces = DesktopSurfacesState::with_stores(
+        DesktopClient::new("http://127.0.0.1:1", "host", "", None, None).unwrap(),
+        AppearanceStore::new(None), fleet_test_env(scratch.path().join("work"), "2.30.2"),
+    );
+    surfaces.fleet.coordinates_local_host_override = Some(false);
+    let view = |instance: &str, sequence: u64| -> HostUpdateView {
+        serde_json::from_value(json!({
+            "instanceId": instance, "backendVersion": "2.30.2", "appVersion": "2.30.2",
+            "channel": "latest", "installedChannel": "latest", "available": true,
+            "latestChecked": true, "staging": true, "sequence": 2100,
+            "latestOffer": {"version": "2.30.2", "sourceCommit": "a".repeat(40), "sequence": sequence}
+        })).unwrap()
+    };
+    surfaces.updates_data = Some(UpdatesSnapshot {
+        host_update: Some(view("host", 2111)), ..Default::default()
+    });
+    surfaces.fleet.peers = vec![super::fleet::Peer {
+        id: "peer".into(), label: "Linked computer".into(), control: true,
+        status: Some(view("peer", 2112)), version: None, error: None,
+    }];
+    let mut rt = Runtime::new(HarnessState { surfaces }, |s: &HarnessState, cx| {
+        super::settings_system::settings_updates_body(
+            &s.surfaces, |state: &mut HarnessState| &mut state.surfaces,
+            &s.surfaces.colors(cx.system_dark()), rune::col().w_full().gap(8.),
+        )
+    }, (920., 900.), Env::new(false, 1.));
+    rt.frame(1. / 60.);
+    assert!(has_key(&rt, "updates-prepare-all"));
+    click_key(&mut rt, "updates-all");
+    let plan = rt.state.surfaces.fleet.confirm.as_ref().unwrap();
+    assert_eq!(plan.count(), 2);
+    assert_eq!(plan.hosts[0].snapshot.as_ref().unwrap().sequence, 2111);
+    assert_eq!(plan.hosts[1].snapshot.as_ref().unwrap().sequence, 2112);
 }
 
 #[test]
