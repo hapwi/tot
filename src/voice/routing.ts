@@ -642,13 +642,13 @@ export function voiceRealtimeTools(capabilities: VoiceToolCapabilities): Realtim
       type: "function",
       name: "send_to_project",
       description:
-        "Delegate an explicit user-authorized request directly to one registered project bot by name. Never use for hypotheticals, conversational questions, or unauthorized actions.",
+        "Delegate an explicit user-authorized request directly to one registered project bot by ID or name. Never use for hypotheticals, conversational questions, or unauthorized actions.",
       parameters: {
         type: "object",
         properties: {
           project: {
             type: "string",
-            description: "Registered project name or folder name.",
+            description: "Registered project ID, project bot ID, project name or folder name.",
           },
           request: {
             type: "string",

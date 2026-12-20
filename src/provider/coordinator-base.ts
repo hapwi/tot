@@ -423,44 +423,48 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");
+      const addressed = this.actAs.addressedRecipient(rawArgs);
       const route = () => this.actAs!.route(this.store, work.request, {
-        id: typeof rawArgs.id === "string" ? rawArgs.id : undefined,
+        id: typeof addressed.id === "string" ? addressed.id : undefined,
         projectId: this.store.get(`chat-selected-project:${binding.sourceWorkId ?? work.id}`) ?? undefined,
       });
-      if (rawArgs.action === "route") return route();
-      const continuation = personaTotReplyTarget(this.store, work.id, rawArgs);
+      if (addressed.action === "route") return route();
+      const continuation = personaTotReplyTarget(this.store, work.id, addressed);
       if (continuation) {
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();
-        personaTotReplyTarget(this.store, work.id, rawArgs);
-        return this.actAs.command(rawArgs, continuation.sourceWorkId, continuation.id);
+        personaTotReplyTarget(this.store, work.id, addressed);
+        return this.actAs.command(addressed, continuation.sourceWorkId, continuation.id);
       }
       // A unique project can receive the actual user input. Never turn a model-written brief,
       // inferred topic or background event into authority.
-      let send = rawArgs;
-      if (rawArgs.action === "send" && rawArgs.evidence === undefined && input.kind === "user" &&
-          work.request.length <= 4000 && safeMemoryText(work.request) && !work.request.includes("<tot-")) {
-        const match = this.actAs.route(this.store, work.request, {
-          projectId: this.store.get(`chat-selected-project:${work.id}`) ?? undefined,
-        });
+      let send = addressed;
+      if (addressed.action === "send" && addressed.evidence === undefined && input.kind === "user" &&
+          addressed.id === undefined && work.request.length <= 4000 && safeMemoryText(work.request) && !work.request.includes("<tot-")) {
+        const match = route();
         const bot = match.recipient;
-        if (bot?.role === "Project bot" && ("matchedBy" in match && match.matchedBy === "project") &&
-            (rawArgs.id === undefined || rawArgs.id === bot.id || rawArgs.id === `project:${bot.projectId}`))
-          send = { ...rawArgs, id: bot.id, evidence: work.request };
+        if (bot?.role === "Project bot" && ("matchedBy" in match && match.matchedBy === "project"))
+          send = { ...addressed, id: bot.id, evidence: work.request };
       }
-      if (!["list", "get", "read"].includes(String(rawArgs.action))) {
+      if (!["list", "get", "read"].includes(String(addressed.action))) {
         if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
           throw new Error("This background turn cannot authorize an Act As change.");
         // Tot manages its own team: it may create or refine a persona from a live request without
         // quoting it. Sending work and deleting a persona still follow the user's words.
         // A save needs no quote but still belongs to a live request: none in its run was stopped.
-        const sameRun = work.run_id ? this.store.all("work", "run_id=?", work.run_id) : [work];
-        if (rawArgs.action === "save" &&
-            [binding.sourceWorkId ?? work.id, ...sameRun.map((item) => item.id)].some((id) => this.store.get(`stop:${id}`)))
-          throw new Error("This request was stopped, so the persona was not saved.");
+        if (addressed.action === "save") {
+          const sameRun = work.run_id ? this.store.all("work", "run_id=?", work.run_id) : [work];
+          if ([binding.sourceWorkId ?? work.id, ...sameRun.map((item) => item.id)].some(id => this.store.get(`stop:${id}`)))
+            throw new Error("This request was stopped, so the persona was not saved.");
+        }
         const evidence = typeof send.evidence === "string" ? send.evidence.trim() : "";
-        if (rawArgs.action !== "save" && (!evidence || !work.request.includes(evidence)))
+        // An explicit project ID resolves the recipient independently of the
+        // request text. Only verified quotes can become worker evidence.
+        const directProject = addressed.action === "send" && addressed.evidence === undefined &&
+          input.kind === "user" && typeof addressed.id === "string" &&
+          (addressed.id.startsWith("project:") || /^project-bot-[a-f0-9]{24}$/.test(addressed.id));
+        if (!directProject && addressed.action !== "save" && (!evidence || !work.request.includes(evidence)))
           throw new Error(
             `Act As did not run the action because evidence ${evidence ? "does not match the current user message" : "is missing"}. If the current user message authorizes this action, retry with a contiguous quote from that message in the evidence field. Keep the other fields the same.`,
           );
@@ -468,11 +472,11 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         await authority.verify();
         authority.assertCurrent();
       }
-      if (rawArgs.action === "send" && send.id === undefined) {
+      if (addressed.action === "send" && send.id === undefined) {
         const suggested = route();
         if (!suggested.recipient) return suggested;
         return this.actAs.command(
-          { ...rawArgs, id: suggested.recipient.id }, binding.sourceWorkId ?? work.id,
+          { ...addressed, id: suggested.recipient.id }, binding.sourceWorkId ?? work.id,
         );
       }
       return this.actAs.command(send, binding.sourceWorkId ?? work.id);

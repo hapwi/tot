@@ -353,7 +353,8 @@ test("Main groups only confirmed project exchanges for the originating request",
   store.set("work-source:work", { backend: "tot-t3", environmentId: "env" });
   for (const name of ["Atlas", "Beacon", "Private"]) {
     const threadId = "tot-project-bot:" + name;
-    store.set("act-as-delivered:project-bot:work:project-bot-" + name, {
+    store.set("act-as-delivered:project-bot:work:project-bot-" + name + (name === "Atlas" ? ":" + "a".repeat(64) : ""), {
+      ...(name === "Atlas" ? { personaId: "project-bot-Atlas" } : {}),
       persona: name, threadId, messageId: name, request: "Check " + name,
     });
     if (name !== "Private") store.set("tot-handoff-sender:env:" + threadId + ":" + name, true);

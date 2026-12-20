@@ -999,6 +999,7 @@ export class PersonaThreads {
         messageId: pending.messageId,
         threadId: pending.threadId,
         persona: pending.personaName,
+        personaId: id,
         ...(pending.summaryFor && pending.dispatch?.command.type === "message.dispatch"
           ? { request: pending.summaryFor.request ?? pending.dispatch.command.text } : {}),
         ...(pending.observedRunId ? { observedRunId: pending.observedRunId } : {}),
@@ -1548,6 +1549,7 @@ export class PersonaThreads {
       });
     return {
       persona: persona.name,
+      ...(persona.projectBot ? { projectId: persona.projectId } : {}),
       threadId,
       ...this.activity(id),
       messages,

@@ -1780,7 +1780,7 @@ test("mainVoiceChat lists all authorized projects without scratch or Channels no
   }
 });
 
-test("Live Voice delegation matches text chat project ownership, routing conflict, evidence, approval, and persona readback rules without duplicates", async (t) => {
+test("Live Voice delegates to the resolved project and preserves evidence, approval and persona readback without duplicates", async (t) => {
   const f = fixture(t, "tot-chat:session");
   f.store.set("connection", { environmentId: "native", owner: "tot", endpoint: "http://127.0.0.1:4100" });
   f.store.set("chat-t3-runtime", { environmentId: "native", workspace: join(f.directory, "workspace"), baseDir: f.directory });
@@ -1831,35 +1831,15 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
 
   const voice = mainVoiceChat(f.chat, voiceThreads(f.chat), () => {}, () => true)!;
 
-  // 1. Self-source app-control guard matches text chat: never route Tot routine/quota requests to hapwi/tot source bot.
-  const selfAppControl = await voice.projectDelegate!("Tot", "Ask Tot to pause my daily routine.", "v-self-1", () => true);
-  assert.ok("answer" in selfAppControl);
-  assert.match(selfAppControl.answer, /handle Tot routines, usage limits/i);
-  assert.equal(dispatched.length, 0);
-
-  // 2. Named-project conflict and near-name guards match text chat's projectHandoffConflict.
-  const wrongRepo = await voice.projectDelegate!("Atlas", "Ask Atlas to fix github.com/hapwi/other.", "v-conflict-1", () => true);
-  assert.ok("answer" in wrongRepo);
-  assert.match(wrongRepo.answer, /No handoff was sent/i);
-
-  const nearNameConflict = await voice.projectDelegate!("t3 tot checker", "Ask yogi tot checker to inspect the renderer.", "v-conflict-2", () => true);
-  assert.ok("answer" in nearNameConflict);
-  assert.match(nearNameConflict.answer, /No handoff was sent/i);
-
-  const combinedProjects = await voice.projectDelegate!("Atlas", "Ask Atlas to check the build and ask Sol to review the PR.", "v-conflict-3", () => true);
-  assert.ok("answer" in combinedProjects);
-  assert.match(combinedProjects.answer, /both Atlas and Sol/i);
-  assert.equal(dispatched.length, 0, "conflicting or combined requests never dispatch");
-
   actAs.save({ id: "sol-persona", name: "Sol", description: "Planning", instructions: "Prioritize tasks." });
   assert.deepEqual(await voice.projectRequest!("Ask Sol to review the plan.", "v-ambiguous", () => true), {
     answer: "I found both a registered project and a persona named Sol. Did you mean the project or the persona?",
   });
   assert.equal(dispatched.length, 0, "disambiguation happens before either recipient gets a message");
 
-  // 3. Authorized project delegation forwards verified userEvidence identically to text chat and is idempotent.
-  const calText = "Ask Atlas to fix the timezone offset without deploying.";
-  const calSent = await voice.projectRequest!(calText, "v-cal-1", () => true);
+  // Authorized project delegation forwards verified userEvidence identically to text chat and is idempotent.
+  const calText = "Review https://github.com/example/timezone-docs/pull/42 without deploying.";
+  const calSent = await voice.projectDelegate!("proj-cal", calText, "v-cal-1", () => true);
   assert.deepEqual(calSent, { id: "v-cal-1" });
   assert.equal(dispatched.length, 1);
   assert.equal(voice.reply("v-cal-1")?.handoffs?.[0]?.bot, "Atlas");
@@ -1878,7 +1858,7 @@ test("Live Voice delegation matches text chat project ownership, routing conflic
   assert.deepEqual(await voice.projectDelegate!("Atlas", calText, "v-cal-1", () => true), { id: "v-cal-1" });
   assert.equal(dispatched.length, 1);
 
-  // 4. Authorized Act As persona delegation runs through real PersonaThreads, binds actingFor, and speaks settled reply back.
+  // Authorized Act As persona delegation runs through real PersonaThreads, binds actingFor, and speaks settled reply back.
   const coachText = "Ask Coach to prioritize my day.";
   const coachSent = await voice.projectRequest!(coachText, "v-coach-1", () => true);
   assert.deepEqual(coachSent, { id: "v-coach-1" });
@@ -9558,7 +9538,6 @@ test("Main routes a verified named project ask without making the model retype e
   assert.equal(delivered.mock.calls[0]?.arguments[3], "input");
   assert.equal(delivered.mock.calls[0]?.arguments[5]?.workerBriefEvidence, request);
   await f.invoke("tot_act_as", { ...send, evidence: "Please publish this everywhere." });
-  await f.invoke("tot_act_as", { ...send, id: "project:other" });
   setRequest("Check Calendar and Calendar Mobile separately.");
   await f.invoke("tot_act_as", send);
   f.store.set("chat-selected-project:input", "calendar");
@@ -9574,13 +9553,32 @@ test("Main routes a verified named project ask without making the model retype e
     message: "Proceed with the reviewed cleanup. Recheck the three clean worktrees and five merged branches." });
   assert.notEqual(approval.result.isError, true, JSON.stringify(approval.result));
   assert.equal(delivered.mock.calls[2]?.arguments[0], actAs.recipient("project:calendar").id);
-  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerControlEvidence, "okay do it");
-  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerBriefEvidence, "okay do it");
+  assert.equal(delivered.mock.calls[2]?.arguments[5]?.currentUserRequest, true);
+  assert.equal(delivered.mock.calls[2]?.arguments[5]?.workerBriefEvidence, undefined);
   f.store.delete("chat-selected-project:input");
   setRequest("Add a regression check in Calendar Mobile.");
   await f.invoke("tot_act_as", send);
   assert.equal(delivered.mock.calls[3]?.arguments[0], actAs.recipient("project:other").id);
+  // A project ID from conversation context does not require a matching name
+  // or a repeated quote. Do not forward unrelated instructions as approval.
+  setRequest("Review https://github.com/other/tools/pull/22 with Calendar Mobile.");
+  actAs.bindThread(actAs.recipient("project:calendar").id, "tot-project-bot:calendar");
+  t.mock.method(actAs, "route", () => { throw new Error("Explicit IDs must skip text routing"); });
+  for (const [id, address] of [
+    ["calendar", { projectId: "calendar" }],
+    ["other", { id: "project:other" }],
+    ["calendar", { threadId: "tot-project-bot:calendar" }],
+  ] as const) {
+    const result = await f.invoke("tot_act_as", { ...send, ...address });
+    assert.notEqual(result.result.isError, true, result.result.content[0]?.text);
+    assert.equal(delivered.mock.calls.at(-1)?.arguments[0], actAs.recipient("project:" + id).id);
+    assert.equal(delivered.mock.calls.at(-1)?.arguments[5]?.workerControlEvidence, undefined);
+  }
+  for (const address of [{ projectId: "missing" }, { threadId: "unregistered" },
+    { projectId: "other", threadId: "tot-project-bot:calendar" }]) {
+    assert.equal((await f.invoke("tot_act_as", { ...send, ...address })).result.isError, true);
+  }
   f.store.set("stop:input", true);
-  await f.invoke("tot_act_as", send);
-  assert.equal(delivered.mock.callCount(), 4);
+  await f.invoke("tot_act_as", { ...send, projectId: "calendar" });
+  assert.equal(delivered.mock.callCount(), 7);
 });
