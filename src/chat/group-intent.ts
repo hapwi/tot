@@ -16,11 +16,21 @@ export async function chooseSpeakers(
   eligible: GroupMember[],
   previous: GroupMessage[],
   source: GroupMessage,
+  projectExchange = false,
 ): Promise<SpeakerChoice | null> {
   const bot = source.author.kind === "bot";
   const names = new Map(eligible.map(m => [m.id, m.name]));
   const speaker = (m: GroupMessage) => m.author.kind === "bot" ? m.author.name : "User";
+  const request = projectExchange && previous.find(m => m.id === source.requestId && m.author.kind === "user");
+  const parent = projectExchange && previous.find(m => m.id === source.replyToId);
+  const prior = projectExchange
+    ? previous.filter(m => m.requestId === source.requestId).slice(-12)
+    : previous.filter(m => m.author.kind !== "system").slice(-4);
   const context = JSON.stringify({
+    ...(request && { projectExchange: {
+      ownerRequest: excerpt(request.text, 1200),
+      replyingTo: parent && parent.author.kind === "bot" ? excerpt(parent.text, 600) : undefined,
+    } }),
     room: room.name, goal: room.goal,
     eligible: eligible.map((member, i) => ({
       key: "m" + i, name: member.name.slice(0, 80),
@@ -28,8 +38,8 @@ export async function chooseSpeakers(
       ownsRoomProject: member.id === room.projectBotId,
       description: member.description?.slice(0, 140),
     })),
-    prior: previous.filter(m => m.author.kind !== "system").slice(-4).map(m => ({
-      by: speaker(m), text: excerpt(m.text, 180),
+    prior: prior.map(m => ({
+      by: speaker(m), text: excerpt(m.text, projectExchange ? 360 : 180),
       to: m.addressed?.flatMap(id => names.get(id) ?? []),
     })),
     latest: { by: speaker(source), bot, text: excerpt(source.text, 1800) },

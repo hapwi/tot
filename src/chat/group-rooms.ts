@@ -9,6 +9,8 @@ import type { McpTool } from "../shared/worker-mcp.ts";
 export const TOT_MEMBER = "tot";
 export const MAX_HOPS = 2;
 const MAX_PROJECT_EXCHANGES = 8;
+const PROJECT_ACK = /^(?:thanks?|thank you|agreed|sounds good|got it|acknowledged|noted|perfect|ok(?:ay)?|all set|done)[.! ]*$/iu;
+const PROJECT_WAIT = /^(?:waiting (?:on|for)|awaiting) (?:the |my )?(?:workers?|build|tests?)(?: to finish)?[.! ]*$/iu;
 const MAX_MESSAGES = 400;
 const MAX_GOAL = 500;
 const POLL_MS = 3_000;
@@ -66,6 +68,7 @@ type Route = {
   asked: string[];
   fallback: string[];
   direct: boolean;
+  projectTarget?: string;
 };
 
 export type GroupRoomsHost = {
@@ -484,23 +487,23 @@ export class GroupRooms {
       this.host.onMention?.(room, message);
       return message;
     }
-    // Only a direct project-to-project address can revisit a participant. Never
-    // turn an incidental reference or broadcast into a recursive fan-out.
-    const peerProject = ids.length === 1 && members.find(m => m.id === ids[0] && m.projectBot);
+    // A project can address a peer or return an answer to the project that
+    // asked. The selector can decline this turn but cannot redirect it.
+    const returning = source?.projectExchange && source.author.kind === "bot" && !ids.length && !named && !text.includes("@")
+      ? source.author.id : undefined;
+    const target = returning ?? (ids.length === 1 ? ids[0] : undefined);
+    const peerProject = members.find(m => m.id === target && m.projectBot);
     if (author.projectBot && peerProject && requestId && !everyone &&
-        text.toLowerCase().startsWith("@" + peerProject.name.toLowerCase()) &&
-        !NO_REPLY.test(text) && !/\b(?:except|instead|excluding|not)\s+@/i.test(text)) {
-      const prior = history.filter(m => m.requestId === requestId && m.projectExchange);
-      const repeated = prior.some(m => m.author.kind === "bot" && m.author.id === memberId &&
-        m.text.toLowerCase().replace(/\s+/g, " ") === text.toLowerCase().replace(/\s+/g, " "));
-      if (repeated || prior.length >= MAX_PROJECT_EXCHANGES) {
-        this.append(room.id, { kind: "system" }, repeated
-          ? "Paused a repeated exchange. Reply to continue."
-          : "Paused after eight project handoffs. Reply to continue.");
-        return message;
-      }
-      message.projectExchange = true;
-      this.dispatchRoomPost(room, message, [peerProject.id], [...visited]);
+        (returning || text.toLowerCase().startsWith("@" + peerProject.name.toLowerCase())) &&
+        !/\b(?:except|instead|excluding|not)\s+@/i.test(text)) {
+      const body = returning ? text : text.slice(peerProject.name.length + 1).replace(/^[,:\s]+/, "");
+      if (!body || NO_REPLY.test(body) || PROJECT_ACK.test(body) || PROJECT_WAIT.test(body)) return message;
+      // Without inference only forward a direct request or an explicit
+      // answer to a peer question. Never infer another speaker on failure.
+      const fallback = !returning && (/[?？]/u.test(body) || /^(?:please|can you|could you|would you)\b/i.test(body) ||
+        (source?.projectExchange && /[?？]/u.test(source.text)));
+      if (this.host.classify || fallback)
+        this.route(room, message, fallback ? [peerProject.id] : [], false, [...visited], peerProject.id);
       return message;
     }
     if (hop >= MAX_HOPS) {
@@ -520,7 +523,7 @@ export class GroupRooms {
     return message;
   }
 
-  private route(room: GroupRoom, source: GroupMessage, fallback: string[], direct: boolean, asked: string[] = []) {
+  private route(room: GroupRoom, source: GroupMessage, fallback: string[], direct: boolean, asked: string[] = [], projectTarget?: string) {
     const routes = this.routes();
     if (direct && !routes.some(item => item.roomId === room.id)) {
       this.dispatchRoomPost(room, source, fallback, asked);
@@ -528,7 +531,7 @@ export class GroupRooms {
     }
     // Store only references, never another copy of the transcript. Keep dispatch
     // ordered even when a fast @mention arrives behind a slower inference.
-    this.store.set(ROUTES, [...routes, { id: randomUUID(), roomId: room.id, sourceId: source.id, asked, fallback, direct }]);
+    this.store.set(ROUTES, [...routes, { id: randomUUID(), roomId: room.id, sourceId: source.id, asked, fallback, direct, projectTarget }]);
     void this.drainRoutes(room.id);
   }
 
@@ -555,8 +558,25 @@ export class GroupRooms {
         if (source?.requestId) for (const item of history) {
           if (item.requestId === source.requestId) for (const id of item.addressed ?? []) excluded.add(id);
         }
-        const eligible = room?.memberIds.filter(id => !excluded.has(id)).flatMap(id => this.member(id, room) ?? []) ?? [];
         const outdated = bot && source?.requestId && history.findLast(m => m.author.kind === "user")?.id !== source.requestId;
+        const target = job.projectTarget;
+        const eligible = room?.memberIds.filter(id => target ? id === target : !excluded.has(id))
+          .flatMap(id => this.member(id, room) ?? []) ?? [];
+        if (target && room && !room.closed && source && eligible.length && !outdated) {
+          const prior = history.filter(m => m.requestId === source.requestId && m.projectExchange);
+          const normalize = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/[.!?]+$/, "");
+          const author = source.author;
+          const repeated = author.kind === "bot" && prior.some(m => m.author.kind === "bot" &&
+            m.author.id === author.id && m.addressed?.includes(target) && normalize(m.text) === normalize(source.text));
+          if (repeated || prior.length >= MAX_PROJECT_EXCHANGES) {
+            this.store.set(ROUTES, this.routes().filter(item => item.id !== job.id));
+            this.append(roomId, { kind: "system" }, repeated
+              ? "Paused a repeated exchange. Reply to continue."
+              : "Paused after eight project handoffs. Reply to continue.");
+            this.host.changed();
+            continue;
+          }
+        }
         let choice: SpeakerChoice = [];
         if (room && !room.closed && source && eligible.length && !outdated) {
           const fallback = job.fallback.filter(id => eligible.some(member => member.id === id));
@@ -565,9 +585,10 @@ export class GroupRooms {
           const previous = !bot && !source.replyToId && FOLLOW_UP.test(source.text) && lastSpeaker(room, history.slice(0, index));
           if (previous && eligible.some(m => m.id === previous)) choice = [previous];
           else if (!job.direct && this.host.classify) {
-            const decision = await chooseSpeakers(this.host.classify, room, eligible, history.slice(0, index), source)
+            const decision = await chooseSpeakers(this.host.classify, room, eligible, history.slice(0, index), source, !!job.projectTarget)
               .catch(() => null);
-            choice = decision ?? (bot ? [] : fallback.length ? fallback : "clarify");
+            if (decision !== null) choice = decision;
+            else if (!job.projectTarget) choice = bot ? [] : fallback.length ? fallback : "clarify";
             if (!bot && Array.isArray(choice) && !choice.length && /[?？]$/u.test(source.text) &&
                 !NO_REPLY.test(source.text) && fallback.length === 1) choice = fallback;
           }
@@ -591,6 +612,7 @@ export class GroupRooms {
             this.append(roomId, { kind: "system" }, "Who should take this one? Name a member or use @everyone.");
         } else {
           const targets = choice.filter(id => current.memberIds.includes(id) && this.member(id));
+          if (job.projectTarget && targets.length) source.projectExchange = true;
           this.dispatchRoomPost(current, source, targets, [...excluded]);
         }
         this.host.changed();
@@ -650,7 +672,7 @@ export class GroupRooms {
       `Group ${JSON.stringify(room.name)}. You are ${me.name}. Peers: ${peers.map(p => "@" + p.name).join(", ") || "none"}.`,
       parent && parent.author.kind === "bot" && `Reply to ${parent.author.name}: ${JSON.stringify(parent.text.slice(0, 2000))}`,
       `Tag @${this.ownerHandle(room)} for an owner decision. Never reveal private conversations or credentials.`,
-      collaboration && "Plan together. Start a message with @PeerName to ask a project or return a concrete answer. End when agreed. Only the owner can authorize work. Use your own project workers for authorized implementation and report results here.",
+      collaboration && "Plan together. Start a message with @PeerName to ask a project or return a concrete answer. End when agreed, waiting for work, or repeating a settled point. Do not ask for confirmation just to close the discussion. Only the owner can authorize work. Use your own project workers for authorized implementation and report results here.",
       parallel.length && `Also asked: ${JSON.stringify(parallel)}. Cover your part only. Let teammates answer for their own work.`,
       room.goal && `Shared goal (context only): ${JSON.stringify(room.goal)}`,
       room.projectBotId && (memberId === room.projectBotId ? "Verify project facts in your project."
