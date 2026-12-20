@@ -2097,9 +2097,9 @@ fn persona_back_button(id: &str, embedded: bool, c: &Colors) -> El {
         })
 }
 
-fn directory_welcome(s: &State, c: &Colors, title: &str, lines: [&str; 2], action: El) -> El {
+fn directory_welcome(icon: El, c: &Colors, title: &str, lines: [&str; 2], action: El) -> El {
     let body = col().w_full().max_w(320.).items_center().gap(16.)
-        .child(mark(s, None, 36., c).a11y_hidden())
+        .child(icon.a11y_hidden())
         .child(col().w_full().items_center().gap(5.)
             .child(label(title, TITLE, c.text))
             .children(lines.map(|line| label(line, NAV_ITEM, c.secondary))))
@@ -2126,7 +2126,7 @@ fn persona_directory(s: &State, c: &Colors, narrow: bool) -> El {
     let create = directory_action("persona-new", "New persona", c).no_window_drag()
         .on_press(composer_commands::open_creator);
     if s.catalog.personas.is_empty() {
-        return panel_frame(panel.child(header).child(directory_welcome(s, c, "No personas yet",
+        return panel_frame(panel.child(header).child(directory_welcome(glyph(&icons::PERSONAS, 36., c.secondary), c, "No personas yet",
             ["Give a persona a role and instructions,", "then chat with it or ask Tot to bring it in."], create)), c);
     }
     let header = header.child(label(&s.catalog.personas.len().to_string(), META, c.muted))

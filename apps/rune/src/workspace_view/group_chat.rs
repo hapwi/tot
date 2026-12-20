@@ -1197,7 +1197,7 @@ fn welcome(s: &State, c: &Colors) -> El {
         });
     col().key("group-welcome").w_full().h_full().min_h(0.)
         .child(header(c).child(label("Chats", LABEL, c.text).grow(1.)))
-        .child(directory_welcome(s, c, "No chats yet",
+        .child(directory_welcome(mark(s, None, 36., c), c, "No chats yet",
             ["Bring Tot, projects and personas", "into one conversation."], action))
 }
 

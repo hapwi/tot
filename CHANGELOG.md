@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
-- Empty Personas now matches Chats, with a centered New persona button and no zero count. Expanded tasks show updates directly, with yellow indicators for pauses and checkout waits.
+- Empty Personas now uses the Personas icon, with a centered New persona button and no zero count. Expanded tasks show updates directly, with yellow indicators for pauses and checkout waits.
 
 - Resuming work keeps the sidebar card open and the timer in place. Quick thread switches skip the loading flash.
 - Create a persona uses the same icon as Personas in the sidebar.
