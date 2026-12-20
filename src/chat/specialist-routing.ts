@@ -148,16 +148,32 @@ const windows = (words: string[], size: number) =>
   Array.from({ length: Math.max(0, words.length - size + 1) }, (_, index) =>
     words.slice(index, index + size),
   );
-/** Resolve each mention independently. A longer alias only shadows the words it covers. */
-function namedProjects<T extends ProjectNames>(text: string, projects: readonly T[]) {
+// Keep tool links in the original handoff, but out of destination matching.
+// Only remove repository roots. A PR or issue is independent routing evidence.
+function routingReferences(text: string) {
   const feeds = new Set([...text.matchAll(/https?:\/\/(?:api\.github\.com\/repos|github\.com)\/([\w.-]+\/[\w.-]+)\/releases\/latest\b/gi)]
     .map(match => "github.com/" + match[1]!.toLowerCase()));
-  const urls = repositoryUrls(text).filter(url => !feeds.has(url));
+  const references = new Set(feeds);
+  const words = tokens(text).join(" ");
+  const targets = text.replace(/https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?(?=[\s)]|$)/gi,
+    (link, owner, repo, offset) => {
+      const tool = tokens(repo).join(" ");
+      if (!tool || !(new RegExp(`\\b(?:use|using|with|via) (?:the )?${tool}\\b`).test(words) ||
+          /\b(?:use|using|with|via)\s+$/i.test(text.slice(0, offset)))) return link;
+      references.add(`github.com/${owner}/${repo}`.toLowerCase());
+      return " ";
+    });
+  return { references, urls: repositoryUrls(targets).filter(url => !feeds.has(url)) };
+}
+
+/** Resolve each mention independently. A longer alias only shadows the words it covers. */
+function namedProjects<T extends ProjectNames>(text: string, projects: readonly T[]) {
+  const { references, urls } = routingReferences(text);
   // Match a forge URL by its full identity. A repository basename alone can name a fork.
-  const prose = tokens(text.replace(/(?:https?:\/\/)?(?:api\.github\.com\/repos|github\.com)\/[^\s)]+/gi, " "));
+  const prose = tokens(text.replace(/https?:\/\/[^\s)]+|(?:api\.github\.com\/repos|github\.com)\/[^\s)]+/gi, " "));
   const spans: { project: T; start: number; end: number }[] = [];
   for (const project of projects) {
-    if (project.repository && feeds.has(project.repository.toLowerCase())) continue;
+    if (project.repository && references.has(project.repository.toLowerCase())) continue;
     for (const name of projectNames(project)) {
       const identity = name.join("");
       for (let start = 0; start < prose.length; start++) {
@@ -181,9 +197,40 @@ function namedProjects<T extends ProjectNames>(text: string, projects: readonly 
       ids.add(span.project.id);
     } else if (span.end === through && span.start === from) ids.add(span.project.id);
   }
+  // A distinctive trailing part of a longer title can identify the project
+  // conversationally ("pickem" for "NFL Pick’em"). Full names take priority.
+  const inferred = !ids.size && !urls.length;
+  if (inferred) {
+    const hints = new Set<string>();
+    for (let start = 0; start < prose.length; start++) {
+      const cue = /^(?:on|in|for|into|to|fix|check|test|verify|update|review)$/.test(prose[start - 1] ?? "");
+      for (let end = start; end < Math.min(start + 3, prose.length); end++) {
+        const hint = prose.slice(start, end + 1).join("");
+        if (hint.length < 5 || hint.length > 80 || ignored.has(hint)) continue;
+        if (cue || prose[end + 1] === "project" || (start === 0 && end === prose.length - 1))
+          hints.add(hint);
+      }
+    }
+    // Allow one adjacent transposition in a distinctive name. Exact hints win.
+    const transposed = new Set<string>();
+    for (const hint of hints) {
+      if (hint.length < 6) continue;
+      for (let i = 0; i < hint.length - 1; i++)
+        transposed.add(hint.slice(0, i) + hint[i + 1]! + hint[i]! + hint.slice(i + 2));
+    }
+    const possible = new Set<string>();
+    for (const project of projects) {
+      if (project.repository && references.has(project.repository.toLowerCase())) continue;
+      const aliases = projectNames(project);
+      const suffixes = aliases.flatMap(alias => alias.map((_, i) => alias.slice(i).join("")));
+      if (suffixes.some(name => hints.has(name))) ids.add(project.id);
+      else if (suffixes.some(name => transposed.has(name))) possible.add(project.id);
+    }
+    if (!ids.size) for (const id of possible) ids.add(id);
+  }
   const named = projects.filter(project => ids.has(project.id) ||
     (project.repository && urls.includes(project.repository.toLowerCase())));
-  return { named, urls, unknown: urls.find(url => !projects.some(project => project.repository?.toLowerCase() === url)) };
+  return { named, urls, references, inferred, ambiguous: inferred && ids.size > 1, unknown: urls.find(url => !projects.some(project => project.repository?.toLowerCase() === url)) };
 }
 
 /** A question names one recipient and confers no implementation authority. */
@@ -293,7 +340,8 @@ export function projectHandoffConflict(
 ): string | null {
   const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!;
   const words = tokens(plain);
-  const { named, urls } = namedProjects(plain, projects);
+  const { named, urls, ambiguous } = namedProjects(plain, projects);
+  if (ambiguous) return `Multiple projects match. No handoff was sent. Ask which project the user means: ${named.map(item => item.name).join(", ")}.`;
   if (named.some(candidate => candidate.id === project.id)) return null;
   const label = [project.name, project.repository].filter(Boolean).join(", ");
   if (project.repository && urls.length && !urls.includes(project.repository.toLowerCase()))
@@ -387,10 +435,12 @@ export function routeSpecialists(
   const projects = entries.filter(
     (entry) => entry.role === "Project bot" && !entry.selfSource && entry.projectId,
   );
-  const { named, unknown } = namedProjects(plain, projects);
+  const { named, unknown, references, inferred } = namedProjects(plain, projects);
   if (unknown) return { ...explicit(undefined), alternatives: named.map(candidate), lookup: lookupGuidance(unknown) };
   if (named.length === 1)
-    return { status: "matched" as const, matchedBy: "project" as const, recipient: candidate(named[0]!), alternatives: [] };
+    return { status: "matched" as const, recipient: candidate(named[0]!), alternatives: [],
+      // An inferred recipient still needs the coordinator to supply user evidence.
+      ...(!inferred ? { matchedBy: "project" as const } : {}) };
   const near = projects.flatMap((entry) => {
     const phrase = named.length ? undefined : nearName(tokens(plain), entry);
     return phrase ? [{ entry, phrase }] : [];
@@ -404,7 +454,7 @@ export function routeSpecialists(
     };
   const terms = words(plain);
   const ranked = entries
-    .filter(entry => !entry.selfSource || !hostTools)
+    .filter(entry => (!entry.selfSource || !hostTools) && !references.has(entry.repository?.toLowerCase() ?? ""))
     .map((entry) => ({
       entry,
       score:

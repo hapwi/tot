@@ -175,6 +175,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Tot recognizes unique short project names in requests like “on the Pick’em project” and keeps linked tools out of the project handoff decision.
+
 - Project bots coordinate work and review results. Project threads handle execution, including research, setup and previews.
 - Project workers can use subagents when you ask or when independent work would save time or improve verification. Routine work stays with the worker, and your delegation limits still apply.
 - Tot keeps the original question when you clarify that you mean the project, even if the previous turn just finished.

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ActAs } from "../src/act-as.ts";
 import { Store } from "../src/store.ts";
 import { applyMemoryCandidates, rememberFact } from "../src/personal-memory.ts";
-import { specialistIndex } from "../src/chat/specialist-routing.ts";
+import { projectHandoffConflict, projectIdentity, specialistIndex } from "../src/chat/specialist-routing.ts";
 
 test("routing follows current approved metadata and falls back when a source disappears", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-specialist-routing-"));
@@ -275,4 +275,33 @@ test("Main distinguishes independent named asks from a longer project name and a
   assert.equal(route("Review https://github.com/stranger/calendar/pull/42").recipient, undefined);
   assert.equal(route("Handle Calendar and Calendar Mobile separately.").recipient, undefined);
   assert.equal(route("Update Calendar.").recipient, undefined);
+});
+
+test("a tool repository stays context when the user specifies the destination project", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-tool-routing-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const actAs = new ActAs(directory, store);
+  store.set("connection", { owner: "tot", environmentId: "local" } as never);
+  store.set("chat-t3-runtime", { environmentId: "local" } as never);
+  const target = { id: "nfl", title: "NFL Pick’em", workspaceRoot: "/repo/nfl-pickem",
+    repositoryIdentity: { canonicalKey: "github.com/hapwi/nfl-pickem" } };
+  const tool = { id: "tool", title: "TLA-ts", repositoryIdentity: { canonicalKey: "github.com/aidenybai/tla-ts" } };
+  const request = `Read https://tla-ts.com/llms.txt, then use TLA-ts to formally verify the TypeScript code in this project. Show me each violation it finds with the steps that cause it, and ask before you change any code.
+
+https://github.com/aidenybai/tla-ts
+
+on the pickem project please`;
+  for (const projects of [[target], [target, tool]]) {
+    store.set("discovery", { projects } as never);
+    for (const wording of [request, "run it on pickem", "check Pick’em", "test pikcem", "use https://github.com/aidenybai/tla-ts for pickem"]) {
+      assert.equal(actAs.route(store, wording).recipient?.projectId, "nfl", wording);
+    }
+    assert.equal(projectHandoffConflict(request, projectIdentity(target), projects.map(projectIdentity)), null);
+    assert.ok(projectHandoffConflict(request, projectIdentity(tool), projects.map(projectIdentity)));
+  }
+  const projects = [target, { id: "other", title: "College Pickem" }, tool];
+  store.set("discovery", { projects } as never);
+  assert.equal(actAs.route(store, request).recipient, undefined);
+  assert.ok(projectHandoffConflict(request, projectIdentity(target), projects.map(projectIdentity)));
 });
