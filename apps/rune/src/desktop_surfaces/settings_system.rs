@@ -1578,11 +1578,13 @@ fn client_self_update_section<S: 'static>(
         .children(has_target.then(|| txt("→", META, c.secondary).a11y_hidden()))
         .children(has_target.then(|| txt(&format!("v{version}"), LABEL.mono(), c.action)
             .key("client-updates-target-version").min_w(0.).shrink().wrap_anywhere()));
-    let action = action.unwrap_or_else(|| settings_updates_actions(s, write, c));
+    let check = action.is_none().then(|| settings_updates_actions(s, write, c));
     let mut card = col().key("client-updates-card").w_full()
-        .child(col().w_full().min_w(0.).gap(4.).padding(12.).instant_changes()
-            .child(version_line)
-            .child(desktop_update_status_for(s, false, c)))
+        .child(row().w_full().flex_wrap().justify_end().items_center().gap(10.).padding(12.).instant_changes()
+            .child(col().grow(1.).min_w(160.).gap(4.)
+                .child(version_line)
+                .child(desktop_update_status_for(s, false, c)))
+            .children(check))
         .child(desktop_update_channel_row(s, write, c).padding(12.)
             .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
 
@@ -1636,7 +1638,7 @@ fn client_self_update_section<S: 'static>(
     col().w_full().gap(8.)
         .child(row().w_full().min_h(super::ui::BUTTON_H).items_center().justify_between().gap(8.)
             .child(txt("App", SETTINGS_HEADING, c.text).px(3.).role("heading").level(2))
-            .child(action))
+            .children(action))
         .child(settings_group(card, c, 10.))
         .children(include_notes.then(|| offer.and_then(|offer| desktop_notes_inset(s, offer, write, c))).flatten())
 }
@@ -2258,25 +2260,26 @@ pub fn settings_updates_body<S: 'static>(
     let host_news = s.fleet.host_read_error.is_some()
         || host_target.is_some()
         || local.is_some_and(|v| v.updating() || v.preparation().is_some() || v.request.as_ref().is_some_and(|r| r.phase == "error"));
-    if delegated_local || !local_hosted || host_news {
+    let show_host = delegated_local || !local_hosted || host_news;
+    if show_host {
         let device = render_host(&host_name, "updates-start-host", local, next, s.fleet.host_read_error.as_deref(), host_target, !can_manage)
             .key("updates-host-card");
-        devices = devices.child(if delegated_local { device } else {
-            device.border_sides([1., 0., 0., 0.], super::ui::hairline(c))
-        });
+        devices = devices.child(device);
     }
     if let Some(err) = &s.fleet.peers_error { body = body.child(banner(err, true, c)); }
-    for peer in &s.fleet.peers {
+    for (index, peer) in s.fleet.peers.iter().enumerate() {
         let target = plan.hosts.iter().find(|t| t.peer.as_ref() == Some(&peer.id));
-        devices = devices.child(render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(),
-            peer.version.as_deref(), peer.error.as_deref(), target, !peer.control)
-            .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
+        let device = render_host(&peer.label, &format!("update-peer-{}", peer.id), peer.status.as_ref(),
+            peer.version.as_deref(), peer.error.as_deref(), target, !peer.control);
+        devices = devices.child(if show_host || index > 0 {
+            device.border_sides([1., 0., 0., 0.], super::ui::hairline(c))
+        } else { device });
     }
     let computer_heading = row().w_full().min_h(34.).flex_wrap().gap(8.).items_center().px(3.)
         .child(txt("Connected computers", SETTINGS_HEADING, c.text).grow(1.).min_w(0.)
             .wrap().role("heading").level(2))
         .children(update_all);
-    if delegated_local || !local_hosted || host_news || !s.fleet.peers.is_empty() {
+    if show_host || !s.fleet.peers.is_empty() {
         body = body.child(col().key("updates-machines").w_full().gap(8.)
             .child(computer_heading).child(settings_group(devices, c, 10.)));
     }
