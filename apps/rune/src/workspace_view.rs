@@ -916,41 +916,10 @@ fn home_trailing(s: &State, c: &Colors) -> El {
         .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
 }
 
-// The sample feed never dispatches work. Live rows route to the exact project worker.
-struct DemoJob {
-    project: &'static str,
-    title: &'static str,
-    steps: [&'static str; 3],
-    phase: usize,
-    hold: Option<&'static str>,
-}
-
-const DEMO_JOBS: [DemoJob; 8] = [
-    DemoJob { project: "Juniper Notes", title: "Offline sync", phase: 1, hold: None,
-        steps: ["Reproduce the missing edits", "Merge changes from both devices", "Verify the offline edits survived"] },
-    DemoJob { project: "Atlas", title: "CSV import", phase: 0, hold: None,
-        steps: ["Read 120 sample rows", "Skip duplicate addresses", "Check all 24 import cases"] },
-    DemoJob { project: "Relay", title: "Notification copy", phase: 1, hold: Some("Needs you"),
-        steps: ["Draft two notification styles", "Choose short or detailed alerts", "Apply the chosen wording"] },
-    DemoJob { project: "Atlas", title: "Map rendering", phase: 0, hold: None,
-        steps: ["Measure the first frame", "Cache the visible tiles", "Check scrolling at 60 fps"] },
-    DemoJob { project: "Atlas", title: "Search index", phase: 0, hold: None,
-        steps: ["Read the sample places", "Index place names", "Compare the search results"] },
-    DemoJob { project: "Juniper Notes", title: "Editor shortcuts", phase: 1, hold: Some("Paused"),
-        steps: ["List conflicting shortcuts", "Resume to remap the shortcuts", "Test on Mac and Linux"] },
-    DemoJob { project: "Relay", title: "Delivery retries", phase: 3, hold: None,
-        steps: ["Simulate a timeout", "Retry the failed delivery", "Confirm one message arrived"] },
-    DemoJob { project: "Orbit", title: "Dark map colors", phase: 3, hold: Some("Finished"),
-        steps: ["Adjust the night palette", "Check label contrast", "Save the map preview"] },
-];
-
-fn feed_icon(s: &State, c: &Colors, status: &str, orbit: bool) -> El {
+fn feed_icon(s: &State, c: &Colors, status: &str) -> El {
     // A provider can wait on a tool between steps without asking the user anything.
     if matches!(status, "Waiting" | "Starting") {
         return activity::status_slot(&s.activity, "Working", 17., 22., c);
-    }
-    if status == "Working" && orbit {
-        return el().size(22., 22.).center().child(activity::composer_glyph(&s.activity));
     }
     if Colors::needs_attention(status) || status == "Needs you" {
         return el().size(22., 22.).center().child(glyph(&icons::STATUS_WAITING, 16.,
@@ -973,7 +942,7 @@ fn feed_run_meta(s: &State, c: &Colors, driver: Option<&str>, model: Option<&str
 }
 
 fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project_icon: El, status: &str,
-    preview: &str, orbit: bool) -> El {
+    preview: &str) -> El {
     let summary = if feed_rank(status) == 0 {
         Color { r: 0.96, g: 0.73, b: 0.41, a: 1. }
     } else { c.secondary };
@@ -988,7 +957,7 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
                     label(badge, BADGE, summary).px(6.).py(2.).radius(5.).fill(summary.alpha(0.12))
                 } else if status == "Checkout wait" {
                     label("Waiting", BADGE, c.paused).px(6.).py(2.).radius(5.).fill(c.paused_bg)
-                } else { feed_icon(s, c, status, orbit) }))
+                } else { feed_icon(s, c, status) }))
     } else {
         let mut copy = col().min_w(0.).grow(1.).gap(2.).child(title_line);
         if !preview.is_empty() {
@@ -996,7 +965,7 @@ fn feed_row(s: &State, c: &Colors, item: El, title: &str, project: &str, project
         }
         row().w_full().items_center().gap(8.)
             .child(project_icon.help(project.to_owned())).child(copy)
-            .child(feed_icon(s, c, status, orbit))
+            .child(feed_icon(s, c, status))
     };
     item.w_full().min_h(54.).py(8.).px(9.).items_center().radius(9.)
         .role("button").focusable(true).cursor(Cursor::Pointer)
@@ -1021,14 +990,12 @@ fn feed_entry(s: &State, key: &str, c: &Colors, head: El, detail: El, actions: V
     let click = key.to_owned();
     let menu = click.clone();
     let target = format!("entry-{key}");
-    let scope = if !s.preview_demo { "worker-scroll" }
-        else if key.parse().ok().is_some_and(|i| demo_state(s, i).1 == "Finished") { "finished-scroll" }
-        else { "sample-scroll" };
+    let scope = "worker-scroll";
     let head = head.key(format!("feed-{key}")).expanded(expanded)
         .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
             feed_toggle(s, &click);
             if s.preview_event.is_some() {
-                s.feed_return.set((scope != "finished-scroll").then(|| s.feed_scroll.get()));
+                s.feed_return.set(Some(s.feed_scroll.get()));
                 tx.scroll_into_view_in(scope, target.clone());
             } else if let Some(y) = s.feed_return.take() {
                 tx.scroll_to_with(scope, 0., y, RAIL_MOTION);
@@ -1049,34 +1016,6 @@ fn feed_entry(s: &State, key: &str, c: &Colors, head: El, detail: El, actions: V
         .radius(10.).continuous_corners().clip_rounded(10.);
     let entry = if expanded { rail_selected(entry, c) } else { entry };
     entry.child(head).child(if expanded { drawer } else { drawer.h(0.).inert().a11y_hidden() })
-}
-
-fn demo_state(s: &State, i: usize) -> (usize, &'static str) {
-    let job = &DEMO_JOBS[i];
-    if let Some(&(phase, status)) = s.demo_overrides.get(&i) { return (phase, status); }
-    let phase = if job.hold.is_some() { job.phase } else {
-        (job.phase + (s.preview_step + i % 2) / 2).min(if matches!(i, 0 | 1 | 3 | 4) { 2 } else { 3 })
-    };
-    (phase, job.hold.unwrap_or(if phase == 3 { "Finished" } else { "Working" }))
-}
-
-fn demo_actions(s: &State, c: &Colors, i: usize) -> Vec<El> {
-    let (phase, status) = demo_state(s, i);
-    let (name, icon, next) = match status {
-        "Working" => ("Pause", &icons::PAUSE, (phase, "Paused")),
-        "Paused" => ("Resume", &icons::PLAY, (phase, "Working")),
-        "Finished" => ("Replay", &crate::hugeicons::REFRESH, (0, "Working")),
-        "Queued" => ("Start", &icons::PLAY, (0, "Working")),
-        _ => ("Short alerts", &icons::CHECK, (2, "Working")),
-    };
-    let mut actions = vec![feed_action(name, icon, c, move |s| { s.demo_overrides.insert(i, next); })];
-    if status == "Needs you" {
-        actions.push(feed_action("Detailed", &crate::hugeicons::MESSAGE_SQUARE_TEXT, c, move |s| {
-            s.demo_overrides.insert(i, (2, "Working"));
-        }));
-
-    }
-    actions
 }
 
 fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, status: &str) -> Vec<El> {
@@ -1117,16 +1056,12 @@ fn worker_actions(s: &State, c: &Colors, project: &Channel, worker: &Worker, sta
 
 fn feed_popup(s: &State, c: &Colors, size: (f32, f32)) -> Option<El> {
     let (key, point) = s.feed_menu.as_ref()?;
-    let actions = if s.preview_demo {
-        demo_actions(s, c, key.parse().ok()?)
-    } else {
-        s.catalog.project_bots.iter().find_map(|project| {
-            TeamRoster::new(s, project).workers.into_iter().find_map(|(worker, state)| {
-                let state = state?;
-                (worker.thread_id == *key).then(|| worker_actions(s, c, project, worker, state))
-            })
-        })?
-    };
+    let actions = s.catalog.project_bots.iter().find_map(|project| {
+        TeamRoster::new(s, project).workers.into_iter().find_map(|(worker, state)| {
+            let state = state?;
+            (worker.thread_id == *key).then(|| worker_actions(s, c, project, worker, state))
+        })
+    })?;
     let title = if s.preview_event.as_ref() == Some(key) { "Collapse" } else { "Show details" };
     let key = key.clone();
     let menu = floating_surface(col().padding(5.).w(176.).gap(2.)
@@ -1187,8 +1122,7 @@ fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) 
     Some(feed_note(c, text, status))
 }
 
-fn preview_activity(s: &State, c: &Colors) -> El {
-    let demo = s.preview_demo;
+fn sidebar_activity(s: &State, c: &Colors) -> El {
     let mut live = Vec::new();
     for project in &s.catalog.project_bots {
         for (worker, status) in TeamRoster::new(s, project).workers {
@@ -1200,81 +1134,51 @@ fn preview_activity(s: &State, c: &Colors) -> El {
         }
     }
     live.sort_by_key(|(_, w, _)| s.activity_order.get(&w.thread_id).copied().unwrap_or(usize::MAX));
-    let mut samples: Vec<_> = DEMO_JOBS.iter().enumerate().collect();
-    samples.sort_by_key(|(_, job)| feed_rank(job.hold.unwrap_or("Working")));
-    let mut history: Vec<_> = s.catalog.project_bots.iter().filter(|_| !demo).flat_map(|project| {
+    let mut history: Vec<_> = s.catalog.project_bots.iter().flat_map(|project| {
         project.settled_workers().iter().filter(move |past|
             !project.workers.iter().any(|w| w.thread_id == past.thread_id)
         ).map(move |past| (project, past))
     }).collect();
     history.sort_by_key(|(p, _)| &p.name);
-    let finished = if demo { samples.iter().filter(|(i, _)| demo_state(s, *i).1 == "Finished").count() }
-        else { history.len() };
-    let count = if demo { samples.len() - finished } else { live.len() };
-    let mut items = col().key(if demo { "demo-jobs" } else { "live-jobs" }).w_full();
+    let finished = history.len();
+    let count = live.len();
+    let mut items = col().key("live-jobs").w_full();
     let body = col().w_full().grow(1.).min_h(0.);
     let mut past = col().key("finished-entries").w_full();
     let expanded_history = s.finished_open && finished > 0;
     let mut empty_state = None;
-    if demo {
-        for (i, job) in samples {
-            let key = i.to_string();
-            let (phase, status) = demo_state(s, i);
-            let caption = if status == "Finished" { status } else { job.steps[phase.min(2)] };
-            let detail = {
-                let note = if status == "Needs you" {
-                    "Should Relay send short alerts or include the full notification details?"
-                } else { caption };
-                let mut detail = feed_note(c, note, status);
-                if status == "Working" {
-                    let (driver, model, _, age) = insights::demo_run(s, i);
-                    let elapsed = crate::host::Timing { start_ms: 0, end_ms: None }.elapsed(age);
-                    detail = detail.child(feed_run_meta(s, c, Some(driver), Some(model), None, Some(elapsed)).px(10.).py(6.));
-                }
-                detail
-            };
-            let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
-            let head = feed_row(s, c, row(), job.title, job.project, project_mark(s, "", job.project, size, c),
-                status, caption, i % 2 == 0);
-            let actions = demo_actions(s, c, i);
-            let entry = feed_entry(s, &key, c, head, detail, actions);
-            if status == "Finished" { past = past.child(entry); }
-            else { items = items.child(entry); }
+    if count == 0 {
+        let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
+        if unavailable {
+            empty_state = Some(label("Activity unavailable", META, c.muted).px(10.));
         }
-    } else {
-        if count == 0 {
-            let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
-            if unavailable {
-                empty_state = Some(label("Activity unavailable", META, c.muted).px(10.));
-            }
-        }
-        for (project, worker, status) in live {
-            // A continuation changes the run, but keeps the same drawer and scroll anchor.
-            let key = worker.thread_id.as_str();
-            let expanded = s.preview_event.as_deref() == Some(key);
-            let title = worker.task_title();
-            let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
-            let update = worker.preview.as_deref().filter(distinct);
-            let preview = if expanded { &project.name } else { update.unwrap_or(&project.name) };
-            let detail = {
-                let mut lines = col().w_full().pb(8.).gap(6.)
-                    .children(live_update(s, c, key, worker, status));
-                let time = if let Some(timing) = &worker.run.timing {
-                    let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
-                    Some(timing.elapsed(now))
-                } else { None };
-                lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
-                    worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
-                lines
-            };
-            let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
-            let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
-                status, preview, false);
-            let actions = worker_actions(s, c, project, worker, status);
-            let entry = feed_entry(s, key, c, head, detail, actions);
-            if status == "Finished" { past = past.child(entry); }
-            else { items = items.child(entry); }
-        }
+    }
+    for (project, worker, status) in live {
+        // A continuation changes the run, but keeps the same drawer and scroll anchor.
+        let key = worker.thread_id.as_str();
+        let expanded = s.preview_event.as_deref() == Some(key);
+        let title = worker.task_title();
+        let distinct = |text: &&str| !text.trim().is_empty() && text.trim() != title.trim();
+        let update = worker.preview.as_deref().filter(distinct);
+        let preview = if expanded { &project.name } else { update.unwrap_or(&project.name) };
+        let detail = {
+            let mut lines = col().w_full().pb(8.).gap(6.)
+                .children(live_update(s, c, key, worker, status));
+            let time = if let Some(timing) = &worker.run.timing {
+                let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
+                Some(timing.elapsed(now))
+            } else { None };
+            lines = lines.child(feed_run_meta(s, c, worker.run.driver_kind.as_deref(),
+                worker.run.model.as_deref(), worker.run.reasoning_label.as_deref(), time).px(10.));
+            lines
+        };
+        let size = if feed_rank(status) <= 1 || matches!(status, "Paused" | "Checkout wait") { 16. } else { 20. };
+        let head = feed_row(s, c, row(), &title, &project.name, mark(s, Some(project), size, c),
+            status, preview);
+        let actions = worker_actions(s, c, project, worker, status);
+        let entry = feed_entry(s, key, c, head, detail, actions);
+        if status == "Finished" { past = past.child(entry); }
+        else { items = items.child(entry); }
     }
     let mut well_body = col().w_full().grow(1.).min_h(0.).mt(10.);
     if count == 0 {
@@ -1284,7 +1188,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
         well_body = well_body.pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
         let offset = s.feed_scroll.clone();
         let restore = s.feed_return.clone();
-        let active = col().key(if demo { "sample-scroll" } else { "worker-scroll" })
+        let active = col().key("worker-scroll")
             .on_scroll_offset(move |pos| {
                 offset.set(pos.offset[1]);
                 if matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum) {
@@ -1302,15 +1206,13 @@ fn preview_activity(s: &State, c: &Colors) -> El {
                 s.finished_open = !s.finished_open;
                 s.preview_event = None;
             }));
-        if !demo {
-            for (project, worker) in history {
-                let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
-                let status = worker.status_label();
-                let item = row().key(format!("finished-{}", worker.thread_id)).hover_fill(c.hover)
-                    .on_press(move |s: &mut State| s.open(page.clone()));
-                past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
-                    mark(s, Some(project), 20., c), status, &project.name, false));
-            }
+        for (project, worker) in history {
+            let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
+            let status = worker.status_label();
+            let item = row().key(format!("finished-{}", worker.thread_id)).hover_fill(c.hover)
+                .on_press(move |s: &mut State| s.open(page.clone()));
+            past = past.child(feed_row(s, c, item, &worker.task_title(), &project.name,
+                mark(s, Some(project), 20., c), status, &project.name));
         }
         let drawer = col().key("finished-scroll").w_full().h(0.).min_h(0.)
             .grow(if expanded_history { 1. } else { 0. }).frame_motion(RAIL_MOTION)
@@ -1333,7 +1235,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
-    let activity_rail = !s.embedded && crate::development_directory().is_some();
+    let activity_rail = !s.embedded;
     let mut nav = col().w_full().grow(1.).min_h(0.);
     if activity_rail {
         // Replace the entire rail body together, keeping the footer fixed.
@@ -1548,7 +1450,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         nav = if activity_rail {
             nav.child(header).child(group)
                 .child(chats.frame_motion(RAIL_MOTION)).child(personas.frame_motion(RAIL_MOTION))
-                .child(preview_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
+                .child(sidebar_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
                 .children(show_tokens.then(|| insights::token_summary(s, c)))
         } else {
             nav.child(primary.child(personas).child(chats)).child(header).child(group)
@@ -1605,10 +1507,10 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     let active = s.surfaces.active();
     let usage = active == Some(DesktopSurface::Usage);
     let settings = active == Some(DesktopSurface::Settings);
-    let dev = !s.embedded && crate::development_directory().is_some();
+    let desktop = !s.embedded;
     let mut usage_row = utility("usage", "Usage", c)
         .on_press(move |s: &mut State| {
-            if dev {
+            if desktop {
                 s.pins.close_menu();
                 s.insights.open_usage(&mut s.surfaces);
             } else { s.open_surface(DesktopSurface::Usage); }
@@ -1617,8 +1519,8 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .min_h(hit)
         .child(rail_mark(glyph(&icons::USAGE, 16., if usage { c.text } else { c.secondary })))
         .child(label("Usage", if usage { NAV } else { NAV_ITEM }, if usage { c.text } else { c.secondary }));
-    if dev { usage_row = usage_row.grow(0.).gap(7.).pr(11.).cursor(Cursor::Pointer); }
-    if usage || (dev && s.insights.panel == insights::Panel::Stats) {
+    if desktop { usage_row = usage_row.grow(0.).pr(11.).cursor(Cursor::Pointer); }
+    if usage || (desktop && s.insights.panel == insights::Panel::Stats) {
         usage_row = rail_selected(usage_row, c);
     }
     let popover_open = s.surfaces.sidebar_update_open();
@@ -1700,7 +1602,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .items_center()
         .gap(6.)
         .child(usage_row)
-        .children(dev.then(|| el().grow(1.)))
+        .children(desktop.then(|| el().grow(1.)))
         .children(update)
         .child(
             gear.size(hit, hit)
@@ -2934,7 +2836,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let chrome_top = cx.chrome_insets().top;
     let chrome_right = right.max(cx.chrome_insets().trailing);
     let keyboard = cx.keyboard_inset();
-    let rail_width = if crate::development_directory().is_some() {
+    let rail_width = if !s.embedded {
         (width * 0.26).clamp(264., 304.)
     } else { (width * 0.205).clamp(232., 256.) };
     let inset = if narrow { PHONE_INSET } else { INSET };
