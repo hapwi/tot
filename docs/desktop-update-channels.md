@@ -28,7 +28,9 @@ compatible, running controlling desktop: it verifies the signed platform feed
 and installs that exact version, build sequence, and commit. Hosts without
 that capability can still use their normal Stable path; a Latest host never
 falls back to Stable just because its controller is unavailable. Review the
-affected environments before starting, since an update may restart them. A
+affected environments before starting. The host restarts first. Once Tot verifies
+its recovery, linked computers install in parallel. A separate controlling
+desktop restarts last. A
 Latest desktop already on a build without remote-update support must first
 update locally. This does not install or update the iPhone app.
 

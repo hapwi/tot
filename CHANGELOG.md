@@ -90,6 +90,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
+
 - In Settings → Updates, Check for updates sits beside the version and lines up with the channel selector. Download and install actions sit above the App card. Connected computers now shows dividers only between computers.
 
 - Project leads can split a change across parallel workers in separate worktrees, then give one worker the committed results to combine, resolve conflicts, check and submit in one pull request. Retries reconnect to the original task, and results return to the request that started the work.

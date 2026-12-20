@@ -1936,20 +1936,22 @@ pub fn settings_updates_body<S: 'static>(
                 c, 7.,
             )
         };
+        for target in pending.hosts.iter().filter(|target| target.peer.is_none()) {
+            let note = if pending.hosts.len() > 1 { "Restarts first" } else { "Connected host" };
+            targets = targets.child(row(&target.name, &target.display_version(), note));
+        }
+        let mut desktop_row = pending.desktop.as_ref().map(|version| {
+            let name = if s.coordinates_local_host() { "This desktop & host" } else { "This desktop" };
+            let note = if pending.hosts.is_empty() { "" } else if s.coordinates_local_host() { "Restarts first" } else { "Restarts last" };
+            let version = pending.desktop_snapshot.as_ref()
+                .map_or_else(|| version.clone(), super::models::HostSnapshotTarget::display_version);
+            row(name, &version, note)
+        });
+        if s.coordinates_local_host() { targets = targets.children(desktop_row.take()); }
         for target in pending.hosts.iter().filter(|target| target.peer.is_some()) {
             targets = targets.child(row(&target.name, &target.display_version(), "Linked computer"));
         }
-        for target in pending.hosts.iter().filter(|target| target.peer.is_none()) {
-            let note = if pending.hosts.len() > 1 { "After linked computers" } else { "Connected host" };
-            targets = targets.child(row(&target.name, &target.display_version(), note));
-        }
-        if let Some(version) = &pending.desktop {
-            let name = if s.coordinates_local_host() { "This desktop & host" } else { "This desktop" };
-            let note = if pending.hosts.is_empty() { "" } else { "Restarts last" };
-            let version = pending.desktop_snapshot.as_ref()
-                .map_or_else(|| version.clone(), super::models::HostSnapshotTarget::display_version);
-            targets = targets.child(row(name, &version, note));
-        }
+        targets = targets.children(desktop_row);
         for skipped in &pending.skipped {
             targets = targets.child(col().w_full().gap(2.).px(8.)
                 .child(txt(&skipped.name, LABEL, c.text).w_full().wrap_anywhere())
@@ -1986,9 +1988,9 @@ pub fn settings_updates_body<S: 'static>(
             let status = if desktop.status.is_done() {
                 run.connected_host.as_ref().map_or(&desktop.status, |host| &host.status)
             } else { &desktop.status };
-            steps = steps.child(super::fleet::run_step_row("This desktop & host", &desktop.display_version(), status, Some("Restarts last"), c));
+            steps = steps.child(super::fleet::run_step_row("This desktop & host", &desktop.display_version(), status, Some("Restarts first"), c));
         } else if let Some(host) = &run.connected_host {
-            steps = steps.child(super::fleet::run_step_row(&host.target.name, &host.target.display_version(), &host.status, Some("After linked computers"), c));
+            steps = steps.child(super::fleet::run_step_row(&host.target.name, &host.target.display_version(), &host.status, Some("Restarts first"), c));
         }
         for peer in &run.peers {
             steps = steps.child(super::fleet::run_step_row(&peer.target.name, &peer.target.display_version(), &peer.status, None, c));
@@ -2031,7 +2033,7 @@ pub fn settings_updates_body<S: 'static>(
     if !delegated_local {
         body = body.child(client_self_update_section(s, write, c, false));
     }
-    let mut update_all = (plan.count() > 1 && !confirming).then(|| {
+    let update_all = (plan.count() > 1 && !confirming).then(|| {
         let plan = plan.clone();
         secondary_button("updates-all".into(), "Update all", false,
             checking || s.update_controls_locked() || mutating || s.waiting_for_preparation(&plan), c,
@@ -2040,8 +2042,7 @@ pub fn settings_updates_body<S: 'static>(
                 if !s.update_check_pending() && !s.update_controls_locked() { s.fleet.confirm = Some(plan.clone()); }
             })
     });
-    let latest_fleet = plan.desktop_snapshot.is_some() && update_all.is_some();
-    if latest_fleet {
+    if let Some(update_all) = update_all {
         let mut actions = row().w_full().flex_wrap().gap(8.).items_center()
             .child(txt(&format!("{} computers can update on their selected channels.", plan.count()), META, c.secondary)
                 .grow(1.).min_w(140.).wrap());
@@ -2049,7 +2050,7 @@ pub fn settings_updates_body<S: 'static>(
             actions = actions.child(secondary_button("updates-prepare-all".into(), "Download all", false,
                 busy || s.update_controls_locked(), c, move |root: &mut S| write(root).prepare_fleet(None)));
         }
-        body = body.child(settings_group(actions.children(update_all.take()).padding(12.), c, 10.));
+        body = body.child(settings_group(actions.child(update_all).padding(12.), c, 10.));
     }
     let mut devices = col().key("updates-device-list").w_full();
     let render_host = |name: &str, key: &str, status: Option<&super::models::HostUpdateView>, next: Option<&str>, error: Option<&str>, target: Option<&super::fleet::Target>, read_only: bool| {
@@ -2277,8 +2278,7 @@ pub fn settings_updates_body<S: 'static>(
     }
     let computer_heading = row().w_full().min_h(34.).flex_wrap().gap(8.).items_center().px(3.)
         .child(txt("Connected computers", SETTINGS_HEADING, c.text).grow(1.).min_w(0.)
-            .wrap().role("heading").level(2))
-        .children(update_all);
+            .wrap().role("heading").level(2));
     if show_host || !s.fleet.peers.is_empty() {
         body = body.child(col().key("updates-machines").w_full().gap(8.)
             .child(computer_heading).child(settings_group(devices, c, 10.)));
@@ -2291,12 +2291,6 @@ pub fn settings_updates_body<S: 'static>(
     if s.preparation_request_pending() {
         body = body.child(txt("Contacting computers about preparation…", META, c.secondary)
             .w_full().wrap().role("status"));
-    } else if !latest_fleet && plan.count() > 1 && !confirming && !working && s.can_prepare_fleet(&plan)
-    {
-        body = body.child(settings_group(col().key("updates-prepare-fleet").w_full().padding(12.).gap(8.)
-            .child(txt("Download and verify updates on supported computers. Nothing restarts until you confirm installation.", META, c.secondary).w_full().wrap())
-            .child(row().child(secondary_button("updates-prepare-all".into(), "Prepare updates", false, busy, c,
-                move |root: &mut S| write(root).prepare_fleet(None)))), c, 10.));
     }
     let mut prefs = col().w_full().padding(14.).gap(13.);
     if let Some(policy) = &s.update_policy {
