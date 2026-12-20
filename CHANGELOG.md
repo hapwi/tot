@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Project bots can distinguish a new request delegated by Tot from a background update, even when the user asks for another batch in a few words.
+
 - The Tot Dev sidebar token graph starts at seven days. Switch between 7d, 28d and Life without opening Usage.
 
 - Chat shows who Tot messaged and who replied. Open an exchange for details or click a highlighted participant name to visit their conversation.

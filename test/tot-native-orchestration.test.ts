@@ -7153,6 +7153,15 @@ test("a rewritten project handoff retains its verified user wording for worker c
   await actAs.command({ ...send, userEvidence: [] }, "input");
   assert.equal(delivered.mock.calls[4]?.arguments[5]?.workerBriefEvidence, undefined);
   assert.equal(delivered.mock.calls[4]?.arguments[5]?.workerControlEvidence, undefined);
+  f.store.put("work", { ...f.store.all("work", "id=?", "input")[0]!, request: "1 more" });
+  const nextBatch = { action: "send", id: "project:project", message: "Create three additional stories." };
+  await actAs.command(nextBatch, "input");
+  const options = delivered.mock.calls[5]?.arguments[5];
+  assert.equal(options?.currentUserRequest, true);
+  assert.equal(options?.workerControlEvidence, undefined);
+  assert.equal(options?.workerBriefEvidence, undefined);
+  await actAs.command(nextBatch, "background");
+  assert.equal(delivered.mock.calls[6]?.arguments[5]?.currentUserRequest, undefined);
 });
 
 test("the native Tot gateway routes an authorized specialist request and honors explicit choice", async (t) => {
