@@ -7,6 +7,8 @@ struct RoomConversation: View {
         let id, text, createdAt: String
         let author: Author
         let photos: [Photo]?
+        let replyToId: String?
+        let mentionsOwner: Bool?
     }
     private struct Transcript: Decodable, Sendable { let room: PhoneRoom; let messages: [Post] }
     @Environment(TotStore.self) private var store
@@ -16,7 +18,8 @@ struct RoomConversation: View {
     let id: String
     @State private var transcript: Transcript?
     @State private var draft = ""
-    @State private var retry: (text: String, photos: [String], id: String)?
+    @State private var replying: Post?
+    @State private var retry: (text: String, photos: [String], parent: String?, id: String)?
     @State private var selected: [PhotosPickerItem] = []
     @State private var photos: [Photo] = []
     @State private var pipeline = ComposerAttachmentPipeline()
@@ -136,6 +139,10 @@ struct RoomConversation: View {
                             HStack { Divider().frame(height: 1); Text("New messages").font(.caption.bold()); Divider().frame(height: 1) }
                                 .foregroundStyle(Color.accentColor).id("unread")
                         }
+                        if let parent = post.replyToId, let earlier = value.messages.first(where: { $0.id == parent }),
+                           earlier.author.kind == "bot" {
+                            Text("↳ " + earlier.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                         message(post)
                     }
                     if !value.room.working.isEmpty {
@@ -168,6 +175,14 @@ struct RoomConversation: View {
                     if let problem = sendError ?? loadError { Text(problem).font(.footnote).foregroundStyle(.red) }
                     if value.room.closed == true { Text("Chat closed").foregroundStyle(.secondary) }
                     else if writable {
+                        if let replying {
+                            HStack {
+                                Text("↳ " + replying.text).font(.caption).lineLimit(1)
+                                Spacer()
+                                Button("Cancel reply", systemImage: "xmark") { self.replying = nil }
+                                    .labelStyle(.iconOnly).disabled(sending)
+                            }
+                        }
                         ComposerAttachmentStrip(
                             photos: photos, pending: pipeline.items, uploading: !selected.isEmpty,
                             canRemove: !sending,
@@ -209,6 +224,12 @@ struct RoomConversation: View {
                     Text(post.author.name ?? "Tot").font(.subheadline.weight(.semibold))
                     if let date = NativeTimestampParser.parse(post.createdAt) {
                         Text(date, style: .time).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if writable && transcript?.room.closed != true {
+                        Button(post.mentionsOwner == true ? "Reply to mention" : "Reply") {
+                            replying = post
+                            composing = true
+                        }.font(.caption).disabled(sending)
                     }
                 }
                 MarkdownView(text: post.text)
@@ -254,19 +275,22 @@ struct RoomConversation: View {
         guard !sending else { return }
         let text = draft
         let ids = photos.map(\.id)
-        let messageID = retry.flatMap { $0.text == text && $0.photos == ids ? $0.id : nil } ?? UUID().uuidString
+        let parent = replying?.id
+        let messageID = retry.flatMap { $0.text == text && $0.photos == ids && $0.parent == parent ? $0.id : nil } ?? UUID().uuidString
         sending = true
         Task {
             defer { sending = false }
             do {
                 if stop { try await api.post("/api/groups", ["action":"stop", "id":id]) }
                 else {
-                    retry = (text, ids, messageID)
+                    retry = (text, ids, parent, messageID)
                     var body: [String: Any] = ["action": ids.isEmpty ? "post" : "postPhotos",
                                                 "id": id, "text": text, "messageId": messageID]
+                    if let parent { body["replyToId"] = parent }
                     if !ids.isEmpty { body["photos"] = ids }
                     try await api.post("/api/groups", body)
                     photos = []
+                    replying = nil
                     retry = nil
                     draft = ""
                 }

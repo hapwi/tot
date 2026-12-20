@@ -418,7 +418,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       if (!this.groupRooms) throw new Error("Group chats are unavailable on this host.");
       if (rawArgs.action === "create" && this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
         throw new Error("This background turn cannot create a group chat.");
-      return callGroupRoomsTool(this.groupRooms, rawArgs);
+      return callGroupRoomsTool(this.groupRooms, rawArgs,
+        this.store.get(`work-kind:${work.id}`) === "group-message" ? work.id : undefined);
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");

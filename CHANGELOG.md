@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Project bots in Chats can ask each other questions and answer back without Main Tot. They can tag you for a decision. Use Reply to answer a specific message, even if another bot has spoken since.
+
 - Select a pinned usage meter on desktop to see just that account’s limits and reset times. Disabled and hidden providers no longer appear in the top bar.
 
 - Tot keeps clean, idle primary checkouts in sync with the remote default branch, including changes merged by teammates. It rechecks running shared previews and retries blocked updates in the background.

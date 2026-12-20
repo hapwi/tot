@@ -158,3 +158,19 @@ test("native categories mute retries and route named routine alerts to the saved
   assert.equal(f.sent[1].payload.tot.routineRunId, "today");
   assert.deepEqual(f.push.status("phone").categories, ["routines"]);
 });
+
+test("room mentions respect attention preferences and only deliver once", async t => {
+  const f = fixture(t);
+  f.push.register("phone", { token: "a".repeat(64) });
+  f.push.register("phone", { categories: ["attention"] });
+  const event = { id: "mention-1", kind: "room-mention", environmentId: "computer", threadId: "group-1" };
+  f.observe(event.id);
+  await f.push.event(event, "Open Chats to reply.", "Distribution");
+  await f.push.event(event, "Open Chats to reply.", "Distribution");
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]?.payload.tot.threadId, "group-1");
+  f.push.register("phone", { categories: ["replies"] });
+  f.observe("mention-2");
+  await f.push.event({ ...event, id: "mention-2" }, "Open Chats to reply.");
+  assert.equal(f.sent.length, 1);
+});
