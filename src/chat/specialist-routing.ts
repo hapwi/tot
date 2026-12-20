@@ -158,10 +158,16 @@ function namedProjects<T extends ProjectNames>(text: string, projects: readonly 
   const spans: { project: T; start: number; end: number }[] = [];
   for (const project of projects) {
     if (project.repository && feeds.has(project.repository.toLowerCase())) continue;
-    for (const name of projectNames(project)) {
+    for (const name of projectNames(project, true)) {
       const identity = name.join("");
       for (let start = 0; start < prose.length; start++) {
         if (!identity.startsWith(prose[start]!)) continue;
+        // A short checkout name can identify “the BBP project”. Bare mentions
+        // and common descriptions must not grant automatic project routing.
+        if (name.length === 1 && identity.length < 5 && (
+          identity.length < 3 || ignored.has(identity) || prose[start + 1] !== "project" ||
+          /^(?:app|web|api|site|our|your|new|old|last|next|main|one|test|demo|each|all)$/.test(identity)
+        )) continue;
         let phrase = "";
         for (let end = start; end < prose.length; end++) {
           phrase += prose[end]!;

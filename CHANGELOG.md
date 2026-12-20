@@ -173,7 +173,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
-- Tot asks the project again when you repeat a request for news, even shortly after an earlier report. Questions about what was said still use chat history.
+- Tot asks the project again when you repeat a request for news, even shortly after an earlier report. Questions about what was said still use chat history. Tot also recognizes short names in questions like “What’s the latest in the BBP project?”
 - Tot keeps the original question when you clarify that you mean the project, even if the previous turn just finished.
 
 - Tot sees the time since the previous turn and asks the project bot for a fresh read-only update when you ask for the latest. It labels older reports as last known when it can’t verify them.
