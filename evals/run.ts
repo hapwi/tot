@@ -68,6 +68,19 @@ for (const scenario of chosen) {
       : [];
     const leads = scenario.projectLeads ? await tot.projectLeads() : [];
     const projectItems = leads.flatMap(lead => lead.turnItems.map(item => ({ ...item, lane: lead.lane })));
+    // A lead can have its worker verify the checkout. Keep command evidence
+    // scoped to that lead without counting worker messages as new handoffs.
+    if (scenario.workerEvidence) {
+      for (const lead of leads) {
+        const children = new Set(lead.subagents?.flatMap(task =>
+          task.origin === "app_owned" && task.childThreadId ? [task.childThreadId] : []));
+        for (const child of children) {
+          const worker = await tot.projection(child);
+          for (const item of worker.turnItems)
+            if (item.type === "command_execution") projectItems.push({ ...item, lane: lead.lane });
+        }
+      }
+    }
     const t0 = sends[0]!;
     const trace: Trace = {
       sends: sends.map((at) => (at - t0) / 1000),

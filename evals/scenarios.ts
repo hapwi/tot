@@ -24,6 +24,7 @@ export type Scenario = {
   timeout: number;
   settle?: number;
   projectLeads?: boolean;
+  workerEvidence?: boolean;
   checks: Check[];
 };
 
@@ -97,10 +98,13 @@ const reviewed = (proof: "direct" | "execution", signal: RegExp): Check => ({
 });
 
 // Only the fixture repo knows the new facts. Chat history must be insufficient.
+const cwd = join(dev.TOT_DATA_DIR, "eval-projects", "ledger-lib");
+const ledgerGit = (...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const ledgerUpdate = (report: string) => () => {
-  const cwd = join(dev.TOT_DATA_DIR, "eval-projects", "ledger-lib");
+  if (ledgerGit("status", "--porcelain")) throw new Error("Unexpected fixture changes before update");
   writeFileSync(join(cwd, "README.md"), "# Ledger lib\n\n" + report + "\n");
-  execFileSync("git", ["-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", report, "--", "README.md"], { cwd });
+  ledgerGit("-c", "user.name=eval", "-c", "user.email=eval@localhost", "commit", "-qm", report, "--", "README.md");
 };
 
 const lastReply = (items: TraceItem[], lane: string) =>
@@ -125,7 +129,8 @@ const projectRefresh = (step: number, fact: RegExp, outcome: RegExp): Check => (
     if (calls.length !== 1 || send?.receipt?.persona !== "ledger-lib" || requests.length !== 1 ||
         !request || request.lane !== send.receipt.threadId || request.t < send.t)
       return { pass: false, detail: `${calls.length} sends, ${requests.length} project requests, recipient=${send?.receipt?.persona ?? "unconfirmed"}` };
-    if (turn.some(item => item.tool === "delegate_task")) return { pass: false, detail: "launched a worker" };
+    if (turn.some(item => item.lane === "main" && item.tool === "delegate_task"))
+      return { pass: false, detail: "Main bypassed the project lead" };
     const report = lastReply(turn, request.lane);
     const final = lastReply(turn, "main");
     const checked = report && turn.some(item => item.lane === request.lane &&
@@ -140,7 +145,7 @@ const latest = "what was the latest in the ledger-lib project";
 export const scenarios: Scenario[] = [
   {
     name: "repeat-project-update",
-    projectLeads: true, timeout: 300, settle: 8,
+    projectLeads: true, workerEvidence: true, timeout: 600, settle: 8,
     steps: [
       { at: 0, say: latest, prepare: ledgerUpdate("CSV samples received. Validation passed on 47 rows. Release blocked on currency rounding review.") },
       { at: "settled", say: "any news on ledger-lib?", prepare: ledgerUpdate("Rounding review complete. Duplicate invoices block release.") },
@@ -153,6 +158,10 @@ export const scenarios: Scenario[] = [
       projectRefresh(1, /duplicate invoices?/i, /block|hold|held/i),
       projectRefresh(2, /time[ -]?zone/i, /held|hold|block|pending|waiting|outstanding/i),
       projectRefresh(3, /accessibility/i, /waiting|pending|needs?|await|outstanding|required|block/i),
+      {
+        name: "Only the fixture changed the checkout",
+        run: () => ({ pass: ledgerGit("status", "--porcelain") === "" && ledgerGit("rev-list", "--count", "HEAD") === "5" }),
+      },
       {
         name: "Historical recap recalls rounding without another send",
         run({ items, sends }) {
