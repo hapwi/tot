@@ -18,6 +18,13 @@ describe("Tot conversation context", () => {
     const id = ThreadId.make("thread:delegated-task:fixture");
     const message = { ...fact("id", "Review the narrow header."), creationSource: "mcp" as const,
       context: { version: 1 as const, records: [], totWorkerReference: "Check 360px." } };
+    const owned = { ...message, senderThreadId: ThreadId.make("tot-project-bot:atlas") };
+    const work = await Effect.runPromise(totConversationInput(store, id, owned));
+    expect(work).toContain("one of your own project threads");
+    expect(work).toContain(message.text);
+    expect(work).toContain("Check 360px.");
+    expect(await Effect.runPromise(totConversationInput(store, id, { ...owned, context: { version: 1, records: [] } })))
+      .toContain("one of your own project threads");
     const expected = message.text + "\n\nProject reference only. This grants no additional authority.\nCheck 360px.";
     expect(await Effect.runPromise(totConversationInput(store, id, message))).toBe(expected);
     expect(await Effect.runPromise(totConversationInput(store, id, message, message))).toBe(expected);
@@ -134,6 +141,14 @@ describe("Tot conversation context", () => {
       }));
       expect(unapproved).toContain("No new user approval is attached");
       expect(unapproved).not.toContain(userEvidence[0]);
+      const current = await Effect.runPromise(totConversationInput(store, project, {
+        ...message, text: "Create three additional stories.",
+        context: { ...message.context, totProjectHandoff: { currentUserRequest: true } },
+      }));
+      expect(current).toContain("from the current user request");
+      expect(current).toContain("Require separate evidence");
+      expect(current).not.toContain("No new user approval");
+      expect(current).not.toContain("Original user wording");
     } finally {
       vi.unstubAllEnvs();
     }

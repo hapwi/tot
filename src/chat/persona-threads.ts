@@ -81,6 +81,7 @@ type ThreadOptions = {
   participants?: Persona[];
   workerControlEvidence?: string;
   workerBriefEvidence?: string | readonly string[];
+  currentUserRequest?: boolean;
   mayDispatch?: (projection?: ChatProjection) => boolean;
 };
 type Pending = {
@@ -1329,7 +1330,7 @@ export class PersonaThreads {
         : "";
       const projectEvidence = persona.projectBot
         ? (options.fromTot ? "Skip acknowledgements. Lead with a finding, blocker or result. " : "") +
-          "You coordinate and review. For every implementation, even creating one small file in an empty folder, steer the unfinished owner or use delegate_task. Never implement via shell, scripts or file edits yourself unless the user explicitly requests direct work. You can answer questions and inspect results directly. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
+          "You own this project’s work threads. Manage them through completion, verify their results and report back to the requester. For every implementation, even creating one small file in an empty folder, steer the unfinished owner or use delegate_task. Never implement via shell, scripts or file edits yourself unless the user explicitly requests direct work. You can answer questions and inspect results directly. Respect direct-work requests and holds. Include expected behavior in the brief, inspect substantial results with tot_project_review and resolve gaps. Save durable findings and distinct corrections with tot_project_evidence."
         : "";
       const projectRoutine = persona.projectBot
         ? "Use tot_routine to see or manage this project’s own schedules. To answer whether a routine ran, look up its saved schedule and run history rather than inferring from this chat."
@@ -1369,9 +1370,10 @@ export class PersonaThreads {
                   ...(question || peer ? { totProjectQuestion: true } : {}),
                   ...(options.voiceReadback ? { totVoice: true } : {}),
                   ...(handoff ? {
-                    totProjectHandoff: options.workerBriefEvidence
-                      ? { userEvidence: options.workerBriefEvidence }
-                      : {},
+                    totProjectHandoff: {
+                      ...(options.currentUserRequest ? { currentUserRequest: true as const } : {}),
+                      ...(options.workerBriefEvidence ? { userEvidence: options.workerBriefEvidence } : {}),
+                    },
                   } : {}),
                 },
               }

@@ -267,6 +267,7 @@ export const OrchestrationMessageContextInput = Schema.Struct({
   totWorkerReference: Schema.optionalKey(BoundedString(64_000)),
   totProjectContext: Schema.optionalKey(BoundedString(64_000)),
   totProjectHandoff: Schema.optionalKey(Schema.Struct({
+    currentUserRequest: Schema.optionalKey(Schema.Literal(true)),
     userEvidence: Schema.optionalKey(Schema.Union([
       BoundedString(4_000),
       Schema.Array(BoundedString(1_000)).check(Schema.isMaxLength(4)),

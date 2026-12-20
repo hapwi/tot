@@ -226,6 +226,7 @@ export interface PersonaDelivery {
       voiceReadback?: boolean;
       workerControlEvidence?: string;
       workerBriefEvidence?: string | readonly string[];
+      currentUserRequest?: boolean;
     },
   ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
@@ -644,6 +645,8 @@ export class ActAs {
           newThread: args.newThread === true,
           continuation: Boolean(continuationId),
           fromTot: Boolean(sourceWorkId || continuationId),
+          ...(mainHandoff && sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId
+            ? { currentUserRequest: true } : {}),
           voiceReadback: voiceHandoff,
           ...(workerControlEvidence ? { workerControlEvidence } : {}),
           ...(workerBriefEvidence?.length ? { workerBriefEvidence } : {}),
