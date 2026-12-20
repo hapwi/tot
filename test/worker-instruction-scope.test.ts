@@ -105,13 +105,8 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const persona = text("tot-persona:example", workspace);
   assert.match(persona, /You are the user's Act As persona/);
   assert.doesNotMatch(persona, /COORDINATOR_ONLY_POLICY_SENTINEL|Saved length default/);
-  // A project bot once reported a public version URL as inaccessible after hosted web search
-  // returned nothing and the browser had no device binding; a direct GET answered at once.
-  assert.match(projectBot, /empty or failed result means that tool did not read it, not that the site is down/);
-  assert.match(projectBot, /direct GET with tot_terminal \(for example curl -fsS <url>\)/);
-  assert.match(projectBot, /already-configured deploy CLI/);
-  assert.match(projectBot, /Send no credentials, change nothing and never bypass access controls/);
-  assert.match(projectBot, /name that route and its actual error or HTTP status, and say which route worked/);
+  assert.match(projectBot, /Route all project work.*to a project worker/);
+  assert.doesNotMatch(projectBot, /Use your own available reads|direct GET with tot_terminal/);
   for (const role of [projectBot, text("mcp:project", "/projects/example"),
     text("thread:delegated-task:child", "/projects/example")]) {
     assert.match(role, /local checkout and dev server/);
@@ -137,6 +132,9 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const oldGateway = process.env.TOT_CHAT_GATEWAY_URL;
   process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4321/chat/mcp";
   try {
+    const { restrictProjectLeadTools } = await import(pathToFileURL(runtimePath).href);
+    assert.equal(restrictProjectLeadTools("tot-project-bot:example", { runtimeMode: "full-access" }), true);
+    assert.equal(restrictProjectLeadTools("thread:delegated-task:child", { runtimeMode: "full-access" }), false);
     const { t3OrchestrationSystemPrompt } = await import(
       "../backend/packages/provider-core/src/server/orchestrationInstructions.ts"
     );

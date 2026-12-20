@@ -810,10 +810,7 @@ export function buildCodexTurnStartParams(input: {
     const requestedSandbox = input.runtimePolicy.sandboxPolicy !== undefined
       ? yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy)
       : undefined;
-    const leadWrites = projectLead && Boolean(input.runtimePolicy.cwd) &&
-      input.runtimePolicy.interactionMode !== "plan" && input.runtimePolicy.runtimeMode !== "approval-required" &&
-      (!requestedSandbox || requestedSandbox.type === "dangerFullAccess" || requestedSandbox.type === "workspaceWrite");
-    const sandboxPolicy = projectLead && !leadWrites ? { type: "readOnly" as const, networkAccess: false } :
+    const sandboxPolicy = projectLead ? { type: "readOnly" as const, networkAccess: false } :
       requestedSandbox ?? runtimeModeDefaults.sandboxPolicy;
     // A saved Tot persona is already authorized to read its own skill and context.
     // Keep its read-only sandbox, but let normal sandboxed reads run without the
@@ -821,7 +818,7 @@ export function buildCodexTurnStartParams(input: {
     const personaReads = input.runtimePolicy.runtimeMode === "approval-required" &&
       sandboxPolicy?.type === "readOnly" &&
       isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId);
-    const approvalPolicy = projectLead && !leadWrites ? "never" :
+    const approvalPolicy = projectLead ? "never" :
       input.runtimePolicy.approvalPolicy === undefined
         ? personaReads ? "on-request" : runtimeModeDefaults.approvalPolicy
         : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);

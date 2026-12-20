@@ -33,7 +33,7 @@ export function totChatShadowedAppConfig(apps: unknown): Record<string, boolean>
 
 // Coordinators keep their shell for direct work and dispatch larger work through MCP. Project workers and research children keep
 // native execution; their IDs never match this app-owned coordinator boundary.
-export function totChatCoordinatorConfig(threadId?: string): Record<string, boolean> {
+export function totChatCoordinatorConfig(threadId?: string): Record<string, boolean | string> {
   if (!process.env.TOT_CHAT_GATEWAY_URL || !/^(tot-chat|tot-background|tot-persona|tot-project-bot):/.test(threadId ?? ""))
     return {};
   return {
@@ -41,7 +41,9 @@ export function totChatCoordinatorConfig(threadId?: string): Record<string, bool
     // Codex gates this to OpenAI; other provider routes retain their existing behavior.
     "features.concurrent_reasoning_summaries": true,
     ...(threadId?.startsWith("tot-project-bot:")
-      ? { "features.apps": false, "features.plugins": false, "features.multi_agent": false } : {}),
+      ? { "features.apps": false, "features.plugins": false, "features.multi_agent": false,
+          "features.multi_agent_v2": false, "agents.enabled": false, "features.shell_tool": false,
+          "features.unified_exec": false, "web_search": "disabled" } : {}),
     ...(/^(tot-chat|tot-background|tot-project-bot):/.test(threadId ?? "")
       ? { "tools.update_plan.enabled": false } : {}),
   };
