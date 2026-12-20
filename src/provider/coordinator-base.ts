@@ -536,6 +536,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       });
       return {
         projectId: project.id,
+        defaultBranchSync: this.store.get(`default-branch-sync:${project.id}`),
         ...status,
         ...(rawArgs.production === true &&
         "repository" in status &&

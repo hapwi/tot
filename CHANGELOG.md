@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Tot keeps clean, idle primary checkouts in sync with the remote default branch, including changes merged by teammates. It rechecks running shared previews and retries blocked updates in the background.
+
 - On iPhone, find loaded messages from the project or persona title menu or the search button in Tot chat and worker threads. Channels now follows your swipe as you close it. Switching chats skips the extra slide, and live replies can arrive while worker controls refresh.
 
 - With a Latest update available, download updates for eligible fleet computers from the sidebar or Settings. Review which computers will restart before installing. Each keeps its selected channel.

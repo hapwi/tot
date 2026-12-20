@@ -531,6 +531,16 @@ export class AgentTerminals {
     return [...this.live.values()];
   }
 
+  /** Recheck discovery after a fast-forward without restarting or extending a server's lifetime. */
+  async recheckPreview(root: string) {
+    const owners = new Set(this.current().filter(row => row.cwd === root &&
+      row.status === "running" && this.previews.has(row.terminalId)).map(row => row.threadId));
+    if (!owners.size) return;
+    this.invalidatePages();
+    const pages = await this.getPageScan();
+    return pages.some(page => page.threadId && owners.has(page.threadId)) ? "reachable" : "unverified";
+  }
+
   private async scanPages() {
     const terminals = this.ready ? this.current() : await this.metadata();
     const live = new Map(
