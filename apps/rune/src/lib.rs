@@ -306,10 +306,7 @@ struct State {
     expanded_persona_history: HashSet<String>,
     expanded_settled: HashSet<String>,
     can_operate: bool,
-    preview_step: usize,
-    preview_next: f64,
     insights: workspace_view::insights::Sidebar,
-    preview_demo: bool,
     finished_open: bool,
     feed_update: FeedUpdate,
     feed_scroll: std::rc::Rc<std::cell::Cell<f32>>,
@@ -317,7 +314,6 @@ struct State {
     activity_order: std::collections::HashMap<String, usize>,
     preview_event: Option<String>,
     feed_menu: Option<(String, rune::PointerPress)>,
-    demo_overrides: std::collections::HashMap<usize, (usize, &'static str)>,
     show_flight_inspector: bool,
     show_personas: bool,
     /// Chats (group rooms) own the main pane.
@@ -743,7 +739,7 @@ impl State {
         };
         // A host returns finished workers for the requested project only. Refresh other
         // histories when their worker inventory or project activity changes.
-        let history = (!self.embedded && development_directory().is_some()).then(|| {
+        let history = (!self.embedded).then(|| {
             self.catalog.project_bots.iter().map(|p| {
                 (p.id.clone(), (p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
                     p.workers.iter().map(|w| w.thread_id.clone()).collect::<Vec<_>>()))
@@ -1187,7 +1183,7 @@ impl State {
                 let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
-                if !self.embedded && development_directory().is_some() {
+                if !self.embedded {
                     if !same_environment { self.checkout_waits.clear(); self.worker_notice = None; self.seen_requests.clear(); self.insights = Default::default(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
                     workspace_view::update_activity_order(self);
                 }
@@ -3062,7 +3058,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.prefetch_history();
     }
     s.warm_recent_project();
-    let expanded_worker = (!s.rail_hidden && !s.preview_demo)
+    let expanded_worker = (!s.rail_hidden)
         .then_some(s.preview_event.as_deref()).flatten();
     let selected = expanded_worker.filter(|_| s.window_actions.visible && s.catalog_error.is_none())
         .and_then(|key| s.catalog.project_bots.iter().flat_map(|p| &p.workers)
@@ -3073,8 +3069,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // Stop reading immediately, but retain the visible text during the closing slide.
         s.feed_update.read.cancel();
     }
-    let ticking = (s.preview_demo && s.preview_event.is_some() && !s.rail_hidden && s.insights.home())
-        || s.catalog.project_bots.iter().any(|c| {
+    let ticking = s.catalog.project_bots.iter().any(|c| {
         let visible = s.flight_activity_shown() || match &s.page {
             Page::Project(id) | Page::Worker { project: id, .. } => id == &c.id,
             Page::Main | Page::Persona { .. } | Page::WorkerReference { .. } => false,
@@ -3168,25 +3163,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.surfaces.is_waiting_for_pairing() {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
-    if !s.embedded && !s.rail_hidden && development_directory().is_some() {
+    if !s.embedded && !s.rail_hidden {
         changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces);
-    }
-    if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()
-        && development_directory().is_some() {
-        if now >= s.preview_next {
-            if s.preview_next > 0. {
-                s.preview_step = (s.preview_step + 1).min(8);
-                for (phase, status) in s.demo_overrides.values_mut() {
-                    if *status == "Working" {
-                        *phase += 1;
-                        if *phase >= 3 { *status = "Finished"; }
-                    }
-                }
-                changed = true;
-            }
-            s.preview_next = now + 4.0;
-        }
-        next_wake = next_wake.min(Duration::from_secs_f64(s.preview_next - now));
     }
     tx.wake_after(next_wake);
     changed
@@ -3461,18 +3439,14 @@ impl State {
             rail_hidden: false,
             narrow: std::cell::Cell::new(embedded),
             away_from_latest: false,
-            preview_step: 0,
-            preview_next: 0.,
             finished_open: false,
             feed_update: Default::default(),
             feed_scroll: Default::default(),
             feed_return: Default::default(),
             activity_order: Default::default(),
             insights: Default::default(),
-            preview_demo: development_directory().is_some() && std::env::var_os("TOT_DEV_ACTIVITY_DEMO").is_some(),
             preview_event: None,
             feed_menu: None,
-            demo_overrides: Default::default(),
             show_flight_inspector: false,
             show_personas: false,
             show_groups: false,

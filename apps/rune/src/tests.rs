@@ -31,6 +31,8 @@ pub(crate) fn state(endpoint: &str, embedded: bool) -> State {
     let client = desktop_surfaces::DesktopClient::new(endpoint, "", "", None, None).unwrap();
     let mut state = State::new(host, client, embedded, true);
     state.catalog = catalog();
+    // Project interaction fixtures start with the drawer visible.
+    state.insights.projects_open = !embedded;
     state
 }
 fn item(v: Value, project: bool) -> Option<(String, String)> {
@@ -1611,23 +1613,28 @@ fn sidebar_toggle_stays_above_the_project_conversation() {
 }
 
 #[test]
-fn single_project_has_even_inset_at_each_edge() {
+fn single_project_has_even_horizontal_gutters() {
     let mut s = many_projects(1);
     s.page = Page::Project("p0".into());
     let mut rt = Runtime::new(s, view, (1100., 734.), Env::new(true, 1.));
     settle(&mut rt);
     let [x, y, w, h] = find(&rt, "project-group").unwrap();
     let [left, top, width, height] = find(&rt, "project/p0").unwrap();
-    assert_eq!([left - x, top - y, x + w - left - width, y + h - top - height], [5.; 4]);
+    assert_eq!([left - x, x + w - left - width], [0.; 2]);
+    assert!(top >= y && top + height <= y + h);
 }
 
 #[test]
 fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list() {
     for size in [(1180., 760.), (980., 620.), (760., 520.)] {
-        let s = many_projects(30);
+        let mut s = many_projects(30);
+        s.insights.projects_open = false;
         assert!(!s.desktop_navigation, "paired and local standalone clients report no desktop navigation");
         let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
         rt.on_key = Some(on_key);
+        settle(&mut rt);
+        assert!(find(&rt, "sidebar-tokens").is_some());
+        press(&mut rt, "open-projects");
         settle(&mut rt);
         let well = find(&rt, "project-group").unwrap();
         let usage = find(&rt, "usage").expect("Usage is in the sidebar footer");
@@ -1637,7 +1644,7 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
         }
         // The list scrolls under its rim; the footer stays put and actionable.
         let rows = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("project/p"))).count();
-        assert_eq!(rows(&rt), 30);
+        assert!((1..30).contains(&rows(&rt)), "long project lists render a window of rows");
         let first = find(&rt, "project/p0").unwrap();
         rt.pointer_move(well[0] + 40., well[1] + 40.);
         rt.wheel(well[0] + 40., well[1] + 40., -600.);
@@ -1651,12 +1658,12 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
         settle(&mut rt);
         press(&mut rt, "usage");
         settle(&mut rt);
-        assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
+        assert!(find(&rt, "rail-usage").is_some());
         press(&mut rt, "settings");
         settle(&mut rt);
         press(&mut rt, "settings-close");
         settle(&mut rt);
-        assert_eq!(rt.state.surfaces.active(), Some(crate::desktop_surfaces::DesktopSurface::Usage));
+        assert!(find(&rt, "rail-usage").is_some());
     }
     // The phone uses the same ordering with native Usage and Settings sheets.
     let mut state = state("http://127.0.0.1:1", true);
@@ -1757,7 +1764,7 @@ fn sidebar_toggle_hit_edges_repeated_clicks_hover_focus_and_drag_region() {
     assert_eq!(rt.state.rail_hidden, expected_hidden);
 
     // Drag area outside the toggle does not toggle the sidebar and stays draggable.
-    let drag_x = 320.;
+    let drag_x = 500.;
     let drag_y = 26.;
     rt.pointer_move(drag_x, drag_y);
     rt.frame(0.);

@@ -13,15 +13,13 @@ pub(crate) enum Panel {
 pub(crate) struct Sidebar {
     pub(crate) panel: Panel,
     limit: Option<String>,
-    pub(super) projects_open: bool,
+    pub(crate) projects_open: bool,
     next_limits: f64,
     range: usize,
     read: ForegroundRead<Result<Usage, String>>,
     data: Option<Usage>,
     failed: bool,
     next: f64,
-    tick: u64,
-    demo_started: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -83,8 +81,6 @@ impl Sidebar {
             self.next_limits = now + 60.;
         }
         let mut changed = false;
-        self.tick = now as u64;
-        self.demo_started.get_or_insert(self.tick);
         if let Some(result) = self.read.take(|| Err(String::new())) {
             self.failed = result.is_err();
             if let Ok(data) = result
@@ -369,16 +365,4 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
         body = body.child(label(if d.refreshing { "Updating…" } else { "Partial usage data" }, META, c.waiting));
     }
     panel.child(body)
-}
-
-pub(super) fn demo_run(s: &State, i: usize) -> (&'static str, &'static str, u64, u64) {
-    let (driver, model) = match i {
-        3 => ("antigravity", "gemini-4-neon"),
-        4 => ("grok", "grok-4.7"),
-        1 => ("codex", "gpt-6.1-terra"),
-        _ => ("codex", "gpt-6-astra"),
-    };
-    let initial = [260, 158, 185, 115, 62, 285, 256, 202][i] * 1000;
-    let age = initial + s.insights.tick.saturating_sub(s.insights.demo_started.unwrap_or(0)) * 1000;
-    (driver, model, initial, age)
 }

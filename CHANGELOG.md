@@ -7,7 +7,7 @@ Candidate: 2.30.2
 
 - Project bots can distinguish a new request delegated by Tot from a background update, even when the user asks for another batch in a few words.
 
-- The Tot Dev sidebar token graph starts at seven days. Switch between 7d, 28d and Life without opening Usage.
+- The desktop sidebar shows the last seven days of token usage by default. Switch between 7d, 28d and Life, or click the graph for a model breakdown.
 
 - Chat shows who Tot messaged and who replied. Open an exchange for details or click a highlighted participant name to visit their conversation.
 
@@ -17,14 +17,13 @@ Candidate: 2.30.2
 
 - Usage groups the date range, token chart and model breakdown together. Activity stats adapt to the sidebar width.
 
-- Narrow Tot Dev windows keep the same collapsible Projects, running tasks, Finished list, token graph and Usage panel as wider windows.
+- Narrow desktop windows keep the same collapsible Projects, running tasks, Finished list, token graph and Usage panel as wider windows.
 - Empty Personas now uses the Personas icon, with a centered New persona button and no zero count. Expanded tasks show updates directly, with yellow indicators for pauses and checkout waits.
 
 - Resuming work keeps the sidebar card open and the timer in place. Quick thread switches skip the loading flash.
 - Create a persona uses the same icon as Personas in the sidebar.
 - Running tasks have a full-width title above the project and spinner. Expand a task for its provider, model, reasoning effort and elapsed time. The highlight stays steady when you open or close a hovered task.
 - Worker cards flag questions and approvals and show a short update or pending request.
-- Tot Dev shows 28 days of token usage above Usage. Hover to see daily totals or click the graph for the model breakdown.
 - Finished uses the whole sidebar work area. Active cards return when it closes. The separate Activity menu and lanes view have been removed.
 - Desktop Resume waits for a busy checkout while the app stays open. Cancel wait leaves the thread paused. Worker errors and input requests appear in temporary notices.
 - Projects expands inline with search and add controls. Projects and Usage stay open when you switch conversations, and Finished sits above the footer.
@@ -56,7 +55,7 @@ Candidate: 2.30.2
 
 - Opening the model picker retries provider discovery when the selected model was unavailable at startup.
 
-- Tot Dev groups finished worker threads across projects under **Finished** in Activity. Work that needs your attention appears first.
+- The desktop sidebar shows only real project activity and groups completed threads across projects under **Finished**. Work that needs your attention appears first.
 
 - The Chrome Web Store button has a clearer background and outline in Extensions.
 
