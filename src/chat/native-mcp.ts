@@ -487,7 +487,7 @@ export class NativeMcp {
       // Only bind an unassigned call to a run already executing at arrival.
       const caughtUp = !child && !run && current.activeRunId && source?.thread.id === session.threadId &&
         source.runs.find((candidate) => candidate.id === current.activeRunId &&
-          candidate.threadId === session.threadId && candidate.startedAt &&
+          candidate.threadId === session.threadId && candidate.status !== "queued" && candidate.startedAt &&
           Date.parse(candidate.startedAt) <= arrivedAt && !terminalRunStatuses.has(candidate.status));
       const expectedRun = caughtUp ? caughtUp.id : run;
       const liveRun = !child && expectedRun && this.chat.store.get(`chat-run:${session.id}:${expectedRun}`);
@@ -505,7 +505,7 @@ export class NativeMcp {
           JSON.stringify(generation) ||
         (!child &&
           (current.activeRunId !== expectedRun ||
-            (current.activeInputId !== input && !sameTurnSteer && !(caughtUp && !input)))) ||
+            (caughtUp ? input && !sameTurnSteer : current.activeInputId !== input && !sameTurnSteer))) ||
         (liveRun &&
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
             liveRun.status,

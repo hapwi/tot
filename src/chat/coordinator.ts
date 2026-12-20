@@ -5051,6 +5051,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             if (!terminalRunStatuses.has(current.status)) this.receiveRun(current);
         }
         this.receiveNativeChildren(projection.subagents ?? []);
+        // Import itself may be the first observation of the source run.
+        if (!sourceRunId) assertInvocation(projection);
         const run = projection.runs.find((run) => run.id === this.requireSession().activeRunId);
         const providerThread =
           run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
