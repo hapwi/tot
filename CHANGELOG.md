@@ -13,7 +13,7 @@ Candidate: 2.30.2
 
 - Project bots can distinguish a new request delegated by Tot from a background update, even when the user asks for another batch in a few words.
 
-- The desktop sidebar shows token usage for the last 28 days. Click the graph to change the time range in Usage or see a model breakdown.
+- The desktop sidebar shows token usage for the past four weeks under the shorter “28 days” label. Click the graph to change the time range in Usage or see a model breakdown.
 
 - Chat shows who Tot messaged and who replied. Open an exchange for details or click a highlighted participant name to visit their conversation.
 

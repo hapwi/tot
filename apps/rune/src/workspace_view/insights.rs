@@ -172,7 +172,7 @@ pub(super) fn token_summary(s: &State, c: &Colors) -> El {
         .child(label(&count(range.tokens), NAV, c.text))
         .child(label("tokens", META, c.secondary))
         .child(el().grow(1.))
-        .child(label("Last 28 days", META, c.muted));
+        .child(label("28 days", META, c.muted));
     panel.child(header).child(token_chart(range, c, true)
         .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
         .label("Open token usage")
