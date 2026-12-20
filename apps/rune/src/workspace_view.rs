@@ -1200,9 +1200,9 @@ fn preview_activity(s: &State, c: &Colors) -> El {
     } else {
         if count == 0 {
             let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
-            empty_state = Some(row().w_full().h(30.).items_center().gap(8.).px(10.)
-                .child(el().size(5.,5.).radius(3.).fill(if unavailable { c.waiting } else { c.muted }))
-                .child(label(if unavailable { "Activity unavailable" } else { "No active threads" }, META, c.muted)));
+            if unavailable {
+                empty_state = Some(label("Activity unavailable", META, c.muted).px(10.));
+            }
         }
         for (project, worker, status) in live {
             let key = worker_key(worker);
@@ -1233,14 +1233,12 @@ fn preview_activity(s: &State, c: &Colors) -> El {
             else { items = items.child(entry); }
         }
     }
-    let mut well_body = col().w_full().grow(1.).min_h(0.).mt(12.).pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
-    if let Some(empty) = empty_state {
-        // The two clipped regions share a moving edge. Keep them mounted on reversal.
-        well_body = well_body.child(col().key("feed-idle").w_full().h(0.).min_h(0.)
-            .h(if expanded_history { 0. } else { 30. }).clip_rounded(0.)
-            .frame_motion(RAIL_MOTION).child(empty.opacity(if expanded_history { 0. } else { 1. })
-                .opacity_motion(rune::Spring::smooth(0.18, 0.))));
+    let mut well_body = col().w_full().grow(1.).min_h(0.).mt(10.);
+    if count == 0 {
+        well_body = well_body.children(empty_state)
+            .child(el().key("finished-space").h(0.).grow(if expanded_history { 0. } else { 1. }).frame_motion(RAIL_MOTION));
     } else {
+        well_body = well_body.pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
         let offset = s.feed_scroll.clone();
         let restore = s.feed_return.clone();
         well_body = well_body.child(col().key(if demo { "sample-scroll" } else { "worker-scroll" })
@@ -1281,7 +1279,7 @@ fn preview_activity(s: &State, c: &Colors) -> El {
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
-    let mut nav = col()
+    let mut shell = col()
         .key("channels")
         .w(width)
         .h_full()
@@ -1290,6 +1288,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
         .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
 
+    let activity_rail = !narrow && crate::development_directory().is_some();
+    let mut nav = col().w_full().grow(1.).min_h(0.);
+    if activity_rail {
+        // Replace the entire rail body together, keeping the footer fixed.
+        let (key, dx) = match s.insights.panel {
+            insights::Panel::Home => ("rail-home", -12.),
+            insights::Panel::Projects => ("rail-projects", 12.),
+            insights::Panel::Stats => ("rail-usage", 12.),
+        };
+        nav = nav.key(key).clip_rounded(0.)
+            .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
+            .transition_motion(rune::Curve::tween(0.16, rune::Easing::EASE_OUT), rune::Anim::INSTANT);
+    }
     let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
     let home_selected = conversation_shown(s) && s.page == Page::Main;
@@ -1307,13 +1318,13 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
         ).grow(1.))
         .child(home_trailing(s, c))
         .hover_group();
-    primary = primary.child(if narrow && s.embedded {
-        row().w_full().pr(112.).child(home)
+    if activity_rail {
+        shell = shell.child(home);
+        nav = nav.pt(if s.insights.home() { 1. } else { 9. });
     } else {
-        home
-    });
+        primary = primary.child(if narrow && s.embedded { row().w_full().pr(112.).child(home) } else { home });
+    }
 
-    let activity_rail = !narrow && crate::development_directory().is_some();
     let personas_selected = s.show_personas || (conversation_shown(s) && matches!(s.page, Page::Persona { .. }));
     let foreground = if personas_selected { c.text } else { c.secondary };
     let mut personas = utility("open-personas", "Personas", c)
@@ -1360,22 +1371,25 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
     } else if !activity_rail {
         primary = primary.child(personas).child(chats);
     }
-    nav = nav.child(primary);
+    if !activity_rail || s.insights.home() { nav = nav.child(primary); }
     if activity_rail && s.insights.home() {
         nav = nav.child(preview_activity(s, c));
     } else if activity_rail && s.insights.panel == insights::Panel::Stats {
         nav = nav.child(insights::details(s, c));
     } else {
-        let projects_header = row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.)
-            .gap(3.).items_center()
-            .child(if activity_rail {
-                utility("projects-back", "Back to activity", c).px(0.).gap(7.)
-                    .child(glyph(&crate::hugeicons::ARROW_LEFT, 15., c.secondary))
+        let count = s.catalog.project_bots.len().to_string();
+        let header = if activity_rail {
+            row().w_full().items_center().pr(4.).pb(8.).gap(3.)
+                .child(utility("projects-back", "Back to activity", c).px(9.).gap(8.).cursor(Cursor::Pointer)
+                    .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
                     .child(label("Projects", NAV, c.text))
-                    .on_press(|s: &mut State| { s.pins.close_menu(); s.insights.panel = insights::Panel::Home; })
-            } else { label("Projects", SECTION, c.muted) })
-            .child(label(&s.catalog.project_bots.len().to_string(), META, c.muted))
-            .child(el().grow(1.))
+                    .child(label(&count, META, c.secondary))
+                    .on_press(|s: &mut State| { s.pins.close_menu(); s.insights.panel = insights::Panel::Home; }))
+        } else {
+            row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.).gap(3.).items_center()
+                .child(label("Projects", SECTION, c.muted)).child(label(&count, META, c.muted))
+        };
+        let projects_header = header.child(el().grow(1.))
             .child(project_palette::trigger(c, s.palette.open))
             .child(add_project::button(s, c).size(28., 28.));
         nav = nav.child(projects_header);
@@ -1501,6 +1515,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, _height: f32) -> 
     }
 
 
+    let mut nav = shell.child(nav);
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
     }
@@ -1542,7 +1557,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .on_press(move |s: &mut State| {
             if dev {
                 s.pins.close_menu();
-                s.insights.panel = if s.insights.panel == insights::Panel::Stats { insights::Panel::Home } else { insights::Panel::Stats };
+                s.insights.open_usage(&mut s.surfaces);
             } else { s.open_surface(DesktopSurface::Usage); }
         })
         .grow(1.)

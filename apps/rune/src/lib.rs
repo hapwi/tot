@@ -1348,7 +1348,6 @@ impl State {
         });
     }
     fn open(&mut self, page: Page) {
-        if page == Page::Main { self.insights.panel = Default::default(); }
         self.insights.timeline = false;
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
@@ -3093,7 +3092,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
     if !s.embedded && !s.rail_hidden && development_directory().is_some() {
-        changed |= s.insights.poll(&s.host, now, s.wake.clone());
+        changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces);
         if s.insights.timeline { next_wake = next_wake.min(Duration::from_secs(1)); }
     }
     if !s.embedded && !s.rail_hidden && s.preview_demo && s.feed_menu.is_none() && s.preview_event.is_none()

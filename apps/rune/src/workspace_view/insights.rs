@@ -14,12 +14,17 @@ pub(crate) enum Panel {
 pub(crate) struct Sidebar {
     pub(crate) panel: Panel,
     pub(crate) timeline: bool,
+    limit: Option<String>,
+    return_panel: Panel,
+    next_limits: f64,
     range: usize,
     tree: bool,
     window_index: usize,
     folded: std::collections::HashSet<String>,
     expanded: std::collections::HashSet<String>,
-    page: usize,
+    scroll: std::rc::Rc<std::cell::Cell<[f32; 2]>>,
+    drag_origin: [f32; 2],
+    center: std::rc::Rc<std::cell::Cell<f32>>,
     read: ForegroundRead<Result<Usage, String>>,
     data: Option<Usage>,
     failed: bool,
@@ -69,7 +74,24 @@ impl Sidebar {
     pub(super) fn home(&self) -> bool {
         self.panel == Panel::Home
     }
-    pub(crate) fn poll(&mut self, host: &Host, now: f64, wake: Option<rune::Waker>) -> bool {
+    pub(super) fn open_usage(&mut self, surfaces: &mut desktop_surfaces::DesktopSurfacesState) {
+        if self.panel != Panel::Stats {
+            self.return_panel = std::mem::replace(&mut self.panel, Panel::Stats);
+            self.next_limits = 0.;
+            surfaces.pending_credit_redeem = None;
+        }
+    }
+    pub(crate) fn poll(
+        &mut self,
+        host: &Host,
+        now: f64,
+        wake: Option<rune::Waker>,
+        surfaces: &mut desktop_surfaces::DesktopSurfacesState,
+    ) -> bool {
+        if self.panel == Panel::Stats && now >= self.next_limits {
+            surfaces.load_rail_limits(false);
+            self.next_limits = now + 60.;
+        }
         let mut changed = self.timeline && self.tick != now as u64;
         self.tick = now as u64;
         self.demo_started.get_or_insert(self.tick);
@@ -145,7 +167,7 @@ pub(super) const TREE: rune::Icon = rune::Icon {
 pub(super) fn open_tree(s: &mut State) {
     s.insights.tree = true;
     s.insights.timeline = true;
-    s.insights.page = 0;
+
     let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
     s.insights.window_index = if lanes(s, now, 1800000).is_empty() { 2 } else { 0 };
 }
@@ -162,33 +184,61 @@ fn usage_state(s: &State, c: &Colors) -> El {
 }
 
 pub(super) fn details(s: &State, c: &Colors) -> El {
-    let mut body =
-        col().w_full().min_h(0.).grow(1.).gap(12.).pt(10.).scroll(ScrollSpec { stick_bottom: false }).child(
-            utility("usage-back", "Back to activity", c)
-                .items_center()
-                .child(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.text))
-                .child(label("AI usage", NAV, c.text))
-                .on_press(|s: &mut State| s.insights.panel = Panel::Home),
+    let header = row()
+        .w_full()
+        .items_center()
+        .pb(9.)
+        .child(
+            utility(
+                "usage-back",
+                if s.insights.return_panel == Panel::Projects { "Back to projects" } else { "Back to activity" },
+                c,
+            )
+            .px(9.)
+            .gap(8.)
+            .cursor(Cursor::Pointer)
+            .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
+            .child(label("AI usage", NAV, c.text))
+            .on_press(|s: &mut State| {
+                s.surfaces.cancel_redeem_credit();
+                s.insights.panel = std::mem::take(&mut s.insights.return_panel);
+            }),
+        )
+        .child(el().grow(1.))
+        .child(
+            utility("usage-refresh", "Refresh usage", c)
+                .px(8.)
+                .gap(4.)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.insights.next = 0.;
+                    s.surfaces.load_rail_limits(true);
+                })
+                .child(glyph(&crate::hugeicons::REFRESH, 15., c.secondary)),
         );
-    body = body.child(
-        utility("usage-limits", "Provider limits", c)
-            .w_full()
-            .on_press(|s: &mut State| s.open_surface(DesktopSurface::Usage))
-            .child(label("Provider limits", NAV_ITEM, c.secondary).grow(1.))
-            .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary)),
-    );
-    let Some(d) = s.insights.data.as_ref().filter(|d| d.readable) else {
-        return body.child(usage_state(s, c));
-    };
-    body = body.child(card(
-        col()
-            .w_full()
-            .gap(10.)
-            .padding(12.)
-            .child(label("Last 21 weeks", SECTION, c.secondary))
-            .child(heatmap(d, c)),
+    let panel = col().w_full().grow(1.).min_h(0.).child(header);
+    let mut body = col()
+        .w_full()
+        .min_h(0.)
+        .grow(1.)
+        .gap(13.)
+        .pb(14.)
+        .scroll_edge_fade(8.)
+        .scroll(ScrollSpec { stick_bottom: false });
+    if let Some(limits) = s.surfaces.rail_limits(
+        s.insights.limit.as_deref(),
+        |s: &mut State, id| {
+            s.insights.limit = id;
+            s.surfaces.pending_credit_redeem = None;
+        },
+        |s| &mut s.surfaces,
         c,
-    ));
+    ) {
+        body = body.child(card(limits, c));
+    }
+    let Some(d) = s.insights.data.as_ref().filter(|d| d.readable) else {
+        return panel.child(body.child(usage_state(s, c)));
+    };
     let mut ranges = row().w_full().padding(3.);
     for (i, name) in ["7 days", "28 days", "Lifetime"].into_iter().enumerate() {
         let button = el()
@@ -239,7 +289,8 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
                 ),
         );
     }
-    models = models.child(chart).child(label("Top models", SECTION, c.secondary));
+    body = body.child(card(models.child(chart), c));
+    models = col().w_full().px(9.).gap(8.).child(label("Top models", SECTION, c.secondary));
     for m in &range.models {
         let fraction = m.tokens as f32 / range.tokens.max(1) as f32;
         models = models
@@ -262,20 +313,8 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
                     .child(el().w(0.).grow(1. - fraction)),
             );
     }
-    let amber = Color { r: 0.90, g: 0.65, b: 0.32, a: 1. };
-    let mut strip = row().w_full().gap(4.);
-    for day in d.days.iter().skip(d.days.len().saturating_sub(21)) {
-        strip = strip.child(
-            el().w(0.)
-                .grow(1.)
-                .h(18.)
-                .radius(3.)
-                .fill(if day.tokens > 0 { amber } else { c.text.alpha(0.09) })
-                .help(day.day.clone()),
-        );
-    }
     body = body
-        .child(card(models, c))
+        .child(models)
         .child(card(
             col()
                 .w_full()
@@ -286,8 +325,8 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
                     &format!("{} days", d.best),
                     c,
                 )))
-                .child(strip)
-                .child(label("Last 21 days", META, c.secondary)),
+                .child(heatmap(d, c))
+                .child(label("Last 21 weeks", META, c.secondary)),
             c,
         ))
         .child(
@@ -307,7 +346,7 @@ pub(super) fn details(s: &State, c: &Colors) -> El {
     if d.partial || d.refreshing {
         body = body.child(label(if d.refreshing { "Updating…" } else { "Partial usage data" }, META, c.waiting));
     }
-    body
+    panel.child(body)
 }
 
 struct Lane<'a> {
@@ -455,93 +494,121 @@ fn lanes(s: &State, now: u64, window: u64) -> Vec<Lane<'_>> {
 }
 
 fn chart(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64, window: u64) -> El {
-    let left = 162.;
-    let plot = width - left;
-    let mut axis = row().w(width).h(30.).items_center().pl(left);
-    for i in (1..=6).rev() {
-        let tick =
-            if window >= 86400000 { format!("−{}h", i * 4) } else { format!("−{}m", i * window / 360000) };
-        axis = axis.child(label(&tick, CODE_META, c.muted).w(plot / 6.));
+    // Use the actual span of the selected tasks. Short jobs should remain visible
+    // when a batch finishes in seconds and the history filter spans hours.
+    let end = list.iter().map(|l| l.end.unwrap_or(now)).max().unwrap_or(now);
+    let start = list.iter().filter_map(|l| l.start).min().unwrap_or(end).max(now.saturating_sub(window));
+    let span = end.saturating_sub(start).max(1_000);
+    let origin = end.saturating_sub(span);
+    let left = (width * 0.43).min(412.);
+    let plot = width - left - 64.;
+    let steps = if plot > 420. {
+        5
+    } else if plot > 240. {
+        3
+    } else {
+        2
+    };
+    let mut axis =
+        row().w(width).h(30.).items_center().child(label("Project / Thread", SECTION, c.secondary).pl(8.).w(left));
+    let tick = |ms: u64| {
+        let t = ms / 1000;
+        if t >= 3600 {
+            format!("{}h {:02}m", t / 3600, t / 60 % 60)
+        } else if t >= 60 {
+            format!("{}:{:02}", t / 60, t % 60)
+        } else if ms % 1000 == 0 {
+            format!("{t}s")
+        } else {
+            format!("{:.1}s", ms as f32 / 1000.)
+        }
+    };
+    for i in 0..steps {
+        axis = axis.child(label(&tick(i * span / steps), CODE_META, c.muted).w(plot / steps as f32));
     }
-    axis = axis.child(
-        row()
-            .px(6.)
-            .h(17.)
-            .radius(4.)
-            .items_center()
-            .fill(blue(c).alpha(0.12))
-            .child(label("now", META, blue(c)))
-            .absolute(width - 36., 5.),
-    );
+    axis = axis
+        .child(label("Duration", META, c.secondary).pl(9.))
+        .child(label(&tick(span), CODE_META, c.muted).absolute(left + plot - 31., 7.));
     let mut body = col().w(width).child(axis);
     for lane in list {
         let mut line = row()
             .w(width)
-            .h(58.)
+            .h(62.)
             .items_center()
-            .gap(8.)
-            .radius(7.)
+            .radius(8.)
             .hover_fill(c.hover)
-            .child(project_mark(s, lane.id, lane.project, 22., c))
             .child(
-                col()
-                    .w(left - 40.)
-                    .gap(3.)
-                    .child(label(lane.project, NAV, c.text).max_lines(1))
-                    .child(worker_model_line(s, lane.driver, lane.model, c)),
-            );
-        for i in 0..6 {
+                row()
+                    .w(left)
+                    .items_center()
+                    .gap(9.)
+                    .pl(8.)
+                    .pr(14.)
+                    .child(project_mark(s, lane.id, lane.project, 25., c))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .min_w(0.)
+                            .gap(3.)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .gap(8.)
+                                    .items_center()
+                                    .child(label(lane.project, NAV, c.text).max_lines(1).shrink())
+                                    .child(worker_model_line(s, lane.driver, lane.model, c)),
+                            )
+                            .child(label(&lane.title, META, c.secondary).max_lines(1).w_full()),
+                    )
+                    .child(feed_icon(s, c, lane.status, false)),
+            )
+            .child(el().w(plot))
+            .child(label(&lane.elapsed(now), CODE_META, c.secondary).pl(10.));
+        for i in 0..=steps {
             line = line.child(
-                el().size(1., 58.)
+                el().size(1., 62.)
                     .border_sides([0., 0., 0., 1.], c.edge_top)
                     .border_dash(2., 3.)
-                    .absolute(left + plot * i as f32 / 6., 0.),
+                    .absolute(left + plot * i as f32 / steps as f32, 0.),
             );
         }
-        let x = |time: u64| plot * (1. - (now.saturating_sub(time) as f32 / window as f32).min(1.));
-        let right = x(lane.end.unwrap_or(now));
-        let start = lane.start.map(x).unwrap_or(right);
-        let w = (right - start).max(4.);
-        let pos = (right - w).max(0.);
-        let tint = if lane.running() || feed_rank(lane.status) == 0 { lane.tint(c) } else { c.secondary };
-        line = line.child(
-            el().absolute(left + pos, 13.)
-                .size(w, 32.)
-                .radius(6.)
-                .fill(if lane.running() && c.dark {
-                    Color { r: 0.009, g: 0.034, b: 0.086, a: 1. }
-                } else {
-                    tint.alpha(0.10)
-                })
-                .border_sides([0., 2., 0., 0.], tint.alpha(0.7))
-                .frame_motion(RAIL_MOTION),
-        );
-        let (offset, space) = if w >= 130. {
-            (pos + 7., w - 12.)
-        } else if pos > plot - right {
-            ((pos - 270.).max(0.), (pos - 5.).min(265.))
-        } else {
-            (right + 6., plot - right - 8.)
-        };
-        line = line.child(
-            row()
-                .absolute(left + offset, 13.)
-                .w(space.max(1.))
-                .h(32.)
-                .gap(5.)
-                .items_center()
-                .child(feed_icon(s, c, lane.status, false))
-                .child(
-                    label(&lane.title, SECTION, if lane.running() { tint } else { c.text })
-                        .min_w(0.)
-                        .grow(1.)
-                        .max_lines(1),
-                )
-                .child(label(&lane.elapsed(now), CODE_META, c.secondary)),
-        );
+        if let Some(t) = lane.start {
+            let x = |at: u64| plot * (at.saturating_sub(origin) as f32 / span as f32).min(1.);
+            let right = x(lane.end.unwrap_or(now));
+            let w = (right - x(t)).max(4.);
+            let tint = lane.tint(c);
+            let mark =
+                row()
+                    .key(format!("bar-{}", lane.thread))
+                    .w(w)
+                    .h(26.)
+                    .items_center()
+                    .absolute(left + (right - w).max(0.), 18.)
+                    .radius(6.)
+                    .clip_rounded(6.)
+                    .fill(tint.alpha(if lane.running() { 0.23 } else { 0.13 }))
+                    .border_sides([0., 2., 0., 0.], tint.alpha(0.8))
+                    .children((w > 100.).then(|| {
+                        label(if lane.running() { "Running" } else { lane.status }, SECTION, tint).pl(9.)
+                    }))
+                    .frame_motion(RAIL_MOTION)
+                    .transition(rune::Transition::reveal(rune::Edge::Leading));
+            line = line.child(mark);
+        }
         body = body.child(lane.action(line));
     }
-    body
+    let note = if end == now {
+        format!("{} elapsed · Live", tick(span))
+    } else {
+        format!("{} elapsed · Ended {} ago", tick(span), tick(now.saturating_sub(end)))
+    };
+    body.child(label(&note, META, c.secondary).pt(10.).pl(8.))
+}
+
+fn reveal(node: El, edge: rune::Edge, delay: f32, duration: f32) -> El {
+    use rune::AnimExt;
+    node.transition(rune::Transition::reveal(edge))
+        .transition_motion(rune::Curve::tween(duration, rune::Easing::EASE_OUT).delay(delay), rune::Anim::INSTANT)
 }
 
 fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
@@ -552,14 +619,17 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
             groups.push(key);
         }
     }
-    let n = if width >= 640. { 3 } else { 2 };
-    let pages = groups.len().div_ceil(n);
-    let page = s.insights.page.min(pages.saturating_sub(1));
-    let visible = &groups[page * n..groups.len().min((page + 1) * n)];
-    let w = ((width + 12.) / n as f32 - 12.).min(260.);
+    // A thread finishing must not move its whole project across the canvas.
+    groups.sort_by_key(|&(id, name)| (name, id));
+    let visible = &groups;
+    let w = 298.;
+    let spacing = 24.;
+    let viewport = width;
+    let width = viewport.max((w + spacing) * groups.len() as f32 - spacing + 48.);
     let ink = blue(c).alpha(0.75);
-    let mut root = row().w(width).h(54.).justify_center().items_center().child(card(
+    let root = row().w(width).h(54.).justify_center().items_center().child(card(
         row()
+            .key("tree-root")
             .w(w)
             .h(52.)
             .px(12.)
@@ -571,44 +641,81 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
             .child(label(&format!("{} projects", groups.len()), META, c.secondary)),
         c,
     ));
-    if pages > 1 {
-        root = root.child(
-            utility("tree-page", "Next projects", c)
-                .absolute(width - 88., 10.)
-                .child(label(&format!("{} / {}", page + 1, pages), META, c.secondary))
-                .child(glyph(&icons::CHEVRON_RIGHT, 12., c.secondary))
-                .on_press(move |s: &mut State| s.insights.page = (page + 1) % pages),
-        );
-    }
-    let span = (visible.len().saturating_sub(1)) as f32 * (w + 12.);
+    let span = (visible.len().saturating_sub(1)) as f32 * (w + spacing);
+    // Keep each stroke one fixed thickness. Wipe from the joint outwards,
+    // never interpolate a border box into a stem as the branch count changes.
+    let mid = width * 0.5;
     let mut bridge =
-        el().w(width).h(34.).clip_rounded(0.).child(el().absolute(width / 2., 0.).size(1.5, 18.).fill(ink));
-    if span > 0. {
-        bridge = bridge.child(
-            el().absolute((width - span) / 2., 17.)
-                .size(span + 1., 35.)
-                .radius(9.)
-                .border_sides([1.5, 1.5, 0., 1.5], ink),
+        el().key(format!("bridge-{}", groups.len())).w(width).h(34.).transition(rune::Transition::none()).child(
+            reveal(
+                el().key("stem").absolute(mid, 0.).size(1.5, if span > 0. { 18. } else { 34. }).fill(ink),
+                rune::Edge::Top,
+                0.02,
+                0.13,
+            ),
         );
-    }
-    if visible.len() % 2 == 1 {
-        bridge = bridge.child(el().absolute(width / 2., 17.).size(1.5, 17.).fill(ink));
+    if span > 0. {
+        const LEFT: rune::Icon = rune::Icon {
+            name: "tree-left",
+            view: 18.,
+            body: r#"<path d="M18 1H9Q1 1 1 9V18" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+        };
+        const RIGHT: rune::Icon = rune::Icon {
+            name: "tree-right",
+            view: 18.,
+            body: r#"<path d="M0 1H9Q17 1 17 9V18" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
+        };
+        let half = span * 0.5;
+        let left = el()
+            .key("left-arm")
+            .absolute(mid - half, 16.)
+            .size(half + 1., 18.)
+            .child(glyph(&LEFT, 18., ink).absolute(0., 0.))
+            .child(el().absolute(17., 0.25).size(half - 16., 1.5).fill(ink));
+        let right = el()
+            .key("right-arm")
+            .absolute(mid, 16.)
+            .size(half + 1., 18.)
+            .child(el().absolute(0., 0.25).size(half - 16., 1.5).fill(ink))
+            .child(glyph(&RIGHT, 18., ink).absolute(half - 17., 0.));
+        bridge = bridge.child(reveal(left, rune::Edge::Trailing, 0.10, 0.22)).child(reveal(
+            right,
+            rune::Edge::Leading,
+            0.10,
+            0.22,
+        ));
+        for i in 1..visible.len() - 1 {
+            let x = mid - half + i as f32 * (w + spacing);
+            let delay = 0.12 + 0.14 * (x - mid).abs() / half;
+            bridge = bridge.child(reveal(
+                el().key(format!("drop-{i}")).absolute(x, 17.).size(1.5, 17.).fill(ink),
+                rune::Edge::Top,
+                delay,
+                0.10,
+            ));
+        }
     }
     let dot = || el().size(7., 7.).radius(4.).border(1.5, blue(c)).fill(c.panel);
     bridge = bridge.child(dot().absolute(width / 2. - 3., 0.));
-    let mut branches = row().w(width).gap(12.).justify_center();
+    // Rune settles off-screen nodes immediately. Reveal the whole row as well,
+    // so branches brought into view by initial centering share the same entrance.
+    let mut branches =
+        reveal(row().key("tree-branches").w(width).gap(spacing).justify_center(), rune::Edge::Top, 0.21, 0.50);
     const CURL: rune::Icon = rune::Icon {
         name: "lane-curl",
         view: 20.,
         body: r#"<path d="M2 0V10Q2 18 10 18H20" fill="none" stroke="currentColor" stroke-width="1.5"/>"#,
     };
-    for &(id, project) in visible {
+    use rune::AnimExt;
+    for (slot, &(id, project)) in visible.iter().enumerate() {
+        let side = slot as f32 - (visible.len() - 1) as f32 * 0.5;
+        let delay = 0.16 + 0.10 * (side.abs() / ((visible.len() - 1) as f32 * 0.5).max(1.));
         let key = if id.is_empty() { project } else { id }.to_owned();
         let folded = s.insights.folded.contains(&key);
         let children: Vec<_> = list.iter().filter(|l| (l.id, l.project) == (id, project)).collect();
 
-        let lead = children.iter().min_by_key(|l| feed_rank(l.status)).unwrap();
-        let header = card(row().w_full().h(62.).gap(8.).items_center().px(10.), c)
+        let running = children.iter().filter(|l| l.running()).count();
+        let header = card(row().w_full().h(64.).gap(10.).items_center().px(13.), c)
             .role("button")
             .focusable(true)
             .cursor(Cursor::Pointer)
@@ -620,19 +727,29 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
                     s.insights.folded.insert(key.clone());
                 }
             })
-            .child(project_mark(s, id, project, 22., c))
-            .child(col().grow(1.).min_w(0.).gap(3.).child(label(project, NAV, c.text).max_lines(1)).child(label(
-                &format!("{} thread{}", children.len(), if children.len() == 1 { "" } else { "s" }),
-                META,
-                c.secondary,
-            )))
-            .child(lead.badge(c))
+            .child(project_mark(s, id, project, 28., c))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(label(project, TextStyle::new(15., 550.).lh(20.), c.text).max_lines(1))
+                    .child(label(
+                        &format!("{} thread{}", children.len(), if children.len() == 1 { "" } else { "s" }),
+                        META,
+                        c.secondary,
+                    )),
+            )
+            .children((running > 0).then(|| label(&format!("{running} running"), META, blue(c))))
             .child(glyph(if folded { &icons::CHEVRON_RIGHT } else { &icons::CHEVRON_DOWN }, 12., c.secondary));
         let mut branch = col()
             .key(format!("branch-{id}-{project}"))
             .w(w)
             .frame_motion(RAIL_MOTION)
-            .transition(rune::Transition::offset(0., 6.).combined(rune::Transition::opacity()))
+            .transition(
+                rune::Transition::offset(-side.clamp(-1., 1.) * 28., -9.).combined(rune::Transition::opacity()),
+            )
+            .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT).delay(delay), rune::Anim::INSTANT)
             .child(header);
         if !folded {
             let group_key = if id.is_empty() { project } else { id }.to_owned();
@@ -642,12 +759,12 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
                 let preview = lane.preview.filter(|t| !t.is_empty() && *t != lane.title);
                 let mut item = col()
                     .w(w - 29.)
-                    .h(100.)
-                    .padding(10.)
-                    .gap(5.)
-                    .radius(10.)
+                    .h(124.)
+                    .padding(13.)
+                    .gap(7.)
+                    .radius(12.)
                     .border(1., c.edge_top)
-                    .fill(c.panel.mix(c.active, 0.14))
+                    .fill(c.panel.mix(c.active, 0.26))
                     .hover_fill(c.active)
                     .child(
                         row()
@@ -659,7 +776,10 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
                             .child(lane.badge(c)),
                     )
                     .child(
-                        label(&lane.title, NAV, c.text).max_lines(if preview.is_some() { 1 } else { 2 }).w_full(),
+                        label(&lane.title, TextStyle::new(14., 500.).lh(19.), c.text)
+                            .wrap_anywhere()
+                            .max_lines(if preview.is_some() { 2 } else { 3 })
+                            .w_full(),
                     );
                 if let Some(text) = preview {
                     item = item.child(label(text, META, c.secondary).max_lines(1).w_full());
@@ -668,22 +788,34 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
                     row()
                         .w_full()
                         .items_center()
-                        .gap(6.)
                         .child(label(&lane.elapsed(now), CODE_META, c.secondary))
                         .child(el().grow(1.))
-                        .child(glyph(&icons::CHEVRON_RIGHT, 10., c.muted)),
+                        .children((!lane.id.is_empty()).then(|| glyph(&icons::CHEVRON_RIGHT, 11., c.muted))),
                 );
                 let mut link = el()
-                    .size(29., 112.)
+                    .size(29., 138.)
                     .child(el().absolute(11., 0.).size(1.5, 38.).fill(ink))
                     .child(glyph(&CURL, 20., ink).absolute(9.75, 38.));
                 if index == 0 {
                     link = link.child(dot().absolute(8., -3.));
                 }
                 if index + 1 < limit {
-                    link = link.child(el().absolute(11., 38.).size(1.5, 74.).fill(ink));
+                    link = link.child(el().absolute(11., 38.).size(1.5, 100.).fill(ink));
                 }
-                branch = branch.child(lane.action(row().w_full().h(112.).child(link).child(item.mt(12.))));
+                let at = delay + 0.12 + 0.07 * index.min(4) as f32;
+                let link = reveal(link.key(format!("link-{}", lane.thread)), rune::Edge::Top, at, 0.19);
+                let item = item
+                    .mt(14.)
+                    .key(format!("card-{}", lane.thread))
+                    .transition(rune::Transition::offset(-10., -6.).combined(rune::Transition::opacity()))
+                    .transition_motion(
+                        rune::Curve::tween(0.23, rune::Easing::EASE_OUT).delay(at + 0.07),
+                        rune::Anim::INSTANT,
+                    );
+                branch = branch.child(
+                    lane.action(row().w_full().h(138.).child(link).child(item))
+                        .transition(rune::Transition::none()),
+                );
             }
             if children.len() > 3 {
                 let name = if all {
@@ -715,11 +847,39 @@ fn tree(s: &State, c: &Colors, list: &[Lane], width: f32, now: u64) -> El {
         }
         branches = branches.child(branch);
     }
-    col().w_full().pt(10.).child(root).child(bridge).child(branches).pb(12.)
+    let offset = s.insights.scroll.clone();
+    let center = s.insights.center.clone();
+    let middle = (width - viewport) * 0.5;
+    let board = col().w(width).pt(25.).child(root).child(bridge).child(branches).pb(26.);
+    col()
+        .key("tree-canvas")
+        .w(viewport)
+        .grow(1.)
+        .min_h(0.)
+        .clip_rounded(0.)
+        .scroll_xy()
+        .cursor(Cursor::Grab)
+        .on_layout_tx(move |_: &mut State, _, tx| tx.scroll_to_instant("tree-canvas", middle, 0.))
+        .on_scroll_offset(move |p| {
+            offset.set(p.offset);
+            center.set(p.max[0] * 0.5);
+        })
+        .on_drag(|s: &mut State, d, tx| {
+            if d.phase == rune::Phase::Down {
+                s.insights.drag_origin = s.insights.scroll.get();
+            }
+            let [x, y] = s.insights.drag_origin;
+            if d.cancelled() {
+                tx.scroll_to_instant("tree-canvas", x, y);
+            } else {
+                tx.scroll_to_instant("tree-canvas", x - d.dx, y - d.dy);
+            }
+        })
+        .child(board)
 }
 
 pub(super) fn timeline(s: &State, c: &Colors, size: (f32, f32)) -> El {
-    let width = (size.0 - 48.).min(890.);
+    let width = (size.0 - 48.).min(1080.);
     let now = s.catalog.server_time_ms.saturating_add(s.catalog_received.elapsed().as_millis() as u64);
     let (window, window_name) =
         [(1800000, "Last 30m"), (3600000, "Last hour"), (86400000, "Last 24h")][s.insights.window_index];
@@ -769,7 +929,7 @@ pub(super) fn timeline(s: &State, c: &Colors, size: (f32, f32)) -> El {
                     s.preview_next = 0.;
                     s.preview_step = 0;
                     s.insights.demo_started = Some(s.insights.tick);
-                    s.insights.page = 0;
+
                     s.insights.window_index = if s.preview_demo { 0 } else { 2 };
                 }),
         )
@@ -791,14 +951,39 @@ pub(super) fn timeline(s: &State, c: &Colors, size: (f32, f32)) -> El {
             c.secondary,
         ))
     } else if s.insights.tree {
-        tree(s, c, &list, width - 36., now)
+        tree(s, c, &list, width, now)
     } else {
         chart(s, c, &list, width - 36., now, window)
     };
+    let content = if s.insights.tree && !list.is_empty() {
+        col()
+            .key(if s.preview_demo { "demo-board" } else { "live-board" })
+            .transition(rune::Transition::none())
+            .w_full()
+            .h((size.1 - 130.).min(690.))
+            .child(body)
+            .child(
+                row()
+                    .w_full()
+                    .h(38.)
+                    .border_sides([1., 0., 0., 0.], c.edge_soft)
+                    .items_center()
+                    .px(16.)
+                    .child(label("Drag to pan", META, c.secondary))
+                    .child(el().grow(1.))
+                    .child(
+                        utility("tree-center", "Center tree", c)
+                            .child(label("Center", META, c.secondary))
+                            .on_press_tx(|s: &mut State, tx| {
+                                tx.scroll_to("tree-canvas", s.insights.center.get(), 0.)
+                            }),
+                    ),
+            )
+    } else {
+        col().w_full().min_h(0.).shrink().padding(18.).scroll(ScrollSpec { stick_bottom: false }).child(body)
+    };
     let panel = floating_surface(
-        col().key("activity-window").w(width).max_h(size.1 - 60.).child(header).child(
-            col().w_full().min_h(0.).shrink().padding(18.).scroll(ScrollSpec { stick_bottom: false }).child(body),
-        ),
+        col().key("activity-window").w(width).max_h(size.1 - 60.).child(header).child(content),
         c,
         16.,
     )

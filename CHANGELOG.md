@@ -5,7 +5,9 @@ Candidate: 2.30.2
 
 ### Added
 
-- Tot Dev now shows recorded AI usage, model totals and daily streaks. Open Projects for direct chats, or Agent tree to follow threads in a collapsible tree or on a live timeline.
+- Tot Dev now shows recorded AI usage, model totals and daily streaks. Usage includes expandable limits for enabled providers. Projects and Usage stay open when you switch conversations, and Finished sits above the footer. Drag the continuous Agent tree to explore project threads or switch to the live timeline.
+
+- Empty Chats now shows Tot and a single neutral Start a chat button.
 
 - During replies, hover over the model picker to see when changes take effect. Sending a message no longer adds a “For next turn” label.
 

@@ -1189,32 +1189,18 @@ fn details_view(s: &State, room: &GroupRoom, c: &Colors) -> El {
         .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec { stick_bottom: false }).child(body))
 }
 
-/// Chats before the first one: what a chat is for, with a few of the bots it could hold.
 fn welcome(s: &State, c: &Colors) -> El {
-    let picks = candidates(s).into_iter().skip(1).take(4).collect::<Vec<_>>();
-    let size = 40.;
-    let ring = 3.;
-    let step = size * 0.7;
-    let count = picks.len() + 1;
-    let mut stack = el().w(size + 2. * ring + (count - 1) as f32 * step).h(size + 2. * ring);
-    let faces = std::iter::once((TOT.to_owned(), "Tot".to_owned())).chain(picks.into_iter().map(|(id, name, _)| (id, name)));
-    for (i, (id, name)) in faces.collect::<Vec<_>>().into_iter().enumerate().rev() {
-        stack = stack.child(el().size(size + 2. * ring, size + 2. * ring).center().radius(size / 2. + ring)
-            .fill(c.panel).absolute(i as f32 * step, 0.).child(member_mark(s, &id, &name, size, c)));
-    }
-    let point = |text: &str| row().w_full().gap(10.).items_start()
-        .child(el().size(5., 5.).mt(7.).radius(3.).fill(c.accent))
-        .child(label(text, META, c.secondary).grow(1.).min_w(0.).wrap());
-    let body = col().w_full().max_w(400.).items_start().gap(14.)
-        .child(stack.a11y_hidden())
-        .child(label("Get your bots in one room", TITLE, c.text))
-        .child(label("Put project bots, personas and Tot in one conversation so they can plan together, then each one takes its part back to its own project.",
-            META, c.muted).w_full().wrap())
-        .child(col().w_full().gap(8.).py(6.).px(4.)
-            .child(point("Ask a question, name a member or use @everyone to hear from everyone."))
-            .child(point("Bots @mention each other to hand off, and pause after a few turns until you reply."))
-            .child(point("Add Tot when you want your lead in the room too.")))
-        .child(primary_button("group-start", "Start a chat", true, c).on_press_tx(|s: &mut State, tx: &mut Tx| {
+    let body = col().w_full().max_w(320.).items_center().gap(16.)
+        .child(member_mark(s, TOT, "Tot", 36., c).a11y_hidden())
+        .child(col().w_full().items_center().gap(5.)
+            .child(label("No chats yet", TITLE, c.text))
+            .child(label("Bring Tot, projects and personas", NAV_ITEM, c.secondary))
+            .child(label("into one conversation.", NAV_ITEM, c.secondary)))
+        .child(rail_selected(row().key("group-start").h(33.).px(13.).gap(7.).items_center()
+            .radius(8.).continuous_corners().role("button").label("Start a chat")
+            .cursor(Cursor::Pointer).focusable(true).press_on_return().hover_fill(c.hover)
+            .child(glyph(&crate::hugeicons::PLUS, 14., c.secondary))
+            .child(label("Start a chat", LABEL, c.text)), c).on_press_tx(|s: &mut State, tx: &mut Tx| {
             s.group_chat.creator = Some(Creator::default());
             tx.focus_when_shown("group-create-name", true);
         }));
