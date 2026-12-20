@@ -174,6 +174,7 @@ Candidate: 2.30.2
 ### Fixed
 
 - Project workers can use subagents when you ask or when independent work would save time or improve verification. Routine work stays with the worker, and your delegation limits still apply.
+- Tot keeps the original question when you clarify that you mean the project, even if the previous turn just finished.
 
 - Tot sees the time since the previous turn and asks the project bot for a fresh read-only update when you ask for the latest. It labels older reports as last known when it can’t verify them.
 
