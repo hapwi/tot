@@ -59,14 +59,14 @@ struct RootView: View {
                 .accessibilityHidden(channelsPresented || callExpanded)
                 .allowsHitTesting(!channelsPresented && !callExpanded)
             if channelsPresented {
-                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(380, surfaceWidth - 44))
+                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(344, surfaceWidth - 44))
                     .ignoresSafeArea()
                     .onTapGesture { closeChannels() }
                     .accessibilityHidden(true)
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     .zIndex(1)
                 GeometryReader { proxy in
-                    let width = min(380, proxy.size.width - 44)
+                    let width = min(344, proxy.size.width - 44)
                     ChannelsDrawer(
                         close: { closeChannels() },
                         drag: { distance in

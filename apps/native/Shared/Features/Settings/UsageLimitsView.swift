@@ -228,6 +228,7 @@ private struct TokenUsage: Decodable, Sendable {
 struct TokenUsageView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var textSize
     var openUsage: (() -> Void)?
     @State private var summary: TokenUsage?
     @State private var selection = 1
@@ -242,10 +243,28 @@ struct TokenUsageView: View {
     var body: some View {
         Group {
             if let openUsage {
-                if let summary, summary.readable {
-                    Button(action: openUsage) { graph(summary, index: 1) }
-                        .buttonStyle(.plain)
+                Button(action: openUsage) {
+                    HStack(spacing: 8) {
+                        if let summary, summary.readable, !failed {
+                            let period = summary.ranges[1]
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(period.tokens, format: .number.notation(.compactName)).font(.subheadline.bold())
+                                Text(summary.partial ? "Partial · 28 days" : "Tokens · 28 days")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            if !textSize.isAccessibilitySize {
+                                trend(period).frame(maxWidth: 92, maxHeight: 26).accessibilityHidden(true)
+                            }
+                        } else {
+                            Label("Usage", systemImage: "chart.bar").font(.subheadline)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("Open usage and provider limits")
+                .accessibilityIdentifier("tot.channels.usage")
             } else {
                 List {
                     if let summary, summary.readable {
@@ -328,21 +347,23 @@ struct TokenUsageView: View {
         }
     }
 
+    private func trend(_ period: TokenUsage.Period) -> some View {
+        Chart(period.trend, id: \.day) { day in
+            BarMark(x: .value("Date", day.day), y: .value("Tokens", day.tokens))
+                .foregroundStyle(Color.accentColor).cornerRadius(2)
+        }
+        .chartXAxis(.hidden).chartYAxis(.hidden)
+    }
+
     private func graph(_ summary: TokenUsage, index: Int) -> some View {
         let period = summary.ranges[index]
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(period.tokens, format: .number.notation(.compactName)).font(.headline)
-                Text(openUsage == nil ? "tokens" : "tokens · 28 days").font(.subheadline)
-                Spacer()
-                if openUsage != nil { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                Text("tokens").font(.subheadline)
+
             }
-            Chart(period.trend, id: \.day) { day in
-                BarMark(x: .value("Date", day.day), y: .value("Tokens", day.tokens))
-                    .foregroundStyle(Color.accentColor).cornerRadius(2)
-            }
-            .chartXAxis(.hidden).chartYAxis(.hidden)
-            .frame(height: openUsage == nil ? 120 : 44)
+            trend(period).frame(height: 120)
             if failed || summary.partial || summary.refreshing {
                 Text(failed ? "Last known usage" : summary.refreshing ? "Refreshing…" : "Partial usage")
                     .font(.caption).foregroundStyle(.secondary)
