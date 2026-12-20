@@ -16,8 +16,6 @@ import { projectBots } from "./chat/project-bots.ts";
 import { previewGuidance } from "./chat/preview-guidance.ts";
 import { briefingGuidance, CHAT_PRESENTATION_GUIDE, matchesUserLines, verifiedUserLines } from "../backend/packages/shared/src/totProjectGuidance.ts";
 import {
-  appControlTools,
-  projectHandoffConflict,
   routeSpecialists,
   routingCapabilities,
   specialistIndex,
@@ -92,7 +90,7 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description: [
-      "Send each specialist or project bot its part once. Continue related work in its existing thread. Results return to Tot for one combined reply. When asked to check with a specialist or report back when done, send a status request in its persistent conversation. Ask for the verified outcome when ready without restarting work. Reading history alone does not subscribe to a result. Skip dispatch announcements and repeated answers.",
+      "Send each project its part and follow up in its existing thread as needed. Read and send across projects by ID. Results return to Tot for one combined reply. When asked to check with a specialist or report back when done, send a status request in its persistent conversation. Ask for the verified outcome when ready without restarting work. Reading history alone does not subscribe to a result. Skip dispatch announcements and repeated answers.",
       "Honor direct requests by name, @name or /command. Mere mentions of a persona, app or topic are not assignments. Answer direct questions and questions about extensions, connections, settings or a persona's capabilities as Tot. Keep other bots’ transcripts private.",
       "Host <tot-act-as> hints: invoke means already delivered, stay silent. available lists options. create starts setup.",
       "List or get personas, read their threads, or route by expertise. Delete leaves routines and active work intact. Schedule only with consent via tot_routine using actAs.",
@@ -109,16 +107,20 @@ export const actAsTools = [
           description:
             `send: address the recipient directly. ${briefingGuidance} Infer the destination from the conversation and registered projects. Pass its exact ID. Links may be tools or examples. For existing PR work include the verified repository and head branch.`,
         },
+        clientRequestId: {
+          type: "string", minLength: 1, maxLength: 160,
+          description: "Project send only. Give each new message its own ID and reuse it on retry. Omit to start a fresh send.",
+        },
         id: { type: "string", description: "The exact specialist when chosen. Omit for route to match the current user request." },
         threadId: {
           type: "string",
           description:
-            "send/read: an exact registered thread of this persona. Related follow-ups stay on their existing thread.",
+            "send/read: pass an existing project bot thread ID directly. For personas include id.",
         },
         evidence: {
           type: "string",
           description:
-            "Omit for a single clearly named or selected project send. Tot carries the verified request. For other sends and deletes, quote a short contiguous excerpt of the current user message. Optional for save. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
+            "Optional when sending by project or project thread ID on a current user turn. For other sends and deletes, quote a short contiguous excerpt of the current user message. Optional for save. For project sends put any exact approval, target, audience or limit the recipient needs in userEvidence. An instructions-only save can still cite the original pending request if a follow-up arrives in the same live turn. Honor later corrections and cancellations.",
         },
         userEvidence: {
           type: "array", items: { ...string, minLength: 1, maxLength: 1000 }, maxItems: 4,
@@ -155,7 +157,7 @@ export const actAsTools = [
         projectId: {
           type: ["string", "null"],
           description:
-            "save: the exact registered project the user chose for this persona's new threads. Omit to retain; null uses Tot's workspace.",
+            "send/read: registered project ID. Use its existing project bot thread. For save: the exact registered project the user chose for this persona's new threads. Omit to retain; null uses Tot's workspace.",
         },
         limit: { type: "integer", minimum: 1, maximum: 50 },
         files: {
@@ -544,6 +546,24 @@ export class ActAs {
     return type ? { type, data: readFileSync(join(this.folder(persona.id), name)) } : null;
   }
 
+  /** Resolve structured addresses before considering any optional routing hints. */
+  addressedRecipient(args: Record<string, unknown>): Record<string, unknown> {
+    if (args.action !== "send" && args.action !== "read") return args;
+    if (args.projectId != null) {
+      const { projectId, ...rest } = args;
+      const id = `project:${text(projectId, "The project ID", 200)}`;
+      if (args.id !== undefined && this.recipient(args.id).id !== this.recipient(id).id)
+        throw new Error("The recipient and project IDs differ.");
+      return { ...rest, id };
+    }
+    if (args.id === undefined && args.threadId !== undefined) {
+      const id = this.store.get<string>(`project-bot-thread:${text(args.threadId, "The thread", 200)}`);
+      if (!id) throw new Error("Choose a registered project bot thread or specify the persona ID.");
+      return { ...args, id };
+    }
+    return args;
+  }
+
   command(
     args: Record<string, unknown>, sourceWorkId?: string, continuationId?: string,
   ) {
@@ -568,7 +588,7 @@ export class ActAs {
     if (args.action === "send" || args.action === "read") {
       if (!this.delivery)
         throw new Error("Persona threads are unavailable until Tot Chat is connected.");
-      const persona = this.recipient(args.id);
+      const persona = this.recipient(this.addressedRecipient(args).id);
       const threadId =
         args.threadId === undefined ? undefined : text(args.threadId, "The thread", 200);
       if (threadId && !this.threadIdsOf(persona.id).includes(threadId))
@@ -587,28 +607,10 @@ export class ActAs {
           typeof args.limit === "number" ? args.limit : 20,
           threadId,
         );
-      if (persona.selfSource && sourceWorkId) {
-        const source = this.store.statement("SELECT request FROM work WHERE id=?").get(sourceWorkId);
-        const tools = typeof source?.request === "string" && appControlTools(source.request);
-        if (tools)
-          return { status: "handle_in_tot", delivered: false,
-            message: `Handle this in Tot using ${tools}. No project handoff was sent.` };
-      }
-      if (persona.projectBot && sourceWorkId && !continuationId &&
-          this.store.get(`chat-selected-project:${sourceWorkId}`) !== persona.projectId) {
-        const source = this.store.statement("SELECT request FROM work WHERE id=?").get(sourceWorkId);
-        const conflict = typeof source?.request === "string" &&
-          projectHandoffConflict(
-            source.request,
-            { ...persona, ...persona.projectIdentity },
-            this.projectBots().map((bot) => ({ ...bot, ...bot.projectIdentity })),
-          );
-        if (conflict) return { status: "verify_project", delivered: false, message: conflict };
-      }
       const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
       const sourceInput = sourceWorkId ? this.store.get(`provider-input:${sourceWorkId}`) : undefined;
       const originalRequest =
-        persona.projectBot && !continuationId && sourceWorkId && evidence &&
+        persona.projectBot && !continuationId && sourceWorkId && (evidence || args.userEvidence !== undefined) &&
         sourceInput?.kind === "user" && sourceInput.workId === sourceWorkId
           ? this.store.statement("SELECT request FROM work WHERE id = ?").get(sourceWorkId)?.request as string | undefined
           : undefined;
@@ -626,14 +628,20 @@ export class ActAs {
       const mainHandoff = Boolean(persona.projectBot && sourceWorkId && !continuationId);
       const voiceHandoff = mainHandoff &&
         this.store.get(`chat-draft-context:${sourceWorkId}`)?.totVoice === true;
+      const message = text(args.message, "The message", 20000);
+      const clientRequestId = mainHandoff
+        ? text(args.clientRequestId ?? randomUUID(), "The client request ID", 160)
+        : undefined;
+      // The caller's request, registered bot and operation identify a delivery.
+      // Neither the user's wording nor the generated brief is an identifier.
+      const projectSend = clientRequestId &&
+        `project-bot:${sourceWorkId}:${persona.id}:${createHash("sha256").update(clientRequestId).digest("hex")}`;
       const delivery = this.delivery.send(
         persona.id,
-        text(args.message, "The message", 20000),
+        message,
         continuationId
           ? `persona-continuation:${continuationId}`
-          : persona.projectBot && sourceWorkId
-            ? `project-bot:${sourceWorkId}:${persona.id}`
-            : sourceWorkId ? `persona-handoff:${sourceWorkId}:${persona.id}` : undefined,
+          : projectSend ?? (sourceWorkId ? `persona-handoff:${sourceWorkId}:${persona.id}` : undefined),
         sourceWorkId,
         [],
         {
@@ -657,12 +665,13 @@ export class ActAs {
             return receipt;
           return {
             ...receipt,
+            clientRequestId, projectId: persona.projectId,
             note: "The project bot accepted this handoff. This does not confirm a worker started.",
             voiceConfirmation: `I sent that to ${persona.name}.`,
           };
         });
       if (mainHandoff) return delivery.then(receipt => isRecord(receipt) && receipt.delivered === true ? {
-        ...receipt, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
+        ...receipt, clientRequestId, projectId: persona.projectId, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
       } : receipt);
       return delivery;
     }

@@ -199,6 +199,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
     contexts,
     visuals,
     reports,
+    personaTot: main.personaTot,
     followThroughs,
     childResults,
     mainSession,
@@ -237,7 +238,7 @@ function ownedProjects(f: ReturnType<typeof fixture>) {
 
 function mainHandoff(f: ReturnType<typeof fixture>, botId: string, source: string) {
   return f.actAs.command({
-    action: "send", id: botId, message: "Check the calendar.",
+    action: "send", id: botId, clientRequestId: "initial", message: "Check the calendar.",
   }, source) as ReturnType<PersonaThreads["send"]>;
 }
 
@@ -473,6 +474,72 @@ test("project bot history displays the original request without the old dispatch
   assert.equal(projectBotMessageText("You manage the calendar.\n\nRequest:\nKeep my wording."), "You manage the calendar.\n\nRequest:\nKeep my wording.");
 });
 
+test("Main can return to a project during one request without replaying retries", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const first = await mainHandoff(f, bot.id, "calendar-audit");
+  const followUp = () => f.actAs.command({
+    action: "send", id: bot.id, clientRequestId: "compare", message: "Compare that with the other project's results.",
+  }, "calendar-audit") as ReturnType<PersonaThreads["send"]>;
+  const second = await followUp();
+  assert.equal(second.threadId, first.threadId);
+  assert.notEqual(second.messageId, first.messageId);
+  f.restart();
+  assert.equal((await followUp()).messageId, second.messageId);
+  assert.equal((await mainHandoff(f, bot.id, "calendar-audit")).messageId, first.messageId);
+  assert.equal(f.dispatches(), 2);
+});
+
+test("project sends use operation IDs independently of message wording", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const send = (address: object, clientRequestId?: string) => f.actAs.command({
+    action: "send", ...address, message: "Any update?", clientRequestId,
+  }, "same-request") as Promise<{ threadId: string; messageId: string; clientRequestId: string }>;
+  const first = await send({ projectId: bot.projectId });
+  const second = await send({ threadId: first.threadId });
+  assert.notEqual(first.clientRequestId, second.clientRequestId);
+  assert.notEqual(first.messageId, second.messageId);
+  assert.equal(second.threadId, first.threadId);
+  const retry = await send({ id: bot.id }, second.clientRequestId);
+  assert.equal(retry.messageId, second.messageId);
+  assert.equal(f.dispatches(), 2);
+  assert.equal(f.projectionReads(), 0);
+});
+
+test("Main sends across projects and reads the first thread by ID after restart", async t => {
+  const f = fixture(t);
+  ownedProjects(f);
+  const send = (projectId: string) => f.actAs.command({
+    action: "send", projectId, message: "Check compatibility.", clientRequestId: "check",
+  }, "integration") as Promise<{ projectId: string; threadId: string; messageId: string }>;
+  const [calendar, shop] = await Promise.all([send("calendar"), send("shop")]);
+  assert.notEqual(calendar.threadId, shop.threadId);
+  assert.notEqual(calendar.messageId, shop.messageId);
+  assert.equal(calendar.projectId, "calendar");
+  assert.equal(shop.projectId, "shop");
+  f.restart();
+  const read = await f.actAs.command({ action: "read", threadId: calendar.threadId }, "integration") as {
+    threadId: string; projectId: string;
+  };
+  assert.equal(read.threadId, calendar.threadId);
+  assert.equal(read.projectId, calendar.projectId);
+  const reply = await f.actAs.command({
+    action: "send", threadId: read.threadId, message: "Check the result from Shop.", clientRequestId: "compare",
+  }, "integration") as { messageId: string; threadId: string };
+  assert.equal(reply.threadId, calendar.threadId);
+  assert.notEqual(reply.messageId, calendar.messageId);
+  for (const [runId, delivery] of [["calendar-check", calendar], ["shop-check", shop], ["compare", reply]] as const) {
+    f.projection.runs.push({ id: runId, userMessageId: delivery.messageId, status: "completed" });
+    f.projection.turnItems.push({ id: runId + "-answer", type: "assistant_message", runId, text: runId + " done" });
+  }
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  await check();
+  assert.deepEqual([...f.reports].sort(), ["calendar-check done", "compare done", "shop-check done"]);
+  assert.equal(f.dispatches(), 3);
+});
+
 test("two related Main requests keep separate work without stacking dispatch messages", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
@@ -622,9 +689,8 @@ test("project bot receipt stays internal through native start and terminal reply
   await check();
   times.terminalRelayed = performance.now();
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
-  assert.deepEqual([...f.replies.entries()], [
-    ["act-as-reply:calendar-run", `[[act-as:${bot.id}]]\n\nCalendar could not finish (failed).`],
-  ]);
+  assert.deepEqual(f.reports, ["Calendar could not finish (failed)."]);
+  assert.deepEqual(f.recorded, [], "Main receives the result for synthesis");
   assert.equal((await handoff()).status, "already_replied");
   assert.equal(f.dispatches(), 1);
 
@@ -667,10 +733,10 @@ test("project bot dispatch rejection is not acceptance; a pre-start failure clea
   assert.equal(f.threads.activity(bot.id).starting, undefined);
   assert.equal(f.threads.activity(bot.id).working, false);
   assert.equal(f.store.get(`act-as-outcome:${receipt.messageId}`), "failed");
-  assert.deepEqual(f.recorded, ["act-as-reply:pre-start-failure"]);
+  assert.deepEqual(f.reports, ["Calendar could not finish (failed)."]);
 });
 
-test("Main recovers lost dispatch and reply receipts without publishing dispatch messages", async (t) => {
+test("Main recovers a lost dispatch receipt and queues the result once across restarts", async (t) => {
   const f = fixture(t);
   const bot = ownedProjects(f);
   const handoff = () => mainHandoff(f, bot.id, "lost-dispatch-receipt");
@@ -683,18 +749,16 @@ test("Main recovers lost dispatch and reply receipts without publishing dispatch
   f.projection.turnItems.push({
     id: "result", type: "assistant_message", runId: run.id, text: "The calendar is ready.",
   });
-  f.loseFactAcceptance();
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
-  await check();
-  assert.deepEqual(f.recorded, ["act-as-reply:calendar-result"], "the result is the first visible message");
+  const queue = t.mock.method(f.personaTot, "queueProjectResult", () => { throw new Error("Queue unavailable"); });
+  await assert.rejects(check(), /Queue unavailable/);
+  assert.deepEqual(f.reports, []);
+  queue.mock.restore();
   f.restart();
-  f.loseFactAcceptance(false);
   await check();
   await check();
-  assert.deepEqual([...f.replies.entries()], [
-    ["act-as-reply:calendar-result", `[[act-as:${bot.id}]]\n\nThe calendar is ready.`],
-  ]);
-  assert.deepEqual(f.recorded, ["act-as-reply:calendar-result", "act-as-reply:calendar-result"]);
+  assert.deepEqual(f.reports, ["The calendar is ready."], "Main receives the result exactly once");
+  assert.deepEqual(f.recorded, [], "the bot does not publish a second reply");
   assert.equal((await handoff()).status, "already_replied");
   assert.equal(f.dispatches(), 1);
 });

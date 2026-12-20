@@ -33,6 +33,8 @@ type ChatRecord2 = {
     | { type: "fixed_time"; timeOfDay: string; weekdays?: Array<number> };
 };
 type ChatRecord3 = {
+  clientRequestId?: string;
+  projectId?: string | null;
   action: "list" | "get" | "save" | "delete" | "send" | "read";
   message?: string;
   id?: string;

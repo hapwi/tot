@@ -438,7 +438,8 @@ export class StateProjector {
     const groups = new Map<string, { id: string; name: string; threadId: string; request?: string; reply?: string }[]>();
     if (!work.length) return groups;
     const rows = this.store.statement(`
-      SELECT w.value AS work, substr(d.key, length(prefix.value || w.value || ':') + 1) AS bot,
+      SELECT w.value AS work, coalesce(json_extract(d.value,'$.personaId'),
+        substr(d.key, length(prefix.value || w.value || ':') + 1)) AS bot,
         json_extract(d.value,'$.persona') AS name, json_extract(d.value,'$.threadId') AS thread,
         json_extract(d.value,'$.request') AS request,
         CASE WHEN json_extract(r.value,'$.delivered') THEN json_extract(r.value,'$.text') END AS reply

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ActAs } from "../src/act-as.ts";
 import { Store } from "../src/store.ts";
 import { applyMemoryCandidates, rememberFact } from "../src/personal-memory.ts";
-import { projectHandoffConflict, projectIdentity, specialistIndex } from "../src/chat/specialist-routing.ts";
+import { specialistIndex } from "../src/chat/specialist-routing.ts";
 
 test("routing follows current approved metadata and falls back when a source disappears", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-specialist-routing-"));
@@ -127,7 +127,7 @@ test("routing follows current approved metadata and falls back when a source dis
   assert.equal(actAs.route(store, "Studio", { projectId: "studio" }).status, "fallback");
 });
 
-test("Tot manages a Claude timer itself and dispatches explicit development to its registered source", async t => {
+test("Tot keeps app control suggestions separate from an explicit source project ID", async t => {
   const directory = mkdtempSync(join(tmpdir(), "tot-source-routing-"));
   const store = new Store(directory);
   t.after(() => { store.close(); rmSync(directory, { recursive:true, force:true }); });
@@ -148,16 +148,16 @@ test("Tot manages a Claude timer itself and dispatches explicit development to i
   store.put("work",{ id:"req", project_id:"__workspace__", coordinator_id:"c", request, prompt:request, status:"running",
     thread_id:null,run_id:null,message_id:null,credential_id:null,result:null,error:null,activity:"",created_at:at,updated_at:at });
   const send = () => actAs.command({ action:"send", id:source.id, message:"Implement a timer in the repo" }, "req");
-  assert.equal((await send() as {status:string}).status,"handle_in_tot");
-  assert.equal(actAs.route(store,request,{projectId:"core"}).recipient,undefined);
-  assert.deepEqual(sent,[]);
+  assert.notEqual(actAs.route(store, request).recipient?.id, source.id);
+  assert.equal(actAs.route(store, request, { projectId: "core" }).recipient?.id, source.id);
+  assert.equal(await send(), "delivered");
   store.db.prepare("UPDATE work SET request=? WHERE id='req'").run("Add a regression test in Tot's source code for the Claude reset routine");
   assert.equal(actAs.route(store,"Add a regression test in Tot’s source code for the Claude routine").recipient?.id,source.id);
   assert.equal(await send(),"delivered");
-  assert.equal(sent.length,1);
+  assert.equal(sent.length,2);
 });
 
-test("a named project resolves by exact identity, never to a similarly named project bot", async t => {
+test("project suggestions do not veto explicit bot IDs", async t => {
   const directory = mkdtempSync(join(tmpdir(), "tot-named-project-"));
   const store = new Store(directory);
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -173,23 +173,16 @@ test("a named project resolves by exact identity, never to a similarly named pro
     status: "running", thread_id: null, run_id: null, message_id: null, credential_id: null, result: null,
     error: null, activity: "", created_at: at, updated_at: at });
   const sent: string[] = [];
-  actAs.delivery = { send: async (_id, text) => { sent.push(text); return "delivered"; },
+  actAs.delivery = { send: async (id) => { sent.push(id); return "delivered"; },
     read: async () => ({}), working: () => false };
   const [bot] = actAs.projectBots();
 
-  // Catalog miss: the sibling name is not a match, and Tot is told to look up the checkout.
+  // A missed suggestion does not prevent a send by ID.
   const missed = actAs.route(store, request);
   assert.equal(missed.status, "fallback");
   assert.equal(missed.recipient, undefined);
-  assert.match(String((missed as { lookup?: string }).lookup), /read-only host tools.*git remote origin/s);
-  assert.match(String((missed as { lookup?: string }).lookup), /never register it/);
-  const refused = await actAs.command({ action: "send", id: bot!.id, message: request }, "req") as
-    { status: string; delivered: boolean; message: string };
-  assert.equal(refused.status, "verify_project");
-  assert.equal(refused.delivered, false);
-  assert.match(refused.message, /"t3 tot checker".*not yogi-tot-checker, github\.com\/firecrawl\/yoji/);
-  assert.match(refused.message, /not the limit of your host access/);
-  assert.deepEqual(sent, []);
+  assert.equal(await actAs.command({ action: "send", id: bot!.id, message: request }, "req"), "delivered");
+  assert.deepEqual(sent, [bot!.id]);
 
   // Once the verified checkout is registered, its folder identity wins over its repository title.
   store.set("discovery", { projects: [yogi, { id: "t3", title: "t3code",
@@ -203,17 +196,11 @@ test("a named project resolves by exact identity, never to a similarly named pro
   assert.doesNotMatch(JSON.stringify(matched), /\/home\/user/);
   const listed = actAs.command({ action: "list" }) as { projectBots: { id: string; repository?: string }[] };
   assert.equal(listed.projectBots.find(entry => entry.id === checker!.id)?.repository, "github.com/pingdotgg/t3code");
-  assert.equal((await actAs.command({ action: "send", id: bot!.id, message: request }, "req") as
-    { status: string }).status, "verify_project");
   assert.equal(await actAs.command({ action: "send", id: checker!.id, message: request }, "req"), "delivered");
-  assert.equal(sent.length, 1);
-
-  // A PR URL for another repository is not this project's work unless the user names the project.
   store.db.prepare("UPDATE work SET request=? WHERE id='req'")
     .run("Review https://github.com/pingdotgg/t3code/pull/12");
-  assert.match((await actAs.command({ action: "send", id: bot!.id, message: "Review it" }, "req") as
-    { message: string }).message, /references github\.com\/pingdotgg\/t3code, not yogi-tot-checker/);
-  assert.equal(sent.length, 1);
+  assert.equal(await actAs.command({ action: "send", id: bot!.id, message: "Review it" }, "req"), "delivered");
+  assert.deepEqual(sent, [bot!.id, checker!.id, bot!.id]);
   assert.equal(actAs.route(store, "Review the yogi tot checker build").recipient?.projectId, "yogi");
 });
 
@@ -251,9 +238,8 @@ Cache for five minutes without redeploying BBP.
   assert.equal(actAs.route(store, request).recipient?.projectId, "site");
   assert.equal(actAs.route(store, `Update Built by Pete using ${feed}`).recipient?.projectId, "site");
   store.db.prepare("UPDATE work SET request=? WHERE id='req'").run("Review https://api.github.com/repos/other/project/pulls/2");
-  const conflict = await send() as { message: string };
-  assert.match(conflict.message, /references github.com\/other\/project,/);
-  assert.equal(sent.length, 1);
+  assert.equal(await send(), "delivered");
+  assert.deepEqual(sent, [site.id, site.id]);
 });
 
 test("Main distinguishes independent named asks from a longer project name and a PR URL", t => {
@@ -297,8 +283,6 @@ on the pickem project please`;
     for (const wording of [request, "run it on pickem", "check Pick’em", "test pikcem", "use https://github.com/aidenybai/tla-ts for pickem"]) {
       assert.equal(actAs.route(store, wording).recipient?.projectId, "nfl", wording);
     }
-    assert.equal(projectHandoffConflict(request, projectIdentity(target), projects.map(projectIdentity)), null);
-    assert.ok(projectHandoffConflict(request, projectIdentity(tool), projects.map(projectIdentity)));
   }
   const sent: string[] = [];
   actAs.delivery = { send: async id => { sent.push(id); return "delivered"; },
@@ -332,5 +316,4 @@ on the pickem project please`;
   const projects = [target, { id: "other", title: "College Pickem" }, tool];
   store.set("discovery", { projects } as never);
   assert.equal(actAs.route(store, request).recipient, undefined);
-  assert.ok(projectHandoffConflict(request, projectIdentity(target), projects.map(projectIdentity)));
 });

@@ -175,7 +175,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
-- Tot uses conversation context and shorthand to identify projects. Selecting a project keeps work there, and links to tools, docs and examples no longer redirect chat or voice requests.
+- Tot can coordinate multiple projects from Main and return to each project’s existing chat. Links and names in a message no longer override the chosen destination. Follow-ups get their own delivery IDs so retries stay separate from new messages.
 
 - Project bots coordinate work and review results. Project threads handle execution, including research, setup and previews.
 - Project workers can use subagents when you ask or when independent work would save time or improve verification. Routine work stays with the worker, and your delegation limits still apply.

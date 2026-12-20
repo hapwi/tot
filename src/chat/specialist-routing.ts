@@ -149,7 +149,7 @@ const windows = (words: string[], size: number) =>
     words.slice(index, index + size),
   );
 // A link supplies context by default. Only a standalone destination or a direct
-// request to work on the linked repository should constrain the project ID.
+// request to work on the linked repository should suggest a project.
 function routingReferences(text: string) {
   const references = new Set<string>();
   const targets = new Set<string>();
@@ -230,7 +230,7 @@ function namedProjects<T extends ProjectNames>(text: string, projects: readonly 
   }
   const named = projects.filter(project => ids.has(project.id) ||
     (project.repository && urls.includes(project.repository.toLowerCase())));
-  return { named, urls, references, inferred, ambiguous: inferred && ids.size > 1, unknown: urls.find(url => !projects.some(project => project.repository?.toLowerCase() === url)) };
+  return { named, urls, inferred, unknown: urls.find(url => !projects.some(project => project.repository?.toLowerCase() === url)) };
 }
 
 /** A question names one recipient and confers no implementation authority. */
@@ -317,38 +317,6 @@ function nearName(words: string[], project: ProjectNames) {
   }
   return undefined;
 }
-const lookupGuidance = (named: string) =>
-  `Resolve "${named}" before any handoff. Call tot_context kind=projects with query set to the name or exact checkout path: named.registered lists exact title, folder or repository matches, and named.localCheckouts lists same-named checkouts beside registered projects on this host with their git origin. If neither answers, use your read-only host tools to locate the named local checkout and verify its folder and git remote origin. A project tool that only covers registered projects is not the limit of your host access. Use only an exact registered match and name its verified repository in the handoff. If the verified checkout is not registered, say so and offer to register it; never register it or pick a similarly named project yourself. If it is still ambiguous, ask one short question naming the candidates. Do the lookup now rather than promising it.`;
-
-/**
- * Exact named-project identity wins over word overlap, and a near name is never the same
- * project. Returns why a handoff to `project` does not fit the request, or null.
- */
-export function projectHandoffConflict(
-  request: string,
-  project: ProjectNames,
-  projects: readonly ProjectNames[],
-): string | null {
-  const plain = request.split(/\n\n<tot-act-as>/, 1)[0]!;
-  const words = tokens(plain.replace(/https?:\/\/\S+/gi, " "));
-  const { named, urls, ambiguous, inferred, references } = namedProjects(plain, projects);
-  if (ambiguous) return `Multiple projects match. No handoff was sent. Ask which project the user means: ${named.map(item => item.name).join(", ")}.`;
-  if (named.some(candidate => candidate.id === project.id)) return null;
-  const label = [project.name, project.repository].filter(Boolean).join(", ");
-  if (project.repository && urls.length && !urls.includes(project.repository.toLowerCase()))
-    return `This request references ${urls.join(", ")}, not ${label}. No handoff was sent. ${lookupGuidance(urls[0]!)}`;
-  // Suggestions cannot overrule a registered destination chosen in context.
-  if (inferred && project.repository && references.has(project.repository.toLowerCase()) && named.length)
-    return `This request cites ${label} as a reference. No handoff was sent. Check the intended project against the conversation.`;
-  const other = !inferred && named.find(candidate => !candidate.selfSource);
-  if (other)
-    return `This request names ${other.name}, not ${label}. No handoff was sent. Send it to the exactly named project instead.`;
-  const near = nearName(words, project);
-  if (near)
-    return `This request names "${near}", which is not ${label}. No handoff was sent. ${lookupGuidance(near)}`;
-  return null;
-}
-
 const ignored = new Set(
   "could would should help with this that about when and the for need please from what can you want into just use make using work update check change review task project persona like".split(
     " ",
@@ -416,7 +384,7 @@ export function routeSpecialists(
   const hostTools = appControlTools(plain);
   if (selection.projectId) {
     const selected = entries.find(entry => entry.role === "Project bot" && entry.projectId === selection.projectId);
-    return explicit(hostTools && selected?.selfSource ? undefined : selected);
+    return explicit(selected);
   }
   if (invoked) return explicit(invoked);
   const source = candidates.filter(entry => entry.selfSource);
@@ -432,14 +400,11 @@ export function routeSpecialists(
     (entry) => entry.role === "Project bot" && !entry.selfSource && entry.projectId,
   );
   const { named, unknown, inferred } = namedProjects(plain, projects, links);
-  if (unknown) return { ...explicit(undefined), alternatives: named.map(candidate), lookup: lookupGuidance(unknown) };
+  if (unknown) return { ...explicit(undefined), alternatives: named.map(candidate), lookup: `No registered match for ${unknown}. Use the conversation to decide whether this is a reference or a destination.` };
   if (named.length === 1)
     return { status: "matched" as const, recipient: candidate(named[0]!), alternatives: [],
-      // An inferred recipient still needs the coordinator to supply user evidence.
+      // A suggestion alone never forwards the entire user request.
       ...(!inferred ? { matchedBy: "project" as const } : {}) };
-  if (inferred && named.length > 1)
-    return { ...explicit(undefined), alternatives: named.map(candidate),
-      lookup: "Several registered projects fit this shorthand. Use the conversation to resolve the destination or ask which one." };
   const prose = plain.replace(/https?:\/\/\S+/gi, " ");
   const near = projects.flatMap((entry) => {
     const phrase = named.length ? undefined : nearName(tokens(prose), entry);
@@ -450,7 +415,7 @@ export function routeSpecialists(
       status: "fallback" as const,
       recipient: undefined,
       alternatives: (named.length ? named : near.map(({ entry }) => entry)).map(candidate),
-      lookup: lookupGuidance(near[0]?.phrase ?? named.map((entry) => entry.name).join(" or ")),
+      lookup: "Use the conversation and registered project IDs to choose the intended recipient.",
     };
   const terms = words(prose);
   const ranked = candidates

@@ -12,7 +12,7 @@ import { readUsage } from "../chat/usage.ts";
 import { readMemory } from "../memory.ts";
 import { applyMemoryCandidates, memoryProfile, rememberedOwnerName, safeMemoryText } from "../personal-memory.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
-import { appControlTools, projectHandoffConflict, projectIdentity } from "../chat/specialist-routing.ts";
+import { projectIdentity } from "../chat/specialist-routing.ts";
 import { settingsProjects } from "../projects.ts";
 import { isScratchWorkspace } from "../shared/scratch-workspace.ts";
 import { hostTimeZone } from "./clock.ts";
@@ -213,18 +213,19 @@ export function mainVoiceChat(
     const projectHandoffs = voiceReceipts
       .all(projectPrefix, projectEnd)
       .flatMap((row) => {
-        const botId = String(row.key).slice(projectPrefix.length);
+        const receiptId = String(row.key).slice(projectPrefix.length);
         let receipt: unknown;
         try {
           receipt = JSON.parse(String(row.value));
         } catch {
           return [];
         }
-        const { messageId, persona, threadId } = (receipt ?? {}) as {
-          messageId?: unknown; persona?: unknown; threadId?: unknown;
+        const { messageId, persona, threadId, personaId } = (receipt ?? {}) as {
+          messageId?: unknown; persona?: unknown; threadId?: unknown; personaId?: unknown;
         };
+        const botId = typeof personaId === "string" ? personaId : receiptId;
         if (!botId || typeof threadId !== "string" || !threadId ||
-            messageId !== personaMessageId(botId, `project-bot:${workId}:${botId}`)) return [];
+            messageId !== personaMessageId(botId, `project-bot:${workId}:${receiptId}`)) return [];
         const owner = chat.actAs?.threadOwner(threadId);
         if (owner?.id !== botId || !registeredProjects()?.some((project) => project.id === owner.projectId)) return [];
         const binding = actingFor(chat.store, { environmentId, threadId, messageId });
@@ -376,13 +377,13 @@ export function mainVoiceChat(
     const bots = registeredIds
       ? chat.actAs?.projectBots().filter((bot) => Boolean(bot.projectId && registeredIds.has(bot.projectId)))
       : undefined;
-    const botNames = (bot: NonNullable<typeof bots>[number]) =>
-      projectAliasList({ name: bot.name, folder: bot.projectIdentity?.folder, repository: bot.projectIdentity?.repository })
-        .flatMap((name) => [name, shortProjectName(name)]);
     const activeBot = registeredProject ? bots?.find((bot) => bot.projectId === registeredProject.id) : null;
     const normalized = spokenProjectName(projectName);
     const hasProjectSuffix = normalized.endsWith(" project");
-    const matched = bots
+    const targetId = resolvedProjectId ?? (explicitProject
+      ? bots?.find(bot => bot.projectId === projectName || bot.id === projectName)?.projectId
+      : undefined);
+    const matched = bots && !targetId
       ? matchNamedProjects(
         bots,
         (bot) => ({ name: bot.name, folder: bot.projectIdentity?.folder, repository: bot.projectIdentity?.repository }),
@@ -390,8 +391,8 @@ export function mainVoiceChat(
         activeBot,
       )
       : { exact: [], close: [] };
-    const matches = resolvedProjectId
-      ? (bots ?? []).filter((bot) => bot.projectId === resolvedProjectId)
+    const matches = targetId
+      ? (bots ?? []).filter((bot) => bot.projectId === targetId)
       : matched.exact;
     if (matches.length > 1) {
       const folders = [...new Set(matches.flatMap((bot) => bot.projectIdentity?.folder ? [bot.projectIdentity.folder] : []))];
@@ -409,43 +410,10 @@ export function mainVoiceChat(
       answer: `I found both a registered project and a persona named ${matchingPersona}. Did you mean the project or the persona?`,
     });
     if (!delivery) return Promise.resolve({ answer: "The project bot isn’t available on this host right now." });
-    const spoken = spokenProjectRequest(text);
-    if (spoken?.kind === "handoff") {
-      const original = resolveRegisteredProject(spoken.name);
-      if (original.ok && original.project && original.project.id !== bot.projectId)
-        return Promise.resolve({ answer: `That refers to ${spoken.name}, not ${bot.name}. No handoff was sent.` });
-      if (!original.ok && original.error.startsWith("I found more than one")) return Promise.resolve({ answer: original.error });
-    }
     const registeredTarget = registered?.find((row) => row.id === bot.projectId);
-    if (registeredTarget) rememberShortName(registeredTarget.id, registeredTarget.title, projectName);
+    if (registeredTarget) rememberShortName(registeredTarget.id, registeredTarget.title,
+      targetId ? shortProjectName(registeredTarget.title) : projectName);
     const spokenBot = projectLabel(bot.projectId, bot.name);
-    // Enforce the same self-source app-control and named-project conflict rules as text chat's tot_act_as.
-    if (bot.selfSource && appControlTools(text)) {
-      return Promise.resolve({
-        answer: "I can handle Tot routines, usage limits, memory, and settings directly without sending that to the Tot source project.",
-      });
-    }
-    const allProjectNames = (bots ?? []).map((item) => ({ ...item, ...item.projectIdentity }));
-    const conflict = projectHandoffConflict(text, { ...bot, ...bot.projectIdentity }, allProjectNames);
-    if (conflict) {
-      return Promise.resolve({
-        answer: conflict.split(". No handoff was sent.")[0] + ". No handoff was sent.",
-      });
-    }
-    // Mirror text chat's multi-recipient guard: never forward a combined instruction addressed to another project bot.
-    const myAliases = new Set(botNames(bot).flatMap((alias) => (alias ? [spokenProjectName(alias)] : [])));
-    const spokenText = spokenProjectName(text);
-    const secondBot = (bots ?? []).find((other) => other.id !== bot.id && botNames(other).some((alias) => {
-      const candidate = alias ? spokenProjectName(alias) : "";
-      if (!candidate || candidate.length < 2 || myAliases.has(candidate)) return false;
-      return ["ask", "tell", "have", "message"].some((verb) =>
-        spokenText.includes(` ${verb} ${candidate} to `) || spokenText.includes(` ${verb} the ${candidate} to `));
-    }));
-    if (secondBot) {
-      return Promise.resolve({
-        answer: `That mentions both ${spokenBot} and ${projectLabel(secondBot.projectId, secondBot.name)}. Send one project request at a time, or use Main chat for multi-project coordination.`,
-      });
-    }
     return (async () => {
       const assertAllowed = () => assertHandoffAllowed(mayDispatch);
       try {

@@ -700,7 +700,7 @@ test("pre-upgrade accepted and uncertain route receipts replay, but a changed ex
   }
 });
 
-test("an explicit route to a similarly named project is refused before dispatch", async (t) => {
+test("an unbound request launches and continues by ID regardless of names and links in the message", async (t) => {
   const named = (request: string, project_id = "__workspace__") => {
     const f = fixture(t, "/home/user/github/yogi-tot-checker");
     f.store.set("discovery", {
@@ -718,26 +718,17 @@ test("an explicit route to a similarly named project is refused before dispatch"
     return f;
   };
   const sibling = "Check the open PR in T3 Tot Checker and hand it to an agent.";
-  for (const [request, refusal] of [
-    [sibling, /"t3 tot checker".*not yogi-tot-checker.*No project work was routed/s],
-    [
-      "Review https://github.com/pingdotgg/t3code/pull/12",
-      /references github\.com\/pingdotgg\/t3code/,
-    ],
-    ["Fix the client portal booking bug.", /names Client Portal, not yogi-tot-checker/],
-  ] as const) {
-    const f = named(request);
-    await assert.rejects(f.router.dispatch(f.input), refusal);
-    assert.deepEqual(f.calls, []);
-  }
-  // An exactly named destination, a cross-repository comparison and the user's selected project route.
   for (const f of [
+    named(sibling),
+    named("Review https://github.com/pingdotgg/t3code/pull/12"),
+    named("Fix the client portal booking bug."),
     named("Port the T3 Tot Checker sidebar into yogi-tot-checker."),
     named("Compare https://github.com/pingdotgg/t3code/pull/12 with the yogi tot checker sidebar."),
     named(sibling, "project"),
   ]) {
     await f.router.dispatch(f.input);
     assert.equal(mutations(f).at(-1)?.name, "t3_thread_launch");
+    assert.equal(mutations(f).at(-1)?.args.projectId, "project");
   }
   // A follow-up to the accepted owner keeps that owner's project.
   const f = named(sibling);
