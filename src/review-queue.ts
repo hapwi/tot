@@ -110,16 +110,19 @@ type PullEvent = {
   createdAt: string;
   updatedAt: string;
   state: string;
+  activityAt?: string;
+  checksFailing?: boolean;
 };
 
 // The forge list is a moving window. Missing rows (including failed reads) are
 // never evidence of closure. Keep one opening per PR across refreshes and restarts.
-export function recordPullEvents(store: Store, environmentId: string, registeredIds: Set<string>, entries: ListEntry[]) {
+export function recordPullEvents(store: Store, environmentId: string, registeredIds: Set<string>, entries: ListEntry[],
+  checkFailures = new Map<string, boolean>(), now = Date.now()) {
   const events: PullEvent[] = [];
   for (const projectId of registeredIds) {
     const key = `pull-events:${JSON.stringify([environmentId, projectId])}`;
     const saved = store.get<{ since: number; events: PullEvent[] }>(key);
-    const since = saved?.since ?? Date.now();
+    const since = saved?.since ?? now;
     const rows = new Map(saved?.events.map(event => [event.key, event]));
     let changed = !saved;
     for (const entry of entries) {
@@ -132,11 +135,19 @@ export function recordPullEvents(store: Store, environmentId: string, registered
       if (!previous && entry.state !== "open" && Date.parse(entry.createdAt) < since) continue;
       if (previous && (previous.state === "merged" || Date.parse(previous.updatedAt) > Date.parse(entry.updatedAt))) continue;
       const state = entry.state === "open" && entry.isDraft ? "draft" : entry.state;
+      const checksFailing = entry.state === "open" && (checkFailures.get(id) ?? (entry.checksState === "failing" ||
+        (entry.checksState === undefined && previous?.checksFailing === true && previous.updatedAt === entry.updatedAt)));
       if (previous && previous.updatedAt === entry.updatedAt && previous.state === state &&
+          !!previous.checksFailing === checksFailing &&
           previous.title === entry.title && previous.projectTitle === entry.projectTitle) continue;
       const { host, repository, number, projectTitle, title, updatedAt } = entry;
+      // CI can change without touching the forge's updatedAt. Only resurface
+      // transitions, never a title edit, comment or repeated observation.
+      const resurfaced = previous && (previous.state !== state || (checksFailing && !previous.checksFailing));
+      const activityAt = resurfaced ? new Date(now).toISOString() :
+        previous?.activityAt ?? (entry.state !== "open" ? updatedAt : entry.createdAt);
       rows.set(id, { key: id, url: entry.url, ref: { projectId, host, repository, number }, projectTitle, title,
-        createdAt: previous?.createdAt ?? entry.createdAt, updatedAt, state });
+        createdAt: previous?.createdAt ?? entry.createdAt, updatedAt, state, activityAt, checksFailing });
       changed = true;
     }
     if (changed) store.set(key, { since, events: [...rows.values()] });
@@ -149,7 +160,7 @@ function freshObservation(at: number | undefined, now: number): at is number {
   return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= CHAT_OBSERVATION_MS;
 }
 
-function chatPullRequest(entry: ListEntry, detail: Detail | undefined, now: number) {
+function chatPullRequest(entry: ListEntry, detail: Detail | undefined, now: number, checkFailures: Map<string, boolean>) {
   const { projectId, host, repository, number, url, state, isDraft, observedAt, checksState } = entry;
   if (host.toLowerCase() !== "github.com" || !projectId.trim() || !Number.isSafeInteger(number) || number <= 0 ||
     !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository) || repository.split("/").some(s => s === "." || s === "..") ||
@@ -163,6 +174,7 @@ function chatPullRequest(entry: ListEntry, detail: Detail | undefined, now: numb
     freshObservation(detail.observedAt, now) && detail.observedAt >= observedAt
     ? detail.checks.filter(failing).length : undefined;
   const checksFailing = checksState === "failing" || (failedChecks ?? 0) > 0;
+  if (failedChecks !== undefined || checksState !== undefined) checkFailures.set(prKey(entry), checksFailing);
   return [{ projectId, host: "github.com", repository, number, url, state, isDraft, observedAt,
     ...(state === "open" && checksFailing ? { checksFailing } : {}),
     ...(failedChecks ? { failedChecks } : {}),
@@ -334,7 +346,6 @@ export class ReviewQueue {
   /** The queue: open pull requests on Tot's projects, plus ones decided in the last week. */
   async list() {
     const { entries, errors, registeredIds, environmentId } = await this.host.list();
-    const pullEvents = registeredIds && environmentId ? recordPullEvents(this.store, environmentId, registeredIds, entries) : [];
     const recentCutoff = Date.now() - DONE_DAYS * 86_400_000;
     const decisions = this.decisions();
     const wanted = entries.filter((entry) => (entry.state === "open" && (!entry.isDraft || decisions[prKey(entry)]?.state === "rejected")) ||
@@ -379,10 +390,13 @@ export class ReviewQueue {
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const waiting = items.filter((item) => item.status === "needs-review" || item.status === "updated").length;
     const now = Date.now();
+    const checkFailures = new Map<string, boolean>();
     const chatPullRequests = entries
       .toSorted((a, b) => Number(b.state === "open") - Number(a.state === "open") || b.updatedAt.localeCompare(a.updatedAt))
-      .flatMap(entry => chatPullRequest(entry, this.details.get(prKey(entry))?.detail, now))
+      .flatMap(entry => chatPullRequest(entry, this.details.get(prKey(entry))?.detail, now, checkFailures))
       .slice(0, MAX_CHAT_PULL_REQUESTS);
+    const pullEvents = registeredIds && environmentId
+      ? recordPullEvents(this.store, environmentId, registeredIds, entries, checkFailures, now) : [];
     return {
       items,
       waiting,

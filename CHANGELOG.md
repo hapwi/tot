@@ -9,7 +9,7 @@ Candidate: 2.30.2
 
 - The iPhone sidebar fits more projects on screen with paired shortcuts, compact task rows and a small usage chart beside Terminals and Settings. Long-press a running project task to preview its latest update.
 
-- Pull requests from tracked projects appear in chat when opened and stay in place as their status changes to merged or closed. Select a pull request to see its details. The composer no longer shows a review banner.
+- Pull requests from tracked projects appear in chat when opened and resurface when checks fail or the pull request merges or closes. Select a pull request to see its details. The composer no longer shows a review banner.
 
 - Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
 
@@ -109,6 +109,10 @@ Candidate: 2.30.2
 - The GitHub icon now identifies GitHub pull requests in Review and opens them on GitHub from either detail view.
 
 - On desktop, Back returns to the chat where you opened a pull request. Use the pull request icon beside Refresh to open the project's list. If you started from the list, Back still takes you there.
+
+- The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. The sidebar count sits at the right edge when idle and slides aside as work starts. When one review is waiting, hover for the PR number and title or click either count to open it directly.
+
+- The Finished count now sits immediately to the left of the sidebar chevron.
 
 - Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
 

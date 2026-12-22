@@ -78,6 +78,30 @@ test("tracked PR events survive missing pages and restart independently of revie
   assert.deepEqual(recordPullEvents(store, "other", new Set(["p1"]), []), []);
 });
 
+test("chat resurfaces failures and merges once even when the forge timestamp stays fixed", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-pull-status-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const pr = { ...detail(), host: "github.com" };
+  const read = (second: number, checksState: "passing" | "failing", state = "open") =>
+    recordPullEvents(store, "env", new Set(["p1"]), [{ ...pr, checksState, state }], undefined,
+      Date.parse(pr.updatedAt) + second * 1000)[0]!;
+  assert.equal(read(0, "passing").activityAt, pr.createdAt);
+  const failure = read(1, "failing");
+  assert.equal(failure.checksFailing, true);
+  assert.equal(failure.activityAt, "2026-12-09T00:00:01.000Z");
+  assert.equal(read(2, "failing").activityAt, failure.activityAt);
+  assert.equal(read(3, "passing").checksFailing, false);
+  assert.equal(read(4, "failing").activityAt, "2026-12-09T00:00:04.000Z");
+  const merged = read(5, "failing", "merged");
+  assert.equal(merged.checksFailing, false);
+  assert.equal(merged.activityAt, "2026-12-09T00:00:05.000Z");
+  assert.equal(read(6, "passing", "merged").activityAt, merged.activityAt);
+});
+
 test("chat link observations include exact registered draft and terminal PRs without extra details", async (t) => {
   const at = Date.now() - 1000;
   const current = { detail: detail({ observedAt: at, checks: [{ name: "ci", status: "failure" }] }) };
