@@ -123,6 +123,7 @@ struct Assignment {
 #[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledWorker {
+    pub finished_at_ms: Option<u64>,
     pub branch: Option<String>,
     pub worktree: Option<String>,
     pub thread_id: String,

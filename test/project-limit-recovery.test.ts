@@ -71,13 +71,14 @@ test("Team can keep an Antigravity limit and a historical interruption distinct 
   assert.equal(worker.run.snooze?.until, undefined);
   assert.equal(settledWorkerShell(reconnect, store, worker.run), null);
 
-  const history = { ...reconnect, settledAt: shell.latestRunCompletedAt ?? null, settledOverride: "settled" as const,
+  const history = { ...reconnect, settledAt: "2030-01-01T00:00:00Z", settledOverride: "settled" as const,
     status: "interrupted" as const, lastErrorClass: null };
   const interrupted = workspaceWorkerState(store, history)!;
   assert.equal(interrupted.run.snooze, undefined);
   assert.deepEqual(settledWorkerShell(history, store, interrupted.run), {
     threadId: "neon", parentThreadId: "tot-project-bot:project", projectId: "project",
-    title: "Make Tot interactions faster", settledAt: shell.latestRunCompletedAt, settled: true,
+    title: "Make Tot interactions faster", settledAt: history.settledAt, settled: true,
+    finishedAtMs: Date.parse(shell.latestRunCompletedAt!),
     status: "interrupted", model: "gemini-4-neon", driverKind: undefined,
   });
 });
