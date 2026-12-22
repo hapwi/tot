@@ -364,6 +364,8 @@ pub(super) struct Fleet {
     pub confirm: Option<Plan>,
     pub(super) run: Option<FleetRun>,
     pub sidebar_open: bool,
+    pub update_trigger_hovered: bool,
+    pub update_preview_hovered: bool,
     pub feedback: Option<String>,
     pub host_notes_open: Option<String>,
     pub host_read_error: Option<String>,
@@ -863,7 +865,30 @@ impl DesktopSurfacesState {
         self.fleet.sidebar_open
     }
 
+    pub(crate) fn can_preview_update(&self) -> bool {
+        self.fleet.run.is_none()
+            && matches!(self.client_update_phase, ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. })
+            && self.desktop_offer_for_notes().is_some_and(|offer|
+                !offer.returning_to_stable && self.offer_history(offer)
+                    .is_some_and(super::settings_system::show_update_notes))
+    }
+
+    pub(crate) fn hover_update_trigger(&mut self, inside: bool) {
+        self.fleet.update_trigger_hovered = inside && !self.fleet.sidebar_open;
+    }
+
+    pub(crate) fn hover_update_preview(&mut self, inside: bool) {
+        self.fleet.update_preview_hovered = inside;
+    }
+
+    pub(crate) fn previewing_update(&self) -> bool {
+        (self.fleet.update_trigger_hovered || self.fleet.update_preview_hovered)
+            && !self.fleet.sidebar_open && self.can_preview_update()
+    }
+
     pub(crate) fn toggle_sidebar_update_popover(&mut self) {
+        self.fleet.update_trigger_hovered = false;
+        self.fleet.update_preview_hovered = false;
         if self.fleet.sidebar_open {
             self.close_sidebar_update_popover();
         } else {
@@ -877,8 +902,11 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn close_sidebar_update_popover(&mut self) -> bool {
+        let preview = self.previewing_update();
+        self.fleet.update_trigger_hovered = false;
+        self.fleet.update_preview_hovered = false;
         if !self.fleet.sidebar_open {
-            return false;
+            return preview;
         }
         self.fleet.sidebar_open = false;
         self.client_update_confirm_install = false;
@@ -2776,6 +2804,39 @@ impl DesktopSurfacesState {
 // In-place sidebar fleet update popover UI
 // ---------------------------------------------------------------------------
 
+fn release_subtitle(offer: &ClientUpdateOffer) -> String {
+    let version = offer.display_version();
+    let Some(snapshot) = offer.snapshot.as_ref().filter(|s| s.issued_at > 0) else { return version };
+    let seconds = (self_update::now_ms() / 1000).saturating_sub(snapshot.issued_at);
+    let age = match seconds {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86400),
+    };
+    format!("{version} · {age}")
+}
+
+pub(crate) fn sidebar_update_preview<S: 'static>(
+    s: &DesktopSurfacesState,
+    write: fn(&mut S) -> &mut DesktopSurfacesState,
+    c: &ThemeColors,
+    size: (f32, f32),
+) -> Option<El> {
+    let offer = s.desktop_offer_for_notes()?;
+    let title = if matches!(s.client_update_phase, ClientUpdatePhase::Ready { .. }) {
+        "Update ready to install"
+    } else { "Update available" };
+    let notes = super::settings_system::sidebar_desktop_notes(true, s, offer, write, c)?;
+    Some(col().key("sidebar-update-preview").instant_changes()
+        .w((size.0 - 24.).clamp(1., 402.)).max_h((size.1 - 76.).clamp(80., 510.))
+        .px(12.).py(8.).gap(10.)
+        .child(col().w_full().gap(2.)
+            .child(txt(title, rune::TextStyle::new(14., 500.).lh(18.), c.text))
+            .child(txt(&release_subtitle(offer), META, c.secondary).w_full().wrap_anywhere()))
+        .child(notes))
+}
+
 pub(crate) fn sidebar_update_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -2783,7 +2844,7 @@ pub(crate) fn sidebar_update_card<S: 'static>(
     c: &ThemeColors,
     size: (f32, f32),
 ) -> El {
-    let width = (size.0 - 24.).clamp(1., 376.);
+    let width = (size.0 - 24.).clamp(1., 402.);
     let height = (size.1 - 76.).clamp(80., 480.);
     let close_btn = super::ui::neutral_focus(row(), c)
         .key("sidebar-update-close")
@@ -2851,7 +2912,7 @@ fn sidebar_offer_card<S: 'static>(
     let title = if count > 1 {
         format!("Update {count} devices?")
     } else if desktop_only && ready_to_install {
-        "Ready to install".to_owned()
+        "Update ready to install".to_owned()
     } else if desktop_only {
         "Update available".to_owned()
     } else if let Some(target) = plan.hosts.first().filter(|target| count == 1 && target.snapshot.is_some()) {
@@ -2868,8 +2929,22 @@ fn sidebar_offer_card<S: 'static>(
         "Updates".to_owned()
     };
 
-    let card = update_popover(&title, size, close_btn, c);
+    let card = if desktop_only {
+        col().key("sidebar-update-popover").role("dialog").label(&title).instant_changes()
+            .w(size.0).max_h(size.1).px(12.).py(8.).gap(2.)
+            .child(row().w_full().items_center()
+                .child(txt(&title, rune::TextStyle::new(14., 500.).lh(18.), c.text).grow(1.))
+                .child(close_btn.size(20., 20.)))
+    } else {
+        update_popover(&title, size, close_btn, c)
+    };
     let mut details = update_details();
+    if desktop_only && let Some(offer) = desktop_offer {
+        let scope = if local_hosted { "Desktop & host" } else { "This desktop" };
+        details = details.min_h(if offer.snapshot.is_some() { 40. } else { 24. }).pb(8.)
+            .child(txt(&format!("{} · {scope}", release_subtitle(offer)), META, c.secondary)
+                .w_full().wrap_anywhere());
+    }
     if let Some(msg) = &s.fleet.feedback {
         details = details.child(banner(msg, true, c));
     }
@@ -2924,14 +2999,7 @@ fn sidebar_offer_card<S: 'static>(
     if row_count > 0 {
         details = details.child(card_box(rows, c, 10.));
     }
-    if desktop_only && let Some(offer) = desktop_offer {
-        // Keep the version and restart warning above the notes even on a short window.
-        let summary_height: f32 = if local_hosted { 62. } else { 36. };
-        details = details.min_h(summary_height.min(size.1 * 0.2));
-        let scope = if local_hosted { "Desktop & host" } else { "This desktop" };
-        details = details.child(txt(&format!("v{} · {scope}", offer.display_version()), META, c.secondary)
-            .w_full().wrap_anywhere());
-    }
+    let mut restart_notice = None;
     if count > 0 && (!desktop_only || local_hosted) {
         let resumes_threads = s.update_policy.as_ref().is_some_and(|p| p.enabled);
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
@@ -2956,7 +3024,12 @@ fn sidebar_offer_card<S: 'static>(
         } else {
             "Tot reopens automatically after installing."
         };
-        details = details.child(txt(restart_copy, META, c.secondary).w_full().wrap());
+        let notice = txt(restart_copy, META, c.secondary).w_full().wrap();
+        if desktop_only {
+            restart_notice = Some(notice.py(4.));
+        } else {
+            details = details.child(notice);
+        }
     }
 
     // Honest skipped machines list.
@@ -3062,11 +3135,17 @@ fn sidebar_offer_card<S: 'static>(
                     }
                 }));
         }
-        footer = footer.child(secondary_button("sidebar-update-open-settings".into(), "Update settings",
-            false, false, c, open_settings));
+        footer = footer.child(if desktop_only {
+            row().key("sidebar-update-open-settings").role("button").label("Update settings")
+                .help("Update settings").focusable(true).cursor(Cursor::Pointer).size(30., 30.)
+                .items_center().justify_center().radius(6.).hover_fill(c.hover).focus_fill(c.hover)
+                .on_press(open_settings).child(rune::icon(&crate::icons::SETTINGS, 16.).color(c.secondary))
+        } else {
+            secondary_button("sidebar-update-open-settings".into(), "Update settings", false, false, c, open_settings)
+        });
     }
 
-    card.child(details).children(notes).child(footer)
+    card.child(details).children(notes).children(restart_notice).child(footer)
 }
 
 fn sidebar_run_card<S: 'static>(

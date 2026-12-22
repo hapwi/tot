@@ -2201,6 +2201,11 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
                         |st| st.surfaces.open_updates(), &c, cx.window_size(),
                     ).fill(c.panel).radius(12.).border_gradient(1., c.edge_top, c.edge));
                 }
+                if s.surfaces.previewing_update() {
+                    root = root.child(fleet::sidebar_update_preview(
+                        &s.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, cx.window_size(),
+                    ).unwrap().fill(c.panel).radius(6.).border(1., c.edge));
+                }
                 root
             },
             (width as f32, height as f32),
@@ -2221,8 +2226,8 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         inspect(&mut rt, "ready-empty-notes");
         assert!(!rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("Verified package"))));
         assert!(!has_key(&rt, "sidebar-update-notes"));
-        assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Ready to install")));
-        for text in ["v1.14.1 · Desktop & host", "Restarting interrupts active runs."] {
+        assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Update ready to install")));
+        for text in ["1.14.1 · Desktop & host", "Restarting interrupts active runs."] {
             assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(text)), "{text}");
         }
         rt.update(|s, _| if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
@@ -2247,8 +2252,9 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             .unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
         let warning = rt.elements().into_iter()
             .find(|el| el.text.as_deref() == Some("Restarting interrupts active runs.")).unwrap().rect;
-        let summary = element(&rt, "sidebar-update-details").rect;
-        assert!(warning[1] + warning[3] <= summary[1] + summary[3] + 1., "clipped warning at {width}");
+        let notes = element(&rt, "sidebar-update-notes-scroll").rect;
+        assert!(warning[1] >= notes[1] + notes[3] - 1.);
+        assert!(warning[1] + warning[3] <= element(&rt, "sidebar-update-actions").rect[1] + 1.);
         let install = element(&rt, "sidebar-update-confirm");
         assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
         for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
@@ -2263,7 +2269,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             let settings = element(rt, "sidebar-update-open-settings").rect;
             let notes = element(rt, "sidebar-update-notes-scroll");
             assert_eq!(notes.role, "region");
-            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 296., "{width}×{height}: {:?}", notes.rect);
+            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 448., "{width}×{height}: {:?}", notes.rect);
             assert!(details[1] + details[3] <= notes.rect[1]);
             assert!(notes.rect[1] + notes.rect[3] + 12. <= settings[1] + 1.);
             assert!(settings[1] + settings[3] <= panel[1] + panel[3]);
@@ -2290,7 +2296,36 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         assert!(rt.state.surfaces.fleet.run.is_none());
         assert!(!rt.state.surfaces.take_pending_quit());
 
+        let long_history = rt.state.surfaces.desktop_offer_for_notes().unwrap().history.clone();
         rt.update(|s, _| {
+            if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
+                let section = &mut offer.history.sections[0];
+                section.notes.as_mut().unwrap().items = [
+                    "Project chats. Keep the latest replies visible while your host reconnects.",
+                    "Faster search. Find projects and threads as you type.",
+                    "Pull requests. Follow review comments and checks from the conversation.",
+                    "Code previews. Read changes with syntax highlighting in light and dark themes.",
+                    "Keyboard navigation. Move through release notes with Page Up and Page Down.",
+                    "Update details. See which devices will restart before installing.",
+                    "Release history. Browse changes since your installed version.",
+                ].into_iter().map(String::from).collect();
+                section.full_notes_url = Some("https://github.com/hapwi/tot/releases".into());
+            }
+            s.surfaces.hover_update_trigger(true);
+        });
+        inspect(&mut rt, "preview");
+        assert!(has_key(&rt, "sidebar-update-preview"));
+        assert!(has_key(&rt, "sidebar-update-notes-scroll"));
+        assert!(!has_key(&rt, "sidebar-update-confirm"));
+        rt.update(|s, _| {
+            if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
+                offer.history = long_history;
+            }
+            s.surfaces.hover_update_preview(true);
+            s.surfaces.hover_update_trigger(false);
+            assert!(s.surfaces.previewing_update());
+            s.surfaces.hover_update_preview(false);
+            assert!(!s.surfaces.previewing_update());
             s.surfaces.fleet.run = Some(serde_json::from_value(json!({
                 "id": "fixture", "origin": "fixture", "instance_id": "fixture", "started_at_ms": 0,
                 "connected_host": { "target": { "instance": "fixture", "name": "Fixture (host)", "version": "1.14.1" },

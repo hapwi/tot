@@ -108,7 +108,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- The desktop update popover opens with release notes expanded. Tot fetches Latest notes in the background and keeps restart actions visible as you scroll.
+- Hover over the desktop update button to preview release notes. Click to review the update and restart. Tot fetches Latest notes in the background.
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 

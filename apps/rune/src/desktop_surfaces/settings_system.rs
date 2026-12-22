@@ -1671,9 +1671,10 @@ fn update_notes_panel<S: 'static>(
     c: &ThemeColors,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
 ) -> El {
+    let sidebar = matches!(layout, NotesLayout::Sidebar { .. });
     let (height, padding, displayed_version) = match layout {
         NotesLayout::Inset(height) => (height, 12., None),
-        NotesLayout::Sidebar { displayed_version } => (296., 0., displayed_version),
+        NotesLayout::Sidebar { displayed_version } => (448., 0., displayed_version),
     };
     let mut content = col().w_full().gap(12.).padding(padding);
     if let Some(history) = history {
@@ -1691,11 +1692,18 @@ fn update_notes_panel<S: 'static>(
                     .children(section.date_label.as_deref().map(|date| txt(date, META, c.secondary).w_full().wrap())));
             }
             if let Some(notes) = &section.notes {
-                let mut list = col().w_full().gap(7.).role("list").label(&section.title);
+                let mut list = col().w_full().gap(if sidebar { 6. } else { 7. }).role("list").label(&section.title);
+                let font = if sidebar { META.lh(20.) } else { BODY };
                 for item in &notes.items {
-                    list = list.child(row().w_full().gap(8.).items_start().role("listitem").label(item)
-                        .child(txt("•", BODY, c.secondary).w(10.).a11y_hidden())
-                        .child(txt(item, BODY, c.text).grow(1.).min_w(0.).wrap_anywhere()));
+                    let mut line = txt(item, font, if sidebar { c.text.mix(c.secondary, 0.2) } else { c.text });
+                    if sidebar && let Some((lead, _)) = item.split_once(". ")
+                        && lead.split_whitespace().count() <= 6 && lead.chars().any(char::is_alphabetic)
+                    {
+                        line = line.spans(vec![rune::Span::new(0, lead.len() + 1).weight(600.).color(c.text)]);
+                    }
+                    list = list.child(row().w_full().gap(6.).items_start().role("listitem").label(item)
+                        .child(txt("•", font, c.secondary).w(10.).a11y_hidden())
+                        .child(line.grow(1.).min_w(0.).wrap_anywhere()));
                 }
                 release = release.child(list);
                 if notes.more != 0 {
@@ -1718,8 +1726,8 @@ fn update_notes_panel<S: 'static>(
                 } else {
                     "View release"
                 };
-                release = release.child(row().child(external_url_button(
-                    format!("{key}-full-{index}"), label, url, c,
+                release = release.child(row().child(super::ui::external_url_control(
+                    format!("{key}-full-{index}"), label, url, c, sidebar,
                     move |root: &mut S, res| write(root).record_settings_url_open(res),
                 )));
             }
@@ -1762,7 +1770,7 @@ fn earlier_desktop_notes<S: 'static>(
         false, loading, c, move |root: &mut S| write(root).load_earlier_latest_notes()))
 }
 
-fn show_update_notes(history: &super::update_notes::UpdateHistory) -> bool {
+pub(super) fn show_update_notes(history: &super::update_notes::UpdateHistory) -> bool {
     history.notice.is_some() || history.continuation.is_some()
         || history.sections.iter().any(|section| section.notes.is_some() || section.full_notes_url.is_some())
 }
