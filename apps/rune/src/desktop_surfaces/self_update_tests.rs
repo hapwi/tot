@@ -2336,15 +2336,18 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             s.surfaces.fleet.run = Some(serde_json::from_value(json!({
                 "id": "fixture", "origin": "fixture", "instance_id": "fixture", "started_at_ms": 0,
                 "connected_host": { "target": { "instance": "fixture", "name": "Fixture (host)", "version": "1.14.1" },
-                    "status": { "Running": { "detail": "Reconnecting…", "progress": null,
-                        "request_id": null, "ambiguous_start": false } }, "started_at_ms": 0 },
+                    "status": "Waiting", "started_at_ms": 0 },
                 "desktop": { "version": "1.14.1", "coordinates_local_host": false,
-                    "status": "Waiting", "started_at_ms": 0 }
+                    "status": { "Running": { "detail": "Downloading", "progress": 45,
+                        "request_id": null, "ambiguous_start": false } }, "started_at_ms": 0 }
             })).unwrap());
             s.surfaces.toggle_sidebar_update_popover();
         });
         inspect(&mut rt, "updating-long-notes");
         assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Updating Tot")));
+        let details = element(&rt, "sidebar-update-details").rect;
+        let progress = element(&rt, "update-step-progress").rect;
+        assert!(progress[1] + progress[3] <= details[1] + details[3], "hidden desktop progress at {width}");
         check_notes(&mut rt);
         inspect(&mut rt, "updating-scrolled-notes");
         rt.update(|s, _| {
@@ -3761,14 +3764,12 @@ fn native_updates_show_latest_preview_without_renaming_stable() {
                     }],
                     ..Default::default()
                 };
-                surfaces.latest_notes = Some((snapshot.clone(), history));
-                surfaces.client_update_phase = ClientUpdatePhase::Available {
-                    offer: ClientUpdateOffer {
-                        version: snapshot.version.clone(), release_url: String::new(), snapshot: Some(snapshot.clone()),
-                        history: UpdateHistory::default(), returning_to_stable: false,
-                    },
-                    checked_at_ms: u64::MAX,
-                };
+                surfaces.apply_background_desktop_check(Ok(Some(ClientUpdateOffer {
+                    version: snapshot.version.clone(), release_url: String::new(), snapshot: Some(snapshot.clone()),
+                    history, returning_to_stable: false,
+                })));
+                assert!(!surfaces.latest_notes_load.is_pending());
+                assert!(surfaces.latest_notes.is_some());
             }
             state.surfaces = surfaces;
             let mut rt = Runtime::new(state, crate::workspace_view::view, (width as f32, height as f32), Env::new(true, 1.));

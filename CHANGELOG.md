@@ -203,6 +203,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- The desktop update dialog keeps device progress visible above long release notes. Latest updates load their notes during the update check so they’re ready when you open the dialog.
+
 - The desktop Work area slides open and closed more smoothly. Tabs stay aligned, and longer messages rewrap once without fading out the last line or cutting off the right edge.
 
 - Multiline commands and structured inputs now stay aligned inside expanded worker activity details.

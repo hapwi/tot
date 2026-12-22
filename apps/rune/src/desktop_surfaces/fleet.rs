@@ -2873,7 +2873,7 @@ pub(crate) fn sidebar_update_card<S: 'static>(
     // present its bundled host as a second update while it is restarting.
     if matches!(s.client_update_phase, ClientUpdatePhase::Installing { .. }) {
         return update_popover("Updating Tot", (width, height), close_btn, c)
-            .child(update_details().child(super::settings_system::desktop_update_status(s, c)));
+            .child(update_details().shrink().child(super::settings_system::desktop_update_status(s, c)));
     }
     sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
 }
@@ -3146,6 +3146,7 @@ fn sidebar_offer_card<S: 'static>(
         }
     }
 
+    let details = fit_update_details(details, size.1, notes.is_some());
     card.child(details).children(notes).children(restart_notice).child(footer)
 }
 
@@ -3358,6 +3359,7 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
+    let details = fit_update_details(details, size.1, notes.is_some());
     card.child(details).children(notes).child(footer)
 }
 
@@ -3370,9 +3372,18 @@ fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> 
 }
 
 fn update_details() -> El {
-    col().key("sidebar-update-details").w_full().min_h(0.).shrink().gap(10.)
+    col().key("sidebar-update-details").w_full().min_h(0.).gap(10.)
         .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(12.)
+}
+
+fn fit_update_details(details: El, height: f32, has_notes: bool) -> El {
+    // Keep ordinary device rows at their natural height. Long fleets scroll
+    // independently, leaving space for the title, actions and release notes.
+    if has_notes {
+        details.max_h((height - 180.).max(48.))
+    } else {
+        details.shrink()
+    }
 }
 
 fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColors) -> El {
