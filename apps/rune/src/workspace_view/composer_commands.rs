@@ -243,7 +243,6 @@ pub(crate) fn recipient(s: &State) -> Option<&Recipient> {
 
 pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
     let token = active_token(s).filter(|_| s.editor.focused);
-    let to = recipient(s);
     // One stable parent whether or not the menu is open: re-parenting the composer would mount
     // a second copy that fades in over the first.
     let mut stack = col().key("composer-toolbar").w(width).min_w(0.).gap(6.);
@@ -295,20 +294,6 @@ pub(crate) fn toolbar(s: &State, c: &Colors, width: f32, composer: El) -> El {
                 .on_mount(|s: &mut State, _| s.refresh_catalog())
                 .child(col().key("composer-commands-scroll").w_full().h(h).scroll(ScrollSpec { stick_bottom: false }).child(list)),
         );
-    }
-    if let Some(to) = to {
-        let remove = format!("Remove {} as recipient", to.name);
-        stack = stack.child(row().key("composer-recipient").w_full().min_h(28.).items_center().gap(6.)
-            .child(row().gap(6.).items_center().px(7.).py(3.).radius(7.).fill(c.raised)
-                .child(recipient_mark(s, to, 16., c))
-                .child(label(&format!("To {}", to.name), META, c.text).max_lines(1).min_w(0.).shrink())
-                .child(el().key("composer-recipient-clear").size(22., 22.).center().radius(5.)
-                    .role("button").label(remove).focusable(true).cursor(Cursor::Pointer).hover_fill(c.hover)
-                    .child(glyph(&icons::CLEAR, 10., c.muted))
-                    .on_press_tx(|s: &mut State, tx| {
-                        s.composer_commands.selected = None;
-                        tx.focus_when_shown("message", false);
-                    }))));
     }
     stack.child(composer)
 }
@@ -364,6 +349,10 @@ mod tests {
         key(&mut rt, Key::Enter);
         assert_eq!(recipient(&rt.state).map(|r| r.id.as_str()), Some("project-bot-1"));
         assert!(rt.state.editor.text.is_empty());
+        settle(&mut rt);
+        let [x, y, w, h] = find(&rt, "composer").unwrap();
+        let [left, top, width, height] = find(&rt, "composer-recipient").unwrap();
+        assert!(left >= x && top >= y && left + width <= x + w && top + height <= y + h);
         key(&mut rt, Key::Text("main notes".into()));
 
         rt.state.open(Page::Project("project-bot-1".into()));

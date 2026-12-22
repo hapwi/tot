@@ -193,13 +193,30 @@ pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
         if !s.accepts_attachments() { return None; }
         s.attachments.entries(&s.page)
     };
-    if entries.is_empty() { return None; }
+    let recipient = super::composer_commands::recipient(s).filter(|_| !s.show_groups);
+    if entries.is_empty() && recipient.is_none() { return None; }
     let limit = (width - 2. * DRAFT_INSET).max(1.);
-    let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
+    let mut strip_width = (entries.len() + usize::from(recipient.is_some()) - 1) as f32 * DRAFT_GAP;
     let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
         .role("list").label("Draft attachments");
+    if let Some(to) = recipient {
+        let width = limit.min(176.);
+        strip_width += width;
+        chips = chips.child(draft_frame("composer-recipient".into(), c)
+            .size(width, DRAFT_TILE).pl(8.).role("listitem").label(format!("To {}", to.name))
+            .child(super::recipient_mark(s, to, 28., c))
+            .child(names(&to.name, if to.project { "Project bot" } else { "Persona" }.into(), c.muted, c).grow(1.))
+            .child(small_button("composer-recipient-clear".into(), format!("Remove {} as recipient", to.name), c)
+                .child(icon(&REMOVE, 12.).color(c.secondary))
+                .on_press_tx(|s: &mut State, tx| {
+                    s.composer_commands.selected = None;
+                    tx.focus_when_shown("message", false);
+                })));
+    }
     for item in entries {
-        let card_width = limit.min(if item.is_image() && item.error().is_none() {
+        let card_width = limit.min(if item.comment.is_some() {
+            240.
+        } else if item.is_image() && item.error().is_none() {
             DRAFT_TILE
         } else if item.error().is_some() {
             216.
@@ -293,7 +310,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
         DraftStatus::Failed(error) => (error.clone(), c.waiting),
     };
     let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
-    if item.is_image() && item.error().is_none() {
+    if item.comment.is_none() && item.is_image() && item.error().is_none() {
         let preview = item.local_preview().or_else(|| match &item.status {
             DraftStatus::Ready(a) => s.media.preview(a),
             _ => None,
@@ -350,16 +367,17 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
             .child(open)
             .child(remove);
     }
-    let thumb = match &item.status {
-        DraftStatus::Ready(a) => s.media.preview(a)
-            .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
+    let thumb = item.local_preview().or_else(|| match &item.status {
+        DraftStatus::Ready(a) => s.media.preview(a),
         _ => None,
-    }
+    })
+    .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill))
     .unwrap_or_else(|| el().size(32., 32.).radius(7.).continuous_corners().fill(c.pill).center().child(kind_icon(item.is_image(), c)));
+    let title = item.comment.as_deref().unwrap_or(&item.name);
     let open_id = item.id.clone();
     let open = row()
         .key(format!("draft-open/{}", item.id))
-        .shrink()
+        .grow(1.).shrink()
         .min_w(0.)
         .padding(4.)
         .gap(8.)
@@ -371,20 +389,25 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
         .cursor(Cursor::Pointer)
         .role("button")
         .focusable(true)
-        .label(format!("Preview {}, {state}", item.name))
+        .label(format!("Preview {}, {state}", title))
         .help(match item.error() {
-            Some(error) => format!("{} — {error}", item.name),
-            None => format!("Preview {}", item.name),
+            Some(error) => format!("{} — {error}", title),
+            None => format!("Preview {title}"),
         })
         .child(thumb)
-        .child(names(&item.name, detail, color, c).pr(2.))
+        .child(if let Some(comment) = &item.comment {
+            let subtitle = if matches!(item.status, DraftStatus::Ready(_)) { "Annotation".into() } else { detail };
+            names(comment, subtitle, color, c).pr(2.)
+        } else {
+            names(&item.name, detail, color, c).pr(2.)
+        })
         .on_press(move |s: &mut State| super::chat_media::open_draft(s, &open_id));
     let mut chip = draft_frame(format!("draft-attachment/{}", item.id), c)
         .w(width)
         .pl(2.)
         .gap(2.)
         .role("listitem")
-        .label(format!("{}, {state}", item.name))
+        .label(format!("{}, {state}", title))
         .child(open);
     if item.error().is_some() {
         let id = item.id.clone();
