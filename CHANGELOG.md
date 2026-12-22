@@ -108,6 +108,8 @@ Candidate: 2.30.2
 
 - The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. The sidebar count sits at the right edge when idle and slides aside as work starts. When one review is waiting, hover for the PR number and title or click either count to open it directly.
 
+- The Finished count now sits immediately to the left of the sidebar chevron.
+
 - Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
 
 - In Settings → Updates, Check for updates sits beside the version and lines up with the channel selector. Download and install actions sit above the App card. Connected computers now shows dividers only between computers.
