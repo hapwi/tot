@@ -3711,6 +3711,8 @@ pub const APP_FONTS: &[&[u8]] = &[
     include_bytes!("../../native/Shared/Resources/Fonts/Inter-Medium.ttf"),
     include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Regular.ttf"),
     include_bytes!("../../native/Shared/Resources/Fonts/OpenMono-Medium.ttf"),
+    include_bytes!(concat!(env!("OUT_DIR"), "/GeistMonoHighlight.ttf")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/GeistMonoHighlightDark.ttf")),
 ];
 pub const APP_FAMILIES: (&str, &str) = ("OpenMono, Inter", "OpenMono");
 

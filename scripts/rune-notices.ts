@@ -77,6 +77,8 @@ export async function writeRuneNotices(root: string, rustTarget: string, resourc
   const fonts = join(root, "apps/native/Shared/Resources/Fonts");
   index.push(`Inter | ${await references([join(fonts, "LICENSE.txt")])}`);
   index.push(`OpenMono | ${await references([join(fonts, "OpenMono-OFL.txt")])}`);
+  index.push(`Geist Mono Highlight (original and dark palette variant) | Copyright 2024 The Geist Project Authors | https://geist-mono-highlight.vercel.app/ | ${await references([join(fonts, "GeistMonoHighlight-OFL.txt")])}`);
+  index.push(`gpu-lexer (embedded in Geist Mono Highlight) | ${await references([join(fonts, "LICENSE-gpu-lexer.txt")])}`);
   const appendix = [...texts].map(([text, id]) => `[${id}]\n\n${text}`);
   await writeFile(join(resources, "Rune-NOTICES.txt"), [index.join("\n"), ...appendix].join("\n\n"));
 }

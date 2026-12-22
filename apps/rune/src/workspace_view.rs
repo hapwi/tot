@@ -1733,6 +1733,26 @@ fn thread_font(s: &State, style: TextStyle) -> TextStyle {
     style.family(rune::Family::Named(family))
 }
 
+// Rune shares one block face across the document, including diff rows. Keep
+// its standard styling for mixed diffs, explicit plain text and very long lines.
+fn render_reply(markdown: rune_kit::Markdown, body: &str, style: &rune_kit::MarkdownStyle, dark: bool) -> El {
+    if !(body.contains("```") || body.contains("~~~")) || body.lines().any(|line| line.len() > 1024) {
+        return markdown.render(style);
+    }
+    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+    for event in Parser::new(body) {
+        if let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event {
+            let lang = info.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
+            if matches!(lang.to_ascii_lowercase().as_str(), "diff" | "patch" | "text" | "plaintext" | "txt" | "log" | "console") {
+                return markdown.render(style);
+            }
+        }
+    }
+    let family = if dark { "Geist Mono HighlightDark, OpenMono" } else { "Geist Mono Highlight, OpenMono" };
+    let font = TextStyle::new(14., 400.).lh(21.).family(rune::Family::Named(family));
+    markdown.render(&style.clone().code_block_font(font).syntax_highlight(false))
+}
+
 /// The Markdown style replies are drawn in, at `body` size.
 pub(crate) fn prose_style(c: &Colors, body: TextStyle) -> rune_kit::MarkdownStyle {
     rune_kit::MarkdownStyle::neutral(c.dark)

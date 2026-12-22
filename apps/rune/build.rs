@@ -4,6 +4,13 @@ use std::path::Path;
 mod lists;
 
 fn main() {
+    for name in ["GeistMonoHighlight", "GeistMonoHighlightDark"] {
+        let source = format!("assets/geist/{name}.ttf.gz");
+        println!("cargo:rerun-if-changed={source}");
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let mut font = flate2::read::GzDecoder::new(std::fs::File::open(source).unwrap());
+        std::io::copy(&mut font, &mut std::fs::File::create(out.join(format!("{name}.ttf"))).unwrap()).unwrap();
+    }
     if std::env::var_os("CARGO_FEATURE_CHROMIUM").is_some() {
         use std::io::Read;
         println!("cargo:rerun-if-changed=src/browser_engine/domains.rs");

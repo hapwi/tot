@@ -91,6 +91,7 @@
 		38C3E121255FEA2EF87C5B5E = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeTimestampParser.swift"; sourceTree = "<group>"; };
 		38FBD4B377E5DA2EFA71AB69 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TotPlatform.swift"; sourceTree = "<group>"; };
 		390300BEFF60618A635E60DB = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MessageView.swift"; sourceTree = "<group>"; };
+		3A42CE278EA4D093C97FEED9 = { isa = PBXBuildFile; fileRef = DC247D5DB20245A04C4F6899; };
 		3A69C6D9610A136A9C046122 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Lossy.swift"; sourceTree = "<group>"; };
 		3A8428EB41910EA7EF20D5BC = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserOverlayTests.swift"; sourceTree = "<group>"; };
 		3A8BD527F14983138F0ECD29 = { isa = PBXBuildFile; fileRef = 1B0B9A4E3682ABE2636DFFB0; };
@@ -149,6 +150,7 @@
 		5A86CDD494CD25C4B19820AF = { isa = PBXFileReference; lastKnownFileType = text; path = "T3-LICENSE.txt"; sourceTree = "<group>"; };
 		5B039BBF45D9FFCA326E25A1 = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 27.0; TARGETED_DEVICE_FAMILY = 1; GENERATE_INFOPLIST_FILE = YES; PRODUCT_NAME = TotUITests; PRODUCT_BUNDLE_IDENTIFIER = "$(TOT_IOS_BUNDLE_ID).uitests"; "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = "$(TOT_IOS_SIMULATOR_BUNDLE_ID).uitests"; TEST_TARGET_NAME = "Tot iOS"; CODE_SIGN_STYLE = Automatic; }; name = Debug; };
 		5B5AC549D2E170DEAFBA7B67 = { isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Regular.ttf"; sourceTree = "<group>"; };
+		5C206B970F2FCCD362F41800 = { isa = PBXBuildFile; fileRef = ADD33AF257F2CACF20990895; };
 		5C3A64F1D13EAA338ECE78CB = { isa = PBXFileReference; lastKnownFileType = text; path = "Hugeicons-LICENSE.txt"; sourceTree = "<group>"; };
 		5D606E20AF680C0EBCC12ABB = { isa = PBXNativeTarget; buildConfigurationList = A804E248E98EA05D5E78EEBF; buildPhases = (43C230DBC334A5B9A144B681,); buildRules = (); dependencies = (); name = ProjectWorkWidget; productName = ProjectWorkWidget; productReference = 77AB21DA5B55D720C5C00F24; productType = "com.apple.product-type.app-extension"; };
 		6259B3A8A00FE4B7C55D00F5 = { isa = PBXBuildFile; fileRef = 4130A15441A4CCE58456EB62; };
@@ -186,7 +188,7 @@
 		787EA266135107F5E87FDE61 = { isa = PBXBuildFile; fileRef = BEBDE40455E2BD0B827BCC87; };
 		796C65A042F1C5DACB3B36AD = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
 		79F269B0760E86BBED20DB37 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceReviewTests.swift"; sourceTree = "<group>"; };
-		7A72D80D9CD5394E1AC2C563 = { isa = PBXGroup; children = (836EB02C5D0109B1BB0EA328,5B5AC549D2E170DEAFBA7B67,8986FA02B45B105EE90F81C1,659B165D3711A1D09A08E336,BEBDE40455E2BD0B827BCC87,4AA48106E980D6F8F1F43E89,); path = "Fonts"; sourceTree = "<group>"; };
+		7A72D80D9CD5394E1AC2C563 = { isa = PBXGroup; children = (ADD33AF257F2CACF20990895,836EB02C5D0109B1BB0EA328,5B5AC549D2E170DEAFBA7B67,DC247D5DB20245A04C4F6899,8986FA02B45B105EE90F81C1,659B165D3711A1D09A08E336,BEBDE40455E2BD0B827BCC87,4AA48106E980D6F8F1F43E89,); path = "Fonts"; sourceTree = "<group>"; };
 		7B29D29F74C62BF3DC7A904E = { isa = PBXTargetDependency; target = 5D606E20AF680C0EBCC12ABB; targetProxy = 864A277322A8AA45437F43EE; };
 		7CF9100CE3E1CC20713DA1B1 = { isa = PBXBuildFile; fileRef = D2216435577DDB48B2A9008F; };
 		7DD3070118A03F3528BF8702 = { isa = PBXBuildFile; fileRef = 8D2543A8C403D4C80DBED982; };
@@ -261,6 +263,7 @@
 		AD3760CE0744094E17FB3A24 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TotSection.swift"; sourceTree = "<group>"; };
 		ADAA3D808AED41C8335E318E = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ViewportFixtureView.swift"; sourceTree = "<group>"; };
 		ADB363991F90C196FC037C05 = { isa = PBXGroup; children = (CE71C4F7D2D11F7F057F9BE9,E54E72C4F2716010BF2C1A4F,814681921A6BE7D341C79412,0E6D93FB62DB9B5C62628EC4,E9D61BF64A7837A4D9C932BC,456A58BFAF70E460C08A7147,07B2020240770CAB0E3415F5,964DB46440DF95F42D12FFB4,3C660B942D560B58E977A38E,BAA2C6BCC1F75BB4E0157C59,B12115B31A350050F8FC995B,8E923E87A6D79157874818EE,3CAB6200DFB6ACDCBA3D9475,AC965A4C4CD5011F16A03EB0,74D1FDF02E5CF9E8903B739F,5715C320B74A5D717CDC28D3,276A67701919574F94FF4137,FC87CE1D9968F25B5C0B2B5C,A48C34C1333849396985703A,); path = "Settings"; sourceTree = "<group>"; };
+		ADD33AF257F2CACF20990895 = { isa = PBXFileReference; lastKnownFileType = text; path = "GeistMonoHighlight-OFL.txt"; sourceTree = "<group>"; };
 		AEA8AF5DD68FE62FA5779CBD = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ComposerView.swift"; sourceTree = "<group>"; };
 		B12115B31A350050F8FC995B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativePersonas.swift"; sourceTree = "<group>"; };
 		B1DEB23A4A5450C6AC6DD43F = { isa = XCBuildConfiguration; buildSettings = { ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = NO; PRODUCT_NAME = Tot; ENABLE_USER_SCRIPT_SANDBOXING = YES; ENABLE_PREVIEWS = YES; SWIFT_EMIT_LOC_STRINGS = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; INFOPLIST_FILE = "iOS/Resources/Info.plist"; PRODUCT_BUNDLE_IDENTIFIER = "$(TOT_IOS_BUNDLE_ID)"; "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = "$(TOT_IOS_SIMULATOR_BUNDLE_ID)"; CODE_SIGN_ENTITLEMENTS = "iOS/Tot.entitlements"; TARGETED_DEVICE_FAMILY = 1; SUPPORTS_MACCATALYST = NO; LIBRARY_SEARCH_PATHS = "$(inherited) \"$(BUILT_PRODUCTS_DIR)/Rune\""; OTHER_LDFLAGS = "$(inherited) -ltot_rune -lc++ -liconv -lz -framework Metal -framework MetalKit -framework QuartzCore -framework CoreGraphics -framework CoreText -framework Security -framework SystemConfiguration -framework CoreFoundation -framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework AudioToolbox -framework VideoToolbox -framework GameController"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; IPHONEOS_DEPLOYMENT_TARGET = 27.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; ONLY_ACTIVE_ARCH = YES; }; name = Debug; };
@@ -309,7 +312,7 @@
 		CE3B2E5C67D5C1100F63AF19 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ErrorBanner.swift"; sourceTree = "<group>"; };
 		CE71C4F7D2D11F7F057F9BE9 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ComposerSettingsView.swift"; sourceTree = "<group>"; };
 		CE851CF36EB0D864F9A9DC67 = { isa = PBXContainerItemProxy; containerPortal = 46F86FAA6BBF9AC94A7E4595; proxyType = 1; remoteGlobalIDString = C3B51CE9C37E782C95DD05EB; remoteInfo = "Tot iOS"; };
-		CF223DBEFBD14285C763501A = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F113FE98F844D1CD30FE488F,37E69D833056F3BBC1F13E1E,4A3EE39205C218C9B89C0581,8877A3DE65FEA4B6E1F592F2,97EEB31A14117F9817DF41B6,052C047C5E71BDC5B1AEDBAD,D8DA6E6BC4B4AC8A238E4C29,C5D70C3741BE79A3B809BA8D,787EA266135107F5E87FDE61,41EB3D0CB671BE855401FD6E,9F758E89F2BD140C84BCF23C,62C980A1201945CB6ECE0422,1600D73BD261A9E6E6006584,B64BAAC7D25AE2A0F9D6F65D,); runOnlyForDeploymentPostprocessing = 0; };
+		CF223DBEFBD14285C763501A = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (F113FE98F844D1CD30FE488F,37E69D833056F3BBC1F13E1E,4A3EE39205C218C9B89C0581,8877A3DE65FEA4B6E1F592F2,97EEB31A14117F9817DF41B6,052C047C5E71BDC5B1AEDBAD,D8DA6E6BC4B4AC8A238E4C29,C5D70C3741BE79A3B809BA8D,787EA266135107F5E87FDE61,5C206B970F2FCCD362F41800,3A42CE278EA4D093C97FEED9,41EB3D0CB671BE855401FD6E,9F758E89F2BD140C84BCF23C,62C980A1201945CB6ECE0422,1600D73BD261A9E6E6006584,B64BAAC7D25AE2A0F9D6F65D,); runOnlyForDeploymentPostprocessing = 0; };
 		CF8972F8AA73DC4DF8438DE5 = { isa = PBXBuildFile; fileRef = 85490220EC1F36B962660BF9; };
 		CFA3E6683EC05B21B5A1AE59 = { isa = PBXBuildFile; fileRef = B4B861D79B6C69AF0629483E; };
 		CFD1BF07370220F666759043 = { isa = PBXBuildFile; fileRef = E9D61BF64A7837A4D9C932BC; };
@@ -331,6 +334,7 @@
 		D91E746E6F82614C43CBACFA = { isa = PBXBuildFile; fileRef = 5310E49E41A1DA84EEC0A16D; };
 		DA6BBF6BAE47CDCABBD408F5 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkerTranscript.swift"; sourceTree = "<group>"; };
 		DBE8E3649D13C5C4E77C7F77 = { isa = XCBuildConfiguration; buildSettings = { SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 27.0; TARGETED_DEVICE_FAMILY = 1; GENERATE_INFOPLIST_FILE = YES; PRODUCT_NAME = TotUITests; PRODUCT_BUNDLE_IDENTIFIER = "$(TOT_IOS_BUNDLE_ID).uitests"; "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = "$(TOT_IOS_SIMULATOR_BUNDLE_ID).uitests"; TEST_TARGET_NAME = "Tot iOS"; CODE_SIGN_STYLE = Automatic; }; name = Release; };
+		DC247D5DB20245A04C4F6899 = { isa = PBXFileReference; lastKnownFileType = text; path = "LICENSE-gpu-lexer.txt"; sourceTree = "<group>"; };
 		DCB663C1370AB165BFA5D81D = { isa = PBXBuildFile; fileRef = 5320B33CC2C24DACAFF8F726; };
 		DD47E637C9F1600249F3950A = { isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/software-mansion-labs/enriched-markdown-ios.git"; requirement = { kind = exactVersion; version = 0.4.0; }; };
 		DDF07651F1490A86335A3286 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PrimaryFlowTests.swift"; sourceTree = "<group>"; };
