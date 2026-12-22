@@ -423,37 +423,43 @@ fn persona_directory_scrolls_without_displacing_the_split_work_area() {
 
 #[test]
 fn agent_chat_shows_inline_images_using_the_exact_host_message() {
-    for (page, message_id) in [(Page::Main, "reply"), (Page::Project("project".into()), "bot-thread:reply")] {
+    for (page, message_id, linked) in [
+        (Page::Main, "reply", false),
+        (Page::Main, "reply", true),
+        (Page::Project("project".into()), "bot-thread:reply", true),
+    ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let request = line.split_whitespace().nth(1).unwrap();
-            let uri = reqwest::Url::parse(&format!("http://localhost{request}")).unwrap();
-            assert_eq!(uri.path(), "/api/media");
-            let args: std::collections::HashMap<_, _> = uri.query_pairs().into_owned().collect();
-            assert_eq!(args["messageId"], message_id);
-            assert_eq!(args["src"], "/tmp/finished-ui.png");
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+            for _ in 0..if linked { 2 } else { 1 } {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request = line.split_whitespace().nth(1).unwrap();
+                let uri = reqwest::Url::parse(&format!("http://localhost{request}")).unwrap();
+                assert_eq!(uri.path(), "/api/media");
+                let args: std::collections::HashMap<_, _> = uri.query_pairs().into_owned().collect();
+                assert_eq!(args["messageId"], message_id);
+                assert_eq!(args["src"], "/tmp/finished-ui.png");
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                }
+                let png = rune::FramePixels {
+                    width: 64, height: 32, scale: 1., rgba: vec![255; 64 * 32 * 4].into(),
+                }.to_png().unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", png.len()).unwrap();
+                stream.write_all(&png).unwrap();
             }
-            let png = rune::FramePixels {
-                width: 64, height: 32, scale: 1., rgba: vec![255; 64 * 32 * 4].into(),
-            }.to_png().unwrap();
-            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", png.len()).unwrap();
-            stream.write_all(&png).unwrap();
         });
         let mut s = state(&endpoint, false);
         s.page = page;
         s.next_read = f64::MAX;
         s.messages = vec![serde_json::from_value(json!({
             "id": "reply", "role": "assistant", "text":
-                "Finished UI\n\n![Screenshot](/tmp/finished-ui.png)\n\n![Remote](https://example.test/tracking.png)"
+                format!("Finished UI\n\n{}[Screenshot](/tmp/finished-ui.png)\n\n![Remote](https://example.test/tracking.png)", if linked { "" } else { "!" })
         })).unwrap()];
         let mut rt = Runtime::new(s, view, (1000., 680.), Env::new(true, 1.));
         workspace_view::chat_media::load_visible(&mut rt.state);
@@ -465,9 +471,28 @@ fn agent_chat_shows_inline_images_using_the_exact_host_message() {
         settle(&mut rt);
         assert!(rt.state.media.inline_previews(message_id).any(|(_, image)| image.is_ready()),
             "{message_id}: host image did not decode");
-        let screenshot = rt.elements().into_iter()
-            .find(|e| e.role == "image" && e.label.as_deref() == Some("Screenshot")).unwrap();
-        assert_eq!([screenshot.rect[2], screenshot.rect[3]], [64., 32.], "{message_id}: decoded image must render at its intrinsic size");
+        if linked {
+            let tile = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Preview Screenshot")).unwrap();
+            assert!(tile.rect[2] > 100. && tile.rect[3] > 80., "{:?}", tile.rect);
+            if message_id == "reply" {
+                press_link(&mut rt, "/tmp/finished-ui.png");
+            } else {
+                let [x, y, w, h] = tile.rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                settle(&mut rt);
+            }
+            assert_eq!(rt.state.media.viewer.as_ref().unwrap().name, "finished-ui.png");
+            while rt.state.media.viewer.as_ref().unwrap().picture.is_none() {
+                assert!(start.elapsed().as_secs() < 5, "full image did not load");
+                workspace_view::chat_media::poll(&mut rt.state);
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        } else {
+            let screenshot = rt.elements().into_iter()
+                .find(|e| e.role == "image" && e.label.as_deref() == Some("Screenshot")).unwrap();
+            assert_eq!([screenshot.rect[2], screenshot.rect[3]], [64., 32.], "{message_id}: decoded image must render at its intrinsic size");
+        }
         assert_eq!(rt.state.media.inline_previews(message_id).count(), 1);
         server.join().unwrap();
     }
