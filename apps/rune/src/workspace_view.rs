@@ -1293,7 +1293,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         .hover_group();
     if activity_rail {
         shell = shell.child(home);
-        nav = nav.pt(if s.insights.home() { 1. } else { 9. });
+        nav = nav.pt(1.);
     } else {
         primary = primary.child(if narrow && s.embedded { row().w_full().pr(112.).child(home) } else { home });
     }
@@ -1488,7 +1488,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             };
             projects = projects.child(label(msg, META, c.muted).padding(10.));
         }
-        let show_tokens = activity_rail && height >= 480.;
         let group = col().key("project-group").w_full().min_h(0.).shrink();
         let group = if activity_rail {
             let drawer = group.h(0.).grow(if open { 1. } else { 0. }).frame_motion(RAIL_MOTION)
@@ -1502,7 +1501,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         nav = if activity_rail {
             nav.child(chats).child(personas).child(header)
                 .child(sidebar_activity(s, c, group).key("rail-activity").frame_motion(RAIL_MOTION))
-                .children(show_tokens.then(|| insights::token_summary(s, c)))
+
         } else {
             nav.child(primary.child(personas).child(chats)).child(header).child(group)
         };
@@ -1523,18 +1522,22 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
 
     // Keep both moving panels clipped between the fixed home row and footer.
     if activity_rail {
-        // Clear the space the bars travel through before revealing the detail rows.
-        let (key, movement, fade) = match s.insights.panel {
-            insights::Panel::Home => ("rail-home", rune::Transition::move_edge(rune::Edge::Top), (0.55, 1.)),
-            insights::Panel::Stats => ("rail-usage", rune::Transition::offset(0., 36.), (0.92, 1.)),
+        let home = s.insights.home();
+        let (key, edge) = if home {
+            ("rail-home", rune::Edge::Top)
+        } else {
+            ("rail-usage", rune::Edge::Bottom)
         };
-        let mut transition = movement.combined(rune::Transition::opacity());
-        transition.insertion.opacity_window = fade;
-        transition.removal.opacity_window = fade;
-        nav = col().w_full().grow(1.).min_h(0.).key(key)
-            .transition(transition)
+        let page = col().w_full().grow(1.).min_h(0.).key(key)
+            .transition(rune::Transition::move_edge(edge).fade_last(0.01))
             .transition_motion(RAIL_SLIDE, RAIL_SLIDE).child(nav.instant_entrances());
-        nav = col().w_full().h(0.).grow(1.).min_h(0.).clip_rounded(0.).child(nav);
+        let rail = col().w_full().h(0.).grow(1.).min_h(0.).clip_rounded(0.);
+        let chart = (height >= 480. || !home).then(|| insights::token_summary(s, c));
+        nav = if home {
+            rail.child(page).children(chart)
+        } else {
+            rail.children(chart).child(page)
+        };
     }
     let mut nav = shell.child(nav);
     if narrow || !s.rail_hidden {

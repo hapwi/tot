@@ -132,7 +132,7 @@ fn metric(name: &str, value: &str, c: &Colors) -> El {
 fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
     let height = if compact { 34. } else { 52. };
     let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
-    let mut chart = row().w_full().gap(if compact { 2. } else { 3. }).h(height);
+    let mut chart = row().w_full().gap(2.).h(height);
     for (i, period) in range.trend.iter().enumerate() {
         let span = if period.day == period.until {
             period.day.clone()
@@ -151,10 +151,9 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
                         .h((period.tokens as f32 / peak * height).max(2.))
                         .radius(3.)
                         .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
-                        .matched(format!("token-bar-{i}")).matched_motion(RAIL_SLIDE)
                         .key(format!("token-bar-{i}"))
                         .hover_fill(mint(c))
-                        .frame_motion(RAIL_MOTION),
+                        .frame_motion(RAIL_SLIDE),
                 ),
         );
     }
@@ -164,22 +163,67 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
 pub(super) const TOKEN_HEIGHT: f32 = 72.;
 
 pub(super) fn token_summary(s: &State, c: &Colors) -> El {
-    let panel = col().key("sidebar-tokens").w_full().h(TOKEN_HEIGHT).px(9.).py(6.).gap(4.);
+    let compact = s.insights.home();
+    const CONTROLS_HEIGHT: f32 = 45.;
+    // Reveal the controls from above, keeping the gap to the moving total constant.
+    let controls = col().key("usage-controls").w_full().h(if compact { 0. } else { CONTROLS_HEIGHT })
+        .frame_motion(RAIL_SLIDE).clip_rounded(0.)
+        .child(usage_header(c).offset(0., if compact { -CONTROLS_HEIGHT } else { 0. }).offset_motion(RAIL_SLIDE));
+    let panel = col().key("sidebar-tokens").w_full()
+        .h(if compact { TOKEN_HEIGHT } else { TOKEN_HEIGHT + 18. + CONTROLS_HEIGHT })
+        .px(9.).py(6.).clip_rounded(0.).frame_motion(RAIL_SLIDE)
+        .child(if compact { controls.inert().a11y_hidden() } else { controls });
     let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
         return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
             "Token usage unavailable"
         } else { "Loading token usage…" }, META, c.muted));
     };
-    let [_, range, _] = &data.ranges;
-    let header = row().w_full().gap(3.).items_center()
+    let index = if compact { 1 } else { s.insights.range };
+    let range = &data.ranges[index];
+    let header = row().key("token-total").mb(4.).frame_motion(RAIL_SLIDE).w_full().gap(3.).items_center()
         .child(label(&count(range.tokens), NAV, c.text))
         .child(label("tokens", META, c.secondary))
         .child(el().grow(1.))
-        .child(label("28 days", META, c.muted));
-    panel.child(header).child(token_chart(range, c, true)
-        .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .label("Open token usage")
-        .on_press(|s: &mut State| s.insights.open_usage(&mut s.surfaces)))
+        .child(label(RANGES[index], META, c.muted));
+    let chart = token_chart(range, c, compact).key("token-chart").frame_motion(RAIL_SLIDE);
+    panel.child(header).child(if compact {
+        chart.role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .label("Open token usage")
+            .on_press(|s: &mut State| s.insights.open_usage(&mut s.surfaces))
+    } else { chart })
+}
+
+const RANGES: [&str; 3] = ["7 days", "28 days", "Lifetime"];
+
+fn usage_header(c: &Colors) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .pb(9.)
+        .child(
+            utility("usage-back", "Back to activity", c)
+                .px(9.)
+                .gap(8.)
+                .cursor(Cursor::Pointer)
+                .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
+                .child(label("AI usage", NAV, c.text))
+                .on_press(|s: &mut State| {
+                    s.surfaces.cancel_redeem_credit();
+                    s.insights.panel = Panel::Home;
+                }),
+        )
+        .child(el().grow(1.))
+        .child(
+            utility("usage-refresh", "Refresh usage", c)
+                .px(8.)
+                .gap(4.)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.insights.next = 0.;
+                    s.surfaces.load_rail_limits(true);
+                })
+                .child(glyph(&crate::hugeicons::REFRESH, 15., c.secondary)),
+        )
 }
 
 fn heatmap(data: &Usage, c: &Colors, wide: bool) -> El {
@@ -214,35 +258,7 @@ fn usage_state(s: &State, c: &Colors) -> El {
 }
 
 pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
-    let header = row()
-        .w_full()
-        .items_center()
-        .pb(9.)
-        .child(
-            utility("usage-back", "Back to activity", c)
-                .px(9.)
-                .gap(8.)
-                .cursor(Cursor::Pointer)
-                .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
-                .child(label("AI usage", NAV, c.text))
-                .on_press(|s: &mut State| {
-                    s.surfaces.cancel_redeem_credit();
-                    s.insights.panel = Panel::Home;
-                }),
-        )
-        .child(el().grow(1.))
-        .child(
-            utility("usage-refresh", "Refresh usage", c)
-                .px(8.)
-                .gap(4.)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| {
-                    s.insights.next = 0.;
-                    s.surfaces.load_rail_limits(true);
-                })
-                .child(glyph(&crate::hugeicons::REFRESH, 15., c.secondary)),
-        );
-    let panel = col().w_full().grow(1.).min_h(0.).child(header);
+    let panel = col().w_full().grow(1.).min_h(0.);
     let loading = (s.insights.data.is_none() && !s.insights.failed)
         || (s.surfaces.usage.is_none() && s.surfaces.usage_load.is_pending())
         || (s.surfaces.providers_data.is_none() && s.surfaces.providers_load.is_pending());
@@ -277,7 +293,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
         return panel.child(body.child(usage_state(s, c)));
     };
     let mut ranges = row().w_full().padding(3.);
-    for (i, name) in ["7 days", "28 days", "Lifetime"].into_iter().enumerate() {
+    for (i, name) in RANGES.into_iter().enumerate() {
         let button = el()
             .key(format!("usage-range-{i}"))
             .w(0.)
@@ -297,11 +313,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     let range = &d.ranges[s.insights.range];
     let wide = width >= 360.;
     let mut summary = col().w_full().padding(11.).gap(if wide { 9. } else { 7. })
-        .child(well(ranges, c, 9.))
-        .child(row().w_full().items_center().gap(7.)
-            .child(label(&count(range.tokens), TextStyle::new(23., 500.).lh(28.), c.text))
-            .child(label("tokens", META, c.secondary)))
-        .child(token_chart(range, c, false));
+        .child(well(ranges, c, 9.));
     if let (Some(first), Some(last)) = (range.trend.first(), range.trend.last()) {
         summary = summary.child(row().w_full().items_center()
             .child(label(&first.day, BADGE, c.muted))
@@ -415,6 +427,13 @@ fn sidebar_usage_slides_from_chart_and_back() {
                     assert!((bar[1] - last[1]) * direction > 0., "{action} reversed at frame {i}");
                 }
                 assert!(bar[1] >= home[1] + home[3] && bar[1] + bar[3] <= footer[1]);
+            }
+            let total = find(&rt, "token-total").unwrap();
+            let controls = find(&rt, "usage-controls").unwrap();
+            assert!(controls[1] + controls[3] <= total[1] + 1.);
+            if action == "open" && i == 9 {
+                let details = find(&rt, "usage-content").unwrap();
+                assert!(details[1] >= current[0][1] + current[0][3] && details[1] < footer[1] - 100.);
             }
             previous = current;
             println!("{action} frame {i:02} {current:?}");

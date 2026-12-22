@@ -110,7 +110,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- The sidebar’s 28-day token graph expands into AI usage and collapses back into place when you return.
+- The sidebar’s 28-day token graph slides up as usage details appear below it. Returning to activity reverses the motion.
 
 - In the desktop sidebar, opening Projects closes Finished and temporarily covers running work. Collapse Projects to see running work again.
 
