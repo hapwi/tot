@@ -3026,7 +3026,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
             // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
-            let thread_end = actions_x - GROUP_GAP;
+            let mut thread_end = actions_x - GROUP_GAP;
+            if !narrow && (!s.work_area || bench_split)
+                && thread_end - thread_x >= 68.
+                && let Some(meter) = composer_model::context_button(s, &c, true, true)
+            {
+                window = window.child(meter.absolute(thread_end - 68., chrome_y + (CHROME_BAND_H - 26.) / 2.)
+                    .frame_motion(work_motion));
+                thread_end -= 68. + GROUP_GAP;
+            }
             if !narrow && (!s.work_area || bench_split)
                 && let Some((pins, pins_w, popup)) = pinned_usage(s, &c, thread_x, content_y, (actions_x, window_size.1))
                 && thread_x + pins_w <= thread_end

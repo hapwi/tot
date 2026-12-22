@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 - Local images linked in chat now appear side by side below the reply. Click a preview or image link to enlarge it, or choose where to save a linked ZIP archive.
 
+- Open or hide Context from the chat title bar. The panel highlights rows on hover, gives larger categories more space, and refreshes when a new usage reading arrives.
+
 - Mini chat now fits a recipient and an annotated screenshot side by side, keeping both remove buttons in reach. The minimized composer leaves space below the header.
 
 - Select Tot chat or a project in the sidebar to open or switch mini chat while the Work area stays expanded.
