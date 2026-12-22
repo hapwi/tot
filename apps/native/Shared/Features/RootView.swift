@@ -134,7 +134,7 @@ struct RootView: View {
     }
 
     private var channelsAnimation: Animation? {
-        reduceMotion ? nil : .spring(duration: 0.36, bounce: 0)
+        reduceMotion ? nil : .smooth(duration: 0.42)
     }
 
     // Switch the underlying conversation in place. Only modal destinations
@@ -659,7 +659,7 @@ private struct ChatDrawerDepth: ViewModifier {
 
     func body(content: Content) -> some View {
         // Scale the mounted chat without changing the transcript’s layout or scroll position.
-        let scale = reduceMotion ? 1 : 1 - 0.035 * min(1, progress / 0.6)
+        let scale = reduceMotion ? 1 : 1 - 0.035 * progress
         content
             .geometryGroup()
             .scaleEffect(scale)
@@ -669,42 +669,19 @@ private struct ChatDrawerDepth: ViewModifier {
 
 private struct DrawerBackdrop: View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Binding var progress: CGFloat
 
     var body: some View {
         let base = scheme == .dark ? Color.black : Color.white
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .overlay {
-                DrawerShade(base: base, progress: progress)
-            }
-            .background(opaque ? base : .clear)
-            .modifier(DrawerFade(progress: progress, range: 0...0.32))
-    }
-}
-
-/// Keep the chat obscured while the lighter edge travels with the drawer.
-nonisolated private struct DrawerShade: View, Animatable {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let base: Color
-    var progress: CGFloat
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    var body: some View {
-        let amount = min(1, max(0, progress))
-        let edge = reduceMotion ? 1 : amount
-        // Reserve a quarter-width beyond the edge to feather it during a drag.
-        LinearGradient(stops: [
-            .init(color: base.opacity(0.82), location: 0),
-            .init(color: base.opacity(0.82 - 0.04 * amount), location: 0.60 / 1.25),
-            .init(color: base.opacity(0.82 - 0.19 * amount), location: 0.78 / 1.25),
-            .init(color: base.opacity(0.82 - 0.54 * amount), location: 1 / 1.25),
-            .init(color: base.opacity(0.82), location: 1)
-        ], startPoint: UnitPoint(x: edge - 1, y: 0.5), endPoint: UnitPoint(x: edge + 0.25, y: 0.5))
+        let shade = scheme == .dark ? Color.white : Color.black
+        ZStack {
+            base.modifier(DrawerFade(progress: progress, range: 0...0.48))
+            LinearGradient(
+                colors: [shade.opacity(scheme == .dark ? 0.11 : 0.06), shade.opacity(0)],
+                startPoint: .leading,
+                endPoint: UnitPoint(x: 0.6, y: 0.5)
+            )
+            .modifier(DrawerFade(progress: progress, range: 0...1))
+        }
     }
 }

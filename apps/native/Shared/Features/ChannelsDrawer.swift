@@ -606,7 +606,7 @@ private struct DrawerReveal: ViewModifier {
         let travel = (direction == .rightToLeft ? 1.0 : -1.0) * width
         content
             .offset(x: reduceMotion ? 0 : travel * (1 - progress))
-            .modifier(DrawerFade(progress: progress, range: reduceMotion ? 0...1 : 0...0.22))
+            .modifier(DrawerFade(progress: progress, range: reduceMotion ? 0...1 : 0.1...0.44))
     }
 }
 
@@ -623,7 +623,8 @@ nonisolated struct DrawerFade: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let fraction = (progress - range.lowerBound) / (range.upperBound - range.lowerBound)
-        content.opacity(min(1, max(0, fraction)))
+        let t = min(1, max(0, fraction))
+        content.opacity(t * t * (3 - 2 * t))
     }
 }
 
