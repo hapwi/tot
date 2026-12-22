@@ -830,12 +830,12 @@ fn list_row(s: &State, item: &Item, now: i64, c: &Colors) -> El {
     let tone = status_tone(&item.status, c);
     // Meta wraps onto a second line instead of clipping words; the title takes two lines.
     let source = match item.pr.host.as_str() {
-        "origin.cursor.com" => "Cursor",
-        "github.com" => "GitHub",
-        host => host,
+        "origin.cursor.com" => label("Cursor", META, c.secondary),
+        "github.com" => glyph(&icons::GITHUB, 13., c.secondary).role("img").label("GitHub").help("GitHub"),
+        host => label(host, META, c.secondary),
     };
     let mut meta = row().w_full().gap(8.).items_center().min_w(0.).flex_wrap()
-        .child(label(source, META, c.secondary))
+        .child(source)
         .child(label(&format!("#{}", item.pr.number), CODE_META, c.muted))
         .child(row().gap(3.).items_center()
             .child(label(&format!("+{}", item.additions), CODE_META, c.working.alpha(0.85)))
@@ -1003,6 +1003,11 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
     let item = &detail.item;
     let now = crate::work_area_project::models::now_secs();
     let url = item.url.clone();
+    let (open_label, open_icon) = match item.pr.host.as_str() {
+        "github.com" => ("Open on GitHub", &icons::GITHUB),
+        "origin.cursor.com" => ("Open in Cursor", &crate::hugeicons::EXTERNAL_LINK),
+        _ => ("Open pull request", &crate::hugeicons::EXTERNAL_LINK),
+    };
     let mut top = header(c);
     if narrow {
         top = top.child(icon_button("review-back", "Back", &icons::CHEVRON_LEFT, c)
@@ -1014,7 +1019,7 @@ fn detail_view(s: &State, detail: &Detail, c: &Colors, narrow: bool) -> El {
             .child(label(item.project.title.as_deref().unwrap_or(""), LABEL, c.text).max_lines(1).shrink().min_w(0.))
             .child(label(&format!("#{}", item.pr.number), LABEL, c.muted))
             .child(label(&item.head_branch, CODE_META, c.muted).max_lines(1).shrink().min_w(0.)))
-        .child(icon_button("review-open-github", if item.pr.host == "origin.cursor.com" { "Open in Cursor" } else { "Open pull request" }, &crate::hugeicons::EXTERNAL_LINK, c)
+        .child(icon_button("review-open-github", open_label, open_icon, c)
             .on_press_tx(move |_: &mut State, tx: &mut Tx| { let _ = tx.open_url(&url); }));
     let actions = actions(s, detail, c);
     let actions_in_header = !narrow;
