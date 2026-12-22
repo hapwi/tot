@@ -677,14 +677,34 @@ private struct DrawerBackdrop: View {
         Rectangle()
             .fill(.ultraThinMaterial)
             .overlay {
-                LinearGradient(stops: [
-                    .init(color: base.opacity(0.82), location: 0),
-                    .init(color: base.opacity(0.78), location: 0.6),
-                    .init(color: base.opacity(0.63), location: 0.78),
-                    .init(color: base.opacity(0.28), location: 1)
-                ], startPoint: .leading, endPoint: .trailing)
+                DrawerShade(base: base, progress: progress)
             }
             .background(opaque ? base : .clear)
             .modifier(DrawerFade(progress: progress, range: 0...0.32))
+    }
+}
+
+/// Keep the chat obscured while the lighter edge travels with the drawer.
+nonisolated private struct DrawerShade: View, Animatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let base: Color
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    var body: some View {
+        let amount = min(1, max(0, progress))
+        let edge = reduceMotion ? 1 : amount
+        // Reserve a quarter-width beyond the edge to feather it during a drag.
+        LinearGradient(stops: [
+            .init(color: base.opacity(0.82), location: 0),
+            .init(color: base.opacity(0.82 - 0.04 * amount), location: 0.60 / 1.25),
+            .init(color: base.opacity(0.82 - 0.19 * amount), location: 0.78 / 1.25),
+            .init(color: base.opacity(0.82 - 0.54 * amount), location: 1 / 1.25),
+            .init(color: base.opacity(0.82), location: 1)
+        ], startPoint: UnitPoint(x: edge - 1, y: 0.5), endPoint: UnitPoint(x: edge + 0.25, y: 0.5))
     }
 }
