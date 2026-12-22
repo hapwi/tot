@@ -260,7 +260,7 @@ pub(super) struct Review {
 }
 
 impl Review {
-    fn parse(raw: &str) -> Self {
+    pub(super) fn parse(raw: &str) -> Self {
         let mut review = Self::default();
         let mut hunk: Option<(Range<usize>, Range<usize>)> = None;
         let mut offset = 0;

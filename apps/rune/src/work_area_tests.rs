@@ -2198,3 +2198,36 @@ fn worker_diff_references_return_to_the_project_draft_with_correct_line_numbers(
     rt.update(|s, tx| { crate::poll(s, 0., tx); });
     assert!(rt.state.composed_text().contains("`src/example.rs:43` (after change) in Demo [thread:worker]"));
 }
+
+#[test]
+fn geist_project_code_preserves_source_and_patch_text() {
+    for diff in [false, true] {
+        let mut rt = app(1600.);
+        for font in crate::APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families(crate::APP_FAMILIES.0, crate::APP_FAMILIES.1);
+        rt.update(|s, _| {
+            s.open_work_area();
+            let wa = &mut s.work_area_state;
+            wa.open_project("demo", "Demo");
+            let p = wa.project_tab_mut(wa.active_tab().unwrap().id).unwrap();
+            let path = "src/tasks.ts";
+            if diff {
+                p.view = ProjectSubView::Changes;
+                p.selected_change = Some(path.into());
+                p.change_diff = Some("@@ -1,4 +1,5 @@\n export function summarize(tasks: Task[]) {\n-  const count = tasks.length;\n-  return count + \" tasks\";\n+  // Hide completed tasks\n+  const count = tasks.filter(t => !t.done).length;\n+  return count === 1 ? \"1 task\" : count + \" tasks\";\n }".into());
+            } else {
+                p.selected_file = Some(path.into());
+                p.file_content = Some(serde_json::from_value(json!({"kind":"text",
+                    "text":"export function summarize(tasks: Task[]) {\n  // Hide completed tasks\n  const count = tasks.filter(t => !t.done).length;\n  return count === 1 ? \"1 task\" : count + \" tasks\";\n}"})).unwrap());
+            }
+        });
+        settle_app(&mut rt);
+        crate::tests::capture_surface(&mut rt, if diff { "changes" } else { "source" }, 1600, 820);
+        let elements = rt.elements();
+        let sample = if diff { "+  // Hide completed tasks" } else { "  // Hide completed tasks" };
+        let line = elements.iter().find(|e| e.text.as_deref() == Some(sample)).unwrap();
+        if !diff {
+            assert_eq!(line.text_style.as_ref().unwrap().family.as_deref(), Some("Geist Mono HighlightDark"));
+        }
+    }
+}

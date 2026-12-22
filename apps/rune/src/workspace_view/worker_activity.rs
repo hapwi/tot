@@ -1,3 +1,4 @@
+use crate::work_area_project::code::{geist, worker_diff};
 use super::{Colors, LABEL, META, State, glyph, icons, label};
 use crate::{hugeicons, transcript::{WorkerActivity, WorkerActivityKind, WorkerDetailState}};
 use rune::{Cursor, El, TextStyle, col, el, row};
@@ -296,7 +297,7 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
             .and_then(|content| content.input.as_deref())
             .is_some_and(|value| !value.is_empty());
         if command && !has_detail_input && let Some(text) = preview {
-            body = body.child(label(text, COMMAND, c.text).wrap_anywhere().selectable(true));
+            body = body.child(label(text, COMMAND.family(geist(c.dark)), c.text).wrap_anywhere().selectable(true));
         }
         if let Some(content) = &selected.content {
             if let Some(input) = content.input.as_deref().filter(|value| !value.is_empty()) {
@@ -305,8 +306,10 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
                     content.input_truncated,
                     content.input_redacted,
                 );
+                let structured = step.kind == WorkerActivityKind::Tool && input.trim_start().starts_with(['{', '[']);
+                let font = if command || structured { COMMAND.family(geist(c.dark)) } else { COMMAND };
                 body = body.child(label(&heading, META, c.secondary))
-                    .child(label(input, COMMAND, c.text).w_full().wrap_anywhere().selectable(true));
+                    .child(label(input, font, c.text).w_full().wrap_anywhere().selectable(true));
             }
             let mono_output = matches!(step.kind, WorkerActivityKind::Command | WorkerActivityKind::Tool | WorkerActivityKind::File);
             if let Some(text) = content.text.as_deref().filter(|value| !value.is_empty()) {
@@ -315,8 +318,12 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
                     content.truncated,
                     content.redacted,
                 );
+                let mut output = label(text, if mono_output { COMMAND } else { LABEL }, c.prose);
+                if content.label.as_deref() == Some("Diff") && let Some(paths) = content.input.as_deref() {
+                    output = worker_diff(output, paths, text, c.dark);
+                }
                 body = body.child(label(&heading, META, c.secondary))
-                    .child(label(text, if mono_output { COMMAND } else { LABEL }, c.prose)
+                    .child(output
                         .w_full().wrap_anywhere().selectable(true));
             } else {
                 let note = match content.state {

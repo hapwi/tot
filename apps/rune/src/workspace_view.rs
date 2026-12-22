@@ -1748,8 +1748,7 @@ fn render_reply(markdown: rune_kit::Markdown, body: &str, style: &rune_kit::Mark
             }
         }
     }
-    let family = if dark { "Geist Mono HighlightDark, OpenMono" } else { "Geist Mono Highlight, OpenMono" };
-    let font = TextStyle::new(14., 400.).lh(21.).family(rune::Family::Named(family));
+    let font = TextStyle::new(14., 400.).lh(21.).family(crate::work_area_project::code::geist(dark));
     markdown.render(&style.clone().code_block_font(font).syntax_highlight(false))
 }
 
