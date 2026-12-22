@@ -2359,6 +2359,19 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let percent = elements.iter().find(|el| el.text.as_deref() == Some("45%")).unwrap().rect;
         assert!(percent[1] >= progress[1] && percent[1] + percent[3] <= progress[1] + progress[3]);
         assert!(progress[1] + progress[3] <= details[1] + details[3], "hidden desktop progress at {width}");
+        let start = element(&rt, "update-progress-fill").rect[2];
+        rt.update(|s, _| {
+            let desktop = s.surfaces.fleet.run.as_mut().unwrap().desktop.as_mut().unwrap();
+            if let super::fleet::StepStatus::Running { progress, .. } = &mut desktop.status {
+                *progress = Some(65);
+            }
+        });
+        for _ in 0..5 { rt.frame(1. / 60.); }
+        let intermediate = element(&rt, "update-progress-fill").rect[2];
+        settle_frames(&mut rt);
+        let end = element(&rt, "update-progress-fill").rect[2];
+        assert!(start < intermediate && intermediate < end, "progress snapped: {start}, {intermediate}, {end}");
+        assert!((end - progress[2] * 0.65).abs() < 1.);
         check_notes(&mut rt);
         inspect(&mut rt, "updating-scrolled-notes");
         rt.update(|s, _| {

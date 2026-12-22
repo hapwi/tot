@@ -3409,20 +3409,23 @@ fn download_fill(pct: u8, c: &ThemeColors) -> El {
     ];
     let white = rune::Color { r: 1., g: 1., b: 1., a: 1. };
     let accent = c.accent.alpha(if c.dark { 0.82 } else { 0.42 });
-    let fill = row().key("update-progress-fill").h(20.).w_frac(f32::from(pct) / 100.)
+    // Opt only the fill out of the dialog's instant layout. A non-bouncing
+    // spring carries velocity across successive download reports.
+    let motion = rune::Spring::smooth(0.48, 0.);
+    let fill = row().key("update-progress-fill").animated_changes().h(20.).w_frac(f32::from(pct) / 100.)
         .justify_end().clip_rounded(5.)
         .linear_gradient(std::f32::consts::FRAC_PI_2, [
             (0., accent.alpha(if c.dark { 0.46 } else { 0.2 })),
             (0.82, accent),
             (1., accent.mix(white, 0.23)),
         ])
-        .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT));
+        .frame_motion(motion);
     if pct == 0 || pct == 100 {
         return fill;
     }
     // Anchor the trail to the fill edge. Rune holds the transparent first beat
     // under reduced motion, and the track never paints beyond real progress.
-    let mut edge = el().w(1.).h_full().a11y_hidden();
+    let mut edge = el().w(1.).h_full().frame_motion(motion).a11y_hidden();
     for (i, y) in [8., 3., 15., 10., 5., 12., 14., 2., 10., 6., 7., 13.].into_iter().enumerate() {
         let size = if i % 3 == 0 { 2.5 } else { 1.5 };
         let path = if i % 2 == 0 { RISE } else { FALL };
