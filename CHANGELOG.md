@@ -110,6 +110,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- In the desktop sidebar, opening Projects closes Finished and temporarily covers running work. Collapse Projects to see running work again.
+
 - Ready updates appear beside Settings in the bottom bar. Hover over the update icon to preview release notes with key points in bold. Click to review the update and restart. Tot fetches Latest notes in the background.
 
 - Chat pull request cards keep the full number beside the status icon and shorten long titles first. A crossed-out pull request marks a closed PR, and a warning triangle marks failed checks. Hover for the status, project and full title.
