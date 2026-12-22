@@ -106,6 +106,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. Hover over either count to see the PR number and title when just one is waiting.
+
 - Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
 
 - In Settings → Updates, Check for updates sits beside the version and lines up with the channel selector. Download and install actions sit above the App card. Connected computers now shows dividers only between computers.

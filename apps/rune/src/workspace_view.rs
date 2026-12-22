@@ -1418,15 +1418,12 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             if selected && !matches!(s.page, Page::Project(_)) {
                 item = rail_selected(item, c);
             }
-            if let Some(id) = p.project_id.as_deref() {
-                let count = s.review.pending(Some(id)).count();
-                if count > 0 {
-                    let hint = format!("{count} awaiting review");
-                    item = item.child(row().key(format!("sidebar-review/{}", p.id))
-                        .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
-                        .role("image").label(&hint).help(&hint)
-                        .child(label(&count.to_string(), BADGE, c.waiting)));
-                }
+            if let Some((count, hint)) = p.project_id.as_deref().and_then(|id| s.review.project_summary(id)) {
+                item = item.child(row().key(format!("sidebar-review/{}", p.id))
+                    .h(18.).px(5.).gap(3.).center().radius(6.).fill(c.pill)
+                    .role("image").label(&hint).help(&hint)
+                    .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 12., c.secondary))
+                    .child(label(&count.to_string(), BADGE, c.secondary)));
             }
             let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
             let slot_key = format!("sidebar-status/{}", p.id);
@@ -3481,13 +3478,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
-        let face = row().size(30., 28.).center().radius(7.).hover_fill(c.hover)
+        let mut face = row().min_w(30.).h(28.).px(6.).gap(4.).center().radius(7.)
             .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary));
+        let hint = if let Some((count, hint)) = s.review.project_summary(&project_id) {
+            face = face.fill(c.pill).child(label(&count.to_string(), BADGE, c.secondary));
+            hint
+        } else {
+            "Pull requests".to_owned()
+        };
         has_tools = true;
         tools = tools.child(el().key("project-pulls-open")
-            .size(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 30. }, if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 28. })
+            .min_w(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 30. })
+            .h(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 28. })
             .center().cursor(Cursor::Pointer)
-            .no_window_drag().role("button").label("Pull requests").help("Pull requests")
+            .no_window_drag().role("button").label(&hint).help(&hint)
             .focusable(true).press_on_return()
             .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
                 if s.embedded {
@@ -3498,7 +3502,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     tx.focus_when_shown("pulls-search-input", tx.by_keys());
                 }
             })
-            .child(face));
+            .child(face.hover_fill(c.hover)));
     }
     if !inline_worker && !s.embedded && !constrained && !mini {
         has_tools = true;

@@ -275,6 +275,18 @@ impl Panel {
         })
     }
 
+    pub(super) fn project_summary(&self, project: &str) -> Option<(usize, String)> {
+        let mut pending = self.pending(Some(project));
+        let first = pending.next()?;
+        let count = 1 + pending.count();
+        let hint = if count == 1 {
+            format!("Pull request #{} awaiting review — {}", first.pr.number, first.title)
+        } else {
+            format!("{count} pull requests awaiting review")
+        };
+        Some((count, hint))
+    }
+
     pub(crate) fn waiting(&self) -> usize { self.queue.as_ref().map_or(0, |q| q.waiting) }
 
     pub(super) fn chat_pr_snapshot(&self) -> Option<(Instant, &[pull_request_links::Observation])> {
