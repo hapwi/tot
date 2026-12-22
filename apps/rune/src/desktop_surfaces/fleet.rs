@@ -3394,6 +3394,44 @@ pub(super) fn update_progress(key: &'static str, percent: u8, c: &ThemeColors) -
     )
 }
 
+fn download_fill(pct: u8, c: &ThemeColors) -> El {
+    use rune::{Beat, Sequence};
+
+    const RISE: &[Beat] = &[
+        Beat::new(0.).opacity(0.),
+        Beat::new(0.16).translate(-6., -1.).opacity(0.95),
+        Beat::new(1.35).translate(-62., -5.).opacity(0.).scale(0.4).easing(rune::Easing::EASE_OUT),
+    ];
+    const FALL: &[Beat] = &[
+        Beat::new(0.).opacity(0.),
+        Beat::new(0.12).translate(-4., 1.).opacity(0.8),
+        Beat::new(1.05).translate(-39., 4.).opacity(0.).scale(0.5).easing(rune::Easing::EASE_OUT),
+    ];
+    let white = rune::Color { r: 1., g: 1., b: 1., a: 1. };
+    let accent = c.accent.alpha(if c.dark { 0.82 } else { 0.42 });
+    let fill = row().key("update-progress-fill").h(20.).w_frac(f32::from(pct) / 100.)
+        .justify_end().clip_rounded(5.)
+        .linear_gradient(std::f32::consts::FRAC_PI_2, [
+            (0., accent.alpha(if c.dark { 0.46 } else { 0.2 })),
+            (0.82, accent),
+            (1., accent.mix(white, 0.23)),
+        ])
+        .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT));
+    if pct == 0 || pct == 100 {
+        return fill;
+    }
+    // Anchor the trail to the fill edge. Rune holds the transparent first beat
+    // under reduced motion, and the track never paints beyond real progress.
+    let mut edge = el().w(1.).h_full().a11y_hidden();
+    for (i, y) in [8., 3., 15., 10., 5., 12., 14., 2., 10., 6., 7., 13.].into_iter().enumerate() {
+        let size = if i % 3 == 0 { 2.5 } else { 1.5 };
+        let path = if i % 2 == 0 { RISE } else { FALL };
+        edge = edge.child(el().key(format!("update-particle-{i}")).absolute(-size, y).size(size, size).radius(size / 2.)
+            .fill(white).sequence(Sequence::new(path).delay(i as f64 * 0.09).repeating()));
+    }
+    fill.child(edge)
+}
+
 pub(super) fn run_step_row(
     name: &str,
     version: &str,
@@ -3422,9 +3460,7 @@ pub(super) fn run_step_row(
         info = info.child(well_box(
             row().key("update-step-progress").role("progressbar").label(label)
                 .range_value(f64::from(pct), 0., 100.).w_full().h(20.).clip_rounded(6.)
-                .child(el().key("update-progress-fill").h(20.).w_frac(f32::from(pct) / 100.)
-                    .fill(c.accent.alpha(if c.dark { 0.65 } else { 0.32 }))
-                    .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT)))
+                .child(download_fill(pct, c))
                 .child(row().absolute(0., 0.).w_full().h(20.).center().a11y_hidden()
                     .child(txt(&format!("{pct}%"), BADGE, c.text))),
             c, 6.,

@@ -1689,7 +1689,10 @@ fn update_page_frame(rt: &Runtime<HarnessState>, skip_band: [f32; 2], focus: boo
 fn settle_frames(rt: &mut Runtime<HarnessState>) {
     for _ in 0..600 {
         rt.frame(1. / 60.);
-        if !rt.elements().iter().any(|el| el.moving) {
+        // The download trail loops even when layout has settled.
+        if !rt.elements().iter().any(|el| {
+            el.moving && !el.key.as_deref().is_some_and(|k| k.starts_with("update-particle-"))
+        }) {
             return;
         }
     }
