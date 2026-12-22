@@ -57,7 +57,8 @@ pub(crate) struct Media {
 impl Default for Media {
     fn default() -> Self {
         Self {
-            previews: PreviewCache::new(24 * 1024 * 1024),
+            // Keep all 24 recent previews resident even for square 768px generations.
+            previews: PreviewCache::new(54 * 1024 * 1024),
             inline_images: PreviewCache::new(64 * 1024 * 1024),
             inline_refs: None,
             inline_preview: Latest::default(),
@@ -412,8 +413,9 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
     if let Some(wake) = &s.wake { s.media.thumbnail.set_waker(wake.clone()); }
     s.media.pending_thumbnail = Some(item.clone());
     s.media.thumbnail.request(item, move |item| {
+        let width = if item.is_generated_image() { 768. } else { 352. };
         let image = host.attachment_bytes(&item)
-            .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, 352.));
+            .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, width));
         (item, image)
     });
     true
