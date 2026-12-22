@@ -4640,20 +4640,28 @@ fn annotation_png_and_comment_are_sent_once_with_the_draft() {
     pump(&mut rt, "annotation upload", |s| s.attachments.entries(&Page::Main).len() == 1
         && s.attachments.all_ready(&Page::Main));
     settle(&mut rt);
-    assert_eq!(rt.state.editor.text, "Existing draft\n\nCheck the heading");
+    assert_eq!(rt.state.editor.text, "Existing draft");
     assert!(find(&rt, "draft-attachments").is_some());
     assert!(fixture.lock().unwrap().sends.is_empty());
+    let first = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    let s = &mut rt.state;
+    assert!(s.attachments.add_annotation(Page::Main, image.png().to_vec(), "Shrink the footer", &s.host, None).is_none());
+    pump(&mut rt, "second annotation", |s| s.attachments.all_ready(&Page::Main));
+    settle(&mut rt);
+    assert_eq!(rt.state.composed_text(),
+        "Existing draft\n\nAttachment 1 (Annotation.png): Check the heading\n\nAttachment 2 (Annotation.png): Shrink the footer");
+    press(&mut rt, &format!("remove-attachment/{first}"));
     press(&mut rt, "send-button");
     pump(&mut rt, "annotation send", |s| !s.outbox.is_sending(&Page::Main));
     assert!(rt.state.attachments.entries(&Page::Main).is_empty());
     let host = fixture.lock().unwrap();
-    assert_eq!(host.uploads.len(), 1);
+    assert_eq!(host.uploads.len(), 2);
     let (_, name, mime, bytes) = &host.uploads[0];
     assert_eq!((name.as_str(), mime.as_str()), ("Annotation.png", "image/png"));
     assert_eq!(bytes, image.png());
     assert_eq!(host.sends.len(), 1);
-    assert_eq!(host.sends[0].1["photos"], json!(["photo-1"]));
-    assert_eq!(host.sends[0].1["text"], "Existing draft\n\nCheck the heading");
+    assert_eq!(host.sends[0].1["photos"], json!(["photo-2"]));
+    assert_eq!(host.sends[0].1["text"], "Existing draft\n\nAttachment 1 (Annotation.png): Shrink the footer");
 }
 
 #[test]

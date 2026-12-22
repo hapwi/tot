@@ -48,6 +48,7 @@ pub struct DraftAttachment {
     pub id: String,
     pub name: String,
     pub size: u64,
+    pub comment: Option<String>,
     /// Where the bytes came from, for a retried upload; empty once restored from a message.
     source: Option<Source>,
     thumbnail: Option<DraftThumbnail>,
@@ -186,6 +187,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "file".into()),
                 size: meta.len(),
+                comment: None,
                 source: Some(Source::File(path.clone())),
                 thumbnail: None,
                 status: DraftStatus::Uploading,
@@ -209,6 +211,30 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
         &mut self, page: P, name: &str, bytes: impl Into<Arc<[u8]>>, host: &Host, wake: Option<&Waker>,
     ) -> Option<String> {
         self.add_bytes(page, name, "image/png", bytes.into(), host, wake)
+    }
+
+    pub fn add_annotation(
+        &mut self, page: P, bytes: Vec<u8>, comment: &str, host: &Host, wake: Option<&Waker>,
+    ) -> Option<String> {
+        let note = self.add_png(page.clone(), "Annotation.png", bytes, host, wake);
+        if note.is_none() && !comment.is_empty()
+            && let Some(item) = self.pages.get_mut(&page).and_then(|items| items.last_mut())
+        {
+            item.comment = Some(comment.to_owned());
+        }
+        note
+    }
+
+    // The host takes one message and an ordered file list. Number only at serialization
+    // so removing a file or retrying an upload cannot shift a comment to another image.
+    pub fn with_comments<'a>(&self, page: &P, mut body: std::borrow::Cow<'a, str>) -> std::borrow::Cow<'a, str> {
+        for (index, item) in self.entries(page).iter().enumerate() {
+            if let Some(comment) = &item.comment {
+                if !body.is_empty() { body.to_mut().push_str("\n\n"); }
+                body.to_mut().push_str(&format!("Attachment {} ({}): {comment}", index + 1, item.name));
+            }
+        }
+        body
     }
 
     pub fn add_pasted_text(
@@ -242,7 +268,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
             });
         let source = Source::Bytes { name: name.into(), mime, bytes };
         let id = uuid::Uuid::new_v4().to_string();
-        list.push(DraftAttachment { id: id.clone(), name: name.into(), size,
+        list.push(DraftAttachment { id: id.clone(), name: name.into(), size, comment: None,
             source: Some(source.clone()), thumbnail, status: DraftStatus::Uploading });
         self.start(vec![(id, source)], host, wake);
         None
@@ -405,6 +431,7 @@ impl<P: Eq + Hash + Clone> Drafts<P> {
             id: uuid::Uuid::new_v4().to_string(),
             name: attachment.name.clone(),
             size: attachment.size_bytes,
+            comment: None,
             source: None,
             thumbnail: None,
             status: DraftStatus::Ready(attachment),
