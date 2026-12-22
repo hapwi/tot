@@ -107,6 +107,7 @@ const DESKTOP_FOOTER_INSET: f32 = 4.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
 /// mid-flight retargets from where both are.
+const RAIL_SLIDE: rune::Curve = rune::Curve::tween(0.3, rune::Easing::EASE_IN_OUT);
 const RAIL_MOTION: rune::Spring = rune::Spring::smooth(0.3, 0.);
 
 pub(super) const fn desktop_titlebar() -> rune::Titlebar {
@@ -1273,16 +1274,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
 
     let activity_rail = !s.embedded;
     let mut nav = col().w_full().grow(1.).min_h(0.);
-    if activity_rail {
-        // Replace the entire rail body together, keeping the footer fixed.
-        let (key, dx) = match s.insights.panel {
-            insights::Panel::Home => ("rail-home", -12.),
-            insights::Panel::Stats => ("rail-usage", 12.),
-        };
-        nav = nav.key(key).clip_rounded(0.)
-            .transition(rune::Transition::offset(dx, 0.).combined(rune::Transition::opacity()))
-            .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT), rune::Anim::INSTANT);
-    }
     let mut primary = col().w_full().gap(1.);
     // One orb row is both Tot's identity and the way back to the main conversation.
     let home_selected = conversation_shown(s) && s.page == Page::Main;
@@ -1302,7 +1293,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         .hover_group();
     if activity_rail {
         shell = shell.child(home);
-        nav = nav.pt(if s.insights.home() { 1. } else { 9. });
+        nav = nav.pt(1.);
     } else {
         primary = primary.child(if narrow && s.embedded { row().w_full().pr(112.).child(home) } else { home });
     }
@@ -1497,7 +1488,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             };
             projects = projects.child(label(msg, META, c.muted).padding(10.));
         }
-        let show_tokens = activity_rail && height >= 480.;
         let group = col().key("project-group").w_full().min_h(0.).shrink();
         let group = if activity_rail {
             let drawer = group.h(0.).grow(if open { 1. } else { 0. }).frame_motion(RAIL_MOTION)
@@ -1511,7 +1501,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         nav = if activity_rail {
             nav.child(chats).child(personas).child(header)
                 .child(sidebar_activity(s, c, group).key("rail-activity").frame_motion(RAIL_MOTION))
-                .children(show_tokens.then(|| insights::token_summary(s, c)))
+
         } else {
             nav.child(primary.child(personas).child(chats)).child(header).child(group)
         };
@@ -1530,6 +1520,25 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
     }
 
 
+    // Keep both moving panels clipped between the fixed home row and footer.
+    if activity_rail {
+        let home = s.insights.home();
+        let (key, edge) = if home {
+            ("rail-home", rune::Edge::Top)
+        } else {
+            ("rail-usage", rune::Edge::Bottom)
+        };
+        let page = col().w_full().grow(1.).min_h(0.).key(key)
+            .transition(rune::Transition::move_edge(edge).fade_last(0.01))
+            .transition_motion(RAIL_SLIDE, RAIL_SLIDE).child(nav.instant_entrances());
+        let rail = col().w_full().h(0.).grow(1.).min_h(0.).clip_rounded(0.);
+        let chart = (height >= 480. || !home).then(|| insights::token_summary(s, c));
+        nav = if home {
+            rail.child(page).children(chart)
+        } else {
+            rail.children(chart).child(page)
+        };
+    }
     let mut nav = shell.child(nav);
     if narrow || !s.rail_hidden {
         nav = nav.children(voice_strip::docked(s, c));
@@ -3103,7 +3112,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let nav = el().key("rail-slide").w(rail_width).h_full().pl(inset)
             .child(navigation(s, &c, rail_width - inset, false, window_size.1))
             .absolute(0., 0.).offset(if rail { 0. } else { -rail_width }, 0.)
-            .instant_entrances().paint_contained_self().offset_motion(rail_motion);
+            .paint_contained_self().offset_motion(rail_motion);
         root = root.child(el().key("rail-clip")
             .pin(Some(left), Some(0.), None, Some(0.)).w(rail_width).clip_rounded(0.)
             .child(if rail { nav } else { nav.inert() }));

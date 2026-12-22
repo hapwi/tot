@@ -65,6 +65,7 @@ impl Sidebar {
     }
     pub(super) fn open_usage(&mut self, surfaces: &mut desktop_surfaces::DesktopSurfacesState) {
         if self.panel != Panel::Stats {
+            self.range = 1;
             self.panel = Panel::Stats;
             surfaces.pending_credit_redeem = None;
         }
@@ -131,8 +132,8 @@ fn metric(name: &str, value: &str, c: &Colors) -> El {
 fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
     let height = if compact { 34. } else { 52. };
     let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
-    let mut chart = row().w_full().gap(if compact { 2. } else { 3. }).h(height);
-    for period in &range.trend {
+    let mut chart = row().w_full().gap(2.).h(height);
+    for (i, period) in range.trend.iter().enumerate() {
         let span = if period.day == period.until {
             period.day.clone()
         } else {
@@ -150,8 +151,9 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
                         .h((period.tokens as f32 / peak * height).max(2.))
                         .radius(3.)
                         .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
+                        .key(format!("token-bar-{i}"))
                         .hover_fill(mint(c))
-                        .frame_motion(RAIL_MOTION),
+                        .frame_motion(RAIL_SLIDE),
                 ),
         );
     }
@@ -161,22 +163,67 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
 pub(super) const TOKEN_HEIGHT: f32 = 72.;
 
 pub(super) fn token_summary(s: &State, c: &Colors) -> El {
-    let panel = col().key("sidebar-tokens").w_full().h(TOKEN_HEIGHT).px(9.).py(6.).gap(4.);
+    let compact = s.insights.home();
+    const CONTROLS_HEIGHT: f32 = 45.;
+    // Reveal the controls from above, keeping the gap to the moving total constant.
+    let controls = col().key("usage-controls").w_full().h(if compact { 0. } else { CONTROLS_HEIGHT })
+        .frame_motion(RAIL_SLIDE).clip_rounded(0.)
+        .child(usage_header(c).offset(0., if compact { -CONTROLS_HEIGHT } else { 0. }).offset_motion(RAIL_SLIDE));
+    let panel = col().key("sidebar-tokens").w_full()
+        .h(if compact { TOKEN_HEIGHT } else { TOKEN_HEIGHT + 18. + CONTROLS_HEIGHT })
+        .px(9.).py(6.).clip_rounded(0.).frame_motion(RAIL_SLIDE)
+        .child(if compact { controls.inert().a11y_hidden() } else { controls });
     let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
         return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
             "Token usage unavailable"
         } else { "Loading token usage…" }, META, c.muted));
     };
-    let [_, range, _] = &data.ranges;
-    let header = row().w_full().gap(3.).items_center()
+    let index = if compact { 1 } else { s.insights.range };
+    let range = &data.ranges[index];
+    let header = row().key("token-total").mb(4.).frame_motion(RAIL_SLIDE).w_full().gap(3.).items_center()
         .child(label(&count(range.tokens), NAV, c.text))
         .child(label("tokens", META, c.secondary))
         .child(el().grow(1.))
-        .child(label("28 days", META, c.muted));
-    panel.child(header).child(token_chart(range, c, true)
-        .role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
-        .label("Open token usage")
-        .on_press(|s: &mut State| s.insights.open_usage(&mut s.surfaces)))
+        .child(label(RANGES[index], META, c.muted));
+    let chart = token_chart(range, c, compact).key("token-chart").frame_motion(RAIL_SLIDE);
+    panel.child(header).child(if compact {
+        chart.role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
+            .label("Open token usage")
+            .on_press(|s: &mut State| s.insights.open_usage(&mut s.surfaces))
+    } else { chart })
+}
+
+const RANGES: [&str; 3] = ["7 days", "28 days", "Lifetime"];
+
+fn usage_header(c: &Colors) -> El {
+    row()
+        .w_full()
+        .items_center()
+        .pb(9.)
+        .child(
+            utility("usage-back", "Back to activity", c)
+                .px(9.)
+                .gap(8.)
+                .cursor(Cursor::Pointer)
+                .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
+                .child(label("AI usage", NAV, c.text))
+                .on_press(|s: &mut State| {
+                    s.surfaces.cancel_redeem_credit();
+                    s.insights.panel = Panel::Home;
+                }),
+        )
+        .child(el().grow(1.))
+        .child(
+            utility("usage-refresh", "Refresh usage", c)
+                .px(8.)
+                .gap(4.)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| {
+                    s.insights.next = 0.;
+                    s.surfaces.load_rail_limits(true);
+                })
+                .child(glyph(&crate::hugeicons::REFRESH, 15., c.secondary)),
+        )
 }
 
 fn heatmap(data: &Usage, c: &Colors, wide: bool) -> El {
@@ -211,39 +258,11 @@ fn usage_state(s: &State, c: &Colors) -> El {
 }
 
 pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
-    let header = row()
-        .w_full()
-        .items_center()
-        .pb(9.)
-        .child(
-            utility("usage-back", "Back to activity", c)
-                .px(9.)
-                .gap(8.)
-                .cursor(Cursor::Pointer)
-                .child(rail_mark(glyph(&crate::hugeicons::ARROW_LEFT, 16., c.secondary)))
-                .child(label("AI usage", NAV, c.text))
-                .on_press(|s: &mut State| {
-                    s.surfaces.cancel_redeem_credit();
-                    s.insights.panel = Panel::Home;
-                }),
-        )
-        .child(el().grow(1.))
-        .child(
-            utility("usage-refresh", "Refresh usage", c)
-                .px(8.)
-                .gap(4.)
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut State| {
-                    s.insights.next = 0.;
-                    s.surfaces.load_rail_limits(true);
-                })
-                .child(glyph(&crate::hugeicons::REFRESH, 15., c.secondary)),
-        );
-    let panel = col().w_full().grow(1.).min_h(0.).child(header);
+    let panel = col().w_full().grow(1.).min_h(0.);
     let loading = (s.insights.data.is_none() && !s.insights.failed)
         || (s.surfaces.usage.is_none() && s.surfaces.usage_load.is_pending())
         || (s.surfaces.providers_data.is_none() && s.surfaces.providers_load.is_pending());
-    if loading {
+    if loading && !s.insights.data.as_ref().is_some_and(|d| d.readable) {
         let mut placeholder = col().w_full().gap(10.);
         for height in [104., 258., 156.] {
             placeholder = placeholder.child(el().w_full().h(height).radius(12.).fill(c.text.alpha(0.045)));
@@ -252,8 +271,6 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     }
     let mut body = col()
         .key("usage-content")
-        .transition(rune::Transition::offset(0., 5.).combined(rune::Transition::opacity()))
-        .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .w_full()
         .min_h(0.)
         .grow(1.)
@@ -276,7 +293,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
         return panel.child(body.child(usage_state(s, c)));
     };
     let mut ranges = row().w_full().padding(3.);
-    for (i, name) in ["7 days", "28 days", "Lifetime"].into_iter().enumerate() {
+    for (i, name) in RANGES.into_iter().enumerate() {
         let button = el()
             .key(format!("usage-range-{i}"))
             .w(0.)
@@ -296,11 +313,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     let range = &d.ranges[s.insights.range];
     let wide = width >= 360.;
     let mut summary = col().w_full().padding(11.).gap(if wide { 9. } else { 7. })
-        .child(well(ranges, c, 9.))
-        .child(row().w_full().items_center().gap(7.)
-            .child(label(&count(range.tokens), TextStyle::new(23., 500.).lh(28.), c.text))
-            .child(label("tokens", META, c.secondary)))
-        .child(token_chart(range, c, !wide));
+        .child(well(ranges, c, 9.));
     if let (Some(first), Some(last)) = (range.trend.first(), range.trend.last()) {
         summary = summary.child(row().w_full().items_center()
             .child(label(&first.day, BADGE, c.muted))
@@ -356,4 +369,83 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
         body = body.child(label(if d.refreshing { "Updating…" } else { "Partial usage data" }, META, c.waiting));
     }
     panel.child(body)
+}
+
+#[test]
+fn sidebar_usage_slides_from_chart_and_back() {
+    use crate::tests::{find, press, settle, state};
+    use rune::{Env, Runtime};
+    let mut s = state("http://127.0.0.1:1", false);
+    let range = |n| Range {
+        tokens: 123456,
+        models: vec![Model { model: "Test".into(), provider: "codex".into(), tokens: 123456 }],
+        trend: (1..=n).map(|i| Period {
+            day: format!("2026-12-{i:02}"), until: format!("2026-12-{i:02}"), tokens: i * 13 % 31,
+        }).collect(),
+    };
+    s.insights.data = Some(Usage {
+        days: (0..147).map(|i| Day { day: i.to_string(), tokens: i * 17 % 41 }).collect(),
+        ranges: [range(7), range(28), range(28)],
+        streak: 6, best: 40, active: 57, sessions: 882, first: None,
+        readable: true, refreshing: false, partial: false,
+    });
+    let mut rt = Runtime::new(s, crate::view, (1100., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let mut output = std::env::var_os("TOT_SURFACE_SNAPSHOTS").map(|dir| {
+        let gpu = rune::Gpu::headless();
+        let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 1100, 740);
+        (std::path::PathBuf::from(dir), gpu, renderer, target)
+    });
+    let bars = |rt: &Runtime<State>| {
+        let elements = rt.elements();
+        std::array::from_fn::<_, 28, _>(|i| {
+            let key = format!("token-bar-{i}");
+            elements.iter().find(|e| e.key.as_deref() == Some(&key)).unwrap().rect
+        })
+    };
+    let compact = bars(&rt);
+    let mut previous = compact;
+    let footer = find(&rt, "usage").unwrap();
+    let home = find(&rt, "main").unwrap();
+    let [x, y, w, h] = find(&rt, "sidebar-tokens").unwrap();
+    rt.pointer_down(x + w / 2., y + h - 20.);
+    rt.pointer_up(x + w / 2., y + h - 20.);
+    rt.frame(0.);
+    for (action, key, direction) in [("open", "rail-usage", -1.), ("close", "rail-home", 1.)] {
+        if action == "close" { press(&mut rt, "usage-back"); }
+        assert!(find(&rt, key).is_some());
+        for i in 0..=18 {
+            if i > 0 { rt.frame(1. / 60.); }
+            assert_eq!(find(&rt, "usage").unwrap(), footer);
+            assert_eq!(find(&rt, "main").unwrap(), home);
+            let current = bars(&rt);
+            for (bar, last) in current.iter().zip(previous) {
+                if i == 0 {
+                    assert!((bar[1] - last[1]).abs() < 1., "{action} jumped on entry");
+                } else {
+                    assert!((bar[1] - last[1]) * direction > 0., "{action} reversed at frame {i}");
+                }
+                assert!(bar[1] >= home[1] + home[3] && bar[1] + bar[3] <= footer[1]);
+            }
+            let total = find(&rt, "token-total").unwrap();
+            let controls = find(&rt, "usage-controls").unwrap();
+            assert!(controls[1] + controls[3] <= total[1] + 1.);
+            if action == "open" && i == 9 {
+                let details = find(&rt, "usage-content").unwrap();
+                assert!(details[1] >= current[0][1] + current[0][3] && details[1] < footer[1] - 100.);
+            }
+            previous = current;
+            println!("{action} frame {i:02} {current:?}");
+            if let Some((dir, gpu, renderer, target)) = &mut output {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                rune::render::write_png(&dir.join(format!("{action}-{i:02}.png")), 1100, 740, &target.read(&gpu.device)).unwrap();
+            }
+        }
+        if action == "open" {
+            assert!(previous[0][3] > compact[0][3]);
+        } else {
+            assert_eq!(previous, compact);
+        }
+    }
 }
