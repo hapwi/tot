@@ -7871,8 +7871,9 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     s.catalog.project_bots[0].project_id = Some("tot".into());
     s.show_project_pulls("tot", "Tot", None);
     s.close_work_area();
-    s.messages = numbered_replies(0, 2);
+    s.messages = numbered_replies(0, 3);
     s.messages[0].text = "I put the pull request in the Work area so you can read the changes next to our conversation. The files are grouped by folder, with the most recent edits at the top.".into();
+    s.messages[1].text = (s.messages[0].text.clone() + " ").repeat(12);
     let mut rt = Runtime::new(s, view, (1240., 680.), Env::new(true, 1.));
     for font in APP_FONTS { rt.add_font(*font); }
     rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
@@ -7895,15 +7896,22 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
         assert_eq!(reply(&rt)[3], height, "text rewrapped before the pane moved");
         assert_eq!(find(&rt, "entry/reply-1").unwrap()[1], next_y);
         let mut frames = vec![reply(&rt)];
+        let mut clearances = Vec::new();
         for _ in 0..45 {
             rt.frame(1. / 60.);
             let [left, _, visible, _] = find(&rt, "transcript-stage").unwrap();
             let row = reply(&rt);
             assert!(row[0] + row[2] <= left + visible + 0.5, "reply crosses the panel edge");
+            let long = find(&rt, "entry/reply-1").unwrap();
+            let next = find(&rt, "entry/reply-2").unwrap();
+            clearances.push((long[2], next[1] - long[1]));
             frames.push(row);
         }
         settle(&mut rt);
         let [end, _, new_width, new_height] = reply(&rt);
+        let long = find(&rt, "entry/reply-1").unwrap();
+        assert!(clearances.iter().all(|&(w, space)| w != long[2] || space >= long[3]),
+            "the full last line must fit before the next message");
         let mut widths = vec![width];
         widths.extend(frames.iter().map(|r| r[2]));
         widths.dedup();

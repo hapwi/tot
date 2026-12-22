@@ -3671,7 +3671,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
     }
     if sliding_split {
-        rows = rows.items_start();
+        // A rewrap moves existing text, so keep the last line fully opaque
+        // while the following messages settle. Streaming keeps its usual edge outside the slide.
+        rows = rows.items_start().growth(rune::GrowthSpec {
+            spring: rune::Spring::smooth(0.16, 0.),
+            edge: rune::edge::NO_MASK,
+        });
     }
     if (in_worker && !sliding_split) || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.

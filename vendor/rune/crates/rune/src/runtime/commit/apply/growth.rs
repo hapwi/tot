@@ -182,6 +182,7 @@ impl RuntimeCore {
         let pad_top = rows.first().map_or(stack.pad_top, |&j| nodes[j].target[1] - ctop);
         stack.pad_bottom = rows.last().map_or(nodes[c].target[3] - ctop - pad_top, |&j| nodes[c].target[3] - nodes[j].target[3]);
         stack.pad_top = pad_top;
+        let unmasked = nodes[c].growth.as_ref().is_some_and(|spec| !spec.edge.clip);
         let (mut hidden_cut, mut reopened, mut held_folds) = (0.0, Vec::new(), Vec::new());
         for &j in rows {
             let id = nodes[j].id;
@@ -225,7 +226,15 @@ impl RuntimeCore {
                 // Only a width/scale rewrap may shrink an active streaming row, including
                 // when fresh text arrives in the same frame as the resize.
                 let t = if streaming && !self.commit.relayout && stack.width_hold.may_shrink(now) { h.max(g.h.min(g.target)) } else { h };
-                if stack.width_hold.defers(now) {
+                // An unclipped complete row already paints every rewrapped line.
+                // Only the gap is free for it to draw into while the next row
+                // catches up. Reserve any extra height before stepping the spring.
+                let visible_whole = unmasked && whole && glide.is_none() && g.h > 0.;
+                if visible_whole && t > g.h {
+                    let minimum = t - stack.gap.max(0.);
+                    if g.h < minimum { *g = g.restarted(minimum); }
+                }
+                if !visible_whole && stack.width_hold.defers(now) {
                     stack.pending_heights.insert(id, t);
                 } else {
                     stack.pending_heights.remove(&id);
