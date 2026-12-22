@@ -7875,6 +7875,11 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     s.catalog.project_bots[0].project_id = Some("tot".into());
     s.show_project_pulls("tot", "Tot", None);
     s.close_work_area();
+    s.review.load_for_test(json!({"pullEvents": [{
+        "key": "tot#7", "ref": {"projectId":"tot","repository":"me/tot","number":7},
+        "projectTitle":"Tot", "title":"Fix sidebar", "state":"merged",
+        "url":"https://github.com/me/tot/pull/7", "createdAt":"2026-12-08T10:00:00Z"
+    }]}), None);
     s.messages = numbered_replies(0, 3);
     s.messages[0].text = "I put the pull request in the Work area so you can read the changes next to our conversation. The files are grouped by folder, with the most recent edits at the top.".into();
     s.messages[1].text = (s.messages[0].text.clone() + " ").repeat(12);
@@ -7904,6 +7909,9 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
         for _ in 0..45 {
             rt.frame(1. / 60.);
             let [left, _, visible, _] = find(&rt, "transcript-stage").unwrap();
+            let [x, _, w, _] = find(&rt, "chat-review/tot#7").unwrap();
+            let drift = x + w / 2. - (left + visible / 2.);
+            assert!(drift.abs() <= 1., "merge badge drifted {drift}px from chat center");
             let row = reply(&rt);
             assert!(row[0] + row[2] <= left + visible + 0.5, "reply crosses the panel edge");
             let long = find(&rt, "entry/reply-1").unwrap();

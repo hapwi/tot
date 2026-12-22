@@ -3828,9 +3828,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if !merged_events.is_empty() { pr_events.sort_by_key(|(at, _)| *at); }
     }
+    // Single-line badges follow the moving column center even while prose waits to rewrap.
     let pr_row = |item: &review::PullEvent| review::chat_event(
-        item, merged_events.contains(item.url.as_str()), column, s.embedded, &c,
-    );
+        item, merged_events.contains(item.url.as_str()), resting_column, s.embedded, &c,
+    ).self_center();
     let mut pr_events = pr_events.into_iter().peekable();
     while let Some((index, message)) = entries.next() {
         if pr_events.peek().is_some()
