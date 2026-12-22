@@ -108,6 +108,10 @@ Candidate: 2.30.2
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 
+- The GitHub icon now identifies GitHub pull requests in Review and opens them on GitHub from either detail view.
+
+- On desktop, Back returns to the chat where you opened a pull request. Use the pull request icon beside Refresh to open the project's list. If you started from the list, Back still takes you there.
+
 - The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. The sidebar count sits at the right edge when idle and slides aside as work starts. When one review is waiting, hover for the PR number and title or click either count to open it directly.
 
 - The Finished count now sits immediately to the left of the sidebar chevron.

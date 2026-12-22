@@ -143,6 +143,17 @@ fn refresh<S: 'static>(
     c: &ThemeColors,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
+    toolbar_icon(key, label, &ICON_REFRESH, loading, c, on_press)
+}
+
+fn toolbar_icon<S: 'static>(
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    active: bool,
+    c: &ThemeColors,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
     el().key(key.to_owned())
         .size(26., 26.)
         .center()
@@ -154,7 +165,7 @@ fn refresh<S: 'static>(
         .focusable(true)
         .hover_fill(c.hover)
         .on_press(on_press)
-        .child(icon(&ICON_REFRESH, 13.).color(if loading { c.action } else { c.muted }))
+        .child(icon(glyph, 13.).color(if active { c.action } else { c.muted }))
 }
 
 fn pill(label: &str, fg: Color, bg: Color) -> El {
@@ -953,17 +964,29 @@ fn pull_request_detail<S: 'static>(
         .py(6.)
         .gap(6.)
         .items_center()
-        .border_sides([0., 0., 1., 0.], c.edge_soft)
-        .child(chip(
-            "pull-back",
-            "← Pull requests",
-            false,
-            c,
-            move |s: &mut S| get_mut(s).close_pull_request(tab_id),
-        ))
+        .border_sides([0., 0., 1., 0.], c.edge_soft);
+    if let Some(page) = pull.origin_chat.clone() {
+        let back = if page == crate::Page::Main { "← Tot chat" } else { "← Chat" };
+        bar = bar
+            .child(chip("pull-back", back, false, c, move |s: &mut S| {
+                get_mut(s).return_to_chat = Some(page.clone());
+            }));
+    } else {
+        bar = bar.child(chip("pull-back", "← Pull requests", false, c, move |s: &mut S| {
+            get_mut(s).close_pull_request(tab_id);
+        }));
+    }
+    bar = bar
         .children(pull.repository.as_ref().map(|repo|
             txt(repo, META, c.muted).truncate_middle().shrink().min_w(0.).help(repo.clone())))
         .child(el().grow(1.))
+        .children(pull.origin_chat.as_ref().map(|_| toolbar_icon("pull-list", "Pull requests", &ICON_PULL, false, c, move |s: &mut S| {
+            let wa = get_mut(s);
+            let Some(project) = wa.project_tab_mut(tab_id) else { return };
+            let id = project.project_id.clone();
+            let title = project.project_title.clone();
+            wa.show_pulls(&id, &title, None);
+        })))
         .child(refresh(
             "pull-refresh",
             "Refresh pull request",
@@ -978,9 +1001,10 @@ fn pull_request_detail<S: 'static>(
         .filter(|u| u.starts_with("https://"))
         .or_else(|| pull.repository.as_ref().map(|repo| format!("https://github.com/{repo}/pull/{}", pull.number)))
     {
-        bar = bar.child(chip(
+        bar = bar.child(toolbar_icon(
             "pull-github",
-            "GitHub ↗",
+            "Open on GitHub",
+            &crate::icons::GITHUB,
             false,
             c,
             move |s: &mut S| get_mut(s).request_open_url_in_browser(url.clone()),

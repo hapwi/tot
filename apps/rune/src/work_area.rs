@@ -358,6 +358,7 @@ pub struct WorkAreaState {
     pending_simulator_capture: Option<Vec<u8>>,
     /// The header's Close action; the app closes the Work area and keeps its tabs as they are.
     close_requested: bool,
+    pub(crate) return_to_chat: Option<crate::Page>,
     /// The floating main chat over the Work area.
     pub mini_chat: MiniChat,
     /// Beside the conversation on wide windows; expanded fills the panel with the mini chat over it.
@@ -716,6 +717,7 @@ impl WorkAreaState {
             last_selection: Default::default(),
             pending_simulator_capture: None,
             close_requested: false,
+            return_to_chat: None,
             mini_chat: MiniChat::default(),
             bench: Bench::default(),
             reveal: Reveal::default(),

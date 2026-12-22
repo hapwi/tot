@@ -364,7 +364,7 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     let fixture = Fixture::start();
     let (mut rt, files) = runtime(&fixture);
     let wa = &mut rt.state.wa;
-    wa.show_pulls("demo", "Demo", Some(("example/demo", 17)));
+    wa.show_pulls("demo", "Demo", Some(("example/demo", 17, crate::Page::Main)));
     let id = wa.active_tab().unwrap().id;
     assert_ne!(id, files);
     wait_for(&mut rt, "pull-tab-summary");
@@ -384,6 +384,16 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     let pull = wa.extra_mut(id).unwrap().pull.as_ref().unwrap();
     assert_eq!(pull.detail.as_ref().unwrap().summary.status, "merged");
     assert_eq!(pull.comment.text, "Draft comment");
+    click(&mut rt, "pull-back");
+    assert_eq!(rt.state.wa.return_to_chat.take(), Some(crate::Page::Main));
+    let project = crate::Page::Project("demo-bot".into());
+    rt.state.wa.show_pulls("demo", "Demo", Some(("example/demo", 17, project.clone())));
+    rt.invalidate();
+    rt.frame(0.);
+    assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
+    click(&mut rt, "pull-back");
+    assert_eq!(rt.state.wa.return_to_chat.take(), Some(project));
+    let wa = &mut rt.state.wa;
     wa.open_project("demo", "Demo");
     assert_eq!(wa.active_tab().unwrap().id, files);
 }
