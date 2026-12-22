@@ -571,11 +571,17 @@ fn worker_activity_shows_expanded_command_tool_and_thinking_details_together() {
     });
     settle(&mut rt);
 
+    let [left, _, width, _] = find(&rt, "worker-step-detail/cmd-1").unwrap();
+    let line = |value: &str| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(value)).unwrap().rect;
+    let [x, y, _, height] = line("git show 40ca853a6 --stat");
+    let [next_x, next_y, next_width, _] = line("git status -sb");
+    assert_eq!(x, next_x);
+    assert!(next_y >= y + height && next_x > left && next_x + next_width < left + width);
+
     for expected in [
         "Compare desktop and iOS activity feeds.\nVerify expanded tool and command content.",
         "{\n  \"path\": \"apps/rune/src/workspace_view/worker_activity.rs\"\n}",
         "Showing lines 1-20 of worker_activity.rs",
-        "git show 40ca853a6 --stat\ngit status -sb",
         "commit 40ca853a6\n## main",
     ] {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(expected)), "missing {expected}");

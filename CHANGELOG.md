@@ -199,6 +199,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Multiline commands and structured inputs now stay aligned inside expanded worker activity details.
+
 - Linux desktop updates reuse the verified app files and give slower launches more time to reconnect without restarting the backend a second time.
 
 - Tot can coordinate multiple projects from Main and return to each project’s existing chat. Links and names in a message no longer override the chosen destination. Follow-ups get their own delivery IDs so retries stay separate from new messages.
