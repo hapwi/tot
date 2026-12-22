@@ -238,6 +238,25 @@ fn detail_heading(base: &str, truncated: bool, redacted: bool) -> String {
     format!("{base}{suffix}")
 }
 
+fn highlighted_input(input: &str, c: &Colors) -> El {
+    // Shape each line from the card's left inset. Keep soft wrapping within the line
+    // and group the rows so a drag can still copy the command across newlines.
+    let font = COMMAND.family(geist(c.dark));
+    let mut rows = col().w_full().min_w(0.).selection_group(true);
+    let mut breaks = 1u8;
+    for line in input.lines() {
+        if line.is_empty() {
+            rows = rows.child(el().h(18.));
+            breaks = breaks.saturating_add(1);
+            continue;
+        }
+        rows = rows.child(label(line, font, c.text).w_full().min_w(0.)
+            .wrap_anywhere().selectable(true).copy_breaks(breaks, 1));
+        breaks = 1;
+    }
+    rows
+}
+
 fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
     let context = &step.context;
     let command = step.kind == WorkerActivityKind::Command;
@@ -297,7 +316,7 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
             .and_then(|content| content.input.as_deref())
             .is_some_and(|value| !value.is_empty());
         if command && !has_detail_input && let Some(text) = preview {
-            body = body.child(label(text, COMMAND.family(geist(c.dark)), c.text).wrap_anywhere().selectable(true));
+            body = body.child(highlighted_input(text, c));
         }
         if let Some(content) = &selected.content {
             if let Some(input) = content.input.as_deref().filter(|value| !value.is_empty()) {
@@ -307,9 +326,12 @@ fn step_row(s: &State, step: &WorkerActivity, width: f32, c: &Colors) -> El {
                     content.input_redacted,
                 );
                 let structured = step.kind == WorkerActivityKind::Tool && input.trim_start().starts_with(['{', '[']);
-                let font = if command || structured { COMMAND.family(geist(c.dark)) } else { COMMAND };
-                body = body.child(label(&heading, META, c.secondary))
-                    .child(label(input, font, c.text).w_full().wrap_anywhere().selectable(true));
+                let content = if command || structured {
+                    highlighted_input(input, c)
+                } else {
+                    label(input, COMMAND, c.text).w_full().wrap_anywhere().selectable(true)
+                };
+                body = body.child(label(&heading, META, c.secondary)).child(content);
             }
             let mono_output = matches!(step.kind, WorkerActivityKind::Command | WorkerActivityKind::Tool | WorkerActivityKind::File);
             if let Some(text) = content.text.as_deref().filter(|value| !value.is_empty()) {
