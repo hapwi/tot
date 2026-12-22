@@ -14,6 +14,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -1711,6 +1713,98 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       }
     }),
   );
+
+  for (const [failureClass, retryable, retry, guard] of [
+    ["transport_error", true, true],
+    ["provider_error", null, true],
+    ["permission_error", null, false],
+    ["provider_error", false, false],
+    ["usage_limit", true, false],
+    ["transport_error", true, false, "started"],
+    ["transport_error", true, false, "stopped"],
+  ] as const) {
+    it.effect(`result delivery after ${failureClass} (retryable=${retryable}, ${guard ?? "pre-start"}) retries ${retry ? "once" : "never"}`, () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const key = `retry-wake:${failureClass}:${retryable}:${guard ?? "pre-start"}`;
+        const threadId = ThreadId.make(`thread:${key}`);
+        const parentRunId = RunId.make(`run:${key}`);
+        const taskId = NodeId.make(`node:${key}`);
+        yield* seedParentWithTerminalTask({
+          threadId, projectId: ProjectId.make(`project:${key}`), runId: parentRunId,
+          rootNodeId: NodeId.make(`node:${key}-root`), taskId,
+          deliveryState: "claimed", completionWake: "always", deliveryTaskIds: [taskId], now,
+        });
+        const delivery = () => orchestrator.getThreadProjection(threadId).pipe(
+          Effect.map(p => p.runs.find(run => run.id === parentRunId)?.delegatedCompletion?.delivery),
+        );
+        for (const generation of retry ? [1, 2] : [1]) {
+          const wake = yield* delivery();
+          assert.ok(wake);
+          assert.equal(wake.generation, generation);
+          assert.deepEqual(wake.taskIds, [taskId]);
+          const runId = RunId.make(`run:${key}:${generation}`);
+          const attemptId = RunAttemptId.make(`attempt:${runId}`);
+          const failed = runEvent({
+            threadId, runId, ordinal: generation + 1, status: "failed", now,
+            providerThreadId: parentProviderThreadId(threadId), userMessageId: wake.messageId,
+          });
+          yield* sink.write({
+            commandId: reconcileCommandId(`${key}:${generation}`),
+            events: [
+              {
+                id: EventId.make(`event:${runId}:input`), type: "message.updated",
+                threadId, runId, occurredAt: now,
+                payload: {
+                  id: wake.messageId, threadId, runId, nodeId: null, role: "user", text: "Result",
+                  attachments: [], streaming: false, createdBy: "agent", creationSource: "server",
+                  createdAt: now, updatedAt: now, delegatedCompletion: { parentRunId, generation, taskIds: [taskId] },
+                },
+              },
+              { ...failed, payload: { ...failed.payload, activeAttemptId: attemptId } },
+              ...(guard === "started" ? [{
+                id: EventId.make(`event:${runId}:started`), type: "provider-turn.updated" as const,
+                threadId, runId, occurredAt: now, driver, providerInstanceId: modelSelection.instanceId,
+                payload: {
+                  id: ProviderTurnId.make(`turn:${runId}`), providerThreadId: parentProviderThreadId(threadId),
+                  runAttemptId: attemptId, nodeId: NodeId.make(`root:${runId}`), ordinal: 1,
+                  nativeTurnRef: null, status: "failed" as const, startedAt: now, completedAt: now,
+                },
+              }] : []),
+              ...(guard === "stopped" ? [{
+                id: EventId.make(`event:${runId}:stop`), type: "turn-item.updated" as const,
+                threadId, runId, occurredAt: now, providerInstanceId: modelSelection.instanceId,
+                payload: {
+                  id: TurnItemId.make(`stop:${runId}`), type: "run_interrupt_request" as const,
+                  threadId, runId, nodeId: null, providerThreadId: null, providerTurnId: null,
+                  nativeItemRef: null, parentItemId: null, ordinal: 2, status: "completed" as const,
+                  title: "Stop", message: "Stop", startedAt: now, completedAt: now, updatedAt: now,
+                },
+              }] : []),
+              {
+                id: EventId.make(`event:${runId}:failure`), type: "turn-item.updated", threadId, runId,
+                providerInstanceId: modelSelection.instanceId, occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`error:${runId}`), type: "error", threadId, runId, nodeId: null,
+                  providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+                  ordinal: 1, status: "failed", title: "Connection failed", startedAt: now,
+                  completedAt: now, updatedAt: now,
+                  failure: { class: failureClass, message: "Unavailable", code: null, retryable },
+                },
+              },
+            ],
+          });
+          yield* orchestrator.recoverDelegatedTasks;
+          const next = yield* delivery();
+          assert.equal(next?.generation ?? null, retry && generation === 1 ? 2 : null);
+          yield* orchestrator.recoverDelegatedTasks;
+          assert.deepEqual(yield* delivery(), next);
+        }
+      }),
+    );
+  }
 
   it.effect("settles only the current delivery of a parent with long delivery history", () =>
     Effect.gen(function* () {
