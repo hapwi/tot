@@ -219,6 +219,7 @@ const reads = new Set([
   "/api/profile/name",
   "/api/memory/facts",
   "/api/workbench/capabilities",
+  "/api/workbench/chat-html",
   "/api/workbench/files",
   "/api/workbench/file",
   "/api/workbench/content",
