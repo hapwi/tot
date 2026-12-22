@@ -1001,9 +1001,10 @@ fn pull_request_detail<S: 'static>(
         .filter(|u| u.starts_with("https://"))
         .or_else(|| pull.repository.as_ref().map(|repo| format!("https://github.com/{repo}/pull/{}", pull.number)))
     {
-        bar = bar.child(chip(
+        bar = bar.child(toolbar_icon(
             "pull-github",
-            "GitHub ↗",
+            "Open on GitHub",
+            &crate::icons::GITHUB,
             false,
             c,
             move |s: &mut S| get_mut(s).request_open_url_in_browser(url.clone()),
