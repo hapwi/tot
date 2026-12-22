@@ -792,8 +792,8 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
     let tone = if failed { c.error } else { crate::work_area_project::view::status_color(state, c) };
     let (status, icon) = match state {
         "merged" => ("Merged", &crate::hugeicons::GIT_MERGE),
-        "closed" => ("Closed", &crate::hugeicons::GIT_PULL_REQUEST),
-        _ if failed => ("Checks failed", &crate::hugeicons::GIT_PULL_REQUEST),
+        "closed" => ("Closed", &icons::PULL_REQUEST_CLOSED),
+        _ if failed => ("Checks failed", &icons::CHECKS_FAILED),
         "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
