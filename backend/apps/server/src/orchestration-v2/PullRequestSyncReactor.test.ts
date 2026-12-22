@@ -163,6 +163,7 @@ function makeSummary(
 }
 
 interface HarnessOptions {
+  readonly changes?: PullRequestService.PullRequestService["Service"]["changes"];
   readonly invalidate?: PullRequestService.PullRequestService["Service"]["invalidate"];
   readonly snapshot: TestShellSnapshot;
   readonly summary?: (
@@ -218,6 +219,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
 
   const layerDependencies = Layer.mergeAll(
     Layer.mock(PullRequestService.PullRequestService)({
+      changes: options.changes ?? (() => Stream.empty),
       summary,
       stack,
       invalidate: options.invalidate ?? (() => Effect.void),
@@ -570,7 +572,8 @@ describe("PullRequestSyncReactor", () => {
           assert.strictEqual(firstSweep.length, 1);
           yield* Ref.update(fixture.snapshots, (snapshot) => applySync(snapshot, firstSweep));
 
-          yield* sweepAgain(fixture, reactor);
+          // This fixture's PR was last updated more than a day ago.
+          for (let index = 0; index < 5; index++) yield* sweepAgain(fixture, reactor);
 
           assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
           assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 1);
@@ -622,6 +625,124 @@ describe("PullRequestSyncReactor", () => {
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
+  );
+
+  it.effect("one event feed refreshes both linked threads without changing their links", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const hints = yield* Queue.unbounded<void>();
+      const attached: number[] = [];
+      let merged = false;
+      let closed = false;
+      const linked = makeLink(7, { checksState: "pending" });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("one", { pullRequests: [linked] }),
+          makeThread("two", { pullRequests: [linked] }),
+          makeThread("other", { pullRequests: [makeLink(8, { state: "merged" })] }),
+        ]),
+        changes: ref => {
+          attached.push(ref.number);
+          return Stream.fromQueue(hints).pipe(Stream.ensuring(Effect.sync(() => { closed = true; })));
+        },
+        summary: ref => Effect.succeed(makeSummary(ref, merged
+          ? { state: "merged", mergedAt: NOW } : { checksState: "pending" })),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Queue.offer(hints, undefined);
+        yield* TestClock.adjust("1 second");
+        yield* reactor.drain;
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* TestClock.adjust("30 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
+        merged = true;
+        yield* Queue.offerAll(hints, [undefined, undefined, undefined]);
+        yield* TestClock.adjust("1 second");
+        yield* reactor.drain;
+        assert.deepStrictEqual(attached, [7]);
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [7]);
+        assert.deepStrictEqual(yield* Ref.get(fixture.linkCommands), []);
+        assert.sameMembers((yield* Ref.get(fixture.syncCommands))
+          .filter(command => command.snapshot.state === "merged").map(command => command.threadId),
+          [ThreadId.make("one"), ThreadId.make("two")]);
+        assert.isTrue(closed);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
+  );
+
+  it.effect("bounds active streams, polls overflow and stops following an unlinked PR", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const active = new Set<number>();
+      const links = Array.from({ length: 6 }, (_, i) => makeLink(i + 1, { checksState: "pending" }));
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([makeThread("worker", { pullRequests: links })]),
+        changes: ref => Stream.succeed(undefined).pipe(
+          Stream.tap(() => Effect.sync(() => active.add(ref.number))),
+          Stream.concat(Stream.never),
+          Stream.ensuring(Effect.sync(() => { active.delete(ref.number); })),
+        ),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* TestClock.adjust("1 second");
+        yield* reactor.drain;
+        assert.sameMembers([...active], [1, 2, 3, 4, 5]);
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [6]);
+        yield* Ref.set(fixture.snapshots, makeSnapshot([makeThread("worker", { pullRequests: links.slice(1) })]));
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.drain;
+        assert.sameMembers([...active], [2, 3, 4, 5, 6]);
+        assert.deepStrictEqual(yield* Ref.get(fixture.linkCommands), []);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
+  );
+
+  it.effect("a disconnected event feed restores fast polling for pending checks", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const disconnect = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([makeThread("one", { pullRequests: [makeLink(7, { checksState: "pending" })] })]),
+        changes: () => Stream.succeed(undefined).pipe(Stream.concat(Stream.fromEffectDrain(Deferred.await(disconnect)))),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* TestClock.adjust("1 second");
+        yield* reactor.drain;
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* Deferred.succeed(disconnect, undefined);
+        yield* TestClock.adjust("30 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [7]);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
+  );
+
+  it.effect("batches pending checks every 15 seconds and slows down quiet GitHub links", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([makeThread("one", { pullRequests: [
+          makeLink(1, { checksState: "pending" }), makeLink(2, { updatedAt: NOW }), makeLink(3, {}),
+        ] })]),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [1]);
+        yield* TestClock.adjust("45 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number).sort(), [1, 1, 1, 1, 2]);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
   );
 
   it.effect("stops asking the host once a pull request is merged", () =>
@@ -1099,7 +1220,28 @@ describe("PullRequestSyncReactor", () => {
     ),
   );
 
-  it.effect("reads open links fresh only when a run that ran a merge command ends", () =>
+  it.effect("refreshes only the pushing thread's open links before its run finishes", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("agent", { pullRequests: [makeLink(7, {})] }),
+          makeThread("other", { pullRequests: [makeLink(9, {})] }),
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* Queue.offer(fixture.domainEvents, commandRan(ThreadId.make("agent"), "/bin/zsh -lc 'git push origin topic'"));
+        yield* Queue.take(fixture.snapshotReads);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [7]);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
+  );
+
+  it.effect("reads open links fresh when a merge command completes", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));

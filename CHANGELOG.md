@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
+
 - Chat code blocks, source files, working-tree changes, pull request reviews and worker code previews use syntax colors matched to your light or dark theme. Diff markers and line numbers keep their existing styling.
 
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
@@ -107,6 +109,8 @@ Candidate: 2.30.2
 - The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
 
 ### Changed
+
+- Worker chats show their linked pull requests, including shared PRs. Chat and pending review counts update when Tot sees a change in a PR window or worker thread. Tot listens for live updates on supported GitHub accounts and falls back to polling when a connection is unavailable.
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 

@@ -426,6 +426,7 @@ export class GitHubPullRequests {
     string,
     { at: number; value: Promise<{ nameWithOwner: string; canWrite: boolean; mergeMethods: MergeMethod[] }> }
   >();
+  private readonly detailReads = new Map<string, Promise<PullRequestDetail>>();
   private listReads = new Map<string, Map<string, Promise<PullRequestList>>>();
   private store: Pick<Store, "get">;
   private run: Run;
@@ -641,11 +642,18 @@ export class GitHubPullRequests {
   async detail(projectId: string | null, value: unknown): Promise<PullRequestDetail> {
     const root = await this.checkout(projectId);
     const repo = await this.repository(root);
-    const output = await this.run(
-      ["pr", "view", String(number(value)), "--repo", repo.nameWithOwner, "--json", DETAIL_FIELDS],
+    const target = number(value);
+    const key = JSON.stringify([root, repo.nameWithOwner, target]);
+    const pending = this.detailReads.get(key);
+    if (pending) return pending;
+    const read = this.run(
+      ["pr", "view", String(target), "--repo", repo.nameWithOwner, "--json", DETAIL_FIELDS],
       root,
-    );
-    return detail(JSON.parse(output), repo);
+    ).then(output => detail(JSON.parse(output), repo)).finally(() => {
+      if (this.detailReads.get(key) === read) this.detailReads.delete(key);
+    });
+    this.detailReads.set(key, read);
+    return read;
   }
 
   async diff(projectId: string | null, value: unknown, expectedRepository?: string) {
@@ -713,6 +721,8 @@ export class GitHubPullRequests {
         break;
     }
     this.listReads.delete(root);
+    // The action must never reuse a view that started before the mutation.
+    this.detailReads.delete(JSON.stringify([root, repo.nameWithOwner, Number(target)]));
     return this.detail(projectId, target);
   }
 }

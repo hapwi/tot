@@ -21,6 +21,7 @@ import * as Context from "effect/Context";
 import * as Crypto from "@t3tools/shared/crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
@@ -32,11 +33,15 @@ import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { createdGitHubPullRequest } from "./createdGitHubPullRequest.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { isTerminalRunStatus } from "./ThreadManagementService.ts";
 
 const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
+const MAX_EVENT_FEEDS = 5;
+const QUIET_AFTER_MS = 60 * 60_000;
+const QUIET_SYNC_INTERVAL_MS = 5 * 60_000;
+const PUSH_COMMAND = /(?:^|[;&|\n'"])\s*git(?:\s+-[cC]\s+\S+)*\s+push(?:\s|$|[;&|'"])/u;
 const PULL_REQUEST_CLOSE_COMMAND = /\b(?:gh\s+pr|glab\s+mr)\s+(?:merge|close)\b/u;
 
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
@@ -163,14 +168,29 @@ export const make = Effect.gen(function* () {
   // due until the pause ends rather than failing each of them every minute.
   const pausedUntil = new Map<string, number>();
 
+  // As in T3's PullRequestWatchReactor, one scoped feed serves every thread
+  // linked to the same PR. A listener only accelerates reads, never creates links.
+  const feeds = yield* FiberMap.make<string>();
+  const connected = new Set<string>();
+  const retryFeedAt = new Map<string, number>();
+  const needsFastSync = (entries: ReadonlyArray<LinkEntry>) =>
+    entries.some(({ thread, link }) => isUnsettled(thread) && link.host === "github.com" &&
+      link.snapshot?.state === "open" && (link.snapshot.checksState === "pending" || link.watch !== undefined));
+
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if (requested.has(key) || retryStacks.has(key)) return true;
     if (entries.some((entry) => entry.link.snapshot === null)) return true;
     const active = entries.filter((entry) => isUnsettled(entry.thread));
     if (active.every((entry) => entry.link.snapshot?.state === "merged")) return false;
-    if (active.some((entry) => entry.link.snapshot?.state === "open")) return true;
     const last = lastSyncedAt.get(key);
-    return last === undefined || nowMs - last >= SLOW_SYNC_INTERVAL_MS;
+    if (last === undefined) return true;
+    const open = active.filter(({ link }) => link.snapshot?.state === "open");
+    if (!open.length) return nowMs - last >= SLOW_SYNC_INTERVAL_MS;
+    if (connected.has(key)) return nowMs - last >= QUIET_SYNC_INTERVAL_MS;
+    if (needsFastSync(open)) return nowMs - last >= 15_000;
+    const quiet = open.every(({ link }) => link.host === "github.com" &&
+      nowMs - Math.max(Date.parse(link.linkedAt), Date.parse(link.snapshot?.updatedAt ?? "")) >= QUIET_AFTER_MS);
+    return nowMs - last >= (quiet ? QUIET_SYNC_INTERVAL_MS : 60_000);
   };
 
   const logSkipped =
@@ -178,7 +198,8 @@ export const make = Effect.gen(function* () {
     <E>(cause: Cause.Cause<E>): Effect.Effect<void, E> =>
       Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.logWarning(message, fields);
 
-  const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
+  let fastWork = false;
+  const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested" | "fast") {
     const threads = yield* projections.getThreadsWithPullRequests();
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -194,6 +215,9 @@ export const make = Effect.gen(function* () {
       }
     }
 
+    const terminal = new Set<string>();
+    const pending = new Set<string>();
+    for (const key of retryFeedAt.keys()) if (!groups.has(key)) retryFeedAt.delete(key);
     for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
     for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
     for (const key of requested.keys()) if (!groups.has(key)) requested.delete(key);
@@ -271,7 +295,8 @@ export const make = Effect.gen(function* () {
         number: first.link.number,
       };
       const generation = requested.get(key);
-      if (generation !== undefined) yield* pullRequests.invalidate({ reference: ref });
+      // Pending checks must not keep hitting the same minute-long persisted summary.
+      if (generation !== undefined || needsFastSync(entries)) yield* pullRequests.invalidate({ reference: ref });
       const summary = yield* pullRequests.summary(ref, { recoverTransientFailure: false });
       const fields = snapshotFieldsOf(summary);
       const needsStack =
@@ -314,6 +339,8 @@ export const make = Effect.gen(function* () {
         retryStacks.delete(key);
       }
       // The host answered, so the cadence clock ticks even if a dispatch below is rejected.
+      if (fields.state !== "open") terminal.add(key);
+      else if (ref.host === "github.com" && fields.checksState === "pending") pending.add(key);
       lastSyncedAt.set(key, nowMs);
       // A refresh requested while the host read was in flight belongs to the next sweep.
       if (requested.get(key) === generation) requested.delete(key);
@@ -352,7 +379,8 @@ export const make = Effect.gen(function* () {
     yield* Effect.forEach(
       groups,
       ([key, entries]) => {
-        if (!((scope === "all" || requested.has(key)) && isDue(key, entries, nowMs))) {
+        if (scope === "fast" && !needsFastSync(entries)) return Effect.void;
+        if (!((scope !== "requested" || requested.has(key)) && isDue(key, entries, nowMs))) {
           return Effect.void;
         }
         const first = entries[0]!;
@@ -371,19 +399,54 @@ export const make = Effect.gen(function* () {
       // GitHub answers them in one request rather than one `gh pr view` apiece.
       { concurrency: 25, discard: true },
     );
+    // Keep scarce account slots for watches, running checks and recent work.
+    // Older and excess links continue on the ordinary polling schedule.
+    const candidates = [...groups].flatMap(([key, entries]) => {
+      if (terminal.has(key)) return [];
+      const active = entries.filter(({ thread, link }) => isUnsettled(thread) &&
+        link.host === "github.com" && (link.snapshot === null || link.snapshot.state === "open"));
+      const first = active[0];
+      if (!first) return [];
+      const recent = Math.max(...active.map(({ link }) => Math.max(
+        Date.parse(link.linkedAt), Date.parse(link.snapshot?.updatedAt ?? "") || 0,
+      )));
+      const priority = active.some(({ link }) => link.watch) ? 2 : pending.has(key) || needsFastSync(active) ? 1 : 0;
+      if (!priority && nowMs - recent >= QUIET_AFTER_MS) return [];
+      return [{ key, first, priority, recent }];
+    }).sort((a, b) => b.priority - a.priority || b.recent - a.recent).slice(0, MAX_EVENT_FEEDS);
+    const wanted = new Set(candidates.map(candidate => candidate.key));
+    for (const [key] of Array.from(feeds)) {
+      if (!wanted.has(key)) yield* FiberMap.remove(feeds, key);
+    }
+    for (const { key, first } of candidates) {
+      if ((retryFeedAt.get(key) ?? 0) > nowMs || (yield* FiberMap.has(feeds, key))) continue;
+      const { host, repository, number } = first.link;
+      const ref = { projectId: first.thread.projectId, host, repository, number };
+      retryFeedAt.set(key, nowMs + 60_000);
+      yield* FiberMap.run(feeds, key)(pullRequests.changes(ref).pipe(
+        Stream.tap(() => Effect.sync(() => connected.add(key))),
+        Stream.debounce("300 millis"),
+        Stream.runForEach(() => requestSync(ref)),
+        Effect.catchCause(logSkipped("pull request events unavailable", { key })),
+        Effect.ensuring(Effect.sync(() => {
+          if (connected.delete(key)) fastWork = true;
+        })),
+      ));
+    }
+    fastWork = [...groups].some(([key, entries]) =>
+      !connected.has(key) && !terminal.has(key) && (pending.has(key) || needsFastSync(entries)));
     for (const [reason, { count, key }] of skips) {
       yield* Effect.logWarning("pull request sync skipped", { count, key, reason });
     }
   });
 
-  const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>
+  const worker = yield* makeDrainableWorker((scope: "all" | "requested" | "fast") =>
     Effect.suspend(() => {
       if (scope === "requested") requestedSweepQueued = false;
       return sweep(scope);
     }).pipe(Effect.catchCause(logSkipped("pull request sync sweep failed", {}))),
   );
 
-  const closeCommandThreads = new Set<ThreadId>();
   const refreshOpenLinks = (threadId: ThreadId) =>
     projections.getThreadsWithPullRequests(threadId).pipe(
       Effect.flatMap((threads) =>
@@ -426,33 +489,45 @@ export const make = Effect.gen(function* () {
               requestSync,
               { discard: true },
             );
-          // An agent can merge or close its pull request from a shell (`gh pr merge`), which
-          // sends no merge notification. When a run that ran such a command ends, read the
-          // thread's open links fresh, so settlement does not wait for the next sweep and the
-          // cached summary. Other runs add no host reads.
-          case "turn-item.updated":
-            if (
-              event.payload.type === "command_execution" &&
-              PULL_REQUEST_CLOSE_COMMAND.test(event.payload.input)
-            ) {
-              closeCommandThreads.add(event.threadId);
+          // A CLI mutation does not send the API's state-change event. Refresh
+          // at command completion, even when the worker keeps running afterwards.
+          case "turn-item.updated": {
+            const item = event.payload;
+            if (item.type !== "command_execution" || item.status !== "completed" ||
+                (item.exitCode ?? 0) !== 0 || item.outputIndicatesFailure) return Effect.void;
+            const created = createdGitHubPullRequest(item);
+            if (!created) {
+              return PUSH_COMMAND.test(item.input) || PULL_REQUEST_CLOSE_COMMAND.test(item.input)
+                ? refreshOpenLinks(event.threadId)
+                : Effect.void;
             }
-            return Effect.void;
-          case "run.updated":
-            return isTerminalRunStatus(event.payload.status) &&
-              closeCommandThreads.delete(event.threadId)
-              ? refreshOpenLinks(event.threadId)
-              : Effect.void;
+            // Replaying a completed command must not undo a later explicit unlink.
+            return engine.dispatch({
+              type: "thread.pull-request.link",
+              commandId: CommandId.make(
+                `server:pr-created-link:${event.threadId}:${event.payload.id}:${threadPullRequestKeyOf(created)}`,
+              ),
+              threadId: event.threadId,
+              ...created,
+              source: "created",
+            }).pipe(
+              Effect.asVoid,
+              Effect.catchCause(logSkipped("linking a GitHub pull request after creation failed", {})),
+            );
+          }
           default:
             return Effect.void;
         }
       }).pipe(Effect.catchCause(logSkipped("pull request sync event stream failed", {}))),
     );
+    let tick = 0;
     yield* forkParked(
       Effect.gen(function* () {
-        yield* worker.enqueue("all");
+        const full = tick++ % 4 === 0;
+        if (!full && !fastWork) return;
+        yield* worker.enqueue(full ? "all" : "fast");
         yield* worker.drain;
-      }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      }).pipe(Effect.repeat(Schedule.spaced("15 seconds")), Effect.asVoid),
     );
   });
 

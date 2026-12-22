@@ -179,6 +179,7 @@ export class PullRequestService extends Context.Service<
       input: PullRequestRef,
       operation: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | PullRequestError, R>;
+    readonly changes: (input: PullRequestRef) => Stream.Stream<void>;
     readonly summary: (
       input: PullRequestRef,
       options?: { readonly recoverTransientFailure?: boolean },
@@ -487,6 +488,7 @@ function withRateLimitBackoff(
     ...(api.withVerifiedCredential === undefined
       ? {}
       : { withVerifiedCredential: api.withVerifiedCredential }),
+    ...(api.changeRequestEvents === undefined ? {} : { changeRequestEvents: api.changeRequestEvents }),
     listChangeRequests: wrap("listChangeRequests", api.listChangeRequests),
     ...(api.listChangeRequestsAcross === undefined
       ? {}
@@ -3411,6 +3413,13 @@ export const make = Effect.gen(function* () {
       Effect.forEach(input.refs, (ref) => canonicalRef(ref).pipe(Effect.option)).pipe(
         Effect.flatMap((refs) => listStats({ ...input, refs: refs.flatMap(Option.toArray) })),
       ),
+    changes: input => Stream.unwrap(requireProject(input).pipe(
+      Effect.map(project => project.api.changeRequestEvents?.({
+        cwd: project.project.workspaceRoot, repository: project.repository,
+        host: project.host, number: input.number,
+      }) ?? Stream.empty),
+      Effect.orElseSucceed(() => Stream.empty),
+    )),
     summary: credentialCached(summary),
     stack: credentialCached(stack),
     subscribeMerges: PubSub.subscribe(mergedPullRequests).pipe(

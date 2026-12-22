@@ -90,6 +90,18 @@ Managed closeout retains local edits, untracked files, and ignored files, includ
 Automatic closeout removes an owned remote branch only after native local cleanup and exact merge verification. Successful local removal is persisted before remote deletion, so a failed remote operation retries without removing the checkout again. A separate user-directed `tot_cleanup` call can still set `cleanupRemoteBranch` on its exact target with explicit authorization. It verifies the GitHub origin, live default branch, exact merged same-repository PR, absence of open dependent PRs and local bindings, and unchanged remote head. The push uses an expected-head lease. A failed or changed precondition retains the remote ref. Stops and holds remain authoritative. Do not use lifecycle `close-out` for routine completion because that action deletes selected task history.
 
 
+## GitHub pull requests
+
+Sign in with `gh auth login` on the computer running the Tot host. If `gh auth status` already shows an active account with access to the project, no additional sign-in is needed. Paired devices use the host's connection. No webhook, public endpoint or hosted relay is required.
+
+The project PR window uses the host's GitHub CLI directly. Linked thread updates use the built-in GitHub provider, which defaults to that CLI login. A saved provider token, an environment token (`GH_TOKEN` or `GITHUB_TOKEN`), or an explicitly selected account can override the default. If views disagree about access, check which account the host uses.
+
+When the account supports GitHub's event subscription preview, Tot connects directly to GitHub for up to five active linked PRs on github.com. For GitHub CLI logins, Tot uses `gh api` to manage the subscription and `gh event listen` to receive events. Watched PRs and pending CI take priority. Threads sharing a PR share one connection. Notifications about pushes, reviews, state changes, conflicts and completed check suites trigger a fresh read of the linked PR. Notifications cannot create, remove or reassign links.
+
+Tot reads again on connection and checks connected links every five minutes to catch missed changes. Unsupported accounts, dropped connections and links outside the limit use polling automatically.
+
+A visible PR window refreshes every 15 seconds until merge. Successful worker pushes, merges and closes trigger a refresh of that thread's open links. When polling, the host batches linked GitHub reads and aims to refresh pending CI and watched PRs every 15 seconds, other recent open links every minute, and quiet open links every five minutes after an hour of inactivity. Closed links are checked every 15 minutes for reopens. Merged links stop scheduled checks. Network delays and GitHub limits can extend those intervals.
+
 ## Production deployment updates
 
 For registered projects with a GitHub remote, the Tot host checks GitHub deployment history on startup, after reconnecting, and every five minutes. The first check establishes a quiet baseline. Subsequent checks use the saved position to recover production deployment outcomes recorded while the host was away. The host needs read access to the repository through its GitHub CLI account.

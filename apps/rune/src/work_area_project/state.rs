@@ -350,7 +350,8 @@ impl WorkAreaState {
         for id in [inset, work].into_iter().flatten() {
             let Some(extra) = self.extra_mut(id) else { continue };
             let (loading, due, detail) = match &extra.pull {
-                Some(pull) if pull.busy.is_some() => continue,
+                Some(pull) if pull.busy.is_some() ||
+                    pull.detail.as_ref().is_some_and(|detail| detail.summary.status == "merged") => continue,
                 Some(pull) => (pull.loading, pull.next_refresh, true),
                 None => (extra.pulls.loading, extra.pulls.next_refresh, false),
             };

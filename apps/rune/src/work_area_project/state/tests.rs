@@ -389,6 +389,8 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     let pull = wa.extra_mut(id).unwrap().pull.as_ref().unwrap();
     assert_eq!(pull.detail.as_ref().unwrap().summary.status, "merged");
     assert_eq!(pull.comment.text, "Draft comment");
+    wa.refresh_visible_pulls(false, true, Instant::now() + PULL_REFRESH);
+    assert!(!wa.extra_mut(id).unwrap().pull.as_ref().unwrap().loading);
     click(&mut rt, "pull-back");
     assert_eq!(rt.state.wa.return_to_chat.take(), Some(crate::Page::Main));
     let project = crate::Page::Project("demo-bot".into());
