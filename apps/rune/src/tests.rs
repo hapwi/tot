@@ -7878,10 +7878,15 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
         pane.path
     };
     let path = chat_path(&rt);
+    let reply_x = |rt: &Runtime<State>| find(rt, "entry/reply-44").unwrap()[0];
     for _ in 0..2 {
+        let start = reply_x(&rt);
         press(&mut rt, "work-area");
         rt.frame(1. / 60.);
         assert_eq!(chat_path(&rt), path);
+        let moving = reply_x(&rt);
         settle(&mut rt);
+        let end = reply_x(&rt);
+        assert!(start.min(end) < moving && moving < start.max(end), "reply snapped: {start} → {moving} → {end}");
     }
 }

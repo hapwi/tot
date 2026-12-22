@@ -3648,7 +3648,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // opening one lands its rows at full height at once instead of growing them in.
     let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
         .growth(rune::GrowthSpec::default());
-    if in_worker || s.transcript_opening.is_some() {
+    let sliding_split = work_lingering && bench.split();
+    if (in_worker && !sliding_split) || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
         rows = rows.instant_changes();
@@ -4162,7 +4163,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         previous_speaker = Some(speaker_group);
         previous_project_reply = project_reply;
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
-        transcript = transcript.child(if mine || message.role == "assistant" { item.arrives_whole().instant_changes() } else { item.arrives_whole() });
+        let item = item.arrives_whole();
+        transcript = transcript.child(if sliding_split {
+            // Growth rows normally snap their contents. Follow the changing column
+            // width too, so right-aligned bubbles travel with the left edge.
+            item.animate_layout()
+        } else if mine || message.role == "assistant" {
+            item.instant_changes()
+        } else {
+            item
+        });
         rendered_entries += 1;
         if main && mine && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
             transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
