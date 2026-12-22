@@ -8046,25 +8046,19 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     let reply = |rt: &Runtime<State>| find(rt, "entry/reply-0").unwrap();
     for _ in 0..2 {
         let [start, _, width, height] = reply(&rt);
-        let next_y = find(&rt, "entry/reply-1").unwrap()[1];
         press(&mut rt, "work-area");
         rt.frame(1. / 60.);
         assert_eq!(chat_path(&rt), path);
-        assert_eq!(reply(&rt)[3], height, "text rewrapped before the pane moved");
-        assert_eq!(find(&rt, "entry/reply-1").unwrap()[1], next_y);
         let mut frames = vec![reply(&rt)];
         let mut clearances = Vec::new();
         for _ in 0..45 {
             rt.frame(1. / 60.);
-            let [left, _, visible, _] = find(&rt, "transcript-stage").unwrap();
-            let [x, _, w, _] = find(&rt, "chat-review/tot#7").unwrap();
-            let drift = x + w / 2. - (left + visible / 2.);
-            assert!(drift.abs() <= 1., "merge badge drifted {drift}px from chat center");
             let row = reply(&rt);
-            assert!(row[0] + row[2] <= left + visible + 0.5, "reply crosses the panel edge");
+            let [x, _, w, _] = find(&rt, "chat-review/tot#7").unwrap();
+            assert!((x + w / 2. - row[0] - row[2] / 2.).abs() <= 1., "merge badge detached from column");
             let long = find(&rt, "entry/reply-1").unwrap();
             let next = find(&rt, "entry/reply-2").unwrap();
-            let right = left + (visible + rt.state.message_bounds.get()[2]) / 2.;
+            let right = row[0] + row[2];
             assert!((next[0] + next[2] - right).abs() <= 1., "sent row detached from column at {next:?}, expected {right}");
             clearances.push((long[2], next[1] - long[1]));
             frames.push(row);
@@ -8079,7 +8073,7 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
         widths.dedup();
         assert_eq!(widths, [width, new_width], "each toggle should rewrap once");
         assert!((height - new_height).abs() > 10., "fixture must wrap to another line");
-        assert!(frames.iter().any(|&[_, _, _, h]| height.min(new_height) < h && h < height.max(new_height)));
+        assert!(frames.iter().all(|r| r[2] == new_width && r[3] == new_height), "expected {new_width} × {new_height} from first frame, got {frames:?}");
         assert!(frames.iter().any(|&[x, ..]| start.min(end) < x && x < start.max(end)));
         assert!(frames.iter().all(|&[x, ..]| (start.min(end) - 1. ..=start.max(end) + 1.).contains(&x)),
             "message jumped outside its travel as the slide settled");
