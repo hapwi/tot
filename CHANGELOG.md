@@ -113,6 +113,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Tot reuses compiled host code on repeat launches and avoids rebuilding unchanged chat pages. Large task histories, worker lookups, project briefs and Git worktree lists load faster. Collapsed worker activity uses fewer allocations during scrolling.
+
 - The sidebar’s 28-day token graph slides up as usage details appear below it. Returning to activity reverses the motion.
 
 - In the desktop sidebar, opening Projects closes Finished and temporarily covers running work. Collapse Projects to see running work again.

@@ -687,3 +687,16 @@ test("a merged request shows its own project bot cleanup across follow-ups witho
     { outcome: "removed", reason: "Verified", target: { projectId: "app" } });
   assert.equal(task(store, "login").label, "Merged");
 });
+
+test("a summary leaves its caller's transaction open and respects rollback", (t) => {
+  const { store } = fixture(t);
+  const before = workSummary(store, [], now, true);
+  assert.equal(store.db.isTransaction, false);
+  assert.throws(() => store.transaction(() => {
+    store.set("task-name:login", { title: "Temporary", request: "login", attempts: 1, triedAt: new Date(now).toISOString() });
+    workSummary(store, [], now, true);
+    assert.equal(store.db.isTransaction, true);
+    throw new Error("rollback");
+  }), /rollback/);
+  assert.deepEqual(workSummary(store, [], now, true), before);
+});

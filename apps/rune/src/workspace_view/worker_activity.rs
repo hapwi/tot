@@ -64,8 +64,10 @@ pub(super) fn group(
 ) -> El {
     let key = format!("{}{entry}", super::WORKER_ACTIVITY_DISCLOSURE_PREFIX);
     let live_key = format!("{key}-live");
-    let ids: Vec<_> = steps.iter().map(|step| step.id.clone()).collect();
-    let open = s.expanded_messages.contains(&key) || s.worker_log.has_open_detail_in(&ids);
+    let open = s.expanded_messages.contains(&key)
+        || steps.iter().any(|step| s.worker_log.detail(&step.id).is_some());
+    // Only the close action needs owned ids. Collapsed groups render on every scroll.
+    let ids: Vec<_> = if open { steps.iter().map(|step| step.id.clone()).collect() } else { Vec::new() };
     let active = steps.iter().rev().find(|step| step.active);
     let failed = steps.iter().filter(|step| step.status == "Failed").count();
     let stopped = steps.iter().filter(|step| step.status == "Stopped").count();

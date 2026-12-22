@@ -1796,12 +1796,13 @@ export class PersonaThreads {
       const workers = new Map<string, LiveProjectWorker>();
       const hadBots = this.liveProjectBotPhases.size;
       this.liveProjectBotPhases.clear();
+      const providers = this.main.store.get("discovery")?.providers ?? [];
       for (const thread of item.snapshot.threads) {
         observeBot(thread);
         observeBrowser(thread);
-        const state = workspaceWorkerState(this.main.store, thread);
+        const state = workspaceWorkerState(this.main.store, thread, providers);
         if (state) this.workspaceWorkers.set(thread.id, state);
-        const settled = settledWorkerShell(thread, this.main.store, state?.run);
+        const settled = settledWorkerShell(thread, this.main.store, state?.run, providers);
         if (settled) this.settledWorkerShells.set(thread.id, settled);
         const worker = this.liveProjectWorker(thread, state, ownerOf);
         if (worker) workers.set(worker.threadId, worker);
