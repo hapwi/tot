@@ -96,7 +96,11 @@ Sign in with `gh auth login` on the computer running the Tot host. If `gh auth s
 
 The project PR window uses the host's GitHub CLI directly. Linked thread updates use the built-in GitHub provider, which defaults to that CLI login. A saved provider token, an environment token (`GH_TOKEN` or `GITHUB_TOKEN`), or an explicitly selected account can override the default. If views disagree about access, check which account the host uses.
 
-A visible PR window refreshes every 15 seconds until merge. Successful worker pushes, merges and closes trigger a refresh of that thread's open links. The host batches linked GitHub reads and aims to refresh pending CI and watched PRs every 15 seconds, other recent open links every minute, and quiet open links every five minutes after an hour of inactivity. Closed links are checked every 15 minutes for reopens. Merged links stop scheduled checks. Network delays and GitHub limits can extend those intervals.
+When the account supports GitHub's event subscription preview, Tot connects directly to GitHub for up to five active linked PRs on github.com. Watched PRs and pending CI take priority. Threads sharing a PR share one connection. Notifications about pushes, reviews, state changes, conflicts and completed check suites trigger a fresh read of the linked PR. Notifications cannot create, remove or reassign links.
+
+Tot reads again on connection and checks connected links every five minutes to catch missed changes. Unsupported accounts, dropped connections and links outside the limit use polling automatically.
+
+A visible PR window refreshes every 15 seconds until merge. Successful worker pushes, merges and closes trigger a refresh of that thread's open links. When polling, the host batches linked GitHub reads and aims to refresh pending CI and watched PRs every 15 seconds, other recent open links every minute, and quiet open links every five minutes after an hour of inactivity. Closed links are checked every 15 minutes for reopens. Merged links stop scheduled checks. Network delays and GitHub limits can extend those intervals.
 
 ## Production deployment updates
 

@@ -1,3 +1,4 @@
+import type * as Stream from "effect/Stream";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type {
@@ -339,6 +340,10 @@ export interface PullRequestProviderApi {
     Omit<PullRequestPreview, "projectId" | "repository">,
     PullRequestProviderError
   >;
+
+  readonly changeRequestEvents?: (
+    input: ProviderRepositoryRef & { readonly number: number },
+  ) => Stream.Stream<void>;
 
   readonly getChangeRequestSummary?: (
     input: ProviderRepositoryRef & { readonly number: number },

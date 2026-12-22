@@ -42,6 +42,7 @@ import {
   type PullRequestPreview,
 } from "@t3tools/contracts";
 
+import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -467,6 +468,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestWatchFingerprint | null, GitHubPullRequestApiError>;
 
+    readonly pullRequestEvents: Effect.Success<typeof GitHubPullRequestEvents.make>;
     readonly revalidateChecks: Effect.Success<typeof makeChecksRevalidator>;
 
     readonly getPullRequestDetail: (input: {
@@ -1650,6 +1652,7 @@ export const make = Effect.gen(function* () {
   }).pipe(RequestResolver.batchN(FILES_VIEWED_PER_REQUEST));
 
   return GitHubPullRequestApi.of({
+    pullRequestEvents: yield* GitHubPullRequestEvents.make,
     withVerifiedCredential,
     revalidateChecks,
     getRoutingIdentity,
