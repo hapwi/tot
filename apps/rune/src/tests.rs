@@ -4627,6 +4627,53 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
 }
 
 #[test]
+fn mini_composer_keeps_recipient_and_annotation_together() {
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture), false);
+    s.next_read = f64::MAX;
+    s.catalog = serde_json::from_value(json!({
+        "projectBots": [{"id":"project-bot-1","name":"Taylor-0001","projectId":"taylor"}]
+    })).unwrap();
+    s.composer_commands.selected = workspace_view::composer_commands::Recipient::lookup(&s.catalog, "project-bot-1");
+    s.editor = TextEdit::new("Can you fix these two issues?");
+    let image = rune::clipboard::ClipboardImage::from_rgba(1, 1, &[239, 107, 0, 255]).unwrap();
+    for comment in ["Shrink the video", "Tighten the header"] {
+        s.attachments.add_annotation(Page::Main, image.png().to_vec(), comment, &s.host, None);
+    }
+    let mut rt = Runtime::new(s, view, (1400., 820.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    pump(&mut rt, "annotations", |s| s.attachments.all_ready(&Page::Main));
+    let first = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    let draft = rt.state.composed_text().into_owned();
+    rt.key(chord('e'));
+    settle(&mut rt);
+    let mut expand = chord('b');
+    expand.mods.shift = true;
+    rt.key(expand);
+    settle(&mut rt);
+    press(&mut rt, "work-area-mini-chat-toggle");
+    for minimized in [false, true] {
+        if minimized { press(&mut rt, "mini-chat-size"); }
+        settle(&mut rt);
+        assert_eq!(find(&rt, "transcript").is_none(), minimized);
+        let [x, y, w, h] = find(&rt, "composer").unwrap();
+        for key in ["composer-recipient", &format!("draft-attachment/{first}"), "message", "send-button"] {
+            let [left, top, width, height] = find(&rt, key).unwrap();
+            assert!(left >= x && top >= y && left + width <= x + w && top + height <= y + h, "{key}");
+        }
+        assert_eq!(rt.state.composed_text(), draft);
+    }
+    press(&mut rt, &format!("remove-attachment/{first}"));
+    settle(&mut rt);
+    assert_eq!(rt.state.composed_text(), "Can you fix these two issues?\n\nAttachment 1 (Annotation.png): Tighten the header");
+    press(&mut rt, "composer-recipient-clear");
+    assert!(rt.state.composer_commands.selected.is_none());
+    assert_eq!(rt.state.editor.text, "Can you fix these two issues?");
+}
+
+#[test]
 fn annotation_png_and_comment_are_sent_once_with_the_draft() {
     let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
     let mut s = state(&serve_attachment_host(fixture.clone()), false);

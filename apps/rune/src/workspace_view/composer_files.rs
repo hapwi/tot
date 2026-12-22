@@ -196,15 +196,20 @@ pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
     let recipient = super::composer_commands::recipient(s).filter(|_| !s.show_groups);
     if entries.is_empty() && recipient.is_none() { return None; }
     let limit = (width - 2. * DRAFT_INSET).max(1.);
+    // Fit the recipient and one caption together even in the floating chat.
+    let paired = recipient.is_some() && entries.iter().any(|item| item.comment.is_some());
+    let recipient_width = if paired { (limit - DRAFT_GAP - 184.).clamp(148., 176.) } else { 176. };
     let mut strip_width = (entries.len() + usize::from(recipient.is_some()) - 1) as f32 * DRAFT_GAP;
     let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
         .role("list").label("Draft attachments");
     if let Some(to) = recipient {
-        let width = limit.min(176.);
+        let width = limit.min(recipient_width);
+        let small = width < 176.;
         strip_width += width;
         chips = chips.child(draft_frame("composer-recipient".into(), c)
-            .size(width, DRAFT_TILE).pl(8.).role("listitem").label(format!("To {}", to.name))
-            .child(super::recipient_mark(s, to, 28., c))
+            .size(width, DRAFT_TILE).pl(if small { 6. } else { 8. }).gap(if small { 4. } else { 8. })
+            .role("listitem").label(format!("To {}", to.name))
+            .child(super::recipient_mark(s, to, if small { 22. } else { 28. }, c))
             .child(names(&to.name, if to.project { "Project bot" } else { "Persona" }.into(), c.muted, c).grow(1.))
             .child(small_button("composer-recipient-clear".into(), format!("Remove {} as recipient", to.name), c)
                 .child(icon(&REMOVE, 12.).color(c.secondary))
@@ -215,7 +220,9 @@ pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
     }
     for item in entries {
         let card_width = limit.min(if item.comment.is_some() {
-            240.
+            if paired && item.error().is_none() {
+                (limit - recipient_width - DRAFT_GAP).clamp(176., 240.)
+            } else { 240. }
         } else if item.is_image() && item.error().is_none() {
             DRAFT_TILE
         } else if item.error().is_some() {
@@ -396,8 +403,12 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
         })
         .child(thumb)
         .child(if let Some(comment) = &item.comment {
-            let subtitle = if matches!(item.status, DraftStatus::Ready(_)) { "Annotation".into() } else { detail };
-            names(comment, subtitle, color, c).pr(2.)
+            if width < 224. && matches!(item.status, DraftStatus::Ready(_)) {
+                text(comment.clone()).font(NAME).color(c.text).min_w(0.).shrink().wrap_anywhere().max_lines(2)
+            } else {
+                let subtitle = if matches!(item.status, DraftStatus::Ready(_)) { "Annotation".into() } else { detail };
+                names(comment, subtitle, color, c).pr(2.)
+            }
         } else {
             names(&item.name, detail, color, c).pr(2.)
         })
