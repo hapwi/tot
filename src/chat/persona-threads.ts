@@ -516,6 +516,12 @@ export class PersonaThreads {
     return original;
   }
 
+  workerPullRequests(environmentId: string) {
+    if (this.live?.environmentId !== environmentId || !this.workspaceWorkers) return [];
+    return [...this.workspaceWorkers].flatMap(([threadId, worker]) =>
+      (worker.pullRequests ?? []).map(pr => ({ ...pr, threadId, projectId: worker.projectId })));
+  }
+
   composerWorkers(coordinatorThreadId?: string | null, ownerOf = this.actAs.threadOwnerLookup()) {
     if (coordinatorThreadId && !this.live) this.listen();
     const workers = this.workspaceWorkers;

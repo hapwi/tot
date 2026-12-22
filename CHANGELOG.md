@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
+
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
 
 - The iPhone sidebar fits more projects on screen with paired shortcuts, compact task rows and a small usage chart beside Terminals and Settings. Long-press a running project task to preview its latest update.
@@ -105,6 +107,8 @@ Candidate: 2.30.2
 - The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
 
 ### Changed
+
+- Desktop chat checks recently active GitHub projects every 35 seconds for PR updates. Worker chats show cards for pull requests linked to that thread, including shared PRs.
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 

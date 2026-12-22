@@ -78,6 +78,39 @@ test("tracked PR events survive missing pages and restart independently of revie
   assert.deepEqual(recordPullEvents(store, "other", new Set(["p1"]), []), []);
 });
 
+test("active PR refresh scopes worker links and stops polling after a merge", async (t) => {
+  const { store } = queue(t, { detail: detail() });
+  const pr = { ...detail(), host: "github.com" };
+  const now = Date.parse(pr.updatedAt);
+  const reads: string[][] = [];
+  const links: (Ref & { threadId: string; linkedAt: string; mergedAt?: string })[] = ["a", "b", "a"].map(threadId => ({ ...REF, threadId, linkedAt: pr.updatedAt }));
+  const review = new ReviewQueue({
+    store,
+    workerLinks: env => env === "env" ? [...links,
+      { ...REF, threadId: "other", projectId: "p2", linkedAt: pr.createdAt },
+      { ...REF, threadId: "fork", repository: "other/app", linkedAt: pr.createdAt },
+    ] : [],
+    async list(ids) {
+      reads.push(ids ?? []);
+      return { environmentId: "env", registeredIds: new Set(["p1", "p2"]), entries: [pr], errors: [] };
+    },
+    async detail() { throw new Error("Activity must not fetch details"); },
+    async action() {}, async comment() {}, projectBot: () => undefined,
+    async send() { throw new Error(); }, proofDirectories: [], changed() {},
+  });
+  const refresh = () => review.activity("env", ["p1", "p2"], now);
+  const [opened] = await refresh();
+  assert.deepEqual(opened && "threadIds" in opened && opened.threadIds, ["a", "b"]);
+  // Native sync observed the merge before the repository listing.
+  links[0]!.mergedAt = pr.updatedAt;
+  assert.equal((await refresh())[0]?.state, "merged");
+  assert.deepEqual(await refresh(), []);
+  assert.deepEqual(reads, [["p1"], ["p1"]]);
+  delete links[0]!.mergedAt;
+  assert.equal((await review.list()).pullEvents[0]?.state, "merged");
+  assert.deepEqual(await review.activity("other", ["p1"], now), []);
+});
+
 test("chat resurfaces failures and merges once even when the forge timestamp stays fixed", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pull-status-"));
   const store = new Store(directory);

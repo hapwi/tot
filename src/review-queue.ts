@@ -64,7 +64,8 @@ export type Ref = { projectId: string; host?: string; repository: string; number
 export type ReviewQueueHost = {
   store: Store;
   /** Open (and recent) pull requests on Tot's registered projects. */
-  list: () => Promise<{ registeredIds?: Set<string>; environmentId?: string; entries: ListEntry[]; errors: { projectTitle: string; message: string }[] }>;
+  list: (projectIds?: string[]) => Promise<{ registeredIds?: Set<string>; environmentId?: string; entries: ListEntry[]; errors: { projectTitle: string; message: string }[] }>;
+  workerLinks?: (environmentId: string) => WorkerLink[];
   detail: (ref: Ref) => Promise<Detail>;
   action: (ref: Ref, action: string, options?: { mergeMethod?: string; expectedHead?: string }) => Promise<unknown>;
   comment: (ref: Ref, body: string) => Promise<unknown>;
@@ -101,6 +102,7 @@ const pending = (check: Check) => check.status === "pending";
 export const prKey = (ref: { host?: string; repository: string; number: number }) =>
   `${(ref.host ?? "github.com").toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
 
+type WorkerLink = Ref & { threadId: string; linkedAt: string; mergedAt?: string };
 type PullEvent = {
   key: string;
   ref: Ref;
@@ -117,7 +119,7 @@ type PullEvent = {
 // The forge list is a moving window. Missing rows (including failed reads) are
 // never evidence of closure. Keep one opening per PR across refreshes and restarts.
 export function recordPullEvents(store: Store, environmentId: string, registeredIds: Set<string>, entries: ListEntry[],
-  checkFailures = new Map<string, boolean>(), now = Date.now()) {
+  checkFailures = new Map<string, boolean>(), now = Date.now(), links: WorkerLink[] = []) {
   const events: PullEvent[] = [];
   for (const projectId of registeredIds) {
     const key = `pull-events:${JSON.stringify([environmentId, projectId])}`;
@@ -148,6 +150,16 @@ export function recordPullEvents(store: Store, environmentId: string, registered
         previous?.activityAt ?? (entry.state !== "open" ? updatedAt : entry.createdAt);
       rows.set(id, { key: id, url: entry.url, ref: { projectId, host, repository, number }, projectTitle, title,
         createdAt: previous?.createdAt ?? entry.createdAt, updatedAt, state, activityAt, checksFailing });
+      changed = true;
+    }
+    // A native worker can verify a merge before the cached project list catches up,
+    // or after a busy repository has pushed the PR off its first page.
+    for (const link of links) {
+      if (link.projectId !== projectId || !link.mergedAt || !Number.isFinite(Date.parse(link.mergedAt))) continue;
+      const previous = rows.get(prKey(link));
+      if (!previous || previous.state === "merged") continue;
+      rows.set(previous.key, { ...previous, state: "merged", checksFailing: false,
+        updatedAt: link.mergedAt, activityAt: new Date(now).toISOString() });
       changed = true;
     }
     if (changed) store.set(key, { since, events: [...rows.values()] });
@@ -343,6 +355,45 @@ export class ReviewQueue {
     };
   }
 
+  private withWorkers(events: PullEvent[], links: WorkerLink[]) {
+    const workers = new Map<string, Set<string>>();
+    for (const link of links) {
+      const key = JSON.stringify([link.projectId, prKey(link)]);
+      if (!workers.has(key)) workers.set(key, new Set());
+      workers.get(key)!.add(link.threadId);
+    }
+    return events.map(event => {
+      const ids = workers.get(JSON.stringify([event.ref.projectId, event.key]));
+      return ids ? { ...event, threadIds: [...ids].sort() } : event;
+    });
+  }
+
+  // Keep chat responsive without fetching review details or scanning every repository.
+  async activity(environmentId: string, projects: string[], now = Date.now()) {
+    const links = this.host.workerLinks?.(environmentId) ?? [];
+    const recent = (at: string) => Date.parse(at) >= now - 60 * 60_000;
+    const linked = Map.groupBy(links.filter(link => link.host === "github.com" &&
+      (recent(link.linkedAt) || (link.mergedAt && recent(link.mergedAt)))), link => link.projectId);
+    const selected = projects.filter(projectId => {
+      const saved = this.store.get<{ events: PullEvent[] }>(`pull-events:${JSON.stringify([environmentId, projectId])}`);
+      const rows = saved?.events ?? [];
+      if (rows.some(event => event.ref.host === "github.com" &&
+        (event.state === "open" || event.state === "draft") && recent(event.updatedAt))) return true;
+      // Newly linked PRs can predate the active window or have already merged.
+      const pending = linked.get(projectId);
+      if (!pending) return false;
+      const states = new Map(rows.map(event => [event.key, event.state]));
+      return pending.some(link => !["merged", "closed"].includes(states.get(prKey(link)) ?? ""));
+    });
+    if (!selected.length) return [];
+    const page = await this.host.list(selected);
+    if (page.environmentId !== environmentId) return [];
+    const ids = new Set(selected.filter(id => page.registeredIds?.has(id)));
+    const events = recordPullEvents(this.store, environmentId, ids, page.entries, undefined, now, links);
+    return this.withWorkers(events.filter(event => recent(event.updatedAt) || recent(event.activityAt ?? "") ||
+      linked.get(event.ref.projectId)?.some(link => prKey(link) === event.key)), links);
+  }
+
   /** The queue: open pull requests on Tot's projects, plus ones decided in the last week. */
   async list() {
     const { entries, errors, registeredIds, environmentId } = await this.host.list();
@@ -388,19 +439,24 @@ export class ReviewQueue {
       }
     }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const waiting = items.filter((item) => item.status === "needs-review" || item.status === "updated").length;
     const now = Date.now();
     const checkFailures = new Map<string, boolean>();
     const chatPullRequests = entries
       .toSorted((a, b) => Number(b.state === "open") - Number(a.state === "open") || b.updatedAt.localeCompare(a.updatedAt))
       .flatMap(entry => chatPullRequest(entry, this.details.get(prKey(entry))?.detail, now, checkFailures))
       .slice(0, MAX_CHAT_PULL_REQUESTS);
+    const links = environmentId ? this.host.workerLinks?.(environmentId) ?? [] : [];
     const pullEvents = registeredIds && environmentId
-      ? recordPullEvents(this.store, environmentId, registeredIds, entries, checkFailures, now) : [];
+      ? this.withWorkers(recordPullEvents(this.store, environmentId, registeredIds, entries, checkFailures, now, links), links)
+      : [];
+    // A cached detail can outlive a confirmed merge. Keep it out of the pending badge
+    // and avoid rendering a contradictory open link alongside the merged event.
+    const merged = new Set(pullEvents.filter(event => event.state === "merged").map(event => event.key));
+    const current = items.filter(item => item.state === "merged" || !merged.has(item.key));
     return {
-      items,
-      waiting,
-      chatPullRequests,
+      items: current,
+      waiting: current.filter(item => item.status === "needs-review" || item.status === "updated").length,
+      chatPullRequests: chatPullRequests.filter(pr => pr.state === "merged" || !merged.has(prKey(pr))),
       pullEvents,
       errors: [...errors.map((error) => ({ title: error.projectTitle, message: error.message })), ...failures],
     };

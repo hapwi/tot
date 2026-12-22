@@ -610,9 +610,10 @@ const cursorReviews = new CursorReviews(async () =>
     .filter(project => !project.deletedAt && project.workspaceRoot));
 const reviewQueue = new ReviewQueue({
   store,
-  async list() {
+  workerLinks: environmentId => personaThreads.workerPullRequests(environmentId),
+  async list(projectIds) {
     const registeredIds = new Set<string>();
-    const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 30 }, undefined,
+    const page = await readRegisteredProjectPullRequests(chatProvider.rpc, { state: "all", limit: 30, projectIds }, undefined,
       { maxBytes: Number.POSITIVE_INFINITY, includeObservation: true, registeredIds });
     return { entries: page.pullRequests, errors: page.errors, registeredIds, environmentId: chatProvider.rpc.runtime().environmentId };
   },
@@ -1918,6 +1919,11 @@ const server = createServer(async (req, res) => {
           : null;
         try {
           if (action === "list") return json(res, 200, await reviewQueue.list());
+          if (action === "activity") {
+            const environment = chatProvider.rpc.runtime().environmentId;
+            const projects = t3.catalog()?.projects.map(project => project.id) ?? [];
+            return json(res, 200, await reviewQueue.activity(environment, projects));
+          }
           if (!exact) return json(res, 400, { error: "Choose a pull request." });
           if (action === "read") return json(res, 200, await reviewQueue.read(exact));
           if (action === "approve") return json(res, 200, await reviewQueue.approve(exact, input.headSha, input.override === true));

@@ -32,6 +32,7 @@ import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { createdGitHubPullRequest } from "./createdGitHubPullRequest.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -430,14 +431,27 @@ export const make = Effect.gen(function* () {
           // sends no merge notification. When a run that ran such a command ends, read the
           // thread's open links fresh, so settlement does not wait for the next sweep and the
           // cached summary. Other runs add no host reads.
-          case "turn-item.updated":
-            if (
-              event.payload.type === "command_execution" &&
-              PULL_REQUEST_CLOSE_COMMAND.test(event.payload.input)
-            ) {
+          case "turn-item.updated": {
+            if (event.payload.type !== "command_execution") return Effect.void;
+            if (PULL_REQUEST_CLOSE_COMMAND.test(event.payload.input)) {
               closeCommandThreads.add(event.threadId);
             }
-            return Effect.void;
+            const created = createdGitHubPullRequest(event.payload);
+            if (!created) return Effect.void;
+            // Replaying a completed command must not undo a later explicit unlink.
+            return engine.dispatch({
+              type: "thread.pull-request.link",
+              commandId: CommandId.make(
+                `server:pr-created-link:${event.threadId}:${event.payload.id}:${threadPullRequestKeyOf(created)}`,
+              ),
+              threadId: event.threadId,
+              ...created,
+              source: "created",
+            }).pipe(
+              Effect.asVoid,
+              Effect.catchCause(logSkipped("linking a GitHub pull request after creation failed", {})),
+            );
+          }
           case "run.updated":
             return isTerminalRunStatus(event.payload.status) &&
               closeCommandThreads.delete(event.threadId)
