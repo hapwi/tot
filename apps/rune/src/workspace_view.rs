@@ -1347,7 +1347,9 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         let count = s.catalog.project_bots.len().to_string();
         let open = activity_rail && s.insights.projects_open;
         let header = if activity_rail {
+            let hover = rune::Curve::tween(0.14, rune::Easing::EASE_OUT);
             let projects = utility("open-projects", "Projects", c).min_h(row_h).grow(1.)
+                .frame_motion(RAIL_MOTION).hover_motion(hover, hover)
                 .expanded(open).cursor(Cursor::Pointer).press_on_return()
                 .on_press(|s: &mut State| {
                     s.pins.close_menu();
@@ -1356,9 +1358,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
                 .child(label("Projects", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }).grow(1.))
                 .child(label(&count, META, c.muted))
-                .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted));
+                .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted)
+                    .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0. })
+                    .rotate_motion(RAIL_MOTION));
             let projects = if open { projects.fill(c.hover) } else { projects };
-            row().w_full().items_center().child(projects)
+            row().w_full().items_center().motion(RAIL_MOTION).child(projects)
         } else {
             row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.).gap(3.).items_center()
                 .child(label("Projects", SECTION, c.muted)).child(label(&count, META, c.muted))
@@ -1368,7 +1372,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             .child(project_palette::trigger(c, s.palette.open))
             .child(add_project::button(s, c).size(28., 28.));
         let header = header.child(if activity_rail {
-            let controls = controls.w(if open { 56. } else { 0. }).clip_rounded(0.).frame_motion(RAIL_MOTION);
+            let controls = controls.w(if open { 56. } else { 0. }).clip_rounded(0.)
+                .frame_motion(RAIL_MOTION).opacity(if open { 1. } else { 0. }).opacity_motion(RAIL_MOTION);
             if open { controls } else { controls.inert().a11y_hidden() }
         } else { controls });
 
