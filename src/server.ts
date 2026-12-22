@@ -3914,6 +3914,7 @@ const server = createServer(async (req, res) => {
       const snapshot = personaThreads.activitySnapshot();
       const routineIds = personas.length ? routines.personaRoutineIds() : null;
       const settledProject = url.searchParams.get("settledProject");
+      const startup = req.headers["x-tot-startup"] === "1";
       return json(res, 200, {
         serverTimeMs: Date.now(),
         environmentId: environment ?? null,
@@ -3921,6 +3922,9 @@ const server = createServer(async (req, res) => {
         orderedPersonaDelivery: true,
         inlineChatWindow: true,
         projectModelPicker: true,
+        ...(startup && environment ? {
+          pullEvents: reviewQueue.savedActivity(environment, new Set(projectBots.flatMap(bot => bot.projectId ? [bot.projectId] : []))),
+        } : {}),
         activityWorkers: activityWorkers ?? [],
         activityWorkersCurrent: activityWorkers !== null,
         ...(url.searchParams.get("inFlight") === "1"
@@ -3947,7 +3951,7 @@ const server = createServer(async (req, res) => {
             threadId,
             latestReplyId: threadId ? personaThreads.projectReplyId(threadId) : null,
             ...personaThreads.activity(bot.id, bot.projectId, snapshot),
-            ...(environment && settledProject === bot.id
+            ...(environment && (settledProject === bot.id || (startup && threadId && activityWorkers !== null))
               ? { settledWorkers: personaThreads.settledWorkers(bot, environment) }
               : {}),
           };

@@ -433,6 +433,13 @@ export class ReviewQueue {
     });
   }
 
+  // Restore the timeline without contacting the forge or changing observation dates.
+  savedActivity(environmentId: string, projects: Set<string>) {
+    const events = [...projects].flatMap(projectId =>
+      this.store.get<{ events: PullEvent[] }>(`pull-events:${JSON.stringify([environmentId, projectId])}`)?.events ?? []);
+    return this.withWorkers(events, this.host.workerLinks?.(environmentId) ?? []);
+  }
+
   // Keep chat responsive without fetching review details or scanning every repository.
   async activity(environmentId: string, projects: string[], now = Date.now()) {
     const links = this.host.workerLinks?.(environmentId) ?? [];

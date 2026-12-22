@@ -339,6 +339,11 @@ fn composer_activity_separates_live_work_and_preserves_layout() {
             s.catalog.activity_workers = Some(Vec::new());
             s.catalog.activity_workers_current = Some(false);
         });
+        settle(&mut rt);
+        assert!(find(&rt, "composer-activity").is_none());
+        rt.update(|s, _| {
+            s.catalog_loaded = true;
+        });
         rt.frame(0.);
         assert_eq!(indicator(&rt).label.as_deref(), Some("Worker status unavailable"));
         assert_eq!(indicator(&rt).role, "status");

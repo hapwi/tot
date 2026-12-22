@@ -102,6 +102,10 @@ test("active PR refresh scopes worker links and stops polling after a merge", as
   const refresh = () => review.activity("env", ["p1", "p2"], now);
   const [opened] = await refresh();
   assert.deepEqual(opened && "threadIds" in opened && opened.threadIds, ["a", "b"]);
+  assert.deepEqual(review.savedActivity("env", new Set(["p1"])), [opened]);
+  assert.deepEqual(review.savedActivity("other", new Set(["p1"])), []);
+  assert.deepEqual(review.savedActivity("env", new Set(["p2"])), []);
+  assert.equal(reads.length, 1);
   // Native sync observed the merge before the repository listing.
   links[0]!.mergedAt = pr.updatedAt;
   assert.equal((await refresh())[0]?.state, "merged");

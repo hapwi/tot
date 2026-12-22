@@ -1183,7 +1183,8 @@ fn sidebar_activity(s: &State, c: &Colors, projects: El) -> El {
     let show_live = !s.insights.projects_open && !expanded_history;
     let mut empty_state = None;
     if count == 0 {
-        let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
+        let unavailable = s.catalog_error.is_some() || (s.catalog_loaded && !s.catalog.waiting_for_workers
+            && s.catalog.activity_workers_current == Some(false));
         if unavailable {
             empty_state = Some(label("Activity unavailable", META, c.muted).px(10.));
         }
@@ -1936,7 +1937,8 @@ const PIN_H: f32 = 30.;
 const PIN_W: f32 = 60.;
 
 fn pinned_usage(s: &State, c: &Colors, x: f32, top: f32, size: (f32, f32)) -> Option<(El, f32, Option<El>)> {
-    let meters = s.surfaces.pinned_usage_meters();
+    let mut meters = s.surfaces.pinned_usage_meters();
+    meters.retain(|meter| meter.2.is_some());
     if meters.is_empty() { return None; }
     let mut popup = None;
     const TRACK: f32 = 44.;
@@ -4742,7 +4744,10 @@ fn composer_activity_cards(s: &State, title: &str, c: &Colors, column: f32) -> O
     let activity = activity::composer_activity(s);
     let waiting = (!activity.has_workers()).then(|| main_flight_wait_label(s)).flatten();
     let can_open = activity.has_workers() || waiting.is_some();
-    let worker_label = waiting.or_else(|| activity.worker_label())
+    let worker_label = waiting.or_else(|| {
+        if (!s.catalog_loaded || s.catalog.waiting_for_workers) && s.catalog_error.is_none() && !activity.has_workers() { return None; }
+        activity.worker_label()
+    })
         .map(|label| label.replace(" in progress", " running"));
     let reply = activity.reply_label();
     if worker_label.is_none() && reply.is_none() { return None; }
