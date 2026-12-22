@@ -372,6 +372,7 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     assert_eq!(rt.state.wa.return_to_chat.take(), Some(crate::Page::Main));
     let project = crate::Page::Project("demo-bot".into());
     rt.state.wa.show_pulls("demo", "Demo", Some(("example/demo", 17, project.clone())));
+    rt.frame(0.);
     assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
     click(&mut rt, "pull-back");
     assert_eq!(rt.state.wa.return_to_chat.take(), Some(project));
