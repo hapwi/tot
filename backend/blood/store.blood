@@ -1,0 +1,12 @@
+namespace tot
+
+// Match Store.get/set for ordinary host settings. Worker wakes use a different table.
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+
+fn setting(tx: sql.Tx, key: str, fallback: str) -> str needs { sql.Db } fails { sql.Error } {
+    tx.scalar_opt<str>(sql"SELECT value FROM settings WHERE key=$key")? ?? fallback.clone()
+}
+
+fn save_setting(tx: sql.Tx, key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"INSERT INTO settings(key,value) VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value")?
+}

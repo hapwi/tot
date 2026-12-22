@@ -1,0 +1,60 @@
+namespace tot
+
+@derive(std.Json)
+struct Failure { error: str }
+
+layer Host(port: u16): http.App needs { sql.Db } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/prompt-stash", 1u32)?
+        b.add(.Post, "/api/prompt-stash", 2u32)?
+        b.add(.Get, "/api/instruction-history", 3u32)?
+        b.add(.Get, "/api/host-update-boundary", 4u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        // Until pairing is ported, only serve the local development origin.
+        let local = req.header("Origin") == .Some("http://127.0.0.1:$port")
+        if req.header("Host") != .Some("127.0.0.1:$port") || (req.header("Origin").is_some() && !local) ||
+           (req.method() == .Post && (!local || req.header("X-Tot-Request") != .Some("1"))) ||
+           req.header("X-Forwarded-Host").is_some() ||
+           req.header("Forwarded") != .None || req.header("X-Forwarded-For") != .None {
+            return http.Response.status(403)
+        }
+        let response = try {
+            match req.route_id() {
+                1u32 | 2u32 => stash(req)?,
+                3u32 => sql.tx(|mut tx: sql.Tx| -> http.Response { history(tx)? })?,
+                4u32 => sql.tx(|mut tx: sql.Tx| -> http.Response { boundary(tx)? })?,
+                _ => http.Response.status(404),
+            }
+        } catch {
+            _ => http.Response.json(500, Failure { error: "Cannot read or write host settings." })
+        }
+        response.with_header("Cache-Control", "no-store")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            provide { sql.sqlite.Open("tot-dev.sqlite", .{}) } {
+                sql.exec_script(SCHEMA)?
+                let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+                defer { std.sys.Net.close(move listener) ?? () }
+                let port = std.sys.Net.local_port(listener)?
+                std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
+                provide { Host(port) } {
+                    let options = http.ServeOptions { config: http.Config { max_body: 25165824 } }
+                    http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
+                    0u8
+                }
+            }
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Cannot open Tot development database or HTTP listener.")
+                1u8
+            }
+        }
+    }
+}

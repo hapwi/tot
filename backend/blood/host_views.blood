@@ -1,0 +1,42 @@
+namespace tot
+
+fn stored_json(tx: sql.Tx, key: str) -> std.json.Value needs { sql.Db } fails { sql.Error, std.json.Bad } {
+    std.json.decode<std.json.Value>(setting(tx, key, "null")?)?
+}
+
+fn history(tx: sql.Tx) -> http.Response needs { sql.Db } fails { sql.Error, std.json.Bad } {
+    let value = stored_json(tx, "instruction-history")?
+    let response = std.json.object()
+    if value is .Null {
+        response.push("history", std.json.decode<std.json.Value>("[]")?)
+    } else {
+        response.push("history", value)
+    }
+    http.Response.json(200, std.json.ObjectBuilder.finish(move response))
+}
+
+// Expose only the fields the installer uses, never the full conversation.
+fn boundary(tx: sql.Tx) -> http.Response needs { sql.Db } fails { sql.Error, std.json.Bad } {
+    let current = stored_json(tx, "chat-current-session")?
+    let coordinator = std.json.object()
+    coordinator.push("backend", stored_json(tx, "coordinator-backend")?)
+    let session = std.json.Value.Null
+    if current is .Str { value: id } {
+        if id != "" {
+            let record = stored_json(tx, "chat-session:$id")?
+            if record is .Object { .. } {
+                let view = std.json.object()
+                view.push("environmentId", record.get("environmentId") ?? std.json.Value.Null)
+                view.push("state", record.get("state") ?? std.json.Value.Null)
+                view.push("activeRunId", record.get("activeRunId") ?? std.json.Value.Null)
+                view.push("activeInputId", record.get("activeInputId") ?? std.json.Value.Null)
+                session = std.json.ObjectBuilder.finish(move view)
+            }
+        }
+    }
+    coordinator.push("session", session)
+    let response = std.json.object()
+    response.push("instanceId", stored_json(tx, "pairing:instanceId")?)
+    response.push("coordinator", std.json.ObjectBuilder.finish(move coordinator))
+    http.Response.json(200, std.json.ObjectBuilder.finish(move response))
+}

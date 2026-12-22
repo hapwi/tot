@@ -1,5 +1,41 @@
-# blood-rune
+# Blood backend for the Rune desktop
 
-The proposed direction is to replace Tot’s backend server with one written in Blood and move the native desktop interface from Rust Rune to Blood Rune. Both would use Blood as part of one integrated Tot application.
+The target is a complete Blood replacement for both the Tot host and its bundled project execution server. The existing Rust Rune desktop can stay on the HTTP interface. The installed app still uses Node. The Blood executable runs separately and never proxies missing routes to the installed host.
 
-Keep this draft open until the full [Blood compiler](https://github.com/anomalyco/blood) is available. Review the released compiler and Blood Rune APIs against Tot’s existing backend contracts and UI behavior before committing to the design. Use this PR for the migration if the released tools support it.
+## Rune and Blood UI
+
+[Dax confirmed a Rune port](https://teapaw.org/thdxr/status/2131594544512934059). The [first public Blood UI source](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui) arrived in a release snapshot without a public history tying it to a particular Rust Rune revision. Both support native GPU rendering, layout, animation and virtual lists. There is no demonstrated source compatibility.
+
+Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` from Rust. Blood UI builds a `ui.View<Msg>` with `draw` and handles messages with `on`. Using Blood UI would require a separate UI port. The [Rune saved-prompt client](../apps/rune/src/host/stash.rs) already exchanges HTTP and JSON, so the server can change languages independently.
+
+## Before and after
+
+| Behavior | Existing host | Blood development host |
+| --- | --- | --- |
+| HTTP | Node in src/server.ts | Blood http.App on an ephemeral loopback port |
+| Stored settings | Node SQLite, settings(key, value) | Blood sql.sqlite, same key and JSON layout in a disposable file |
+| GET and POST /api/prompt-stash | PromptStash | Transactional merge, revision reads, 20 entries and 400 remembered deletions |
+| GET /api/instruction-history | Stored instruction history | Same empty and populated responses |
+| GET /api/host-update-boundary | hostUpdateBoundaryView | Same session projection, excluding message content |
+| All other routes and execution | Existing host and bundled server | Unimplemented |
+
+### Reproduce the comparison
+
+Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the repository's Node version. From the repository root run
+
+```sh
+cd backend/blood
+blood build -o ./tot
+node compare.mjs ./tot
+```
+
+The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, imports a saved setting, restarts the process, and compares the final stored JSON including deletion history. It does not launch the desktop or measure performance.
+
+For manual development, run the binary from a disposable directory. It prints the local origin, creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. There is no device authentication, and other local processes can access the listener. Do not expose it remotely or use a live database.
+
+## Remaining migration
+
+1. Match host identity, pairing, device scopes and authenticated transports before connecting clients. [Blood's maintainers](https://github.com/anomalyco/blood#readme) warn against production use of its pre-alpha TLS and cryptography.
+2. Port the remaining database schema and migrations, event streams, history, attachments and recovery. Exercise upgrades and rollback on disposable copies. Test non-ASCII tie ordering because Blood compares bytes where TypeScript uses localeCompare. The revision query currently expects canonical decimal text.
+3. Port chat, providers, project execution, Orchestrator V2, worktrees, terminals, background jobs and host integrations. Preserve exact external environment, thread and run references. Verify cancellation and recovery across a host restart.
+4. Compare the complete API with the Rune and mobile clients, including Host mode after window close. Measure startup, resident memory and latency under identical workloads before changing packaging or removing Node.
