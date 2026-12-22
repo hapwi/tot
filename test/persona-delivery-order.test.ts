@@ -47,7 +47,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false, projectRelayStart 
   }[] = [];
   const projection: {
     runs: { id: string; userMessageId: string; status: string }[];
-    turnItems: { id: string; messageId?: string; type: string; runId: string; text?: string; status?: string; toolName?: string; output?: unknown }[];
+    turnItems: { id: string; messageId?: string; phase?: string; type: string; runId: string; text?: string; status?: string; toolName?: string; output?: unknown }[];
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
@@ -480,8 +480,8 @@ test("Main can return to a project during one request without replaying retries"
   const first = await mainHandoff(f, bot.id, "calendar-audit");
   assert.equal(first.status, "queued");
   assert.ok("next" in first && typeof first.next === "string");
-  assert.match(first.next, /Continue any other requested work/);
-  assert.match(first.next, /without commentary or a final message/);
+  assert.match(first.next, /Continue independent work/);
+  assert.match(first.next, /one brief, natural acknowledgment/);
   const followUp = () => f.actAs.command({
     action: "send", id: bot.id, clientRequestId: "compare", message: "Compare that with the other project's results.",
   }, "calendar-audit") as ReturnType<PersonaThreads["send"]>;
@@ -990,6 +990,20 @@ test("a project handoff from Tot relays the result without a second acknowledgem
   await check();
   assert.deepEqual([...f.replies], []);
   assert.deepEqual(f.reports, ["Created README.md."]);
+});
+
+test("a project result keeps its final answer when later commentary arrives", async t => {
+  const f = fixture(t);
+  const bot = ownedProjects(f);
+  const request = await mainHandoff(f, bot.id, "checked");
+  const run = nativeRun("checked-run", request.threadId!, "completed", { userMessageId: request.messageId! });
+  f.projection.runs.push(run);
+  f.projection.turnItems.push(
+    { id: "answer", runId: run.id, type: "assistant_message", text: "The toolbar passed.", phase: "final_answer" },
+    { id: "progress", runId: run.id, type: "assistant_message", text: "I’ll check.", phase: "commentary" },
+  );
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  assert.deepEqual(f.reports, ["The toolbar passed."]);
 });
 
 test("a project bot relays identical commentary and final text once to Main", async (t) => {

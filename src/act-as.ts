@@ -677,7 +677,7 @@ export class ActAs {
         // Main's project result notification replaces the generic persona readback.
         return {
           ...accepted, note: undefined,
-          next: "The Messaged row confirms this send. Project results wake this chat. Continue any other requested work. Answer only outstanding questions, without recapping the send. Otherwise end without commentary or a final message.",
+          next: "Project results wake this chat. Continue independent work. If there is an outstanding question, answer only that question without recapping the send. If you already acknowledged the task or this was a background event, stay quiet. Otherwise give one brief, natural acknowledgment of the outcome or constraint that matters to the user. For corrections, confirm the new scope. Skip routing details.",
         };
       });
       return delivery;

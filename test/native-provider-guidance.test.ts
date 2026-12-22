@@ -44,7 +44,7 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
       );
       assert.match(instructions, /send project requests without introductory commentary/);
       assert.match(instructions, /Follow the next instruction on each tot_act_as receipt/);
-      assert.match(instructions, /If only background work remains, end the turn silently/);
+      assert.match(instructions, /Acknowledge a new assignment once after acceptance/);
     } else {
       assert.doesNotMatch(instructions, /Work acceptance and handoff/);
     }
