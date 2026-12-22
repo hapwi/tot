@@ -16,6 +16,7 @@ import { join, dirname, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { migrationManifestFromSource } from "../src/host-update-compatibility.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
+import { stageBloodTools } from "./blood-tools.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 import { compileHost } from "./host-program.ts";
@@ -128,6 +129,7 @@ export async function stageHostBundle(root: string, output: string) {
     join(output, "bin/Node-LICENSE.txt"),
   );
   await chmod(join(output, "bin/node"), 0o755);
+  await stageBloodTools(output);
   buildTailnet(root, join(output, "bin/tot-tailnet"));
   execFileSync("vp", ["install", "--prod", "--frozen-lockfile", "--ignore-scripts"], {
     cwd: output,

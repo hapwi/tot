@@ -20,6 +20,7 @@ test("only project workers get preferences for executable Blood tools on the hos
   if (process.platform !== "win32") writeFileSync(join(dir, "bjq"), "", { mode: 0o644 });
   process.env.PATH = [".", dir].join(delimiter);
   assert.match(prompt(), /bgrep for text search and selecting files for edits/);
+  assert.match(prompt(), /Batch compatible inputs in one invocation/);
   assert.match(prompt(), /For authorized writes, verify targets/);
   assert.match(prompt(), /validate success and output before replacing originals/);
   assert.match(prompt("thread:delegated-task:child"), /bgrep for text search/);

@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { execFile, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { promisify } from "node:util";
+import { verifyBloodTools } from "./blood-tools.ts";
 import { withSmokeScratch } from "./smoke-scratch.ts";
 
 const exec = promisify(execFile);
@@ -55,6 +56,7 @@ await withSmokeScratch(async (temporary, start) => {
       ([key]) => !/^(TOT_|T3_|T3CODE_|ELECTRON_RUN_AS_NODE)/.test(key),
     ),
   );
+  verifyBloodTools(join(host, "bin/blood"));
   const node = join(host, "bin/node");
   const backend = start(
     node,

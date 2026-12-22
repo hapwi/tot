@@ -211,7 +211,7 @@ function workerShellGuidance(): string {
     }),
   );
   const guidance = available.length
-    ? ` For ad hoc shell work, prefer ${available.map(([name, use]) => `${name} for ${use}`).join(", ")}. Preserve requested commands, scripts and approvals. Use standard tools when needed. For authorized writes, verify targets and avoid overwrites. Stage transformations separately and validate success and output before replacing originals. Never retry a partial write blindly.`
+    ? ` For ad hoc shell work, prefer ${available.map(([name, use]) => `${name} for ${use}`).join(", ")}. Batch compatible inputs in one invocation when order, per-file state and outputs are preserved. Preserve requested commands, scripts and approvals. Use standard tools when needed. For authorized writes, verify targets and avoid overwrites. Stage transformations separately and validate success and output before replacing originals. Never retry a partial write blindly.`
     : "";
   cachedTools = { path, guidance };
   return guidance;
