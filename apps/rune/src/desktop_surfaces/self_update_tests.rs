@@ -2095,7 +2095,6 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
                 super::fleet::sidebar_update_card(
                     &s.surfaces,
                     |st: &mut HarnessState| &mut st.surfaces,
-                    |st: &mut HarnessState| st.surfaces.open_updates(),
                     &c,
                     cx.window_size(),
                 )
@@ -2200,7 +2199,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
                 if s.surfaces.sidebar_update_open() {
                     root = root.child(fleet::sidebar_update_card(
                         &s.surfaces, |st: &mut HarnessState| &mut st.surfaces,
-                        |st| st.surfaces.open_updates(), &c, cx.window_size(),
+                        &c, cx.window_size(),
                     ).fill(c.panel).radius(12.).border_gradient(1., c.edge_top, c.edge));
                 }
                 if s.surfaces.previewing_update() {
@@ -2270,16 +2269,18 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let check_notes = |rt: &mut Runtime<HarnessState>| {
             let panel = element(rt, "sidebar-update-popover").rect;
             let details = element(rt, "sidebar-update-details").rect;
-            let action_key = if rt.state.surfaces.fleet.run.is_some() {
-                "sidebar-update-open-settings"
-            } else { "sidebar-update-confirm" };
-            let action = element(rt, action_key).rect;
+            assert!(!has_key(rt, "sidebar-update-open-settings"));
+            let action = rt.state.surfaces.fleet.run.is_none()
+                .then(|| element(rt, "sidebar-update-confirm").rect);
             let notes = element(rt, "sidebar-update-notes-scroll");
             assert_eq!(notes.role, "region");
             assert!(notes.rect[3] >= 24. && notes.rect[3] <= 448., "{width}×{height}: {:?}", notes.rect);
             assert!(details[1] + details[3] <= notes.rect[1]);
-            assert!(notes.rect[1] + notes.rect[3] + 12. <= action[1] + 1.);
-            assert!(action[1] + action[3] <= panel[1] + panel[3]);
+            let bottom = panel[1] + panel[3];
+            assert!(notes.rect[1] + notes.rect[3] + 12. <= action.map_or(bottom, |a| a[1]) + 1.);
+            if let Some(a) = action {
+                assert!(a[1] + a[3] <= bottom);
+            }
             let before = first_item_y(rt);
             rt.wheel(notes.rect[0] + 18., notes.rect[1] + 18., -60.);
             settle_frames(rt);
@@ -2290,7 +2291,9 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             settle_frames(rt);
             assert!(first_item_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
             assert_eq!(element(rt, "sidebar-update-details").rect, details);
-            assert_eq!(element(rt, action_key).rect, action);
+            if let Some(a) = action {
+                assert_eq!(element(rt, "sidebar-update-confirm").rect, a);
+            }
         };
         check_notes(&mut rt);
         assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);

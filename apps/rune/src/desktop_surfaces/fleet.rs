@@ -1294,12 +1294,6 @@ impl DesktopSurfacesState {
         }
     }
 
-    pub(crate) fn open_updates(&mut self) {
-        self.fleet.sidebar_open = false;
-        self.settings_tab = SettingsTab::Updates;
-        self.open(DesktopSurface::Settings);
-    }
-
     fn discover_updates(&mut self) {
         if self.fleet.discovery.is_pending() || self.update_check_pending() || self.fleet_busy() {
             return;
@@ -2840,7 +2834,6 @@ pub(crate) fn sidebar_update_preview<S: 'static>(
 pub(crate) fn sidebar_update_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
-    open_settings: fn(&mut S),
     c: &ThemeColors,
     size: (f32, f32),
 ) -> El {
@@ -2866,7 +2859,7 @@ pub(crate) fn sidebar_update_card<S: 'static>(
         .child(rune::icon(&crate::icons::CLEAR, 12.).color(c.secondary));
 
     if let Some(run) = &s.fleet.run {
-        return sidebar_run_card(s, run, write, open_settings, c, (width, height), close_btn);
+        return sidebar_run_card(s, run, write, c, (width, height), close_btn);
     }
 
     // The local offer is consumed when installation starts. Replanning here can
@@ -2875,14 +2868,13 @@ pub(crate) fn sidebar_update_card<S: 'static>(
         return update_popover("Updating Tot", (width, height), close_btn, c)
             .child(update_details().shrink().child(super::settings_system::desktop_update_status(s, c)));
     }
-    sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
+    sidebar_offer_card(s, write, c, (width, height), close_btn)
 }
 
 
 fn sidebar_offer_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
-    open_settings: fn(&mut S),
     c: &ThemeColors,
     size: (f32, f32),
     close_btn: El,
@@ -3140,21 +3132,17 @@ fn sidebar_offer_card<S: 'static>(
                 primary_button(key, label, disabled, c, confirm)
             });
         }
-        if !desktop_only {
-            footer = footer.child(secondary_button("sidebar-update-open-settings".into(),
-                "Update settings", false, false, c, open_settings));
-        }
     }
 
     let details = fit_update_details(details, size.1, notes.is_some());
-    card.child(details).children(notes).children(restart_notice).child(footer)
+    let has_actions = count > 0 || retry_or_switch.is_some() || downloadable_local.is_some();
+    card.child(details).children(notes).children(restart_notice).children(has_actions.then_some(footer))
 }
 
 fn sidebar_run_card<S: 'static>(
     s: &DesktopSurfacesState,
     run: &FleetRun,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
-    open_settings: fn(&mut S),
     c: &ThemeColors,
     size: (f32, f32),
     close_btn: El,
@@ -3172,7 +3160,7 @@ fn sidebar_run_card<S: 'static>(
     let card = update_popover(title, size, close_btn, c);
     let mut details = update_details();
 
-    let mut rows = col().w_full().gap(12.).padding(12.);
+    let mut rows = col().w_full().gap(14.).pb(14.).border_sides([0., 0., 1., 0.], c.edge_soft);
 
     let local_combined = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
 
@@ -3246,7 +3234,7 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    details = details.child(card_box(rows, c, 10.));
+    details = details.child(rows);
     if run.connected_host.as_ref().is_some_and(|host| host.status.is_failed())
         || run.desktop.as_ref().is_some_and(|desktop|
             desktop.coordinates_local_host && desktop.status.is_failed())
@@ -3328,15 +3316,7 @@ fn sidebar_run_card<S: 'static>(
         .items_center()
         .pt(10.)
         .border_sides([1., 0., 0., 0.], c.edge_soft)
-        .child(secondary_button(
-            "sidebar-update-open-settings".into(),
-            "Update settings",
-            false,
-            false,
-            c,
-            open_settings,
-        ))
-        .child(el().grow(1.));
+        .justify_end();
 
     if !run.is_active() && run.has_failures() && s.can_retry_fleet_run(run) {
         footer = footer.child(primary_button(
@@ -3360,7 +3340,7 @@ fn sidebar_run_card<S: 'static>(
     }
 
     let details = fit_update_details(details, size.1, notes.is_some());
-    card.child(details).children(notes).child(footer)
+    card.child(details).children(notes).children((!run.is_active()).then_some(footer))
 }
 
 fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> El {
@@ -3433,14 +3413,14 @@ pub(super) fn run_step_row(
         _ => status_label.to_owned(),
     };
     let active = matches!(status, StepStatus::Starting | StepStatus::Running { .. });
-    let mut info = col().grow(1.).min_w(0.).gap(3.)
-        .child(row().w_full().gap(6.).items_center()
-            .child(txt(name, super::ui::LABEL_STRONG, c.text).shrink().min_w(0.).truncate())
-            .child(txt(&format!("v{version}"), META, c.muted)))
-        .child(row().w_full().gap(7.).items_center()
-            .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
-            .child(txt(&detail, META, if matches!(status, StepStatus::Failed(_)) { c.error } else { c.secondary })
-                .grow(1.).min_w(0.).wrap().role("status")));
+    let mut info = col().grow(1.).min_w(0.).gap(4.)
+        .child(row().w_full().gap(8.).items_center()
+            .child(txt(name, super::ui::LABEL_STRONG, c.text).grow(1.).min_w(0.).wrap_anywhere())
+            .child(row().gap(5.).items_center().max_w(136.).shrink()
+                .child(el().size(6., 6.).radius(3.).fill(tone).a11y_hidden())
+                .child(txt(&detail, META, if matches!(status, StepStatus::Failed(_)) { c.error } else { c.secondary })
+                    .min_w(0.).shrink().wrap().role("status"))))
+        .child(txt(&format!("v{version}"), BADGE, c.muted).w_full().wrap_anywhere());
     // Steps that are moving keep room for their bar, so it never pushes the rows when it appears.
     if active {
         info = info.child(match progress {
