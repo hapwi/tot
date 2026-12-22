@@ -128,7 +128,7 @@ struct ConversationView: View {
             }
             let historyReady = rows.isEmpty || (tail.landed && !preparingReadingPosition)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
-                                    followsLatest: tail.following && !userScrolling, showsTopScrollEdge: true) {
+                                    followsLatest: tail.following && !userScrolling) {
                 VStack(spacing: 0) {
                     history(firstRow: rows.first?.id, start: start)
                     // An empty saved copy is not an empty conversation; keep loading visible until
@@ -172,10 +172,6 @@ struct ConversationView: View {
             .animation(nil, value: historyReady)
             .overlay {
                 if !historyReady { ProgressView().accessibilityLabel("Loading conversation") }
-            }
-            .overlay(alignment: .top) {
-                LinearGradient(colors: [theme.background, theme.background.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 14).allowsHitTesting(false)
             }
             .accessibilityIdentifier("tot.transcript")
             #if DEBUG
@@ -575,7 +571,6 @@ struct PhoneTranscriptViewport<Content: View>: View {
     var horizontalInset: CGFloat = 0
     var maxContentWidth: CGFloat? = nil
     var topInset: CGFloat = 0
-    var showsTopScrollEdge = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -592,7 +587,7 @@ struct PhoneTranscriptViewport<Content: View>: View {
         .scrollBounceBehavior(.always)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectHidden(true, for: .bottom)
-        .scrollEdgeEffectHidden(!showsTopScrollEdge, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .alignment)

@@ -38,6 +38,8 @@ struct ChannelsDrawer: View {
     @State private var refreshedFolders: [ProjectFolder]?
     @Environment(\.dynamicTypeSize) private var textSize
 
+    private let sideInset: CGFloat = 16
+
     private var offline: Bool {
         store.api == nil || store.phase != "Connected" || store.restoredSnapshot
     }
@@ -69,7 +71,7 @@ struct ChannelsDrawer: View {
                         }
                     }
                     .padding(.top, 18)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, sideInset)
                     .padding(.bottom, 8)
                 }
                 .id(searching)
@@ -81,17 +83,16 @@ struct ChannelsDrawer: View {
                         finishedTasks(activity.finished)
                         TokenUsageView(openUsage: usage)
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, sideInset)
                 }
             }
             .padding(.bottom, 66)
-            .frame(width: searching ? width : max(0, width - 52))
+            .frame(width: width)
             .modifier(DrawerReveal(progress: $progress, width: width))
-            .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .trailing) {
                 if !searching {
                     Button(action: close) {
-                        Color.clear.frame(width: 52).contentShape(.rect)
+                        Color.clear.frame(width: sideInset).contentShape(.rect)
                     }
                     .accessibilityLabel("Close channels")
                     .accessibilityIdentifier("tot.channels.close")

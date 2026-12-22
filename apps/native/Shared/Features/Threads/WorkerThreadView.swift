@@ -168,8 +168,7 @@ struct WorkerThreadView: View {
                 .preference(key: FullHeightDetail.self, value: true)
                 .navigationTitle(title).inlineNavigationTitle()
                 .toolbar { workerHeader }
-                .toolbarBackground(theme.background, for: .navigationBar)
-                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+                .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         }
     }
 
@@ -345,8 +344,7 @@ struct WorkerThreadView: View {
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: following && !userScrolling,
-                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset,
-                                    showsTopScrollEdge: channel != nil) {
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)

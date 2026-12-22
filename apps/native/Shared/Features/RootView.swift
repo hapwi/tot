@@ -496,8 +496,7 @@ struct RootView: View {
             .environment(\.openProjectChat, selectPhoneChannel)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(theme.background, for: .navigationBar)
-            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .toolbar {
                 // Principal centers on the screen, not between the leading and trailing items.
                 ToolbarItem(placement: .principal) {

@@ -436,6 +436,11 @@ final class ViewportTests: XCTestCase {
         middle.press(forDuration: 0.05, thenDragTo: point(0.94, 0.5), withVelocity: .slow, thenHoldForDuration: 0.2)
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["tot.channels.main"].isHittable)
+        let projects = app.buttons["tot.channels.toggle-projects"]
+        XCTAssertEqual(projects.frame.midX, app.frame.midX, accuracy: 1)
+        XCTAssertEqual(app.buttons["tot.channels.usage"].frame.midX, app.frame.midX, accuracy: 1)
+        projects.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["tot.channels.project.fixture"].waitForExistence(timeout: 5))
         point(0.7, 0.45).press(forDuration: 0.05, thenDragTo: point(0.15, 0.45))
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         point(0.73, 0.35).press(forDuration: 0.05, thenDragTo: point(0.95, 0.35),

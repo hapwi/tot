@@ -175,7 +175,7 @@ final class ReviewBuildTests: XCTestCase {
         let channels = app.buttons["tot.channels"]
         XCTAssertTrue(channels.waitForExistence(timeout: 25))
         let close = app.buttons["tot.channels.close"]
-        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.45))
+        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.45))
         let swipeStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.28))
         let swipeEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.28))
         let dismissals = [{ close.tap() }, { outside.tap() },
