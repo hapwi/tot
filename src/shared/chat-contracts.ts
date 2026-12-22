@@ -2017,6 +2017,7 @@ type ChatRecord137 = {
   completedAt: string | null;
   updatedAt: string;
   type: "assistant_message";
+  phase?: "commentary" | "partial_answer" | "final_answer" | null;
   messageId: string;
   text: string;
   attachments?: Array<ChatRecord125 | ChatRecord126 | ChatRecord127> | null;
@@ -3964,6 +3965,7 @@ type ChatRecord240 = {
   completedAt: string | null;
   updatedAt: string;
   type: "assistant_message";
+  phase?: "commentary" | "partial_answer" | "final_answer" | null;
   messageId: string;
   text: string;
   attachments?: Array<ChatRecord237 | ChatRecord126 | ChatRecord127> | null;
@@ -5069,6 +5071,7 @@ type ChatRecord301 = {
   completedAt: string | null;
   updatedAt: string;
   type: "assistant_message";
+  phase?: "commentary" | "partial_answer" | "final_answer" | null;
   messageId: string;
   text: string;
   attachments?: Array<ChatRecord299 | ChatRecord126 | ChatRecord127> | null;
@@ -5597,6 +5600,7 @@ type ChatRecord330 = {
   completedAt: string | null;
   updatedAt: string;
   type: "assistant_message";
+  phase?: "commentary" | "partial_answer" | "final_answer" | null;
   messageId: string;
   text: string;
   attachments?: Array<ChatRecord327 | ChatRecord126 | ChatRecord127> | null;

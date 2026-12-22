@@ -3,6 +3,8 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Tot briefly acknowledges new project work and answers questions directly. Project results wait for your current reply to finish and keep the worker’s final answer even if a progress update arrives late. If a connection or provider failure prevents a result from reaching Tot, Tot can retry delivery once without restarting the worker.
+
 - Generated images appear larger and sharper in desktop chats and threads. Tot can show images that Codex saves without sending the image bytes in its reply.
 
 - Local images linked in chat now appear side by side below the reply. Click a preview or image link to enlarge it, or choose where to save a linked ZIP archive.

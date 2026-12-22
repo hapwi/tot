@@ -90,7 +90,7 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description: [
-      "Send each project its part and follow up in its existing thread as needed. Read and send across projects by ID. Results return to Tot for one combined reply. When asked to check with a specialist or report back when done, send a status request in its persistent conversation. Ask for the verified outcome when ready without restarting work. Reading history alone does not subscribe to a result. Skip dispatch announcements and repeated answers.",
+      "Send each project its part by ID. Follow up in the same thread. For a requested status report, send a request for the verified outcome without restarting work. Reading alone does not subscribe to results. In text chat, send without a preamble and follow next when present.",
       "Honor direct requests by name, @name or /command. Mere mentions of a persona, app or topic are not assignments. Answer direct questions and questions about extensions, connections, settings or a persona's capabilities as Tot. Keep other bots’ transcripts private.",
       "Host <tot-act-as> hints: invoke means already delivered, stay silent. available lists options. create starts setup.",
       "List or get personas, read their threads, or route by expertise. Delete leaves routines and active work intact. Schedule only with consent via tot_routine using actAs.",
@@ -670,9 +670,16 @@ export class ActAs {
             voiceConfirmation: `I sent that to ${persona.name}.`,
           };
         });
-      if (mainHandoff) return delivery.then(receipt => isRecord(receipt) && receipt.delivered === true ? {
-        ...receipt, id: persona.id, clientRequestId, projectId: persona.projectId, note: "Project results will return to Tot for a combined reply. Skip dispatch announcements.",
-      } : receipt);
+      if (mainHandoff) return delivery.then(receipt => {
+        if (!isRecord(receipt) || receipt.delivered !== true) return receipt;
+        const accepted = { ...receipt, id: persona.id, clientRequestId, projectId: persona.projectId };
+        if (receipt.status !== "queued" && receipt.status !== "reply_pending") return accepted;
+        // Main's project result notification replaces the generic persona readback.
+        return {
+          ...accepted, note: undefined,
+          next: "Project results wake this chat. Continue independent work. If there is an outstanding question, answer only that question without recapping the send. If you already acknowledged the task or this was a background event, stay quiet. Otherwise give one brief, natural acknowledgment of the outcome or constraint that matters to the user. For corrections, confirm the new scope. Skip routing details.",
+        };
+      });
       return delivery;
     }
     if (args.action === "get") return this.detail(args.id);

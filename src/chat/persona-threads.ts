@@ -113,6 +113,7 @@ type Pending = {
   title?: string;
 };
 type Item = {
+  phase?: "commentary" | "partial_answer" | "final_answer" | null;
   id?: string;
   messageId?: string;
   type: string;
@@ -281,6 +282,13 @@ function publicReplies(
   });
 }
 
+// Select within the relevant response segment. Older providers omit phase.
+// Progress and attachments remain available to their own delivery paths.
+function completedReply(replies: ReturnType<typeof publicReplies>) {
+  return replies.findLast(item => item.phase === "final_answer") ??
+    replies.findLast(item => item.phase == null && item.text.trim());
+}
+
 // One provider run can receive a user steer after waking for a worker. Preserve both
 // bot-authored answers when they are distinct, and share a receipt for a combined answer.
 function handoffReplies(projection: ChatProjection, run: Run, replies: ReturnType<typeof publicReplies>) {
@@ -440,8 +448,7 @@ export class PersonaThreads {
     let workerRunId: string | undefined;
     let taskId: string | undefined;
     if (!stopped && !mixed && outcome.status === "completed") {
-      const reply = publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
-        .at(-1);
+      const reply = completedReply(publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id));
       text = reviewNotice(store, environmentId, projection, outcome.id).trim() || spokenProjectResult(reply?.text);
       if (!text) {
         const wake = projection.messages.find((message) =>
@@ -1522,8 +1529,7 @@ export class PersonaThreads {
     if (!outcome) return { state: "working" };
     // A room gets the final answer once, without progress messages or duplicate echoes.
     const text = outcome.status === "completed"
-      ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id)
-        .findLast(reply => reply.text.trim())?.text.trim() ?? ""
+      ? completedReply(publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id))?.text.trim() ?? ""
       : "";
     const notice = projectBot && outcome.status === "completed"
       ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, outcome.id) : "";
@@ -1611,7 +1617,7 @@ export class PersonaThreads {
     const inputs = new Map(projectBotRuns(projection, anchor.id).map((run) => [run.id, run.userMessageId]));
     const mixed = projection.messages.some((message) =>
       message.runId && inputs.has(message.runId) && message.role === "user" && message.id !== inputs.get(message.runId));
-    const reply = replies.at(-1)?.text.trim() ?? "";
+    const reply = completedReply(replies)?.text.trim() ?? "";
     const notice = reviewNotice(store, environmentId, projection, outcome.id);
     const text = mixed || !safeMemoryText(reply) ? "Read the assignment result in the recipient's project conversation."
       : reply || (outcome.status === "completed"
@@ -2194,7 +2200,7 @@ export class PersonaThreads {
           let researchStatus: "blocked" | "incomplete" | undefined;
           if (pending.slate && pending.sourceWorkId && run.status === "completed") {
             if (waiting) continue;
-            const reply = publicReplies(projection, items, run.id).at(-1)?.text ?? "";
+            const reply = completedReply(publicReplies(projection, items, run.id))?.text ?? "";
             const state = slateOutcome(reply, this.actAs.folderOf(id), pending.slate.file);
             const source = pending.sourceWorkId;
             const runId = run.id;
@@ -2227,7 +2233,7 @@ export class PersonaThreads {
             const outcome = projectBotOutcomeRun(projection, run.id);
             if (!outcome) continue;
             const reply = outcome.status === "completed"
-              ? publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id).at(-1)
+              ? completedReply(publicReplies(projection, itemsOf(projection).filter((item) => item.runId === outcome.id), outcome.id))
               : undefined;
             const messageId = reply?.messageId;
             this.main.store.transaction(() => {
@@ -2407,7 +2413,7 @@ export class PersonaThreads {
               );
           if (!visuals.ready) continue;
           // Earlier commentary is progress, not part of the completed outcome.
-          const finalReply = replies.at(-1);
+          const finalReply = completedReply(replies);
           const notice = projectBot && !awaitingWorker && run.status === "completed"
             ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, run.id) : "";
           const reply = (researchStatus === "incomplete" ? "Research coverage could not be verified.\n\n" : "") +
@@ -2571,7 +2577,7 @@ export class PersonaThreads {
       const delivered = this.workerUpdateDelivered(messageId);
       if (delivered && !settled) continue;
       const text = reviewNotice(this.main.store, session.environmentId, projection, run.id) +
-        (replies.at(-1)?.text.trim() ?? "");
+        (completedReply(replies)?.text.trim() ?? "");
       const attachments = [...new Map(
         replies.flatMap((reply) => reply.attachments.map(
           (attachment) => [attachment.id, attachment] as const,
