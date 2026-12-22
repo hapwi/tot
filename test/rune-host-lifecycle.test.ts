@@ -140,7 +140,7 @@ async function fixture(t: TestContext, { bridge = false } = {}) {
   return { launch, command, start, pid, url, log, receipt, data, kept, bundle, home };
 }
 
-test("the replacement desktop keeps the verified update's running backend", options, async (t) => {
+test("the replacement desktop keeps the verified update's running backend", { ...options, timeout: 35000 }, async (t) => {
   const f = await fixture(t);
   const old = await f.launch();
   await f.start(intake);
@@ -159,6 +159,8 @@ test("the replacement desktop keeps the verified update's running backend", opti
   await old.exit;
   if (!offered) await until(async () => !running(old.pid), "old owner did not retire");
   if (offered) {
+    // Simulate a cold AppImage launch that exceeds the original 20-second deadline.
+    if (process.platform === "linux") await delay(21000);
     const wrong = await f.launch("adopt-wrong");
     assert.deepEqual(wrong.reply, { Err: "The Tot host relaunch is not authorized." });
     await wrong.exit;
@@ -196,7 +198,7 @@ test("cancelling a desktop relaunch disarms transfer and keeps ordinary host shu
   assert(!running(enginePid));
 });
 
-test("an abandoned desktop relaunch stops its host and allows a normal reopen", { ...options, timeout: 32000 }, async (t) => {
+test("an abandoned desktop relaunch stops its host and allows a normal reopen", { ...options, timeout: 57000 }, async (t) => {
   const f = await fixture(t);
   const owner = await f.launch();
   const enginePid = await f.start(engine);
@@ -208,7 +210,7 @@ test("an abandoned desktop relaunch stops its host and allows a normal reopen", 
   owner.app.send("relaunch");
   await owner.exit;
   assert(running(enginePid), "keep the verified host alive during the handoff window");
-  await until(async () => !running(owner.pid) && !running(enginePid), "the unclaimed host did not retire", 23000);
+  await until(async () => !running(owner.pid) && !running(enginePid), "the unclaimed host did not retire", process.platform === "linux" ? 48000 : 23000);
   const reopened = await f.launch();
   assert.deepEqual(reopened.reply, { Ok: null });
   assert.notEqual(await f.start(engine), enginePid);

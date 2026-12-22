@@ -2620,6 +2620,20 @@ if [ "$mode" = "appimage" ]; then
     relaunch "$@"
     exit 1
   fi
+  # Host updates already unpacked and verified this image. Publish that tree
+  # atomically in the managed launcher's cache before it checks for AppRun.
+  # MD5 is the AppImage runtime's directory key only. Never copy a partial
+  # tree across filesystems or replace an existing launcher's cache.
+  case "${APPDIR:-}" in
+    "${TMPDIR:-}"/appimage_extracted_*)
+      root="$stagedir/squashfs-root"
+      if [ -n "${TMPDIR:-}" ] && [ -x "$root/AppRun" ] && [ ! -L "$root" ]; then
+        digest=$(md5sum "$target" 2>/dev/null | cut -d' ' -f1)
+        if [ -n "$digest" ]; then
+          touch "$root" && mv --no-copy -Tn "$root" "$TMPDIR/appimage_extracted_$digest" 2>/dev/null || :
+        fi
+      fi ;;
+  esac
   note "ok $version"
   "$@" </dev/null >/dev/null 2>&1 &
   child=$!

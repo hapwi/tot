@@ -195,6 +195,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Linux desktop updates reuse the verified app files and give slower launches more time to reconnect without restarting the backend a second time.
+
 - Tot can coordinate multiple projects from Main and return to each project’s existing chat. Links and names in a message no longer override the chosen destination. Follow-ups get their own delivery IDs so retries stay separate from new messages.
 
 - Tot asks the project again when you repeat a request for news, even shortly after an earlier report. Questions about what was said still use chat history. Tot also recognizes short names in questions like “What’s the latest in the BBP project?”

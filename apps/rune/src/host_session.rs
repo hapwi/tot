@@ -24,7 +24,8 @@ pub const ARG: &str = "--host-supervisor";
 const ORDER: &[&str] = &["tot-local.service", "tot-chat.service"];
 const RELAUNCH_SOCKET: &str = "relaunch.sock";
 const RELAUNCH_RECEIPT: &str = "relaunch.json";
-const RELAUNCH_GRACE: Duration = Duration::from_secs(20);
+// A cold Linux launcher may need to unpack the entire AppImage before adoption.
+const RELAUNCH_GRACE: Duration = Duration::from_secs(if cfg!(target_os = "linux") { 45 } else { 20 });
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
