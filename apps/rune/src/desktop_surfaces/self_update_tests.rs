@@ -2350,6 +2350,11 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Updating Tot")));
         let details = element(&rt, "sidebar-update-details").rect;
         let progress = element(&rt, "update-step-progress").rect;
+        let elements = rt.elements();
+        assert!(elements.iter().any(|el| el.text.as_deref() == Some("Waiting")));
+        assert!(!elements.iter().any(|el| el.text.as_deref().is_some_and(|t| t.starts_with("Downloading"))));
+        let percent = elements.iter().find(|el| el.text.as_deref() == Some("45%")).unwrap().rect;
+        assert!(percent[1] >= progress[1] && percent[1] + percent[3] <= progress[1] + progress[3]);
         assert!(progress[1] + progress[3] <= details[1] + details[3], "hidden desktop progress at {width}");
         check_notes(&mut rt);
         inspect(&mut rt, "updating-scrolled-notes");

@@ -3401,32 +3401,34 @@ pub(super) fn run_step_row(
     waiting_hint: Option<&str>,
     c: &ThemeColors,
 ) -> El {
-    let (status_label, tone, progress) = match status {
-        StepStatus::Waiting => (waiting_hint.unwrap_or("Waiting"), c.muted, None),
-        StepStatus::Starting => ("Starting…", c.action, None),
-        StepStatus::Running { detail, progress, .. } => (detail.as_str(), c.action, *progress),
-        StepStatus::Done => ("Updated", c.working, None),
-        StepStatus::Failed(_) => ("Failed", c.error, None),
+    let (label, progress) = match status {
+        StepStatus::Waiting => (waiting_hint.unwrap_or("Waiting"), None),
+        StepStatus::Starting => ("Starting…", None),
+        StepStatus::Running { detail, progress, .. } => (detail.as_str(), *progress),
+        StepStatus::Done => ("Updated", None),
+        StepStatus::Failed(_) => ("Failed", None),
     };
-    let detail = match progress {
-        Some(pct) if !status_label.contains('%') => format!("{status_label} · {pct}%"),
-        _ => status_label.to_owned(),
-    };
-    let active = matches!(status, StepStatus::Starting | StepStatus::Running { .. });
+    let downloading = progress.is_some() && label.to_ascii_lowercase().starts_with("downloading");
     let mut info = col().grow(1.).min_w(0.).gap(4.)
         .child(row().w_full().gap(8.).items_center()
             .child(txt(name, super::ui::LABEL_STRONG, c.text).grow(1.).min_w(0.).wrap_anywhere())
-            .child(row().gap(5.).items_center().max_w(136.).shrink()
-                .child(el().size(6., 6.).radius(3.).fill(tone).a11y_hidden())
-                .child(txt(&detail, META, if matches!(status, StepStatus::Failed(_)) { c.error } else { c.secondary })
-                    .min_w(0.).shrink().wrap().role("status"))))
+            .children((!downloading).then(|| {
+                let color = if status.is_failed() { c.error } else { c.secondary };
+                txt(label, META, color).max_w(136.).min_w(0.).shrink().wrap().role("status")
+            })))
         .child(txt(&format!("v{version}"), BADGE, c.muted).w_full().wrap_anywhere());
-    // Steps that are moving keep room for their bar, so it never pushes the rows when it appears.
-    if active {
-        info = info.child(match progress {
-            Some(percent) => update_progress("update-step-progress", percent, c),
-            None => el().h(PROGRESS_HEIGHT),
-        });
+    if let Some(percent) = progress {
+        let pct = percent.min(100);
+        info = info.child(well_box(
+            row().key("update-step-progress").role("progressbar").label(label)
+                .range_value(f64::from(pct), 0., 100.).w_full().h(20.).clip_rounded(6.)
+                .child(el().key("update-progress-fill").h(20.).w_frac(f32::from(pct) / 100.)
+                    .fill(c.accent.alpha(if c.dark { 0.65 } else { 0.32 }))
+                    .frame_motion(rune::Curve::tween(0.18, rune::Easing::EASE_OUT)))
+                .child(row().absolute(0., 0.).w_full().h(20.).center().a11y_hidden()
+                    .child(txt(&format!("{pct}%"), BADGE, c.text))),
+            c, 6.,
+        ));
     }
     if let Some(err) = status.error_message() {
         info = info.child(txt(err, META, c.error).w_full().wrap().role("alert"));
