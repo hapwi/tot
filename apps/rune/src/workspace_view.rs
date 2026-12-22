@@ -3736,15 +3736,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut latest_has_live_work = false;
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
     let mut participants = Vec::new();
-    let pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
-    // A verified merge can arrive before the next project refresh. Update the
-    // opening in place and keep standalone merge notices for older PRs.
+    let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
+    // A verified merge can arrive before the next project refresh. Surface
+    // the card at the receipt and keep standalone notices for unloaded PRs.
     let mut merged_events = std::collections::HashSet::new();
     if !pr_events.is_empty() {
-        let visible = pr_events.iter().map(|(_, item)| item.url.as_str()).collect::<std::collections::HashSet<_>>();
         for (_, message) in entries.clone() {
-            merged_events.extend(pull_request_links::verified_urls(message).filter(|url| visible.contains(url)));
+            for url in pull_request_links::verified_urls(message) {
+                if let Some((time, _)) = pr_events.iter_mut().find(|(_, item)| item.url == url)
+                    && merged_events.insert(url)
+                    && let Some(at) = message.chronology().and_then(|(at, _)| crate::work_area_project::models::parse_timestamp(at))
+                {
+                    *time = (*time).max(at);
+                }
+            }
         }
+        if !merged_events.is_empty() { pr_events.sort_by_key(|(at, _)| *at); }
     }
     let pr_row = |item: &review::PullEvent| review::chat_event(
         item, merged_events.contains(item.url.as_str()), column, s.embedded, &c,
