@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 - Tot uses the Messaged row to acknowledge project handoffs and saves chat replies for results, questions and blockers. If a connection or provider failure prevents a result from reaching Tot, Tot can retry delivery once without restarting the worker.
 
+- Generated images appear larger and sharper in desktop chats and threads. Tot can show images that Codex saves without sending the image bytes in its reply.
+
 - Local images linked in chat now appear side by side below the reply. Click a preview or image link to enlarge it, or choose where to save a linked ZIP archive.
 
 - Open or hide Context from the chat title bar. The panel highlights rows on hover, gives larger categories more space, and refreshes when a new usage reading arrives.

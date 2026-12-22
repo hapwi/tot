@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { attachmentRelativePath } from "../attachmentStore.ts";
-import { publicAssistantImages, persistAssistantImages } from "./assistantImages.ts";
+import { publicAssistantImages, persistAssistantImages, resolveAssistantImages } from "./assistantImages.ts";
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+cD2kAAAAASUVORK5CYII=";
@@ -43,6 +43,29 @@ describe("public assistant images", () => {
       );
     }
   });
+  it.effect("recovers only completed images from the current Codex thread", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const dir = `${home}/generated_images/thread`;
+      yield* fs.makeDirectory(dir, { recursive: true });
+      const savedPath = `${dir}/image.png`;
+      yield* fs.writeFile(savedPath, Buffer.from(PNG, "base64"));
+      const item = { type: "imageGeneration" as const, status: "completed", result: "", savedPath };
+      const load = (input = item, thread = "thread") =>
+        Effect.promise(() => resolveAssistantImages(input, thread, home));
+      const images = yield* load();
+      assert.equal(images.length, 1);
+      assert.equal(Buffer.from(images[0]!.bytes).toString("base64"), PNG);
+      assert.equal((yield* load({ ...item, result: PNG })).length, 1);
+      assert.equal((yield* load(item, "other")).length, 0);
+      assert.equal((yield* load({ ...item, status: "cancelled" })).length, 0);
+      yield* fs.symlink(savedPath, `${dir}/link.png`);
+      assert.equal((yield* load({ ...item, savedPath: `${dir}/link.png` })).length, 0);
+      yield* fs.writeFileString(savedPath, "not an image");
+      assert.equal((yield* load()).length, 0);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
   it.effect("persists immutable owned metadata and bytes across repeat delivery", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

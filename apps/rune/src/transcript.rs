@@ -167,6 +167,12 @@ impl Attachment {
     pub fn is_image(&self) -> bool {
         self.kind == "image" || (self.kind.is_empty() && self.mime_type.starts_with("image/"))
     }
+    pub fn is_generated_image(&self) -> bool {
+        self.is_image() && self.name.rsplit_once('.').is_some_and(|(stem, _)| {
+            stem == "Generated image" || stem.strip_prefix("Generated image ")
+                .is_some_and(|index| index.parse::<usize>().is_ok())
+        })
+    }
     /// A short size such as `2.4 MB`, empty when unknown.
     pub fn size_label(&self) -> String {
         size_label(self.size_bytes)
