@@ -1353,11 +1353,11 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                     s.pins.close_menu();
                     s.insights.projects_open = !s.insights.projects_open;
                 })
-                .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., if open { c.accent } else { c.secondary })))
+                .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
                 .child(label("Projects", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }).grow(1.))
                 .child(label(&count, META, c.muted))
                 .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.muted));
-            let projects = if open { projects.fill(c.accent.alpha(0.12)) } else { projects };
+            let projects = if open { projects.fill(c.hover) } else { projects };
             row().w_full().items_center().child(projects)
         } else {
             row().w_full().pl(RAIL_ROW_PAD).pr(4.).pt(12.).pb(3.).gap(3.).items_center()
