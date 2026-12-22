@@ -91,13 +91,18 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
   for (const workspace of [join(directory, "workspace"), join(directory, "repository"), undefined]) {
     const instructions = totChatApplicationInstructions(workspace, "thread:delegated-task:fixture");
     assert.doesNotMatch(instructions, /Native result cards|Presentation choice|agenda: \{/);
-    assert.ok(Buffer.byteLength(instructions) < 10_000);
-    assert.match(instructions, /Perform the assigned task yourself/);
+    const bytes = Buffer.byteLength(instructions);
+    assert.ok(bytes < 10_000, `Worker prompt for ${workspace ?? "no workspace"} used ${bytes} bytes`);
+    if (workspace === join(directory, "repository")) {
+      assert.match(instructions, /Do routine or tightly coupled work yourself/);
+    } else {
+      assert.match(instructions, /Perform the assigned task yourself/);
+    }
     assert.match(instructions, /Preserve permissions, stops and scope/);
     assert.match(instructions, /native tool search or the current tool catalog/);
     assert.match(instructions, /inspect the same tab before retrying/);
     assert.match(instructions, /A timeout is an unknown outcome until reconciled/);
-    assert.match(instructions, /Deliver any artifacts specifically assigned to you/);
+    assert.match(instructions, /Return verified findings, sources and assigned artifacts to the lead/);
   }
   delete process.env.TOT_CHAT_GATEWAY_URL;
   assert.doesNotMatch(

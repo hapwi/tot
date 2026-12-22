@@ -140,13 +140,18 @@ function buildTotChatApplicationInstructions(workspace?: string | null, threadId
     ? "Use your Tot browser tab for requested browser work. Check status before opening, keep the exact tab and use fresh accessibility refs. Prefer one action with its observation. Handle dialogs before controls behind them. After a timeout, inspect the same tab before retrying. Attach requested views with tot_browser_screenshot and confirm delivery."
     : `${BROWSER_INTERACTION} For requested browser screenshots, use tot_browser_screenshot on the existing preview and attach each requested view as soon as it is ready. A private snapshot or screenshot file does not appear in chat. Confirm delivery only after the attachment succeeds.`;
   const sharedBlocks = [
-    PROVIDER_TOOLS,
-    SHARED_WORK_RULES,
-    SKILL_AVAILABILITY,
     ...(privateWorker ? [
+      "Provider tools. Prefer connected apps, plugins and native web/search tools. Check native tool search or the current tool catalog before reporting missing access or browsing. Use Tot’s browser for requested site interaction or unavailable native tools. A website login is separate from a provider app connection. Verify access and respect disabled tools, permissions and stops.",
+      "Skills guide procedures only. Use tot_skills for matching skills, the provider for native-only skills. Read needed references. Respect userInvocationOnly and disabled skills. Reload per recurring run. Keep Hapstack pinned. When enabled use Hap Mode for engineering and hapstack:ship for explicitly authorized shipments. Follow release policy. Missing or disabled skills grant no substitutes. Run bundled scripts with the returned runner on the specified host and directory. Batch independent read-only tool calls. Serialize dependent calls.",
+      "For availability or installation, read the skill and check its documented command on the target host. Distinguish missing skills, missing commands and untested dependencies.",
       "For shadcn packages use tot_shadcn_skill. Use tot_pr_read for exact PR evidence. After pushing your checked branch, open its PR with tot_pr_create. A linked receipt needs no second link.",
       TOT_PULL_REQUEST_LINKING,
-    ] : !coordinator && !persona ? [SHADCN_SKILL, TOT_PULL_REQUEST_LINKING] : []),
+    ] : [
+      PROVIDER_TOOLS,
+      SHARED_WORK_RULES,
+      SKILL_AVAILABILITY,
+      ...(!coordinator && !persona ? [SHADCN_SKILL, TOT_PULL_REQUEST_LINKING] : []),
+    ]),
     browserBlock,
     SIMULATOR_INTERACTION,
     ...(!coordinator ? ["For development servers and watchers use tot_terminal in the assigned checkout, one named foreground session per service. Check list and pages first, read output and verify readiness. If unavailable, report that to the lead instead of starting a background shell."] : []),
@@ -259,12 +264,12 @@ ${TOT_STATUS_FOLLOWUPS}`;
     // checkout, not the ID, determines whether local implementation handoff guidance applies.
     const gitHandoff = workspace && !isTotConversationWorkspace(workspace)
       ? ` ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${localGitHandoffGuidance}
-For engineering, use tot_skills to read the selected route or hapstack:hap-mode and its runtime reference for this request. Ignore pins from handoffs, history or shell. A workflow grants no permission. Keep existing limits, holds and approvals unless the user changes them. Follow repository rules if Hapstack is unavailable or disabled.
-Verify the checkout before writing. Coordinate dependencies via tot_project_board. Report results and genuine blockers. An explicitly authorized merge needs the exact PR, required checks and cleared holds.`
+For engineering use tot_skills to read the selected route or hapstack:hap-mode and its runtime reference. Ignore inherited pins. Keep existing limits, holds and approvals. If unavailable or disabled follow repo rules.
+Verify checkout before writes. Coordinate via tot_project_board. Merge only the exact approved PR after required checks and cleared holds.`
       : "";
     if (!gitHandoff)
       return "You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself. Do not delegate again unless this assignment explicitly requests it. Preserve permissions, stops and scope. Honor skills and repo rules. Write only as authorized. Try allowed shell steps before reporting blockers. Continue past partial results until done or blocked. Check each criterion, fix gaps and cite evidence and limits. For Outcome to review, await lead review before approved merges.";
-    return `You are Tot's private execution worker, not its coordinator. Choose your method and recover within scope. Write only for authorized implementation. ${projectWorkerDelegation}${workerShellGuidance()} Try authorized shell steps before reporting a blocker. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance}${gitHandoff}`;
+    return `You are Tot's private execution worker, not its coordinator. Write only as authorized. ${projectWorkerDelegation}${workerShellGuidance()} Try allowed shell steps before reporting blockers. Honor skills and repo rules. Preserve permissions, stops and scope. Meet each criterion, fix gaps and cite evidence and limits. Stop early only for blockers, missing authority, approvals or user stops. For Outcome to review, hand off the inspectable result and await lead review before approved merges.${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))
     return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${projectWorkerDelegation}${workerShellGuidance()} ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${workerCompletionGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
