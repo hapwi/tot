@@ -7,7 +7,7 @@ Candidate: 2.30.2
 
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
 
-- The iPhone sidebar groups pinned and recent projects under Projects, with a pin beside each pinned project. Navigation and project rows share one column above a compact usage chart, Terminals and Settings. Long-press a running project task to preview its latest update.
+- The iPhone sidebar opens over a softened view of chat. New project, Search and Settings float at the bottom. Usage and Terminals sit with the main shortcuts, and pinned projects appear first in Projects. Long-press a running project task to preview its latest update.
 
 - On iPhone, pull requests open directly from activity rows in Tot and project chats. The separate Review shortcut is gone.
 

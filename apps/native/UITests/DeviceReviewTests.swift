@@ -162,15 +162,18 @@ final class DeviceReviewTests: XCTestCase {
         capture("phone-tot-chat")
         openChannels(in: app)
         capture("phone-channels")
+        app.buttons["tot.channels.search"].tap()
         let search = app.searchFields["Find projects, workers or messages"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
         XCTAssertTrue(search.isHittable)
         search.tap(); search.typeText("zzzzreviewnomatchingproject")
         XCTAssertTrue(app.descendants(matching: .any)["tot.channels.no-results"].firstMatch.waitForExistence(timeout: 8))
+        app.buttons["tot.channels.cancel-search"].tap()
         app.buttons["tot.channels.close"].tap()
         XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
 
-        for (id, title) in [("in-flight", "In flight"), ("personas", "Personas"),
-                            ("terminals", "Terminals"), ("usage", "Provider limits"), ("settings", "Settings")] {
+        for (id, title) in [("personas", "Personas"),
+                            ("terminals", "Terminals"), ("usage", "Usage"), ("settings", "Settings")] {
             openChannels(in: app)
             app.buttons["tot.channels." + id].tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), title)

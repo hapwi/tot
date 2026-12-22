@@ -59,15 +59,16 @@ struct RootView: View {
                 .accessibilityHidden(channelsPresented || callExpanded)
                 .allowsHitTesting(!channelsPresented && !callExpanded)
             if channelsPresented {
-                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(330, surfaceWidth - 44))
+                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: surfaceWidth)
                     .ignoresSafeArea()
                     .onTapGesture { closeChannels() }
                     .accessibilityHidden(true)
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     .zIndex(1)
                 GeometryReader { proxy in
-                    let width = min(330, proxy.size.width - 44)
+                    let width = proxy.size.width
                     ChannelsDrawer(
+                        distance: $drawerDrag, open: channelsOpen, width: width,
                         close: { closeChannels() },
                         drag: { distance in
                             guard channelsOpen, !reduceMotion else { return }
@@ -97,14 +98,11 @@ struct RootView: View {
                         activeChannel: phoneChannel?.id,
                         openingFolders: channelsOpeningFolders
                     )
-                    .frame(width: width)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: .leading)
-                    .modifier(DrawerOffset(distance: $drawerDrag, open: channelsOpen, width: width))
+                    .frame(width: width, height: proxy.size.height)
                 }
                 .accessibilityHidden(!channelsOpen)
                 .allowsHitTesting(channelsOpen)
-                .transition(reduceMotion ? .identity : .asymmetric(insertion: .move(edge: .leading), removal: .identity))
+                .transition(.opacity)
                 .zIndex(2)
             }
         }
@@ -127,7 +125,7 @@ struct RootView: View {
     }
 
     private var channelsAnimation: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.20, extraBounce: 0)
+        reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0)
     }
 
     // Switch the underlying conversation in place. Only modal destinations
@@ -621,25 +619,21 @@ struct RootView: View {
 // Read the gesture binding only at the moving layers. Rebuilding the chat
 // and project list on each pan event competes with the interactive transition.
 private struct DrawerBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Binding var distance: CGFloat
     let open: Bool
     let width: CGFloat
 
     var body: some View {
+        let base = scheme == .dark ? Color.black : Color.white
         Rectangle()
-            .fill(.regularMaterial)
-            .overlay(Color.black.opacity(0.26))
+            .fill(.ultraThinMaterial)
+            .overlay {
+                LinearGradient(colors: [base.opacity(0.82), base.opacity(0.63), base.opacity(0.28)],
+                               startPoint: .leading, endPoint: .trailing)
+            }
+            .background(opaque ? base : .clear)
             .opacity(open ? max(0, 1 - distance / max(1, width)) : 0)
-    }
-}
-
-private struct DrawerOffset: ViewModifier {
-    @Environment(\.layoutDirection) private var direction
-    @Binding var distance: CGFloat
-    let open: Bool
-    let width: CGFloat
-
-    func body(content: Content) -> some View {
-        content.offset(x: (direction == .rightToLeft ? 1 : -1) * (open ? distance : width + 24))
     }
 }

@@ -244,22 +244,25 @@ struct TokenUsageView: View {
         Group {
             if let openUsage {
                 Button(action: openUsage) {
-                    HStack(spacing: 8) {
-                        if let summary, summary.readable, !failed {
+                    HStack(spacing: 15) {
+                        Image(systemName: "chart.bar").frame(width: 25)
+                        Text("Usage")
+                        Spacer(minLength: 0)
+                        if let summary, summary.readable, !failed, !textSize.isAccessibilitySize {
                             let period = summary.ranges[1]
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(period.tokens, format: .number.notation(.compactName)).font(.subheadline.bold())
-                                Text(summary.partial ? "Partial · 28 days" : "Tokens · 28 days")
-                                    .font(.caption2).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Text(period.tokens, format: .number.notation(.compactName))
+                                    .font(.subheadline.monospacedDigit())
+                                    .accessibilityLabel(summary.partial ? "Partial tokens, 28 days" : "Tokens, 28 days")
+                                    .accessibilityValue(period.tokens.formatted())
+                                trend(period).frame(maxWidth: 76, maxHeight: 22).accessibilityHidden(true)
                             }
-                            if !textSize.isAccessibilitySize {
-                                trend(period).frame(maxWidth: 92, maxHeight: 26).accessibilityHidden(true)
-                            }
-                        } else {
-                            Label("Usage", systemImage: "chart.bar").font(.subheadline)
+                            .foregroundStyle(.secondary)
                         }
                     }
-                    .frame(minHeight: 44)
+                    .font(.title3.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 56)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
