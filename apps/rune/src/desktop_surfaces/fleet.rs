@@ -365,7 +365,6 @@ pub(super) struct Fleet {
     pub(super) run: Option<FleetRun>,
     pub sidebar_open: bool,
     pub feedback: Option<String>,
-    pub sidebar_notes_open: bool,
     pub host_notes_open: Option<String>,
     pub host_read_error: Option<String>,
     pub peers_error: Option<String>,
@@ -869,8 +868,7 @@ impl DesktopSurfacesState {
             self.close_sidebar_update_popover();
         } else {
             self.fleet.sidebar_open = true;
-            self.fleet.sidebar_notes_open = true;
-            self.load_visible_latest_notes();
+            self.open_latest_notes();
             if self.fleet.run.is_none() && !self.update_check_pending() {
                 // Opening the updates re-checks, so a device that fell behind offers the newest.
                 self.discover_updates();
@@ -1346,7 +1344,7 @@ impl DesktopSurfacesState {
                         checked_at_ms: self_update::now_ms(),
                     };
                 }
-                self.load_visible_latest_notes();
+                self.open_latest_notes();
             }
             Ok(None) if matches!(self.client_update_phase, ClientUpdatePhase::Idle) => {
                 self.client_update_phase = ClientUpdatePhase::Current {
@@ -2463,7 +2461,7 @@ impl DesktopSurfacesState {
     /// Settings › Updates › Check for updates. The last confirmed results stay in place until
     /// fresh ones land, so the page, its cards and the sidebar indicator never blink.
     pub(super) fn refresh_update_page(&mut self) {
-        self.load_visible_latest_notes();
+        self.open_latest_notes();
         self.request_update_policy();
         if self.update_check_pending() || self.update_controls_locked() || !self.scopes().can_read {
             return;
@@ -2834,7 +2832,7 @@ fn sidebar_offer_card<S: 'static>(
     let local_hosted = s.coordinates_local_host();
 
     let desktop_offer = s.desktop_offer_for_notes();
-    let latest_offer = desktop_offer.filter(|offer| offer.snapshot.is_some());
+    let desktop_only = count == 1 && plan.desktop.is_some() && plan.in_progress_host.is_none();
     let staged_local = s.local_install_offer().filter(|offer| s.local_update_action_allowed(offer));
     let retry_or_switch = staged_local.filter(|_| plan.desktop.is_none());
     let downloadable_local = desktop_offer.filter(|offer| s.local_update_action_allowed(offer)
@@ -2852,25 +2850,14 @@ fn sidebar_offer_card<S: 'static>(
         | ClientUpdatePhase::Error { context: ErrorContext::Download | ErrorContext::Install, .. });
     let title = if count > 1 {
         format!("Update {count} devices?")
-    } else if let Some(offer) = latest_offer {
-        offer.display_version()
+    } else if desktop_only && ready_to_install {
+        "Ready to install".to_owned()
+    } else if desktop_only {
+        "Update available".to_owned()
     } else if let Some(target) = plan.hosts.first().filter(|target| count == 1 && target.snapshot.is_some()) {
         target.display_version()
-    } else if ready_to_install {
-        "Ready to install".to_owned()
-    } else if count == 1 {
-        if plan.desktop.is_some() && local_hosted {
-            "Update this desktop & host?".to_owned()
-        } else if plan.desktop.is_some() {
-            "Update this desktop?".to_owned()
-        } else {
-            format!(
-                "Update {}?",
-                plan.hosts
-                    .first()
-                    .map_or("host", |h| h.name.as_str())
-            )
-        }
+    } else if let Some(host) = plan.hosts.first() {
+        format!("Update {}?", host.name)
     } else if desktop_offer.is_some_and(|offer| offer.returning_to_stable) {
         "Switch to Stable".to_owned()
     } else if lifecycle_visible {
@@ -2887,7 +2874,7 @@ fn sidebar_offer_card<S: 'static>(
         details = details.child(banner(msg, true, c));
     }
     if lifecycle_visible && !ready_desktop {
-        details = details.child(super::settings_system::desktop_update_status(s, c));
+        details = details.child(super::settings_system::desktop_update_status_for(s, !desktop_only, c));
     }
     details = details.children(super::settings_system::host_update_decision(s, write, c));
 
@@ -2912,7 +2899,7 @@ fn sidebar_offer_card<S: 'static>(
         rows = rows.child(plan_row(&target.name, target.from_version.as_deref(), &target.display_version(), note, c));
     }
 
-    let mut desktop_row = plan.desktop.as_ref().map(|version| {
+    let mut desktop_row = plan.desktop.as_ref().filter(|_| !desktop_only).map(|version| {
         let note = if local_hosted && has_peers { "Restarts first" }
             else if !local_hosted && (row_count > 0 || has_peers) { "Restarts last" } else { "" };
         row_count += 1;
@@ -2937,15 +2924,22 @@ fn sidebar_offer_card<S: 'static>(
     if row_count > 0 {
         details = details.child(card_box(rows, c, 10.));
     }
-    // Clear restart confirmation copy.
-    if count > 0 {
+    if desktop_only && let Some(offer) = desktop_offer {
+        // Keep the version and restart warning above the notes even on a short window.
+        let summary_height: f32 = if local_hosted { 62. } else { 36. };
+        details = details.min_h(summary_height.min(size.1 * 0.2));
+        let scope = if local_hosted { "Desktop & host" } else { "This desktop" };
+        details = details.child(txt(&format!("v{} · {scope}", offer.display_version()), META, c.secondary)
+            .w_full().wrap_anywhere());
+    }
+    if count > 0 && (!desktop_only || local_hosted) {
         let resumes_threads = s.update_policy.as_ref().is_some_and(|p| p.enabled);
         let restarts_any_host = !plan.hosts.is_empty() || (local_hosted && plan.desktop.is_some());
-        let restart_copy = if count == 1 && local_hosted && plan.desktop.is_some() {
+        let restart_copy = if desktop_only {
             if resumes_threads {
-                "Tot and its host will restart on this computer. Eligible threads can resume."
+                "Eligible threads can resume after restart."
             } else {
-                "Tot and its host will restart on this computer, interrupting active runs."
+                "Restarting interrupts active runs."
             }
         } else if restarts_any_host && plan.desktop.is_some() {
             if resumes_threads {
@@ -2998,15 +2992,14 @@ fn sidebar_offer_card<S: 'static>(
     {
         details = details.child(txt("No updates available", META, c.secondary).wrap());
     }
-    // Other paired clients may not have a remote update controller.
-    details = details.child(
-        txt(NO_REMOTE_CLIENT_CONTROLLER_NOTE, BADGE, c.muted)
-            .w_full()
-            .wrap()
-            .key("sidebar-update-no-remote-clients-note"),
-    );
+    if count > 1 || !plan.skipped.is_empty() {
+        details = details.child(
+            txt(NO_REMOTE_CLIENT_CONTROLLER_NOTE, BADGE, c.muted)
+                .w_full().wrap().key("sidebar-update-no-remote-clients-note"),
+        );
+    }
     let notes = desktop_offer.and_then(|offer| {
-        super::settings_system::desktop_notes_disclosure(s, offer, write, c)
+        super::settings_system::sidebar_desktop_notes(desktop_only, s, offer, write, c)
     });
     for target in &plan.hosts {
         if target.snapshot.is_none() && let Some(from) = &target.from_version {
@@ -3182,7 +3175,7 @@ fn sidebar_run_card<S: 'static>(
     let offer = s.desktop_offer_for_notes()
         .filter(|offer| run.desktop.as_ref().is_some_and(|desktop| desktop.matches_offer(offer)));
     let notes = offer.and_then(|offer| {
-        super::settings_system::desktop_notes_disclosure(s, offer, write, c)
+        super::settings_system::sidebar_desktop_notes(false, s, offer, write, c)
     });
     if offer.is_none() && let Some(desktop) = &run.desktop && desktop.snapshot.is_none()
         && let Some(from) = &desktop.from_version {
@@ -3289,7 +3282,7 @@ fn sidebar_run_card<S: 'static>(
 }
 
 fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> El {
-    col().key("sidebar-update-popover").role("dialog").label(title)
+    col().instant_changes().key("sidebar-update-popover").role("dialog").label(title)
         .w(size.0).max_h(size.1).padding(14.).gap(12.)
         .child(row().w_full().gap(8.).items_center()
             .child(txt(title, super::ui::SECTION_TITLE, c.text).grow(1.).min_w(0.).max_lines(2))

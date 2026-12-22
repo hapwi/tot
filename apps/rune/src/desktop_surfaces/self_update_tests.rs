@@ -2222,8 +2222,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         assert!(!rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("Verified package"))));
         assert!(!has_key(&rt, "sidebar-update-notes"));
         assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Ready to install")));
-        for text in ["This desktop & host", "v1.14.0 → v1.14.1",
-            "Tot and its host will restart on this computer, interrupting active runs."] {
+        for text in ["v1.14.1 · Desktop & host", "Restarting interrupts active runs."] {
             assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(text)), "{text}");
         }
         rt.update(|s, _| if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
@@ -2246,42 +2245,45 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let element = |rt: &Runtime<HarnessState>, key: &str| rt.elements().into_iter()
             .find(|el| !el.exiting && el.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
+        let warning = rt.elements().into_iter()
+            .find(|el| el.text.as_deref() == Some("Restarting interrupts active runs.")).unwrap().rect;
+        let summary = element(&rt, "sidebar-update-details").rect;
+        assert!(warning[1] + warning[3] <= summary[1] + summary[3] + 1., "clipped warning at {width}");
         let install = element(&rt, "sidebar-update-confirm");
         assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
         for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
         }
-        let heading_y = |rt: &Runtime<HarnessState>| rt.elements().iter()
-            .find(|el| el.role == "heading" && el.text.as_deref() == Some("v1.14.1")).unwrap().rect[1];
+        let first_item_y = |rt: &Runtime<HarnessState>| rt.elements().iter()
+            .find(|el| el.role == "listitem" && el.label.as_deref().is_some_and(|label| label.starts_with("1. Project chats"))).unwrap().rect[1];
         let check_notes = |rt: &mut Runtime<HarnessState>| {
             let panel = element(rt, "sidebar-update-popover").rect;
             let details = element(rt, "sidebar-update-details").rect;
             let settings = element(rt, "sidebar-update-open-settings").rect;
             let notes = element(rt, "sidebar-update-notes-scroll");
             assert_eq!(notes.role, "region");
-            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 175., "{width}×{height}: {:?}", notes.rect);
+            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 296., "{width}×{height}: {:?}", notes.rect);
             assert!(details[1] + details[3] <= notes.rect[1]);
             assert!(notes.rect[1] + notes.rect[3] + 12. <= settings[1] + 1.);
             assert!(settings[1] + settings[3] <= panel[1] + panel[3]);
-            let before = heading_y(rt);
+            let before = first_item_y(rt);
             rt.wheel(notes.rect[0] + 18., notes.rect[1] + 18., -60.);
             settle_frames(rt);
-            let after_wheel = heading_y(rt);
+            let after_wheel = first_item_y(rt);
             assert!(after_wheel < before, "the wheel must scroll the notes at {width}×{height}");
             rt.update(|_, tx| tx.focus("sidebar-update-notes-scroll", true));
             rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
             settle_frames(rt);
-            assert!(heading_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
+            assert!(first_item_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
             assert_eq!(element(rt, "sidebar-update-details").rect, details);
             assert_eq!(element(rt, "sidebar-update-open-settings").rect, settings);
         };
         check_notes(&mut rt);
         assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);
 
-        click_key(&mut rt, "sidebar-update-notes");
-        settle_frames(&mut rt);
-        assert!(!has_key(&rt, "sidebar-update-notes-scroll"));
+        assert!(!rt.elements().iter().any(|el| el.role == "button" && el.label.as_deref() == Some("What’s new")));
+        assert!(!has_key(&rt, "sidebar-update-no-remote-clients-note"));
         click_key(&mut rt, "sidebar-update-close");
         assert!(!rt.state.surfaces.sidebar_update_open());
         assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
@@ -3611,7 +3613,7 @@ fn native_settings_and_update_popover_capture_fixture() {
         for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
         rt.set_font_families("Inter", "OpenMono");
         if mode == "sidebar" {
-            rt.update(|s, _| { s.surfaces.fleet.sidebar_open = true; s.surfaces.fleet.sidebar_notes_open = true; });
+            rt.update(|s, _| { s.surfaces.fleet.sidebar_open = true; });
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
             crate::tests::capture_surface(&mut rt, "Tot - Sidebar update", width, height);

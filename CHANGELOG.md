@@ -108,6 +108,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- The desktop update popover opens with release notes expanded. Tot fetches Latest notes in the background and keeps restart actions visible as you scroll.
+
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 
 - The GitHub icon now identifies GitHub pull requests in Review and opens them on GitHub from either detail view.

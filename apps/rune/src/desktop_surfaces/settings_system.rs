@@ -1373,7 +1373,7 @@ pub(super) fn desktop_update_status(s: &DesktopSurfacesState, c: &ThemeColors) -
     desktop_update_status_for(s, true, c)
 }
 
-fn desktop_update_status_for(s: &DesktopSurfacesState, include_version: bool, c: &ThemeColors) -> El {
+pub(super) fn desktop_update_status_for(s: &DesktopSurfacesState, include_version: bool, c: &ThemeColors) -> El {
     use super::self_update::{ClientUpdateOffer, ClientUpdatePhase, DownloadStage};
 
     let detail_for = |offer: &ClientUpdateOffer, detail: &str| {
@@ -1657,16 +1657,25 @@ fn update_versions(key: &str, installed: &str, target: Option<&str>, c: &ThemeCo
         }))
 }
 
+enum NotesLayout {
+    Inset(f32),
+    Sidebar { displayed_version: Option<String> },
+}
+
 fn update_notes_panel<S: 'static>(
     key: String,
     history: Option<&super::update_notes::UpdateHistory>,
     pending: bool,
     retry: impl Fn(&mut S) + 'static,
-    height: f32,
+    layout: NotesLayout,
     c: &ThemeColors,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
 ) -> El {
-    let mut content = col().w_full().gap(12.).padding(12.);
+    let (height, padding, displayed_version) = match layout {
+        NotesLayout::Inset(height) => (height, 12., None),
+        NotesLayout::Sidebar { displayed_version } => (296., 0., displayed_version),
+    };
+    let mut content = col().w_full().gap(12.).padding(padding);
     if let Some(history) = history {
         if let Some(notice) = &history.notice {
             content = content.child(txt(notice, META, c.secondary).w_full().wrap().role("status").label(notice));
@@ -1675,10 +1684,12 @@ fn update_notes_panel<S: 'static>(
         }
         for (index, section) in history.sections.iter().enumerate() {
             let mut release = col().w_full().gap(8.)
-                .children((index > 0).then(|| el().w_full().h(1.).fill(super::ui::hairline(c))))
-                .child(col().w_full().gap(3.)
+                .children((index > 0).then(|| el().w_full().h(1.).fill(super::ui::hairline(c))));
+            if index > 0 || displayed_version.as_deref() != Some(section.title.trim_start_matches('v')) {
+                release = release.child(col().w_full().gap(3.)
                     .child(txt(&section.title, super::ui::LABEL_STRONG, c.text).w_full().wrap_anywhere().role("heading").level(3))
                     .children(section.date_label.as_deref().map(|date| txt(date, META, c.secondary).w_full().wrap())));
+            }
             if let Some(notes) = &section.notes {
                 let mut list = col().w_full().gap(7.).role("list").label(&section.title);
                 for item in &notes.items {
@@ -1771,7 +1782,7 @@ fn desktop_notes_inset<S: 'static>(
     let notes = if history.is_none() && !pending {
         txt("Release notes aren’t available yet.", META, c.secondary).w_full().wrap().role("status")
     } else {
-        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, |_: &mut S| {}, 224., c, write)
+        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, |_: &mut S| {}, NotesLayout::Inset(224.), c, write)
             .scroll_edge_fade(12.)
     };
     Some(col().key(key).w_full().gap(7.)
@@ -1814,7 +1825,7 @@ fn notes_inset<S: 'static>(
         txt("Verified release notes aren’t available yet.", META, c.secondary)
             .w_full().wrap().padding(12.).role("status")
     } else {
-        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, |_: &mut S| {}, 224., c, write)
+        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, |_: &mut S| {}, NotesLayout::Inset(224.), c, write)
             .scroll_edge_fade(12.)
     };
     well_box(col().key(key).w_full()
@@ -1823,41 +1834,29 @@ fn notes_inset<S: 'static>(
         .children(footer.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 8.)
 }
 
-pub(super) fn desktop_notes_disclosure<S: 'static>(
+pub(super) fn sidebar_desktop_notes<S: 'static>(
+    desktop_only: bool,
     s: &DesktopSurfacesState,
     offer: &super::self_update::ClientUpdateOffer,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
 ) -> Option<El> {
-    let open = s.fleet.sidebar_notes_open;
     let key = "sidebar-update-notes";
     let history = s.offer_history(offer);
-    if offer.snapshot.is_none() && !history.is_some_and(show_update_notes) { return None; }
-    let button = super::ui::neutral_focus(row(), c).key(key).w_full().min_h(34.)
-        .px(10.).gap(8.).items_center().justify_between().radius(8.)
-        .role("button").label("What’s new").expanded(open).focusable(true)
-        .hover_fill(c.hover).cursor(Cursor::Pointer)
-        .child(txt("What’s new", LABEL, c.text))
-        .child(rune::icon(if open { &crate::icons::CHEVRON_UP } else { &crate::icons::CHEVRON_DOWN }, 14.)
-            .color(c.secondary).a11y_hidden())
-        .on_press(move |root: &mut S| {
-            let s = write(root);
-            s.fleet.sidebar_notes_open = !open;
-            if !open { s.open_latest_notes(); }
-        });
     let pending = s.latest_notes_load.is_pending();
-    let panel = open.then(|| update_notes_panel::<S>(
+    if history.is_none() && pending || offer.snapshot.is_none() && !history.is_some_and(show_update_notes) {
+        return None;
+    }
+    let panel = update_notes_panel::<S>(
         format!("{key}-scroll"), history, pending,
-        move |root: &mut S| write(root).open_latest_notes(), 175., c, write,
-    ).min_h(0.).shrink().scroll_edge_fade(12.).fill(c.settings_inset_fill())
-        .border_sides([1., 0., 0., 0.], super::ui::hairline(c)));
-    let footer = open.then(|| earlier_desktop_notes(key, s, history, write, c).or_else(|| {
+        move |root: &mut S| write(root).open_latest_notes(),
+        NotesLayout::Sidebar { displayed_version: desktop_only.then(|| offer.display_version()) }, c, write,
+    ).min_h(0.).shrink().scroll_edge_fade(8.);
+    let footer = earlier_desktop_notes(key, s, history, write, c).or_else(|| {
         history.and_then(|history| retry_latest_notes(key, offer, Some(history), pending, write, c))
-    })).flatten();
-    Some(settings_group(col().w_full().min_h(0.).shrink().child(button)
-        .children(panel)
-        .children(footer.map(|button| row().w_full().px(10.).pb(8.).child(button))), c, 10.)
-        .clip_rounded(10.))
+    });
+    Some(col().key(key).w_full().min_h(0.).shrink().gap(6.).instant_changes()
+        .child(panel).children(footer))
 }
 
 pub(super) fn host_notes_disclosure<S: 'static>(
@@ -1879,7 +1878,7 @@ pub(super) fn host_notes_disclosure<S: 'static>(
         move |root: &mut S| write(root).load_host_update_notes(key.clone(), installed.clone(), target.clone())
     };
     let panel = open.then(|| well_box(
-        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, height, c, write), c, 8.,
+        update_notes_panel::<S>(format!("{key}-scroll"), history, pending, retry, NotesLayout::Inset(height), c, write), c, 8.,
     ));
     col().w_full().gap(6.)
         .child(row().w_full().child(secondary_button(key.clone(), "What’s new", open, false, c,

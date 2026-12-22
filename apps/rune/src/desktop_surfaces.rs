@@ -1156,7 +1156,7 @@ impl DesktopSurfacesState {
         }
         if let Some(result) = self.latest_notes_load.take() {
             self.latest_notes = Some(result);
-            self.load_visible_latest_notes();
+            self.open_latest_notes();
             changed = true;
         }
 
@@ -1263,7 +1263,7 @@ impl DesktopSurfacesState {
                     };
                 }
             }
-            self.load_visible_latest_notes();
+            self.open_latest_notes();
         }
 
         if let Some(result) = self.client_update_install.take() {
@@ -3671,7 +3671,6 @@ impl DesktopSurfacesState {
             let _ = std::fs::remove_dir_all(&staged.stage_dir);
         }
         self.desktop_update_channel = channel;
-        self.fleet.sidebar_notes_open = false;
         self.latest_notes_load.cancel();
         self.latest_notes = None;
         self.client_update_phase = self_update::ClientUpdatePhase::Idle;
@@ -3739,14 +3738,6 @@ impl DesktopSurfacesState {
             | self_update::ClientUpdatePhase::Error { retained_offer: Some(offer), .. } => Some(offer),
             self_update::ClientUpdatePhase::Installing { .. } => self.installing_offer.as_ref(),
             _ => None,
-        }
-    }
-
-    fn load_visible_latest_notes(&mut self) {
-        if (self.active == Some(DesktopSurface::Settings) && self.settings_tab == SettingsTab::Updates)
-            || (self.fleet.sidebar_open && self.fleet.sidebar_notes_open)
-        {
-            self.open_latest_notes();
         }
     }
 
