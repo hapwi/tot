@@ -4,6 +4,7 @@ Read `README.md` and `docs/product-brief.md` for the agreed product direction. T
 
 ## Working preferences
 
+- Treat mini chat as the same conversation at a smaller size. Share the main composer’s features, actions and draft state, and account for both expanded and minimized mini chat when changing the composer.
 - Work efficiently. Read only the files and context needed for the task.
 - Only use development-session helper subagents when the user explicitly requests them. This restriction does not prevent Tot from using its own project threads for user-requested work.
 - Make focused changes. Avoid unrelated cleanup, speculative features, unnecessary dependencies, and package upgrades outside the request.

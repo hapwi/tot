@@ -4526,7 +4526,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 col()
                     .w_full()
                     .px(margin)
-                    .pt(if compact { 0. } else { 6. })
+                    .pt(if compact { 10. } else { 6. })
                     .pb(if mini || narrow { 10. } else { DESKTOP_FOOTER_INSET })
                     .items_center()
                     .child(composer_model::with_model_strip(
