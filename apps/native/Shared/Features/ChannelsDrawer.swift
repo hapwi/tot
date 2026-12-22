@@ -47,45 +47,48 @@ struct ChannelsDrawer: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if offline {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small).accessibilityHidden(true)
-                            Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
-                                .font(.footnote)
-                                .accessibilityIdentifier("tot.channels.reconnecting")
+            let activity = drawerActivity
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if offline {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
+                                Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
+                                    .font(.footnote)
+                                    .accessibilityIdentifier("tot.channels.reconnecting")
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(10)
                         }
-                        .foregroundStyle(.secondary)
-                        .padding(10)
+                        if searching {
+                            if query.isEmpty {
+                                ContentUnavailableView("Search projects, workers and messages", systemImage: "magnifyingglass")
+                            } else { projects }
+                        } else {
+                            shortcuts
+                            projects
+                            runningTasks(activity)
+                        }
                     }
-                    if searching {
-                        if query.isEmpty {
-                            ContentUnavailableView("Search projects, workers and messages", systemImage: "magnifyingglass")
-                        } else { projects }
-                    } else {
-                        shortcuts
-                        projects
-                        if !offline { activity }
-                    }
+                    .padding(.top, 18)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
                 }
-                .padding(.top, 18)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 112)
+                .id(searching)
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .accessibilityIdentifier("tot.channels.projects")
+                if !searching {
+                    VStack(spacing: 0) {
+                        finishedTasks(activity.finished)
+                        TokenUsageView(openUsage: usage)
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
-            .id(searching)
-            .scrollIndicators(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("tot.channels.projects")
+            .padding(.bottom, 66)
             .frame(width: searching ? width : max(0, width - 52))
-            .mask {
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 64)
-                    Color.clear.frame(height: 42)
-                }
-            }
             .modifier(DrawerSlide(distance: $distance, open: open, width: width))
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .trailing) {
@@ -205,8 +208,8 @@ struct ChannelsDrawer: View {
                         .frame(minHeight: 48)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.white)
-                    .glassEffect(.regular.tint(Color(red: 0.08, green: 0.48, blue: 0.25)).interactive(), in: .capsule)
+                    .foregroundStyle(.primary)
+                    .glassEffect(.regular.interactive(), in: .capsule)
                     .disabled(offline)
                     .accessibilityIdentifier("tot.channels.add")
                 }
@@ -238,7 +241,6 @@ struct ChannelsDrawer: View {
             destination("Terminals", id: "terminals", action: terminals) {
                 Image(systemName: "terminal")
             }
-            TokenUsageView(openUsage: usage)
         }
     }
 
@@ -449,51 +451,71 @@ struct ChannelsDrawer: View {
         }
     }
 
-    @ViewBuilder private var activity: some View {
-        if let environment = store.personaEnvironment {
-            let running = store.phoneFlightProjects.flatMap { project in
-                project.workers.filter(\.isInFlight).map { worker in
-                    (worker.reference(environment: environment, project: project.name), worker)
-                }
+    private struct DrawerActivity {
+        var running: [(WorkerReference, PersonaActivity.Worker)] = []
+        var extra: [Agent] = []
+        var finished: [WorkerReference] = []
+    }
+
+    private var drawerActivity: DrawerActivity {
+        guard !searching, !offline, let environment = store.personaEnvironment else { return DrawerActivity() }
+        let running = store.phoneFlightProjects.flatMap { project in
+            project.workers.filter(\.isInFlight).map { worker in
+                (worker.reference(environment: environment, project: project.name), worker)
             }
-            let live = Set(running.map { $0.0.id })
-            let extra = store.phoneFlightWorkers.filter { !live.contains($0.reference.id) }
-            let ongoing = live.union(extra.map { $0.reference.id })
-            let finished = store.searchableWorkers.filter {
-                !ongoing.contains($0.id) && ["completed", "done", "finished", "failed", "cancelled", "interrupted", "stopped"].contains($0.status)
-            }
-            if !running.isEmpty || !extra.isEmpty {
-                disclosure("Running tasks", id: "running", count: running.count + extra.count, expanded: $runningExpanded)
-                if runningExpanded {
-                    ForEach(running, id: \.0.id) { reference, worker in
-                        workRow(reference, status: worker.snooze?.detail ?? worker.statusLabel,
-                                started: worker.timing?.endMs == nil ? worker.timing?.startMs : nil,
-                                waiting: worker.paused == true || worker.snooze != nil || worker.attention != nil)
-                            .contextMenu {
-                                Button("Open thread", systemImage: "bubble.left") { openWorker(reference) }
-                            } preview: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ProjectWorkerRow(worker)
-                                    if let note = worker.preview, !note.isEmpty {
-                                        Text(note).font(.footnote).lineLimit(5)
-                                    }
+        }
+        let live = Set(running.map { $0.0.id })
+        let extra = store.phoneFlightWorkers.filter { !live.contains($0.reference.id) }
+        let ongoing = live.union(extra.map { $0.reference.id })
+        let finished = store.searchableWorkers.filter {
+            !ongoing.contains($0.id) && ["completed", "done", "finished", "failed", "cancelled", "interrupted", "stopped"].contains($0.status)
+        }
+        return DrawerActivity(running: running, extra: extra, finished: finished)
+    }
+
+    @ViewBuilder private func runningTasks(_ activity: DrawerActivity) -> some View {
+        let running = activity.running
+        let extra = activity.extra
+        if !running.isEmpty || !extra.isEmpty {
+            disclosure("Running tasks", id: "running", count: running.count + extra.count, expanded: $runningExpanded)
+            if runningExpanded {
+                ForEach(running, id: \.0.id) { reference, worker in
+                    workRow(reference, status: worker.snooze?.detail ?? worker.statusLabel,
+                            started: worker.timing?.endMs == nil ? worker.timing?.startMs : nil,
+                            waiting: worker.paused == true || worker.snooze != nil || worker.attention != nil)
+                        .contextMenu {
+                            Button("Open thread", systemImage: "bubble.left") { openWorker(reference) }
+                        } preview: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ProjectWorkerRow(worker)
+                                if let note = worker.preview, !note.isEmpty {
+                                    Text(note).font(.footnote).lineLimit(5)
                                 }
-                                .padding().frame(maxWidth: 320)
                             }
-                    }
-                    ForEach(extra) { agent in
-                        workRow(agent.reference, status: agent.activityStatusLabel,
-                                waiting: agent.attention != nil || agent.activityStatusLabel == "Paused")
-                    }
+                            .padding().frame(maxWidth: 320)
+                        }
+                }
+                ForEach(extra) { agent in
+                    workRow(agent.reference, status: agent.activityStatusLabel,
+                            waiting: agent.attention != nil || agent.activityStatusLabel == "Paused")
                 }
             }
-            if !finished.isEmpty {
-                disclosure("Finished", id: "finished", count: finished.count, expanded: $finishedExpanded)
-                if finishedExpanded {
-                    ForEach(finished) { worker in
-                        workRow(worker, status: worker.status.capitalized, finished: true)
+        }
+    }
+
+    @ViewBuilder private func finishedTasks(_ finished: [WorkerReference]) -> some View {
+        if !finished.isEmpty {
+            disclosure("Finished", id: "finished", count: finished.count, expanded: $finishedExpanded)
+            if finishedExpanded {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(finished) { worker in
+                            workRow(worker, status: worker.status.capitalized, finished: true)
+                        }
                     }
                 }
+                .frame(height: min(CGFloat(finished.count) * (textSize.isAccessibilitySize ? 76 : 44), 176))
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
     }
