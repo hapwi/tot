@@ -3233,7 +3233,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.catalog.project_bots.iter().find(|ch| &ch.id == id)
         }
     };
-    let wide_project = !work_beside && !narrow && width >= 1000. && project.is_some();
+    let project_layout = !narrow && width >= 1000. && project.is_some();
+    let wide_project = !work_beside && project_layout;
     let roster = project.map(|p| TeamRoster::new(s, p));
     let team_motion = !reduced_motion && s.surfaces.motion_enabled();
     let context_open = matches!(s.page, Page::Project(_)) && s.project_context.is_open()
@@ -4519,8 +4520,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let float = col().key("mini-chat-slot").absolute(x, y).size(w, h).justify_end().child(chat);
         return finish(root, Some(float));
     }
-    // Keep the transcript's parent stable when toggling the side inspector.
-    let body = if wide_project && matches!(s.page, Page::Project(_)) {
+    // Keep the same chat mounted when a split hides the inspector. Reparenting
+    // it cross-fades two copies instead of resizing the existing conversation.
+    let body = if project_layout && matches!(s.page, Page::Project(_)) {
         row().key("project-inspector-layout").grow(1.).min_w(0.).h_full()
             .child(body)
             .children(context_open.then(|| project_context::view(s, &c).w(inspector_width)

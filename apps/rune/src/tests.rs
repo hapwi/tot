@@ -7862,3 +7862,26 @@ fn project_tot_activity_expands_without_hiding_direct_chat() {
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checked the layout.")));
 }
+
+#[test]
+fn project_chat_stays_mounted_through_work_area_toggle() {
+    let mut s = main_activity_fixture();
+    s.page = Page::Project("project".into());
+    s.rail_hidden = true;
+    let mut rt = Runtime::new(s, view, (1240., 680.), Env::new(true, 1.));
+    rt.poll = Some(|s: &mut State, now, tx| s.poll_work_area_reveal(now, tx));
+    settle(&mut rt);
+    let chat_path = |rt: &Runtime<State>| {
+        let mut panes = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("conversation-pane"));
+        let pane = panes.next().unwrap();
+        assert!(!pane.exiting && panes.next().is_none(), "chat must not cross-fade with a second copy");
+        pane.path
+    };
+    let path = chat_path(&rt);
+    for _ in 0..2 {
+        press(&mut rt, "work-area");
+        rt.frame(1. / 60.);
+        assert_eq!(chat_path(&rt), path);
+        settle(&mut rt);
+    }
+}
