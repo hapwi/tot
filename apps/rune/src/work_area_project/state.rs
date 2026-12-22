@@ -95,6 +95,7 @@ impl PullRequestListState {
 
 /// One opened pull request.
 pub struct PullRequestState {
+    pub(super) origin_chat: Option<crate::Page>,
     pub number: u64,
     pub(super) repository: Option<String>,
     pub detail: Option<PullRequestDetail>,
@@ -137,6 +138,7 @@ impl PullRequestState {
     fn new(number: u64) -> Self {
         Self {
             number,
+            origin_chat: None,
             repository: None,
             detail: None,
             loading: false,
@@ -286,10 +288,11 @@ impl WorkAreaState {
     }
 
     /// Keep PRs separate from the project's files and from drafts on other PRs.
-    pub(crate) fn show_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64)>) {
+    pub(crate) fn show_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64, crate::Page)>) {
+        let target = link.as_ref().map(|(repo, number, _)| (*repo, *number));
         let existing = self.tabs.iter().position(|tab| {
             let WorkTabKind::Project(p) = &tab.kind else { return false };
-            p.pulls_only && p.project_id == project_id && match (&p.extra.pull, link) {
+            p.pulls_only && p.project_id == project_id && match (&p.extra.pull, target) {
                 (None, None) => true,
                 (Some(pull), Some((repo, number))) => pull.number == number
                     && pull.repository.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(repo)),
@@ -300,7 +303,7 @@ impl WorkAreaState {
             let mut project = ProjectTab::new(project_id.to_owned(), title.to_owned());
             project.view = ProjectSubView::PullRequests;
             project.pulls_only = true;
-            if let Some((repo, number)) = link {
+            if let Some((repo, number)) = target {
                 let mut pull = PullRequestState::new(number);
                 pull.repository = Some(repo.to_owned());
                 project.extra.pull = Some(pull);
@@ -314,10 +317,17 @@ impl WorkAreaState {
             });
             self.tabs.len() - 1
         });
+        // A reused detail tab should return to the most recent conversation that opened it.
+        if let Some((_, _, page)) = link
+            && let WorkTabKind::Project(project) = &mut self.tabs[index].kind
+            && let Some(pull) = project.extra.pull.as_mut()
+        {
+            pull.origin_chat = Some(page);
+        }
         self.select_tab(index);
         if self.capabilities.as_ref().is_some_and(|caps| !caps.pull_requests) { return; }
         let id = self.tabs[index].id;
-        if link.is_some() {
+        if target.is_some() {
             self.load_pull_request(id);
         } else {
             self.load_pull_requests(id, false);

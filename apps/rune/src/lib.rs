@@ -2093,7 +2093,7 @@ impl State {
     fn show_project_pulls(&mut self, project_id: &str, title: &str, link: Option<(&str, u64)>) {
         if !self.work_area { self.open_work_area(); }
         self.work_area_state.bench.expanded = false;
-        self.work_area_state.show_pulls(project_id, title, link);
+        self.work_area_state.show_pulls(project_id, title, link.map(|(repo, number)| (repo, number, self.page.clone())));
     }
 
     /// Routes an ordinary web link from chat. Desktop opens it as a new Work area browser page
@@ -2686,6 +2686,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             target, last.and_then(|m| m.id.as_deref()), last.is_some_and(|m| m.streaming),
             s.context_meter.reading,
         );
+    }
+    if let Some(page) = s.work_area_state.return_to_chat.take() {
+        s.open(page);
+        s.close_work_area();
+        changed = true;
     }
     if s.work_area_state.take_close_request() {
         s.close_work_area();

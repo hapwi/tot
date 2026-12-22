@@ -364,10 +364,17 @@ fn desktop_pull_requests_refresh_only_when_visible_and_keep_the_comment() {
     let fixture = Fixture::start();
     let (mut rt, files) = runtime(&fixture);
     let wa = &mut rt.state.wa;
-    wa.show_pulls("demo", "Demo", Some(("example/demo", 17)));
+    wa.show_pulls("demo", "Demo", Some(("example/demo", 17, crate::Page::Main)));
     let id = wa.active_tab().unwrap().id;
     assert_ne!(id, files);
     wait_for(&mut rt, "pull-tab-summary");
+    click(&mut rt, "pull-back");
+    assert_eq!(rt.state.wa.return_to_chat.take(), Some(crate::Page::Main));
+    let project = crate::Page::Project("demo-bot".into());
+    rt.state.wa.show_pulls("demo", "Demo", Some(("example/demo", 17, project.clone())));
+    assert_eq!(rt.state.wa.active_tab().unwrap().id, id);
+    click(&mut rt, "pull-back");
+    assert_eq!(rt.state.wa.return_to_chat.take(), Some(project));
     let wa = &mut rt.state.wa;
     wa.pull_comment_edit(id).insert("Draft comment");
     fixture.set_pull_revision(1);
