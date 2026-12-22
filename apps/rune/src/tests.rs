@@ -1129,6 +1129,10 @@ fn sidebar_rail_slides_while_the_toggle_stays_fixed() {
         rt.on_key = Some(on_key);
         rt.set_titlebar_inset(76.);
         rt.state.surfaces.pin_usage_for_test(vec!["claudeAgent".into()]);
+        rt.state.surfaces.usage = Some(serde_json::from_value(json!({"accounts":[{
+            "id":"claudeAgent","provider":"claudeAgent","label":"Claude",
+            "windows":[{"label":"Session","usedPercent":42}]
+        }]})).unwrap());
         if reduced {
             rt.set_system_reduced_motion(true);
         }
