@@ -1,3 +1,7 @@
+import { constants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { ChatAttachmentId, PROVIDER_SEND_TURN_MAX_IMAGE_BYTES } from "@t3tools/contracts";
 import type { ChatImageAttachment, ThreadId } from "@t3tools/contracts";
 import { readImageDimensions } from "@t3tools/shared/imageDimensions";
@@ -19,6 +23,7 @@ type PublicImageItem =
       readonly type: "imageGeneration";
       readonly status: string;
       readonly result: string;
+      readonly savedPath?: string | null;
       readonly failure?: unknown;
     }
   | {
@@ -77,6 +82,44 @@ export function publicAssistantImages(item: PublicImageItem): ReadonlyArray<Assi
     if (image) images.push(image);
   }
   return images;
+}
+
+// Codex can omit the inline bytes after saving the image. Only trust the native
+// completion event and the current provider thread's own output directory.
+export async function resolveAssistantImages(
+  item: PublicImageItem,
+  threadId: string | undefined,
+  home: string | undefined,
+): Promise<ReadonlyArray<AssistantImage>> {
+  const inline = publicAssistantImages(item);
+  if (
+    inline.length || item.type !== "imageGeneration" || item.status !== "completed" ||
+    item.failure != null || !item.savedPath || !threadId || !/^[a-zA-Z0-9_-]+$/.test(threadId)
+  ) return inline;
+
+  try {
+    const root = await realpath(home || join(homedir(), ".codex"));
+    const directory = join(root, "generated_images", threadId);
+    const path = resolve(root, "generated_images", threadId, item.savedPath);
+    if (dirname(path) !== directory || await realpath(path) !== path) return [];
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || !stat.size || stat.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) return [];
+      const bytes = Buffer.alloc(stat.size);
+      const { bytesRead } = await file.read(bytes);
+      if (bytesRead !== stat.size || !readImageDimensions(bytes)) return [];
+      // readImageDimensions only recognizes PNG, JPEG, GIF and WebP.
+      const mimeType = bytes[0] === 0x89 ? "image/png" : bytes[0] === 0xff ? "image/jpeg"
+        : bytes[0] === 0x47 ? "image/gif" : "image/webp";
+      return [{ bytes, mimeType }];
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // An expired or inaccessible provider file must not abort the conversation.
+    return [];
+  }
 }
 
 export const persistAssistantImages = Effect.fn("persistAssistantImages")(function* (input: {
