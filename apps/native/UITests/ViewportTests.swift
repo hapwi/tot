@@ -416,6 +416,44 @@ final class ViewportTests: XCTestCase {
         capture("native-thread-and-project-cards")
     }
 
+    func testDrawerFollowsChatSwipes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1",
+                                 "TOT_UI_APPEARANCE": "dark"]
+        app.launch()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
+        let close = app.buttons["tot.channels.close"]
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        let middle = point(0.5, 0.5)
+        middle.press(forDuration: 0.05, thenDragTo: point(0.53, 0.24))
+        XCTAssertFalse(close.exists)
+        middle.press(forDuration: 0.05, thenDragTo: point(0.60, 0.5), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+        XCTAssertFalse(close.exists)
+        middle.press(forDuration: 0.05, thenDragTo: point(0.94, 0.5), withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tot.channels.main"].isHittable)
+        let projects = app.buttons["tot.channels.toggle-projects"]
+        XCTAssertEqual(projects.frame.midX, app.frame.midX, accuracy: 1)
+        XCTAssertEqual(app.buttons["tot.channels.usage"].frame.midX, app.frame.midX, accuracy: 1)
+        projects.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["tot.channels.project.fixture"].waitForExistence(timeout: 5))
+        point(0.7, 0.45).press(forDuration: 0.05, thenDragTo: point(0.15, 0.45))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        point(0.73, 0.35).press(forDuration: 0.05, thenDragTo: point(0.95, 0.35),
+                                withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+        app.totChannels.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+    }
+
     func testComposerActivityOpensInFlight() {
         continueAfterFailure = false
         for count in [2, 1, 0] {
@@ -441,7 +479,11 @@ final class ViewportTests: XCTestCase {
                 XCTAssertTrue(close.waitForNonExistence(timeout: 5))
                 XCTAssertFalse(status.exists, "Idle Main must not offer an empty In flight drawer")
                 app.totChannels.tap()
-                app.buttons["tot.channels.project.fixture"].tap()
+                let project = app.buttons["tot.channels.project.fixture"]
+                XCTAssertFalse(project.exists)
+                app.buttons["tot.channels.toggle-projects"].tap()
+                XCTAssertTrue(project.waitForExistence(timeout: 5))
+                project.tap()
                 let toolbarTeam = app.buttons["tot.channel.team"]
                 XCTAssertTrue(toolbarTeam.waitForExistence(timeout: 5))
                 let title = app.descendants(matching: .any)["tot.channel.title"].firstMatch
@@ -512,8 +554,9 @@ final class ViewportTests: XCTestCase {
             app.buttons["Refresh fixture activity \(count)"].tap()
             XCTAssertTrue(app.buttons["Refresh fixture activity \(count + 1)"].waitForExistence(timeout: 5))
         }
-        func openChannel(_ button: XCUIElement) {
+        func openChannel(_ button: XCUIElement, project: Bool = false) {
             app.totChannels.tap()
+            if project { app.buttons["tot.channels.toggle-projects"].tap() }
             XCTAssertTrue(button.waitForExistence(timeout: 5))
             button.tap()
         }
@@ -522,7 +565,7 @@ final class ViewportTests: XCTestCase {
         let mainY = mainComposer.frame.minY
         refresh(0)
         XCTAssertEqual(card.label, "1 worker running", "An incomplete worker snapshot does not settle active work")
-        openChannel(projectRoute)
+        openChannel(projectRoute, project: true)
         XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
         XCTAssertEqual(card.label, "1 worker running")
         let projectY = projectComposer.frame.minY
@@ -552,7 +595,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(mainComposer.frame.minY, mainY, accuracy: 2)
         XCTAssertTrue(mainComposer.isHittable)
         capture("main-idle-after-work")
-        openChannel(projectRoute)
+        openChannel(projectRoute, project: true)
         XCTAssertTrue(teamButton.waitForExistence(timeout: 5))
         XCTAssertTrue(reply.waitForNonExistence(timeout: 5))
         XCTAssertFalse(card.exists)
@@ -625,6 +668,7 @@ final class ViewportTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
         app.totChannels.tap()
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons["tot.channels.project.fixture"]
         XCTAssertTrue(project.waitForExistence(timeout: 5))
         project.tap()

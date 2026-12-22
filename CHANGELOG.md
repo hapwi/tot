@@ -11,7 +11,10 @@ Candidate: 2.30.2
 
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
 
-- The iPhone sidebar fits more projects on screen with paired shortcuts, compact task rows and a small usage chart beside Terminals and Settings. Long-press a running project task to preview its latest update.
+- iPhone chats scroll behind transparent toolbar controls. The sidebar uses the full screen width with equal margins on both sides.
+- Swipe right anywhere in chat to reveal the iPhone sidebar. The chat zooms out slightly as the sidebar opens and returns to full size as you swipe it closed. New project, Search and Settings float in Liquid Glass controls at the bottom. Finished and Usage stay above the bottom controls. Projects starts collapsed. Expand it to scroll through pinned and recent projects without losing sight of activity. Long-press a running project task to preview its latest update.
+
+- On iPhone, pull requests open directly from activity rows in Tot and project chats. The separate Review shortcut is gone.
 
 - Pull requests from tracked projects appear in chat when opened and resurface when checks fail or the pull request merges or closes. Select a pull request to see its details. The composer no longer shows a review banner.
 

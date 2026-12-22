@@ -105,6 +105,7 @@ final class DeviceReviewTests: XCTestCase {
         let app = pairedPhone()
         let mainDraft = element("tot.composer", in: app).value as? String
         openChannels(in: app)
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project."))
         let preferred = project.matching(NSPredicate(format: "label CONTAINS[c] %@", "nfl-pickem")).firstMatch
         XCTAssertTrue(project.firstMatch.waitForExistence(timeout: 25), "The paired host should supply project channels")
@@ -162,15 +163,18 @@ final class DeviceReviewTests: XCTestCase {
         capture("phone-tot-chat")
         openChannels(in: app)
         capture("phone-channels")
+        app.buttons["tot.channels.search"].tap()
         let search = app.searchFields["Find projects, workers or messages"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
         XCTAssertTrue(search.isHittable)
         search.tap(); search.typeText("zzzzreviewnomatchingproject")
         XCTAssertTrue(app.descendants(matching: .any)["tot.channels.no-results"].firstMatch.waitForExistence(timeout: 8))
+        app.buttons["tot.channels.cancel-search"].tap()
         app.buttons["tot.channels.close"].tap()
         XCTAssertTrue(element("tot.composer", in: app).waitForExistence(timeout: 8))
 
-        for (id, title) in [("in-flight", "In flight"), ("personas", "Personas"),
-                            ("terminals", "Terminals"), ("usage", "Provider limits"), ("settings", "Settings")] {
+        for (id, title) in [("personas", "Personas"),
+                            ("terminals", "Terminals"), ("usage", "Usage"), ("settings", "Settings")] {
             openChannels(in: app)
             app.buttons["tot.channels." + id].tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), title)
@@ -267,6 +271,7 @@ final class DeviceReviewTests: XCTestCase {
         continueAfterFailure = false
         let app = pairedPhone()
         openChannels(in: app)
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project.")).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         project.tap()
@@ -278,6 +283,7 @@ final class DeviceReviewTests: XCTestCase {
         continueAfterFailure = false
         let app = pairedPhone()
         openChannels(in: app)
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project.")).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         capture("phone-project-badges")

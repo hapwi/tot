@@ -7,6 +7,7 @@ import GameController
 /// can send ordinary messages; worker controls here only resolve verified host requests.
 struct WorkerThreadView: View {
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.chatPullEvents) private var pullEvents
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -167,8 +168,7 @@ struct WorkerThreadView: View {
                 .preference(key: FullHeightDetail.self, value: true)
                 .navigationTitle(title).inlineNavigationTitle()
                 .toolbar { workerHeader }
-                .toolbarBackground(theme.background, for: .navigationBar)
-                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+                .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         }
     }
 
@@ -344,15 +344,24 @@ struct WorkerThreadView: View {
                 ?? max(0, rows.count - TranscriptEnd.historyBatch)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: following && !userScrolling,
-                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset,
-                                    showsTopScrollEdge: channel != nil) {
+                                    horizontalInset: 16, maxContentWidth: 736, topInset: Self.transcriptTopInset) {
                 // Like Tot chat, measure the bounded page at real height before anchoring to the end.
                 VStack(alignment: .leading, spacing: 0) {
                     historyHeader(start: start)
                     let visible = WorkerTranscript.insertEchoes(outgoing, in: Array(rows[start...]), items: items)
+                    let events = channel?.projectId.map { id in pullEvents.filter { $0.ref.projectId == id } } ?? []
+                    let pulls = ChatPullPlacement(events, rows: visible, hasEarlier: start > 0 || (before ?? 0) > 0) { row in
+                        switch row {
+                        case .message(let item): item.timelineAt
+                        case .turn(_, let items, _, _, _): items.first?.timelineAt
+                        default: nil
+                        }
+                    }
                     ForEach(visible) { row in
+                        ChatPullRows(events: pulls.before[row.id] ?? [])
                         transcriptRow(row)
                     }
+                    ChatPullRows(events: pulls.trailing)
                     ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) {
                         InlineHTMLVisual(reference: $0.visual, storedArtifact: true)
                             .padding(.bottom, rowSpacing)

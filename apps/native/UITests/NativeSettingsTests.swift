@@ -123,7 +123,8 @@ final class NativeSettingsTests: XCTestCase {
         let drawer = app.descendants(matching: .any)["tot.channels.drawer"].firstMatch
         XCTAssertTrue(drawer.waitForExistence(timeout: 5))
         XCTAssertLessThan(drawer.frame.minX, 20)
-        XCTAssertLessThan(drawer.frame.maxX, app.frame.maxX)
+        XCTAssertEqual(drawer.frame.width, app.frame.width, accuracy: 1)
+        XCTAssertTrue(app.buttons["tot.channels.search"].isHittable)
         XCTAssertTrue(app.staticTexts["tot.channels.reconnecting"].isHittable)
         XCTAssertTrue(app.buttons["tot.channels.usage"].isHittable)
         app.buttons["tot.channels.close"].tap()

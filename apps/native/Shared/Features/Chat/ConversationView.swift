@@ -11,6 +11,7 @@ struct ConversationView: View {
     @State private var returnedAt = Date()
     @State private var sendMotion = MessageSendTransitionCoordinator()
     @Environment(\.conversationTheme) private var theme
+    @Environment(\.chatPullEvents) private var pullEvents
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
@@ -118,6 +119,13 @@ struct ConversationView: View {
             let start = firstDisplayedID.flatMap { id in allRows.firstIndex { $0.id == id } }
                 ?? max(0, allRows.count - TranscriptEnd.historyBatch)
             let rows = allRows[start...]
+            let pulls = ChatPullPlacement(pullEvents, rows: rows, hasEarlier: start > 0 || store.hasOlder) { row in
+                switch row {
+                case .user(let message), .agent(let message), .workerResult(let message): message.created_at
+                case .response(_, let messages), .routine(_, let messages): messages.first?.created_at
+                default: nil
+                }
+            }
             let historyReady = rows.isEmpty || (tail.landed && !preparingReadingPosition)
             PhoneTranscriptViewport(position: $position, scroller: scroller,
                                     followsLatest: tail.following && !userScrolling) {
@@ -148,8 +156,10 @@ struct ConversationView: View {
                     // Measure the current page at its real height. Estimated heights in a long
                     // lazy transcript can leave the viewport below its last rendered message.
                     ForEach(rows) { row in
+                        ChatPullRows(events: pulls.before[row.id] ?? [])
                         transcriptRow(row, isLatest: row.id == rows.last?.id).transition(.identity)
                     }
+                    ChatPullRows(events: pulls.trailing)
                     Color.clear.frame(height: TranscriptEnd.trailingSpace + (rows.isEmpty ? 0 : rowSpacing)).accessibilityHidden(true)
                 }
             }
@@ -561,7 +571,6 @@ struct PhoneTranscriptViewport<Content: View>: View {
     var horizontalInset: CGFloat = 0
     var maxContentWidth: CGFloat? = nil
     var topInset: CGFloat = 0
-    var showsTopScrollEdge = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -578,7 +587,7 @@ struct PhoneTranscriptViewport<Content: View>: View {
         .scrollBounceBehavior(.always)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectHidden(true, for: .bottom)
-        .scrollEdgeEffectHidden(!showsTopScrollEdge, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .alignment)

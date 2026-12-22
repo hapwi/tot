@@ -2,23 +2,22 @@ import SwiftUI
 import UIKit
 
 /// The phone navigation uses native scrolling while its parent keeps
-/// the current chat, draft and keyboard scroll position mounted beneath this inset panel.
+/// the current chat, draft and keyboard scroll position mounted beneath this panel.
 struct ChannelsDrawer: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
-    @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var progress: CGFloat
+    let width: CGFloat
     let close: () -> Void
-    let drag: (CGFloat) -> Void
-    let cancelDrag: () -> Void
+    let restore: () -> Void
     let main: () -> Void
     let openMessage: (String) -> Void
     let openWorker: (WorkerReference) -> Void
     let usage: () -> Void
     let terminals: () -> Void
     let chats: () -> Void
-    let review: () -> Void
     let personas: () -> Void
     let settings: () -> Void
     let openChannel: (TotStore.PhoneChannel) -> Void
@@ -27,58 +26,83 @@ struct ChannelsDrawer: View {
     @State private var projectEntry: NativeProjects.Entry?
     @State private var pinning = false
     @State private var pinError: String?
-    @AppStorage("channels.projectsExpanded") private var projectsExpanded = true
+    @State private var projectsExpanded = false
     @AppStorage("channels.runningExpanded") private var runningExpanded = true
     @AppStorage("channels.finishedExpanded") private var finishedExpanded = false
     @State private var unreadChats = false
     @State private var query = ""
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
     @State private var matches: [MessageMatch] = []
     @State private var searched = ""
     @State private var refreshedFolders: [ProjectFolder]?
     @Environment(\.dynamicTypeSize) private var textSize
+
+    private let sideInset: CGFloat = 16
 
     private var offline: Bool {
         store.api == nil || store.phase != "Connected" || store.restoredSnapshot
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            List {
-                if offline {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small).accessibilityHidden(true)
-                        Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
-                            .font(.footnote)
-                            .accessibilityIdentifier("tot.channels.reconnecting")
+        ZStack(alignment: .bottom) {
+            let activity = drawerActivity
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if offline {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
+                                Text(store.hostUpdateTitle ?? "Reconnecting to Tot…")
+                                    .font(.footnote)
+                                    .accessibilityIdentifier("tot.channels.reconnecting")
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(10)
+                        }
+                        if searching {
+                            if query.isEmpty {
+                                ContentUnavailableView("Search projects, workers and messages", systemImage: "magnifyingglass")
+                            } else { projects }
+                        } else {
+                            shortcuts
+                            projects
+                            runningTasks(activity)
+                        }
                     }
-                    .foregroundStyle(.secondary)
+                    .padding(.top, 18)
+                    .padding(.horizontal, sideInset)
+                    .padding(.bottom, 8)
                 }
-                if query.isEmpty {
-                    shortcuts
+                .id(searching)
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+                .accessibilityIdentifier("tot.channels.projects")
+                if !searching {
+                    VStack(spacing: 0) {
+                        finishedTasks(activity.finished)
+                        TokenUsageView(openUsage: usage)
+                    }
+                    .padding(.horizontal, sideInset)
                 }
-                projects
-                if query.isEmpty, !offline { activity }
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .background(theme.background)
-            .scrollDismissesKeyboard(.interactively)
-            .accessibilityIdentifier("tot.channels.projects")
-            .listSectionSpacing(8)
-            .contentMargins(.vertical, 4, for: .scrollContent)
-            .contentMargins(.horizontal, 10, for: .scrollContent)
-            Divider().padding(.horizontal, 14)
-            HStack(spacing: 4) {
-                TokenUsageView(openUsage: usage)
-                Spacer(minLength: 0)
-                utility("Terminals", symbol: "terminal", id: "terminals", action: terminals)
-                utility("Settings", symbol: "gearshape", id: "settings", action: settings)
+            .padding(.bottom, 66)
+            .frame(width: width)
+            .modifier(DrawerReveal(progress: $progress, width: width))
+            .overlay(alignment: .trailing) {
+                if !searching {
+                    Button(action: close) {
+                        Color.clear.frame(width: sideInset).contentShape(.rect)
+                    }
+                    .accessibilityLabel("Close channels")
+                    .accessibilityIdentifier("tot.channels.close")
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
+            actions
+                .padding(.horizontal, 22)
+                .padding(.bottom, 8)
+                .modifier(DrawerReveal(progress: $progress, width: 0, fade: 0.45...1))
         }
-        .background(theme.background)
         .sheet(isPresented: Binding(get: { projectEntry != nil }, set: { if !$0 { projectEntry = nil } }),
                onDismiss: {
             refreshedFolders = store.api?.projectFolders.rows
@@ -98,12 +122,13 @@ struct ChannelsDrawer: View {
         .alert("Couldn’t update pin", isPresented: Binding(get: { pinError != nil }, set: { if !$0 { pinError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(pinError ?? "") }
-        .clipShape(.rect(cornerRadius: 26))
-        .shadow(color: .black.opacity(0.14), radius: 16, y: 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.channels.drawer")
-        .accessibilityAction(.escape) { close() }
-        .gesture(ChannelsDismissPan(direction: direction, close: close, drag: drag, cancelDrag: cancelDrag))
+        .accessibilityAction(.escape) {
+            if searching { cancelSearch() } else { close() }
+        }
+        .gesture(DrawerPan(opening: false, width: width, enabled: !searching,
+                           change: { progress = 1 - $0 }, finish: { $0 ? close() : restore() }))
         .task(id: query) {
             let term = query
             guard !term.isEmpty, !term.hasPrefix("@"), !term.hasPrefix(">") else {
@@ -139,43 +164,70 @@ struct ChannelsDrawer: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Search", text: $query)
-                    .accessibilityLabel("Find projects, workers or messages")
-                    .accessibilityAddTraits(.isSearchField)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-                if !query.isEmpty {
-                    Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
-                        .foregroundStyle(.secondary)
+    private func cancelSearch() {
+        searchFocused = false
+        query = ""
+        searching = false
+    }
+
+    @ViewBuilder private var actions: some View {
+        if searching {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search", text: $query)
+                        .focused($searchFocused)
+                        .accessibilityLabel("Find projects, workers or messages")
+                        .accessibilityAddTraits(.isSearchField)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !query.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly)
+                    }
                 }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .glassEffect(.regular, in: .capsule)
+                utility("Cancel search", symbol: "xmark", id: "cancel-search", action: cancelSearch)
+                    .glassEffect(.regular.interactive(), in: .circle)
             }
-            .font(.subheadline)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 36)
-            .background(theme.muted, in: .rect(cornerRadius: 11))
-            .padding(.trailing, 4)
-            if store.connection?.scopes.contains("settings:write") == true {
-                utility("Add project", symbol: "plus", id: "add") { projectEntry = .add }
+            .onAppear { searchFocused = true }
+        } else {
+            HStack(spacing: 8) {
+                if store.connection?.scopes.contains("settings:write") == true {
+                    Button { projectEntry = .add } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Label("New project", systemImage: "plus").fixedSize()
+                            Label("New project", systemImage: "plus").labelStyle(.iconOnly)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 48)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .glassEffect(.regular.interactive(), in: .capsule)
                     .disabled(offline)
+                    .accessibilityIdentifier("tot.channels.add")
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    utility("Search", symbol: "magnifyingglass", id: "search") { searching = true }
+                    utility("Settings", symbol: "gearshape", id: "settings", action: settings)
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 48)
+                .glassEffect(.regular, in: .capsule)
             }
-            utility("Close channels", symbol: "xmark", id: "close", action: close)
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
     }
 
     private var shortcuts: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilitySize ? 200 : 132), spacing: 4)], spacing: 0) {
+        VStack(spacing: 0) {
             destination("Tot chat", id: "main", selected: activeChannel == nil, action: main) {
-                CompanionView().frame(width: 22, height: 22)
+                CompanionView().frame(width: 24, height: 24)
             }
             destination("Personas", id: "personas", selected: personaSelected, unread: personaUnread, action: personas) {
                 Image(systemName: "person.2")
@@ -184,20 +236,18 @@ struct ChannelsDrawer: View {
                 destination("Chats", id: "chats", unread: unreadChats, action: chats) {
                     Image(systemName: "bubble.left.and.bubble.right")
                 }
-                destination("Review", id: "review", action: review) {
-                    Image(systemName: "checklist")
-                }
+            }
+            destination("Terminals", id: "terminals", action: terminals) {
+                Image(systemName: "terminal")
             }
         }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
     }
 
     private var availableTools: [(String, () -> Void)] {
         var tools = [("Tot chat", main), ("Personas", personas), ("Usage", usage),
                      ("Terminals", terminals), ("Settings", settings)]
         if let connection = store.connection, RuneWorkspaceView.canOpen(connection) {
-            tools += [("Chats", chats), ("Review", review)]
+            tools.append(("Chats", chats))
         }
         return tools
     }
@@ -218,8 +268,6 @@ struct ChannelsDrawer: View {
         let term = String(query.dropFirst(workersOnly || toolsOnly ? 1 : 0)).trimmingCharacters(in: .whitespaces)
         let channels = workersOnly || toolsOnly ? [] : store.drawerProjectChannels(folders: refreshedFolders ?? openingFolders)
             .filter { term.isEmpty || $0.title.localizedStandardContains(term) }
-        let pinned = channels.filter(\.pinned)
-        let others = channels.filter { !$0.pinned }
         let workers = query.isEmpty || toolsOnly ? [] : store.searchableWorkers.filter {
             term.isEmpty || $0.title.localizedStandardContains(term) || $0.projectTitle?.localizedStandardContains(term) == true
         }
@@ -232,66 +280,128 @@ struct ChannelsDrawer: View {
             if tools.isEmpty {
                 ContentUnavailableView.search(text: query)
             } else {
-                Section("Tools") {
-                    ForEach(tools, id: \.0) { tool in
-                        Button(tool.0, action: tool.1)
-                    }
+                groupLabel("Tools")
+                ForEach(tools, id: \.0) { tool in
+                    searchResult(tool.0, action: tool.1)
                 }
             }
         } else if channels.isEmpty && workers.isEmpty && people.isEmpty && messages.isEmpty && (!offline || !query.isEmpty) {
             if query.isEmpty {
-                ContentUnavailableView("No projects yet", systemImage: "folder")
+                projectsHeader(count: 0)
+                if projectsExpanded {
+                    Text("No projects yet").foregroundStyle(.secondary).padding(.horizontal, 10)
+                }
             } else if workersOnly || searched == query {
                 ContentUnavailableView.search(text: query)
                     .accessibilityIdentifier("tot.channels.no-results")
             }
         } else {
-            if !pinned.isEmpty {
-                Section("Pinned") { projectRows(pinned) }
-            }
-            if !others.isEmpty {
-                Section(isExpanded: query.isEmpty ? $projectsExpanded : .constant(true)) {
-                    projectRows(others)
-                } header: {
-                    HStack {
-                        Text("Projects")
-                        Spacer()
-                        Text(others.count, format: .number).monospacedDigit()
-                            .contentTransition(reduceMotion ? .identity : .numericText())
-                            .accessibilityIdentifier("tot.channels.project-count")
+            if !channels.isEmpty {
+                if query.isEmpty {
+                    projectsHeader(count: channels.count)
+                    if projectsExpanded {
+                        ScrollView {
+                            LazyVStack(spacing: 0) { projectRows(channels) }
+                        }
+                        .frame(height: min(CGFloat(channels.count) * (textSize.isAccessibilitySize ? 76 : 48), 240))
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollIndicators(.visible)
+                        .accessibilityIdentifier("tot.channels.project-list")
                     }
+                } else {
+                    groupLabel("Projects")
+                    projectRows(channels)
                 }
             }
             if !people.isEmpty {
-                Section("Personas") {
-                    ForEach(people) { person in
-                        Button(person.title) { openChannel(person) }
-                    }
+                groupLabel("Personas")
+                ForEach(people) { person in
+                    searchResult(person.title) { openChannel(person) }
                 }
             }
             if !workers.isEmpty {
-                Section("Workers") {
-                    ForEach(workers) { worker in
-                        Button { openWorker(worker) } label: {
-                            VStack(alignment: .leading) {
-                                Text(worker.title).lineLimit(2)
-                                Text([worker.projectTitle, worker.status.capitalized].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                groupLabel("Workers")
+                ForEach(workers) { worker in
+                    workRow(worker, status: worker.status.capitalized)
                 }
             }
             if !messages.isEmpty {
-                Section("Loaded Tot messages") {
-                    ForEach(messages) { match in
-                        Button { openMessage(match.id) } label: {
-                            Text(match.excerpt).lineLimit(3)
-                        }
-                    }
+                groupLabel("Loaded Tot messages")
+                ForEach(messages) { match in
+                    searchResult(match.excerpt) { openMessage(match.id) }
                 }
             }
         }
+    }
+
+    private func searchResult(_ text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(.subheadline).multilineTextAlignment(.leading)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 3)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func groupLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(theme.mutedForeground)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .padding(.top, 10)
+    }
+
+    private func disclosure(_ title: String, id: String, count: Int, expanded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                expanded.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).fontWeight(.semibold)
+                Spacer()
+                Text(count, format: .number).monospacedDigit().font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("tot.channels." + id + "-count")
+                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.forward")
+                    .font(.caption2.weight(.semibold)).frame(width: 14)
+            }
+            .font(.body)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+    }
+
+    private func projectsHeader(count: Int) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { projectsExpanded.toggle() }
+        } label: {
+            HStack(spacing: 15) {
+                Image(systemName: "folder").frame(width: 25)
+                Text("Projects")
+                Spacer(minLength: 0)
+                Text(count, format: .number).monospacedDigit().font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("tot.channels.project-count")
+                Image(systemName: projectsExpanded ? "chevron.down" : "chevron.forward")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .font(.title3.weight(.medium))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 56)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("tot.channels.toggle-projects")
+        .accessibilityValue(projectsExpanded ? "Expanded" : "Collapsed")
     }
 
     private func projectRows(_ channels: [TotStore.DrawerProjectChannel]) -> some View {
@@ -300,13 +410,11 @@ struct ChannelsDrawer: View {
             let unread = project.unread
             destination(project.title, id: "project." + project.id,
                         selected: route != nil && activeChannel == route?.id,
-                        unread: unread, working: project.working, action: {
+                        unread: unread, working: project.working, pinned: project.pinned, action: {
                 if let route { openChannel(route) } else { projectEntry = .settings(project.id) }
             }) {
-                ProjectIconView(projectId: project.id, size: 22, name: project.title)
+                ProjectIconView(projectId: project.id, size: 19, name: project.title)
             }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
             .contextMenu {
                 if let route {
                     Button("Open chat", systemImage: "bubble.left") { openChannel(route) }
@@ -342,49 +450,71 @@ struct ChannelsDrawer: View {
         }
     }
 
-    @ViewBuilder private var activity: some View {
-        if let environment = store.personaEnvironment {
-            let running = store.phoneFlightProjects.flatMap { project in
-                project.workers.filter(\.isInFlight).map { worker in
-                    (worker.reference(environment: environment, project: project.name), worker)
-                }
+    private struct DrawerActivity {
+        var running: [(WorkerReference, PersonaActivity.Worker)] = []
+        var extra: [Agent] = []
+        var finished: [WorkerReference] = []
+    }
+
+    private var drawerActivity: DrawerActivity {
+        guard !searching, !offline, let environment = store.personaEnvironment else { return DrawerActivity() }
+        let running = store.phoneFlightProjects.flatMap { project in
+            project.workers.filter(\.isInFlight).map { worker in
+                (worker.reference(environment: environment, project: project.name), worker)
             }
-            let live = Set(running.map { $0.0.id })
-            let extra = store.phoneFlightWorkers.filter { !live.contains($0.reference.id) }
-            let ongoing = live.union(extra.map { $0.reference.id })
-            let finished = store.searchableWorkers.filter {
-                !ongoing.contains($0.id) && ["completed", "done", "finished", "failed", "cancelled", "interrupted", "stopped"].contains($0.status)
-            }
-            if !running.isEmpty || !extra.isEmpty {
-                Section("Running tasks (\(running.count + extra.count))", isExpanded: $runningExpanded) {
-                    ForEach(running, id: \.0.id) { reference, worker in
-                        workRow(reference, status: worker.snooze?.detail ?? worker.statusLabel,
-                                started: worker.timing?.endMs == nil ? worker.timing?.startMs : nil,
-                                waiting: worker.paused == true || worker.snooze != nil || worker.attention != nil)
-                            .contextMenu {
-                                Button("Open thread", systemImage: "bubble.left") { openWorker(reference) }
-                            } preview: {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ProjectWorkerRow(worker)
-                                    if let note = worker.preview, !note.isEmpty {
-                                        Text(note).font(.footnote).lineLimit(5)
-                                    }
+        }
+        let live = Set(running.map { $0.0.id })
+        let extra = store.phoneFlightWorkers.filter { !live.contains($0.reference.id) }
+        let ongoing = live.union(extra.map { $0.reference.id })
+        let finished = store.searchableWorkers.filter {
+            !ongoing.contains($0.id) && ["completed", "done", "finished", "failed", "cancelled", "interrupted", "stopped"].contains($0.status)
+        }
+        return DrawerActivity(running: running, extra: extra, finished: finished)
+    }
+
+    @ViewBuilder private func runningTasks(_ activity: DrawerActivity) -> some View {
+        let running = activity.running
+        let extra = activity.extra
+        if !running.isEmpty || !extra.isEmpty {
+            disclosure("Running tasks", id: "running", count: running.count + extra.count, expanded: $runningExpanded)
+            if runningExpanded {
+                ForEach(running, id: \.0.id) { reference, worker in
+                    workRow(reference, status: worker.snooze?.detail ?? worker.statusLabel,
+                            started: worker.timing?.endMs == nil ? worker.timing?.startMs : nil,
+                            waiting: worker.paused == true || worker.snooze != nil || worker.attention != nil)
+                        .contextMenu {
+                            Button("Open thread", systemImage: "bubble.left") { openWorker(reference) }
+                        } preview: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ProjectWorkerRow(worker)
+                                if let note = worker.preview, !note.isEmpty {
+                                    Text(note).font(.footnote).lineLimit(5)
                                 }
-                                .padding().frame(maxWidth: 320)
                             }
-                    }
-                    ForEach(extra) { agent in
-                        workRow(agent.reference, status: agent.activityStatusLabel,
-                                waiting: agent.attention != nil || agent.activityStatusLabel == "Paused")
-                    }
+                            .padding().frame(maxWidth: 320)
+                        }
+                }
+                ForEach(extra) { agent in
+                    workRow(agent.reference, status: agent.activityStatusLabel,
+                            waiting: agent.attention != nil || agent.activityStatusLabel == "Paused")
                 }
             }
-            if !finished.isEmpty {
-                Section("Finished (\(finished.count))", isExpanded: $finishedExpanded) {
-                    ForEach(finished) { worker in
-                        workRow(worker, status: worker.status.capitalized, finished: true)
+        }
+    }
+
+    @ViewBuilder private func finishedTasks(_ finished: [WorkerReference]) -> some View {
+        if !finished.isEmpty {
+            disclosure("Finished", id: "finished", count: finished.count, expanded: $finishedExpanded)
+            if finishedExpanded {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(finished) { worker in
+                            workRow(worker, status: worker.status.capitalized, finished: true)
+                        }
                     }
                 }
+                .frame(height: min(CGFloat(finished.count) * (textSize.isAccessibilitySize ? 76 : 44), 176))
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
     }
@@ -413,26 +543,34 @@ struct ChannelsDrawer: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
     }
 
     private func destination<Icon: View>(_ title: String, id: String, selected: Bool = false,
-                                        unread: Bool = false, working: Bool = false,
+                                        unread: Bool = false, working: Bool = false, pinned: Bool = false,
                                         action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                icon().font(.body).frame(width: 22).accessibilityHidden(true)
-                Text(title).font(.subheadline.weight(selected ? .semibold : .regular))
+        let primary = !id.hasPrefix("project.")
+        return Button(action: action) {
+            HStack(spacing: 15) {
+                icon().font(.title3).frame(width: 25).accessibilityHidden(true)
+                Text(title)
+                    .font(primary ? .title3.weight(.medium) : .body.weight(selected ? .semibold : .regular))
                     .lineLimit(textSize.isAccessibilitySize ? nil : 1)
                 Spacer(minLength: 0)
                 if working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                 if unread { UnreadIndicator() }
+                if pinned {
+                    Image(systemName: "pin.fill").font(.caption2)
+                        .foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                }
             }
-            .foregroundStyle(selected ? Color.accentColor : theme.foreground)
+            .foregroundStyle(.primary)
             .padding(.horizontal, 10)
-            .frame(minHeight: 44)
-            .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
+            .frame(minHeight: primary ? 56 : 48)
+            .background {
+                if selected && !primary {
+                    RoundedRectangle(cornerRadius: 12).fill(.primary.opacity(0.08)).padding(.vertical, 3)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -451,19 +589,55 @@ struct ChannelsDrawer: View {
     }
 }
 
-struct UnreadIndicator: View {
-    var body: some View {
-        Circle().fill(Color.accentColor).frame(width: 9, height: 9).accessibilityLabel("Unread")
+// Only these layers subscribe to drag updates. The controls stay anchored while the list slides.
+private struct DrawerReveal: ViewModifier {
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var progress: CGFloat
+    let width: CGFloat
+    var fade: ClosedRange<CGFloat> = 0.2...1
+
+    func body(content: Content) -> some View {
+        let travel = (direction == .rightToLeft ? 1.0 : -1.0) * width * DrawerPan.travelFraction
+        content
+            .offset(x: reduceMotion ? 0 : travel * (1 - progress))
+            .modifier(DrawerFade(progress: progress, range: fade))
     }
 }
 
-/// Give horizontal dismissal precedence over row taps without taking over vertical scrolling.
-private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
-    let direction: LayoutDirection
-    let close: () -> Void
+/// Interpolate the same progress on taps and drags. Obscure the chat before
+/// the controls appear over it, and reverse that order on dismissal.
+nonisolated struct DrawerFade: ViewModifier, Animatable {
+    var progress: CGFloat
+    let range: ClosedRange<CGFloat>
 
-    let drag: (CGFloat) -> Void
-    let cancelDrag: () -> Void
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let fraction = (progress - range.lowerBound) / (range.upperBound - range.lowerBound)
+        content.opacity(min(1, max(0, fraction)))
+    }
+}
+
+struct UnreadIndicator: View {
+    var body: some View {
+        Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("Unread")
+    }
+}
+
+/// Keep the recognizer on its original surface for the entire touch, even as
+/// the drawer is mounted above chat. Direction is locked before scrolling begins.
+struct DrawerPan: UIGestureRecognizerRepresentable {
+    static let travelFraction: CGFloat = 0.65
+    @Environment(\.layoutDirection) private var direction
+    let opening: Bool
+    let width: CGFloat
+    let enabled: Bool
+    let change: (CGFloat) -> Void
+    let finish: (Bool) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
@@ -476,28 +650,32 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
     }
 
     func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.sign = direction == .rightToLeft ? 1 : -1
+        context.coordinator.enabled = enabled
+        context.coordinator.sign = (direction == .rightToLeft ? -1 : 1) * (opening ? 1 : -1)
     }
 
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
         let sign = context.coordinator.sign
+        let travel = max(1, width * Self.travelFraction)
         let distance = pan.translation(in: pan.view?.window).x * sign
         switch pan.state {
-        case .changed: drag(distance)
+        case .began, .changed:
+            change(min(1, max(0, distance / travel)))
         case .ended:
             let velocity = pan.velocity(in: pan.view?.window).x * sign
-            if distance > 32 || (distance > 8 && velocity > 450) { close() }
-            else { cancelDrag() }
-        case .cancelled, .failed: cancelDrag()
+            let projected = distance + velocity * 0.18
+            finish(distance > 6 && projected > travel * 0.4)
+        case .cancelled, .failed: finish(false)
         default: break
         }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled = false
         var sign: CGFloat = -1
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+            guard enabled, let pan = gesture as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view?.window)
             return velocity.x * sign > abs(velocity.y) * 1.5
         }
