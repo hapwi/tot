@@ -438,6 +438,12 @@ fn context_reuses_reports_and_inflight_reads_by_conversation() {
     wa.context_mut().unwrap().refresh = true;
     assert_eq!(read(&mut wa, History::Main, "b"), Some(70));
     assert_eq!(server.context_reads.load(Ordering::Relaxed), 4);
+
+    // A newer meter reading can arrive without a new message ID.
+    wa.poll_context(History::Main, Some("b"), false, Some((81, 100)));
+    assert!(wa.context_mut().unwrap().loading());
+    assert_eq!(read(&mut wa, History::Main, "b"), Some(70));
+    assert_eq!(server.context_reads.load(Ordering::Relaxed), 5);
 }
 
 #[test]
