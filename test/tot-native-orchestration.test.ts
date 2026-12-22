@@ -8037,6 +8037,30 @@ test("a gateway projection can reconcile steering before pinning its invocation"
   assert.deepEqual(result.result.structuredContent.providers, ["codex", "claude"]);
 });
 
+test("signed Main reads project history without sending and retains project messaging", async t => {
+  const f = projectFixture(t);
+  await f.chat.worker.discover();
+  const projectId = "created-project";
+  const threadId = "existing-worker";
+  t.mock.method(f.chat.rpc, "shellSnapshot", async () => ({
+    projects: f.store.get("discovery")!.projects,
+    threads: [nativeThread(threadId, { projectId })], archivedThreads: [],
+  }));
+  const calls = t.mock.method(f.chat.worker, "call", async (name: string, args: { view: string }) => {
+    assert.equal(name, "t3_thread_read");
+    assert.equal(args.view, "worker-messages");
+    return { thread: { threadId, projectId }, items: [
+      { sourceThreadId: threadId, type: "assistant_message", text: "Gallery is ready." },
+    ] };
+  });
+  const tools = (await f.invoke()).result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(tools.includes("tot_project_threads") && tools.includes("tot_act_as"));
+  const result = await f.invoke("tot_project_threads", { threadId });
+  assert.match(result.result.content[0].text, /Gallery is ready/);
+  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(f.workerCalls.length, 0);
+});
+
 test("a project bot call can catch up to its first live run during the source read", async (t) => {
   const f = fixture(t);
   const live = f.chat.requireSession();
