@@ -7868,6 +7868,9 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     let mut s = main_activity_fixture();
     s.page = Page::Project("project".into());
     s.rail_hidden = true;
+    s.catalog.project_bots[0].project_id = Some("tot".into());
+    s.show_project_pulls("tot", "Tot", None);
+    s.close_work_area();
     s.messages = numbered_replies(0, 2);
     s.messages[0].text = "I put the pull request in the Work area so you can read the changes next to our conversation. The files are grouped by folder, with the most recent edits at the top.".into();
     let mut rt = Runtime::new(s, view, (1240., 680.), Env::new(true, 1.));
@@ -7884,18 +7887,27 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     let path = chat_path(&rt);
     let reply = |rt: &Runtime<State>| find(rt, "entry/reply-0").unwrap();
     for _ in 0..2 {
-        let [start, _, _, height] = reply(&rt);
+        let [start, _, width, height] = reply(&rt);
+        let next_y = find(&rt, "entry/reply-1").unwrap()[1];
         press(&mut rt, "work-area");
         rt.frame(1. / 60.);
         assert_eq!(chat_path(&rt), path);
         assert_eq!(reply(&rt)[3], height, "text rewrapped before the pane moved");
-        let mut frames = Vec::new();
+        assert_eq!(find(&rt, "entry/reply-1").unwrap()[1], next_y);
+        let mut frames = vec![reply(&rt)];
         for _ in 0..45 {
             rt.frame(1. / 60.);
-            frames.push(reply(&rt));
+            let [left, _, visible, _] = find(&rt, "transcript-stage").unwrap();
+            let row = reply(&rt);
+            assert!(row[0] + row[2] <= left + visible + 0.5, "reply crosses the panel edge");
+            frames.push(row);
         }
         settle(&mut rt);
-        let [end, _, _, new_height] = reply(&rt);
+        let [end, _, new_width, new_height] = reply(&rt);
+        let mut widths = vec![width];
+        widths.extend(frames.iter().map(|r| r[2]));
+        widths.dedup();
+        assert_eq!(widths, [width, new_width], "each toggle should rewrap once");
         assert!((height - new_height).abs() > 10., "fixture must wrap to another line");
         assert!(frames.iter().any(|&[_, _, _, h]| height.min(new_height) < h && h < height.max(new_height)));
         assert!(frames.iter().any(|&[x, ..]| start.min(end) < x && x < start.max(end)));

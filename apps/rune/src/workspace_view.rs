@@ -3585,13 +3585,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
-    // Text wraps at layout time. Size the scroll contents to the drawn stage
-    // instead of wrapping to the destination before the panel has moved.
-    let sliding_split = work_lingering && bench.split() && !bench.dragging && s.transcript_width > 0.;
+    // Wrap only once per split change. When uncovering chat, keep the narrower
+    // layout until the drawn viewport can contain the full lines.
+    let sliding_split = work_lingering && bench.split() && !bench.dragging;
     let resting_column = column;
-    let column = if sliding_split {
-        (s.transcript_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX)
-    } else { resting_column };
+    let wide_column = (content_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
+    let split_column = (bench_row - bench_width - 2. * margin - 2.).clamp(1., wide_column);
+    // Leave room for the next frame of inward motion. On the way out,
+    // restore full lines only after their trailing margin fits.
+    let wrap_at = if bench_split {
+        ((content_width + wide_column) / 2.).min(wide_column + 3. * margin)
+    } else { wide_column + margin };
+    let wait = sliding_split && split_column < wide_column && s.wait_for_wrap(wrap_at);
+    s.pending_wrap.set(wait.then_some(wrap_at));
+    let column = if wait {
+        if bench_split { wide_column } else { split_column }
+    } else { column };
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     let mut transcript = col()
         .key("transcript")
@@ -3655,13 +3664,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // opening one lands its rows at full height at once instead of growing them in.
     let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
         .growth(rune::GrowthSpec::default());
+    // Move the column as one unit. Its children can rewrap independently
+    // while the growth stack eases the following messages into position.
+    if bench.split() && !mini {
+        rows = rows.w(resting_column).drawn_rect_into(&s.message_bounds)
+            .frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
+    }
     if sliding_split {
-        // Let growth rows ease to their new heights without springing the
-        // sampled horizontal position a second time.
-        transcript = transcript.w(s.transcript_width).frame_motion(rune::Anim::INSTANT);
-        // A changing growth-stack width defers new line heights until the
-        // resize settles. Center a stable stack and resize just its entries.
-        rows = rows.w(panel_width - 2. * margin).frame_motion(rune::Anim::INSTANT);
+        rows = rows.items_start();
     }
     if (in_worker && !sliding_split) || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.

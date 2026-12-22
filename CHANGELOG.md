@@ -201,7 +201,7 @@ Candidate: 2.30.2
 
 ### Fixed
 
-- The desktop Work area slides open and closed more smoothly. Its tabs stay aligned, and longer messages wrap as the chat resizes.
+- The desktop Work area slides open and closed more smoothly. Its tabs stay aligned, and longer messages rewrap once as the chat slides without jumping down or getting cut off at the right edge.
 
 - Multiline commands and structured inputs now stay aligned inside expanded worker activity details.
 
