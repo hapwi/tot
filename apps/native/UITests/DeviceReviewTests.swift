@@ -105,6 +105,7 @@ final class DeviceReviewTests: XCTestCase {
         let app = pairedPhone()
         let mainDraft = element("tot.composer", in: app).value as? String
         openChannels(in: app)
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project."))
         let preferred = project.matching(NSPredicate(format: "label CONTAINS[c] %@", "nfl-pickem")).firstMatch
         XCTAssertTrue(project.firstMatch.waitForExistence(timeout: 25), "The paired host should supply project channels")
@@ -270,6 +271,7 @@ final class DeviceReviewTests: XCTestCase {
         continueAfterFailure = false
         let app = pairedPhone()
         openChannels(in: app)
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project.")).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         project.tap()
@@ -281,6 +283,7 @@ final class DeviceReviewTests: XCTestCase {
         continueAfterFailure = false
         let app = pairedPhone()
         openChannels(in: app)
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tot.channels.project.")).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))
         capture("phone-project-badges")

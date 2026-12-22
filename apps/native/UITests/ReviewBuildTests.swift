@@ -187,6 +187,7 @@ final class ReviewBuildTests: XCTestCase {
             if index == 0 {
                 let projects = app.descendants(matching: .any)["tot.channels.projects"].firstMatch
                 XCTAssertTrue(projects.waitForExistence(timeout: 6))
+                app.buttons["tot.channels.toggle-projects"].tap()
                 let project = projects.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.channels.project.'")).firstMatch
                 if project.isHittable {
                     XCTAssertTrue(app.staticTexts["tot.channels.project-count"].isHittable,
@@ -245,6 +246,7 @@ final class ReviewBuildTests: XCTestCase {
         }
 
         channels.tap()
+        app.buttons["tot.channels.toggle-projects"].tap()
         let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.channels.project.'"))
             .firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 12))

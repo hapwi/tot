@@ -29,7 +29,7 @@ struct ChannelsDrawer: View {
     @State private var projectEntry: NativeProjects.Entry?
     @State private var pinning = false
     @State private var pinError: String?
-    @AppStorage("channels.projectsExpanded") private var projectsExpanded = true
+    @State private var projectsExpanded = false
     @AppStorage("channels.runningExpanded") private var runningExpanded = true
     @AppStorage("channels.finishedExpanded") private var finishedExpanded = false
     @State private var unreadChats = false
@@ -65,8 +65,8 @@ struct ChannelsDrawer: View {
                         } else { projects }
                     } else {
                         shortcuts
-                        if !offline { activity }
                         projects
+                        if !offline { activity }
                     }
                 }
                 .padding(.top, 18)
@@ -126,7 +126,7 @@ struct ChannelsDrawer: View {
         .accessibilityAction(.escape) {
             if searching { cancelSearch() } else { close() }
         }
-        .gesture(ChannelsDismissPan(direction: direction, close: close, drag: drag, cancelDrag: cancelDrag), isEnabled: !searching)
+        .gesture(ChannelsDismissPan(direction: direction, close: close, drag: drag, cancelDrag: cancelDrag, isEnabled: !searching))
         .task(id: query) {
             let term = query
             guard !term.isEmpty, !term.hasPrefix("@"), !term.hasPrefix(">") else {
@@ -240,7 +240,6 @@ struct ChannelsDrawer: View {
             }
             TokenUsageView(openUsage: usage)
         }
-        .padding(.bottom, 16)
     }
 
     private var availableTools: [(String, () -> Void)] {
@@ -288,16 +287,30 @@ struct ChannelsDrawer: View {
         } else if channels.isEmpty && workers.isEmpty && people.isEmpty && messages.isEmpty && (!offline || !query.isEmpty) {
             if query.isEmpty {
                 projectsHeader(count: 0)
-                ContentUnavailableView("No projects yet", systemImage: "folder")
+                if projectsExpanded {
+                    Text("No projects yet").foregroundStyle(.secondary).padding(.horizontal, 10)
+                }
             } else if workersOnly || searched == query {
                 ContentUnavailableView.search(text: query)
                     .accessibilityIdentifier("tot.channels.no-results")
             }
         } else {
             if !channels.isEmpty {
-                if query.isEmpty { projectsHeader(count: channels.count) }
-                else { groupLabel("Projects") }
-                if !query.isEmpty || projectsExpanded { projectRows(channels) }
+                if query.isEmpty {
+                    projectsHeader(count: channels.count)
+                    if projectsExpanded {
+                        ScrollView {
+                            LazyVStack(spacing: 0) { projectRows(channels) }
+                        }
+                        .frame(height: min(CGFloat(channels.count) * (textSize.isAccessibilitySize ? 76 : 48), 240))
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollIndicators(.visible)
+                        .accessibilityIdentifier("tot.channels.project-list")
+                    }
+                } else {
+                    groupLabel("Projects")
+                    projectRows(channels)
+                }
             }
             if !people.isEmpty {
                 groupLabel("Personas")
@@ -367,7 +380,27 @@ struct ChannelsDrawer: View {
     }
 
     private func projectsHeader(count: Int) -> some View {
-        disclosure("Projects", id: "project", count: count, expanded: $projectsExpanded)
+        Button {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { projectsExpanded.toggle() }
+        } label: {
+            HStack(spacing: 15) {
+                Image(systemName: "folder").frame(width: 25)
+                Text("Projects")
+                Spacer(minLength: 0)
+                Text(count, format: .number).monospacedDigit().font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("tot.channels.project-count")
+                Image(systemName: projectsExpanded ? "chevron.down" : "chevron.forward")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .font(.title3.weight(.medium))
+            .padding(.horizontal, 10)
+            .frame(minHeight: 56)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("tot.channels.toggle-projects")
+        .accessibilityValue(projectsExpanded ? "Expanded" : "Collapsed")
     }
 
     private func projectRows(_ channels: [TotStore.DrawerProjectChannel]) -> some View {
@@ -496,8 +529,8 @@ struct ChannelsDrawer: View {
                                         action: @escaping () -> Void, @ViewBuilder icon: () -> Icon) -> some View {
         let primary = !id.hasPrefix("project.")
         return Button(action: action) {
-            HStack(spacing: primary ? 15 : 11) {
-                icon().font(.title3).frame(width: primary ? 25 : 20).accessibilityHidden(true)
+            HStack(spacing: 15) {
+                icon().font(.title3).frame(width: 25).accessibilityHidden(true)
                 Text(title)
                     .font(primary ? .title3.weight(.medium) : .body.weight(selected ? .semibold : .regular))
                     .lineLimit(textSize.isAccessibilitySize ? nil : 1)
@@ -505,7 +538,7 @@ struct ChannelsDrawer: View {
                 if working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                 if unread { UnreadIndicator() }
                 if pinned {
-                    Image(systemName: "pin.fill").font(.caption2).frame(width: 24)
+                    Image(systemName: "pin.fill").font(.caption2)
                         .foregroundStyle(.secondary).accessibilityLabel("Pinned")
                 }
             }
@@ -577,6 +610,7 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
 
     let drag: (CGFloat) -> Void
     let cancelDrag: () -> Void
+    let isEnabled: Bool
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
@@ -589,6 +623,7 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
     }
 
     func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        pan.isEnabled = isEnabled
         context.coordinator.sign = direction == .rightToLeft ? 1 : -1
     }
 
