@@ -646,7 +646,11 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         .radius(8.)
         .continuous_corners()
         .hover_fill(if selected { c.active } else { c.hover })
-        .on_press(move |s: &mut State| s.open(page.clone()));
+        .on_press(move |s: &mut State| {
+            let mini = matches!(page, Page::Main | Page::Project(_))
+                && s.work_area && !s.narrow.get() && s.work_area_state.bench.overlay();
+            s.open_conversation(page.clone(), mini);
+        });
     if selected {
         rail_selected(button, c)
     } else {
@@ -1173,7 +1177,10 @@ fn sidebar_activity(s: &State, c: &Colors, projects: El) -> El {
             !project.workers.iter().any(|w| w.thread_id == past.thread_id)
         ).map(move |past| (project, past))
     }).collect();
-    history.sort_by_key(|(p, _)| &p.name);
+    history.sort_by_key(|(_, worker)| {
+        let finished = worker.finished_at_ms.or_else(|| worker.timing.as_ref()?.end_ms);
+        (std::cmp::Reverse(finished), &worker.thread_id)
+    });
     let finished = history.len();
     let count = live.len();
     let mut items = col().key("live-jobs").w_full();
@@ -1689,10 +1696,6 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
     let card = crate::desktop_surfaces::fleet::sidebar_update_card(
         &s.surfaces,
         |state: &mut State| &mut state.surfaces,
-        |state: &mut State| {
-            state.prepare_settings();
-            state.surfaces.open_updates();
-        },
         c,
         size,
     );
@@ -1706,6 +1709,10 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
             }
             false
         });
+    if !s.surfaces.sidebar_update_open() {
+        return card.on_hover_change(|s: &mut State, inside, _| s.surfaces.hover_update_preview(inside))
+            .hover_delays(std::time::Duration::ZERO, std::time::Duration::from_millis(180));
+    }
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .child(
             el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -2986,17 +2993,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 s.browser.voice_overlay(None);
             }
             window = window.children(voice_overlay);
-            if s.surfaces.sidebar_update_open() {
+            if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                 window = window.child(sidebar_update_overlay(s, &c, window_size));
-            } else if s.surfaces.previewing_update()
-                && let Some(preview) = crate::desktop_surfaces::fleet::sidebar_update_preview(
-                    &s.surfaces, |state: &mut State| &mut state.surfaces, &c, window_size,
-                )
-            {
-                window = window.child(surface(preview, &c, 6.)
-                    .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Center, 6.)
-                    .on_hover_change(|s: &mut State, inside, _| s.surfaces.hover_update_preview(inside))
-                    .hover_delays(std::time::Duration::ZERO, std::time::Duration::from_millis(180)));
             }
             let available = (width, window_size.1 - keyboard - top - bottom);
             window = window.children(composer_model::overlays(s, &c, available));
@@ -3028,7 +3026,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
             // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
-            let thread_end = actions_x - GROUP_GAP;
+            let mut thread_end = actions_x - GROUP_GAP;
+            if !narrow && (!s.work_area || bench_split)
+                && thread_end - thread_x >= 68.
+                && let Some(meter) = composer_model::context_button(s, &c, true, true)
+            {
+                window = window.child(meter.absolute(thread_end - 68., chrome_y + (CHROME_BAND_H - 26.) / 2.)
+                    .frame_motion(work_motion));
+                thread_end -= 68. + GROUP_GAP;
+            }
             if !narrow && (!s.work_area || bench_split)
                 && let Some((pins, pins_w, popup)) = pinned_usage(s, &c, thread_x, content_y, (actions_x, window_size.1))
                 && thread_x + pins_w <= thread_end
@@ -3768,7 +3774,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut activity_gaps = activity_gaps.into_iter().peekable();
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
-        .chain(worker_rows).enumerate().peekable();
+        .chain(worker_rows.iter().copied()).enumerate().peekable();
     let mut shown_requests = std::collections::HashSet::new();
     let mut revealing_runs = std::collections::HashSet::new();
     let mut merged_pr_runs = std::collections::HashMap::<_, Vec<_>>::new();
@@ -3809,7 +3815,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
-    let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
     let mut participants = Vec::new();
     let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
     // A verified merge can arrive before the next project refresh. Surface
@@ -3829,6 +3834,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if !merged_events.is_empty() { pr_events.sort_by_key(|(at, _)| *at); }
     }
     // Single-line badges follow the moving column center even while prose waits to rewrap.
+    let draft_rows = pr_events.iter()
+        .filter(|(_, item)| item.state == "draft" && !merged_events.contains(item.url.as_str()))
+        .map(|(_, item)| item.url.as_str()).collect::<Vec<_>>();
+    let chat_live_prs = pull_request_links::LiveRefs::for_chat(s, &draft_rows);
     let pr_row = |item: &review::PullEvent| review::chat_event(
         item, merged_events.contains(item.url.as_str()), resting_column, s.embedded, &c,
     ).self_center();
@@ -4525,7 +4534,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 col()
                     .w_full()
                     .px(margin)
-                    .pt(if compact { 0. } else { 6. })
+                    .pt(if compact { 10. } else { 6. })
                     .pb(if mini || narrow { 10. } else { DESKTOP_FOOTER_INSET })
                     .items_center()
                     .child(composer_model::with_model_strip(

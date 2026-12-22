@@ -317,13 +317,16 @@ export function workSummary(
   const built = summaries(source, () => new Map());
   const hit = built.get(key);
   if (hit && Math.abs(now - hit.at) < SUMMARY_REUSE_MS) return hit.value;
-  const value = buildWorkSummary(
-    source,
-    pendingInputs,
-    now,
-    includeHistory,
-    includeResultSummaries,
-  );
+  // Pin one read snapshot across the many lookups instead of reacquiring a
+  // SQLite read lock per setting. Never close a caller-owned transaction.
+  const ownRead = !source.db.isTransaction;
+  if (ownRead) source.db.exec("BEGIN");
+  let value;
+  try {
+    value = buildWorkSummary(source, pendingInputs, now, includeHistory, includeResultSummaries);
+  } finally {
+    if (ownRead) source.db.exec("END");
+  }
   if (built.size >= 8) built.clear();
   built.set(key, { at: now, value });
   return value;
@@ -425,7 +428,9 @@ function buildWorkSummary(
         summary: reportSummary(report.text),
       });
   }
-  const groups = new Map<string, { id: string; rows: TaskRow[] }>();
+  type Group = { id: string; rows: TaskRow[] };
+  const groups = new Map<string, Group>();
+  const groupByWork = new Map<string, string>();
   const factMessages = new Map<string, { id: string; at: string }[]>();
   for (const row of store.db
     .prepare(
@@ -454,6 +459,7 @@ function buildWorkSummary(
       outcome: taskOutcome(store, row),
     });
     groups.set(id, group);
+    groupByWork.set(row.id, id);
   }
   const queue = new Map(store.get("queue", []).map((entry) => [entry.workId, entry]));
   // Older backends recorded the assessed outcome on the queue entry instead.
@@ -474,6 +480,20 @@ function buildWorkSummary(
   );
   const items: SummaryItem[] = [];
   const lifecycles = new Map([...groups.keys()].map((id) => [id, taskLifecycle(store, id)]));
+  // Walk transfers in group order. A contributing task can name multiple rows of one owner.
+  const contributionsByOwner = new Map<string, Group[]>();
+  for (const other of groups.values()) {
+    const owners = new Set<string>();
+    for (const transfer of lifecycles.get(other.id)?.transfers ?? []) {
+      const owner = groupByWork.get(transfer.workId);
+      if (owner && !owners.has(owner)) {
+        owners.add(owner);
+        const contributions = contributionsByOwner.get(owner) ?? [];
+        contributions.push(other);
+        contributionsByOwner.set(owner, contributions);
+      }
+    }
+  }
   for (const group of groups.values()) {
     const lifecycle = lifecycles.get(group.id);
     if (lifecycle?.status === "superseded") continue;
@@ -549,9 +569,7 @@ function buildWorkSummary(
     const shipped = verifiedShipments(store, group.rows).sort((a, b) =>
       String(b.shippedAt ?? "").localeCompare(String(a.shippedAt ?? "")),
     );
-    const contributions = [...groups.values()].filter((other) =>
-      lifecycles.get(other.id)?.transfers?.some((transfer) => workIds.has(transfer.workId)),
-    );
+    const contributions = contributionsByOwner.get(group.id) ?? [];
     const associatedWorkers = [
       ...workers,
       ...contributions.flatMap((other) => other.rows.flatMap((row) => row.workers)),

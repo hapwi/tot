@@ -423,37 +423,43 @@ fn persona_directory_scrolls_without_displacing_the_split_work_area() {
 
 #[test]
 fn agent_chat_shows_inline_images_using_the_exact_host_message() {
-    for (page, message_id) in [(Page::Main, "reply"), (Page::Project("project".into()), "bot-thread:reply")] {
+    for (page, message_id, linked) in [
+        (Page::Main, "reply", false),
+        (Page::Main, "reply", true),
+        (Page::Project("project".into()), "bot-thread:reply", true),
+    ] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let request = line.split_whitespace().nth(1).unwrap();
-            let uri = reqwest::Url::parse(&format!("http://localhost{request}")).unwrap();
-            assert_eq!(uri.path(), "/api/media");
-            let args: std::collections::HashMap<_, _> = uri.query_pairs().into_owned().collect();
-            assert_eq!(args["messageId"], message_id);
-            assert_eq!(args["src"], "/tmp/finished-ui.png");
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+            for _ in 0..if linked { 2 } else { 1 } {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request = line.split_whitespace().nth(1).unwrap();
+                let uri = reqwest::Url::parse(&format!("http://localhost{request}")).unwrap();
+                assert_eq!(uri.path(), "/api/media");
+                let args: std::collections::HashMap<_, _> = uri.query_pairs().into_owned().collect();
+                assert_eq!(args["messageId"], message_id);
+                assert_eq!(args["src"], "/tmp/finished-ui.png");
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                }
+                let png = rune::FramePixels {
+                    width: 64, height: 32, scale: 1., rgba: vec![255; 64 * 32 * 4].into(),
+                }.to_png().unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", png.len()).unwrap();
+                stream.write_all(&png).unwrap();
             }
-            let png = rune::FramePixels {
-                width: 64, height: 32, scale: 1., rgba: vec![255; 64 * 32 * 4].into(),
-            }.to_png().unwrap();
-            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", png.len()).unwrap();
-            stream.write_all(&png).unwrap();
         });
         let mut s = state(&endpoint, false);
         s.page = page;
         s.next_read = f64::MAX;
         s.messages = vec![serde_json::from_value(json!({
             "id": "reply", "role": "assistant", "text":
-                "Finished UI\n\n![Screenshot](/tmp/finished-ui.png)\n\n![Remote](https://example.test/tracking.png)"
+                format!("Finished UI\n\n{}[Screenshot](/tmp/finished-ui.png)\n\n![Remote](https://example.test/tracking.png)", if linked { "" } else { "!" })
         })).unwrap()];
         let mut rt = Runtime::new(s, view, (1000., 680.), Env::new(true, 1.));
         workspace_view::chat_media::load_visible(&mut rt.state);
@@ -465,9 +471,28 @@ fn agent_chat_shows_inline_images_using_the_exact_host_message() {
         settle(&mut rt);
         assert!(rt.state.media.inline_previews(message_id).any(|(_, image)| image.is_ready()),
             "{message_id}: host image did not decode");
-        let screenshot = rt.elements().into_iter()
-            .find(|e| e.role == "image" && e.label.as_deref() == Some("Screenshot")).unwrap();
-        assert_eq!([screenshot.rect[2], screenshot.rect[3]], [64., 32.], "{message_id}: decoded image must render at its intrinsic size");
+        if linked {
+            let tile = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Preview Screenshot")).unwrap();
+            assert!(tile.rect[2] > 100. && tile.rect[3] > 80., "{:?}", tile.rect);
+            if message_id == "reply" {
+                press_link(&mut rt, "/tmp/finished-ui.png");
+            } else {
+                let [x, y, w, h] = tile.rect;
+                rt.pointer_down(x + w / 2., y + h / 2.);
+                rt.pointer_up(x + w / 2., y + h / 2.);
+                settle(&mut rt);
+            }
+            assert_eq!(rt.state.media.viewer.as_ref().unwrap().name, "finished-ui.png");
+            while rt.state.media.viewer.as_ref().unwrap().picture.is_none() {
+                assert!(start.elapsed().as_secs() < 5, "full image did not load");
+                workspace_view::chat_media::poll(&mut rt.state);
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        } else {
+            let screenshot = rt.elements().into_iter()
+                .find(|e| e.role == "image" && e.label.as_deref() == Some("Screenshot")).unwrap();
+            assert_eq!([screenshot.rect[2], screenshot.rect[3]], [64., 32.], "{message_id}: decoded image must render at its intrinsic size");
+        }
         assert_eq!(rt.state.media.inline_previews(message_id).count(), 1);
         server.join().unwrap();
     }
@@ -4627,6 +4652,57 @@ fn queued_project_image_stays_loaded_through_the_delayed_native_echo() {
 }
 
 #[test]
+fn mini_composer_keeps_recipient_and_annotation_together() {
+    let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
+    let mut s = state(&serve_attachment_host(fixture), false);
+    s.next_read = f64::MAX;
+    s.catalog = serde_json::from_value(json!({
+        "projectBots": [{"id":"project-bot-1","name":"Taylor-0001","projectId":"taylor"}]
+    })).unwrap();
+    s.composer_commands.selected = workspace_view::composer_commands::Recipient::lookup(&s.catalog, "project-bot-1");
+    s.editor = TextEdit::new("Can you fix these two issues?");
+    let image = rune::clipboard::ClipboardImage::from_rgba(1, 1, &[239, 107, 0, 255]).unwrap();
+    for comment in ["Shrink the video", "Tighten the header"] {
+        s.attachments.add_annotation(Page::Main, image.png().to_vec(), comment, &s.host, None);
+    }
+    let mut rt = Runtime::new(s, view, (1400., 820.), Env::new(true, 1.));
+    rt.on_key = Some(on_key);
+    rt.poll = Some(poll);
+    settle(&mut rt);
+    pump(&mut rt, "annotations", |s| s.attachments.all_ready(&Page::Main));
+    let first = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    let draft = rt.state.composed_text().into_owned();
+    rt.key(chord('e'));
+    settle(&mut rt);
+    let mut expand = chord('b');
+    expand.mods.shift = true;
+    rt.key(expand);
+    settle(&mut rt);
+    press(&mut rt, "work-area-mini-chat-toggle");
+    for minimized in [false, true] {
+        if minimized { press(&mut rt, "mini-chat-size"); }
+        settle(&mut rt);
+        assert_eq!(find(&rt, "transcript").is_none(), minimized);
+        let [x, y, w, h] = find(&rt, "composer").unwrap();
+        if minimized {
+            let [_, top, _, height] = find(&rt, "mini-chat-header").unwrap();
+            assert!(y - (top + height) >= 10., "composer touches the mini chat header");
+        }
+        for key in ["composer-recipient", &format!("draft-attachment/{first}"), "message", "send-button"] {
+            let [left, top, width, height] = find(&rt, key).unwrap();
+            assert!(left >= x && top >= y && left + width <= x + w && top + height <= y + h, "{key}");
+        }
+        assert_eq!(rt.state.composed_text(), draft);
+    }
+    press(&mut rt, &format!("remove-attachment/{first}"));
+    settle(&mut rt);
+    assert_eq!(rt.state.composed_text(), "Can you fix these two issues?\n\nAttachment 1 (Annotation.png): Tighten the header");
+    press(&mut rt, "composer-recipient-clear");
+    assert!(rt.state.composer_commands.selected.is_none());
+    assert_eq!(rt.state.editor.text, "Can you fix these two issues?");
+}
+
+#[test]
 fn annotation_png_and_comment_are_sent_once_with_the_draft() {
     let fixture = Arc::new(std::sync::Mutex::new(AttachmentHost::default()));
     let mut s = state(&serve_attachment_host(fixture.clone()), false);
@@ -4640,20 +4716,28 @@ fn annotation_png_and_comment_are_sent_once_with_the_draft() {
     pump(&mut rt, "annotation upload", |s| s.attachments.entries(&Page::Main).len() == 1
         && s.attachments.all_ready(&Page::Main));
     settle(&mut rt);
-    assert_eq!(rt.state.editor.text, "Existing draft\n\nCheck the heading");
+    assert_eq!(rt.state.editor.text, "Existing draft");
     assert!(find(&rt, "draft-attachments").is_some());
     assert!(fixture.lock().unwrap().sends.is_empty());
+    let first = rt.state.attachments.entries(&Page::Main)[0].id.clone();
+    let s = &mut rt.state;
+    assert!(s.attachments.add_annotation(Page::Main, image.png().to_vec(), "Shrink the footer", &s.host, None).is_none());
+    pump(&mut rt, "second annotation", |s| s.attachments.all_ready(&Page::Main));
+    settle(&mut rt);
+    assert_eq!(rt.state.composed_text(),
+        "Existing draft\n\nAttachment 1 (Annotation.png): Check the heading\n\nAttachment 2 (Annotation.png): Shrink the footer");
+    press(&mut rt, &format!("remove-attachment/{first}"));
     press(&mut rt, "send-button");
     pump(&mut rt, "annotation send", |s| !s.outbox.is_sending(&Page::Main));
     assert!(rt.state.attachments.entries(&Page::Main).is_empty());
     let host = fixture.lock().unwrap();
-    assert_eq!(host.uploads.len(), 1);
+    assert_eq!(host.uploads.len(), 2);
     let (_, name, mime, bytes) = &host.uploads[0];
     assert_eq!((name.as_str(), mime.as_str()), ("Annotation.png", "image/png"));
     assert_eq!(bytes, image.png());
     assert_eq!(host.sends.len(), 1);
-    assert_eq!(host.sends[0].1["photos"], json!(["photo-1"]));
-    assert_eq!(host.sends[0].1["text"], "Existing draft\n\nCheck the heading");
+    assert_eq!(host.sends[0].1["photos"], json!(["photo-2"]));
+    assert_eq!(host.sends[0].1["text"], "Existing draft\n\nAttachment 1 (Annotation.png): Shrink the footer");
 }
 
 #[test]
@@ -6174,6 +6258,51 @@ fn chat_web_links_open_in_the_work_area_browser_and_keep_the_conversation() {
 }
 
 #[test]
+fn chat_html_link_click_opens_browser_from_host_document() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut s = state(&format!("http://{}", listener.local_addr().unwrap()), false);
+    s.next_read = f64::MAX;
+    s.messages = vec![serde_json::from_value(json!({
+        "id": "reply", "role": "assistant", "text": "Open [this local file](/workspace/page.html)"
+    })).unwrap()];
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert!(request.starts_with("GET /api/workbench/chat-html?path=%2Fworkspace%2Fpage.html "), "{request}");
+        for line in reader.lines() {
+            if line.unwrap().is_empty() { break; }
+        }
+        let body = r#""<p>Preview</p>""#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    press_link(&mut rt, "/workspace/page.html");
+    let start = Instant::now();
+    while !rt.state.work_area {
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", rt.state.attachment_note);
+        workspace_view::chat_media::poll(&mut rt.state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rt.state.work_area_state.is_browser_visible());
+    assert!(rt.state.work_area_state.take_open_url().is_none());
+}
+
+#[test]
+fn chat_html_links_use_host_preview_only_on_desktop() {
+    let mut desktop = state("http://127.0.0.1:1", false);
+    let mut phone = state("http://127.0.0.1:1", true);
+    for path in ["/workspace/page.html", "file:///workspace/My%20Page.HTM#top"] {
+        assert_eq!(desktop.route_chat_link(path), ChatLink::InApp);
+        assert_eq!(phone.route_chat_link(path), ChatLink::Blocked);
+    }
+    assert_eq!(desktop.route_chat_link("//example.com/page.html"), ChatLink::Blocked);
+    assert!(desktop.work_area_state.take_open_url().is_none());
+}
+
+#[test]
 fn chat_links_block_unsafe_schemes_and_keep_the_phone_handoff() {
     let mut s = state("http://127.0.0.1:1", false);
     for url in ["javascript:alert(1)", "file:///etc/passwd", "about:blank", "tot://project/x", "https://", "mailto:a@b.c"] {
@@ -6905,6 +7034,24 @@ fn desktop_thread_image_lightbox_shows_cached_pixels_and_reopens_without_downloa
     }
     assert_eq!(fixture.lock().unwrap().attachment_reads,
         vec!["/api/agent?threadId=child&itemId=image-message&attachmentId=preview"; 2]);
+}
+
+#[test]
+fn generated_images_fit_chat_width_and_keep_their_aspect_ratio() {
+    for width in [380., 1124.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.messages = vec![serde_json::from_value(json!({
+            "id":"art", "role":"assistant", "text":"",
+            "photos":[{"id":"photo", "type":"image", "name":"Generated image.png",
+                "mimeType":"image/png", "imageDimensions":{"width":1536,"height":1024}}],
+        })).unwrap()];
+        let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        let [x, _, w, h] = find(&rt, "entry/art/file/0").unwrap();
+        assert!(x >= 0. && x + w <= width && w <= 560. && h <= 420.);
+        assert!((w - 1.5 * h).abs() < 2.);
+        if width > 800. { assert!(w > 352.); }
+    }
 }
 
 #[test]

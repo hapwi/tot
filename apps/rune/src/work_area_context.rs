@@ -128,6 +128,13 @@ impl WorkAreaState {
         }
         let tab = self.context_mut().unwrap();
         let mut changed = switched || tab.meter != meter;
+        // The lightweight meter can finish after the report for the same reply.
+        // Reconcile once per new reading, even if another read is still in flight.
+        if tab.meter != meter && let Some((used, limit)) = meter
+            && tab.report.as_ref().is_some_and(|r| r.used != Some(used) || r.limit != Some(limit))
+        {
+            tab.refresh = true;
+        }
         tab.meter = meter;
         if matches!(target, History::Empty | History::Unavailable) {
             if switched {

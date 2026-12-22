@@ -59,8 +59,9 @@ pub(crate) fn save(s: &mut State) {
     let host = s.host.clone();
     let id = uuid::Uuid::new_v4().to_string();
     s.stash.note = None;
+    let saved = s.attachments.with_comments(&page, prompt.as_str().into()).into_owned();
     s.stash.write.request((), move |_| {
-        host.save_prompt(&id, &prompt, &files)?;
+        host.save_prompt(&id, &saved, &files)?;
         Ok(Operation::Saved(page, prompt, ids))
     });
 }

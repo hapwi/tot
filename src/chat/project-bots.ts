@@ -32,6 +32,7 @@ export function activeProjectWork(
   const projects = new Map(snapshot.projects.filter((project) => !project.deletedAt)
     .map((project) => [project.id, project.title] as const));
   if (projectId && !projects.has(projectId)) throw new Error("Choose a registered project on this Tot host.");
+  let providers: DiscoveryRecord["providers"] | undefined;
   return snapshot.threads.flatMap((thread) => {
     const project = projects.get(thread.projectId);
     if (!project || (projectId && thread.projectId !== projectId) ||
@@ -40,7 +41,8 @@ export function activeProjectWork(
     const status = thread.activityRunStatus ?? thread.status;
     if (!["pending", "queued", "preparing", "starting", "running", "in_progress", "waiting"].includes(status) ||
         (status === "queued" && thread.heldQueueCount)) return [];
-    const worker = workspaceWorkerState(store, thread);
+    providers ??= store.get("discovery")?.providers ?? [];
+    const worker = workspaceWorkerState(store, thread, providers);
     return [{
       threadId: thread.id, runId: thread.activeRunId, projectId: thread.projectId,
       project, title: thread.title?.slice(0, 180) || "Untitled work", status,
@@ -87,6 +89,7 @@ export function settledWorkerShell(
   thread: ShellThread,
   store?: Pick<Store, "get">,
   live?: WorkspaceWorker["run"],
+  providers?: DiscoveryRecord["providers"],
 ) {
   const settled = Boolean(thread.settledAt || thread.settledOverride === "settled");
   if (thread.archivedAt || thread.deletedAt ||
@@ -101,12 +104,13 @@ export function settledWorkerShell(
     title: thread.title || "Worker thread",
     ...workerCheckout(thread),
     settledAt: thread.settledAt ?? thread.updatedAt,
+    finishedAtMs: Date.parse(thread.latestRunCompletedAt ?? thread.settledAt ?? thread.updatedAt),
     ...workerTiming("closed", thread.latestRunStartedAt, thread.latestRunCompletedAt),
     settled,
     status: thread.status === "failed" && thread.lastErrorClass === "usage_limit" ? "usage-limit" : thread.status,
     model: thread.displayedRunModel ?? thread.modelSelection?.model ?? null,
     ...(live?.reasoningLabel ? { reasoningLabel: live.reasoningLabel } : {}),
-    driverKind: store?.get("discovery")?.providers?.find((provider) =>
+    driverKind: (providers ?? store?.get("discovery")?.providers)?.find((provider) =>
       provider.providerInstanceId === (thread.displayedRunProviderInstanceId ?? thread.modelSelection?.instanceId ?? thread.providerInstanceId))?.driverKind,
   };
 }
@@ -244,7 +248,11 @@ function workspaceWorkerRun(
   };
 }
 
-export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThread) {
+export function workspaceWorkerState(
+  store: Pick<Store, "get">,
+  thread: ShellThread,
+  providers?: DiscoveryRecord["providers"],
+) {
   const parent = thread.lineage.parentThreadId;
   if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
   return {
@@ -257,7 +265,7 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
           updatedAt: snapshot.updatedAt, syncedAt: snapshot.syncedAt, checksState: snapshot.checksState } : {}),
         ...(snapshot?.state === "merged" ? { mergedAt: snapshot.mergedAt ?? snapshot.updatedAt ?? snapshot.syncedAt } : {}),
       })) } : {}),
-    run: workspaceWorkerRun(thread, workspaceWorkerActivity(store, thread), store.get("discovery")?.providers),
+    run: workspaceWorkerRun(thread, workspaceWorkerActivity(store, thread), providers ?? store.get("discovery")?.providers),
   };
 }
 
@@ -600,8 +608,9 @@ export function projectBotBinding(
 
 export function projectBotRuns(projection: ChatProjection, anchorRunId: string) {
   const runIds = new Set([anchorRunId]);
+  const inputs = new Map(projection.messages.map(message => [message.id, message]));
   for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
-    const input = projection.messages.find((message) => message.id === run.userMessageId);
+    const input = inputs.get(run.userMessageId);
     const parent = input?.delegatedCompletion?.parentRunId ?? run.restartContinuationOfRunId;
     if (parent && runIds.has(parent)) runIds.add(run.id);
   }
@@ -612,15 +621,17 @@ export function projectBotRuns(projection: ChatProjection, anchorRunId: string) 
 export function projectBotOutcomeRun(projection: ChatProjection, anchorRunId: string) {
   const runs = projectBotRuns(projection, anchorRunId);
   if (runs.some((run) => !terminalRunStatuses.has(run.status))) return undefined;
+  const consumed = new Set(runs.map(run => run.userMessageId));
   if (runs.some((run) => {
     const completion = run.delegatedCompletion;
     return completion?.disposition === "open" && completion.delivery &&
-      !runs.some((member) => member.userMessageId === completion.delivery?.messageId);
+      !consumed.has(completion.delivery.messageId);
   }))
     return undefined;
+  const parents = new Map(runs.map(run => [run.id, run]));
   if (
     projection.subagents.some((child) => {
-      const parent = runs.find((run) => run.id === child.runId);
+      const parent = child.runId ? parents.get(child.runId) : undefined;
       if (
         !parent ||
         child.origin !== "app_owned" ||

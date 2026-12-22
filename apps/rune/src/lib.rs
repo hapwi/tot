@@ -1367,6 +1367,9 @@ impl State {
         });
     }
     fn open(&mut self, page: Page) {
+        self.open_conversation(page, false);
+    }
+    fn open_conversation(&mut self, page: Page, in_mini_chat: bool) {
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
         }
@@ -1384,7 +1387,12 @@ impl State {
         self.show_personas = false;
         self.show_groups = false;
         self.show_review = false;
-        self.show_companion_pane();
+        if in_mini_chat {
+            self.work_area_state.mini_chat.open = true;
+            self.work_area_state.mini_chat.minimized = false;
+        } else {
+            self.show_companion_pane();
+        }
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.surfaces.close();
@@ -1572,10 +1580,11 @@ impl State {
     }
     fn composed_text(&self) -> std::borrow::Cow<'_, str> {
         let text = self.editor.text.trim();
+        let text = self.attachments.with_comments(&self.page, text.into());
         let Some(references) = self.references.get(&self.page).filter(|refs| !refs.is_empty()) else {
-            return std::borrow::Cow::Borrowed(text);
+            return text;
         };
-        std::iter::once(text).chain(references.iter().map(String::as_str))
+        std::iter::once(text.as_ref()).chain(references.iter().map(String::as_str))
             .filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n").into()
     }
     /// Sends the composer's text immediately: clears the draft, displays the bubble at once,
@@ -2126,6 +2135,9 @@ impl State {
     /// beside the current conversation; the phone host keeps its own app-link handoff.
     fn route_chat_link(&mut self, url: &str) -> ChatLink {
         let url = url.trim();
+        if !self.embedded && workspace_view::chat_media::open_html_link(self, url) {
+            return ChatLink::InApp;
+        }
         if url.eq_ignore_ascii_case("about:blank") || !browser_engine::allowed(url) {
             return ChatLink::Blocked;
         }
@@ -2827,20 +2839,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some((capture, bytes)) = s.browser.take_annotation_image() {
         let page = capture.target.clone();
-        let context = &capture.context;
-        let note = s.attachments.add_png(page.clone(), "Annotation.png", bytes, &s.host, s.wake.as_ref());
+        let note = s.attachments.add_annotation(page.clone(), bytes, &capture.context, &s.host, s.wake.as_ref());
         let finished = note.is_none() && s.browser.finish_annotation(&capture);
-        if note.is_none() && !context.trim().is_empty() {
-            if s.page == page {
-                let prefix = if s.editor.text.trim().is_empty() { "" } else { "\n\n" };
-                s.editor.set_caret(s.editor.text.len());
-                s.editor.insert(&format!("{prefix}{context}"));
-            } else {
-                let draft = s.drafts.entry(page.clone()).or_default();
-                if !draft.trim().is_empty() { draft.push_str("\n\n"); }
-                draft.push_str(context);
-            }
-        }
         s.attachment_note = note.map(|note| (page.clone(), note));
         if s.page == page && (finished || !browser_engine::chromium_requested()) {
             if s.work_area_state.bench.overlay() && !s.narrow.get() {

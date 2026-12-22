@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Store } from "../src/store.ts";
 import {
+  chatHtml,
   projectFiles,
   projectFile,
   projectContent,
@@ -14,6 +15,33 @@ import {
   changedProjects,
 } from "../src/workbench.ts";
 import { browserUrl, serviceOrigin } from "../src/desktop-support/guards.ts";
+
+test("chat HTML links read only authorized host HTML files", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "tot-html-"));
+  const store = new Store(join(parent, "data"));
+  try {
+    const root = join(parent, "workspace"), repo = join(parent, "repo");
+    await mkdir(root);
+    await mkdir(repo);
+    store.set("connection", { endpoint: "http://127.0.0.1:3773", environmentId: "local" });
+    store.set("discovery", { environmentId: "local", projects: [{ id: "p", title: "Fixture", workspaceRoot: repo }] });
+    const read = (path: string) => chatHtml(store, root, path);
+    await writeFile(join(root, "My Page.HTML"), "<p>chat</p>");
+    await writeFile(join(repo, "index.htm"), "project");
+    assert.equal(await read(`file://${root}/My%20Page.HTML`), "<p>chat</p>");
+    assert.equal(await read(join(repo, "index.htm")), "project");
+    await writeFile(join(parent, "outside.html"), "outside");
+    await symlink(join(parent, "outside.html"), join(root, "escape.html"));
+    await writeFile(join(root, ".env.html"), "secret");
+    await writeFile(join(root, "data.txt"), "text");
+    await symlink(join(root, "data.txt"), join(root, "alias.html"));
+    for (const path of ["../outside.html", "escape.html", ".env.html", "data.txt", "alias.html"])
+      await assert.rejects(read(join(root, path)));
+  } finally {
+    store.close();
+    await rm(parent, { recursive: true, force: true });
+  }
+});
 
 test("project browser reads actual files and git changes and rejects escaped/secret/unauthorized paths", async () => {
   const parent = await mkdtemp(join(tmpdir(), "tot-workbench-"));

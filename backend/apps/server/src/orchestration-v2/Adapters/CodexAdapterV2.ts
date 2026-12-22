@@ -1,7 +1,7 @@
 import { totCompactAt } from "../../totContextBudget.ts";
 import * as Predicate from "effect/Predicate";
 import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
-import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
+import { resolveAssistantImages, persistAssistantImages } from "../assistantImages.ts";
 import {
   totChatAdditionalContext,
   totChatCoordinatorConfig,
@@ -1216,6 +1216,7 @@ interface ActiveCodexTurnContext {
   readonly rootNodeId: OrchestrationV2ExecutionNode["id"];
   readonly subagent: CodexSubagentThreadContext | null;
   readonly startedAt: DateTime.Utc;
+  readonly messagePhases: Map<string, "commentary" | "partial_answer" | "final_answer">;
   readonly itemPositions: Map<
     string,
     { readonly ordinal: number; readonly startedAt: DateTime.Utc }
@@ -2162,6 +2163,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               rootNodeId: input.turnInput.rootNodeId,
               subagent: null,
               startedAt: input.startedAt,
+              messagePhases: new Map(),
               itemPositions: new Map(),
             };
             yield* Ref.update(limitedTurnItems, (current) => {
@@ -2733,6 +2735,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               rootNodeId: providerNodeId,
               subagent,
               startedAt: turn.startedAt,
+              messagePhases: new Map(),
               itemPositions: new Map(),
             };
             beginTurnTokenUsage(activeContext);
@@ -3412,6 +3415,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               completedAt,
               updatedAt,
               type: "assistant_message",
+              ...(context.messagePhases.has(item.id) ? { phase: context.messagePhases.get(item.id) } : {}),
               messageId,
               text: item.text,
               streaming: !completed,
@@ -3421,10 +3425,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const emitAssistantImages = (
           context: ActiveCodexTurnContext,
-          item: Parameters<typeof publicAssistantImages>[0] & { readonly id: string },
+          item: Parameters<typeof resolveAssistantImages>[0] & { readonly id: string },
         ) =>
           Effect.gen(function* () {
-            const images = publicAssistantImages(item);
+            const images = yield* Effect.promise(() => resolveAssistantImages(
+              item,
+              context.providerThread.nativeThreadRef?.nativeId ?? undefined,
+              coordinatorHome?.home || sessionSettings.homePath || sessionEnvironment?.CODEX_HOME ||
+                (sessionEnvironment?.HOME ? `${sessionEnvironment.HOME}/.codex` : process.env.CODEX_HOME),
+            ));
             if (!images.length) return false;
             const artifacts = yield* buildAgentMessageArtifacts(
               context,
@@ -4915,7 +4924,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "agentMessage") {
-              if (payload.item.phase !== "commentary") {
+              if (payload.item.phase) context.messagePhases.set(payload.item.id, payload.item.phase);
+              if (payload.item.phase == null || payload.item.phase === "final_answer") {
                 yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
                   const updated = new Map(current);
                   const itemIds = new Set(updated.get(payload.turnId) ?? []);
@@ -5266,7 +5276,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
-            const finalAnswer = payload.item.phase !== "commentary";
+            if (payload.item.phase) context.messagePhases.set(payload.item.id, payload.item.phase);
+            const phase = context.messagePhases.get(payload.item.id);
+            const finalAnswer = phase == null || phase === "final_answer";
             if (finalAnswer) {
               yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
                 const updated = new Map(current);
@@ -6357,6 +6369,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             rootNodeId: turnInput.rootNodeId,
             subagent: null,
             startedAt: now,
+            messagePhases: new Map(),
             itemPositions: new Map(),
           };
           const providerTurn = {

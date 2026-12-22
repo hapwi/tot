@@ -481,7 +481,18 @@ export class StateProjector {
     }
     return groups;
   }
-  messages(limit = MESSAGE_WINDOW, before: string | null = null, store = reader(this.store)) {
+  // The feed and a reconnecting client can request the same latest window.
+  // Keep one page only. A write (even inside a transaction) advances readRevision.
+  private latestPage?: { revision: number; limit: number; page: ReturnType<StateProjector["messagePage"]> };
+  messages(limit = MESSAGE_WINDOW, before: string | null = null, store?: ProjectionRead) {
+    const revision = this.store.readRevision;
+    if (!before && this.latestPage?.revision === revision && this.latestPage.limit === limit)
+      return this.latestPage.page;
+    const page = this.messagePage(limit, before, store ?? reader(this.store));
+    if (!before) this.latestPage = { revision, limit, page };
+    return page;
+  }
+  private messagePage(limit: number, before: string | null, store: ProjectionRead) {
     let boundary: [string, number] | null = null;
     if (before) {
       try {

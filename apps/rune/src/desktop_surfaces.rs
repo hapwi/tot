@@ -3698,8 +3698,19 @@ impl DesktopSurfacesState {
         let env = self.client_update_env.clone();
         let channel = self.desktop_update_channel;
         self.desktop_check = Some(DesktopCheck { channel, refresh });
+        let cached = self.latest_notes.as_ref().map(|(snapshot, _)| snapshot.clone());
         self.client_update_check.request(
-            move || self_update::check_desktop_channel(&client, &env, channel, refresh),
+            move || {
+                let mut result = self_update::check_desktop_channel(&client, &env, channel, refresh)?;
+                // Fetch signed notes on the discovery worker before advertising a new build.
+                if let Some(offer) = &mut result
+                    && let Some(snapshot) = &offer.snapshot
+                    && cached.as_ref() != Some(snapshot)
+                {
+                    offer.history = update_notes::fetch_latest_history(snapshot, env.platform, None);
+                }
+                Ok(result)
+            },
             self.update_check_waker.clone(),
         );
     }
@@ -3741,12 +3752,22 @@ impl DesktopSurfacesState {
     }
 
     pub(super) fn open_latest_notes(&mut self) {
-        let Some(snapshot) = self.desktop_offer_for_notes().and_then(|offer| offer.snapshot.clone()) else {
-            return;
-        };
+        let Some(offer) = self.desktop_offer_for_notes() else { return };
+        let Some(snapshot) = offer.snapshot.clone() else { return };
         if self.latest_notes_load.is_pending() || self.latest_notes.as_ref().is_some_and(|(saved, _)| *saved == snapshot) {
             return;
         }
+        if !offer.history.sections.is_empty() || offer.history.notice.is_some() {
+            self.latest_notes = Some((snapshot, offer.history.clone()));
+            return;
+        }
+        self.retry_latest_notes();
+    }
+
+    fn retry_latest_notes(&mut self) {
+        let Some(snapshot) = self.desktop_offer_for_notes().and_then(|offer| offer.snapshot.clone()) else {
+            return;
+        };
         let platform = self.client_update_env.platform;
         self.latest_notes_load.request((), move |_| {
             let history = update_notes::fetch_latest_history(&snapshot, platform, None);

@@ -51,8 +51,9 @@ import { request } from "node:http";
 import { createHash } from "node:crypto";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import type { Store } from "./store.ts";
-import { URL } from "node:url";
+import { URL, fileURLToPath } from "node:url";
 const exec = promisify(execFile);
+const MAX_HTML = 12 * 1024 * 1024;
 const MAX_TEXT = 1024 * 1024;
 const MAX_IMAGE = 16 * 1024 * 1024;
 const hidden = new Set([
@@ -149,6 +150,16 @@ export function authorizedProject(store: WorkbenchStore, projectId: string | nul
     fail("This project has no authorized local root.", 403);
   return { ...project, workspaceRoot: project.workspaceRoot };
 }
+// Concurrent target lookups share only the in-flight Git read. Recheck on every later request.
+const pendingWorktrees = sharedRead<Set<string | null>>();
+function registeredWorktrees(root: string) {
+  return pendingWorktrees(root, async () => {
+    const { stdout } = await git(root, ["worktree", "list", "--porcelain", "-z"]);
+    const paths = stdout.split("\0").filter(part => part.startsWith("worktree "));
+    return new Set(await Promise.all(paths.map(part => realpath(part.slice(9)).catch(() => null))));
+  });
+}
+
 export async function workspace(
   store: WorkbenchStore,
   projectId: string | null,
@@ -189,15 +200,8 @@ export async function workspace(
       } catch {
         fail("This agent workspace is no longer available on the Tot host.", 404);
       }
-      const { stdout } = await git(root, ["worktree", "list", "--porcelain", "-z"]);
-      const candidates = stdout
-        .split("\0")
-        .filter((part) => part.startsWith("worktree "))
-        .map((part) => part.slice(9));
-      const registered = await Promise.all(
-        candidates.map((path) => realpath(path).catch(() => null)),
-      );
-      if (!registered.includes(actual))
+      const registered = await registeredWorktrees(root);
+      if (!registered.has(actual))
         fail("This thread is not bound to a registered local project worktree.", 403);
       if (actual !== root) {
         root = actual;
@@ -271,6 +275,32 @@ async function fileBytes(
   options: WorkspaceOptions,
 ) {
   const location = await projectPath(store, projectId, path, options);
+  return readCheckedFile(location);
+}
+
+export async function chatHtml(store: WorkbenchStore, workspaceRoot: string, link: string) {
+  const path = link.startsWith("file:/") ? fileURLToPath(link) : decodeURIComponent(link);
+  if (!isAbsolute(path) || !/\.html?$/i.test(path) || path.includes("\0"))
+    fail("Choose a local HTML file.");
+  const project = store.get("discovery")?.projects
+    .filter(p => p.workspaceRoot && inside(p.workspaceRoot, path))
+    .sort((a, b) => b.workspaceRoot!.length - a.workspaceRoot!.length)[0];
+  const base = inside(workspaceRoot, path) ? workspaceRoot
+    : project ? authorizedProject(store, project.id).workspaceRoot : null;
+  if (!base) fail("Choose HTML in Tot’s workspace or a registered local project.", 403);
+  const root = await realpath(base);
+  const name = relativePath(relative(base, path));
+  const target = await realpath(resolve(root, name));
+  if (!inside(root, target) || !/\.html?$/i.test(target))
+    fail("Choose HTML within the authorized folder.", 403);
+  const file = await readCheckedFile({ root, target, path: name }, true);
+  if (file.truncated) fail("This HTML file exceeds the 12 MiB preview limit.");
+  return new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
+}
+
+async function readCheckedFile<T extends { root: string; target: string; path: string }>(
+  location: T, htmlOnly = false,
+) {
   const handle = await open(
     location.target,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -283,10 +313,11 @@ async function fileBytes(
       : await realpath(`/proc/self/fd/${handle.fd}`);
     if (!actual || !inside(location.root, actual) || relative(location.root, actual).split(sep).some(denied))
       fail("This file moved outside the project.", 403);
+    if (htmlOnly && !/\.html?$/i.test(actual)) fail("Choose an HTML file.", 403);
     const stat = await handle.stat();
     if (!stat.isFile()) fail("Choose a regular file.");
     const mimeType = imageTypes[extname(location.path).toLowerCase()];
-    const limit = mimeType ? MAX_IMAGE : MAX_TEXT;
+    const limit = htmlOnly ? MAX_HTML : mimeType ? MAX_IMAGE : MAX_TEXT;
     if (mimeType && stat.size > limit) fail("This image exceeds the 16 MiB project preview limit.");
     const bytes = Buffer.alloc(Math.min(stat.size, limit));
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
@@ -550,11 +581,10 @@ export async function projectChanges(
 }
 export async function projectTargets(store: WorkbenchStore, t3: T3, projectId: string | null) {
   const selected = await workspace(store, projectId);
-  const { stdout: branch } = await git(selected.root, ["branch", "--show-current"]);
-  let baseRef: string | null = null;
-  try {
-    baseRef = (await baseRevision(selected.root)).ref;
-  } catch {}
+  const [{ stdout: branch }, baseRef] = await Promise.all([
+    git(selected.root, ["branch", "--show-current"]),
+    baseRevision(selected.root).then(base => base.ref, () => null),
+  ]);
   const targets: {
     id: string;
     kind: string;

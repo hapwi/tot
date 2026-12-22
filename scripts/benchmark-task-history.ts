@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -71,6 +71,12 @@ try {
       }
     });
     seed.close();
+    // Opening a newer Store may add indexes. Keep each revision's schema isolated.
+    const databases = implementations.map((_, side) => {
+      const path = fixture + "-" + side;
+      cpSync(fixture, path, { recursive: true });
+      return path;
+    });
 
     const timings = implementations.map(() => ({ tasks: [] as number[], wake: [] as number[] }));
     let expected: string | undefined;
@@ -79,7 +85,7 @@ try {
       for (const index of implementations.keys()) {
         const side = (index + Math.max(sample, 0)) % implementations.length;
         const { Store, workSummary, taskWakes } = implementations[side];
-        const store = new Store(fixture);
+        const store = new Store(databases[side]!);
         try {
           const start = performance.now();
           const summary = workSummary(store, [], now, true, true);

@@ -379,3 +379,30 @@ test("Main groups only confirmed project exchanges for the originating request",
   assert.deepEqual(replies[0]?.projectHandoffs?.map(bot => bot.name), ["Atlas", "Odds"]);
   assert.equal(replies[1]?.projectHandoffs, undefined);
 });
+
+test("the latest message page follows edits, rollback, and page size", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-message-window-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const projector = new StateProjector({ store } as never);
+  const put = (id: string, text: string) => store.put("messages", {
+    id, text, role: "assistant", project_id: "__workspace__", created_at: id,
+  });
+  put("1", "older");
+  put("2", "newer");
+  const latest = projector.messages(1);
+  assert.equal(projector.messages(1), latest);
+  assert.equal(projector.messages(2).messages.length, 2);
+  assert.equal(projector.messages(1, latest.cursor).messages[0]?.text, "older");
+  assert.throws(() => store.transaction(() => {
+    put("2", "temporary");
+    assert.equal(projector.messages(1).messages[0]?.text, "temporary");
+    throw new Error("rollback");
+  }), /rollback/);
+  assert.equal(projector.messages(1).messages[0]?.text, "newer");
+  store.set("message-final:2", { eventAt: "later" } as never);
+  assert.equal(projector.messages(1).messages[0]?.response_event_at, "later");
+});

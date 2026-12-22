@@ -438,6 +438,12 @@ fn context_reuses_reports_and_inflight_reads_by_conversation() {
     wa.context_mut().unwrap().refresh = true;
     assert_eq!(read(&mut wa, History::Main, "b"), Some(70));
     assert_eq!(server.context_reads.load(Ordering::Relaxed), 4);
+
+    // A newer meter reading can arrive without a new message ID.
+    wa.poll_context(History::Main, Some("b"), false, Some((81, 100)));
+    assert!(wa.context_mut().unwrap().loading());
+    assert_eq!(read(&mut wa, History::Main, "b"), Some(70));
+    assert_eq!(server.context_reads.load(Ordering::Relaxed), 5);
 }
 
 #[test]
@@ -1392,6 +1398,34 @@ fn work_area_splits_expands_with_mini_chat_and_restores_keeping_the_draft() {
     click_app(&mut rt, "work-area-size-toggle");
     assert!(!rt.state.work_area_state.bench.expanded && on(&rt, "conversation-pane") && !on(&rt, "mini-chat"));
     assert_eq!(rt.state.editor.text, "half-written reply");
+}
+
+#[test]
+fn sidebar_switches_mini_chat_without_leaving_the_expanded_work_area() {
+    let mut rt = app(1400.);
+    rt.state.catalog = sample_catalog();
+    rt.state.insights.projects_open = true;
+    rt.state.editor = rune::TextEdit::new("main draft");
+    rt.state.open_work_area();
+    rt.invalidate();
+    settle_app(&mut rt);
+    click_app(&mut rt, "work-area-size-toggle");
+
+    click_app(&mut rt, "main");
+    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
+    click_app(&mut rt, "project/bot-demo");
+    assert_eq!(rt.state.page, crate::Page::Project("bot-demo".into()));
+    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
+    rt.state.editor = rune::TextEdit::new("project draft");
+    click_app(&mut rt, "mini-chat-close");
+    click_app(&mut rt, "main");
+    assert_eq!(rt.state.page, crate::Page::Main);
+    assert_eq!(rt.state.editor.text, "main draft");
+    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat"));
+    click_app(&mut rt, "mini-chat-size");
+    click_app(&mut rt, "project/bot-demo");
+    assert_eq!(rt.state.editor.text, "project draft");
+    assert!(rt.state.work_area_state.bench.expanded && on(&rt, "mini-chat") && on(&rt, "transcript"));
 }
 
 #[test]

@@ -211,10 +211,6 @@ impl WorkerLog {
         self.details.iter_mut().find(|detail| detail.id == id)
     }
 
-    pub fn has_open_detail_in(&self, ids: &[String]) -> bool {
-        self.details.iter().any(|detail| ids.contains(&detail.id))
-    }
-
     pub fn toggle_detail(&mut self, id: &str) {
         if let Some(index) = self.details.iter().position(|detail| detail.id == id) {
             self.details.remove(index);

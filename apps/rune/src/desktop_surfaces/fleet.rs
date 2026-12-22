@@ -866,19 +866,19 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn can_preview_update(&self) -> bool {
-        self.fleet.run.is_none()
-            && matches!(self.client_update_phase, ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. })
-            && self.desktop_offer_for_notes().is_some_and(|offer|
-                !offer.returning_to_stable && self.offer_history(offer)
-                    .is_some_and(super::settings_system::show_update_notes))
+        self.fleet.run.is_none() && self.update_available()
+            && !self.desktop_offer_for_notes().is_some_and(|offer| offer.returning_to_stable)
     }
 
     pub(crate) fn hover_update_trigger(&mut self, inside: bool) {
         self.fleet.update_trigger_hovered = inside && !self.fleet.sidebar_open;
+        if self.fleet.update_trigger_hovered {
+            self.open_latest_notes();
+        }
     }
 
     pub(crate) fn hover_update_preview(&mut self, inside: bool) {
-        self.fleet.update_preview_hovered = inside;
+        self.fleet.update_preview_hovered = inside && !self.fleet.sidebar_open;
     }
 
     pub(crate) fn previewing_update(&self) -> bool {
@@ -886,13 +886,17 @@ impl DesktopSurfacesState {
             && !self.fleet.sidebar_open && self.can_preview_update()
     }
 
-    pub(crate) fn toggle_sidebar_update_popover(&mut self) {
+    fn pin_sidebar_update(&mut self) {
         self.fleet.update_trigger_hovered = false;
         self.fleet.update_preview_hovered = false;
+        self.fleet.sidebar_open = true;
+    }
+
+    pub(crate) fn toggle_sidebar_update_popover(&mut self) {
         if self.fleet.sidebar_open {
             self.close_sidebar_update_popover();
         } else {
-            self.fleet.sidebar_open = true;
+            self.pin_sidebar_update();
             self.open_latest_notes();
             if self.fleet.run.is_none() && !self.update_check_pending() {
                 // Opening the updates re-checks, so a device that fell behind offers the newest.
@@ -1292,12 +1296,6 @@ impl DesktopSurfacesState {
             },
             action: None,
         }
-    }
-
-    pub(crate) fn open_updates(&mut self) {
-        self.fleet.sidebar_open = false;
-        self.settings_tab = SettingsTab::Updates;
-        self.open(DesktopSurface::Settings);
     }
 
     fn discover_updates(&mut self) {
@@ -2817,30 +2815,9 @@ fn release_subtitle(offer: &ClientUpdateOffer) -> String {
     format!("{version} · {age}")
 }
 
-pub(crate) fn sidebar_update_preview<S: 'static>(
-    s: &DesktopSurfacesState,
-    write: fn(&mut S) -> &mut DesktopSurfacesState,
-    c: &ThemeColors,
-    size: (f32, f32),
-) -> Option<El> {
-    let offer = s.desktop_offer_for_notes()?;
-    let title = if matches!(s.client_update_phase, ClientUpdatePhase::Ready { .. }) {
-        "Update ready to install"
-    } else { "Update available" };
-    let notes = super::settings_system::sidebar_desktop_notes(true, s, offer, write, c)?;
-    Some(col().key("sidebar-update-preview").instant_changes()
-        .w((size.0 - 24.).clamp(1., 402.)).max_h((size.1 - 76.).clamp(80., 510.))
-        .px(12.).py(8.).gap(10.)
-        .child(col().w_full().gap(2.)
-            .child(txt(title, rune::TextStyle::new(14., 500.).lh(18.), c.text))
-            .child(txt(&release_subtitle(offer), META, c.secondary).w_full().wrap_anywhere()))
-        .child(notes))
-}
-
 pub(crate) fn sidebar_update_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
-    open_settings: fn(&mut S),
     c: &ThemeColors,
     size: (f32, f32),
 ) -> El {
@@ -2866,23 +2843,22 @@ pub(crate) fn sidebar_update_card<S: 'static>(
         .child(rune::icon(&crate::icons::CLEAR, 12.).color(c.secondary));
 
     if let Some(run) = &s.fleet.run {
-        return sidebar_run_card(s, run, write, open_settings, c, (width, height), close_btn);
+        return sidebar_run_card(s, run, write, c, (width, height), close_btn);
     }
 
     // The local offer is consumed when installation starts. Replanning here can
     // present its bundled host as a second update while it is restarting.
     if matches!(s.client_update_phase, ClientUpdatePhase::Installing { .. }) {
         return update_popover("Updating Tot", (width, height), close_btn, c)
-            .child(update_details().child(super::settings_system::desktop_update_status(s, c)));
+            .child(update_details().shrink().child(super::settings_system::desktop_update_status(s, c)));
     }
-    sidebar_offer_card(s, write, open_settings, c, (width, height), close_btn)
+    sidebar_offer_card(s, write, c, (width, height), close_btn)
 }
 
 
 fn sidebar_offer_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
-    open_settings: fn(&mut S),
     c: &ThemeColors,
     size: (f32, f32),
     close_btn: El,
@@ -3118,7 +3094,11 @@ fn sidebar_offer_card<S: 'static>(
         }
         if count > 1 && s.can_prepare_fleet(&plan) {
             footer = footer.child(secondary_button("sidebar-update-prepare-all".into(), "Download all",
-                false, busy, c, move |root: &mut S| write(root).prepare_fleet(None)));
+                false, busy, c, move |root: &mut S| {
+                    let state = write(root);
+                    state.pin_sidebar_update();
+                    state.prepare_fleet(None);
+                }));
         }
         if count > 0 {
             let reviewed = plan.clone();
@@ -3128,6 +3108,7 @@ fn sidebar_offer_card<S: 'static>(
             let disabled = busy || s.waiting_for_preparation(&plan);
             let confirm = move |root: &mut S| {
                 let state = write(root);
+                state.pin_sidebar_update();
                 if state.update_plan() != reviewed {
                     state.fleet.feedback = Some(PLAN_CHANGED.into());
                 } else {
@@ -3140,20 +3121,17 @@ fn sidebar_offer_card<S: 'static>(
                 primary_button(key, label, disabled, c, confirm)
             });
         }
-        if !desktop_only {
-            footer = footer.child(secondary_button("sidebar-update-open-settings".into(),
-                "Update settings", false, false, c, open_settings));
-        }
     }
 
-    card.child(details).children(notes).children(restart_notice).child(footer)
+    let details = fit_update_details(details, size.1, notes.is_some());
+    let has_actions = count > 0 || retry_or_switch.is_some() || downloadable_local.is_some();
+    card.child(details).children(notes).children(restart_notice).children(has_actions.then_some(footer))
 }
 
 fn sidebar_run_card<S: 'static>(
     s: &DesktopSurfacesState,
     run: &FleetRun,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
-    open_settings: fn(&mut S),
     c: &ThemeColors,
     size: (f32, f32),
     close_btn: El,
@@ -3171,7 +3149,7 @@ fn sidebar_run_card<S: 'static>(
     let card = update_popover(title, size, close_btn, c);
     let mut details = update_details();
 
-    let mut rows = col().w_full().gap(12.).padding(12.);
+    let mut rows = col().w_full().gap(14.).pb(14.).border_sides([0., 0., 1., 0.], c.edge_soft);
 
     let local_combined = run.desktop.as_ref().is_some_and(|d| d.coordinates_local_host);
 
@@ -3245,7 +3223,7 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    details = details.child(card_box(rows, c, 10.));
+    details = details.child(rows);
     if run.connected_host.as_ref().is_some_and(|host| host.status.is_failed())
         || run.desktop.as_ref().is_some_and(|desktop|
             desktop.coordinates_local_host && desktop.status.is_failed())
@@ -3327,15 +3305,7 @@ fn sidebar_run_card<S: 'static>(
         .items_center()
         .pt(10.)
         .border_sides([1., 0., 0., 0.], c.edge_soft)
-        .child(secondary_button(
-            "sidebar-update-open-settings".into(),
-            "Update settings",
-            false,
-            false,
-            c,
-            open_settings,
-        ))
-        .child(el().grow(1.));
+        .justify_end();
 
     if !run.is_active() && run.has_failures() && s.can_retry_fleet_run(run) {
         footer = footer.child(primary_button(
@@ -3358,7 +3328,8 @@ fn sidebar_run_card<S: 'static>(
         ));
     }
 
-    card.child(details).children(notes).child(footer)
+    let details = fit_update_details(details, size.1, notes.is_some());
+    card.child(details).children(notes).children((!run.is_active()).then_some(footer))
 }
 
 fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> El {
@@ -3370,9 +3341,18 @@ fn update_popover(title: &str, size: (f32, f32), close: El, c: &ThemeColors) -> 
 }
 
 fn update_details() -> El {
-    col().key("sidebar-update-details").w_full().min_h(0.).shrink().gap(10.)
+    col().key("sidebar-update-details").w_full().min_h(0.).gap(10.)
         .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(12.)
+}
+
+fn fit_update_details(details: El, height: f32, has_notes: bool) -> El {
+    // Keep ordinary device rows at their natural height. Long fleets scroll
+    // independently, leaving space for the title, actions and release notes.
+    if has_notes {
+        details.max_h((height - 180.).max(48.))
+    } else {
+        details.shrink()
+    }
 }
 
 fn plan_row(name: &str, from: Option<&str>, to: &str, note: &str, c: &ThemeColors) -> El {
@@ -3403,6 +3383,47 @@ pub(super) fn update_progress(key: &'static str, percent: u8, c: &ThemeColors) -
     )
 }
 
+fn download_fill(pct: u8, c: &ThemeColors) -> El {
+    use rune::{Beat, Sequence};
+
+    const RISE: &[Beat] = &[
+        Beat::new(0.).opacity(0.),
+        Beat::new(0.16).translate(-6., -1.).opacity(0.95),
+        Beat::new(1.35).translate(-62., -5.).opacity(0.).scale(0.4).easing(rune::Easing::EASE_OUT),
+    ];
+    const FALL: &[Beat] = &[
+        Beat::new(0.).opacity(0.),
+        Beat::new(0.12).translate(-4., 1.).opacity(0.8),
+        Beat::new(1.05).translate(-39., 4.).opacity(0.).scale(0.5).easing(rune::Easing::EASE_OUT),
+    ];
+    let white = rune::Color { r: 1., g: 1., b: 1., a: 1. };
+    let accent = c.accent.alpha(if c.dark { 0.82 } else { 0.42 });
+    // Opt only the fill out of the dialog's instant layout. A non-bouncing
+    // spring carries velocity across successive download reports.
+    let motion = rune::Spring::smooth(0.48, 0.);
+    let fill = row().key("update-progress-fill").animated_changes().h(20.).w_frac(f32::from(pct) / 100.)
+        .justify_end().clip_rounded(5.)
+        .linear_gradient(std::f32::consts::FRAC_PI_2, [
+            (0., accent.alpha(if c.dark { 0.46 } else { 0.2 })),
+            (0.82, accent),
+            (1., accent.mix(white, 0.23)),
+        ])
+        .frame_motion(motion);
+    if pct == 0 || pct == 100 {
+        return fill;
+    }
+    // Anchor the trail to the fill edge. Rune holds the transparent first beat
+    // under reduced motion, and the track never paints beyond real progress.
+    let mut edge = el().w(1.).h_full().frame_motion(motion).a11y_hidden();
+    for (i, y) in [8., 3., 15., 10., 5., 12., 14., 2., 10., 6., 7., 13.].into_iter().enumerate() {
+        let size = if i % 3 == 0 { 2.5 } else { 1.5 };
+        let path = if i % 2 == 0 { RISE } else { FALL };
+        edge = edge.child(el().key(format!("update-particle-{i}")).absolute(-size, y).size(size, size).radius(size / 2.)
+            .fill(white).sequence(Sequence::new(path).delay(i as f64 * 0.09).repeating()));
+    }
+    fill.child(edge)
+}
+
 pub(super) fn run_step_row(
     name: &str,
     version: &str,
@@ -3410,32 +3431,32 @@ pub(super) fn run_step_row(
     waiting_hint: Option<&str>,
     c: &ThemeColors,
 ) -> El {
-    let (status_label, tone, progress) = match status {
-        StepStatus::Waiting => (waiting_hint.unwrap_or("Waiting"), c.muted, None),
-        StepStatus::Starting => ("Starting…", c.action, None),
-        StepStatus::Running { detail, progress, .. } => (detail.as_str(), c.action, *progress),
-        StepStatus::Done => ("Updated", c.working, None),
-        StepStatus::Failed(_) => ("Failed", c.error, None),
+    let (label, progress) = match status {
+        StepStatus::Waiting => (waiting_hint.unwrap_or("Waiting"), None),
+        StepStatus::Starting => ("Starting…", None),
+        StepStatus::Running { detail, progress, .. } => (detail.as_str(), *progress),
+        StepStatus::Done => ("Updated", None),
+        StepStatus::Failed(_) => ("Failed", None),
     };
-    let detail = match progress {
-        Some(pct) if !status_label.contains('%') => format!("{status_label} · {pct}%"),
-        _ => status_label.to_owned(),
-    };
-    let active = matches!(status, StepStatus::Starting | StepStatus::Running { .. });
-    let mut info = col().grow(1.).min_w(0.).gap(3.)
-        .child(row().w_full().gap(6.).items_center()
-            .child(txt(name, super::ui::LABEL_STRONG, c.text).shrink().min_w(0.).truncate())
-            .child(txt(&format!("v{version}"), META, c.muted)))
-        .child(row().w_full().gap(7.).items_center()
-            .child(el().size(7., 7.).radius(4.).fill(tone).a11y_hidden())
-            .child(txt(&detail, META, if matches!(status, StepStatus::Failed(_)) { c.error } else { c.secondary })
-                .grow(1.).min_w(0.).wrap().role("status")));
-    // Steps that are moving keep room for their bar, so it never pushes the rows when it appears.
-    if active {
-        info = info.child(match progress {
-            Some(percent) => update_progress("update-step-progress", percent, c),
-            None => el().h(PROGRESS_HEIGHT),
-        });
+    let downloading = progress.is_some() && label.to_ascii_lowercase().starts_with("downloading");
+    let mut info = col().grow(1.).min_w(0.).gap(4.)
+        .child(row().w_full().gap(8.).items_center()
+            .child(txt(name, super::ui::LABEL_STRONG, c.text).grow(1.).min_w(0.).wrap_anywhere())
+            .children((!downloading).then(|| {
+                let color = if status.is_failed() { c.error } else { c.secondary };
+                txt(label, META, color).max_w(136.).min_w(0.).shrink().wrap().role("status")
+            })))
+        .child(txt(&format!("v{version}"), BADGE, c.muted).w_full().wrap_anywhere());
+    if let Some(percent) = progress {
+        let pct = percent.min(100);
+        info = info.child(well_box(
+            row().key("update-step-progress").role("progressbar").label(label)
+                .range_value(f64::from(pct), 0., 100.).w_full().h(20.).clip_rounded(6.)
+                .child(download_fill(pct, c))
+                .child(row().absolute(0., 0.).w_full().h(20.).center().a11y_hidden()
+                    .child(txt(&format!("{pct}%"), BADGE, c.text))),
+            c, 6.,
+        ));
     }
     if let Some(err) = status.error_message() {
         info = info.child(txt(err, META, c.error).w_full().wrap().role("alert"));

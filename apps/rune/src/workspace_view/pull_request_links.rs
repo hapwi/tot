@@ -142,11 +142,12 @@ enum Scope<'a> { Main, Project(&'a str) }
 /// Read-only view of the already-polled Review snapshot, never a request driven by message text.
 #[derive(Clone, Copy, Default)]
 pub(super) struct LiveRefs<'a> {
+    draft_rows: &'a [&'a str],
     snapshot: Option<(Scope<'a>, Instant, &'a [Observation])>,
 }
 
 impl<'a> LiveRefs<'a> {
-    pub(super) fn for_chat(s: &'a State) -> Self {
+    pub(super) fn for_chat(s: &'a State, draft_rows: &'a [&'a str]) -> Self {
         if s.embedded || !s.catalog_loaded || !s.surfaces.client.scopes().can_read { return Self::default(); }
         let scope = match &s.page {
             Page::Main => Scope::Main,
@@ -158,11 +159,11 @@ impl<'a> LiveRefs<'a> {
             }
             _ => return Self::default(),
         };
-        Self { snapshot: s.review.chat_pr_snapshot().map(|(at, rows)| (scope, at, rows)) }
+        Self { draft_rows, snapshot: s.review.chat_pr_snapshot().map(|(at, rows)| (scope, at, rows)) }
     }
 
     pub(super) fn version(self) -> impl std::hash::Hash + use<'a> {
-        self.snapshot.map(|(scope, at, _)| (scope, at))
+        self.snapshot.map(|(scope, at, _)| (scope, at, self.draft_rows))
     }
 
     fn exact(self, url: &str, pr: &PullRequest<'_>) -> Option<Status> {
@@ -186,6 +187,7 @@ impl<'a> LiveRefs<'a> {
 
 #[derive(Clone)]
 pub(super) struct LiveStatus {
+    draft_in_chat: bool,
     url: String,
     label: String,
     status: Status,
@@ -207,7 +209,8 @@ pub(super) fn statuses(body: &str, live: LiveRefs<'_>, merged: &[&str]) -> Rc<[L
                 continue;
             }
             if let Some(status) = live.exact(url, &pr) {
-                out.push(LiveStatus { url: url.clone(), label: pr.label(), status });
+                let draft_in_chat = live.draft_rows.iter().any(|row| row.eq_ignore_ascii_case(url));
+                out.push(LiveStatus { url: url.clone(), label: pr.label(), status, draft_in_chat });
             }
         }
     };
@@ -290,7 +293,7 @@ pub(super) fn badges(body: El, live: &[LiveStatus], c: &Colors) -> El {
                 .child(label(name, META, ink))
                 .child(label(&entry.label, META, c.secondary).max_lines(1).min_w(0.).shrink()));
         };
-        if entry.status.lifecycle == Lifecycle::Draft { add("Draft", c.secondary, None); }
+        if entry.status.lifecycle == Lifecycle::Draft && !entry.draft_in_chat { add("Draft", c.secondary, None); }
         if entry.status.checks_failing {
             add("Checks failed", c.error, Some(&icons::STATUS_FAILED));
         }

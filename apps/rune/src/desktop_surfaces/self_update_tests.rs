@@ -1689,7 +1689,10 @@ fn update_page_frame(rt: &Runtime<HarnessState>, skip_band: [f32; 2], focus: boo
 fn settle_frames(rt: &mut Runtime<HarnessState>) {
     for _ in 0..600 {
         rt.frame(1. / 60.);
-        if !rt.elements().iter().any(|el| el.moving) {
+        // The download trail loops even when layout has settled.
+        if !rt.elements().iter().any(|el| {
+            el.moving && !el.key.as_deref().is_some_and(|k| k.starts_with("update-particle-"))
+        }) {
             return;
         }
     }
@@ -2091,11 +2094,10 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            if s.surfaces.sidebar_update_open() {
+            if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                 super::fleet::sidebar_update_card(
                     &s.surfaces,
                     |st: &mut HarnessState| &mut st.surfaces,
-                    |st: &mut HarnessState| st.surfaces.open_updates(),
                     &c,
                     cx.window_size(),
                 )
@@ -2127,12 +2129,13 @@ fn sidebar_installs_one_ready_desktop_without_a_second_review() {
         hook.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }));
-    surfaces.fleet.sidebar_open = true;
+    surfaces.hover_update_trigger(true);
     let mut rt = sidebar_popover_runtime(surfaces);
     assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")
         && el.label.as_deref() == Some("Install & relaunch")));
     click_key(&mut rt, "sidebar-update-confirm");
     let s = &mut rt.state.surfaces;
+    assert!(s.sidebar_update_open());
     poll_surfaces_until(s, &mut 0., |s| s.pending_quit);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(!s.client_update_confirm_install && s.fleet.confirm.is_none());
@@ -2197,16 +2200,11 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             |s: &HarnessState, cx| {
                 let c = s.surfaces.colors(cx.system_dark());
                 let mut root = rune::col().w_full().h_full().padding(12.).items_start().fill(c.chrome);
-                if s.surfaces.sidebar_update_open() {
+                if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                     root = root.child(fleet::sidebar_update_card(
                         &s.surfaces, |st: &mut HarnessState| &mut st.surfaces,
-                        |st| st.surfaces.open_updates(), &c, cx.window_size(),
+                        &c, cx.window_size(),
                     ).fill(c.panel).radius(12.).border_gradient(1., c.edge_top, c.edge));
-                }
-                if s.surfaces.previewing_update() {
-                    root = root.child(fleet::sidebar_update_preview(
-                        &s.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, cx.window_size(),
-                    ).unwrap().fill(c.panel).radius(6.).border(1., c.edge));
                 }
                 root
             },
@@ -2270,16 +2268,18 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let check_notes = |rt: &mut Runtime<HarnessState>| {
             let panel = element(rt, "sidebar-update-popover").rect;
             let details = element(rt, "sidebar-update-details").rect;
-            let action_key = if rt.state.surfaces.fleet.run.is_some() {
-                "sidebar-update-open-settings"
-            } else { "sidebar-update-confirm" };
-            let action = element(rt, action_key).rect;
+            assert!(!has_key(rt, "sidebar-update-open-settings"));
+            let action = rt.state.surfaces.fleet.run.is_none()
+                .then(|| element(rt, "sidebar-update-confirm").rect);
             let notes = element(rt, "sidebar-update-notes-scroll");
             assert_eq!(notes.role, "region");
             assert!(notes.rect[3] >= 24. && notes.rect[3] <= 448., "{width}×{height}: {:?}", notes.rect);
             assert!(details[1] + details[3] <= notes.rect[1]);
-            assert!(notes.rect[1] + notes.rect[3] + 12. <= action[1] + 1.);
-            assert!(action[1] + action[3] <= panel[1] + panel[3]);
+            let bottom = panel[1] + panel[3];
+            assert!(notes.rect[1] + notes.rect[3] + 12. <= action.map_or(bottom, |a| a[1]) + 1.);
+            if let Some(a) = action {
+                assert!(a[1] + a[3] <= bottom);
+            }
             let before = first_item_y(rt);
             rt.wheel(notes.rect[0] + 18., notes.rect[1] + 18., -60.);
             settle_frames(rt);
@@ -2290,7 +2290,9 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             settle_frames(rt);
             assert!(first_item_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
             assert_eq!(element(rt, "sidebar-update-details").rect, details);
-            assert_eq!(element(rt, action_key).rect, action);
+            if let Some(a) = action {
+                assert_eq!(element(rt, "sidebar-update-confirm").rect, a);
+            }
         };
         check_notes(&mut rt);
         assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);
@@ -2321,9 +2323,9 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             s.surfaces.hover_update_trigger(true);
         });
         inspect(&mut rt, "preview");
-        assert!(has_key(&rt, "sidebar-update-preview"));
+        assert!(has_key(&rt, "sidebar-update-popover"));
         assert!(has_key(&rt, "sidebar-update-notes-scroll"));
-        assert!(!has_key(&rt, "sidebar-update-confirm"));
+        assert_eq!(element(&rt, "sidebar-update-confirm").label.as_deref(), Some("Install & relaunch"));
         rt.update(|s, _| {
             if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
                 offer.history = long_history;
@@ -2336,15 +2338,36 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             s.surfaces.fleet.run = Some(serde_json::from_value(json!({
                 "id": "fixture", "origin": "fixture", "instance_id": "fixture", "started_at_ms": 0,
                 "connected_host": { "target": { "instance": "fixture", "name": "Fixture (host)", "version": "1.14.1" },
-                    "status": { "Running": { "detail": "Reconnecting…", "progress": null,
-                        "request_id": null, "ambiguous_start": false } }, "started_at_ms": 0 },
+                    "status": "Waiting", "started_at_ms": 0 },
                 "desktop": { "version": "1.14.1", "coordinates_local_host": false,
-                    "status": "Waiting", "started_at_ms": 0 }
+                    "status": { "Running": { "detail": "Downloading", "progress": 45,
+                        "request_id": null, "ambiguous_start": false } }, "started_at_ms": 0 }
             })).unwrap());
             s.surfaces.toggle_sidebar_update_popover();
         });
         inspect(&mut rt, "updating-long-notes");
         assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Updating Tot")));
+        let details = element(&rt, "sidebar-update-details").rect;
+        let progress = element(&rt, "update-step-progress").rect;
+        let elements = rt.elements();
+        assert!(elements.iter().any(|el| el.text.as_deref() == Some("Waiting")));
+        assert!(!elements.iter().any(|el| el.text.as_deref().is_some_and(|t| t.starts_with("Downloading"))));
+        let percent = elements.iter().find(|el| el.text.as_deref() == Some("45%")).unwrap().rect;
+        assert!(percent[1] >= progress[1] && percent[1] + percent[3] <= progress[1] + progress[3]);
+        assert!(progress[1] + progress[3] <= details[1] + details[3], "hidden desktop progress at {width}");
+        let start = element(&rt, "update-progress-fill").rect[2];
+        rt.update(|s, _| {
+            let desktop = s.surfaces.fleet.run.as_mut().unwrap().desktop.as_mut().unwrap();
+            if let super::fleet::StepStatus::Running { progress, .. } = &mut desktop.status {
+                *progress = Some(65);
+            }
+        });
+        for _ in 0..5 { rt.frame(1. / 60.); }
+        let intermediate = element(&rt, "update-progress-fill").rect[2];
+        settle_frames(&mut rt);
+        let end = element(&rt, "update-progress-fill").rect[2];
+        assert!(start < intermediate && intermediate < end, "progress snapped: {start}, {intermediate}, {end}");
+        assert!((end - progress[2] * 0.65).abs() < 1.);
         check_notes(&mut rt);
         inspect(&mut rt, "updating-scrolled-notes");
         rt.update(|s, _| {
@@ -3341,7 +3364,15 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
     assert!(!has(&rt, "sidebar-update-popover"));
     assert!(rt.state.surfaces.active().is_none());
 
-    // Clicking sidebar-update opens the fleet confirmation popover IN PLACE without opening Settings!
+    // A host-only offer exposes the same action before and after pinning.
+    let [x, y, w, h] = crate::tests::find(&rt, "sidebar-update").unwrap();
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.state.surfaces.sidebar_update_open());
+    assert!(has(&rt, "sidebar-update-popover"));
+    assert!(has(&rt, "sidebar-update-confirm"));
     click(&mut rt, "sidebar-update");
     for _ in 0..5 {
         rt.frame(1. / 60.);
@@ -3662,7 +3693,7 @@ fn native_settings_and_update_popover_capture_fixture() {
             assert!(x + w <= sx && w == sw && y == sy && h == sh);
             rt.pointer_move(x + w / 2., y + h / 2.);
             crate::tests::settle(&mut rt);
-            assert!(crate::tests::find(&rt, "sidebar-update-preview").is_some());
+            assert!(crate::tests::find(&rt, "sidebar-update-popover").is_some());
             crate::tests::press(&mut rt, "sidebar-update");
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
@@ -3761,14 +3792,12 @@ fn native_updates_show_latest_preview_without_renaming_stable() {
                     }],
                     ..Default::default()
                 };
-                surfaces.latest_notes = Some((snapshot.clone(), history));
-                surfaces.client_update_phase = ClientUpdatePhase::Available {
-                    offer: ClientUpdateOffer {
-                        version: snapshot.version.clone(), release_url: String::new(), snapshot: Some(snapshot.clone()),
-                        history: UpdateHistory::default(), returning_to_stable: false,
-                    },
-                    checked_at_ms: u64::MAX,
-                };
+                surfaces.apply_background_desktop_check(Ok(Some(ClientUpdateOffer {
+                    version: snapshot.version.clone(), release_url: String::new(), snapshot: Some(snapshot.clone()),
+                    history, returning_to_stable: false,
+                })));
+                assert!(!surfaces.latest_notes_load.is_pending());
+                assert!(surfaces.latest_notes.is_some());
             }
             state.surfaces = surfaces;
             let mut rt = Runtime::new(state, crate::workspace_view::view, (width as f32, height as f32), Env::new(true, 1.));

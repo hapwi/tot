@@ -3,7 +3,32 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Tot briefly acknowledges new project work and answers questions directly. Project results wait for your current reply to finish and keep the worker’s final answer even if a progress update arrives late. If a connection or provider failure prevents a result from reaching Tot, Tot can retry delivery once without restarting the worker.
+
+- Generated images appear larger and sharper in desktop chats and threads. Tot can show images that Codex saves without sending the image bytes in its reply.
+
+- Local images linked in chat now appear side by side below the reply. Click a preview or image link to enlarge it, or choose where to save a linked ZIP archive.
+
+- Open or hide Context from the chat title bar. The panel highlights rows on hover, gives larger categories more space, and refreshes when a new usage reading arrives.
+
+- Mini chat now fits a recipient and an annotated screenshot side by side, keeping both remove buttons in reach. The minimized composer leaves space below the header.
+
+- Select Tot chat or a project in the sidebar to open or switch mini chat while the Work area stays expanded.
+
+- Project bots and personas now appear alongside files inside the composer. Each browser annotation keeps its comment beside the screenshot and identifies the matching attachment when sent.
+
+- Finished in the sidebar now shows the most recently completed work first across all projects.
+
+- Hover over the sidebar update icon to see release notes, affected devices, and install actions together. Click the icon to keep the same panel open.
+
+- Tot skips routine handoff updates and focuses follow-ups on new results. Desktop chat shows Draft on the pull request row instead of repeating it beneath each reply.
+
 ### Added
+
+- Main Tot can read current and archived conversations and worker history across registered projects, and still ask the project bot for missing details or a fresh check.
+
+- Linux and Apple Silicon hosts include five Blood command-line tools. Project workers can batch compatible searches and transformations and use these tools for authorized edits, renames and disk usage reports. Chat labels bgrep and bfd searches and shows empty bgrep results as no matches.
+- Usage history scans skip irrelevant records in large logs while preserving incremental updates.
 
 - Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
 
@@ -110,6 +135,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Tot reuses compiled host code on repeat launches and avoids rebuilding unchanged chat pages. Large task histories, worker lookups, project briefs and Git worktree lists load faster. Collapsed worker activity uses fewer allocations during scrolling.
+
 - The sidebar’s 28-day token graph slides up as usage details appear below it. Returning to activity reverses the motion.
 
 - In the desktop sidebar, opening Projects closes Finished and temporarily covers running work. Collapse Projects to see running work again.
@@ -202,6 +229,12 @@ Candidate: 2.30.2
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
+
+- Local HTML links in desktop chat open in Tot’s browser for files in Tot’s workspace or a registered local project. HTML attachments also offer Open in browser alongside Save file.
+
+- When you ask Tot to merge a specific PR, it proceeds without asking again about the branch’s usual automatic deployment. Separate deployment steps and required sign-offs still need approval.
+
+- The desktop update dialog keeps device progress visible above long release notes. Download bars move smoothly between progress updates and show the percentage with a subtle particle trail that respects reduced motion. Status labels are simpler and the extra Update settings button is gone. Latest updates load their notes during the update check so they’re ready when you open the dialog.
 
 - Desktop chat restores saved pull request activity on launch while reviews refresh. The sidebar and composer stay quiet while worker status and usage are loading.
 

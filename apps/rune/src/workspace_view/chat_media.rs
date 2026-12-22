@@ -50,13 +50,15 @@ pub(crate) struct Media {
     pub(super) pdf_window: Latest<(String, bool, Result<String, String>)>,
     thumbnail: Latest<(Attachment, Result<Image, String>)>,
     pending_thumbnail: Option<Attachment>,
+    html: Latest<(Page, Result<crate::work_area_project::state::ProjectArtifact, String>)>,
     download: Latest<(Page, Result<(), String>)>,
 }
 
 impl Default for Media {
     fn default() -> Self {
         Self {
-            previews: PreviewCache::new(24 * 1024 * 1024),
+            // Keep all 24 recent previews resident even for square 768px generations.
+            previews: PreviewCache::new(54 * 1024 * 1024),
             inline_images: PreviewCache::new(64 * 1024 * 1024),
             inline_refs: None,
             inline_preview: Latest::default(),
@@ -70,6 +72,7 @@ impl Default for Media {
             pdf_window: Latest::default(),
             thumbnail: Latest::default(),
             pending_thumbnail: None,
+            html: Latest::default(),
             download: Latest::default(),
         }
     }
@@ -183,6 +186,43 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
     s.media.full.request((), move |_| read().and_then(|bytes| decode_picture(bytes, &mime)));
 }
 
+pub(super) fn html_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+pub(crate) fn open_html_link(s: &mut State, url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    if !(path.starts_with('/') || path.starts_with("file:/")) || path.starts_with("//") || !html_name(path) {
+        return false;
+    }
+    let host = s.host.clone();
+    let path = path.to_owned();
+    let title = path.rsplit('/').next().unwrap_or("Preview").to_owned();
+    preview_html(s, title, move || host.chat_html(&path));
+    true
+}
+
+fn preview_html(s: &mut State, title: String, read: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    let page = s.page.clone();
+    s.attachment_note = None;
+    if let Some(wake) = &s.wake { s.media.html.set_waker(wake.clone()); }
+    s.media.html.request((), move |_| {
+        let result = read().and_then(|html| {
+            if html.len() > 12 * 1024 * 1024 { return Err("This file exceeds the 12 MiB preview limit.".into()); }
+            Ok(crate::work_area_project::state::ProjectArtifact::new(title, &html))
+        });
+        (page, result)
+    });
+}
+
+pub(super) fn open_html_attachment(s: &mut State, file: Attachment) {
+    close_viewer(s);
+    let host = s.host.clone();
+    preview_html(s, file.name.clone(), move || {
+        String::from_utf8(host.attachment_bytes(&file)?).map_err(|_| "This HTML file is not UTF-8.".into())
+    });
+}
+
 pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
     s.media.full.cancel();
     let name = if file.name.is_empty() {
@@ -260,6 +300,17 @@ pub(crate) fn poll(s: &mut State) -> bool {
         }
         changed = true;
     }
+    if let Some((page, result)) = s.media.html.take() && page == s.page {
+        match result {
+            Ok(artifact) => {
+                if !s.work_area { s.open_work_area(); }
+                s.work_area_state.show_browser();
+                s.browser.open_project_artifact(artifact.title, artifact.html);
+            }
+            Err(error) => s.attachment_note = Some((page, format!("Couldn’t open HTML preview. {error}"))),
+        }
+        changed = true;
+    }
     if let Some((page,result)) = s.media.download.take() {
         s.attachment_note = result.err().map(|error| (page,error));
         changed = true;
@@ -287,14 +338,45 @@ pub(super) fn inline_message_id(s: &State, message: &Message) -> Option<String> 
     }
 }
 
+fn local_extension(src: &str) -> Option<String> {
+    if !(src.starts_with('/') && !src.starts_with("//") || src.starts_with("file:///")) { return None; }
+    Some(src.rsplit_once('.')?.1.to_ascii_lowercase())
+}
+
+fn local_image(src: &str) -> bool {
+    matches!(local_extension(src).as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"))
+}
+
+pub(super) fn open_link(s: &mut State, message: &str, src: &str, tx: &mut Tx) -> bool {
+    let name = src.rsplit('/').next().unwrap_or("Image").to_owned();
+    let host = s.host.clone();
+    let key = (message.to_owned(), src.to_owned());
+    if local_extension(src).as_deref() == Some("zip") {
+        save_bytes(s, &name, tx, move || host.chat_media(&key.0, &key.1, true).map(|v| v.0));
+        return true;
+    }
+    if !local_image(src) { return false; }
+    close_viewer(s);
+    s.media.viewer = Some(Viewer {
+        id: src.to_owned(), name, size: 0, image: true,
+        source: ViewerSource::Sent { page: s.page.clone() },
+        picture: None, error: None, file: None, document: None,
+    });
+    if let Some(wake) = &s.wake { s.media.full.set_waker(wake.clone()); }
+    s.media.full.request((), move |_| {
+        host.chat_media(&key.0, &key.1, false).and_then(|(bytes, mime)| decode_picture(bytes, &mime))
+    });
+    true
+}
+
 fn inline_refs(s: &State) -> Vec<InlineKey> {
     let mut recent = Vec::new();
     for message in s.older_messages.iter().chain(&s.messages).rev() {
-        if !message.text.contains("![") { continue; }
+        if !message.text.contains("](") { continue; }
         let Some(message_id) = inline_message_id(s, message) else { continue; };
         for event in Parser::new(&message.text) {
-            let Event::Start(Tag::Image { dest_url, .. }) = event else { continue; };
-            if !dest_url.starts_with('/') && !dest_url.starts_with("file:///") { continue; }
+            let Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = event else { continue; };
+            if !local_image(&dest_url) { continue; }
             let key = (message_id.clone(), dest_url.into_string());
             if !recent.contains(&key) { recent.push(key); }
             if recent.len() == 24 { return recent; }
@@ -329,7 +411,7 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
             if let Some(wake) = &s.wake { s.media.inline_preview.set_waker(wake.clone()); }
             s.media.loading_inline = true;
             s.media.inline_preview.request(next, move |key| {
-                let image = host.chat_image(&key.0, &key.1)
+                let image = host.chat_media(&key.0, &key.1, false)
                     .and_then(|(bytes, mime)| decode(&decoder, bytes, &mime, 640.));
                 (key, image)
             });
@@ -362,18 +444,25 @@ pub(crate) fn load_visible(s: &mut State) -> bool {
     if let Some(wake) = &s.wake { s.media.thumbnail.set_waker(wake.clone()); }
     s.media.pending_thumbnail = Some(item.clone());
     s.media.thumbnail.request(item, move |item| {
+        let width = if item.is_generated_image() { 768. } else { 352. };
         let image = host.attachment_bytes(&item)
-            .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, 352.));
+            .and_then(|bytes| decode(&decoder, bytes, &item.mime_type, width));
         (item, image)
     });
     true
 }
 
 pub(super) fn save(s: &mut State, file: &Attachment, tx: &mut Tx) {
-    if s.media.download.is_pending() { return; }
+    let host = s.host.clone();
     let file = file.clone();
+    save_bytes(s, &file.name.clone(), tx, move || host.attachment_bytes(&file));
+}
+
+fn save_bytes(s: &mut State, name: &str, tx: &mut Tx,
+    read: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static) {
+    if s.media.download.is_pending() { return; }
     let page = s.page.clone();
-    let name = std::path::Path::new(&file.name).file_name()
+    let name = std::path::Path::new(name).file_name()
         .and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("Attachment").to_owned();
     tx.save_file(FileDialogOptions { title: "Save attachment".into(),file_name:Some(name),..Default::default() },
         move |s:&mut State, result, _| {
@@ -382,10 +471,9 @@ pub(super) fn save(s: &mut State, file: &Attachment, tx: &mut Tx) {
                 Ok(None) => return,
                 Err(err) => { s.attachment_note = Some((page,err.to_string())); return; }
             };
-            let host = s.host.clone();
             if let Some(wake) = &s.wake { s.media.download.set_waker(wake.clone()); }
             s.media.download.request((), move |_| {
-                let outcome = host.attachment_bytes(&file).and_then(|bytes| {
+                let outcome = read().and_then(|bytes| {
                     use std::io::Write;
                     let tmp = path.with_file_name(format!(".tot-download-{}",uuid::Uuid::new_v4()));
                     let mut options = std::fs::OpenOptions::new();

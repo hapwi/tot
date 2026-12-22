@@ -2946,7 +2946,7 @@ fn settings_visual_fixture() {
                 rt.state,
                 |s: &HarnessState, cx| {
                     let c = s.surfaces.colors(cx.system_dark());
-                    fleet::sidebar_update_card(&s.surfaces, |st: &mut HarnessState| &mut st.surfaces, |_| {}, &c, cx.window_size())
+                    fleet::sidebar_update_card(&s.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, cx.window_size())
                 },
                 (360., 700.),
                 Env::new(true, 1.),

@@ -193,13 +193,37 @@ pub(super) fn draft_strip(s: &State, c: &Colors, width: f32) -> Option<El> {
         if !s.accepts_attachments() { return None; }
         s.attachments.entries(&s.page)
     };
-    if entries.is_empty() { return None; }
+    let recipient = super::composer_commands::recipient(s).filter(|_| !s.show_groups);
+    if entries.is_empty() && recipient.is_none() { return None; }
     let limit = (width - 2. * DRAFT_INSET).max(1.);
-    let mut strip_width = (entries.len() - 1) as f32 * DRAFT_GAP;
+    // Fit the recipient and one caption together even in the floating chat.
+    let paired = recipient.is_some() && entries.iter().any(|item| item.comment.is_some());
+    let recipient_width = if paired { (limit - DRAFT_GAP - 184.).clamp(148., 176.) } else { 176. };
+    let mut strip_width = (entries.len() + usize::from(recipient.is_some()) - 1) as f32 * DRAFT_GAP;
     let mut chips = row().key("draft-attachments").h(DRAFT_TILE).items_center().gap(DRAFT_GAP)
         .role("list").label("Draft attachments");
+    if let Some(to) = recipient {
+        let width = limit.min(recipient_width);
+        let small = width < 176.;
+        strip_width += width;
+        chips = chips.child(draft_frame("composer-recipient".into(), c)
+            .size(width, DRAFT_TILE).pl(if small { 6. } else { 8. }).gap(if small { 4. } else { 8. })
+            .role("listitem").label(format!("To {}", to.name))
+            .child(super::recipient_mark(s, to, if small { 22. } else { 28. }, c))
+            .child(names(&to.name, if to.project { "Project bot" } else { "Persona" }.into(), c.muted, c).grow(1.))
+            .child(small_button("composer-recipient-clear".into(), format!("Remove {} as recipient", to.name), c)
+                .child(icon(&REMOVE, 12.).color(c.secondary))
+                .on_press_tx(|s: &mut State, tx| {
+                    s.composer_commands.selected = None;
+                    tx.focus_when_shown("message", false);
+                })));
+    }
     for item in entries {
-        let card_width = limit.min(if item.is_image() && item.error().is_none() {
+        let card_width = limit.min(if item.comment.is_some() {
+            if paired && item.error().is_none() {
+                (limit - recipient_width - DRAFT_GAP).clamp(176., 240.)
+            } else { 240. }
+        } else if item.is_image() && item.error().is_none() {
             DRAFT_TILE
         } else if item.error().is_some() {
             216.
@@ -293,7 +317,7 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
         DraftStatus::Failed(error) => (error.clone(), c.waiting),
     };
     let state = if item.is_uploading() { "uploading" } else if item.error().is_some() { "upload failed" } else { "attached" };
-    if item.is_image() && item.error().is_none() {
+    if item.comment.is_none() && item.is_image() && item.error().is_none() {
         let preview = item.local_preview().or_else(|| match &item.status {
             DraftStatus::Ready(a) => s.media.preview(a),
             _ => None,
@@ -350,16 +374,17 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
             .child(open)
             .child(remove);
     }
-    let thumb = match &item.status {
-        DraftStatus::Ready(a) => s.media.preview(a)
-            .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill)),
+    let thumb = item.local_preview().or_else(|| match &item.status {
+        DraftStatus::Ready(a) => s.media.preview(a),
         _ => None,
-    }
+    })
+    .map(|im| el().size(32., 32.).radius(7.).clip_rounded(7.).pixels_fit(im.pixels(), rune::SurfaceFit::Fill))
     .unwrap_or_else(|| el().size(32., 32.).radius(7.).continuous_corners().fill(c.pill).center().child(kind_icon(item.is_image(), c)));
+    let title = item.comment.as_deref().unwrap_or(&item.name);
     let open_id = item.id.clone();
     let open = row()
         .key(format!("draft-open/{}", item.id))
-        .shrink()
+        .grow(1.).shrink()
         .min_w(0.)
         .padding(4.)
         .gap(8.)
@@ -371,20 +396,29 @@ fn draft_chip(s: &State, item: &DraftAttachment, c: &Colors, width: f32) -> El {
         .cursor(Cursor::Pointer)
         .role("button")
         .focusable(true)
-        .label(format!("Preview {}, {state}", item.name))
+        .label(format!("Preview {}, {state}", title))
         .help(match item.error() {
-            Some(error) => format!("{} — {error}", item.name),
-            None => format!("Preview {}", item.name),
+            Some(error) => format!("{} — {error}", title),
+            None => format!("Preview {title}"),
         })
         .child(thumb)
-        .child(names(&item.name, detail, color, c).pr(2.))
+        .child(if let Some(comment) = &item.comment {
+            if width < 224. && matches!(item.status, DraftStatus::Ready(_)) {
+                text(comment.clone()).font(NAME).color(c.text).min_w(0.).shrink().wrap_anywhere().max_lines(2)
+            } else {
+                let subtitle = if matches!(item.status, DraftStatus::Ready(_)) { "Annotation".into() } else { detail };
+                names(comment, subtitle, color, c).pr(2.)
+            }
+        } else {
+            names(&item.name, detail, color, c).pr(2.)
+        })
         .on_press(move |s: &mut State| super::chat_media::open_draft(s, &open_id));
     let mut chip = draft_frame(format!("draft-attachment/{}", item.id), c)
         .w(width)
         .pl(2.)
         .gap(2.)
         .role("listitem")
-        .label(format!("{}, {state}", item.name))
+        .label(format!("{}, {state}", title))
         .child(open);
     if item.error().is_some() {
         let id = item.id.clone();
@@ -472,10 +506,11 @@ fn sent_preview_body(v: &Viewer, thumbnail: Option<&Image>, bounds: (f32, f32), 
 
 pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> Option<El> {
     let v = s.media.viewer.as_ref()?;
-    let max_w = (window.0 - 64.).clamp(1., 720.);
-    let max_h = (window.1 - 140.).clamp(1., 640.);
+    let linked = v.file.is_none() && matches!(v.source, ViewerSource::Sent { .. });
+    let max_w = (window.0 - 64.).clamp(1., if linked { 1440. } else { 720. });
+    let max_h = (window.1 - 140.).clamp(1., if linked { 1080. } else { 640. });
     let bounds = (max_w, max_h);
-    let detail = size_label(v.size);
+    let detail = if linked { "Image preview".into() } else { size_label(v.size) };
     let header = row().w_full().h(44.).pl(14.).pr(6.).gap(10.).items_center()
         .child(kind_icon(v.image, c))
         .child(col().grow(1.).shrink().min_w(0.)
@@ -487,7 +522,10 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> O
                 super::chat_media::close_viewer(s);
                 tx.focus_when_shown("message", false);
             }));
-    let body = if v.image && matches!(v.source, ViewerSource::Sent { .. }) {
+    let body = if linked {
+        v.picture.as_ref().map_or_else(|| preview_placeholder(v, c).max_w(max_w),
+            |image| preview_picture(v, image, fit_picture(image, bounds, 2.), c))
+    } else if v.image && matches!(v.source, ViewerSource::Sent { .. }) {
         let thumbnail = v.file.as_ref().and_then(|file| s.media.preview(file));
         sent_preview_body(v, thumbnail, bounds, scale, c)
     } else if let Some(image) = &v.picture {
@@ -560,9 +598,16 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
                     Thumbnail::Ready(image) => image.size().map(|[w, h]| (w as f32, h as f32)),
                     _ => None,
                 });
-            let (width, height) = dimensions.map_or((photo_width.min(160.), 100.), |size| {
-                fit_dimensions(size, (photo_width, 156.), 1.)
-            });
+            let (width, height) = if !trailing && file.is_generated_image() {
+                let available = if paired { (width - gap) / 2. } else { width };
+                let bounds = (available.min(560.), 420.);
+                dimensions.map_or_else(|| fit_dimensions((480., 320.), bounds, 1.),
+                    |size| fit_dimensions(size, bounds, 1.))
+            } else {
+                dimensions.map_or((photo_width.min(160.), 100.), |size| {
+                    fit_dimensions(size, (photo_width, 156.), 1.)
+                })
+            };
             let frame = el().size(width, height).clip_rounded(10.).center();
             let (frame, label, help) = match thumbnail {
                 Thumbnail::Ready(image) => (frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
