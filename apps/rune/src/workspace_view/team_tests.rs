@@ -1141,7 +1141,7 @@ fn snoozed_workers_are_separate_from_active_and_settled_at_both_widths() {
             ])).unwrap();
             s.catalog.project_bots[0].settled_workers = Some(vec![crate::host::SettledWorker {
                 branch: None, worktree: None,
-                timing: None,
+                timing: None, finished_at_ms: None,
                 thread_id: "stopped-neon".into(), title: "Make Tot interactions faster".into(),
                 model: Some("gemini-4-neon".into()), driver_kind: Some("antigravity".into()),
                 status: Some("interrupted".into()), settled: Some(true), reasoning_label: None,

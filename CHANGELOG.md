@@ -3,6 +3,8 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Finished in the sidebar now shows the most recently completed work first across all projects.
+
 - Hover over the sidebar update icon to see release notes, affected devices, and install actions together. Click the icon to keep the same panel open.
 
 - Tot skips routine handoff updates and focuses follow-ups on new results. Desktop chat shows Draft on the pull request row instead of repeating it beneath each reply.

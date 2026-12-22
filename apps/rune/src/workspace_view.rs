@@ -1173,7 +1173,10 @@ fn sidebar_activity(s: &State, c: &Colors, projects: El) -> El {
             !project.workers.iter().any(|w| w.thread_id == past.thread_id)
         ).map(move |past| (project, past))
     }).collect();
-    history.sort_by_key(|(p, _)| &p.name);
+    history.sort_by_key(|(_, worker)| {
+        let finished = worker.finished_at_ms.or_else(|| worker.timing.as_ref()?.end_ms);
+        (std::cmp::Reverse(finished), &worker.thread_id)
+    });
     let finished = history.len();
     let count = live.len();
     let mut items = col().key("live-jobs").w_full();

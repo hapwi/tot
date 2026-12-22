@@ -104,6 +104,7 @@ export function settledWorkerShell(
     title: thread.title || "Worker thread",
     ...workerCheckout(thread),
     settledAt: thread.settledAt ?? thread.updatedAt,
+    finishedAtMs: Date.parse(thread.latestRunCompletedAt ?? thread.settledAt ?? thread.updatedAt),
     ...workerTiming("closed", thread.latestRunStartedAt, thread.latestRunCompletedAt),
     settled,
     status: thread.status === "failed" && thread.lastErrorClass === "usage_limit" ? "usage-limit" : thread.status,
