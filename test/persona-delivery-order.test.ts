@@ -478,6 +478,10 @@ test("Main can return to a project during one request without replaying retries"
   const f = fixture(t);
   const bot = ownedProjects(f);
   const first = await mainHandoff(f, bot.id, "calendar-audit");
+  assert.equal(first.status, "queued");
+  assert.ok("next" in first && typeof first.next === "string");
+  assert.match(first.next, /Continue any other requested work/);
+  assert.match(first.next, /without commentary or a final message/);
   const followUp = () => f.actAs.command({
     action: "send", id: bot.id, clientRequestId: "compare", message: "Compare that with the other project's results.",
   }, "calendar-audit") as ReturnType<PersonaThreads["send"]>;
@@ -764,7 +768,9 @@ test("Main recovers a lost dispatch receipt and queues the result once across re
   await check();
   assert.deepEqual(f.reports, ["The calendar is ready."], "Main receives the result exactly once");
   assert.deepEqual(f.recorded, [], "the bot does not publish a second reply");
-  assert.equal((await handoff()).status, "already_replied");
+  const replay = await handoff();
+  assert.equal(replay.status, "already_replied");
+  assert.equal("next" in replay, false);
   assert.equal(f.dispatches(), 1);
 });
 

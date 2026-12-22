@@ -5,7 +5,6 @@ import type { Tables } from "./shared/records.ts";
 import type { Settings, WorkerRecord } from "./shared/settings.ts";
 import { mergeRetained, supersededRuns } from "./accepted-runs.ts";
 import type { JsonValue } from "./shared/json.ts";
-import { projectHandoffNarration } from "./chat/project-handoff-narration.ts";
 import { migratePersonalMemory, safeMemoryText } from "./personal-memory.ts";
 
 type Change = [table: string, key: string | undefined];
@@ -85,8 +84,6 @@ export class Store {
     this.directory = directory;
     if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "tot.sqlite"), { readOnly });
-    this.db.function("project_handoff_narration", { deterministic: true }, (text, name) =>
-      Number(typeof text === "string" && typeof name === "string" && projectHandoffNarration(text, name)));
     this.db.function("safe_memory_text", { deterministic: true }, (text) => Number(safeMemoryText(text)));
     if (readOnly) return;
     chmodSync(join(directory, "tot.sqlite"), 0o600);

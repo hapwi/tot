@@ -3,7 +3,7 @@
 ## Unreleased
 Candidate: 2.30.2
 
-- Main chat keeps the Messaged row and skips repeated announcements when Tot hands work to a project.
+- Tot uses the Messaged row to acknowledge project handoffs and saves chat replies for results, questions and blockers.
 
 - Mini chat now fits a recipient and an annotated screenshot side by side, keeping both remove buttons in reach. The minimized composer leaves space below the header.
 

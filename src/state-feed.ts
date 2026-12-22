@@ -238,24 +238,10 @@ function reader(store: Store): ProjectionRead {
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
 // A final fallback can duplicate a provider item, even across a history page boundary.
-// Filter before pagination so history, unread state and the live feed agree.
-// A failed or private send has no confirmed exchange to stand in for the text.
 const visibleTranscriptRow = `(m.id != (m.work_id || ':result') OR m.work_id IS NULL OR NOT EXISTS (
   SELECT 1 FROM messages item JOIN settings source ON source.key = 'message-source:' || item.id
   WHERE item.work_id = m.work_id AND item.text = m.text AND json_extract(source.value, '$.itemId') IS NOT NULL
-)) AND (m.role != 'assistant' OR m.work_id IS NULL OR m.id NOT GLOB 'tot-chat-message:*'
-  OR NOT EXISTS (
-    SELECT 1 FROM settings src
-    CROSS JOIN settings d ON d.key >= 'act-as-delivered:project-bot:' || m.work_id || ':'
-      AND d.key < 'act-as-delivered:project-bot:' || m.work_id || ';'
-    JOIN settings sender ON sender.key = 'tot-handoff-sender:' || json_extract(src.value,'$.environmentId')
-      || ':' || json_extract(d.value,'$.threadId') || ':' || json_extract(d.value,'$.messageId')
-    WHERE src.key = 'work-source:' || m.work_id
-      AND json_extract(d.value,'$.threadId') GLOB 'tot-project-bot:*'
-      AND project_handoff_narration(m.text, json_extract(d.value,'$.persona'))
-      AND NOT EXISTS (SELECT 1 FROM settings WHERE key IN
-        ('message-photos:' || m.id, 'message-thread-images:' || m.id, 'message-artifacts:' || m.id))
-  ))`;
+))`;
 
 export class StateProjector {
   private workCache = new Map<

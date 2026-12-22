@@ -42,10 +42,9 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
         instructions,
         /Start an authorized action with its tool before claiming it started/,
       );
-      assert.match(
-        instructions,
-        /finish the foreground reply unless you have independent authorized work/,
-      );
+      assert.match(instructions, /send project requests without introductory commentary/);
+      assert.match(instructions, /Follow the next instruction on each tot_act_as receipt/);
+      assert.match(instructions, /If only background work remains, end the turn silently/);
     } else {
       assert.doesNotMatch(instructions, /Work acceptance and handoff/);
     }
