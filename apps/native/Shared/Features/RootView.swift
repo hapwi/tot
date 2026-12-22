@@ -677,10 +677,14 @@ private struct DrawerBackdrop: View {
         Rectangle()
             .fill(.ultraThinMaterial)
             .overlay {
-                LinearGradient(colors: [base.opacity(0.82), base.opacity(0.63), base.opacity(0.28)],
-                               startPoint: .leading, endPoint: .trailing)
+                LinearGradient(stops: [
+                    .init(color: base.opacity(0.82), location: 0),
+                    .init(color: base.opacity(0.78), location: 0.6),
+                    .init(color: base.opacity(0.63), location: 0.78),
+                    .init(color: base.opacity(0.28), location: 1)
+                ], startPoint: .leading, endPoint: .trailing)
             }
             .background(opaque ? base : .clear)
-            .modifier(DrawerFade(progress: progress, range: 0...0.58))
+            .modifier(DrawerFade(progress: progress, range: 0...0.32))
     }
 }

@@ -63,10 +63,10 @@ struct ChannelsDrawer: View {
                         if searching {
                             if query.isEmpty {
                                 ContentUnavailableView("Search projects, workers and messages", systemImage: "magnifyingglass")
-                            } else { projects }
+                            } else { projects() }
                         } else {
                             shortcuts
-                            projects
+                            projects(reserveActivity: !activity.running.isEmpty || !activity.extra.isEmpty)
                             runningTasks(activity)
                         }
                     }
@@ -75,6 +75,7 @@ struct ChannelsDrawer: View {
                     .padding(.bottom, 8)
                 }
                 .id(searching)
+                .clipped()
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityIdentifier("tot.channels.projects")
@@ -88,7 +89,6 @@ struct ChannelsDrawer: View {
             }
             .padding(.bottom, 66)
             .frame(width: width)
-            .modifier(DrawerReveal(progress: $progress, width: width))
             .overlay(alignment: .trailing) {
                 if !searching {
                     Button(action: close) {
@@ -101,8 +101,8 @@ struct ChannelsDrawer: View {
             actions
                 .padding(.horizontal, 22)
                 .padding(.bottom, 8)
-                .modifier(DrawerReveal(progress: $progress, width: 0, fade: 0.45...1))
         }
+        .modifier(DrawerReveal(progress: $progress, width: width))
         .sheet(isPresented: Binding(get: { projectEntry != nil }, set: { if !$0 { projectEntry = nil } }),
                onDismiss: {
             refreshedFolders = store.api?.projectFolders.rows
@@ -262,7 +262,7 @@ struct ChannelsDrawer: View {
         }
     }
 
-    @ViewBuilder private var projects: some View {
+    @ViewBuilder private func projects(reserveActivity: Bool = false) -> some View {
         let workersOnly = query.hasPrefix("@")
         let toolsOnly = query.hasPrefix(">")
         let term = String(query.dropFirst(workersOnly || toolsOnly ? 1 : 0)).trimmingCharacters(in: .whitespaces)
@@ -300,13 +300,19 @@ struct ChannelsDrawer: View {
                 if query.isEmpty {
                     projectsHeader(count: channels.count)
                     if projectsExpanded {
-                        ScrollView {
-                            LazyVStack(spacing: 0) { projectRows(channels) }
+                        if reserveActivity {
+                            ScrollView {
+                                LazyVStack(spacing: 0) { projectRows(channels) }
+                            }
+                            .containerRelativeFrame(.vertical) { height, _ in
+                                let rowHeight: CGFloat = textSize.isAccessibilitySize ? 76 : 48
+                                return min(CGFloat(channels.count) * rowHeight, height * 0.5)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .accessibilityIdentifier("tot.channels.project-list")
+                        } else {
+                            projectRows(channels)
                         }
-                        .frame(height: min(CGFloat(channels.count) * (textSize.isAccessibilitySize ? 76 : 48), 240))
-                        .scrollBounceBehavior(.basedOnSize)
-                        .scrollIndicators(.visible)
-                        .accessibilityIdentifier("tot.channels.project-list")
                     }
                 } else {
                     groupLabel("Projects")
@@ -589,19 +595,18 @@ struct ChannelsDrawer: View {
     }
 }
 
-// Only these layers subscribe to drag updates. The controls stay anchored while the list slides.
+// Move the rows and footer as one surface, starting fully beyond the leading edge.
 private struct DrawerReveal: ViewModifier {
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var progress: CGFloat
     let width: CGFloat
-    var fade: ClosedRange<CGFloat> = 0.2...1
 
     func body(content: Content) -> some View {
-        let travel = (direction == .rightToLeft ? 1.0 : -1.0) * width * DrawerPan.travelFraction
+        let travel = (direction == .rightToLeft ? 1.0 : -1.0) * width
         content
             .offset(x: reduceMotion ? 0 : travel * (1 - progress))
-            .modifier(DrawerFade(progress: progress, range: fade))
+            .modifier(DrawerFade(progress: progress, range: reduceMotion ? 0...1 : 0...0.22))
     }
 }
 
@@ -631,7 +636,7 @@ struct UnreadIndicator: View {
 /// Keep the recognizer on its original surface for the entire touch, even as
 /// the drawer is mounted above chat. Direction is locked before scrolling begins.
 struct DrawerPan: UIGestureRecognizerRepresentable {
-    static let travelFraction: CGFloat = 0.65
+    private static let gestureFraction: CGFloat = 0.65
     @Environment(\.layoutDirection) private var direction
     let opening: Bool
     let width: CGFloat
@@ -656,11 +661,17 @@ struct DrawerPan: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
         let sign = context.coordinator.sign
-        let travel = max(1, width * Self.travelFraction)
+        let travel = max(1, width * Self.gestureFraction)
         let distance = pan.translation(in: pan.view?.window).x * sign
         switch pan.state {
-        case .began, .changed:
-            change(min(1, max(0, distance / travel)))
+        case .began:
+            change(0)
+        case .changed:
+            // The first layout can coalesce several pan events. Interpolate from
+            // the edge instead of jumping straight to the latest touch position.
+            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 1)) {
+                change(min(1, max(0, distance / travel)))
+            }
         case .ended:
             let velocity = pan.velocity(in: pan.view?.window).x * sign
             let projected = distance + velocity * 0.18
