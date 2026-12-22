@@ -570,7 +570,8 @@ describe("PullRequestSyncReactor", () => {
           assert.strictEqual(firstSweep.length, 1);
           yield* Ref.update(fixture.snapshots, (snapshot) => applySync(snapshot, firstSweep));
 
-          yield* sweepAgain(fixture, reactor);
+          // This fixture's PR was last updated more than a day ago.
+          for (let index = 0; index < 5; index++) yield* sweepAgain(fixture, reactor);
 
           assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
           assert.strictEqual((yield* Ref.get(fixture.stackCalls)).length, 1);
@@ -622,6 +623,27 @@ describe("PullRequestSyncReactor", () => {
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),
+  );
+
+  it.effect("batches pending checks every 15 seconds and slows down quiet GitHub links", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([makeThread("one", { pullRequests: [
+          makeLink(1, { checksState: "pending" }), makeLink(2, { updatedAt: NOW }), makeLink(3, {}),
+        ] })]),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* TestClock.adjust("15 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [1]);
+        yield* TestClock.adjust("45 seconds");
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number).sort(), [1, 1, 1, 1, 2]);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
   );
 
   it.effect("stops asking the host once a pull request is merged", () =>
@@ -1099,7 +1121,28 @@ describe("PullRequestSyncReactor", () => {
     ),
   );
 
-  it.effect("reads open links fresh only when a run that ran a merge command ends", () =>
+  it.effect("refreshes only the pushing thread's open links before its run finishes", () =>
+    Effect.scoped(Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("agent", { pullRequests: [makeLink(7, {})] }),
+          makeThread("other", { pullRequests: [makeLink(9, {})] }),
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(fixture.summaryCalls, []);
+        yield* Queue.offer(fixture.domainEvents, commandRan(ThreadId.make("agent"), "/bin/zsh -lc 'git push origin topic'"));
+        yield* Queue.take(fixture.snapshotReads);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+        assert.deepStrictEqual((yield* Ref.get(fixture.summaryCalls)).map(call => call.number), [7]);
+      }).pipe(Effect.provide(fixture.layer));
+    })),
+  );
+
+  it.effect("reads open links fresh when a merge command completes", () =>
     Effect.scoped(
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));

@@ -516,6 +516,8 @@ export class PersonaThreads {
     return original;
   }
 
+  onPullRequestsChanged?: () => void;
+
   workerPullRequests(environmentId: string) {
     if (this.live?.environmentId !== environmentId || !this.workspaceWorkers) return [];
     return [...this.workspaceWorkers].flatMap(([threadId, worker]) =>
@@ -1815,7 +1817,9 @@ export class PersonaThreads {
       if (item.location !== "active") return;
       const removedBot = this.liveProjectBotPhases.delete(item.threadId);
       if (removedBot) this.projectBotPhases.delete(item.threadId);
+      const hadLinks = this.workspaceWorkers?.get(item.threadId)?.pullRequests?.length;
       const removedWorker = this.workspaceWorkers?.delete(item.threadId);
+      if (hadLinks) this.onPullRequestsChanged?.();
       const removedSettled = this.settledWorkerShells.delete(item.threadId);
       if (workers.delete(item.threadId) || removedWorker || removedBot || removedSettled) this.actAs.changed();
     } else if (item.kind === "thread.updated") {
@@ -1834,6 +1838,8 @@ export class PersonaThreads {
       if (changedWorker) {
         if (state) this.workspaceWorkers?.set(item.thread.id, state);
         else this.workspaceWorkers?.delete(item.thread.id);
+        if (JSON.stringify(prior?.pullRequests) !== JSON.stringify(state?.pullRequests))
+          this.onPullRequestsChanged?.();
       }
       const changedBot = item.location === "active" ? observeBot(item.thread) : this.liveProjectBotPhases.delete(item.thread.id);
       const worker = this.liveProjectWorker(item.thread, state, ownerOf);

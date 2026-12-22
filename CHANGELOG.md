@@ -108,7 +108,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- Desktop chat checks recently active GitHub projects every 35 seconds for PR updates. Worker chats show cards for pull requests linked to that thread, including shared PRs.
+- Worker chats show their linked pull requests, including shared PRs. Chat and pending review counts update when Tot sees a change in a PR window or worker thread. Tot checks pending CI and watched GitHub PRs more frequently and slows down for quiet PRs.
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 

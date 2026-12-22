@@ -125,7 +125,7 @@ import {
 } from "./workbench.ts";
 import { readResultPreview } from "./chat/result-previews.ts";
 import { StateProjector, StateFeed, pageLimit, nativeStateView } from "./state-feed.ts";
-import { GitHubPullRequests } from "./github-pull-requests.ts";
+import { GitHubPullRequests, type PullRequestDetail as GitHubDetail } from "./github-pull-requests.ts";
 import { projectBrief } from "./project-brief.ts";
 import { sendResponse } from "./http-response.ts";
 import { PreviewRequests } from "./preview-requests.ts";
@@ -306,7 +306,7 @@ const clients = new Set<ServerResponse>();
 const chatUpdateClients = new Set<ServerResponse>();
 /** Change-feed clients that also take Tot's live thread frames, so streamed text needs no refetch. */
 const liveChatUpdateClients = new Set<ServerResponse>();
-const sendChatUpdate = (update: "main" | "projects" | "threads" | "both" | "activity") => {
+const sendChatUpdate = (update: "main" | "projects" | "threads" | "both" | "activity" | "pull-requests") => {
   for (const client of chatUpdateClients) writeEvent(client, `data: ${update}\n\n`);
 };
 const chatIntakeOrder = new ChatIntakeOrder();
@@ -610,6 +610,7 @@ const cursorReviews = new CursorReviews(async () =>
     .filter(project => !project.deletedAt && project.workspaceRoot));
 const reviewQueue = new ReviewQueue({
   store,
+  projectTitle: id => t3.catalog()?.projects.find(project => project.id === id)?.title,
   workerLinks: environmentId => personaThreads.workerPullRequests(environmentId),
   async list(projectIds) {
     const registeredIds = new Set<string>();
@@ -627,8 +628,38 @@ const reviewQueue = new ReviewQueue({
   projectBot: (projectId) => actAs.projectBots().find((bot) => bot.projectId === projectId),
   send: (id, text, sourceId) => personaThreads.send(id, text, sourceId, sourceId, [], { projectConversation: true }),
   proofDirectories: [join(dataDir, "proof"), join(dataDir, "provider", "workspace", "proof")],
-  changed: () => sendChatUpdate("activity"),
+  changed: () => { sendChatUpdate("activity"); signalPullRequests(); },
 });
+// A batch can update several threads for one PR. Wake all connected views once.
+const sharedReviewList = sharedRead<Awaited<ReturnType<ReviewQueue["list"]>>>();
+const sharedReviewActivity = sharedRead<Awaited<ReturnType<ReviewQueue["activity"]>>>();
+let pullRevision = 0;
+let pullSignal: ReturnType<typeof setTimeout> | undefined;
+function signalPullRequests() {
+  pullRevision++;
+  if (pullSignal) return;
+  pullSignal = setTimeout(() => {
+    pullSignal = undefined;
+    sendChatUpdate("pull-requests");
+  }, 250);
+  pullSignal.unref();
+}
+personaThreads.onPullRequestsChanged = signalPullRequests;
+
+function observeGitHubDetail(projectId: string | null, detail: GitHubDetail, mutation = false) {
+  const connection = t3.connection();
+  if (projectId && connection?.owner === "tot" && connection.environmentId === store.get("chat-t3-runtime")?.environmentId &&
+      reviewQueue.observe(connection.environmentId, projectId, detail.repository, detail)) {
+    signalPullRequests();
+    if (mutation || detail.status === "merged" || detail.status === "closed") {
+      void chatProvider.rpc.request("pullRequests.reportState", {
+        reference: { projectId, host: "github.com", repository: detail.repository, number: detail.number },
+        state: detail.status === "draft" ? "open" : detail.status,
+      }).catch(() => {});
+    }
+  }
+  return detail;
+}
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
 chatProvider.onActAsInvoke = (id, text, messageId, attachments) =>
@@ -1918,11 +1949,15 @@ const server = createServer(async (req, res) => {
             ...(typeof ref.host === "string" ? { host: ref.host } : {}) }
           : null;
         try {
-          if (action === "list") return json(res, 200, await reviewQueue.list());
+          if (action === "list") {
+            const key = JSON.stringify([chatProvider.rpc.runtime().environmentId, pullRevision]);
+            return json(res, 200, await sharedReviewList(key, () => reviewQueue.list()));
+          }
           if (action === "activity") {
             const environment = chatProvider.rpc.runtime().environmentId;
             const projects = t3.catalog()?.projects.map(project => project.id) ?? [];
-            return json(res, 200, await reviewQueue.activity(environment, projects));
+            return json(res, 200, await sharedReviewActivity(JSON.stringify([environment, pullRevision, projects]),
+              () => reviewQueue.activity(environment, projects)));
           }
           if (!exact) return json(res, 400, { error: "Choose a pull request." });
           if (action === "read") return json(res, 200, await reviewQueue.read(exact));
@@ -3137,16 +3172,11 @@ const server = createServer(async (req, res) => {
         notify(["work"]);
         return json(res, 200, receipt);
       }
-      if (url.pathname === "/api/workbench/github/pull-request/action")
-        return json(
-          res,
-          200,
-          await githubPullRequests.act(
-            typeof input.projectId === "string" ? input.projectId : null,
-            input.number,
-            input,
-          ),
-        );
+      if (url.pathname === "/api/workbench/github/pull-request/action") {
+        const id = typeof input.projectId === "string" ? input.projectId : null;
+        const detail = await githubPullRequests.act(id, input.number, input);
+        return json(res, 200, observeGitHubDetail(id, detail, true));
+      }
       if (url.pathname === "/api/workbench/client")
         return json(res, 200, registerWorkWindow(input, access));
       if (url.pathname === "/api/workbench/action")
@@ -3637,7 +3667,8 @@ const server = createServer(async (req, res) => {
           }),
         );
       if (url.pathname === "/api/workbench/github/pull-request")
-        return json(res, 200, await githubPullRequests.detail(projectId, url.searchParams.get("number")));
+        return json(res, 200, observeGitHubDetail(projectId,
+          await githubPullRequests.detail(projectId, url.searchParams.get("number"))));
       if (url.pathname === "/api/workbench/github/pull-request/diff")
         return json(res, 200, await githubPullRequests.diff(projectId, url.searchParams.get("number")));
       if (url.pathname === "/api/workbench/pull-requests") {
@@ -4766,6 +4797,7 @@ function close() {
   closing = true;
   startup.abort();
   deploymentCatchup.close();
+  clearTimeout(pullSignal);
   webhookRelays.close();
   const tailnetStopped = builtinTailnet.stop();
   mergedWorktreeCleanup.close();

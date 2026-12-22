@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const REFRESH_OPEN: Duration = Duration::from_secs(60);
-// Stay just beyond the host's 30-second project list cache.
-const REFRESH_ACTIVITY: Duration = Duration::from_secs(35);
+// Native links signal changes immediately. Discover other recent activity once a minute.
+const REFRESH_ACTIVITY: Duration = Duration::from_secs(60);
 const REFRESH_CLOSED: Duration = Duration::from_secs(300);
 const CHAT_PR_FRESHNESS: Duration = Duration::from_secs(330);
 const BODY_LINES: usize = 14;
@@ -398,7 +398,7 @@ fn refresh(s: &mut State) {
     if let Some(wake) = &s.wake { s.review.list_job.set_waker(wake.clone()); }
     s.review.loaded_at = Some(Instant::now());
     s.review.activity_at = s.review.loaded_at;
-    s.review.activity_job = Latest::default();
+    s.review.activity_job.cancel();
     s.review.list_job.request((), move |_| client.review::<Queue>(json!({"action": "list"})));
 }
 
@@ -504,6 +504,11 @@ pub(crate) fn poll(s: &mut State) -> bool {
             changed = true;
             s.review.loaded_at = None;
         }
+    }
+    // Leave the flag queued if an older list is still loading.
+    if !s.review.list_job.is_pending() && s.chat_updates.as_ref()
+        .is_some_and(|updates| updates.take(crate::host::chat_updates::PULL_REQUESTS)) {
+        s.review.loaded_at = None;
     }
     let due = if s.show_review { REFRESH_OPEN } else { REFRESH_CLOSED };
     if s.catalog_loaded && s.surfaces.client.scopes().can_read
