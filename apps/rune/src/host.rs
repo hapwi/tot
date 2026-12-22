@@ -1111,6 +1111,11 @@ impl Host {
         }
         Ok(bytes)
     }
+    pub(crate) fn chat_html(&self, path: &str) -> Result<String, String> {
+        self.execute(self.client.get(self.origin.join("/api/workbench/chat-html").unwrap())
+            .query(&[("path", path)]))
+    }
+
     pub(crate) fn chat_image(&self, message_id: &str, src: &str) -> Result<(Vec<u8>, String), String> {
         use std::io::Read;
         const LIMIT: u64 = 40 * 1024 * 1024;

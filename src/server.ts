@@ -116,6 +116,7 @@ import {
   changedProjects,
   projectFiles,
   workspace as officeWorkspace,
+  chatHtml,
   projectFile,
   projectContent,
   projectChanges,
@@ -3690,6 +3691,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await projectServers(store, projectId));
       if (url.pathname === "/api/workbench/live-pages")
         return json(res, 200, await chatProvider.terminals.livePages());
+      if (url.pathname === "/api/workbench/chat-html")
+        return json(res, 200, await chatHtml(store, join(dataDir, "chat", "workspace"), path));
       if (url.pathname === "/api/workbench/files")
         return json(res, 200, await projectFiles(store, projectId, path, options));
       if (url.pathname === "/api/workbench/file")

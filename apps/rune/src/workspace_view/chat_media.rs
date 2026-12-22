@@ -50,6 +50,7 @@ pub(crate) struct Media {
     pub(super) pdf_window: Latest<(String, bool, Result<String, String>)>,
     thumbnail: Latest<(Attachment, Result<Image, String>)>,
     pending_thumbnail: Option<Attachment>,
+    html: Latest<(Page, Result<crate::work_area_project::state::ProjectArtifact, String>)>,
     download: Latest<(Page, Result<(), String>)>,
 }
 
@@ -70,6 +71,7 @@ impl Default for Media {
             pdf_window: Latest::default(),
             thumbnail: Latest::default(),
             pending_thumbnail: None,
+            html: Latest::default(),
             download: Latest::default(),
         }
     }
@@ -183,6 +185,43 @@ pub(crate) fn open_draft(s: &mut State, id: &str) {
     s.media.full.request((), move |_| read().and_then(|bytes| decode_picture(bytes, &mime)));
 }
 
+pub(super) fn html_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+pub(crate) fn open_html_link(s: &mut State, url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    if !(path.starts_with('/') || path.starts_with("file:/")) || path.starts_with("//") || !html_name(path) {
+        return false;
+    }
+    let host = s.host.clone();
+    let path = path.to_owned();
+    let title = path.rsplit('/').next().unwrap_or("Preview").to_owned();
+    preview_html(s, title, move || host.chat_html(&path));
+    true
+}
+
+fn preview_html(s: &mut State, title: String, read: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    let page = s.page.clone();
+    s.attachment_note = None;
+    if let Some(wake) = &s.wake { s.media.html.set_waker(wake.clone()); }
+    s.media.html.request((), move |_| {
+        let result = read().and_then(|html| {
+            if html.len() > 12 * 1024 * 1024 { return Err("This file exceeds the 12 MiB preview limit.".into()); }
+            Ok(crate::work_area_project::state::ProjectArtifact::new(title, &html))
+        });
+        (page, result)
+    });
+}
+
+pub(super) fn open_html_attachment(s: &mut State, file: Attachment) {
+    close_viewer(s);
+    let host = s.host.clone();
+    preview_html(s, file.name.clone(), move || {
+        String::from_utf8(host.attachment_bytes(&file)?).map_err(|_| "This HTML file is not UTF-8.".into())
+    });
+}
+
 pub(crate) fn open_sent(s: &mut State, file: &Attachment) {
     s.media.full.cancel();
     let name = if file.name.is_empty() {
@@ -257,6 +296,17 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 viewer.picture = Some(image);
             }
             Err(error) => viewer.error = Some(error),
+        }
+        changed = true;
+    }
+    if let Some((page, result)) = s.media.html.take() && page == s.page {
+        match result {
+            Ok(artifact) => {
+                if !s.work_area { s.open_work_area(); }
+                s.work_area_state.show_browser();
+                s.browser.open_project_artifact(artifact.title, artifact.html);
+            }
+            Err(error) => s.attachment_note = Some((page, format!("Couldn’t open HTML preview. {error}"))),
         }
         changed = true;
     }

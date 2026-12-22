@@ -212,6 +212,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Local HTML links in desktop chat open in Tot’s browser for files in Tot’s workspace or a registered local project. HTML attachments also offer Open in browser alongside Save file.
+
 - When you ask Tot to merge a specific PR, it proceeds without asking again about the branch’s usual automatic deployment. Separate deployment steps and required sign-offs still need approval.
 
 - The desktop update dialog keeps device progress visible above long release notes. Download bars move smoothly between progress updates and show the percentage with a subtle particle trail that respects reduced motion. Status labels are simpler and the extra Update settings button is gone. Latest updates load their notes during the update check so they’re ready when you open the dialog.

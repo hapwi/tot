@@ -202,6 +202,11 @@ pub(super) fn body(s: &State, v: &Viewer, document: &Document, bounds: (f32, f32
     }
     if let Some(file) = file {
         let mut actions = row().w_full().gap(6.).flex_wrap();
+        if !s.embedded && super::chat_media::html_name(&file.name) {
+            let html = file.clone();
+            actions = actions.child(button("browser-html", "Open in browser", c)
+                .on_press(move |s: &mut State| super::chat_media::open_html_attachment(s, html.clone())));
+        }
         if let Document::Pdf { opening: false, office } = document {
             if !s.embedded {
                 actions = actions.child(button("preview-pdf", if live_office { "Open document" } else if *office { "Open preview" } else { "Open PDF preview" }, c)

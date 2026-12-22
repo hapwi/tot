@@ -6174,6 +6174,51 @@ fn chat_web_links_open_in_the_work_area_browser_and_keep_the_conversation() {
 }
 
 #[test]
+fn chat_html_link_click_opens_browser_from_host_document() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut s = state(&format!("http://{}", listener.local_addr().unwrap()), false);
+    s.next_read = f64::MAX;
+    s.messages = vec![serde_json::from_value(json!({
+        "id": "reply", "role": "assistant", "text": "Open [this local file](/workspace/page.html)"
+    })).unwrap()];
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert!(request.starts_with("GET /api/workbench/chat-html?path=%2Fworkspace%2Fpage.html "), "{request}");
+        for line in reader.lines() {
+            if line.unwrap().is_empty() { break; }
+        }
+        let body = r#""<p>Preview</p>""#;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    press_link(&mut rt, "/workspace/page.html");
+    let start = Instant::now();
+    while !rt.state.work_area {
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", rt.state.attachment_note);
+        workspace_view::chat_media::poll(&mut rt.state);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rt.state.work_area_state.is_browser_visible());
+    assert!(rt.state.work_area_state.take_open_url().is_none());
+}
+
+#[test]
+fn chat_html_links_use_host_preview_only_on_desktop() {
+    let mut desktop = state("http://127.0.0.1:1", false);
+    let mut phone = state("http://127.0.0.1:1", true);
+    for path in ["/workspace/page.html", "file:///workspace/My%20Page.HTM#top"] {
+        assert_eq!(desktop.route_chat_link(path), ChatLink::InApp);
+        assert_eq!(phone.route_chat_link(path), ChatLink::Blocked);
+    }
+    assert_eq!(desktop.route_chat_link("//example.com/page.html"), ChatLink::Blocked);
+    assert!(desktop.work_area_state.take_open_url().is_none());
+}
+
+#[test]
 fn chat_links_block_unsafe_schemes_and_keep_the_phone_handoff() {
     let mut s = state("http://127.0.0.1:1", false);
     for url in ["javascript:alert(1)", "file:///etc/passwd", "about:blank", "tot://project/x", "https://", "mailto:a@b.c"] {

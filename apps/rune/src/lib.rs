@@ -2126,6 +2126,9 @@ impl State {
     /// beside the current conversation; the phone host keeps its own app-link handoff.
     fn route_chat_link(&mut self, url: &str) -> ChatLink {
         let url = url.trim();
+        if !self.embedded && workspace_view::chat_media::open_html_link(self, url) {
+            return ChatLink::InApp;
+        }
         if url.eq_ignore_ascii_case("about:blank") || !browser_engine::allowed(url) {
             return ChatLink::Blocked;
         }
