@@ -107,6 +107,7 @@ const DESKTOP_FOOTER_INSET: f32 = 4.;
 /// One zero-bounce spring carries the rail's slide and the panels' reflow together, so the
 /// rail's trailing edge and the content's leading edge travel as one seam and a reversal
 /// mid-flight retargets from where both are.
+const RAIL_SLIDE: rune::Curve = rune::Curve::tween(0.3, rune::Easing::EASE_IN_OUT);
 const RAIL_MOTION: rune::Spring = rune::Spring::smooth(0.3, 0.);
 
 pub(super) const fn desktop_titlebar() -> rune::Titlebar {
@@ -1522,14 +1523,17 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
 
     // Keep both moving panels clipped between the fixed home row and footer.
     if activity_rail {
-        let (key, edge) = match s.insights.panel {
-            insights::Panel::Home => ("rail-home", rune::Edge::Top),
-            insights::Panel::Stats => ("rail-usage", rune::Edge::Bottom),
+        // Clear the space the bars travel through before revealing the detail rows.
+        let (key, movement, fade) = match s.insights.panel {
+            insights::Panel::Home => ("rail-home", rune::Transition::move_edge(rune::Edge::Top), (0.55, 1.)),
+            insights::Panel::Stats => ("rail-usage", rune::Transition::offset(0., 36.), (0.92, 1.)),
         };
-        let slide = rune::Curve::tween(0.3, rune::Easing::EASE_IN_OUT);
+        let mut transition = movement.combined(rune::Transition::opacity());
+        transition.insertion.opacity_window = fade;
+        transition.removal.opacity_window = fade;
         nav = col().w_full().grow(1.).min_h(0.).key(key)
-            .transition(rune::Transition::move_edge(edge).fade_last(0.01))
-            .transition_motion(slide, slide).child(nav.instant_entrances());
+            .transition(transition)
+            .transition_motion(RAIL_SLIDE, RAIL_SLIDE).child(nav.instant_entrances());
         nav = col().w_full().h(0.).grow(1.).min_h(0.).clip_rounded(0.).child(nav);
     }
     let mut nav = shell.child(nav);

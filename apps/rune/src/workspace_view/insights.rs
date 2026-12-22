@@ -65,6 +65,7 @@ impl Sidebar {
     }
     pub(super) fn open_usage(&mut self, surfaces: &mut desktop_surfaces::DesktopSurfacesState) {
         if self.panel != Panel::Stats {
+            self.range = 1;
             self.panel = Panel::Stats;
             surfaces.pending_credit_redeem = None;
         }
@@ -132,7 +133,7 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
     let height = if compact { 34. } else { 52. };
     let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
     let mut chart = row().w_full().gap(if compact { 2. } else { 3. }).h(height);
-    for period in &range.trend {
+    for (i, period) in range.trend.iter().enumerate() {
         let span = if period.day == period.until {
             period.day.clone()
         } else {
@@ -150,6 +151,8 @@ fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
                         .h((period.tokens as f32 / peak * height).max(2.))
                         .radius(3.)
                         .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
+                        .matched(format!("token-bar-{i}")).matched_motion(RAIL_SLIDE)
+                        .key(format!("token-bar-{i}"))
                         .hover_fill(mint(c))
                         .frame_motion(RAIL_MOTION),
                 ),
@@ -243,7 +246,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     let loading = (s.insights.data.is_none() && !s.insights.failed)
         || (s.surfaces.usage.is_none() && s.surfaces.usage_load.is_pending())
         || (s.surfaces.providers_data.is_none() && s.surfaces.providers_load.is_pending());
-    if loading {
+    if loading && !s.insights.data.as_ref().is_some_and(|d| d.readable) {
         let mut placeholder = col().w_full().gap(10.);
         for height in [104., 258., 156.] {
             placeholder = placeholder.child(el().w_full().h(height).radius(12.).fill(c.text.alpha(0.045)));
@@ -298,7 +301,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
         .child(row().w_full().items_center().gap(7.)
             .child(label(&count(range.tokens), TextStyle::new(23., 500.).lh(28.), c.text))
             .child(label("tokens", META, c.secondary)))
-        .child(token_chart(range, c, !wide));
+        .child(token_chart(range, c, false));
     if let (Some(first), Some(last)) = (range.trend.first(), range.trend.last()) {
         summary = summary.child(row().w_full().items_center()
             .child(label(&first.day, BADGE, c.muted))
@@ -382,7 +385,15 @@ fn sidebar_usage_slides_from_chart_and_back() {
         let target = rune::render::Offscreen::new(&gpu.device, 1100, 740);
         (std::path::PathBuf::from(dir), gpu, renderer, target)
     });
-    let rail = find(&rt, "rail-home").unwrap();
+    let bars = |rt: &Runtime<State>| {
+        let elements = rt.elements();
+        std::array::from_fn::<_, 28, _>(|i| {
+            let key = format!("token-bar-{i}");
+            elements.iter().find(|e| e.key.as_deref() == Some(&key)).unwrap().rect
+        })
+    };
+    let compact = bars(&rt);
+    let mut previous = compact;
     let footer = find(&rt, "usage").unwrap();
     let home = find(&rt, "main").unwrap();
     let [x, y, w, h] = find(&rt, "sidebar-tokens").unwrap();
@@ -391,26 +402,31 @@ fn sidebar_usage_slides_from_chart_and_back() {
     rt.frame(0.);
     for (action, key, direction) in [("open", "rail-usage", -1.), ("close", "rail-home", 1.)] {
         if action == "close" { press(&mut rt, "usage-back"); }
-        let mut previous = None;
+        assert!(find(&rt, key).is_some());
         for i in 0..=18 {
             if i > 0 { rt.frame(1. / 60.); }
             assert_eq!(find(&rt, "usage").unwrap(), footer);
             assert_eq!(find(&rt, "main").unwrap(), home);
-            let [left, top, width, height] = find(&rt, key).unwrap();
-            assert_eq!([left, width, height], [rail[0], rail[2], rail[3]]);
-            if let Some(last) = previous {
-                assert!((top - last) * direction > 0., "{action} stopped or reversed at frame {i}");
+            let current = bars(&rt);
+            for (bar, last) in current.iter().zip(previous) {
+                if i == 0 {
+                    assert!((bar[1] - last[1]).abs() < 1., "{action} jumped on entry");
+                } else {
+                    assert!((bar[1] - last[1]) * direction > 0., "{action} reversed at frame {i}");
+                }
+                assert!(bar[1] >= home[1] + home[3] && bar[1] + bar[3] <= footer[1]);
             }
-            if i == 0 || i == 9 || i == 18 {
-                let expected = rail[1] - direction * rail[3] * (1. - i as f32 / 18.);
-                assert!((top - expected).abs() < 1., "{action} frame {i} at {top}, expected {expected}");
-            }
-            previous = Some(top);
-            println!("{action} frame {i:02} x={left} y={top}");
+            previous = current;
+            println!("{action} frame {i:02} {current:?}");
             if let Some((dir, gpu, renderer, target)) = &mut output {
                 renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
                 rune::render::write_png(&dir.join(format!("{action}-{i:02}.png")), 1100, 740, &target.read(&gpu.device)).unwrap();
             }
+        }
+        if action == "open" {
+            assert!(previous[0][3] > compact[0][3]);
+        } else {
+            assert_eq!(previous, compact);
         }
     }
 }
