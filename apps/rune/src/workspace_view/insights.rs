@@ -19,6 +19,7 @@ pub(crate) struct Sidebar {
     read: ForegroundRead<Result<Usage, String>>,
     data: Option<Usage>,
     failed: bool,
+    retried: bool,
     next: f64,
 }
 
@@ -89,7 +90,9 @@ impl Sidebar {
             {
                 self.data = Some(data);
             }
-            self.next = now + if self.data.as_ref().is_some_and(|d| d.refreshing) { 6. } else { 65. };
+            let retry = self.failed && self.data.is_none() && !self.retried;
+            self.retried |= retry;
+            self.next = now + if retry { 2. } else if self.data.as_ref().is_some_and(|d| d.refreshing) { 6. } else { 65. };
             changed = true;
         }
         if now >= self.next && !self.read.is_pending() {
@@ -174,6 +177,7 @@ pub(super) fn token_summary(s: &State, c: &Colors) -> El {
         .px(9.).py(6.).clip_rounded(0.).frame_motion(RAIL_SLIDE)
         .child(if compact { controls.inert().a11y_hidden() } else { controls });
     let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
+        if compact { return panel; }
         return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
             "Token usage unavailable"
         } else { "Loading token usage…" }, META, c.muted));

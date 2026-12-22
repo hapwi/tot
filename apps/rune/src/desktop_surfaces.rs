@@ -299,7 +299,7 @@ pub struct DesktopSurfacesState {
     prefs_queue: std::collections::VecDeque<(PreferencesPatch, HostPreferences)>,
     pub(crate) prefs_save: Latest<Result<(HostPreferences, bool), String>>,
     pub(crate) owner_save: Latest<Result<Option<String>, String>>,
-    pub(crate) usage_load: Latest<Result<UsageLimitsSnapshot, String>>,
+    pub(crate) usage_load: ForegroundRead<Result<UsageLimitsSnapshot, String>>,
     pub(crate) usage_action: Latest<Result<String, String>>,
     pub(crate) memory_load: Latest<Result<MemoryPageResponse, String>>,
     pub(crate) projects_load: Latest<Result<ProjectsSnapshot, String>>,
@@ -540,7 +540,7 @@ impl DesktopSurfacesState {
             prefs_queue: Default::default(),
             prefs_save: Latest::default(),
             owner_save: Latest::default(),
-            usage_load: Latest::default(),
+            usage_load: ForegroundRead::default(),
             usage_action: Latest::default(),
             memory_load: Latest::default(),
             projects_load: Latest::default(),
@@ -578,7 +578,6 @@ impl DesktopSurfacesState {
         self.settings_load.set_waker(waker.clone());
         self.prefs_save.set_waker(waker.clone());
         self.owner_save.set_waker(waker.clone());
-        self.usage_load.set_waker(waker.clone());
         self.usage_action.set_waker(waker.clone());
         self.memory_load.set_waker(waker.clone());
         self.projects_load.set_waker(waker.clone());
@@ -878,7 +877,7 @@ impl DesktopSurfacesState {
             changed = true;
         }
 
-        if let Some(result) = self.usage_load.take() {
+        if let Some(result) = self.usage_load.take(|| Err("Couldn’t read provider limits.".into())) {
             match result {
                 Ok(snapshot) => {
                     // Clear stale pending confirmation if account/creditId changed.
@@ -1638,7 +1637,7 @@ impl DesktopSurfacesState {
         }
         let client = self.client.clone();
         self.usage_load
-            .request((), move |_| client.fetch_usage_limits());
+            .request(move || client.fetch_usage_limits(), self.update_check_waker.clone());
     }
 
     pub(crate) fn request_memory_load(&mut self) {

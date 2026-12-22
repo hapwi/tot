@@ -422,6 +422,8 @@ impl Channel {
 #[derive(Deserialize, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    #[serde(default, skip_serializing)]
+    pub(crate) pull_events: Vec<crate::workspace_view::review::PullEvent>,
     pub environment_id: Option<String>,
     #[serde(default, skip_serializing)]
     pub ordered_chat_delivery: bool,
@@ -440,6 +442,8 @@ pub struct Catalog {
     pub activity_workers: Option<Vec<ActivityWorker>>,
     #[serde(default, skip_serializing)]
     pub activity_workers_current: Option<bool>,
+    #[serde(skip)]
+    pub(crate) waiting_for_workers: bool,
     #[serde(default, skip_serializing)]
     pub unfinished_work: Option<Vec<UnfinishedWork>>,
     #[serde(default, skip_serializing)]
@@ -1191,10 +1195,16 @@ impl Host {
         Err("The host did not confirm the pin change.".into())
     }
     pub fn catalog(&self, in_flight: bool, settled_project: Option<&str>) -> Result<Catalog, String> {
+        self.read_catalog(in_flight, settled_project, false)
+    }
+
+    pub(crate) fn read_catalog(&self, in_flight: bool, settled_project: Option<&str>, startup: bool) -> Result<Catalog, String> {
         let mut url = self.origin.join("/api/act-as").unwrap();
         if in_flight { url.query_pairs_mut().append_pair("inFlight", "1"); }
         if let Some(project) = settled_project { url.query_pairs_mut().append_pair("settledProject", project); }
-        let mut catalog: Catalog = self.execute(self.client.get(url))?;
+        let mut request = self.client.get(url);
+        if startup { request = request.header("x-tot-startup", "1"); }
+        let mut catalog: Catalog = self.execute(request)?;
         self.window.inline_registration.store(catalog.inline_chat_window, std::sync::atomic::Ordering::Relaxed);
         for channel in &mut catalog.project_bots {
             channel.merge_team_runs();

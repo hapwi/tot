@@ -739,16 +739,19 @@ impl State {
             Page::Project(id) | Page::Worker { project: id, .. } => Some(id.clone()),
             _ => None,
         };
-        // A host returns finished workers for the requested project only. Refresh other
+        // Ask for one desktop snapshot. Older hosts ignore the header and catch up
+        // on the next refresh without delaying the first live catalog.
+        let startup = !self.embedded && (!self.catalog_loaded || self.catalog.waiting_for_workers || self.catalog_error.is_some());
+        // Subsequent reads return finished workers for the requested project only. Refresh other
         // histories when their worker inventory or project activity changes.
-        let history = (!self.embedded).then(|| {
+        let history = (!self.embedded && !startup).then(|| {
             self.catalog.project_bots.iter().map(|p| {
                 (p.id.clone(), (p.thread_id.clone(), p.last_activity_at_ms, p.settled_workers.is_some(),
                     p.workers.iter().map(|w| w.thread_id.clone()).collect::<Vec<_>>()))
             }).collect::<std::collections::HashMap<_, _>>()
         });
         self.refresh.request(move || {
-            let mut catalog = host.catalog(false, settled_project.as_deref())?;
+            let mut catalog = host.read_catalog(false, settled_project.as_deref(), startup)?;
             if let Some(history) = history && catalog.activity_workers_current == Some(true) {
                 for project in &mut catalog.project_bots {
                     if project.settled_workers.is_some() || project.thread_id.is_none() { continue; }
@@ -1180,13 +1183,20 @@ impl State {
                 }
                 let previous_target = self.target();
                 let previous_reply = self.sidebar_reply().map(|(_, reply)| reply.to_owned());
+                catalog.waiting_for_workers = !self.embedded && catalog.activity_workers_current == Some(false)
+                    && (!self.catalog_loaded || self.catalog.waiting_for_workers);
+                if !self.catalog_loaded && self.surfaces.scopes().can_read {
+                    self.review.startup_events = std::mem::take(&mut catalog.pull_events);
+                }
+                if changed_environment && self.catalog_loaded { self.review.startup_events.clear(); }
                 let previous = std::mem::replace(&mut self.catalog, catalog);
                 let first_load = !std::mem::replace(&mut self.catalog_loaded, true);
                 let cleared_error = self.catalog_error.take().is_some();
                 self.catalog_received = std::time::Instant::now();
                 self.order_projects_by_activity();
                 if !self.embedded {
-                    if !same_environment { self.checkout_waits.clear(); self.worker_notice = None; self.seen_requests.clear(); self.insights = Default::default(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
+                    if changed_environment { self.insights = Default::default(); }
+                    if !same_environment { self.checkout_waits.clear(); self.worker_notice = None; self.seen_requests.clear(); self.activity_order.clear(); self.feed_update = Default::default(); self.preview_event = None; }
                     workspace_view::update_activity_order(self);
                 }
                 self.initialize_read_receipts();

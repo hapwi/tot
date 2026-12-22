@@ -119,7 +119,7 @@ pub(crate) struct Problem {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct PullEvent {
+pub(crate) struct PullEvent {
     key: String,
     #[serde(rename = "ref")]
     pr: PrRef,
@@ -253,6 +253,7 @@ enum Done {
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    pub(crate) startup_events: Vec<PullEvent>,
     queue: Option<Queue>,
     spinner_slots: HashMap<String, SpinnerSlot>,
     loaded_at: Option<Instant>,
@@ -426,6 +427,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match result {
             Ok(queue) => {
                 s.review.list_error = None;
+                s.review.startup_events.clear();
                 s.review.queue = Some(queue);
                 s.review.chat_pr_at = s.review.loaded_at;
             }
@@ -745,7 +747,7 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
     };
     let oldest = s.older.as_ref().and_then(|_| s.older_messages.iter().chain(&s.messages)
         .find_map(|m| parse_timestamp(m.chronology()?.0)));
-    let mut events = s.review.queue.iter().flat_map(|queue| &queue.pull_events)
+    let mut events = s.review.queue.as_ref().map_or(&s.review.startup_events, |queue| &queue.pull_events).iter()
         .filter(|item| scope.is_none_or(|id| id == item.pr.project_id))
         .filter(|item| match &s.page {
             Page::Worker { thread, .. } => item.thread_ids.contains(thread),
@@ -1311,6 +1313,21 @@ mod tests {
             rt.frame(0.);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn startup_pull_events_yield_to_the_first_live_queue() {
+        let mut s = state("http://127.0.0.1:1", false);
+        let catalog = serde_json::from_value(json!({"projectBots": [], "pullEvents": [{
+            "key": "github.com/me/app#7", "ref": {"projectId":"p1","repository":"me/app","number":7},
+            "projectTitle":"App", "title":"Change", "state":"merged",
+            "url":"https://github.com/me/app/pull/7", "createdAt":"2026-12-08T10:00:00Z"
+        }]})).unwrap();
+        s.refreshed(Ok(catalog));
+        assert_eq!(super::chat_events(&s, None).len(), 1);
+        assert!(s.review.chat_pr_snapshot().is_none());
+        s.review.load_for_test(json!({}), None);
+        assert!(super::chat_events(&s, None).is_empty());
     }
 
     #[test]
