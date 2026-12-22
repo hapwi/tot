@@ -203,6 +203,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- The desktop update dialog keeps device progress visible above long release notes. Download bars move smoothly between progress updates and show the percentage with a subtle particle trail that respects reduced motion. Status labels are simpler and the extra Update settings button is gone. Latest updates load their notes during the update check so they’re ready when you open the dialog.
+
 - Desktop chat restores saved pull request activity on launch while reviews refresh. The sidebar and composer stay quiet while worker status and usage are loading.
 
 - Pull request badges stay centered in desktop chat as the Work area opens and closes.

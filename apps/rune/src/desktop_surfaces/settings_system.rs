@@ -1838,7 +1838,7 @@ fn retry_latest_notes<S: 'static>(
             if s.latest_notes.as_ref().is_some_and(|(_, history)| history.sections.is_empty()) {
                 s.latest_notes = None;
             }
-            s.open_latest_notes();
+            s.retry_latest_notes();
         }))
 }
 
@@ -1874,14 +1874,14 @@ pub(super) fn sidebar_desktop_notes<S: 'static>(
     let key = "sidebar-update-notes";
     let history = s.offer_history(offer);
     let pending = s.latest_notes_load.is_pending();
-    if history.is_none() && pending || offer.snapshot.is_none() && !history.is_some_and(show_update_notes) {
+    if offer.snapshot.is_none() && !history.is_some_and(show_update_notes) {
         return None;
     }
     let panel = update_notes_panel::<S>(
         format!("{key}-scroll"), history, pending,
         move |root: &mut S| write(root).open_latest_notes(),
         NotesLayout::Sidebar { displayed_version: desktop_only.then(|| offer.display_version()) }, c, write,
-    ).min_h(0.).shrink().scroll_edge_fade(8.);
+    ).min_h(0.).shrink();
     let footer = earlier_desktop_notes(key, s, history, write, c).or_else(|| {
         history.and_then(|history| retry_latest_notes(key, offer, Some(history), pending, write, c))
     });

@@ -1689,10 +1689,6 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
     let card = crate::desktop_surfaces::fleet::sidebar_update_card(
         &s.surfaces,
         |state: &mut State| &mut state.surfaces,
-        |state: &mut State| {
-            state.prepare_settings();
-            state.surfaces.open_updates();
-        },
         c,
         size,
     );
