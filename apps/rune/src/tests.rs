@@ -8012,6 +8012,7 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     s.messages = numbered_replies(0, 3);
     s.messages[0].text = "I put the pull request in the Work area so you can read the changes next to our conversation. The files are grouped by folder, with the most recent edits at the top.".into();
     s.messages[1].text = (s.messages[0].text.clone() + " ").repeat(12);
+    s.messages[2].role = "user".into();
     let mut rt = Runtime::new(s, view, (1240., 680.), Env::new(true, 1.));
     for font in APP_FONTS { rt.add_font(*font); }
     rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
@@ -8045,6 +8046,8 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
             assert!(row[0] + row[2] <= left + visible + 0.5, "reply crosses the panel edge");
             let long = find(&rt, "entry/reply-1").unwrap();
             let next = find(&rt, "entry/reply-2").unwrap();
+            let right = left + (visible + rt.state.message_bounds.get()[2]) / 2.;
+            assert!((next[0] + next[2] - right).abs() <= 1., "sent row detached from column at {next:?}, expected {right}");
             clearances.push((long[2], next[1] - long[1]));
             frames.push(row);
         }

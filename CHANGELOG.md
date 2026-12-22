@@ -3,6 +3,8 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Opening and closing the work area now eases over longer distances, and sent messages follow the chat edge as it moves.
+
 - Local images linked in chat now appear side by side below the reply. Click a preview or image link to enlarge it, or choose where to save a linked ZIP archive.
 
 - Open or hide Context from the chat title bar. The panel highlights rows on hover, gives larger categories more space, and refreshes when a new usage reading arrives.
