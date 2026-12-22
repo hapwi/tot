@@ -1418,19 +1418,37 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             if selected && !matches!(s.page, Page::Project(_)) {
                 item = rail_selected(item, c);
             }
-            if let Some(id) = p.project_id.as_deref() {
-                let count = s.review.pending(Some(id)).count();
-                if count > 0 {
-                    let hint = format!("{count} awaiting review");
-                    item = item.child(row().key(format!("sidebar-review/{}", p.id))
-                        .h(18.).min_w(18.).px(5.).center().radius(9.).fill(c.waiting_bg)
-                        .role("image").label(&hint).help(&hint)
-                        .child(label(&count.to_string(), BADGE, c.waiting)));
-                }
-            }
             let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
             let slot_key = format!("sidebar-status/{}", p.id);
             let status = activity::channel_sidebar_status(p, &s.decisions);
+            if let Some(id) = p.project_id.as_deref()
+                && let Some((count, hint)) = s.review.project_summary(id)
+            {
+                let page = Page::Project(p.id.clone());
+                let title = p.name.clone();
+                let project_id = id.to_owned();
+                let badge = row().key(format!("sidebar-review/{}", p.id))
+                    .h(18.).px(5.).gap(3.).center().radius(6.).fill(c.pill)
+                    .role("button").label(&hint).help(&hint).hover_fill(c.hover)
+                    .cursor(Cursor::Pointer).focusable(true).press_on_return()
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if s.page != page || !conversation_shown(s) { s.open(page.clone()); }
+                        review::open_project_pulls(s, &project_id, &title, tx);
+                    })
+                    .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 12., c.secondary))
+                    .child(label(&count.to_string(), BADGE, c.secondary));
+                if !p.pinned && unread.is_none() && matches!(status, None | Some("Working")) {
+                    let t = s.review.spinner_space(id, status.is_some());
+                    let mut indicators = row().items_center().child(badge);
+                    if t > 0. {
+                        indicators = indicators.child(row().w(22. * t).h(16.).justify_end()
+                            .clip_rounded(0.).opacity(t)
+                            .child(activity::working_glyph(&s.activity, 12., 16., "Working").key(slot_key)));
+                    }
+                    return item.child(indicators);
+                }
+                item = item.child(badge);
+            }
             if status.is_some() || p.pinned {
                 item = item.children(unread);
                 if let Some(state) = status {
@@ -3487,24 +3505,25 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some((project, project_id)) = project_pulls {
         let (project_id, title) = (project_id.clone(), project.name.clone());
-        let face = row().size(30., 28.).center().radius(7.).hover_fill(c.hover)
+        let mut face = row().min_w(30.).h(28.).px(6.).gap(4.).center().radius(7.)
             .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 16., c.secondary));
+        let hint = if let Some((count, hint)) = s.review.project_summary(&project_id) {
+            face = face.fill(c.pill).child(label(&count.to_string(), BADGE, c.secondary));
+            hint
+        } else {
+            "Pull requests".to_owned()
+        };
         has_tools = true;
         tools = tools.child(el().key("project-pulls-open")
-            .size(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 30. }, if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 28. })
+            .min_w(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 30. })
+            .h(if s.embedded { TOUCH_PROJECT_PULLS_SIZE } else { 28. })
             .center().cursor(Cursor::Pointer)
-            .no_window_drag().role("button").label("Pull requests").help("Pull requests")
+            .no_window_drag().role("button").label(&hint).help(&hint)
             .focusable(true).press_on_return()
             .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
-                if s.embedded {
-                    s.work_area_state.open_inset_pulls(&project_id, &title);
-                    tx.focus_when_shown("project-pulls-back", false);
-                } else {
-                    s.show_project_pulls(&project_id, &title, None);
-                    tx.focus_when_shown("pulls-search-input", tx.by_keys());
-                }
+                review::open_project_pulls(s, &project_id, &title, tx);
             })
-            .child(face));
+            .child(face.hover_fill(c.hover)));
     }
     if !inline_worker && !s.embedded && !constrained && !mini {
         has_tools = true;

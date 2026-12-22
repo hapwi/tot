@@ -247,6 +247,7 @@ enum Done {
 #[derive(Default)]
 pub(crate) struct Panel {
     queue: Option<Queue>,
+    spinner_slots: HashMap<String, SpinnerSlot>,
     loaded_at: Option<Instant>,
     chat_pr_at: Option<Instant>,
     list_error: Option<String>,
@@ -268,11 +269,70 @@ pub(crate) struct Panel {
     body_open: bool,
 }
 
+// Host updates land without layout animation. Drive just the badge's trailing space
+// from the activity clock so background changes don't animate the whole sidebar.
+struct SpinnerSlot {
+    working: bool,
+    progress: f32,
+    last: f64,
+}
+
+pub(crate) fn tick_badges(s: &mut State, now: f64) -> bool {
+    let animate = s.activity.motion_allowed(s.surfaces.motion_enabled());
+    let mut moving = false;
+    let panel = &mut s.review;
+    for item in panel.queue.iter().flat_map(|q| &q.items).filter(|item| Filter::ToReview.matches(&item.status)) {
+        let id = &item.pr.project_id;
+        let Some(project) = s.catalog.project_bots.iter().find(|p| p.project_id.as_ref() == Some(id)) else { continue };
+        if project.pinned { continue; }
+        let working = activity::channel_sidebar_status(project, &s.decisions) == Some("Working");
+        let target = if working { 1. } else { 0. };
+        let Some(slot) = panel.spinner_slots.get_mut(id) else {
+            panel.spinner_slots.insert(id.clone(), SpinnerSlot { working, progress: target, last: now });
+            continue;
+        };
+        if slot.working != working {
+            slot.working = working;
+            slot.last = now;
+        }
+        if slot.progress != target {
+            let step = ((now - slot.last).max(0.) / 0.24) as f32;
+            slot.progress = if !animate { target } else if working {
+                (slot.progress + step).min(1.)
+            } else {
+                (slot.progress - step).max(0.)
+            };
+            moving = true;
+        }
+        slot.last = now;
+    }
+    panel.spinner_slots.retain(|_, slot| slot.last == now);
+    moving
+}
+
 impl Panel {
+    pub(super) fn spinner_space(&self, id: &str, working: bool) -> f32 {
+        let Some(slot) = self.spinner_slots.get(id) else { return if working { 1. } else { 0. } };
+        let t = slot.progress;
+        t * t * (3. - 2. * t)
+    }
+
     pub(super) fn pending<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a Item> {
         self.queue.iter().flat_map(|queue| &queue.items).filter(move |item| {
             Filter::ToReview.matches(&item.status) && project.is_none_or(|id| id == item.pr.project_id)
         })
+    }
+
+    pub(super) fn project_summary(&self, project: &str) -> Option<(usize, String)> {
+        let mut pending = self.pending(Some(project));
+        let first = pending.next()?;
+        let count = 1 + pending.count();
+        let hint = if count == 1 {
+            format!("Pull request #{} awaiting review — {}", first.pr.number, first.title)
+        } else {
+            format!("{count} pull requests awaiting review")
+        };
+        Some((count, hint))
     }
 
     pub(crate) fn waiting(&self) -> usize { self.queue.as_ref().map_or(0, |q| q.waiting) }
@@ -652,6 +712,29 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
         }).collect::<Vec<_>>();
     events.sort_by_key(|(opened, item)| (*opened, &item.key));
     events
+}
+
+pub(super) fn open_project_pulls(s: &mut State, project_id: &str, title: &str, tx: &mut Tx) {
+    let single = {
+        let mut pending = s.review.pending(Some(project_id));
+        pending.next().filter(|_| pending.next().is_none())
+            .map(|item| (item.key.clone(), item.pr.clone()))
+    };
+    if s.embedded {
+        if let Some((key, pr)) = single {
+            s.open_review();
+            s.review.deselect();
+            s.review.selected = Some(key);
+            load_detail(s, pr);
+        } else {
+            s.work_area_state.open_inset_pulls(project_id, title);
+            tx.focus_when_shown("project-pulls-back", false);
+        }
+    } else {
+        let link = single.as_ref().map(|(_, pr)| (pr.repository.as_str(), pr.number));
+        s.show_project_pulls(project_id, title, link);
+        if link.is_none() { tx.focus_when_shown("pulls-search-input", tx.by_keys()); }
+    }
 }
 
 pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, embedded: bool, c: &Colors) -> El {
@@ -1140,6 +1223,41 @@ mod tests {
             "mergeability": "mergeable", "blockers": [], "status": status, "byTot": true, "proofCount": 0,
             "task": {"id": "w1", "title": "Add dark mode"},
         })
+    }
+
+    #[test]
+    fn project_review_badge_opens_the_pending_pull_request() {
+        let fixture = crate::work_area_client::project_fixture::Fixture::start();
+        let mut s = state(&fixture.endpoint, false);
+        s.work_area_state.set_client(fixture.client());
+        let project = &mut s.catalog.project_bots[0];
+        project.project_id = Some("demo".into());
+        project.name = "Demo".into();
+        project.workers.clear();
+        project.working = false;
+        s.page = Page::Project(project.id.clone());
+        let mut pr = item(17, "needs-review", "Demo");
+        pr["ref"]["projectId"] = json!("demo");
+        pr["ref"]["repository"] = json!("example/demo");
+        s.review.load_for_test(json!({"items":[pr],"waiting":1}), None);
+        let mut rt = Runtime::new(s, view, (1180., 720.), Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "sidebar-review/project");
+        assert!(rt.state.work_area);
+        let tab = rt.state.work_area_state.active_tab().unwrap();
+        let crate::work_area::WorkTabKind::Project(project) = &tab.kind else {
+            panic!("expected a project PR tab");
+        };
+        assert_eq!(project.project_id, "demo");
+        assert_eq!(project.extra.pull.as_ref().unwrap().number, 17);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rt.find("pull-tab-summary").is_none() {
+            assert!(std::time::Instant::now() < deadline, "PR details did not load");
+            rt.update(|s, _| { s.work_area_state.poll(&s.catalog, true); });
+            rt.invalidate();
+            rt.frame(0.);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
