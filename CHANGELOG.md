@@ -106,7 +106,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- On desktop, Back returns to the chat where you opened a pull request. Use the pull request icon to open the project's list. If you started from the list, Back still takes you there.
+- On desktop, Back returns to the chat where you opened a pull request. Use the pull request icon beside Refresh to open the project's list. If you started from the list, Back still takes you there.
 
 - Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
 

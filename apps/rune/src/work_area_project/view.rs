@@ -970,13 +970,6 @@ fn pull_request_detail<S: 'static>(
         bar = bar
             .child(chip("pull-back", back, false, c, move |s: &mut S| {
                 get_mut(s).return_to_chat = Some(page.clone());
-            }))
-            .child(toolbar_icon("pull-list", "Pull requests", &ICON_PULL, false, c, move |s: &mut S| {
-                let wa = get_mut(s);
-                let Some(project) = wa.project_tab_mut(tab_id) else { return };
-                let id = project.project_id.clone();
-                let title = project.project_title.clone();
-                wa.show_pulls(&id, &title, None);
             }));
     } else {
         bar = bar.child(chip("pull-back", "← Pull requests", false, c, move |s: &mut S| {
@@ -987,6 +980,13 @@ fn pull_request_detail<S: 'static>(
         .children(pull.repository.as_ref().map(|repo|
             txt(repo, META, c.muted).truncate_middle().shrink().min_w(0.).help(repo.clone())))
         .child(el().grow(1.))
+        .children(pull.origin_chat.as_ref().map(|_| toolbar_icon("pull-list", "Pull requests", &ICON_PULL, false, c, move |s: &mut S| {
+            let wa = get_mut(s);
+            let Some(project) = wa.project_tab_mut(tab_id) else { return };
+            let id = project.project_id.clone();
+            let title = project.project_title.clone();
+            wa.show_pulls(&id, &title, None);
+        })))
         .child(refresh(
             "pull-refresh",
             "Refresh pull request",
