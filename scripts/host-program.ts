@@ -1,7 +1,7 @@
 import { legacyInstaller } from "./packaged-source-maps.ts";
 import { build } from "vite/rolldown";
 import { join } from "node:path";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 
 // Runtime paths opened by name (outside the module graph). Keep the source checkout
 // runnable with Node, and emit only JS references in the packaged host.
@@ -33,6 +33,18 @@ export async function compileHost(root: string, output: string, files: string[])
       preserveModules: true, preserveModulesRoot: root, entryFileNames: "[name].js",
     },
   });
+  // Enable the cache before loading the module graph, without exporting cache
+  // settings to provider processes or changing the installer’s entry path.
+  const entry = join(output, "src/server.js");
+  await rename(entry, join(output, "src/server-main.js"));
+  await writeFile(entry, `import { enableCompileCache } from "node:module";
+import { join } from "node:path";
+if (process.env.TOT_DATA_DIR) {
+  process.umask(0o077);
+  enableCompileCache(join(process.env.TOT_DATA_DIR, "node-compile-cache"));
+}
+await import("./server-main.js");
+`);
   await writeFile(join(output, "scripts/host-install.ts"), legacyInstaller);
   // The two upstream skill examples are documentation requested by name, not executables.
   const examples = ["color-pair.tsx", "state-matrix.tsx"];

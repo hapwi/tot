@@ -149,6 +149,16 @@ export function authorizedProject(store: WorkbenchStore, projectId: string | nul
     fail("This project has no authorized local root.", 403);
   return { ...project, workspaceRoot: project.workspaceRoot };
 }
+// Concurrent target lookups share only the in-flight Git read. Recheck on every later request.
+const pendingWorktrees = sharedRead<Set<string | null>>();
+function registeredWorktrees(root: string) {
+  return pendingWorktrees(root, async () => {
+    const { stdout } = await git(root, ["worktree", "list", "--porcelain", "-z"]);
+    const paths = stdout.split("\0").filter(part => part.startsWith("worktree "));
+    return new Set(await Promise.all(paths.map(part => realpath(part.slice(9)).catch(() => null))));
+  });
+}
+
 export async function workspace(
   store: WorkbenchStore,
   projectId: string | null,
@@ -189,15 +199,8 @@ export async function workspace(
       } catch {
         fail("This agent workspace is no longer available on the Tot host.", 404);
       }
-      const { stdout } = await git(root, ["worktree", "list", "--porcelain", "-z"]);
-      const candidates = stdout
-        .split("\0")
-        .filter((part) => part.startsWith("worktree "))
-        .map((part) => part.slice(9));
-      const registered = await Promise.all(
-        candidates.map((path) => realpath(path).catch(() => null)),
-      );
-      if (!registered.includes(actual))
+      const registered = await registeredWorktrees(root);
+      if (!registered.has(actual))
         fail("This thread is not bound to a registered local project worktree.", 403);
       if (actual !== root) {
         root = actual;
@@ -550,11 +553,10 @@ export async function projectChanges(
 }
 export async function projectTargets(store: WorkbenchStore, t3: T3, projectId: string | null) {
   const selected = await workspace(store, projectId);
-  const { stdout: branch } = await git(selected.root, ["branch", "--show-current"]);
-  let baseRef: string | null = null;
-  try {
-    baseRef = (await baseRevision(selected.root)).ref;
-  } catch {}
+  const [{ stdout: branch }, baseRef] = await Promise.all([
+    git(selected.root, ["branch", "--show-current"]),
+    baseRevision(selected.root).then(base => base.ref, () => null),
+  ]);
   const targets: {
     id: string;
     kind: string;

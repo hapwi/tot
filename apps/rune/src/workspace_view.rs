@@ -3768,7 +3768,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut activity_gaps = activity_gaps.into_iter().peekable();
     let worker_view = in_worker && !opening;
     let mut entries = s.older_messages.iter().chain(&s.messages).take(if opening || worker_view { 0 } else { usize::MAX })
-        .chain(worker_rows).enumerate().peekable();
+        .chain(worker_rows.iter().copied()).enumerate().peekable();
     let mut shown_requests = std::collections::HashSet::new();
     let mut revealing_runs = std::collections::HashSet::new();
     let mut merged_pr_runs = std::collections::HashMap::<_, Vec<_>>::new();

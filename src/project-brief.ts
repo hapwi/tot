@@ -43,11 +43,12 @@ export function projectBrief(store: Store, projectId: string | null) {
   ).filter((row) => safeMemoryText(row.text));
 
   const works = store.all("work", "project_id=? ORDER BY created_at DESC LIMIT 80", projectId);
-  const goals = works
+  const goals = works.values()
     .map((work) => goalView(store, work))
     .filter((goal): goal is NonNullable<typeof goal> => Boolean(goal) && !done.has(goal!.stage))
-    .slice(0, 6)
-    .map((goal) => ({ title: goal.title, stage: goal.stage, next: (goal.next ?? []).slice(0, 3) }));
+    .take(6)
+    .map((goal) => ({ title: goal.title, stage: goal.stage, next: (goal.next ?? []).slice(0, 3) }))
+    .toArray();
 
   const commitments = facts.filter((row) => row.category === "commitment" && row.status === "open").map(fact);
   const suggestions = [

@@ -106,6 +106,15 @@ export class Store {
       CREATE TABLE IF NOT EXISTS knowledge (
         project_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, created_at);`);
+    // Dispatch, stream updates and recovery read a few active rows among years of history.
+    this.db.exec(`CREATE INDEX IF NOT EXISTS work_run ON work(run_id);
+      CREATE INDEX IF NOT EXISTS work_status ON work(status);
+      CREATE INDEX IF NOT EXISTS work_project_recent ON work(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS settings_brief_fingerprint ON settings(json_extract(value,'$.fingerprint'))
+        WHERE key GLOB 'developer-brief:*';
+      CREATE INDEX IF NOT EXISTS settings_pending_task_wake ON settings(json_extract(value,'$.workId'), key)
+        WHERE key GLOB 'task-wake:*' AND json_extract(value,'$.phase') IS NOT 'obsolete'
+        AND json_extract(value,'$.phase') IS NOT 'accepted';`);
     this.db.exec("CREATE INDEX IF NOT EXISTS messages_work ON messages(work_id)");
     this.db.exec("CREATE INDEX IF NOT EXISTS messages_timeline ON messages(created_at)");
     // Task settlement finds a worker run's report by its run on every state refresh. Without this
