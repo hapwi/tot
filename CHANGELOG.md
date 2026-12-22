@@ -11,7 +11,7 @@ Candidate: 2.30.2
 
 - On iPhone, pull requests open directly from activity rows in Tot and project chats. The separate Review shortcut is gone.
 
-- Pull requests from tracked projects appear in chat when opened and stay in place as their status changes to merged or closed. Select a pull request to see its details. The composer no longer shows a review banner.
+- Pull requests from tracked projects appear in chat when opened and resurface when checks fail or the pull request merges or closes. Select a pull request to see its details. The composer no longer shows a review banner.
 
 - Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
 
@@ -107,6 +107,10 @@ Candidate: 2.30.2
 - The browser now has an Extensions menu. Review and install compatible Chrome Web Store extensions, pin their actions beside the address bar, and manage them on this desktop.
 
 ### Changed
+
+- The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. The sidebar count sits at the right edge when idle and slides aside as work starts. When one review is waiting, hover for the PR number and title or click either count to open it directly.
+
+- The Finished count now sits immediately to the left of the sidebar chevron.
 
 - Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
 

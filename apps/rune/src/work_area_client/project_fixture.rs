@@ -142,6 +142,7 @@ fn respond(mut stream: TcpStream, updated: bool, pull_revision: u8) {
     let mut instance = "test-instance";
     let mut extra = "";
     let result = match path {
+        "/api/workbench/capabilities" => json!({"pullRequests":true}).to_string(),
         "/api/workbench/brief" if paired => json!({
             "title":"Demo", "outputs":[{"id":"visual&id","title":"Demo report"}]
         }).to_string(),
