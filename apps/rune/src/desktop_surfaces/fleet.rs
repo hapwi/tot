@@ -3108,7 +3108,7 @@ fn sidebar_offer_card<S: 'static>(
                 let label = if offer.returning_to_stable { "Review Stable switch" }
                     else if matches!(s.client_update_phase, ClientUpdatePhase::Error { .. }) { "Retry install" }
                     else { "Install & relaunch" };
-                footer = footer.child(primary_button("sidebar-update-confirm", label, busy, c,
+                footer = footer.child(secondary_button("sidebar-update-confirm".into(), label, false, busy, c,
                     move |root: &mut S| write(root).request_client_update_install(&reviewed)));
         } else if let Some(offer) = downloadable_local {
             let label = if matches!(s.client_update_phase, ClientUpdatePhase::Error { .. }) { "Retry download" }
@@ -3125,24 +3125,25 @@ fn sidebar_offer_card<S: 'static>(
             let key = if retry_or_switch.is_some() { "sidebar-update-review-fleet" } else { "sidebar-update-confirm" };
             let label = if ready_to_install { "Install & relaunch" }
                 else if count > 1 { "Update all" } else { "Update & restart" };
-            footer = footer.child(primary_button(key, label,
-                busy || s.waiting_for_preparation(&plan), c, move |root: &mut S| {
-                    let state = write(root);
-                    if state.update_plan() != reviewed {
-                        state.fleet.feedback = Some(PLAN_CHANGED.into());
-                    } else {
-                        state.confirm_sidebar_fleet_update();
-                    }
-                }));
+            let disabled = busy || s.waiting_for_preparation(&plan);
+            let confirm = move |root: &mut S| {
+                let state = write(root);
+                if state.update_plan() != reviewed {
+                    state.fleet.feedback = Some(PLAN_CHANGED.into());
+                } else {
+                    state.confirm_sidebar_fleet_update();
+                }
+            };
+            footer = footer.child(if desktop_only {
+                secondary_button(key.into(), label, false, disabled, c, confirm)
+            } else {
+                primary_button(key, label, disabled, c, confirm)
+            });
         }
-        footer = footer.child(if desktop_only {
-            row().key("sidebar-update-open-settings").role("button").label("Update settings")
-                .help("Update settings").focusable(true).cursor(Cursor::Pointer).size(30., 30.)
-                .items_center().justify_center().radius(6.).hover_fill(c.hover).focus_fill(c.hover)
-                .on_press(open_settings).child(rune::icon(&crate::icons::SETTINGS, 16.).color(c.secondary))
-        } else {
-            secondary_button("sidebar-update-open-settings".into(), "Update settings", false, false, c, open_settings)
-        });
+        if !desktop_only {
+            footer = footer.child(secondary_button("sidebar-update-open-settings".into(),
+                "Update settings", false, false, c, open_settings));
+        }
     }
 
     card.child(details).children(notes).children(restart_notice).child(footer)

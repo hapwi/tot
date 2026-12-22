@@ -2257,7 +2257,8 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         assert!(warning[1] + warning[3] <= element(&rt, "sidebar-update-actions").rect[1] + 1.);
         let install = element(&rt, "sidebar-update-confirm");
         assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
-        for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
+        assert!(!has_key(&rt, "sidebar-update-open-settings"));
+        for key in ["sidebar-update-close", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
         }
@@ -2266,13 +2267,16 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let check_notes = |rt: &mut Runtime<HarnessState>| {
             let panel = element(rt, "sidebar-update-popover").rect;
             let details = element(rt, "sidebar-update-details").rect;
-            let settings = element(rt, "sidebar-update-open-settings").rect;
+            let action_key = if rt.state.surfaces.fleet.run.is_some() {
+                "sidebar-update-open-settings"
+            } else { "sidebar-update-confirm" };
+            let action = element(rt, action_key).rect;
             let notes = element(rt, "sidebar-update-notes-scroll");
             assert_eq!(notes.role, "region");
             assert!(notes.rect[3] >= 24. && notes.rect[3] <= 448., "{width}×{height}: {:?}", notes.rect);
             assert!(details[1] + details[3] <= notes.rect[1]);
-            assert!(notes.rect[1] + notes.rect[3] + 12. <= settings[1] + 1.);
-            assert!(settings[1] + settings[3] <= panel[1] + panel[3]);
+            assert!(notes.rect[1] + notes.rect[3] + 12. <= action[1] + 1.);
+            assert!(action[1] + action[3] <= panel[1] + panel[3]);
             let before = first_item_y(rt);
             rt.wheel(notes.rect[0] + 18., notes.rect[1] + 18., -60.);
             settle_frames(rt);
@@ -2283,7 +2287,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             settle_frames(rt);
             assert!(first_item_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
             assert_eq!(element(rt, "sidebar-update-details").rect, details);
-            assert_eq!(element(rt, "sidebar-update-open-settings").rect, settings);
+            assert_eq!(element(rt, action_key).rect, action);
         };
         check_notes(&mut rt);
         assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);
@@ -3648,7 +3652,14 @@ fn native_settings_and_update_popover_capture_fixture() {
         for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
         rt.set_font_families("Inter", "OpenMono");
         if mode == "sidebar" {
-            rt.update(|s, _| { s.surfaces.fleet.sidebar_open = true; });
+            crate::tests::settle(&mut rt);
+            let [x, y, w, h] = crate::tests::find(&rt, "sidebar-update").unwrap();
+            let [sx, sy, sw, sh] = crate::tests::find(&rt, "settings").unwrap();
+            assert!(x + w <= sx && w == sw && y == sy && h == sh);
+            rt.pointer_move(x + w / 2., y + h / 2.);
+            crate::tests::settle(&mut rt);
+            assert!(crate::tests::find(&rt, "sidebar-update-preview").is_some());
+            crate::tests::press(&mut rt, "sidebar-update");
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
             crate::tests::capture_surface(&mut rt, "Tot - Sidebar update", width, height);

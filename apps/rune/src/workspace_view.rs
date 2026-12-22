@@ -1592,20 +1592,10 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
             button.help(help)
         }
     };
-    let ready = s.surfaces.sidebar_ready_version().map(|version| {
-        let title = format!("Update to Tot {version}");
-        preview_trigger(utility("sidebar-update", &title, c), "Review the verified update and restart Tot".into())
-            .w_full().min_h(hit).gap(7.).px(10.)
-            .fill(if popover_open { c.hover } else { c.working_bg })
-            .hover_fill(c.working_bg.mix(c.hover, 0.45))
-            .on_press(|s: &mut State| s.surfaces.toggle_sidebar_update_popover())
-            .child(glyph(&icons::UPDATE, 15., c.working))
-            .child(label("Update ready", NAV, c.text).max_lines(1).min_w(0.).shrink().grow(1.))
-            .child(label(&format!("v{version}"), META, c.secondary).max_lines(1).max_w(106.).shrink())
-            .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary))
-    });
-    let update = (ready.is_none() && s.surfaces.sidebar_update_visible()).then(|| {
-        let tooltip = s.surfaces.sidebar_update_tooltip();
+    let update = s.surfaces.sidebar_update_visible().then(|| {
+        let tooltip = s.surfaces.sidebar_ready_version()
+            .map(|version| format!("Update to Tot {version}"))
+            .unwrap_or_else(|| s.surfaces.sidebar_update_tooltip());
         let glyph_node = match visual {
             SidebarUpdateVisual::Progress(pct) => {
                 crate::activity::update_ring_glyph(&s.activity, c, pct, 18.)
@@ -1616,7 +1606,7 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
             SidebarUpdateVisual::Warning => glyph(&icons::UPDATE, 16., c.waiting),
             SidebarUpdateVisual::Error => glyph(&icons::UPDATE, 16., c.error),
             SidebarUpdateVisual::Complete => glyph(&icons::STATUS_DONE, 16., c.working),
-            SidebarUpdateVisual::Available => glyph(&icons::UPDATE, 16., c.action),
+            SidebarUpdateVisual::Available => glyph(&icons::UPDATE, 17., c.text),
         };
         let btn = preview_trigger(utility("sidebar-update", &tooltip, c), tooltip)
             .size(hit, hit)
@@ -1681,7 +1671,6 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .gap(6.)
         .mt(8.)
         .mb(DESKTOP_FOOTER_INSET)
-        .children(ready)
         .child(footer_bar)
 }
 
