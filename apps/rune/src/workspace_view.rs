@@ -1155,7 +1155,7 @@ fn live_update(s: &State, c: &Colors, key: &str, worker: &Worker, status: &str) 
     Some(feed_note(c, text, status))
 }
 
-fn sidebar_activity(s: &State, c: &Colors) -> El {
+fn sidebar_activity(s: &State, c: &Colors, projects: El) -> El {
     let mut live = Vec::new();
     for project in &s.catalog.project_bots {
         for (worker, status) in TeamRoster::new(s, project).workers {
@@ -1179,6 +1179,7 @@ fn sidebar_activity(s: &State, c: &Colors) -> El {
     let body = col().w_full().grow(1.).min_h(0.);
     let mut past = col().key("finished-entries").w_full();
     let expanded_history = s.finished_open && finished > 0;
+    let show_live = !s.insights.projects_open && !expanded_history;
     let mut empty_state = None;
     if count == 0 {
         let unavailable = s.catalog_error.is_some() || s.catalog.activity_workers_current == Some(false);
@@ -1213,10 +1214,10 @@ fn sidebar_activity(s: &State, c: &Colors) -> El {
         if status == "Finished" { past = past.child(entry); }
         else { items = items.child(entry); }
     }
-    let mut well_body = col().w_full().grow(1.).min_h(0.).mt(10.);
+    let mut well_body = col().w_full().grow(1.).min_h(0.).mt(10.).child(projects);
     if count == 0 {
-        well_body = well_body.children(empty_state)
-            .child(el().key("finished-space").h(0.).grow(if expanded_history { 0. } else { 1. }).frame_motion(RAIL_MOTION));
+        well_body = well_body.children(empty_state.filter(|_| show_live))
+            .child(el().key("finished-space").h(0.).grow(if show_live { 1. } else { 0. }).frame_motion(RAIL_MOTION));
     } else {
         well_body = well_body.pt(6.).border_sides([1.,0.,0.,0.],c.edge_soft);
         let offset = s.feed_scroll.clone();
@@ -1228,14 +1229,16 @@ fn sidebar_activity(s: &State, c: &Colors) -> El {
                     restore.set(None);
                 }
             })
-            .w_full().h(0.).grow(if expanded_history { 0. } else { 1. }).min_h(0.).frame_motion(RAIL_MOTION)
+            .w_full().h(0.).grow(if show_live { 1. } else { 0. }).min_h(0.).frame_motion(RAIL_MOTION)
             .clip_rounded(0.).scroll(ScrollSpec { stick_bottom: false }).child(items);
-        well_body = well_body.child(if expanded_history { active.inert().a11y_hidden() } else { active });
+        well_body = well_body.child(if show_live { active } else { active.inert().a11y_hidden() });
     }
     if finished > 0 {
         well_body = well_body.child(team_disclosure(s, c, "Finished", finished, expanded_history)
             .key("feed-finished").min_h(34.).frame_motion(RAIL_MOTION)
             .on_press(|s: &mut State| {
+                s.pins.close_menu();
+                s.insights.projects_open = false;
                 s.finished_open = !s.finished_open;
                 s.preview_event = None;
             }));
@@ -1352,6 +1355,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .on_press(|s: &mut State| {
                     s.pins.close_menu();
                     s.insights.projects_open = !s.insights.projects_open;
+                    s.finished_open = false;
+                    s.preview_event = None;
                 })
                 .child(rail_mark(glyph(&crate::hugeicons::FOLDER, 17., c.secondary)))
                 .child(label("Projects", if open { NAV } else { NAV_ITEM }, if open { c.text } else { c.secondary }).grow(1.))
@@ -1495,10 +1500,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         let show_tokens = activity_rail && height >= 480.;
         let group = col().key("project-group").w_full().min_h(0.).shrink();
         let group = if activity_rail {
-            let room = (height - 390. - if show_tokens { insights::TOKEN_HEIGHT } else { 0. }).clamp(64., 320.);
-            let target = (visible.max(1) as f32 * (row_h + 2.) + 4.).min(room);
-            let drawer = group.h(if open { target } else { 0. }).frame_motion(RAIL_MOTION)
-                .clip_rounded(0.).child(projects.h(target));
+            let drawer = group.h(0.).grow(if open { 1. } else { 0. }).frame_motion(RAIL_MOTION)
+                .clip_rounded(0.).child(projects.h_full());
             if open { drawer } else { drawer.inert().a11y_hidden() }
         } else {
             list_well(group, c, 8. + project_inset).padding(project_inset)
@@ -1506,8 +1509,8 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                 .child(projects)
         };
         nav = if activity_rail {
-            nav.child(chats).child(personas).child(header).child(group)
-                .child(sidebar_activity(s, c).key("rail-activity").frame_motion(RAIL_MOTION))
+            nav.child(chats).child(personas).child(header)
+                .child(sidebar_activity(s, c, group).key("rail-activity").frame_motion(RAIL_MOTION))
                 .children(show_tokens.then(|| insights::token_summary(s, c)))
         } else {
             nav.child(primary.child(personas).child(chats)).child(header).child(group)
