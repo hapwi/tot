@@ -646,7 +646,11 @@ fn button(page: Page, s: &State, c: &Colors, name: String) -> El {
         .radius(8.)
         .continuous_corners()
         .hover_fill(if selected { c.active } else { c.hover })
-        .on_press(move |s: &mut State| s.open(page.clone()));
+        .on_press(move |s: &mut State| {
+            let mini = matches!(page, Page::Main | Page::Project(_))
+                && s.work_area && !s.narrow.get() && s.work_area_state.bench.overlay();
+            s.open_conversation(page.clone(), mini);
+        });
     if selected {
         rail_selected(button, c)
     } else {
