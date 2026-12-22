@@ -3,6 +3,8 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Tot skips routine handoff updates and focuses follow-ups on new results. Desktop chat shows Draft on the pull request row instead of repeating it beneath each reply.
+
 ### Added
 
 - Linux and Apple Silicon hosts include five Blood command-line tools. Project workers can batch compatible searches and transformations and use these tools for authorized edits, renames and disk usage reports. Chat labels bgrep and bfd searches and shows empty bgrep results as no matches.
