@@ -7862,3 +7862,64 @@ fn project_tot_activity_expands_without_hiding_direct_chat() {
     settle(&mut rt);
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checked the layout.")));
 }
+
+#[test]
+fn project_chat_stays_mounted_through_work_area_toggle() {
+    let mut s = main_activity_fixture();
+    s.page = Page::Project("project".into());
+    s.rail_hidden = true;
+    s.catalog.project_bots[0].project_id = Some("tot".into());
+    s.show_project_pulls("tot", "Tot", None);
+    s.close_work_area();
+    s.messages = numbered_replies(0, 3);
+    s.messages[0].text = "I put the pull request in the Work area so you can read the changes next to our conversation. The files are grouped by folder, with the most recent edits at the top.".into();
+    s.messages[1].text = (s.messages[0].text.clone() + " ").repeat(12);
+    let mut rt = Runtime::new(s, view, (1240., 680.), Env::new(true, 1.));
+    for font in APP_FONTS { rt.add_font(*font); }
+    rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+    rt.poll = Some(|s: &mut State, now, tx| s.poll_work_area_reveal(now, tx));
+    settle(&mut rt);
+    let chat_path = |rt: &Runtime<State>| {
+        let mut panes = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("conversation-pane"));
+        let pane = panes.next().unwrap();
+        assert!(!pane.exiting && panes.next().is_none(), "chat must not cross-fade with a second copy");
+        pane.path
+    };
+    let path = chat_path(&rt);
+    let reply = |rt: &Runtime<State>| find(rt, "entry/reply-0").unwrap();
+    for _ in 0..2 {
+        let [start, _, width, height] = reply(&rt);
+        let next_y = find(&rt, "entry/reply-1").unwrap()[1];
+        press(&mut rt, "work-area");
+        rt.frame(1. / 60.);
+        assert_eq!(chat_path(&rt), path);
+        assert_eq!(reply(&rt)[3], height, "text rewrapped before the pane moved");
+        assert_eq!(find(&rt, "entry/reply-1").unwrap()[1], next_y);
+        let mut frames = vec![reply(&rt)];
+        let mut clearances = Vec::new();
+        for _ in 0..45 {
+            rt.frame(1. / 60.);
+            let [left, _, visible, _] = find(&rt, "transcript-stage").unwrap();
+            let row = reply(&rt);
+            assert!(row[0] + row[2] <= left + visible + 0.5, "reply crosses the panel edge");
+            let long = find(&rt, "entry/reply-1").unwrap();
+            let next = find(&rt, "entry/reply-2").unwrap();
+            clearances.push((long[2], next[1] - long[1]));
+            frames.push(row);
+        }
+        settle(&mut rt);
+        let [end, _, new_width, new_height] = reply(&rt);
+        let long = find(&rt, "entry/reply-1").unwrap();
+        assert!(clearances.iter().all(|&(w, space)| w != long[2] || space >= long[3]),
+            "the full last line must fit before the next message");
+        let mut widths = vec![width];
+        widths.extend(frames.iter().map(|r| r[2]));
+        widths.dedup();
+        assert_eq!(widths, [width, new_width], "each toggle should rewrap once");
+        assert!((height - new_height).abs() > 10., "fixture must wrap to another line");
+        assert!(frames.iter().any(|&[_, _, _, h]| height.min(new_height) < h && h < height.max(new_height)));
+        assert!(frames.iter().any(|&[x, ..]| start.min(end) < x && x < start.max(end)));
+        assert!(frames.iter().all(|&[x, ..]| (start.min(end) - 1. ..=start.max(end) + 1.).contains(&x)),
+            "message jumped outside its travel as the slide settled");
+    }
+}
