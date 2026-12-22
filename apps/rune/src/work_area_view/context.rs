@@ -57,7 +57,7 @@ fn style(label: &str, c: &ThemeColors) -> (&'static Icon, Color) {
         b: (b as f32 / 255.).powf(2.2),
         a: 1.,
     };
-    (glyph, if c.dark { tone } else { tone.mix(c.text, 0.32) })
+    (glyph, if c.dark { tone.mix(c.panel, 0.26) } else { tone.mix(c.text, 0.32) })
 }
 fn track(n: u64, total: u64, color: Color, c: &ThemeColors) -> El {
     let f = (n as f32 / total.max(1) as f32).min(1.);
@@ -78,8 +78,8 @@ fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, c: &ThemeColors
         .label(&description)
         .cursor(Cursor::Pointer)
         .focusable(true)
-        .focus_ring(2., 1., style(&cat.label, c).1)
-        .press_fill(c.panel.mix(c.text, 0.26))
+        .focus_ring(1., 1., c.secondary)
+        .press_fill(c.panel.mix(c.text, 0.05))
         .help(description)
         .on_press(move |s: &mut S| {
             if let Some(t) = get(s).context_mut() {
@@ -89,8 +89,7 @@ fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, c: &ThemeColors
             }
         })
 }
-fn details(cat: &Category, c: &ThemeColors, small: bool) -> El {
-    let (_, tone) = style(&cat.label, c);
+fn details(cat: &Category, c: &ThemeColors, from_tile: bool) -> El {
     let total: u64 = cat.details.iter().map(|part| part.count).fold(0, u64::saturating_add);
     let caption = match cat.label.as_str() {
         "Thinking" if cat.estimated => "Estimated reasoning tokens. Private reasoning stays hidden.".into(),
@@ -99,24 +98,23 @@ fn details(cat: &Category, c: &ThemeColors, small: bool) -> El {
         "Tool catalog" => format!("{total} tool definitions · available to the model"),
         "Tools" => format!("{total} direct calls · includes input and results"),
         "Code Mode" => format!("{total} code cells · includes nested tool results"),
-        _ => format!("{} · {}{} tokens", cat.label, if cat.estimated { "≈" } else { "" }, exact(cat.tokens)),
+        _ => String::new(),
     };
     let mut panel = col()
         .key(format!("context-details-{}", cat.label))
-        .w_full().gap(7.).padding(12.).fill(c.panel.mix(tone, 0.04)).radius(6.)
-        .child(txt(caption, META, c.secondary).wrap());
+        .w_full().gap(4.).pl(if from_tile { 10. } else { 32. }).pr(if from_tile { 10. } else { 30. })
+        .py(5.);
+    if !caption.is_empty() {
+        panel = panel.child(txt(caption, META, c.secondary).wrap());
+    }
     for part in &cat.details {
-        let mut line = row().w_full().items_center().gap(8.)
-            .child(txt(&part.label, BODY, c.secondary).help(part.label.clone()).w(0.).grow(1.).min_w(0.).truncate());
+        let mut line = row().w_full().items_center().gap(6.)
+            .child(txt(&part.label, BODY, c.secondary).help(part.label.clone()).min_w(0.).shrink().truncate());
         if part.count > 0 {
-            line = line.child(txt(format!("×{}", part.count), META, c.secondary));
+            line = line.child(txt(format!("×{}", part.count), META, c.muted));
         }
-        if !small {
-            line = line.child(track(part.tokens, cat.tokens, tone, c).w(110.));
-        }
-        panel = panel.child(line.child(row().w(64.).justify_end().child(
-            txt(format!("≈{}", exact(part.tokens)), META, c.text),
-        )));
+        panel = panel.child(line.child(el().grow(1.))
+            .child(txt(format!("≈{}", exact(part.tokens)), META, c.secondary)));
     }
     panel
 }
@@ -188,7 +186,7 @@ fn chart<S: 'static>(
             col().w(0.).grow(1.).h_full().justify_end()
                 .hover_fill(c.panel.mix(c.text, 0.075))
                 .child(el().w_full().h(h.max(2.)).radius(1.)
-                    .fill(if i + 1 == values.len() { color.mix(c.text, 0.24) } else { color }))
+                    .fill(if i + 1 == values.len() { color.mix(c.text, 0.09) } else { color }))
                 .help(format!(
                     "#{} · {}",
                     turns[start + i].ordinal,
@@ -308,15 +306,15 @@ fn breakdown<S: 'static>(
         let total = group.iter().map(|cat| cat.tokens as f32).sum::<f32>();
         for cat in group {
             let (glyph, tone) = style(&cat.label, c);
-            let selected = tab.selected.as_ref() == Some(&cat.label);
+            let selected = tab.from_tile && tab.selected.as_ref() == Some(&cat.label);
             let tile = col()
                 .key(format!("context-tile-{}", cat.label))
                 .w(0.).grow(if compact { 1. } else { cat.tokens as f32 / total * 100. })
                 .min_w(if compact { 0. } else { 106. })
                 .h(if compact { 72. } else { 88. }).padding(9.).radius(6.)
-                .border(1., if selected { tone } else { c.panel.mix(tone, 0.32) })
-                .gradient(c.panel.mix(tone, 0.25), c.panel.mix(tone, 0.14))
-                .hover_fill(c.panel.mix(tone, 0.38))
+                .border(1., c.panel.mix(tone, 0.16))
+                .gradient(c.panel.mix(tone, if selected { 0.20 } else { 0.14 }), c.panel.mix(tone, 0.085))
+                .hover_fill(c.panel.mix(tone, 0.22))
                 .child(row().w_full().items_center().gap(5.)
                     .child(icon(glyph, 14.).color(tone))
                     .child(txt(&cat.label, TAB_FONT, c.text).min_w(0.).shrink().truncate()))
@@ -330,7 +328,7 @@ fn breakdown<S: 'static>(
     }
     section = section.child(tiles);
     if tab.from_tile && let Some(cat) = categories[..cards].iter().find(|cat| tab.selected.as_ref() == Some(&cat.label)) {
-        section = section.child(details(cat, c, small));
+        section = section.child(details(cat, c, true));
     }
     section
 }
@@ -505,8 +503,7 @@ pub(super) fn view<S: 'static>(
         let mut list = col().w_full().gap(1.);
         for cat in rows {
             let (glyph, tone) = style(&cat.label, c);
-            let active = tab.selected.as_ref() == Some(&cat.label);
-            let expanded = active && !tab.from_tile;
+            let expanded = !tab.from_tile && tab.selected.as_ref() == Some(&cat.label);
             let line = row()
                 .key(format!("context-row-{}", cat.label))
                 .w_full()
@@ -516,8 +513,7 @@ pub(super) fn view<S: 'static>(
                 .gap(8.)
                 .radius(6.)
                 .expanded(expanded)
-                .fill(if active { c.panel.mix(tone, 0.16) } else { c.panel.alpha(0.) })
-                .hover_fill(c.panel.mix(c.text, 0.065))
+                .hover_fill(c.panel.mix(c.text, 0.024))
                 .child(icon(glyph, 14.).color(tone))
                 .child(
                     txt(&cat.label, BODY, c.text)
@@ -528,7 +524,7 @@ pub(super) fn view<S: 'static>(
                 )
                 .child(track(cat.tokens, used, tone, c).w(if small { 18. } else { 110. }))
                 .child(row().w(54.).justify_end().child(txt(
-                    if active {
+                    if expanded {
                         exact(cat.tokens)
                     } else {
                         count(cat.tokens)
@@ -542,10 +538,13 @@ pub(super) fn view<S: 'static>(
                     c.secondary,
                 )))
                 .child(icon(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.).color(c.muted));
-            list = list.child(select(line, cat, false, c, get));
-            if expanded {
-                list = list.child(details(cat, c, small));
-            }
+            let line = select(line, cat, false, c, get);
+            list = list.child(if expanded {
+                col().w_full().radius(6.).fill(c.panel.mix(c.text, 0.012))
+                    .child(line).child(details(cat, c, false))
+            } else {
+                line
+            });
         }
         body = body.child(
             col()
