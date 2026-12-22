@@ -3,7 +3,7 @@
 ## Unreleased
 Candidate: 2.30.2
 
-- Mini chat now fits a recipient and an annotated screenshot side by side, keeping both remove buttons in reach.
+- Mini chat now fits a recipient and an annotated screenshot side by side, keeping both remove buttons in reach. The minimized composer leaves space below the header.
 
 - Project bots and personas now appear alongside files inside the composer. Each browser annotation keeps its comment beside the screenshot and identifies the matching attachment when sent.
 

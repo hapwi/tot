@@ -4659,6 +4659,10 @@ fn mini_composer_keeps_recipient_and_annotation_together() {
         settle(&mut rt);
         assert_eq!(find(&rt, "transcript").is_none(), minimized);
         let [x, y, w, h] = find(&rt, "composer").unwrap();
+        if minimized {
+            let [_, top, _, height] = find(&rt, "mini-chat-header").unwrap();
+            assert!(y - (top + height) >= 10., "composer touches the mini chat header");
+        }
         for key in ["composer-recipient", &format!("draft-attachment/{first}"), "message", "send-button"] {
             let [left, top, width, height] = find(&rt, key).unwrap();
             assert!(left >= x && top >= y && left + width <= x + w && top + height <= y + h, "{key}");
