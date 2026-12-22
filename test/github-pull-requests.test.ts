@@ -135,6 +135,28 @@ test("actions are validated before anything reaches GitHub", () => {
   });
 });
 
+test("simultaneous custom PR views share a read and actions bypass an older view", async () => {
+  let reads = 0;
+  let release!: () => void;
+  let started!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  const reader = new GitHubPullRequests(store, async args => {
+    if (args[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r", viewerPermission: "WRITE" });
+    if (args[1] === "close") return "";
+    const revision = ++reads;
+    if (revision === 1) { started(); await barrier; }
+    return JSON.stringify({ ...base, state: revision === 1 ? "OPEN" : "CLOSED" });
+  });
+  const prior = Promise.all([reader.detail("test", "7"), reader.detail("test", 7)]);
+  await reading;
+  const closed = await reader.act("test", 7, { action: "close" });
+  release();
+  assert.equal(closed.status, "closed");
+  assert.equal(reads, 2);
+  assert.deepEqual((await prior).map(row => row.status), ["open", "open"]);
+});
+
 test("concurrent equivalent lists share one read, and the next list sees host changes", async () => {
   let calls = 0;
   let release!: () => void;

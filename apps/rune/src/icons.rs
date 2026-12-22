@@ -125,6 +125,18 @@ pub const STATUS_FAILED: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m6 6 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
 };
 
+pub const PULL_REQUEST_CLOSED: Icon = Icon {
+    name: "pull-request-closed",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="2.4"/><circle cx="5" cy="19" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M5 7.4v9.2M18 16.6V12M14 2.5l7 7m0-7-7 7"/></g>"#,
+};
+
+pub const CHECKS_FAILED: Icon = Icon {
+    name: "checks-failed",
+    view: 24.,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4a2 2 0 0 1 3.4 0l8.2 14a2 2 0 0 1-1.7 3H3.8a2 2 0 0 1-1.7-3Z M12 9v5 M12 17h.01"/></g>"#,
+};
+
 /// Empty ring for idle work.
 pub const STATUS_IDLE: Icon = Icon {
     name: "status-idle",

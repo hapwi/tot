@@ -26,6 +26,33 @@ fi
 printf '%s\n' "$TMPDIR" "\${NO_CLEANUP-unset}" "\${APPDIR-unset}" "\${APPIMAGE-unset}" "\${ELECTRON_RUN_AS_NODE-unset}" "\${APPIMAGE_EXIT_AFTER_INSTALL-unset}" "$APPIMAGE_EXTRACT_AND_RUN"
 `;
 
+test("a host update reuses the verified tree on the first managed launch", { skip: process.platform !== "linux" }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tot-swap-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const image = join(root, "Tot.AppImage");
+  const launcher = join(root, "launcher");
+  const cache = join(root, "cache");
+  const extracted = appImageExtractDirectory(cache);
+  const stage = join(root, "staged");
+  const staged = join(stage, "Tot.AppImage");
+  const count = join(root, "extractions");
+  await mkdir(extracted, { recursive: true });
+  await mkdir(join(stage, "squashfs-root"), { recursive: true });
+  await writeFile(join(stage, "squashfs-root/AppRun"), "verified", { mode: 0o755 });
+  await writeFile(image, fakeImage("old", count), { mode: 0o755 });
+  await writeFile(staged, fakeImage("new", count), { mode: 0o755 });
+  await writeFile(launcher, appImageLauncher(image, cache), { mode: 0o755 });
+  const source = await readFile("apps/rune/src/desktop_surfaces/self_update.rs", "utf8");
+  const helper = source.split('pub const UPDATE_HELPER_SCRIPT: &str = r#"')[1].split('"#;')[0];
+  await exec("/bin/sh", ["-c", helper, "swap", "99999999", image, staged, stage,
+    join(root, "backup"), join(root, "result"), "appimage", "2.0.0", launcher], {
+    env: { ...process.env, TMPDIR: extracted, APPDIR: join(extracted, "appimage_extracted_old") },
+  });
+  const digest = (await exec("md5sum", [image])).stdout.split(" ")[0];
+  assert.equal(await readFile(join(extracted, `appimage_extracted_${digest}`, "AppRun"), "utf8"), "verified");
+  await assert.rejects(access(count), { code: "ENOENT" });
+});
+
 test("each AppImage version unpacks once, atomically, and later launches reuse it", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tot-launcher-"));
   t.after(() => rm(root, { recursive: true, force: true }));

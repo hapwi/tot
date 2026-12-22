@@ -10,7 +10,9 @@ pub(super) fn button(s: &State, event: &DeploymentActivity, key: String, open: b
     let mut detail = format!("{} · {}", event.environment, event.commit);
     if event.count > 1 { detail.push_str(&format!(" · {} updates", event.count)); }
     let project = project_mark(s, &event.project_id, &event.project, 17., c).key(format!("{key}/icon"));
-    activity_row(key.clone(), column, s.embedded, tone, icon, status, Some(project), &event.project, &detail, open, c)
+    let caption = label(&event.project, LABEL, c.text).max_lines(1)
+        .max_w((column - 145.).clamp(50., 230.)).min_w(0.).shrink();
+    activity_row(key.clone(), column, s.embedded, tone, icon, [label(status, META, tone), project, caption], &detail, open, c)
         .role("button").expanded(open)
         .label(format!("{status} {} · {detail}", event.project))
         .on_press_tx(move |s: &mut State, tx| {

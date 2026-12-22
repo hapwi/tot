@@ -15,6 +15,7 @@ pub(crate) const THREADS: u8 = 4;
 pub(crate) const ACTIVITY: u8 = 8;
 pub(crate) const MAIN_STATUS: u8 = 16;
 pub(crate) const SUGGESTION: u8 = 32;
+pub(crate) const PULL_REQUESTS: u8 = 64;
 
 #[derive(Default)]
 struct Pending {
@@ -460,7 +461,8 @@ impl ChatUpdates {
                                 "data: threads" => THREADS,
                                 "data: projects" => PROJECTS | THREADS,
                                 "data: activity" => ACTIVITY,
-                                "data: ready" => MAIN | MAIN_STATUS | PROJECTS | THREADS | ACTIVITY,
+                                "data: pull-requests" => PULL_REQUESTS,
+                                "data: ready" => MAIN | MAIN_STATUS | PROJECTS | THREADS | ACTIVITY | PULL_REQUESTS,
                                 "data: both" => MAIN | MAIN_STATUS | PROJECTS | THREADS,
                                 _ => continue,
                             };

@@ -64,6 +64,11 @@ export type NativeMethods = ChatMethods & {
     }[];
     event: never;
   };
+  "pullRequests.reportState": {
+    input: { reference: { projectId: string; host: string; repository: string; number: number }; state: "open" | "closed" | "merged" };
+    output: void;
+    event: never;
+  };
   "pullRequests.detail": {
     input: { projectId: string; host: string; repository: string; number: number };
     output: PullRequestDetail;

@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const REFRESH_OPEN: Duration = Duration::from_secs(60);
+// Native links signal changes immediately. Discover other recent activity once a minute.
+const REFRESH_ACTIVITY: Duration = Duration::from_secs(60);
 const REFRESH_CLOSED: Duration = Duration::from_secs(300);
 const CHAT_PR_FRESHNESS: Duration = Duration::from_secs(330);
 const BODY_LINES: usize = 14;
@@ -122,6 +124,8 @@ pub(super) struct PullEvent {
     #[serde(rename = "ref")]
     pr: PrRef,
     project_title: String,
+    #[serde(default)]
+    thread_ids: Vec<String>,
     pub(super) url: String,
     title: String,
     created_at: String,
@@ -255,6 +259,8 @@ pub(crate) struct Panel {
     chat_pr_at: Option<Instant>,
     list_error: Option<String>,
     list_job: Latest<Result<Queue, String>>,
+    activity_at: Option<Instant>,
+    activity_job: Latest<Result<Vec<PullEvent>, String>>,
     pub(crate) filter: Filter,
     pub(crate) selected: Option<String>,
     detail: Option<Detail>,
@@ -391,6 +397,8 @@ fn refresh(s: &mut State) {
     let client = client(s);
     if let Some(wake) = &s.wake { s.review.list_job.set_waker(wake.clone()); }
     s.review.loaded_at = Some(Instant::now());
+    s.review.activity_at = s.review.loaded_at;
+    s.review.activity_job.cancel();
     s.review.list_job.request((), move |_| client.review::<Queue>(json!({"action": "list"})));
 }
 
@@ -479,10 +487,40 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.review.chat_pr_at = None;
         changed = true;
     }
+    if let Some(Ok(events)) = s.review.activity_job.take()
+        && let Some(queue) = &mut s.review.queue {
+        let mut updates = events.into_iter().map(|event| ((event.pr.project_id.clone(), event.key.clone()), event))
+            .collect::<HashMap<_, _>>();
+        for event in &mut queue.pull_events {
+            if let Some(update) = updates.remove(&(event.pr.project_id.clone(), event.key.clone()))
+                && *event != update {
+                *event = update;
+                changed = true;
+                s.review.loaded_at = None;
+            }
+        }
+        if !updates.is_empty() {
+            queue.pull_events.extend(updates.into_values());
+            changed = true;
+            s.review.loaded_at = None;
+        }
+    }
+    // Leave the flag queued if an older list is still loading.
+    if !s.review.list_job.is_pending() && s.chat_updates.as_ref()
+        .is_some_and(|updates| updates.take(crate::host::chat_updates::PULL_REQUESTS)) {
+        s.review.loaded_at = None;
+    }
     let due = if s.show_review { REFRESH_OPEN } else { REFRESH_CLOSED };
     if s.catalog_loaded && s.surfaces.client.scopes().can_read
         && s.review.loaded_at.is_none_or(|at| at.elapsed() >= due) {
         refresh(s);
+    } else if s.catalog_loaded && s.surfaces.client.scopes().can_read
+        && s.review.queue.is_some() && !s.review.list_job.is_pending() && !s.review.activity_job.is_pending()
+        && s.review.activity_at.is_some_and(|at| at.elapsed() >= REFRESH_ACTIVITY) {
+        let client = client(s);
+        s.review.activity_at = Some(Instant::now());
+        if let Some(wake) = &s.wake { s.review.activity_job.set_waker(wake.clone()); }
+        s.review.activity_job.request((), move |_| client.review(json!({"action": "activity"})));
     }
     if !s.review.image_job.is_pending() && let Some(detail) = &s.review.detail {
         let next = detail.proof.iter().find(|p| p.is_image() && !s.review.images.contains_key(&p.id)).map(|p| p.id.clone());
@@ -699,7 +737,7 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
     use crate::work_area_project::models::parse_timestamp;
     let scope = match &s.page {
         Page::Main => None,
-        Page::Project(_) => match project.and_then(|p| p.project_id.as_deref()) {
+        Page::Project(_) | Page::Worker { .. } => match project.and_then(|p| p.project_id.as_deref()) {
             Some(id) => Some(id),
             None => return Vec::new(),
         },
@@ -709,6 +747,10 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
         .find_map(|m| parse_timestamp(m.chronology()?.0)));
     let mut events = s.review.queue.iter().flat_map(|queue| &queue.pull_events)
         .filter(|item| scope.is_none_or(|id| id == item.pr.project_id))
+        .filter(|item| match &s.page {
+            Page::Worker { thread, .. } => item.thread_ids.contains(thread),
+            _ => true,
+        })
         .filter_map(|item| {
             let at = item.activity_at.as_deref().and_then(parse_timestamp).or_else(|| parse_timestamp(&item.created_at))?;
             oldest.is_none_or(|start| at >= start).then_some((at, item))
@@ -743,20 +785,21 @@ pub(super) fn open_project_pulls(s: &mut State, project_id: &str, title: &str, t
 pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, embedded: bool, c: &Colors) -> El {
     let pr = item.pr.clone();
     let name = item.project_title.clone();
-    let caption = format!("{name} #{}", pr.number);
+    let number = format!("#{}", pr.number);
     let key = item.key.clone();
     let state = if verified_merge { "merged" } else { &item.state };
     let failed = item.checks_failing && matches!(state, "open" | "draft");
     let tone = if failed { c.error } else { crate::work_area_project::view::status_color(state, c) };
     let (status, icon) = match state {
         "merged" => ("Merged", &crate::hugeicons::GIT_MERGE),
-        "closed" => ("Closed", &crate::hugeicons::GIT_PULL_REQUEST),
-        _ if failed => ("Checks failed", &crate::hugeicons::GIT_PULL_REQUEST),
+        "closed" => ("Closed", &icons::PULL_REQUEST_CLOSED),
+        _ if failed => ("Checks failed", &icons::CHECKS_FAILED),
         "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
-    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, status, None, &caption, &item.title, false, c)
-        .role("link").label(format!("{status} pull request {caption}: {}", item.title)).help(&item.title)
+    let description = format!("{status} pull request {name} {number}: {}", item.title);
+    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, [label(&number, LABEL, c.text)], &item.title, false, c)
+        .role("link").label(description.clone()).help(description)
         .on_press(move |s: &mut State| {
             if s.embedded {
                 s.open_review();
@@ -1271,6 +1314,24 @@ mod tests {
     }
 
     #[test]
+    fn worker_cards_require_the_same_project_and_an_explicit_thread_link() {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.catalog.project_bots[0].project_id = Some("p1".into());
+        s.review.load_for_test(json!({"pullEvents": [{
+            "key": "github.com/me/app#7", "ref": {"projectId":"p1","repository":"me/app","number":7},
+            "projectTitle":"App", "title":"Change", "state":"merged", "threadIds":["a","b"],
+            "url":"https://github.com/me/app/pull/7", "createdAt":"2026-12-08T10:00:00Z"
+        }]}), None);
+        for (thread, count) in [("a", 1), ("b", 1), ("other", 0)] {
+            s.page = Page::Worker { project: "project".into(), thread: thread.into() };
+            assert_eq!(super::chat_events(&s, s.catalog.project_bots.first()).len(), count);
+        }
+        s.page = Page::Worker { project: "project".into(), thread: "a".into() };
+        s.catalog.project_bots[0].project_id = Some("p2".into());
+        assert!(super::chat_events(&s, s.catalog.project_bots.first()).is_empty());
+    }
+
+    #[test]
     fn chat_reviews_follow_the_project_and_open_beside_the_conversation() {
         let mut s = state("http://127.0.0.1:1", false);
         s.catalog.project_bots[0].project_id = Some("p1".into());
@@ -1305,7 +1366,10 @@ mod tests {
         assert!(find(&rt, "chat-review/github.com/me/app#4").is_none());
         assert!(find(&rt, "entry/after").unwrap()[1] < find(&rt, "chat-review/github.com/me/app#6").unwrap()[1]);
         for status in ["Opened", "Merged", "Closed", "Draft", "Checks failed"] {
-            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
+            assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
+        }
+        for number in ["#1", "#2", "#3", "#5", "#6"] {
+            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(number)));
         }
         rt.update(|s, _| s.page = Page::Project("project".into()));
         settle(&mut rt);

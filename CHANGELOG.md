@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
+
 - Chat code blocks, source files, working-tree changes, pull request reviews and worker code previews use syntax colors matched to your light or dark theme. Diff markers and line numbers keep their existing styling.
 
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
@@ -110,6 +112,10 @@ Candidate: 2.30.2
 
 - Ready updates appear beside Settings in the bottom bar. Hover over the update icon to preview release notes with key points in bold. Click to review the update and restart. Tot fetches Latest notes in the background.
 
+- Chat pull request cards keep the full number beside the status icon and shorten long titles first. A crossed-out pull request marks a closed PR, and a warning triangle marks failed checks. Hover for the status, project and full title.
+
+- Worker chats show their linked pull requests, including shared PRs. Chat and pending review counts update when Tot sees a change in a PR window or worker thread. Tot listens for live updates on supported GitHub accounts and falls back to polling when a connection is unavailable.
+
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 
 - The GitHub icon now identifies GitHub pull requests in Review and opens them on GitHub from either detail view.
@@ -192,6 +198,8 @@ Candidate: 2.30.2
 - Retired the standalone browser app and legacy Electron shell. Tot keeps its native Mac, Linux and iPhone apps, including the desktop Work browser and embedded document previews.
 
 ### Fixed
+
+- Linux desktop updates reuse the verified app files and give slower launches more time to reconnect without restarting the backend a second time.
 
 - Tot can coordinate multiple projects from Main and return to each project’s existing chat. Links and names in a message no longer override the chosen destination. Follow-ups get their own delivery IDs so retries stay separate from new messages.
 

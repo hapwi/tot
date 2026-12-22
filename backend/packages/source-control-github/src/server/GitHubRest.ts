@@ -52,7 +52,7 @@ export class GitHubRest extends Context.Service<
     readonly credential: (
       host: string,
     ) => Effect.Effect<
-      { readonly token: Redacted.Redacted<string>; readonly fingerprint: string },
+      { readonly token: Redacted.Redacted<string>; readonly fingerprint: string; readonly source?: GitHubCredentials.GitHubCredentialSource },
       GitHubApiError
     >;
   }

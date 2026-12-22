@@ -228,7 +228,7 @@ export class GitHubRequestPolicy extends Context.Service<
     readonly credential: (
       host: string,
     ) => Effect.Effect<
-      { readonly token: Redacted.Redacted<string>; readonly fingerprint: string },
+      { readonly token: Redacted.Redacted<string>; readonly fingerprint: string; readonly source?: GitHubCredentials.GitHubCredentialSource },
       GitHubApiError
     >;
   }
@@ -257,7 +257,7 @@ export const make = Effect.gen(function* () {
       return { token: pinned.token, fingerprint: pinned.credentialFingerprint };
     }
     const held = yield* credentials.get(normalized);
-    return { token: held.token, fingerprint: held.fingerprint };
+    return { token: held.token, fingerprint: held.fingerprint, source: held.source };
   });
 
   const request: GitHubRequestPolicy["Service"]["request"] = <A, E, R>(

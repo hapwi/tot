@@ -249,6 +249,14 @@ export function workspaceWorkerState(store: Pick<Store, "get">, thread: ShellThr
   if (!parent || thread.lineage.relationshipToParent !== "subagent") return null;
   return {
     projectId: thread.projectId, parent,
+    ...(thread.pullRequests?.length ? { pullRequests: thread.pullRequests
+      .filter(pr => pr.source !== "stack-dismissed")
+      .map(({ host, repository, number, linkedAt, url, snapshot }) => ({
+        host, repository, number, linkedAt, url,
+        ...(snapshot ? { state: snapshot.state, title: snapshot.title, isDraft: snapshot.isDraft,
+          updatedAt: snapshot.updatedAt, syncedAt: snapshot.syncedAt, checksState: snapshot.checksState } : {}),
+        ...(snapshot?.state === "merged" ? { mergedAt: snapshot.mergedAt ?? snapshot.updatedAt ?? snapshot.syncedAt } : {}),
+      })) } : {}),
     run: workspaceWorkerRun(thread, workspaceWorkerActivity(store, thread), store.get("discovery")?.providers),
   };
 }

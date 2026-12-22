@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ReviewQueue, recordPullEvents, reviewStatus, type Detail, type Ref } from "../src/review-queue.ts";
+import { summary } from "../src/github-pull-requests.ts";
 import { Store } from "../src/store.ts";
 
 const REF: Ref = { projectId: "p1", host: "github.com", repository: "me/app", number: 7 };
@@ -76,6 +77,84 @@ test("tracked PR events survive missing pages and restart independently of revie
   assert.equal(read([draft])[0]?.state, "merged");
   assert.deepEqual(recordPullEvents(store, "env", new Set(), []), []);
   assert.deepEqual(recordPullEvents(store, "other", new Set(["p1"]), []), []);
+});
+
+test("active PR refresh scopes worker links and stops polling after a merge", async (t) => {
+  const { store } = queue(t, { detail: detail() });
+  const pr = { ...detail(), host: "github.com" };
+  const now = Date.parse(pr.updatedAt);
+  const reads: string[][] = [];
+  const links: (Ref & { threadId: string; linkedAt: string; mergedAt?: string })[] = ["a", "b", "a"].map(threadId => ({ ...REF, threadId, linkedAt: pr.updatedAt }));
+  const review = new ReviewQueue({
+    store,
+    workerLinks: env => env === "env" ? [...links,
+      { ...REF, threadId: "other", projectId: "p2", linkedAt: pr.createdAt },
+      { ...REF, threadId: "fork", repository: "other/app", linkedAt: pr.createdAt },
+    ] : [],
+    async list(ids) {
+      reads.push(ids ?? []);
+      return { environmentId: "env", registeredIds: new Set(["p1", "p2"]), entries: [pr], errors: [] };
+    },
+    async detail() { throw new Error("Activity must not fetch details"); },
+    async action() {}, async comment() {}, projectBot: () => undefined,
+    async send() { throw new Error(); }, proofDirectories: [], changed() {},
+  });
+  const refresh = () => review.activity("env", ["p1", "p2"], now);
+  const [opened] = await refresh();
+  assert.deepEqual(opened && "threadIds" in opened && opened.threadIds, ["a", "b"]);
+  // Native sync observed the merge before the repository listing.
+  links[0]!.mergedAt = pr.updatedAt;
+  assert.equal((await refresh())[0]?.state, "merged");
+  assert.deepEqual(await refresh(), []);
+  assert.deepEqual(reads, [["p1"], ["p1"]]);
+  delete links[0]!.mergedAt;
+  assert.equal((await review.list()).pullEvents[0]?.state, "merged");
+  assert.deepEqual(await review.activity("other", ["p1"], now), []);
+});
+
+test("a custom PR merge supersedes a cached open list for the same host only", async (t) => {
+  const { store } = queue(t, { detail: detail() });
+  const pr = { ...detail(), host: "github.com" };
+  let environmentId = "other";
+  const review = new ReviewQueue({
+    store, projectTitle: () => "App",
+    async list() { return { environmentId, registeredIds: new Set(["p1"]), entries: [pr], errors: [] }; },
+    async detail() { return pr; },
+    async action() {}, async comment() {}, projectBot: () => undefined,
+    async send() { throw new Error(); }, proofDirectories: [], changed() {},
+  });
+  const merged = summary({ ...pr, state: "MERGED", mergedAt: pr.updatedAt });
+  assert.equal(review.observe("local", "p1", "wrong/app", merged), false);
+  assert.equal(review.observe("local", "p1", "me/app", merged), true);
+  assert.equal((await review.list()).waiting, 1);
+  environmentId = "local";
+  recordPullEvents(store, environmentId, new Set(["p1"]), [pr]);
+  const page = await review.list();
+  assert.equal(page.waiting, 0);
+  assert.equal(page.pullEvents[0]?.state, "merged");
+  assert.equal(review.observe("local", "p1", "me/app", summary({ ...pr, state: "OPEN" })), false);
+});
+
+test("a newly linked worker PR appears before the list catches up and honors a newer list", async (t) => {
+  const { store } = queue(t, { detail: detail() });
+  const syncedAt = new Date().toISOString();
+  const pr = { ...detail(), host: "github.com", updatedAt: syncedAt, checksState: "failing" as const };
+  let listed = false;
+  const review = new ReviewQueue({
+    store, projectTitle: () => "App",
+    workerLinks: () => [{ ...pr, threadId: "worker", linkedAt: syncedAt, syncedAt }],
+    async list() {
+      return { environmentId: "local", registeredIds: new Set(["p1"]), errors: [],
+        entries: listed ? [{ ...pr, observedAt: Date.now() + 1, checksState: "passing" as const }] : [] };
+    },
+    async detail() { return pr; }, async action() {}, async comment() {}, projectBot: () => undefined,
+    async send() { throw new Error(); }, proofDirectories: [], changed() {},
+  });
+  const [row] = (await review.list()).pullEvents;
+  assert.deepEqual(row && "threadIds" in row && row.threadIds, ["worker"]);
+  assert.equal(row?.checksFailing, true);
+  listed = true;
+  assert.equal((await review.list()).pullEvents[0]?.checksFailing, false);
 });
 
 test("chat resurfaces failures and merges once even when the forge timestamp stays fixed", (t) => {
