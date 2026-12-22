@@ -110,6 +110,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Ready updates appear beside Settings in the bottom bar. Hover over the update icon to preview release notes with key points in bold. Click to review the update and restart. Tot fetches Latest notes in the background.
+
 - Chat pull request cards keep the full number beside the status icon and shorten long titles first. A crossed-out pull request marks a closed PR, and a warning triangle marks failed checks. Hover for the status, project and full title.
 
 - Worker chats show their linked pull requests, including shared PRs. Chat and pending review counts update when Tot sees a change in a PR window or worker thread. Tot listens for live updates on supported GitHub accounts and falls back to polling when a connection is unavailable.

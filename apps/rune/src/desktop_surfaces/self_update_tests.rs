@@ -304,6 +304,8 @@ fn version_comparison_and_notes_sanitization() {
         - Strips\u{202E}bidi\u{0007}controls\n\
         ## 0.80.0\n\
         - Older release bullet must not appear\n";
+    let bold = sanitize_release_notes(Some("- **Café   [chats](https://example.com).** Read replies."), None).unwrap();
+    assert_eq!(&bold.items[0][..bold.bold_prefixes[0]], "Café chats.");
     let notes = sanitize_release_notes(Some(raw), Some("0.81.0")).unwrap();
     assert_eq!(notes.more, 0);
     assert_eq!(
@@ -2201,6 +2203,11 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
                         |st| st.surfaces.open_updates(), &c, cx.window_size(),
                     ).fill(c.panel).radius(12.).border_gradient(1., c.edge_top, c.edge));
                 }
+                if s.surfaces.previewing_update() {
+                    root = root.child(fleet::sidebar_update_preview(
+                        &s.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, cx.window_size(),
+                    ).unwrap().fill(c.panel).radius(6.).border(1., c.edge));
+                }
                 root
             },
             (width as f32, height as f32),
@@ -2221,9 +2228,8 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         inspect(&mut rt, "ready-empty-notes");
         assert!(!rt.elements().iter().any(|el| el.text.as_deref().is_some_and(|t| t.contains("Verified package"))));
         assert!(!has_key(&rt, "sidebar-update-notes"));
-        assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Ready to install")));
-        for text in ["This desktop & host", "v1.14.0 → v1.14.1",
-            "Tot and its host will restart on this computer, interrupting active runs."] {
+        assert!(rt.elements().iter().any(|el| el.role == "dialog" && el.label.as_deref() == Some("Update ready to install")));
+        for text in ["1.14.1 · Desktop & host", "Restarting interrupts active runs."] {
             assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(text)), "{text}");
         }
         rt.update(|s, _| if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
@@ -2232,6 +2238,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
                     title: "v1.14.1".into(),
                     date_label: None,
                     notes: Some(SanitizedNotes {
+                        bold_prefixes: Vec::new(),
                         items: (1..=12).map(|n| format!("{n}. Project chats keep the latest replies visible while the host reconnects.")).collect(),
                         more: 0,
                         shortened: false,
@@ -2246,49 +2253,86 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let element = |rt: &Runtime<HarnessState>, key: &str| rt.elements().into_iter()
             .find(|el| !el.exiting && el.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key} at {width}×{height}"));
+        let warning = rt.elements().into_iter()
+            .find(|el| el.text.as_deref() == Some("Restarting interrupts active runs.")).unwrap().rect;
+        let notes = element(&rt, "sidebar-update-notes-scroll").rect;
+        assert!(warning[1] >= notes[1] + notes[3] - 1.);
+        assert!(warning[1] + warning[3] <= element(&rt, "sidebar-update-actions").rect[1] + 1.);
         let install = element(&rt, "sidebar-update-confirm");
         assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
-        for key in ["sidebar-update-close", "sidebar-update-open-settings", "sidebar-update-confirm"] {
+        assert!(!has_key(&rt, "sidebar-update-open-settings"));
+        for key in ["sidebar-update-close", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
         }
-        let heading_y = |rt: &Runtime<HarnessState>| rt.elements().iter()
-            .find(|el| el.role == "heading" && el.text.as_deref() == Some("v1.14.1")).unwrap().rect[1];
+        let first_item_y = |rt: &Runtime<HarnessState>| rt.elements().iter()
+            .find(|el| el.role == "listitem" && el.label.as_deref().is_some_and(|label| label.starts_with("1. Project chats"))).unwrap().rect[1];
         let check_notes = |rt: &mut Runtime<HarnessState>| {
             let panel = element(rt, "sidebar-update-popover").rect;
             let details = element(rt, "sidebar-update-details").rect;
-            let settings = element(rt, "sidebar-update-open-settings").rect;
+            let action_key = if rt.state.surfaces.fleet.run.is_some() {
+                "sidebar-update-open-settings"
+            } else { "sidebar-update-confirm" };
+            let action = element(rt, action_key).rect;
             let notes = element(rt, "sidebar-update-notes-scroll");
             assert_eq!(notes.role, "region");
-            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 175., "{width}×{height}: {:?}", notes.rect);
+            assert!(notes.rect[3] >= 24. && notes.rect[3] <= 448., "{width}×{height}: {:?}", notes.rect);
             assert!(details[1] + details[3] <= notes.rect[1]);
-            assert!(notes.rect[1] + notes.rect[3] + 12. <= settings[1] + 1.);
-            assert!(settings[1] + settings[3] <= panel[1] + panel[3]);
-            let before = heading_y(rt);
+            assert!(notes.rect[1] + notes.rect[3] + 12. <= action[1] + 1.);
+            assert!(action[1] + action[3] <= panel[1] + panel[3]);
+            let before = first_item_y(rt);
             rt.wheel(notes.rect[0] + 18., notes.rect[1] + 18., -60.);
             settle_frames(rt);
-            let after_wheel = heading_y(rt);
+            let after_wheel = first_item_y(rt);
             assert!(after_wheel < before, "the wheel must scroll the notes at {width}×{height}");
             rt.update(|_, tx| tx.focus("sidebar-update-notes-scroll", true));
             rt.key(rune::KeyEvent { key: rune::Key::PageDown, mods: Default::default() });
             settle_frames(rt);
-            assert!(heading_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
+            assert!(first_item_y(rt) < after_wheel, "Page Down must scroll the notes at {width}×{height}");
             assert_eq!(element(rt, "sidebar-update-details").rect, details);
-            assert_eq!(element(rt, "sidebar-update-open-settings").rect, settings);
+            assert_eq!(element(rt, action_key).rect, action);
         };
         check_notes(&mut rt);
         assert_eq!(element(&rt, "sidebar-update-confirm").rect, install.rect);
 
-        click_key(&mut rt, "sidebar-update-notes");
-        settle_frames(&mut rt);
-        assert!(!has_key(&rt, "sidebar-update-notes-scroll"));
+        assert!(!rt.elements().iter().any(|el| el.role == "button" && el.label.as_deref() == Some("What’s new")));
+        assert!(!has_key(&rt, "sidebar-update-no-remote-clients-note"));
         click_key(&mut rt, "sidebar-update-close");
         assert!(!rt.state.surfaces.sidebar_update_open());
         assert!(matches!(rt.state.surfaces.client_update_phase, ClientUpdatePhase::Ready { .. }));
         assert!(rt.state.surfaces.fleet.run.is_none());
         assert!(!rt.state.surfaces.take_pending_quit());
 
+        let long_history = rt.state.surfaces.desktop_offer_for_notes().unwrap().history.clone();
         rt.update(|s, _| {
+            if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
+                let section = &mut offer.history.sections[0];
+                section.notes.as_mut().unwrap().items = [
+                    "Project chats. Keep the latest replies visible while your host reconnects.",
+                    "Faster search. Find projects and threads as you type.",
+                    "Pull requests. Follow review comments and checks from the conversation.",
+                    "Code previews. Read changes with syntax highlighting in light and dark themes.",
+                    "Keyboard navigation. Move through release notes with Page Up and Page Down.",
+                    "Update details. See which devices will restart before installing.",
+                    "Release history. Browse changes since your installed version.",
+                ].into_iter().map(String::from).collect();
+                section.full_notes_url = Some("https://github.com/hapwi/tot/releases".into());
+            }
+            s.surfaces.hover_update_trigger(true);
+        });
+        inspect(&mut rt, "preview");
+        assert!(has_key(&rt, "sidebar-update-preview"));
+        assert!(has_key(&rt, "sidebar-update-notes-scroll"));
+        assert!(!has_key(&rt, "sidebar-update-confirm"));
+        rt.update(|s, _| {
+            if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
+                offer.history = long_history;
+            }
+            s.surfaces.hover_update_preview(true);
+            s.surfaces.hover_update_trigger(false);
+            assert!(s.surfaces.previewing_update());
+            s.surfaces.hover_update_preview(false);
+            assert!(!s.surfaces.previewing_update());
             s.surfaces.fleet.run = Some(serde_json::from_value(json!({
                 "id": "fixture", "origin": "fixture", "instance_id": "fixture", "started_at_ms": 0,
                 "connected_host": { "target": { "instance": "fixture", "name": "Fixture (host)", "version": "1.14.1" },
@@ -3590,6 +3634,7 @@ fn native_settings_and_update_popover_capture_fixture() {
                 sections: vec![NoteSection {
                     title: "v1.14.1".into(), date_label: None,
                     notes: Some(SanitizedNotes {
+                        bold_prefixes: Vec::new(),
                         items: vec!["See installed and available versions at a glance.".into(),
                             "Install a ready update from the sidebar.".into()],
                         more: 0, shortened: false,
@@ -3611,7 +3656,14 @@ fn native_settings_and_update_popover_capture_fixture() {
         for bytes in crate::APP_FONTS { rt.add_font(*bytes); }
         rt.set_font_families("Inter", "OpenMono");
         if mode == "sidebar" {
-            rt.update(|s, _| { s.surfaces.fleet.sidebar_open = true; s.surfaces.fleet.sidebar_notes_open = true; });
+            crate::tests::settle(&mut rt);
+            let [x, y, w, h] = crate::tests::find(&rt, "sidebar-update").unwrap();
+            let [sx, sy, sw, sh] = crate::tests::find(&rt, "settings").unwrap();
+            assert!(x + w <= sx && w == sw && y == sy && h == sh);
+            rt.pointer_move(x + w / 2., y + h / 2.);
+            crate::tests::settle(&mut rt);
+            assert!(crate::tests::find(&rt, "sidebar-update-preview").is_some());
+            crate::tests::press(&mut rt, "sidebar-update");
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
             crate::tests::capture_surface(&mut rt, "Tot - Sidebar update", width, height);
@@ -3701,6 +3753,7 @@ fn native_updates_show_latest_preview_without_renaming_stable() {
                     sections: vec![NoteSection {
                         title: label.trim_start_matches('v').into(), date_label: None,
                         notes: Some(SanitizedNotes {
+                            bold_prefixes: Vec::new(),
                             items: vec!["Latest shows the next Stable version and the UTC build time.".into()],
                             more: 0, shortened: false,
                         }),

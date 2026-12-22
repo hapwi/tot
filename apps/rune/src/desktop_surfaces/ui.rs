@@ -431,11 +431,29 @@ pub fn external_url_button<S: 'static>(
     c: &ThemeColors,
     on_opened: impl Fn(&mut S, Result<String, String>) + 'static,
 ) -> El {
+    external_url_control(key, label_text, url, c, false, on_opened)
+}
+
+pub(super) fn external_url_control<S: 'static>(
+    key: String,
+    label_text: &str,
+    url: &str,
+    c: &ThemeColors,
+    inline: bool,
+    on_opened: impl Fn(&mut S, Result<String, String>) + 'static,
+) -> El {
     let validated = valid_external_url(url);
     let disabled = validated.is_none();
     let fg = if disabled { c.muted } else { c.text };
-    inset_control(row().key(key).h(BUTTON_H).px(12.).items_center().justify_center()
-        .radius(7.).continuous_corners(), false, disabled, c)
+    let control = if inline {
+        row().key(key).h(20.).items_center().radius(3.).hover_fill(c.hover)
+            .child(txt(&format!("{label_text} ↗"), META, c.secondary))
+    } else {
+        inset_control(row().key(key).h(BUTTON_H).px(12.).items_center().justify_center()
+            .radius(7.).continuous_corners(), false, disabled, c)
+            .child(txt(label_text, BUTTON, fg))
+    };
+    control
         .role("link")
         .label(label_text)
         .focusable(true)
@@ -445,7 +463,6 @@ pub fn external_url_button<S: 'static>(
         } else {
             Cursor::Pointer
         })
-        .child(txt(label_text, BUTTON, fg))
         .on_press_tx(move |root: &mut S, tx| {
             let Some(target) = validated.as_deref() else {
                 on_opened(root, Err("Blocked invalid external URL.".into()));

@@ -113,6 +113,8 @@ fn os_version_at_least(actual: &str, minimum: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SanitizedNotes {
     pub items: Vec<String>,
+    /// UTF-8 byte lengths of authored bold prefixes in the sanitized items.
+    pub bold_prefixes: Vec<usize>,
     pub more: usize,
     pub shortened: bool,
 }
@@ -222,6 +224,15 @@ fn is_control_or_bidi(ch: char) -> bool {
         || (0x2066..=0x2069).contains(&u)
 }
 
+fn clean_note_text(input: &str) -> String {
+    let cleaned = strip_html_tags(&strip_markdown_links(&strip_html_blocks(input)))
+        .chars()
+        .filter(|ch| !matches!(ch, '`' | '*' | '_'))
+        .map(|ch| if is_control_or_bidi(ch) { ' ' } else { ch })
+        .collect::<String>();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Option<SanitizedNotes> {
     let raw = raw?;
     let bounded: String = raw.chars().take(20_000).collect();
@@ -232,6 +243,7 @@ pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Optio
         None => normalized.as_str(),
     };
     let no_blocks = strip_html_blocks(scoped);
+    let mut bold_prefixes = Vec::new();
     let mut items = Vec::new();
     let mut total = 0usize;
     let mut more = 0usize;
@@ -249,12 +261,7 @@ pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Optio
         let Some(bullet) = bullet else {
             continue;
         };
-        let cleaned = strip_html_tags(&strip_markdown_links(&strip_html_blocks(bullet)))
-            .chars()
-            .filter(|ch| !matches!(ch, '`' | '*' | '_'))
-            .map(|ch| if is_control_or_bidi(ch) { ' ' } else { ch })
-            .collect::<String>();
-        let mut text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut text = clean_note_text(bullet);
         if text.is_empty() {
             continue;
         }
@@ -270,11 +277,17 @@ pub fn sanitize_release_notes(raw: Option<&str>, version: Option<&str>) -> Optio
         if more > 0 || items.len() >= NOTE_LIMIT || total + text.len() > NOTE_TOTAL {
             more += 1;
         } else {
+            let prefix = bullet.strip_prefix("**")
+                .and_then(|rest| rest.split_once("**"))
+                .map(|(lead, _)| clean_note_text(lead))
+                .filter(|lead| text.starts_with(lead))
+                .map_or(0, |lead| lead.len());
+            bold_prefixes.push(prefix);
             total += text.len();
             items.push(text);
         }
     }
-    (!items.is_empty()).then_some(SanitizedNotes { items, more, shortened })
+    (!items.is_empty()).then_some(SanitizedNotes { items, bold_prefixes, more, shortened })
 }
 
 // ---------------------------------------------------------------------------

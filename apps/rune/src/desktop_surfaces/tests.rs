@@ -2828,6 +2828,7 @@ fn settings_visual_fixture() {
                     title: "v1.12.0".into(),
                     date_label: None,
                     notes: Some(self_update::SanitizedNotes {
+                        bold_prefixes: Vec::new(),
                         items: vec!["Settings keep their place during desktop updates.".into()],
                         more: 0, shortened: false,
                     }),
@@ -2951,10 +2952,10 @@ fn settings_visual_fixture() {
                 Env::new(true, 1.),
             );
             sidebar.frame(0.);
-            assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
+            assert!(!sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
                 "an exact same-version Latest build can join a fleet update");
-            assert!(sidebar.elements().iter().any(|el| el.text.as_deref() == Some("1.11.0-latest.19700101.000001")));
+            assert!(sidebar.elements().iter().any(|el| el.text.as_deref().is_some_and(|text| text.starts_with("1.11.0-latest.19700101.000001"))));
             sidebar.update(|s, tx| {
                 tx.instant();
                 s.surfaces.client_update_phase = ClientUpdatePhase::Downloading {

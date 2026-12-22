@@ -1582,21 +1582,18 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
     }
     let popover_open = s.surfaces.sidebar_update_open();
     let visual = s.surfaces.sidebar_update_visual();
-    let ready = s.surfaces.sidebar_ready_version().map(|version| {
-        let title = format!("Update to Tot {version}");
-        utility("sidebar-update", &title, c)
-            .w_full().min_h(hit).gap(7.).px(10.)
-            .fill(if popover_open { c.hover } else { c.working_bg })
-            .hover_fill(c.working_bg.mix(c.hover, 0.45))
-            .help("Review the verified update and restart Tot")
-            .on_press(|s: &mut State| s.surfaces.toggle_sidebar_update_popover())
-            .child(glyph(&icons::UPDATE, 15., c.working))
-            .child(label("Update ready", NAV, c.text).max_lines(1).min_w(0.).shrink().grow(1.))
-            .child(label(&format!("v{version}"), META, c.secondary).max_lines(1).max_w(106.).shrink())
-            .child(glyph(&icons::CHEVRON_RIGHT, 11., c.secondary))
-    });
-    let update = (ready.is_none() && s.surfaces.sidebar_update_visible()).then(|| {
-        let tooltip = s.surfaces.sidebar_update_tooltip();
+    let preview_trigger = |button: El, help: String| {
+        if s.surfaces.can_preview_update() {
+            button.on_hover_change(|s: &mut State, inside, _| s.surfaces.hover_update_trigger(inside))
+                .hover_delays(std::time::Duration::from_millis(180), std::time::Duration::from_millis(180))
+        } else {
+            button.help(help)
+        }
+    };
+    let update = s.surfaces.sidebar_update_visible().then(|| {
+        let tooltip = s.surfaces.sidebar_ready_version()
+            .map(|version| format!("Update to Tot {version}"))
+            .unwrap_or_else(|| s.surfaces.sidebar_update_tooltip());
         let glyph_node = match visual {
             SidebarUpdateVisual::Progress(pct) => {
                 crate::activity::update_ring_glyph(&s.activity, c, pct, 18.)
@@ -1607,15 +1604,13 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
             SidebarUpdateVisual::Warning => glyph(&icons::UPDATE, 16., c.waiting),
             SidebarUpdateVisual::Error => glyph(&icons::UPDATE, 16., c.error),
             SidebarUpdateVisual::Complete => glyph(&icons::STATUS_DONE, 16., c.working),
-            SidebarUpdateVisual::Available => glyph(&icons::UPDATE, 16., c.action),
+            SidebarUpdateVisual::Available => glyph(&icons::UPDATE, 17., c.text),
         };
-        let btn = utility("sidebar-update", &tooltip, c)
-            .help(tooltip)
+        let btn = preview_trigger(utility("sidebar-update", &tooltip, c), tooltip)
             .size(hit, hit)
             .px(0.)
             .justify_center()
             .cursor(Cursor::Pointer)
-            .transition(rune::Transition::scale(0.9).combined(rune::Transition::opacity()))
             .on_press(|s: &mut State| {
                 s.surfaces.toggle_sidebar_update_popover();
             })
@@ -1674,7 +1669,6 @@ fn sidebar_footer(s: &State, c: &Colors) -> El {
         .gap(6.)
         .mt(8.)
         .mb(DESKTOP_FOOTER_INSET)
-        .children(ready)
         .child(footer_bar)
 }
 
@@ -1689,8 +1683,8 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
         c,
         size,
     );
-    let card = surface(card, c, 12.)
-        .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Start, 8.)
+    let card = surface(card, c, 6.)
+        .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Center, 6.)
         .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
             if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
                 s.surfaces.close_sidebar_update_popover();
@@ -2978,6 +2972,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             window = window.children(voice_overlay);
             if s.surfaces.sidebar_update_open() {
                 window = window.child(sidebar_update_overlay(s, &c, window_size));
+            } else if s.surfaces.previewing_update()
+                && let Some(preview) = crate::desktop_surfaces::fleet::sidebar_update_preview(
+                    &s.surfaces, |state: &mut State| &mut state.surfaces, &c, window_size,
+                )
+            {
+                window = window.child(surface(preview, &c, 6.)
+                    .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Center, 6.)
+                    .on_hover_change(|s: &mut State, inside, _| s.surfaces.hover_update_preview(inside))
+                    .hover_delays(std::time::Duration::ZERO, std::time::Duration::from_millis(180)));
             }
             let available = (width, window_size.1 - keyboard - top - bottom);
             window = window.children(composer_model::overlays(s, &c, available));
