@@ -97,6 +97,12 @@ test("published images are scoped and HTML visualizations persist without readin
   assert.deepEqual(readMedia(store, "message", image).bytes, bytes);
   assert.throws(() => readMedia(store, "another", image), /not published/);
   assert.throws(() => readMedia(store, "message", "/etc/passwd"), /not published/);
+  const archive = join(dir, "assets.zip");
+  writeFileSync(archive, Buffer.from("504b0506", "hex"));
+  rememberMedia(store, "links", `[Comparison](${image}) · [Download](${archive})`);
+  assert.deepEqual(readMedia(store, "links", image).bytes, bytes);
+  assert.equal(readMedia(store, "links", archive).mimeType, "application/zip");
+  assert.throws(() => readMedia(store, "message", archive), /not published/);
   const tool = {
     toolName: "mcp__t3_code__html_render",
     input: {

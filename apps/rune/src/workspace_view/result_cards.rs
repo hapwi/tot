@@ -25,9 +25,10 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
     let mut expanded: Vec<&str> = state.expanded_messages.iter()
         .filter(|key| key.starts_with(&scope)).map(String::as_str).collect();
     expanded.sort_unstable();
-    let images = if body.contains("![") {
-        super::chat_media::inline_message_id(state, message).map_or_else(Vec::new, |key| {
-            let mut images = state.media.inline_previews(&key)
+    let message_id = super::chat_media::inline_message_id(state, message);
+    let images = if body.contains("](") {
+        message_id.as_ref().map_or_else(Vec::new, |key| {
+            let mut images = state.media.inline_previews(key)
                 .map(|(src, image)| (src.to_owned(), image.clone())).collect::<Vec<_>>();
             images.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
             images
@@ -36,7 +37,7 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
     let versions: Vec<_> = images.iter().map(|(src, image)| (src.as_str(), image.id())).collect();
     // A loaded or replaced image invalidates this reply, not every animation frame.
     let family = super::thread_font(state, super::BODY).family;
-    rune::memo::memo(&scope, (body, participants, c.dark, palette, &expanded, &versions, streaming, family, verified_merges, live_prs.version()), || {
+    rune::memo::memo(&scope, (body, participants, c.dark, palette, &expanded, (&versions, &message_id), streaming, family, verified_merges, live_prs.version()), || {
         let has_github = !streaming && super::pull_request_links::contains_github(body);
         let labels = if has_github {
             super::pull_request_links::compact_labels(body)
@@ -45,7 +46,7 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
         };
         let labels = bot_mentions(&labels, participants);
         let mut markdown = decorated(&labels, *c, scope.clone(), expanded.iter()
-            .map(|id| (*id).to_owned()).collect());
+            .map(|id| (*id).to_owned()).collect(), message_id.clone());
         let statuses = has_github.then(|| {
             super::pull_request_links::statuses(&labels, live_prs, verified_merges)
         });
@@ -59,18 +60,68 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
         }
         if body.contains("![") {
             markdown = markdown.missing_image(rune_kit::markdown::MissingImage::AltText);
-            if !images.is_empty() {
+            if let Some(id) = message_id.clone().filter(|_| !images.is_empty()) {
                 let images = images.iter().cloned().collect::<std::collections::HashMap<_, _>>();
                 markdown = markdown.images(move |src| images.get(src).cloned())
-                    .image_frame(|node, _| node.cursor(Cursor::Default));
+                    .image_frame(move |node, frame| image_button(node, id.clone(), frame.src.to_owned()));
             }
         }
         let rendered = super::render_reply(markdown, body, style, c.dark);
+        let rendered = if let Some(id) = message_id.as_ref().filter(|_| !images.is_empty()) {
+            linked_images(rendered, body, id, &images, c)
+        } else { rendered };
         match statuses {
             Some(statuses) => super::pull_request_links::badges(rendered, &statuses, c),
             None => rendered,
         }
     })
+}
+
+fn image_button(node: El, message: String, src: String) -> El {
+    node.cursor(Cursor::Pointer).focusable(true).on_press_tx(move |s: &mut State, tx| {
+        super::chat_media::open_link(s, &message, &src, tx);
+    })
+}
+
+fn linked_images(rendered: El, body: &str, id: &str, images: &[(String, rune::Image)], c: &Colors) -> El {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut embedded = HashSet::new();
+    let mut links = Vec::new();
+    let mut active = None;
+    for event in Parser::new(body) {
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) => { embedded.insert(dest_url.into_string()); }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                active = images.iter().position(|(src, _)| src == dest_url.as_ref())
+                    .map(|index| (index, String::new()));
+            }
+            Event::Text(text) | Event::Code(text) => {
+                if let Some((_, title)) = &mut active { title.push_str(&text); }
+            }
+            Event::End(TagEnd::Link) => links.extend(active.take()),
+            _ => {}
+        }
+    }
+    links.retain(|(index, _)| embedded.insert(images[*index].0.clone()));
+    if links.is_empty() { return rendered; }
+    let mut stack = col().w_full().gap(12.).child(rendered);
+    for pair in links.chunks(2) {
+        let mut strip = row().w_full().gap(10.);
+        for (index, title) in pair {
+            let (src, image) = &images[*index];
+            let [w, h] = image.size().unwrap_or([1, 1]);
+            let ratio = (w as f32 / h as f32).clamp(1., 2.4);
+            let tile = col().w(0.).grow(1.).min_w(0.).radius(12.).clip_rounded(12.)
+                .fill(c.well).hover_fill(c.hover).border(1., c.edge_soft)
+                .role("button").label(format!("Preview {title}"))
+                .child(el().w_full().aspect_ratio(ratio).max_h(380.)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit))
+                .child(label(title, META, c.secondary).max_lines(1).padding(10.));
+            strip = strip.child(image_button(tile, id.to_owned(), src.clone()));
+        }
+        stack = stack.child(strip);
+    }
+    stack
 }
 
 // Only tag confirmed participants, and only in prose. Never rewrite code,
@@ -111,10 +162,11 @@ fn bot_mentions<'a>(body: &'a str, bots: &[(String, String)]) -> std::borrow::Co
     out.into()
 }
 
-fn decorated(body: &str, c: Colors, scope: String, expanded: HashSet<String>) -> Markdown {
+fn decorated(body: &str, c: Colors, scope: String, expanded: HashSet<String>, message: Option<String>) -> Markdown {
     // The fenced-code hook keeps surrounding Markdown, ordinary code, links and streaming intact.
     Markdown::new(body).wrap_anywhere(true).autolink(true).selectable(true)
-        .on_link_tx(|s: &mut State, target, tx| {
+        .on_link_tx(move |s: &mut State, target, tx| {
+            if let Some(id) = &message && super::chat_media::open_link(s, id, target, tx) { return; }
             if let Some(id) = target.strip_prefix("tot-bot:") {
                 if let Some(page) = super::bot_page(s, id) { s.open(page); }
                 return;
@@ -585,7 +637,7 @@ Atlas
     fn weather_card_preserves_prose_and_regular_code_and_hides_bad_or_partial_json() {
         let content = format!("Forecast before.\n\n```tot-result\n{WEATHER}\n```\n\nForecast after.\n\n```rust\nfn still_code() {{}}\n```\n\n```tot-result\n{{broken private value}}\n```\n\n```tot-result\npartial open value");
         let mut rt = rune::Runtime::new(content, |body, _| {
-            decorated(body, Colors::new(true), "result/fixture/".into(), HashSet::new())
+            decorated(body, Colors::new(true), "result/fixture/".into(), HashSet::new(), None)
                 .render(&MarkdownStyle::neutral(true)).w_full()
         }, (520., 680.), rune::Env::new(true, 1.));
         rt.frame(0.);
@@ -614,7 +666,7 @@ mod performance {
             let key = format!("reply/{i}");
             let build = || {
                 s.builds.set(s.builds.get() + 1);
-                decorated(body, c, key.clone(), HashSet::new())
+                decorated(body, c, key.clone(), HashSet::new(), None)
                     .missing_image(rune_kit::markdown::MissingImage::AltText)
                     .render(&style)
             };
