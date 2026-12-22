@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 - Mini chat now fits a recipient and an annotated screenshot side by side, keeping both remove buttons in reach. The minimized composer leaves space below the header.
 
+- Select Tot chat or a project in the sidebar to open or switch mini chat while the Work area stays expanded.
+
 - Project bots and personas now appear alongside files inside the composer. Each browser annotation keeps its comment beside the screenshot and identifies the matching attachment when sent.
 
 - Finished in the sidebar now shows the most recently completed work first across all projects.

@@ -1367,6 +1367,9 @@ impl State {
         });
     }
     fn open(&mut self, page: Page) {
+        self.open_conversation(page, false);
+    }
+    fn open_conversation(&mut self, page: Page, in_mini_chat: bool) {
         if page == Page::Main && let Some(phone) = &self.phone_host {
             (phone.open)(PhoneDestination::Main);
         }
@@ -1384,7 +1387,12 @@ impl State {
         self.show_personas = false;
         self.show_groups = false;
         self.show_review = false;
-        self.show_companion_pane();
+        if in_mini_chat {
+            self.work_area_state.mini_chat.open = true;
+            self.work_area_state.mini_chat.minimized = false;
+        } else {
+            self.show_companion_pane();
+        }
         self.changes_menu.open = false;
         self.terminals_menu.open = false;
         self.surfaces.close();
