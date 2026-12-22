@@ -7,6 +7,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- Main Tot can read current and archived conversations and worker history across registered projects, and still ask the project bot for missing details or a fresh check.
+
 - Linux and Apple Silicon hosts include five Blood command-line tools. Project workers can batch compatible searches and transformations and use these tools for authorized edits, renames and disk usage reports. Chat labels bgrep and bfd searches and shows empty bgrep results as no matches.
 - Usage history scans skip irrelevant records in large logs while preserving incremental updates.
 

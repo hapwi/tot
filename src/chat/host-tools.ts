@@ -2,6 +2,7 @@ import { readPullRequestTool, readTotPullRequest } from "./pull-request-tools.ts
 import { projectAuthorized } from "../connections.ts";
 import { projectRoutineScope } from "./project-routines.ts";
 import { readRoutinePrSnapshots, routinePrSnapshotsTool } from "./routine-pr-snapshots.ts";
+import { projectThreadsTool, readProjectThreads } from "./project-threads.ts";
 import { projectBoard, projectBoardTool } from "./project-board.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
@@ -23,6 +24,7 @@ import {
 
 export const hostTools: McpTool[] = [
   projectOverviewTool,
+  projectThreadsTool,
   projectPullRequestsTool,
   projectBoardTool,
   readPullRequestTool,
@@ -96,6 +98,12 @@ export async function callHostTool(
       throw new Error("This host operation belongs to a former Tot conversation.");
   };
   assertCurrent();
+  if (name === projectThreadsTool.name) {
+    if (receipt.routineScope || receipt.phase !== "accepted" || !["user", "request"].includes(receipt.kind) ||
+        chat.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+      throw new Error("Project history requires an interactive Main request.");
+    return readProjectThreads(chat, input, assertCurrent);
+  }
   if (name === projectOverviewTool.name) {
     const scope = receipt.routineScope;
     if (

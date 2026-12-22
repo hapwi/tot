@@ -23,7 +23,7 @@ describe("Tot conversation context", () => {
         { completedAt: null },
       ]));
       expect(input).toMatch(/^Host time: .*Z, previous turn ended 1d 1h/);
-      expect(input).toContain("send one read-only tot_act_as check now unless already pending");
+      expect(input).not.toContain("tot_act_as");
       expect(input.endsWith(message.text)).toBe(true);
       expect(message.text).toBe("What was the latest in BBP?");
     } finally {

@@ -106,7 +106,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   const policy = providerInstructions(store);
   assert.match(policy.text, /tot_project_board action delivery/);
   assert.match(policy.text, /Tot carries the verified request for a single named or selected project/);
-  assert.equal(policy.version, 79);
+  assert.equal(policy.version, 80);
   assert.match(policy.text, /Use tot_terminal directly with projectId/);
   assert.match(policy.text, /Own the result even when a worker does the work/);
   assert.match(policy.text, /Report verified outcomes in your own words, without routing receipts/);
@@ -116,7 +116,6 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   assert.match(policy.guides.format, /Presentation choice\. Text first\./);
   assert.match(policy.guides.format, /weather card for sourced current conditions and forecasts, including a quick temperature check/);
   assert.match(policy.guides.format, /one label, optional meaningful artwork, and the value only/);
-  assert.match(policy.text, /Ask the owning project bot via tot_act_as action send for single-project status.*fresh read-only check once per request/);
   assert.match(policy.text, /Label unverified updates as last known/);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
@@ -205,6 +204,7 @@ test("the default chat prompt fits the 7500-byte budget with bundled and install
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
+  assert.match(policy.text, /Read tot_project_threads.*Stop on a miss.*tot_act_as send.*live checks/);
   assert.ok(policy.workflow.enabled);
   assert.match(policy.text, /Match checks to risk.*Keep required checks and acceptance criteria/);
   assert.match(policy.guides.workers, /Project verification.*exercise the affected behavior through its real entry point/);
