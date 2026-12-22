@@ -406,3 +406,30 @@ test("the latest message page follows edits, rollback, and page size", (t) => {
   store.set("message-final:2", { eventAt: "later" } as never);
   assert.equal(projector.messages(1).messages[0]?.response_event_at, "later");
 });
+
+test("Main keeps the confirmed handoff instead of narration, including across history pages", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-quiet-handoff-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const projector = new StateProjector({ store } as never);
+  const threadId = "tot-project-bot:taylor";
+  store.set("work-source:ask", { backend: "tot-t3", environmentId: "env" });
+  store.set("act-as-delivered:project-bot:ask:taylor", { persona: "taylor-0001", threadId, messageId: "send" });
+  const put = (id: string, text: string) => store.put("messages", {
+    id: "tot-chat-message:" + id, role: id === "1" ? "user" : "assistant", text,
+    work_id: "ask", project_id: "__workspace__", created_at: id,
+  });
+  put("1", "Create three icons");
+  put("2", "I’ll have the Taylor project review the current icon and public assets, then create three logo directions.");
+  put("3", "I’ve asked the Taylor project to create three icon directions. The current approved icon will stay in place while you review the options.");
+  assert.equal(projector.messages().messages.length, 3);
+  store.set("tot-handoff-sender:env:" + threadId + ":send", true);
+  assert.equal(projector.latestAssistantReplyId(), null);
+  assert.equal(projector.messages(1).messages[0]?.projectHandoffs?.[0]?.name, "taylor-0001");
+  put("4", "I’ve asked the Taylor project to review it. Which version should we use?");
+  put("5", "I’ve asked the Taylor project to check, but access is blocked.");
+  put("6", "I’ve asked the Taylor project to review it. Three icons are ready.");
+  put("7", "I’ve messaged Taylor.");
+  store.set("message-artifacts:tot-chat-message:7", ["icon"]);
+  assert.deepEqual(projector.messages().messages.map(row => row.created_at), ["1", "4", "5", "6", "7"]);
+});
