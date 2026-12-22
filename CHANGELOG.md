@@ -108,7 +108,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- Ready updates appear beside Settings in the bottom bar. Hover over the update icon to preview release notes. Click to review the update and restart. Tot fetches Latest notes in the background.
+- Ready updates appear beside Settings in the bottom bar. Hover over the update icon to preview release notes with key points in bold. Click to review the update and restart. Tot fetches Latest notes in the background.
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.
 

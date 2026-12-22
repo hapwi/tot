@@ -2828,6 +2828,7 @@ fn settings_visual_fixture() {
                     title: "v1.12.0".into(),
                     date_label: None,
                     notes: Some(self_update::SanitizedNotes {
+                        bold_prefixes: Vec::new(),
                         items: vec!["Settings keep their place during desktop updates.".into()],
                         more: 0, shortened: false,
                     }),

@@ -1657,6 +1657,29 @@ fn update_versions(key: &str, installed: &str, target: Option<&str>, c: &ThemeCo
         }))
 }
 
+// Older release notes have no Markdown lead. Prefer a short heading, then
+// a subject with a clear boundary. Leave ambiguous prose alone.
+fn note_lead(item: &str) -> Option<usize> {
+    if let Some((lead, _)) = item.split_once(". ").or_else(|| item.split_once(": "))
+        && lead.split_whitespace().count() <= 6 && lead.chars().any(char::is_alphabetic)
+    {
+        return Some(lead.len() + 1);
+    }
+    let mut start = 0;
+    for word in item.split(' ').take(7) {
+        if start > 0 && matches!(word, "now" | "can" | "will" | "is" | "are" | "has" | "have"
+            | "show" | "shows" | "appear" | "appears" | "keep" | "keeps" | "use" | "uses"
+            | "fit" | "fits" | "open" | "opens" | "tuck" | "tucks") {
+            return Some(start - 1);
+        }
+        if let Some(lead) = word.strip_suffix(',') {
+            return Some(start + lead.len());
+        }
+        start += word.len() + 1;
+    }
+    None
+}
+
 enum NotesLayout {
     Inset(f32),
     Sidebar { displayed_version: Option<String> },
@@ -1694,12 +1717,11 @@ fn update_notes_panel<S: 'static>(
             if let Some(notes) = &section.notes {
                 let mut list = col().w_full().gap(if sidebar { 6. } else { 7. }).role("list").label(&section.title);
                 let font = if sidebar { META.lh(20.) } else { BODY };
-                for item in &notes.items {
+                for (index, item) in notes.items.iter().enumerate() {
                     let mut line = txt(item, font, if sidebar { c.text.mix(c.secondary, 0.2) } else { c.text });
-                    if sidebar && let Some((lead, _)) = item.split_once(". ")
-                        && lead.split_whitespace().count() <= 6 && lead.chars().any(char::is_alphabetic)
-                    {
-                        line = line.spans(vec![rune::Span::new(0, lead.len() + 1).weight(600.).color(c.text)]);
+                    let authored = notes.bold_prefixes.get(index).copied().filter(|&end| end > 0);
+                    if sidebar && let Some(end) = authored.or_else(|| note_lead(item)) {
+                        line = line.spans(vec![rune::Span::new(0, end).weight(600.).color(c.text)]);
                     }
                     list = list.child(row().w_full().gap(6.).items_start().role("listitem").label(item)
                         .child(txt("•", font, c.secondary).w(10.).a11y_hidden())
@@ -2345,6 +2367,19 @@ mod tests {
     use rune::{Env, Runtime};
 
     #[test]
+    fn update_note_leads_preserve_short_headings_and_subjects() {
+        for (text, expected) in [
+            ("Project chats. Catch up on replies.", Some("Project chats.")),
+            ("GitHub deployments appear as centered activity rows.", Some("GitHub deployments")),
+            ("Chat code blocks, files and reviews use theme colors.", Some("Chat code blocks")),
+            ("Café chats now load faster.", Some("Café chats")),
+            ("Fixed a bug during startup.", None),
+        ] {
+            assert_eq!(note_lead(text).map(|end| &text[..end]), expected);
+        }
+    }
+
+    #[test]
     fn link_review_keeps_the_pairing_secret_hidden_and_cancel_safe_at_compact_width() {
         use crate::desktop_surfaces::tests::spawn_disposable_http;
         use std::{thread, time::Instant};
@@ -2543,6 +2578,7 @@ mod tests {
                 title: "v2.30.2-latest.20261217.131736".into(),
                 date_label: None,
                 notes: Some(SanitizedNotes {
+                    bold_prefixes: Vec::new(),
                     items: vec!["The context window now separates provider usage from visible messages.".into()],
                     more: 0, shortened: false,
                 }),

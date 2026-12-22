@@ -304,6 +304,8 @@ fn version_comparison_and_notes_sanitization() {
         - Strips\u{202E}bidi\u{0007}controls\n\
         ## 0.80.0\n\
         - Older release bullet must not appear\n";
+    let bold = sanitize_release_notes(Some("- **Café   [chats](https://example.com).** Read replies."), None).unwrap();
+    assert_eq!(&bold.items[0][..bold.bold_prefixes[0]], "Café chats.");
     let notes = sanitize_release_notes(Some(raw), Some("0.81.0")).unwrap();
     assert_eq!(notes.more, 0);
     assert_eq!(
@@ -2236,6 +2238,7 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
                     title: "v1.14.1".into(),
                     date_label: None,
                     notes: Some(SanitizedNotes {
+                        bold_prefixes: Vec::new(),
                         items: (1..=12).map(|n| format!("{n}. Project chats keep the latest replies visible while the host reconnects.")).collect(),
                         more: 0,
                         shortened: false,
@@ -3631,6 +3634,7 @@ fn native_settings_and_update_popover_capture_fixture() {
                 sections: vec![NoteSection {
                     title: "v1.14.1".into(), date_label: None,
                     notes: Some(SanitizedNotes {
+                        bold_prefixes: Vec::new(),
                         items: vec!["See installed and available versions at a glance.".into(),
                             "Install a ready update from the sidebar.".into()],
                         more: 0, shortened: false,
@@ -3749,6 +3753,7 @@ fn native_updates_show_latest_preview_without_renaming_stable() {
                     sections: vec![NoteSection {
                         title: label.trim_start_matches('v').into(), date_label: None,
                         notes: Some(SanitizedNotes {
+                            bold_prefixes: Vec::new(),
                             items: vec!["Latest shows the next Stable version and the UTC build time.".into()],
                             more: 0, shortened: false,
                         }),
