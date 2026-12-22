@@ -3,6 +3,8 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Tot skips routine handoff updates and focuses follow-ups on new results. Desktop chat shows Draft on the pull request row instead of repeating it beneath each reply.
+
 ### Added
 
 - Main Tot can read current and archived conversations and worker history across registered projects, and still ask the project bot for missing details or a fresh check.

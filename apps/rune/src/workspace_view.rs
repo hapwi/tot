@@ -3805,7 +3805,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut matches = chat_find::Matches::new(s);
     let mut latest_has_live_work = false;
-    let chat_live_prs = pull_request_links::LiveRefs::for_chat(s);
     let mut participants = Vec::new();
     let mut pr_events = if opening || compact { Vec::new() } else { review::chat_events(s, project) };
     // A verified merge can arrive before the next project refresh. Surface
@@ -3825,6 +3824,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if !merged_events.is_empty() { pr_events.sort_by_key(|(at, _)| *at); }
     }
     // Single-line badges follow the moving column center even while prose waits to rewrap.
+    let draft_rows = pr_events.iter()
+        .filter(|(_, item)| item.state == "draft" && !merged_events.contains(item.url.as_str()))
+        .map(|(_, item)| item.url.as_str()).collect::<Vec<_>>();
+    let chat_live_prs = pull_request_links::LiveRefs::for_chat(s, &draft_rows);
     let pr_row = |item: &review::PullEvent| review::chat_event(
         item, merged_events.contains(item.url.as_str()), resting_column, s.embedded, &c,
     ).self_center();

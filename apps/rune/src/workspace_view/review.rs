@@ -132,7 +132,7 @@ pub(crate) struct PullEvent {
     activity_at: Option<String>,
     #[serde(default)]
     checks_failing: bool,
-    state: String,
+    pub(super) state: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -800,7 +800,8 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
     let description = format!("{status} pull request {name} {number}: {}", item.title);
-    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, [label(&number, LABEL, c.text)], &item.title, false, c)
+    let prefix = if state == "draft" { format!("Draft {number}") } else { number };
+    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, [label(&prefix, LABEL, c.text)], &item.title, false, c)
         .role("link").label(description.clone()).help(description)
         .on_press(move |s: &mut State| {
             if s.embedded {
@@ -1359,23 +1360,31 @@ mod tests {
             "url": format!("https://github.com/me/app/pull/{number}"),
             "createdAt": "2026-12-08T10:00:00Z",
         });
+        s.catalog_loaded = true;
         let mut failed = event(6, "p2", "open");
         failed["checksFailing"] = json!(true);
         failed["activityAt"] = json!("2026-12-08T12:00:00Z");
         s.review.load_for_test(json!({
             "items": [item(4, "needs-review", "App")], "waiting": 1,
+            "chatPullRequests": [{
+                "projectId":"p2", "host":"github.com", "repository":"me/app", "number":5,
+                "url":"https://github.com/me/app/pull/5", "state":"open", "isDraft":true,
+                "observedAt":1_797_600_629_000u64, "checksFailing":false
+            }],
             "pullEvents": [event(1, "p1", "merged"), event(2, "p1", "closed"), event(3, "p2", "open"), event(5, "p2", "draft"), failed],
         }), None);
         s.page = Page::Main;
         s.messages = [("before", "09"), ("after", "11")].map(|(id, hour)| {
             serde_json::from_value(json!({
-                "role": "assistant", "id": id, "text": id,
+                "role": "assistant", "id": id, "text": format!("{id} [PR #5](https://github.com/me/app/pull/5)"),
                 "createdAt": format!("2026-12-08T{hour}:00:00Z"),
             })).unwrap()
         }).into();
         let mut rt = Runtime::new(s, view, (1200., 800.), Env::new(true, 1.));
         settle(&mut rt);
         assert!(find(&rt, "sidebar-review/project").is_some());
+        assert_eq!(rt.elements().iter().filter(|el| el.help.as_deref() == Some("Draft pull request · me/app #5")).count(), 2);
+        assert!(find(&rt, "Draft/https://github.com/me/app/pull/5").is_none());
         let event_y = find(&rt, "chat-review/github.com/me/app#3").unwrap()[1];
         assert!(find(&rt, "entry/before").unwrap()[1] < event_y);
         assert!(event_y < find(&rt, "entry/after").unwrap()[1]);
@@ -1385,7 +1394,7 @@ mod tests {
         for status in ["Opened", "Merged", "Closed", "Draft", "Checks failed"] {
             assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
         }
-        for number in ["#1", "#2", "#3", "#5", "#6"] {
+        for number in ["#1", "#2", "#3", "Draft #5", "#6"] {
             assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(number)));
         }
         rt.update(|s, _| s.page = Page::Project("project".into()));
