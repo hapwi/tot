@@ -192,11 +192,11 @@ function workerShellGuidance(): string {
   if (cachedTools?.path === path) return cachedTools.guidance;
   const directories = path.split(delimiter).filter(isAbsolute);
   const tools = {
-    bgrep: "text search",
-    bfd: "file discovery",
-    bdu: "disk usage summaries",
-    bjq: "simple JSON field extraction",
-    bawk: "whitespace field extraction",
+    bgrep: "text search and selecting files for edits",
+    bfd: "file discovery and selecting rename targets",
+    bdu: "disk usage summaries and reports",
+    bjq: "simple JSON field reads and updates",
+    bawk: "reading and rewriting whitespace-delimited fields",
   };
   const available = Object.entries(tools).filter(([name]) =>
     directories.some((dir) => {
@@ -211,7 +211,7 @@ function workerShellGuidance(): string {
     }),
   );
   const guidance = available.length
-    ? ` For ad hoc read-only shell work, prefer ${available.map(([name, use]) => `${name} for ${use}`).join(", ")}. Use standard tools if unavailable or incompatible. Preserve requested commands and project scripts.`
+    ? ` For ad hoc shell work, prefer ${available.map(([name, use]) => `${name} for ${use}`).join(", ")}. Preserve requested commands, scripts and approvals. Use standard tools when needed. For authorized writes, verify targets and avoid overwrites. Stage transformations separately and validate success and output before replacing originals. Never retry a partial write blindly.`
     : "";
   cachedTools = { path, guidance };
   return guidance;

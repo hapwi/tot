@@ -5,7 +5,7 @@ Candidate: 2.30.2
 
 ### Added
 
-- Project workers prefer available Blood tools for simple read-only shell tasks. Chat labels bgrep and bfd searches and shows empty bgrep results as no matches.
+- Project workers prefer available Blood tools for searches, authorized bulk edits and renames, data transformations and disk usage reports. Chat labels bgrep and bfd searches and shows empty bgrep results as no matches.
 
 - Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
 
