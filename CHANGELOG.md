@@ -106,7 +106,7 @@ Candidate: 2.30.2
 
 ### Changed
 
-- The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. When one review is waiting, hover for the PR number and title or click either count to open it directly.
+- The project sidebar and Pull requests button now show the same subtle count of PRs awaiting review. The sidebar count sits at the right edge when idle and slides aside as work starts. When one review is waiting, hover for the PR number and title or click either count to open it directly.
 
 - Stable and Latest share Download all and Update all. Linked computers wait for the host to restart and reconnect, then install together.
 

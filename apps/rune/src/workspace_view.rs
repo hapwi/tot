@@ -1418,13 +1418,16 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             if selected && !matches!(s.page, Page::Project(_)) {
                 item = rail_selected(item, c);
             }
+            let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
+            let slot_key = format!("sidebar-status/{}", p.id);
+            let status = activity::channel_sidebar_status(p, &s.decisions);
             if let Some(id) = p.project_id.as_deref()
                 && let Some((count, hint)) = s.review.project_summary(id)
             {
                 let page = Page::Project(p.id.clone());
                 let title = p.name.clone();
                 let project_id = id.to_owned();
-                item = item.child(row().key(format!("sidebar-review/{}", p.id))
+                let badge = row().key(format!("sidebar-review/{}", p.id))
                     .h(18.).px(5.).gap(3.).center().radius(6.).fill(c.pill)
                     .role("button").label(&hint).help(&hint).hover_fill(c.hover)
                     .cursor(Cursor::Pointer).focusable(true).press_on_return()
@@ -1433,11 +1436,19 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
                         review::open_project_pulls(s, &project_id, &title, tx);
                     })
                     .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 12., c.secondary))
-                    .child(label(&count.to_string(), BADGE, c.secondary)));
+                    .child(label(&count.to_string(), BADGE, c.secondary));
+                if !p.pinned && unread.is_none() && matches!(status, None | Some("Working")) {
+                    let t = s.review.spinner_space(id, status.is_some());
+                    let mut indicators = row().items_center().child(badge);
+                    if t > 0. {
+                        indicators = indicators.child(row().w(22. * t).h(16.).justify_end()
+                            .clip_rounded(0.).opacity(t)
+                            .child(activity::working_glyph(&s.activity, 12., 16., "Working").key(slot_key)));
+                    }
+                    return item.child(indicators);
+                }
+                item = item.child(badge);
             }
-            let unread = unread_dot(s, &p.id, p.latest_reply_id.as_deref(), c);
-            let slot_key = format!("sidebar-status/{}", p.id);
-            let status = activity::channel_sidebar_status(p, &s.decisions);
             if status.is_some() || p.pinned {
                 item = item.children(unread);
                 if let Some(state) = status {

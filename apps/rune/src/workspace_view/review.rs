@@ -247,6 +247,7 @@ enum Done {
 #[derive(Default)]
 pub(crate) struct Panel {
     queue: Option<Queue>,
+    spinner_slots: HashMap<String, SpinnerSlot>,
     loaded_at: Option<Instant>,
     chat_pr_at: Option<Instant>,
     list_error: Option<String>,
@@ -268,7 +269,54 @@ pub(crate) struct Panel {
     body_open: bool,
 }
 
+// Host updates land without layout animation. Drive just the badge's trailing space
+// from the activity clock so background changes don't animate the whole sidebar.
+struct SpinnerSlot {
+    working: bool,
+    progress: f32,
+    last: f64,
+}
+
+pub(crate) fn tick_badges(s: &mut State, now: f64) -> bool {
+    let animate = s.activity.motion_allowed(s.surfaces.motion_enabled());
+    let mut moving = false;
+    let panel = &mut s.review;
+    for item in panel.queue.iter().flat_map(|q| &q.items).filter(|item| Filter::ToReview.matches(&item.status)) {
+        let id = &item.pr.project_id;
+        let Some(project) = s.catalog.project_bots.iter().find(|p| p.project_id.as_ref() == Some(id)) else { continue };
+        if project.pinned { continue; }
+        let working = activity::channel_sidebar_status(project, &s.decisions) == Some("Working");
+        let target = if working { 1. } else { 0. };
+        let Some(slot) = panel.spinner_slots.get_mut(id) else {
+            panel.spinner_slots.insert(id.clone(), SpinnerSlot { working, progress: target, last: now });
+            continue;
+        };
+        if slot.working != working {
+            slot.working = working;
+            slot.last = now;
+        }
+        if slot.progress != target {
+            let step = ((now - slot.last).max(0.) / 0.24) as f32;
+            slot.progress = if !animate { target } else if working {
+                (slot.progress + step).min(1.)
+            } else {
+                (slot.progress - step).max(0.)
+            };
+            moving = true;
+        }
+        slot.last = now;
+    }
+    panel.spinner_slots.retain(|_, slot| slot.last == now);
+    moving
+}
+
 impl Panel {
+    pub(super) fn spinner_space(&self, id: &str, working: bool) -> f32 {
+        let Some(slot) = self.spinner_slots.get(id) else { return if working { 1. } else { 0. } };
+        let t = slot.progress;
+        t * t * (3. - 2. * t)
+    }
+
     pub(super) fn pending<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a Item> {
         self.queue.iter().flat_map(|queue| &queue.items).filter(move |item| {
             Filter::ToReview.matches(&item.status) && project.is_none_or(|id| id == item.pr.project_id)

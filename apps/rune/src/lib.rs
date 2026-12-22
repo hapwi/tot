@@ -3137,6 +3137,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(d) = orb_wake {
         next_wake = next_wake.min(d);
     }
+    if workspace_view::review::tick_badges(s, now) {
+        changed = true;
+        next_wake = next_wake.min(Duration::from_millis(16));
+    }
     if let Some(d) = activity_wake {
         next_wake = next_wake.min(d);
     }
