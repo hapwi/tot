@@ -7868,7 +7868,11 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
     let mut s = main_activity_fixture();
     s.page = Page::Project("project".into());
     s.rail_hidden = true;
+    s.messages = numbered_replies(0, 2);
+    s.messages[0].text = "I put the pull request in the Work area so you can read the changes next to our conversation. The files are grouped by folder, with the most recent edits at the top.".into();
     let mut rt = Runtime::new(s, view, (1240., 680.), Env::new(true, 1.));
+    for font in APP_FONTS { rt.add_font(*font); }
+    rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
     rt.poll = Some(|s: &mut State, now, tx| s.poll_work_area_reveal(now, tx));
     settle(&mut rt);
     let chat_path = |rt: &Runtime<State>| {
@@ -7878,15 +7882,24 @@ fn project_chat_stays_mounted_through_work_area_toggle() {
         pane.path
     };
     let path = chat_path(&rt);
-    let reply_x = |rt: &Runtime<State>| find(rt, "entry/reply-44").unwrap()[0];
+    let reply = |rt: &Runtime<State>| find(rt, "entry/reply-0").unwrap();
     for _ in 0..2 {
-        let start = reply_x(&rt);
+        let [start, _, _, height] = reply(&rt);
         press(&mut rt, "work-area");
         rt.frame(1. / 60.);
         assert_eq!(chat_path(&rt), path);
-        let moving = reply_x(&rt);
+        assert_eq!(reply(&rt)[3], height, "text rewrapped before the pane moved");
+        let mut frames = Vec::new();
+        for _ in 0..45 {
+            rt.frame(1. / 60.);
+            frames.push(reply(&rt));
+        }
         settle(&mut rt);
-        let end = reply_x(&rt);
-        assert!(start.min(end) < moving && moving < start.max(end), "reply snapped: {start} → {moving} → {end}");
+        let [end, _, _, new_height] = reply(&rt);
+        assert!((height - new_height).abs() > 10., "fixture must wrap to another line");
+        assert!(frames.iter().any(|&[_, _, _, h]| height.min(new_height) < h && h < height.max(new_height)));
+        assert!(frames.iter().any(|&[x, ..]| start.min(end) < x && x < start.max(end)));
+        assert!(frames.iter().all(|&[x, ..]| (start.min(end) - 1. ..=start.max(end) + 1.).contains(&x)),
+            "message jumped outside its travel as the slide settled");
     }
 }

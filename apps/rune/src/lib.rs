@@ -271,6 +271,8 @@ struct State {
     recent: VecDeque<CachedHistory>,
     history_prefetch_remaining: usize,
     history_loaded: bool,
+    transcript_bounds: rune::Live<[f32; 4]>,
+    transcript_width: f32,
     transcript_scroll: std::rc::Rc<std::cell::Cell<Option<TranscriptScroll>>>,
     transcript_row: std::rc::Rc<std::cell::RefCell<Option<(String, f32)>>>,
     transcript_opening: Option<TranscriptOpening>,
@@ -2067,7 +2069,17 @@ impl State {
         if self.work_area_state.is_browser_visible() && !browser_engine::chromium_requested() {
             self.work_area_state.reveal.snap(open)
         } else {
-            self.work_area_state.reveal.poll(open, now, tx)
+            let changed = self.work_area_state.reveal.poll(open, now, tx);
+            // Follow the actual split spring, including reversals. Only invalidate
+            // the layout when the visible width changes by a whole point.
+            if self.work_area_state.reveal.lingering() && self.work_area_state.bench.split() {
+                let width = self.transcript_bounds.get()[2].round();
+                if width != self.transcript_width {
+                    self.transcript_width = width;
+                    return true;
+                }
+            }
+            changed
         }
     }
     fn toggle_work_area(&mut self) {
@@ -3426,6 +3438,8 @@ impl State {
             recent: VecDeque::new(),
             history_prefetch_remaining: 3,
             history_loaded: false,
+            transcript_bounds: rune::Live::new([0.; 4]),
+            transcript_width: 0.,
             transcript_scroll: Default::default(),
             transcript_row: Default::default(),
             transcript_opening: None,

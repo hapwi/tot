@@ -3297,7 +3297,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         column
     };
-    let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     let header_width = header_column;
 
     if !mini
@@ -3586,6 +3585,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
+    // Text wraps at layout time. Size the scroll contents to the drawn stage
+    // instead of wrapping to the destination before the panel has moved.
+    let sliding_split = work_lingering && bench.split() && !bench.dragging && s.transcript_width > 0.;
+    let resting_column = column;
+    let column = if sliding_split {
+        (s.transcript_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX)
+    } else { resting_column };
+    let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     let mut transcript = col()
         .key("transcript")
         .w_full()
@@ -3648,7 +3655,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // opening one lands its rows at full height at once instead of growing them in.
     let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
         .growth(rune::GrowthSpec::default());
-    let sliding_split = work_lingering && bench.split();
+    if sliding_split {
+        // Let growth rows ease to their new heights without springing the
+        // sampled horizontal position a second time.
+        transcript = transcript.w(s.transcript_width).frame_motion(rune::Anim::INSTANT);
+        // A changing growth-stack width defers new line heights until the
+        // resize settles. Center a stable stack and resize just its entries.
+        rows = rows.w(panel_width - 2. * margin).frame_motion(rune::Anim::INSTANT);
+    }
     if (in_worker && !sliding_split) || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
         transcript = transcript.instant_changes();
@@ -4165,14 +4179,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
         let item = item.arrives_whole();
         transcript = transcript.child(if sliding_split {
-            // Growth rows normally snap their contents. Follow the changing column
-            // width too, so right-aligned bubbles travel with the left edge.
-            item.animate_layout()
+            item.frame_motion(rune::Anim::INSTANT)
         } else if mine || message.role == "assistant" {
             item.instant_changes()
-        } else {
-            item
-        });
+        } else { item });
         rendered_entries += 1;
         if main && mine && !message.project_handoffs.is_empty() && let Some(id) = &message.id {
             transcript = transcript.child(project_exchanges(s, message, id, &c).w(column)
@@ -4221,9 +4231,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
     let transcript = scroll.child(transcript);
+    let column = resting_column;
 
     let mut stage = col()
         .key("transcript-stage")
+        .drawn_rect_into(&s.transcript_bounds)
         .w_full()
         .grow(1.)
         .shrink()
