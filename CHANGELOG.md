@@ -110,6 +110,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- Chat pull request cards keep the full number beside the status icon and shorten long titles first. A crossed-out pull request marks a closed PR, and a warning triangle marks failed checks. Hover for the status, project and full title.
+
 - Worker chats show their linked pull requests, including shared PRs. Chat and pending review counts update when Tot sees a change in a PR window or worker thread. Tot listens for live updates on supported GitHub accounts and falls back to polling when a connection is unavailable.
 
 - The Projects header fades in on hover and keeps its neutral highlight while expanded. The chevron turns as the search and add buttons slide into view.

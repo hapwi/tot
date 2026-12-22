@@ -785,20 +785,21 @@ pub(super) fn open_project_pulls(s: &mut State, project_id: &str, title: &str, t
 pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, embedded: bool, c: &Colors) -> El {
     let pr = item.pr.clone();
     let name = item.project_title.clone();
-    let caption = format!("{name} #{}", pr.number);
+    let number = format!("#{}", pr.number);
     let key = item.key.clone();
     let state = if verified_merge { "merged" } else { &item.state };
     let failed = item.checks_failing && matches!(state, "open" | "draft");
     let tone = if failed { c.error } else { crate::work_area_project::view::status_color(state, c) };
     let (status, icon) = match state {
         "merged" => ("Merged", &crate::hugeicons::GIT_MERGE),
-        "closed" => ("Closed", &crate::hugeicons::GIT_PULL_REQUEST),
-        _ if failed => ("Checks failed", &crate::hugeicons::GIT_PULL_REQUEST),
+        "closed" => ("Closed", &icons::PULL_REQUEST_CLOSED),
+        _ if failed => ("Checks failed", &icons::CHECKS_FAILED),
         "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
-    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, status, None, &caption, &item.title, false, c)
-        .role("link").label(format!("{status} pull request {caption}: {}", item.title)).help(&item.title)
+    let description = format!("{status} pull request {name} {number}: {}", item.title);
+    activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, [label(&number, LABEL, c.text)], &item.title, false, c)
+        .role("link").label(description.clone()).help(description)
         .on_press(move |s: &mut State| {
             if s.embedded {
                 s.open_review();
@@ -1365,7 +1366,10 @@ mod tests {
         assert!(find(&rt, "chat-review/github.com/me/app#4").is_none());
         assert!(find(&rt, "entry/after").unwrap()[1] < find(&rt, "chat-review/github.com/me/app#6").unwrap()[1]);
         for status in ["Opened", "Merged", "Closed", "Draft", "Checks failed"] {
-            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
+            assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
+        }
+        for number in ["#1", "#2", "#3", "#5", "#6"] {
+            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(number)));
         }
         rt.update(|s, _| s.page = Page::Project("project".into()));
         settle(&mut rt);

@@ -122,15 +122,13 @@ fn label(t: &str, font: TextStyle, color: Color) -> El {
 }
 
 fn activity_row(key: String, column: f32, embedded: bool, tone: Color, icon: &'static rune::Icon,
-    status: &str, project: Option<El>, caption: &str, detail: &str, open: bool, c: &Colors) -> El {
+    prefix: impl IntoIterator<Item = El>, detail: &str, open: bool, c: &Colors) -> El {
     row().key(key).max_w(column).min_w(0.)
         .min_h(if embedded { 44. } else { 28. }).px(7.).gap(7.).items_center().radius(5.)
         .fill(tone.alpha(0.08)).hover_fill(tone.alpha(0.15)).focus_ring(2., 1.5, tone)
         .cursor(Cursor::Pointer).focusable(true).press_on_return()
         .child(glyph(icon, 14., tone).a11y_hidden())
-        .child(label(status, META, tone))
-        .children(project)
-        .child(label(caption, LABEL, c.text).max_lines(1).max_w((column - 145.).clamp(50., 230.)).min_w(0.).shrink())
+        .children(prefix)
         .child(label(detail, META, c.secondary).max_lines(1).min_w(0.).shrink())
         .child(glyph(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12., c.secondary).a11y_hidden())
 }
