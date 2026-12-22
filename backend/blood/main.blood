@@ -3,29 +3,49 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(port: u16): http.App needs { sql.Db } {
+layer Host(db: u64, port: u16, move instance: str): http.App needs { SQLite, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
         b.add(.Get, "/api/instruction-history", 3u32)?
         b.add(.Get, "/api/host-update-boundary", 4u32)?
+        b.add(.Get, "/api/machines", 5u32)?
+        b.add(.Get, "/api/device-access", 6u32)?
+        b.add(.Post, "/api/machines/invite", 7u32)?
+        b.add(.Post, "/api/machines/revoke", 8u32)?
+        b.add(.Post, "/pairing/exchange", 9u32)?
+        b.add(.Post, "/pairing/revoke", 10u32)?
+        b.add(.Get, "/api/profile/name", 11u32)?
+        b.add(.Post, "/api/profile/name", 12u32)?
+        b.add(.Post, "/api/memory/fact", 13u32)?
+        b.add(.Get, "/api/memory/facts", 14u32)?
+        b.add(.Post, "/api/memory/forget", 15u32)?
+        b.add(.Post, "/api/memory/journal/forget", 16u32)?
+        b.add(.Get, "/api/memory/export", 17u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
-        // Until pairing is ported, only serve the local development origin.
-        let local = req.header("Origin") == .Some("http://127.0.0.1:$port")
-        if req.header("Host") != .Some("127.0.0.1:$port") || (req.header("Origin").is_some() && !local) ||
-           (req.method() == .Post && (!local || req.header("X-Tot-Request") != .Some("1"))) ||
-           req.header("X-Forwarded-Host").is_some() ||
-           req.header("Forwarded") != .None || req.header("X-Forwarded-For") != .None {
-            return http.Response.status(403)
-        }
+        if req.header("Host") != .Some("127.0.0.1:$port") { return http.Response.status(403) }
+        let endpoint = "http://127.0.0.1:$port"
+        let now = std.sys.Clock.wall().ns / 1000000
         let response = try {
+            let decision = transaction(db, false, |mut tx: Tx| -> Option<http.Response> {
+                guard(tx, req, endpoint, instance, now)?
+            })?
+            if decision is .Some(rejection) { return rejection.with_header("Cache-Control", "no-store") }
             match req.route_id() {
-                1u32 | 2u32 => stash(req)?,
-                3u32 => sql.tx(|mut tx: sql.Tx| -> http.Response { history(tx)? })?,
-                4u32 => sql.tx(|mut tx: sql.Tx| -> http.Response { boundary(tx)? })?,
+                1u32 | 2u32 => stash(db, req)?,
+                3u32 => transaction(db, false, |mut tx: Tx| -> http.Response { history(tx)? })?,
+                4u32 => transaction(db, false, |mut tx: Tx| -> http.Response { boundary(tx)? })?,
+                5u32 => transaction(db, false, |mut tx: Tx| -> http.Response { identity(tx, req)? })?,
+                6u32 => http.Response.json(200, Access { requires_pairing: false, paired: false }),
+                7u32 | 8u32 | 9u32 => transaction(db, true, |mut tx: Tx| -> http.Response {
+                    manage(tx, req, endpoint, instance, now)?
+                })?,
+                11u32 | 12u32 | 13u32 | 14u32 | 15u32 | 16u32 | 17u32 => transaction(db, req.method() == .Post, |mut tx: Tx| -> http.Response {
+                    memory_request(tx, req)?
+                })?,
                 _ => http.Response.status(404),
             }
         } catch {
@@ -36,15 +56,26 @@ layer Host(port: u16): http.App needs { sql.Db } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, SQLite } {
         try {
-            provide { sql.sqlite.Open("tot-dev.sqlite", .{}) } {
-                sql.exec_script(SCHEMA)?
-                let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            let db = SQLite.open(c"tot-dev.sqlite")
+            if db == 0 { return 1u8 }
+            defer { let _ = SQLite.close(db) }
+            {
+                initialize(db)?
+                let instance = transaction(db, true, |mut tx: Tx| -> str {
+                    let stored = setting(tx, "pairing:instanceId", "null")?
+                    if stored != "null" { return std.json.decode<str>(stored)? }
+                    let id = std.Uuid.v4()?.text()
+                    save_setting(tx, "pairing:instanceId", std.json.encode(id))?
+                    id
+                })?
+                let requested = std.num.parse_u16(std.sys.Env.var("TOT_BLOOD_PORT") ?? "0")?
+                let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
-                provide { Host(port) } {
+                provide { Host(db, port, move instance) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 25165824 } }
                     http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
                     0u8

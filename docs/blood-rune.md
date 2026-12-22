@@ -13,15 +13,17 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Behavior | Existing host | Blood development host |
 | --- | --- | --- |
 | HTTP | Node in src/server.ts | Blood http.App on an ephemeral loopback port |
-| Stored settings | Node SQLite, settings(key, value) | Blood sql.sqlite, same key and JSON layout in a disposable file |
+| Stored settings | Node SQLite, settings(key, value) | System SQLite through a small C binding, with host tables, FTS5 search, triggers and indexes |
 | GET and POST /api/prompt-stash | PromptStash | Transactional merge, revision reads, 20 entries and 400 remembered deletions |
 | GET /api/instruction-history | Stored instruction history | Same empty and populated responses |
 | GET /api/host-update-boundary | hostUpdateBoundaryView | Same session projection, excluding message content |
+| Identity and local pairing | Pairing, browser and device approvals | Host identity, local access, one-use invitations, bearer permissions and revocation |
+| Profile and memory settings | Owner name, facts, review, history, export | Name, corrections, suggestions, scoped lists, paging, forget operations and text export |
 | All other routes and execution | Existing host and bundled server | Unimplemented |
 
 ### Reproduce the comparison
 
-Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the repository's Node version. From the repository root run
+Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the repository's Node version. The build requires SQLite development headers and a library with FTS5 and JSON support. The bundled Blood SQLite implementation could not open the full host fixture, so the host links system SQLite. From the repository root run
 
 ```sh
 cd backend/blood
@@ -29,13 +31,13 @@ blood build -o ./tot
 node compare.mjs ./tot
 ```
 
-The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, imports a saved setting, restarts the process, and compares the final stored JSON including deletion history. It does not launch the desktop or measure performance.
+The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, opens a full database backup from a fresh TypeScript store, restarts the process, and compares the final stored JSON including deletion history. It also checks local pairing, revocation, memory views, redaction, profile corrections and export. It does not launch the desktop or measure performance.
 
-For manual development, run the binary from a disposable directory. It prints the local origin, creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. There is no device authentication, and other local processes can access the listener. Do not expose it remotely or use a live database.
+For manual development, run the binary from a disposable directory. It prints the local origin (set TOT_BLOOD_PORT for a stable loopback port), creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. Local processes are trusted. Bearer grants are scoped to the exact loopback endpoint and instance. Invitations expire after five minutes or at shutdown. Remote origins and forwarding headers are refused. Do not expose it remotely or use a live database.
 
 ## Remaining migration
 
-1. Match host identity, pairing, device scopes and authenticated transports before connecting clients. [Blood's maintainers](https://github.com/anomalyco/blood#readme) warn against production use of its pre-alpha TLS and cryptography.
+1. Complete remote device pairing, browser cookies, private networking and authenticated transports before connecting clients. [Blood's maintainers](https://github.com/anomalyco/blood#readme) warn against production use of its pre-alpha TLS and cryptography.
 2. Port the remaining database schema and migrations, event streams, history, attachments and recovery. Exercise upgrades and rollback on disposable copies. Test non-ASCII tie ordering because Blood compares bytes where TypeScript uses localeCompare. The revision query currently expects canonical decimal text.
 3. Port chat, providers, project execution, Orchestrator V2, worktrees, terminals, background jobs and host integrations. Preserve exact external environment, thread and run references. Verify cancellation and recovery across a host restart.
 4. Compare the complete API with the Rune and mobile clients, including Host mode after window close. Measure startup, resident memory and latency under identical workloads before changing packaging or removing Node.

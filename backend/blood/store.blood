@@ -1,12 +1,112 @@
 namespace tot
 
-// Match Store.get/set for ordinary host settings. Worker wakes use a different table.
-const SCHEMA: str = "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-
-fn setting(tx: sql.Tx, key: str, fallback: str) -> str needs { sql.Db } fails { sql.Error } {
-    tx.scalar_opt<str>(sql"SELECT value FROM settings WHERE key=$key")? ?? fallback.clone()
+// The loopback HTTP reactor calls handlers synchronously on one SQLite connection.
+shareable extern service SQLite {
+    fn open(path: std.ffi.CStr) -> u64 = "tot_open";
+    fn close(db: u64) -> i32 = "sqlite3_close";
+    fn exec(db: u64, sql: std.ffi.CStr) -> i32 = "tot_exec";
+    fn prepare(db: u64, sql: [u8]) -> u64 = "tot_prepare";
+    fn bind(stmt: u64, index: i32, value: [u8]) -> i32 = "tot_bind";
+    fn count(stmt: u64) -> i32 = "sqlite3_bind_parameter_count";
+    fn step(stmt: u64) -> i32 = "sqlite3_step";
+    fn size(stmt: u64, column: i32) -> i32 = "sqlite3_column_bytes";
+    fn copy(stmt: u64, column: i32, mut buf_out: [u8]) -> i32 = "tot_copy";
+    fn finish(stmt: u64) -> i32 = "sqlite3_finalize";
 }
 
-fn save_setting(tx: sql.Tx, key: str, value: str) needs { sql.Db } fails { sql.Error } {
-    let _ = tx.exec(sql"INSERT INTO settings(key,value) VALUES($key,$value) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value")?
+struct Tx { db: u64 }
+struct DbError { code: i32 }
+
+fn check_db(code: i32) fails { DbError } {
+    if code != 0 { fail DbError { code } }
+}
+
+fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails E) -> T
+    needs { SQLite } fails { DbError, E } {
+    let tx = Tx { db }
+    check_db(SQLite.exec(db, if write { c"BEGIN IMMEDIATE" } else { c"BEGIN" }))?
+    let committed = false
+    defer { if !committed { let _ = SQLite.exec(db, c"ROLLBACK") } }
+    let out = body(mut tx)?
+    check_db(SQLite.exec(db, c"COMMIT"))?
+    committed = true
+    out
+}
+
+fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
+    check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON"))?
+    check_db(SQLite.exec(db, c"CREATE TEMP TABLE invitations(hash TEXT PRIMARY KEY, expires INTEGER, grant_json TEXT NOT NULL)"))?
+    transaction(db, true, |mut tx: Tx| -> () {
+        provide { std.mem.Arena } {
+            check_db(SQLite.exec(tx.db, std.ffi.CStr.from_str(SCHEMA)?))?
+        }
+        if first(tx, "SELECT name FROM pragma_table_info('knowledge') WHERE name='details'", [], "")? == "" {
+            check_db(SQLite.exec(tx.db, c"ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"))?
+        }
+        check_db(SQLite.exec(tx.db, c"INSERT OR IGNORE INTO worker_wakes(key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*'; DELETE FROM settings WHERE key GLOB 'worker-wake:*'"))?
+    })?
+}
+
+fn prepare(tx: Tx, query: str) -> u64 needs { SQLite } fails { DbError } {
+    let stmt = SQLite.prepare(tx.db, std.bytes.of_str(query))
+    if stmt == 0 { fail DbError { code: 1 } }
+    stmt
+}
+
+fn column(stmt: u64, index: i32) -> str needs { SQLite } fails { DbError } {
+    let size = SQLite.size(stmt, index)
+    if size < 0 { fail DbError { code: 1 } }
+    let bytes = Vec.filled<u8>(size.to_u64(), 0u8)
+    check_db(SQLite.copy(stmt, index, mut bytes))?
+    try { bytes.to_str()? } catch { _ => fail DbError { code: 20 } }
+}
+
+fn setting(tx: Tx, key: str, fallback: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx, if key.starts_with("worker-wake:") {
+        "SELECT value FROM worker_wakes WHERE key=?"
+    } else { "SELECT value FROM settings WHERE key=?" }, key, fallback)?
+}
+
+fn scalar(tx: Tx, query: str, key: str, fallback: str) -> str needs { SQLite } fails { DbError } {
+    first(tx, query, [key.clone()], fallback)?
+}
+
+fn save_setting(tx: Tx, key: str, value: str) needs { SQLite } fails { DbError } {
+    let table = if key.starts_with("worker-wake:") { "worker_wakes" } else { "settings" }
+    run_sql(tx, "INSERT INTO $table(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value", [key.clone(), value.clone()])?
+}
+
+// Bind all arguments as text. JSON and numeric conversions belong in the SQL expression.
+fn statement(tx: Tx, query: str, args: [str]) -> u64 needs { SQLite } fails { DbError } {
+    let stmt = prepare(tx, query)?
+    let bound = false
+    defer { if !bound { let _ = SQLite.finish(stmt) } }
+    if SQLite.count(stmt).to_u64() != args.len { fail DbError { code: 25 } }
+    for i in 0..args.len {
+        check_db(SQLite.bind(stmt, (i + 1).to_i32(), std.bytes.of_str(args[i])))?
+    }
+    bound = true
+    stmt
+}
+
+fn run_sql(tx: Tx, query: str, args: [str]) needs { SQLite } fails { DbError } {
+    let stmt = statement(tx, query, args)?
+    defer { let _ = SQLite.finish(stmt) }
+    let code = SQLite.step(stmt)
+    if code != 101 { fail DbError { code } }
+}
+
+fn next_row(stmt: u64) -> bool needs { SQLite } fails { DbError } {
+    match SQLite.step(stmt) {
+        100 => true,
+        101 => false,
+        code => fail DbError { code }
+    }
+}
+
+fn first(tx: Tx, query: str, args: [str], fallback: str) -> str needs { SQLite } fails { DbError } {
+    let stmt = statement(tx, query, args)?
+    defer { let _ = SQLite.finish(stmt) }
+    if next_row(stmt)? { return column(stmt, 0)? }
+    fallback.clone()
 }

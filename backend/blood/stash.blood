@@ -11,13 +11,13 @@ struct Snapshot { revision: i64, entries: Vec<std.json.Value> }
 @derive(std.Json)
 struct Stash { revision: i64, entries: Vec<std.json.Value>, removed: Vec<str> }
 
-fn read_stash(tx: sql.Tx) -> Stash needs { sql.Db } fails { sql.Error, std.json.Bad } {
+fn read_stash(tx: Tx) -> Stash needs { SQLite } fails { DbError, std.json.Bad } {
     std.json.decode<Stash>(setting(tx, "prompt-stash", EMPTY)?)?
 }
 
-fn stash(req: http.Request) -> http.Response needs { sql.Db } fails { sql.Error, std.json.Bad } {
-    if req.method() == .Post { return update_stash(req.body_bytes())? }
-    let state = sql.tx(|mut tx: sql.Tx| -> Stash { read_stash(tx)? })?
+fn stash(db: u64, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.method() == .Post { return update_stash(db, req.body_bytes())? }
+    let state = transaction(db, false, |mut tx: Tx| -> Stash { read_stash(tx)? })?
     let query = std.bytes.to_str(req.query()) ?? ""
     let known = http.Form.get_cloned(http.Form.parse(query), "revision")
     let Stash { revision, entries, removed: _ } = move state
@@ -81,7 +81,7 @@ fn parse_change(root: std.json.DocNode) -> Result<Change, str> {
     .Ok(Change { put, remove })
 }
 
-fn update_stash(body: [u8]) -> http.Response needs { sql.Db } fails { sql.Error, std.json.Bad } {
+fn update_stash(db: u64, body: [u8]) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let doc = try { std.json.Doc.parse_bytes(body)? } catch {
         _ => return http.Response.json(400, Failure { error: "Invalid JSON." })
     }
@@ -89,7 +89,7 @@ fn update_stash(body: [u8]) -> http.Response needs { sql.Db } fails { sql.Error,
         .Ok(value) => value,
         .Err(error) => return http.Response.json(400, Failure { error })
     }
-    let revision = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+    let revision = transaction(db, true, |mut tx: Tx| -> i64 {
         let state = read_stash(tx)?
         let before = std.json.encode(state)
         merge_change(mut state, change)

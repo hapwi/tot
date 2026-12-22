@@ -1,10 +1,10 @@
 namespace tot
 
-fn stored_json(tx: sql.Tx, key: str) -> std.json.Value needs { sql.Db } fails { sql.Error, std.json.Bad } {
+fn stored_json(tx: Tx, key: str) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
     std.json.decode<std.json.Value>(setting(tx, key, "null")?)?
 }
 
-fn history(tx: sql.Tx) -> http.Response needs { sql.Db } fails { sql.Error, std.json.Bad } {
+fn history(tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let value = stored_json(tx, "instruction-history")?
     let response = std.json.object()
     if value is .Null {
@@ -16,7 +16,7 @@ fn history(tx: sql.Tx) -> http.Response needs { sql.Db } fails { sql.Error, std.
 }
 
 // Expose only the fields the installer uses, never the full conversation.
-fn boundary(tx: sql.Tx) -> http.Response needs { sql.Db } fails { sql.Error, std.json.Bad } {
+fn boundary(tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let current = stored_json(tx, "chat-current-session")?
     let coordinator = std.json.object()
     coordinator.push("backend", stored_json(tx, "coordinator-backend")?)
@@ -39,4 +39,28 @@ fn boundary(tx: sql.Tx) -> http.Response needs { sql.Db } fails { sql.Error, std
     response.push("instanceId", stored_json(tx, "pairing:instanceId")?)
     response.push("coordinator", std.json.ObjectBuilder.finish(move coordinator))
     http.Response.json(200, std.json.ObjectBuilder.finish(move response))
+}
+
+@derive(std.Json)
+struct Access {
+    @std.Json(rename: "requiresPairing") requires_pairing: bool,
+    paired: bool
+}
+
+fn identity(tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    if http.Form.get_cloned(query, "identity") != .Some("1") { return http.Response.status(501) }
+    let chat = stored_json(tx, "chat-t3-runtime")?
+    let previous = stored_json(tx, "tot-project-import-source")?
+    let host = std.json.object()
+    host.push("version", std.json.Value.Str { value: "0.1.0-dev" })
+    host.push("sourceCommit", std.json.Value.Null)
+    let result = std.json.object()
+    result.push("instanceId", stored_json(tx, "pairing:instanceId")?)
+    result.push("chatEnvironmentId", chat.get("environmentId") ?? std.json.Value.Null)
+    result.push("workerEnvironmentId", std.json.Value.Null)
+    result.push("previousWorkerEnvironmentId", previous.get("environmentId") ?? std.json.Value.Null)
+    result.push("projectExecution", std.json.Value.Null)
+    result.push("host", std.json.ObjectBuilder.finish(move host))
+    http.Response.json(200, std.json.ObjectBuilder.finish(move result))
 }

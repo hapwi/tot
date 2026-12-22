@@ -1,0 +1,113 @@
+namespace tot
+
+fn forget_note(tx: Tx, node: std.json.DocNode) -> http.Response needs { SQLite } fails { DbError } {
+    let id = field(node, "id")
+    if id == "" { return denied(400, "Choose a note to remove.") }
+    let scope = scalar(tx, "SELECT scope FROM memory_journal WHERE id=?", id, "")?
+    if scope == "" { return http.Response.json(200, Removed { removed: false }) }
+    if !authorized(tx, scope)? { return denied(400, NOT_ALLOWED) }
+    run_sql(tx, "DELETE FROM memory_search WHERE scope=? AND kind='journal' AND entity=?", [scope.clone(), id.clone()])?
+    run_sql(tx, "DELETE FROM memory_journal WHERE id=?", [id.clone()])?
+    http.Response.json(200, Removed { removed: true })
+}
+
+fn forget_knowledge(tx: Tx, scope: str, key: str, now: str) needs { SQLite } fails { DbError } {
+    let stmt = statement(tx, r#"SELECT text, details FROM knowledge WHERE project_id=? AND json_valid(details)
+        AND EXISTS (SELECT 1 FROM json_each(details,'$.corrections') WHERE key=?)"#, [scope.clone(), key.clone()])?
+    defer { let _ = SQLite.finish(stmt) }
+    if !next_row(stmt)? { return }
+    let note = column(stmt, 0)?
+    let details = column(stmt, 1)?
+    let id = digest("${units(scope)}:$scope${units(note)}:$note${units(details)}:$details")
+    run_sql(tx, "INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)", [id.clone(), scope.clone(), note.clone(), details.clone(), now.clone()])?
+    run_sql(tx, "DELETE FROM knowledge_history WHERE rowid IN (SELECT rowid FROM knowledge_history WHERE scope=? ORDER BY recorded_at DESC,rowid DESC LIMIT -1 OFFSET 50)", [scope.clone()])?
+    // Resolve the JSON path through json_each. Keys may contain literal dots.
+    run_sql(tx, r#"UPDATE knowledge SET details=json_remove(details,
+        (SELECT fullkey FROM json_each(details,'$.corrections') WHERE key=?)),updated_at=? WHERE project_id=?"#, [key.clone(), now.clone(), scope.clone()])?
+}
+
+fn forget(tx: Tx, scope: str, requested: str) -> http.Response needs { SQLite } fails { DbError } {
+    if !authorized(tx, scope)? { return denied(400, NOT_ALLOWED) }
+    let key = first(tx, "SELECT key FROM memory_aliases WHERE scope=? AND alias=?", [scope.clone(), requested.clone()], requested)?
+    let previous = first(tx, "SELECT json_quote(value) FROM memory_facts WHERE scope=? AND key=?", [scope.clone(), key.clone()], "")?
+    if previous == "" { return http.Response.json(200, Forgotten { forgotten: false }) }
+    let now = first(tx, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], "")?
+    save_setting(tx, "memory-forgotten:$scope:$key", previous)?
+    let aliases = statement(tx, "SELECT alias FROM memory_aliases WHERE scope=? AND key=?", [scope.clone(), key.clone()])?
+    defer { let _ = SQLite.finish(aliases) }
+    while next_row(aliases)? {
+        let alias = column(aliases, 0)?
+        save_setting(tx, "memory-forgotten:$scope:$alias", previous)?
+    }
+    record_revision(tx, scope, key, now)?
+    let notes = "SELECT id FROM memory_journal WHERE scope=?1 AND text IN (SELECT value FROM memory_revisions WHERE scope=?1 AND key=?2)"
+    run_sql(tx, "DELETE FROM memory_search WHERE scope=?1 AND ((kind='journal' AND entity IN ($notes)) OR (kind='fact' AND entity=?2))", [scope.clone(), key.clone()])?
+    run_sql(tx, "DELETE FROM memory_journal WHERE id IN ($notes)", [scope.clone(), key.clone()])?
+    run_sql(tx, "DELETE FROM memory_proposals WHERE scope=? AND key=?", [scope.clone(), key.clone()])?
+    run_sql(tx, "DELETE FROM memory_facts WHERE scope=? AND key=?", [scope.clone(), key.clone()])?
+    forget_knowledge(tx, scope, key, now)?
+    http.Response.json(200, Forgotten { forgotten: true })
+}
+
+@derive(std.Json)
+struct Changed { saved: bool }
+
+fn change_memory(tx: Tx, node: std.json.DocNode, secrets: regex.Matcher) -> http.Response
+    needs { SQLite } fails { DbError, regex.Refused, std.json.Bad } {
+    let scope = field(node, "projectId")
+    let key = field(node, "key")
+    let action = field(node, "action")
+    if scope == "" || key == "" { return denied(400, "Choose a memory to change.") }
+    if !authorized(tx, scope)? { return denied(400, NOT_ALLOWED) }
+    let category = first(tx, "SELECT category FROM memory_facts WHERE scope=? AND key=?", [scope.clone(), key.clone()], "")?
+    if category == "" { return denied(400, "This memory has been removed.") }
+    let now = first(tx, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], "")?
+    if action == "accept" || action == "dismiss" {
+        let id = field(node, "id")
+        let proposal = first(tx, r#"SELECT json_object('projectId',p.scope,'key',p.key,'value',p.value)
+            FROM memory_proposals p JOIN memory_facts f USING(scope,key) WHERE p.scope=? AND p.key=? AND p.id=?
+            AND p.dismissed=0 AND p.previous_value=f.value AND f.status IN ('open','current')"#, [scope.clone(), key.clone(), id.clone()], "")?
+        if proposal == "" { return denied(400, "This suggestion has changed. Refresh Memory.") }
+        if action == "dismiss" {
+            run_sql(tx, "UPDATE memory_proposals SET dismissed=1 WHERE id=?", [id.clone()])?
+        } else {
+            let source = scalar(tx, "SELECT source FROM memory_proposals WHERE id=?", id, "")?
+            if regex.is_match(secrets, source) { return denied(400, INVALID_FACT) }
+            let input = std.json.Doc.parse(proposal)?
+            let response = correction(tx, input.root(), false, secrets)?
+            if response.status != 200 { return response }
+            run_sql(tx, r#"UPDATE memory_facts SET source=json_set(?,'$.confirmedAt',?) WHERE scope=? AND key=?"#, [source.clone(), now.clone(), scope.clone(), key.clone()])?
+        }
+        return http.Response.json(200, Changed { saved: true })
+    }
+    let status = field(node, "status")
+    let date = field(node, "date")
+    let old = field(node, "previousValue")
+    if first(tx, "SELECT 'ok' FROM memory_facts WHERE scope=? AND key=? AND status=? AND updated_at=? AND value=?",
+        [scope.clone(), key.clone(), status.clone(), date.clone(), old.clone()], "")? != "ok" {
+        return denied(400, "This memory has changed. Refresh Memory.")
+    }
+    if action == "forget" { return forget(tx, scope, key)? }
+    if action == "edit" {
+        let input = first(tx, "SELECT json_object('projectId',?,'key',?,'value',?)", [scope.clone(), key.clone(), field(node, "value")], "")?
+        let doc = std.json.Doc.parse(input)?
+        return correction(tx, doc.root(), false, secrets)?
+    }
+    if action == "confirm" {
+        run_sql(tx, r#"UPDATE memory_facts SET source=json_set(source,'$.confirmedAt',?1),corrected=1,updated_at=?1 WHERE scope=?2 AND key=?3"#, [now.clone(), scope.clone(), key.clone()])?
+    } else {
+        if action == "complete" && (category != "commitment" || status != "open") { return denied(400, "Choose an open commitment.") }
+        let next_status = match action {
+            "complete" => "completed",
+            "archive" => "archived",
+            "restore" => if category == "commitment" { "open" } else { "current" },
+            _ => return denied(400, "Unknown memory action.")
+        }
+        run_sql(tx, r#"UPDATE memory_facts SET status=?,source=json_set(source,'$.recordedAt',coalesce(json_extract(source,'$.recordedAt'),updated_at)),
+            corrected=1,updated_at=? WHERE scope=? AND key=?"#, [next_status.clone(), now.clone(), scope.clone(), key.clone()])?
+        if action == "restore" && category == "commitment" {
+            run_sql(tx, r#"UPDATE memory_facts SET source=json_remove(source,'$.workId') WHERE scope=? AND key=?"#, [scope.clone(), key.clone()])?
+        }
+    }
+    http.Response.json(200, Changed { saved: true })
+}

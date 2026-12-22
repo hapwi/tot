@@ -1,0 +1,110 @@
+namespace tot
+
+const WORKSPACE: str = "__workspace__"
+const NOT_ALLOWED: str = "This project is not in the authorized T3 inventory."
+const INVALID_FACT: str = "Use a stable key and a relevant, non-secret durable fact."
+const SECRET_PATTERN: str = r###"(?i)(?:\b(?:sk-|github_pat_|gh[pousr]_|xox[baprs]-)[\w-]{8,}|\bBearer\s+[\w./-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:password|secret|token|api[_ -]?key|access[_ -]?token|credential)["']?\s*[:=]\s*["']?\S+|https?://[^\s/]+:[^\s/]+@)"###
+const CHATTER: str = r#"(?i)^(?:hi|hey|hello|thanks|i (?:am|feel|'m feeling) (?:sad|angry|tired|happy|frustrated))\b"#
+
+@derive(std.Json)
+struct Name { name: Option<str> }
+@derive(std.Json)
+struct Saved { saved: bool, key: str }
+@derive(std.Json)
+struct Unchanged { saved: bool, reason: str }
+@derive(std.Json)
+struct Removed { removed: bool }
+@derive(std.Json)
+struct Forgotten { forgotten: bool }
+
+fn authorized(tx: Tx, scope: str) -> bool needs { SQLite } fails { DbError } {
+    scope == WORKSPACE || scalar(tx, r#"SELECT 'yes' FROM settings, json_each(settings.value,'$.projects') p
+        WHERE settings.key='discovery' AND json_extract(p.value,'$.id')=?"#, scope, "")? == "yes"
+}
+
+fn owner(tx: Tx, secrets: regex.Matcher) -> http.Response needs { SQLite } fails { DbError } {
+    let raw = scalar(tx, r#"SELECT value FROM memory_facts WHERE scope=? AND category='profile' AND status='current'
+        AND key IN ('owner.name','user.name','profile.name','owner.preferred-name','user.preferred-name','profile.preferred-name')
+        ORDER BY key LIKE '%.preferred-name' DESC, corrected DESC, updated_at DESC LIMIT 1"#, WORKSPACE, "")?
+    if raw == "" || regex.is_match(secrets, raw) { return http.Response.json(200, Name { name: .None }) }
+    let name = scalar(tx, "SELECT substr(?,1,120)", std.text.trim(raw), "")?
+    http.Response.json(200, Name { name: .Some(name) })
+}
+
+fn record_revision(tx: Tx, scope: str, key: str, now: str) needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"INSERT INTO memory_revisions(scope,key,category,value,status,source,corrected,recorded_at)
+        SELECT scope,key,category,value,status,source,corrected,? FROM memory_facts WHERE scope=? AND key=?"#, [now.clone(), scope.clone(), key.clone()])?
+}
+
+fn correction(tx: Tx, node: std.json.DocNode, profile: bool, secrets: regex.Matcher) -> http.Response
+    needs { SQLite } fails { DbError, regex.Refused } {
+    let scope = if profile || node.get("projectId").is_none() { WORKSPACE } else { field(node, "projectId") }
+    if !authorized(tx, scope)? { return denied(400, NOT_ALLOWED) }
+    let requested = if profile { "owner.name" } else { field(node, "key") }
+    let raw = if profile { std.text.trim(field(node, "name")) } else { field(node, "value") }
+    let value = std.text.trim(raw)
+    if profile && (value == "" || units(value) > 80 || value.contains("\n") || value.contains("\r")) {
+        return denied(400, "Enter the name Tot should call you.")
+    }
+    let key_pattern = regex.Matcher.compile("^[a-z0-9][a-z0-9.-]{0,99}$", .{})?
+    let chatter = regex.Matcher.compile(CHATTER, .{})?
+    if !regex.is_match(key_pattern, requested) || value == "" || units(raw) > 3000 ||
+       regex.is_match(secrets, raw) || regex.is_match(chatter, raw) { return denied(400, INVALID_FACT) }
+    let key = first(tx, "SELECT key FROM memory_aliases WHERE scope=? AND alias=?", [scope.clone(), requested.clone()], requested)?
+    let category = if profile { "profile" } else if node.get("category").is_some() { field(node, "category") }
+        else { first(tx, "SELECT category FROM memory_facts WHERE scope=? AND key=?", [scope.clone(), key.clone()], "")? }
+    if category != "profile" && category != "preference" && category != "project" && category != "decision" && category != "commitment" {
+        return denied(400, INVALID_FACT)
+    }
+    let status = "current"
+    if category == "commitment" {
+        status = if node.get("status").is_some() { field(node, "status") }
+            else { first(tx, "SELECT status FROM memory_facts WHERE scope=? AND key=?", [scope.clone(), key.clone()], "open")? }
+        if status != "open" && status != "current" && status != "completed" && status != "cancelled" {
+            return denied(400, "Unknown memory status.")
+        }
+    }
+    let now = first(tx, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], "")?
+    let reference = if profile { "settings:general" } else { "settings:memory" }
+    let source = first(tx, r#"SELECT json_object('kind','correction','reference',?,'recordedAt',?)"#, [reference.clone(), now.clone()], "")?
+    if category == "commitment" {
+        let work = first(tx, r#"SELECT coalesce(json_extract(source,'$.workId'),'') FROM memory_facts WHERE scope=? AND key=?"#, [scope.clone(), key.clone()], "")?
+        if work != "" { source = first(tx, r#"SELECT json_set(?,'$.workId',?)"#, [source.clone(), work.clone()], "")? }
+    }
+    if regex.is_match(secrets, source) { return denied(400, "Memory needs a non-secret source reference.") }
+    for candidate in [requested.clone(), key.clone()] {
+        let marker = "memory-forgotten:$scope:$candidate"
+        if setting(tx, marker, "null")? != "null" { save_setting(tx, marker, "null")? }
+    }
+    let same = first(tx, "SELECT 'yes' FROM memory_facts WHERE scope=? AND key=? AND category=? AND value=? AND status=? AND corrected=1",
+        [scope.clone(), key.clone(), category.clone(), value.clone(), status.clone()], "")?
+    if same != "yes" {
+        record_revision(tx, scope, key, now)?
+        run_sql(tx, r#"INSERT INTO memory_facts(scope,key,category,value,status,source,corrected,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(scope,key) DO UPDATE SET category=excluded.category,value=excluded.value,
+            status=excluded.status,source=excluded.source,corrected=1,updated_at=excluded.updated_at"#,
+            [scope.clone(), key.clone(), category.clone(), value.clone(), status.clone(), source.clone(), now.clone(), now.clone()])?
+        run_sql(tx, "DELETE FROM memory_proposals WHERE scope=? AND key=?", [scope.clone(), key.clone()])?
+    }
+    if profile { return owner(tx, secrets)? }
+    if same == "yes" { return http.Response.json(200, Unchanged { saved: false, reason: "Already remembered." }) }
+    http.Response.json(200, Saved { saved: true, key })
+}
+
+fn memory_request(tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad, regex.Refused } {
+    let secrets = regex.Matcher.compile(SECRET_PATTERN, .{})?
+    if req.route_id() == 11 { return owner(tx, secrets)? }
+    if req.route_id() == 14 { return memory_page(tx, req, secrets)? }
+    if req.route_id() == 17 { return memory_export(tx, req, secrets)? }
+    let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch {
+        _ => return denied(400, "Invalid JSON.")
+    }
+    let node = doc.root()
+    if req.route_id() == 15 {
+        let scope = if node.get("projectId").is_none() { WORKSPACE } else { field(node, "projectId") }
+        return forget(tx, scope, field(node, "key"))?
+    }
+    if req.route_id() == 16 { return forget_note(tx, node)? }
+    if req.route_id() == 13 && node.get("action").is_some() { return change_memory(tx, node, secrets)? }
+    correction(tx, doc.root(), req.route_id() == 12, secrets)?
+}
