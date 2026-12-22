@@ -80,11 +80,11 @@ struct RootView: View {
                             workerQuestion = nil
                             notificationWorker = worker
                         } },
-                        usage: { navigateFromChannels { section = .limits } },
+                        usage: { section = .limits },
                         terminals: { navigateFromChannels { section = .terminals } },
                         chats: { navigateFromChannels { section = .chats } },
                         personas: { navigateFromChannels { showPhonePersonas = true } },
-                        settings: { navigateFromChannels { section = .settings } },
+                        settings: { section = .settings },
                         openChannel: { channel in
                             warmPhoneChannel(channel)
                             switchChatFromChannels {
@@ -112,6 +112,9 @@ struct RootView: View {
                            change: updateOpening, finish: finishOpening))
         .modifier(CompanionActivity())
         .modifier(ChatPullFeed())
+        .task(id: usageClient.map(ObjectIdentifier.init)) {
+            if let api = usageClient { await store.usageSnapshot.load(api) }
+        }
         .overlay {
             if callExpanded {
                 LiveVoiceCallScreen(voice: voice, startedAt: callStarted, motion: callMotion,
@@ -123,6 +126,11 @@ struct RootView: View {
         .onChange(of: voice.active) { _, active in
             if !active { closeCallPresentation() }
         }
+    }
+
+    private var usageClient: BackendClient? {
+        guard scenePhase == .active else { return nil }
+        return store.usageClient
     }
 
     private var channelsAnimation: Animation? {

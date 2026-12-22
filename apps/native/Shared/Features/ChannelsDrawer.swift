@@ -227,7 +227,7 @@ struct ChannelsDrawer: View {
     private var shortcuts: some View {
         VStack(spacing: 0) {
             destination("Tot chat", id: "main", selected: activeChannel == nil, action: main) {
-                CompanionView().frame(width: 24, height: 24)
+                CompanionView().frame(width: 29, height: 29)
             }
             destination("Personas", id: "personas", selected: personaSelected, unread: personaUnread, action: personas) {
                 Image(systemName: "person.2")

@@ -140,7 +140,11 @@ final class NativeSettingsTests: XCTestCase {
 
         button.tap()
         app.buttons["tot.channels.settings"].tap()
-        XCTAssertTrue(drawer.waitForNonExistence(timeout: 5))
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
+        XCTAssertTrue(drawer.waitForExistence(timeout: 5))
+        app.buttons["tot.channels.settings"].tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()

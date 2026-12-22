@@ -5,6 +5,8 @@ Candidate: 2.30.2
 
 ### Added
 
+- The iPhone sidebar keeps your place behind Settings and Usage. A larger Tot orb aligns with the shortcuts, and the 28-day usage total and chart load ahead of opening the sidebar.
+
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
 
 - iPhone chats scroll behind transparent toolbar controls. The sidebar uses the full screen width with equal margins on both sides.

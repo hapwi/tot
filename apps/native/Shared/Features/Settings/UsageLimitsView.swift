@@ -205,7 +205,7 @@ private struct Freshness {
     }
 }
 
-private struct TokenUsage: Decodable, Sendable {
+fileprivate struct TokenUsage: Decodable, Sendable {
     struct Day: Decodable, Sendable {
         let day: String
         let tokens: Int
@@ -225,20 +225,49 @@ private struct TokenUsage: Decodable, Sendable {
     let ranges: [Period]
 }
 
+extension TotStore {
+    var usageClient: BackendClient? {
+        guard phase == "Connected", !restoredSnapshot, connection?.fullControl == true else { return nil }
+        return api
+    }
+}
+
+@MainActor @Observable
+final class TokenUsageSnapshot {
+    fileprivate private(set) var summary: TokenUsage?
+    private(set) var failed = false
+    private var loading = false
+    private var lastUpdate: ContinuousClock.Instant?
+
+    func load(_ api: BackendClient, force: Bool = false) async {
+        guard !loading else { return }
+        if !force, let lastUpdate, lastUpdate.duration(to: .now) < .seconds(summary?.refreshing == true ? 5 : 60) {
+            return
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            let result: TokenUsage = try await api.get("/api/usage/sidebar")
+            guard result.ranges.count == 3 else { failed = true; return }
+            summary = result
+            lastUpdate = .now
+            failed = false
+        } catch {
+            if !Task.isCancelled { failed = true }
+        }
+    }
+}
+
 struct TokenUsageView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var textSize
     var openUsage: (() -> Void)?
-    @State private var summary: TokenUsage?
     @State private var selection = 1
-    @State private var failed = false
 
-    private var client: BackendClient? {
-        guard scene == .active, store.phase == "Connected", !store.restoredSnapshot,
-              store.connection?.fullControl == true else { return nil }
-        return store.api
-    }
+    private var client: BackendClient? { scene == .active ? store.usageClient : nil }
+    private var summary: TokenUsage? { client == nil ? nil : store.usageSnapshot.summary }
+    private var failed: Bool { store.usageSnapshot.failed }
 
     var body: some View {
         Group {
@@ -248,16 +277,21 @@ struct TokenUsageView: View {
                         Image(systemName: "chart.bar").frame(width: 25)
                         Text("Usage")
                         Spacer(minLength: 0)
-                        if let summary, summary.readable, !failed, !textSize.isAccessibilitySize {
+                        if let summary, summary.readable, !textSize.isAccessibilitySize {
                             let period = summary.ranges[1]
-                            HStack(spacing: 8) {
-                                Text(period.tokens, format: .number.notation(.compactName))
-                                    .font(.subheadline.monospacedDigit())
-                                    .accessibilityLabel(summary.partial ? "Partial tokens, 28 days" : "Tokens, 28 days")
-                                    .accessibilityValue(period.tokens.formatted())
-                                trend(period).frame(maxWidth: 76, maxHeight: 22).accessibilityHidden(true)
+                            HStack(spacing: 12) {
+                                VStack(alignment: .trailing, spacing: 1) {
+                                    Text(period.tokens, format: .number.notation(.compactName))
+                                        .font(.body.weight(.semibold).monospacedDigit())
+                                    Text("28 days").font(.caption).foregroundStyle(.secondary)
+                                }
+                                .fixedSize()
+                                sidebarTrend(period)
+                                    .frame(maxWidth: 110, maxHeight: 30)
                             }
-                            .foregroundStyle(.secondary)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(failed ? "Last known tokens, 28 days" : summary.partial ? "Partial tokens, 28 days" : "Tokens, 28 days")
+                            .accessibilityValue(period.tokens.formatted())
                         }
                     }
                     .font(.title3.weight(.medium))
@@ -302,31 +336,34 @@ struct TokenUsageView: View {
                 }
                 .phoneListSurface()
                 .navigationTitle("Usage").inlineNavigationTitle()
-                .refreshable { if let client { await load(client) } }
+                .refreshable { if let client { await store.usageSnapshot.load(client, force: true) } }
             }
         }
         .task(id: client.map(ObjectIdentifier.init)) {
-            summary = nil
-            failed = false
             guard let client else { return }
+            let snapshot = store.usageSnapshot
             while !Task.isCancelled {
-                await load(client)
-                do { try await Task.sleep(for: .seconds(summary?.refreshing == true ? 5 : 60)) }
+                await snapshot.load(client)
+                do { try await Task.sleep(for: .seconds(snapshot.summary?.refreshing == true ? 5 : 60)) }
                 catch { return }
             }
         }
     }
 
-    private func load(_ api: BackendClient) async {
-        do {
-            let result: TokenUsage = try await api.get("/api/usage/sidebar")
-            guard client === api, !Task.isCancelled else { return }
-            summary = result.ranges.count == 3 ? result : nil
-            failed = summary == nil
-        } catch {
-            guard client === api, !Task.isCancelled else { return }
-            failed = true
+    private func sidebarTrend(_ period: TokenUsage.Period) -> some View {
+        Canvas { context, size in
+            let days = period.trend
+            guard let peak = days.map(\.tokens).max(), peak > 0 else { return }
+            let step = size.width / CGFloat(days.count)
+            let bar = max(1, step * 0.68)
+            for (index, day) in days.enumerated() {
+                let height = max(2, size.height * CGFloat(day.tokens) / CGFloat(peak))
+                let rect = CGRect(x: CGFloat(index) * step, y: size.height - height, width: bar, height: height)
+                context.fill(Path(roundedRect: rect, cornerRadius: bar / 2),
+                             with: .color(day.tokens > 0 ? .blue : .secondary.opacity(0.35)))
+            }
         }
+        .accessibilityHidden(true)
     }
 
     private func history(_ days: [TokenUsage.Day]) -> some View {
@@ -353,7 +390,7 @@ struct TokenUsageView: View {
     private func trend(_ period: TokenUsage.Period) -> some View {
         Chart(period.trend, id: \.day) { day in
             BarMark(x: .value("Date", day.day), y: .value("Tokens", day.tokens))
-                .foregroundStyle(openUsage == nil ? Color.accentColor : Color.primary.opacity(0.6)).cornerRadius(2)
+                .foregroundStyle(Color.accentColor).cornerRadius(2)
         }
         .chartXAxis(.hidden).chartYAxis(.hidden)
     }

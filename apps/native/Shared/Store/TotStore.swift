@@ -9,6 +9,7 @@ final class TotStore {
     let replyLayout = ReplyLayoutCache()
     let userText = UserMessageTextCache()
     private(set) var connection: ConnectionRecord?
+    private(set) var usageSnapshot = TokenUsageSnapshot()
     private(set) var limits: ProviderLimits?
     private(set) var api: BackendClient? {
         didSet {
@@ -19,6 +20,7 @@ final class TotStore {
             snapshotPayload = nil
             directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = [:]; requestDrafts = [:]
             mainSend = nil
+            usageSnapshot = TokenUsageSnapshot()
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
             hostUpdateTracker = HostUpdateTracker()
             if let record = api?.record, let saved = savedHostUpdate(record) {
