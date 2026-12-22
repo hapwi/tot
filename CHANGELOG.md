@@ -5,6 +5,9 @@ Candidate: 2.30.2
 
 ### Added
 
+- Linux and Apple Silicon hosts include five Blood command-line tools. Project workers can batch compatible searches and transformations and use these tools for authorized edits, renames and disk usage reports. Chat labels bgrep and bfd searches and shows empty bgrep results as no matches.
+- Usage history scans skip irrelevant records in large logs while preserving incremental updates.
+
 - Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
 
 - Chat code blocks, source files, working-tree changes, pull request reviews and worker code previews use syntax colors matched to your light or dark theme. Diff markers and line numbers keep their existing styling.

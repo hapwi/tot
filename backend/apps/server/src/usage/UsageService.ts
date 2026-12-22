@@ -460,7 +460,7 @@ export const make = Effect.gen(function* () {
         const pending = pendingReads.get(filePath);
         if (pending && pending.provider === provider && pending.format === format &&
             pending.size === size && pending.mtimeMs === mtimeMs) return pending.parsed;
-        const parsed = readTranscriptRecords(filePath, format).finally(() => {
+        const parsed = readTranscriptRecords(filePath, format, undefined, { size }).finally(() => {
           if (pendingReads.get(filePath)?.parsed === parsed) pendingReads.delete(filePath);
         });
         pendingReads.set(filePath, { provider, format, size, mtimeMs, parsed });

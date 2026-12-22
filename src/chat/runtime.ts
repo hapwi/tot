@@ -27,7 +27,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, writeFile, mkdir, cp, rename, readlink, realpath } from "node:fs/promises";
-import { join, resolve, dirname } from "node:path";
+import { delimiter, join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
@@ -399,9 +399,11 @@ export class TotChatRuntime {
       "--port",
       String(port),
     ];
+    const hostPath = process.env.PATH ?? "/usr/bin:/bin";
     const supervisedEnvironment = {
       HOME: homedir(),
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      PATH: packaged ? join(this.root, "bin/blood") + delimiter + hostPath : hostPath,
+      ...(packaged ? { TOT_BUNDLED_BLOOD: "1" } : {}),
       TMPDIR: temporary,
       TOT_CHAT_INSTRUCTIONS_FILE: instructionsFile,
       TOT_CHAT_GATEWAY_URL: chatGatewayUrl(),

@@ -16,6 +16,7 @@ import type {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { bundledBgrep, filterTranscript, LARGE_TRANSCRIPT_BYTES } from "./transcriptFilter.ts";
 import { createTranscriptJsonReader } from "../project/AgentSessionJson.ts";
 
 export interface TranscriptFile {
@@ -190,7 +191,7 @@ export async function readTranscriptRecords<State>(
   filePath: string,
   format: TranscriptUsageFormat<State>,
   resumeFrom?: TranscriptParsePosition,
-  options?: { readonly streamingThresholdBytes?: number },
+  options?: { readonly streamingThresholdBytes?: number; readonly size?: number; readonly bgrep?: string },
 ): Promise<TranscriptParseResult | null> {
   const streamingThresholdBytes = options?.streamingThresholdBytes ?? STREAMING_THRESHOLD_BYTES;
   let handle: NodeFSP.FileHandle;
@@ -279,14 +280,39 @@ export async function readTranscriptRecords<State>(
       streaming = undefined;
       decoder = undefined;
     };
-    const stream = handle.createReadStream({
+    // The filter consumes the same descriptor. Positional reads restart at the
+    // requested offset even if the child advanced the descriptor before failing.
+    const large = !resumeFrom && (options?.size ?? 0) >= LARGE_TRANSCRIPT_BYTES &&
+      options?.streamingThresholdBytes === undefined;
+    const bgrep = options?.bgrep ?? bundledBgrep;
+    // Multiple fixed patterns are faster with the existing combined regexp.
+    const filtered = large && bgrep && format.usageMarkers.length === 1
+      ? await filterTranscript(handle, format.usageMarkers[0], bgrep)
+      : undefined;
+    const stream = filtered ? [filtered.lines] : handle.createReadStream({
       start,
       autoClose: false,
-      highWaterMark: 256 * 1024,
+      highWaterMark: large ? 1024 * 1024 : 256 * 1024,
     }) as AsyncIterable<Buffer>;
     for await (const chunk of stream) {
       let lineStart = 0;
+      let checkedThrough = 0;
       while (lineStart < chunk.length) {
+        // Skip only complete lines. Split records, including oversized ones, still
+        // flow through append/finish, and the resume offset stays byte-exact.
+        if (large && !filtered && !streaming && !pendingBytes && lineStart >= checkedThrough &&
+            chunk.length - lineStart >= 8192) {
+          checkedThrough = Math.min(lineStart + 32768, chunk.length);
+          const end = lineStart + chunk.subarray(lineStart, checkedThrough).lastIndexOf(NEWLINE);
+          if (end >= lineStart) {
+            const block = chunk.subarray(lineStart, end);
+            if (!mightCarryUsage(block)) {
+              lineStart = end + 1;
+              resumeOffset = scanOffset + lineStart;
+              continue;
+            }
+          }
+        }
         const newlineIndex = chunk.indexOf(NEWLINE, lineStart);
         if (newlineIndex === -1) {
           append(chunk.subarray(lineStart));
@@ -303,6 +329,8 @@ export async function readTranscriptRecords<State>(
       }
       scanOffset += chunk.length;
     }
+
+    if (filtered) resumeOffset = filtered.size;
 
     // The unfinished tail parses against a copy, so the saved state stays at
     // `resumeOffset` and the next scan replays the tail from it.

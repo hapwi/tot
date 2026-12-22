@@ -23,6 +23,16 @@ test("a plain rg search with exit 1 and recorded empty output has no matches", (
   }).context, { preview: "rg --files -g '*.ts' src", outcome: "no_matches", command: true });
 });
 
+test("Blood searches preserve empty results and real failures", () => {
+  const input = "bgrep -n -F missing src";
+  const empty = { ...search, input, exitCode: 1, output: "" };
+  assert.equal(step(empty).title, "File search");
+  assert.equal(step(empty).context?.outcome, "no_matches");
+  assert.equal(step({ ...empty, exitCode: 2 }).status, "failed");
+  assert.equal(step({ ...empty, input: input + " | false" }).status, "failed");
+  assert.equal(step({ ...search, input: "bfd -t f worker .", exitCode: 0 }).title, "File search");
+});
+
 test("ambiguous exit 1, real errors and interruptions preserve their status", () => {
   for (const fields of [
     { ...search, exitCode: 1 },
