@@ -598,9 +598,16 @@ pub(crate) fn sent_files(s: &State, key: &str, files: &[Attachment], width: f32,
                     Thumbnail::Ready(image) => image.size().map(|[w, h]| (w as f32, h as f32)),
                     _ => None,
                 });
-            let (width, height) = dimensions.map_or((photo_width.min(160.), 100.), |size| {
-                fit_dimensions(size, (photo_width, 156.), 1.)
-            });
+            let (width, height) = if !trailing && file.is_generated_image() {
+                let available = if paired { (width - gap) / 2. } else { width };
+                let bounds = (available.min(560.), 420.);
+                dimensions.map_or_else(|| fit_dimensions((480., 320.), bounds, 1.),
+                    |size| fit_dimensions(size, bounds, 1.))
+            } else {
+                dimensions.map_or((photo_width.min(160.), 100.), |size| {
+                    fit_dimensions(size, (photo_width, 156.), 1.)
+                })
+            };
             let frame = el().size(width, height).clip_rounded(10.).center();
             let (frame, label, help) = match thumbnail {
                 Thumbnail::Ready(image) => (frame.pixels_fit(image.pixels(), rune::SurfaceFit::Fit),

@@ -1,7 +1,7 @@
 import { totCompactAt } from "../../totContextBudget.ts";
 import * as Predicate from "effect/Predicate";
 import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
-import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
+import { resolveAssistantImages, persistAssistantImages } from "../assistantImages.ts";
 import {
   totChatAdditionalContext,
   totChatCoordinatorConfig,
@@ -3421,10 +3421,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const emitAssistantImages = (
           context: ActiveCodexTurnContext,
-          item: Parameters<typeof publicAssistantImages>[0] & { readonly id: string },
+          item: Parameters<typeof resolveAssistantImages>[0] & { readonly id: string },
         ) =>
           Effect.gen(function* () {
-            const images = publicAssistantImages(item);
+            const images = yield* Effect.promise(() => resolveAssistantImages(
+              item,
+              context.providerThread.nativeThreadRef?.nativeId ?? undefined,
+              coordinatorHome?.home || sessionSettings.homePath || sessionEnvironment?.CODEX_HOME ||
+                (sessionEnvironment?.HOME ? `${sessionEnvironment.HOME}/.codex` : process.env.CODEX_HOME),
+            ));
             if (!images.length) return false;
             const artifacts = yield* buildAgentMessageArtifacts(
               context,

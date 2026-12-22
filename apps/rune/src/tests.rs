@@ -7037,6 +7037,24 @@ fn desktop_thread_image_lightbox_shows_cached_pixels_and_reopens_without_downloa
 }
 
 #[test]
+fn generated_images_fit_chat_width_and_keep_their_aspect_ratio() {
+    for width in [380., 1124.] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.messages = vec![serde_json::from_value(json!({
+            "id":"art", "role":"assistant", "text":"",
+            "photos":[{"id":"photo", "type":"image", "name":"Generated image.png",
+                "mimeType":"image/png", "imageDimensions":{"width":1536,"height":1024}}],
+        })).unwrap()];
+        let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
+        settle(&mut rt);
+        let [x, _, w, h] = find(&rt, "entry/art/file/0").unwrap();
+        assert!(x >= 0. && x + w <= width && w <= 560. && h <= 420.);
+        assert!((w - 1.5 * h).abs() < 2.);
+        if width > 800. { assert!(w > 352.); }
+    }
+}
+
+#[test]
 fn image_tile_stays_the_same_size_when_loading_fails() {
     let mut s = state("http://127.0.0.1:1", false);
     s.messages = vec![serde_json::from_value(json!({
