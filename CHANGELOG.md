@@ -203,6 +203,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- Pull request badges stay centered in desktop chat as the Work area opens and closes.
+
 - The desktop Work area slides open and closed more smoothly. Tabs stay aligned, and longer messages rewrap once without fading out the last line or cutting off the right edge.
 
 - Multiline commands and structured inputs now stay aligned inside expanded worker activity details.
