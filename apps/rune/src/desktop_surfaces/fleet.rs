@@ -866,19 +866,19 @@ impl DesktopSurfacesState {
     }
 
     pub(crate) fn can_preview_update(&self) -> bool {
-        self.fleet.run.is_none()
-            && matches!(self.client_update_phase, ClientUpdatePhase::Available { .. } | ClientUpdatePhase::Ready { .. })
-            && self.desktop_offer_for_notes().is_some_and(|offer|
-                !offer.returning_to_stable && self.offer_history(offer)
-                    .is_some_and(super::settings_system::show_update_notes))
+        self.fleet.run.is_none() && self.update_available()
+            && !self.desktop_offer_for_notes().is_some_and(|offer| offer.returning_to_stable)
     }
 
     pub(crate) fn hover_update_trigger(&mut self, inside: bool) {
         self.fleet.update_trigger_hovered = inside && !self.fleet.sidebar_open;
+        if self.fleet.update_trigger_hovered {
+            self.open_latest_notes();
+        }
     }
 
     pub(crate) fn hover_update_preview(&mut self, inside: bool) {
-        self.fleet.update_preview_hovered = inside;
+        self.fleet.update_preview_hovered = inside && !self.fleet.sidebar_open;
     }
 
     pub(crate) fn previewing_update(&self) -> bool {
@@ -886,13 +886,17 @@ impl DesktopSurfacesState {
             && !self.fleet.sidebar_open && self.can_preview_update()
     }
 
-    pub(crate) fn toggle_sidebar_update_popover(&mut self) {
+    fn pin_sidebar_update(&mut self) {
         self.fleet.update_trigger_hovered = false;
         self.fleet.update_preview_hovered = false;
+        self.fleet.sidebar_open = true;
+    }
+
+    pub(crate) fn toggle_sidebar_update_popover(&mut self) {
         if self.fleet.sidebar_open {
             self.close_sidebar_update_popover();
         } else {
-            self.fleet.sidebar_open = true;
+            self.pin_sidebar_update();
             self.open_latest_notes();
             if self.fleet.run.is_none() && !self.update_check_pending() {
                 // Opening the updates re-checks, so a device that fell behind offers the newest.
@@ -2811,26 +2815,6 @@ fn release_subtitle(offer: &ClientUpdateOffer) -> String {
     format!("{version} · {age}")
 }
 
-pub(crate) fn sidebar_update_preview<S: 'static>(
-    s: &DesktopSurfacesState,
-    write: fn(&mut S) -> &mut DesktopSurfacesState,
-    c: &ThemeColors,
-    size: (f32, f32),
-) -> Option<El> {
-    let offer = s.desktop_offer_for_notes()?;
-    let title = if matches!(s.client_update_phase, ClientUpdatePhase::Ready { .. }) {
-        "Update ready to install"
-    } else { "Update available" };
-    let notes = super::settings_system::sidebar_desktop_notes(true, s, offer, write, c)?;
-    Some(col().key("sidebar-update-preview").instant_changes()
-        .w((size.0 - 24.).clamp(1., 402.)).max_h((size.1 - 76.).clamp(80., 510.))
-        .px(12.).py(8.).gap(10.)
-        .child(col().w_full().gap(2.)
-            .child(txt(title, rune::TextStyle::new(14., 500.).lh(18.), c.text))
-            .child(txt(&release_subtitle(offer), META, c.secondary).w_full().wrap_anywhere()))
-        .child(notes))
-}
-
 pub(crate) fn sidebar_update_card<S: 'static>(
     s: &DesktopSurfacesState,
     write: fn(&mut S) -> &mut DesktopSurfacesState,
@@ -3110,7 +3094,11 @@ fn sidebar_offer_card<S: 'static>(
         }
         if count > 1 && s.can_prepare_fleet(&plan) {
             footer = footer.child(secondary_button("sidebar-update-prepare-all".into(), "Download all",
-                false, busy, c, move |root: &mut S| write(root).prepare_fleet(None)));
+                false, busy, c, move |root: &mut S| {
+                    let state = write(root);
+                    state.pin_sidebar_update();
+                    state.prepare_fleet(None);
+                }));
         }
         if count > 0 {
             let reviewed = plan.clone();
@@ -3120,6 +3108,7 @@ fn sidebar_offer_card<S: 'static>(
             let disabled = busy || s.waiting_for_preparation(&plan);
             let confirm = move |root: &mut S| {
                 let state = write(root);
+                state.pin_sidebar_update();
                 if state.update_plan() != reviewed {
                     state.fleet.feedback = Some(PLAN_CHANGED.into());
                 } else {
