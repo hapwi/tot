@@ -2947,7 +2947,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let tabs_x = (width - right - inset - pane_width).max(chrome_start);
     let actions_end = if bench_split { tabs_x - inset } else { toggle_x - CHROME_ACTION_GAP };
     let actions_x = actions_end - CHROME_ACTION_W;
-    let tabs_end = if bench_split { toggle_x } else { actions_x } - GROUP_GAP;
+    // Keep the strip at its open width even while parked. The actions move back
+    // into this space on close, but the outgoing tabs must not reflow under them.
+    let tabs_end = if bench.split() { toggle_x } else { actions_x } - GROUP_GAP;
     let frame = |root: El| {
         let mut window = col()
             .w_full()
@@ -3095,7 +3097,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
     let slot = |pane: El| pane.frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
-    let chat_slot = |pane: El| if work_lingering { slot(pane).instant_entrances() } else { slot(pane) };
+    let chat_slot = |pane: El| if work_lingering {
+        // The header and transcript reflow with the panel, including on reversal.
+        slot(pane).motion(RAIL_MOTION).instant_entrances()
+    } else { slot(pane) };
     if !narrow {
         // Keep the real rail alive and translate it rather than animating presence. Its
         // width is reserved separately so pane reflow, the rail and its toggle share one
@@ -3142,7 +3147,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             el()
         };
-        let page = col().key("work-area-page").min_w(0.).w_full().h_full()
+        let page = col().key("work-area-page").paint_contained_self().min_w(0.).w_full().h_full()
             .child(col().key("work-area-content").w_full().grow(1.).min_h(0.)
                 .child(pane.shrink()).children(float));
         let edge = right + inset;

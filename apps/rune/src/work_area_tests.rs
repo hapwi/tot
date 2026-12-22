@@ -1609,9 +1609,16 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     settle_app(&mut rt);
     let closed = track(&rt, "work-area-page").unwrap();
     assert!(closed[0] >= 1400., "closed panel waits past the right edge: {closed:?}");
+    let lane_width = track(&rt, "work-area-chrome-lane").unwrap()[1];
     let full = track(&rt, "conversation-pane").unwrap()[1];
     rt.key(chord('e', false));
     let open = frames(&mut rt, 24, "split open");
+    let check_lane = |rt: &Runtime<crate::State>| {
+        let [x, w, _] = track(rt, "work-area-chrome-lane").unwrap();
+        assert!((w - lane_width).abs() < 1., "tab strip resized during slide: {lane_width} → {w}");
+        assert!((x - track(rt, "work-area-page").unwrap()[0]).abs() < 1.);
+    };
+    check_lane(&rt);
     let xs: Vec<f32> = open.iter().map(|(p, _)| p[0]).collect();
     assert!(xs[1] > xs[23] + 100. && xs.windows(2).all(|w| w[1] <= w[0] + 0.5), "slides left monotonically: {xs:?}");
     assert!(open.iter().all(|(p, _)| p[2] > 0.99), "no fade");
@@ -1627,8 +1634,10 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     settle_app(&mut rt);
     rt.key(chord('e', false));
     let first = frames(&mut rt, 6, "reverse open");
+    check_lane(&rt);
     rt.key(chord('e', false));
     let back = frames(&mut rt, 24, "reverse close");
+    check_lane(&rt);
     let turn = first.last().unwrap().0[0];
     assert!((back[0].0[0] - turn).abs() < 40., "no jump at the reversal: {turn} → {}", back[0].0[0]);
     assert!(back.iter().all(|(p, _)| p[2] > 0.99));
@@ -1638,12 +1647,13 @@ fn work_area_slides_in_from_the_right_edge_and_reverses_on_one_spring() {
     assert!((track(&rt, "conversation-pane").unwrap()[1] - full).abs() < 1.);
 
     // Expanded: the panel covers the conversation, which stays under it only while it slides.
+    let chat_x = track(&rt, "conversation-pane").unwrap()[0];
     rt.update(|s, _| {
         s.open_work_area();
         s.work_area_state.bench.expanded = true;
     });
     let over = frames(&mut rt, 20, "expanded open");
-    assert!(over[1].0[0] > over[19].0[0] + 100. && over.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| c[0] < 300.)),
+    assert!(over[1].0[0] > over[19].0[0] + 100. && over.iter().all(|(p, c)| p[2] > 0.99 && c.is_some_and(|c| (c[0] - chat_x).abs() < 1.)),
         "the conversation stays in place under the sliding panel");
     settle_app(&mut rt);
     assert!(!on(&rt, "mini-chat"), "expansion keeps mini chat closed");

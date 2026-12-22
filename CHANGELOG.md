@@ -201,6 +201,8 @@ Candidate: 2.30.2
 
 ### Fixed
 
+- The desktop Work area slides open and closed more smoothly, with its tabs staying aligned as chat resizes.
+
 - Multiline commands and structured inputs now stay aligned inside expanded worker activity details.
 
 - Linux desktop updates reuse the verified app files and give slower launches more time to reconnect without restarting the backend a second time.
