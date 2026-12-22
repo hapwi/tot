@@ -9,7 +9,7 @@ Candidate: 2.30.2
 
 - The iPhone sidebar fits more projects on screen with paired shortcuts, compact task rows and a small usage chart beside Terminals and Settings. Long-press a running project task to preview its latest update.
 
-- Pull requests from tracked projects appear in chat when opened and stay in place as their status changes to merged or closed. Select a pull request to see its details. The composer no longer shows a review banner.
+- Pull requests from tracked projects appear in chat when opened and resurface when checks fail or the pull request merges or closes. Select a pull request to see its details. The composer no longer shows a review banner.
 
 - Project chats tuck exchanges with Tot into expandable “Message from Tot” and “Messaged Tot” rows. Direct conversations stay visible.
 

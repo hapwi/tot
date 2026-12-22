@@ -125,6 +125,9 @@ pub(super) struct PullEvent {
     pub(super) url: String,
     title: String,
     created_at: String,
+    activity_at: Option<String>,
+    #[serde(default)]
+    checks_failing: bool,
     state: String,
 }
 
@@ -647,8 +650,8 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
     let mut events = s.review.queue.iter().flat_map(|queue| &queue.pull_events)
         .filter(|item| scope.is_none_or(|id| id == item.pr.project_id))
         .filter_map(|item| {
-            let opened = parse_timestamp(&item.created_at)?;
-            oldest.is_none_or(|start| opened >= start).then_some((opened, item))
+            let at = item.activity_at.as_deref().and_then(parse_timestamp).or_else(|| parse_timestamp(&item.created_at))?;
+            oldest.is_none_or(|start| at >= start).then_some((at, item))
         }).collect::<Vec<_>>();
     events.sort_by_key(|(opened, item)| (*opened, &item.key));
     events
@@ -660,10 +663,12 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
     let caption = format!("{name} #{}", pr.number);
     let key = item.key.clone();
     let state = if verified_merge { "merged" } else { &item.state };
-    let tone = crate::work_area_project::view::status_color(state, c);
+    let failed = item.checks_failing && matches!(state, "open" | "draft");
+    let tone = if failed { c.error } else { crate::work_area_project::view::status_color(state, c) };
     let (status, icon) = match state {
         "merged" => ("Merged", &crate::hugeicons::GIT_MERGE),
         "closed" => ("Closed", &crate::hugeicons::GIT_PULL_REQUEST),
+        _ if failed => ("Checks failed", &crate::hugeicons::GIT_PULL_REQUEST),
         "draft" => ("Draft", &crate::hugeicons::GIT_PULL_REQUEST),
         _ => ("Opened", &crate::hugeicons::GIT_PULL_REQUEST),
     };
@@ -1153,9 +1158,12 @@ mod tests {
             "url": format!("https://github.com/me/app/pull/{number}"),
             "createdAt": "2026-12-08T10:00:00Z",
         });
+        let mut failed = event(6, "p2", "open");
+        failed["checksFailing"] = json!(true);
+        failed["activityAt"] = json!("2026-12-08T12:00:00Z");
         s.review.load_for_test(json!({
             "items": [item(4, "needs-review", "App")], "waiting": 1,
-            "pullEvents": [event(1, "p1", "merged"), event(2, "p1", "closed"), event(3, "p2", "open"), event(5, "p2", "draft")],
+            "pullEvents": [event(1, "p1", "merged"), event(2, "p1", "closed"), event(3, "p2", "open"), event(5, "p2", "draft"), failed],
         }), None);
         s.page = Page::Main;
         s.messages = [("before", "09"), ("after", "11")].map(|(id, hour)| {
@@ -1172,7 +1180,8 @@ mod tests {
         assert!(event_y < find(&rt, "entry/after").unwrap()[1]);
         assert!(!rt.elements().iter().any(|el| el.text.as_deref() == Some("Needs review")));
         assert!(find(&rt, "chat-review/github.com/me/app#4").is_none());
-        for status in ["Opened", "Merged", "Closed", "Draft"] {
+        assert!(find(&rt, "entry/after").unwrap()[1] < find(&rt, "chat-review/github.com/me/app#6").unwrap()[1]);
+        for status in ["Opened", "Merged", "Closed", "Draft", "Checks failed"] {
             assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some(status)));
         }
         rt.update(|s, _| s.page = Page::Project("project".into()));
