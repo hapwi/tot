@@ -110,6 +110,35 @@ fn main_reply_in_progress(s: &State) -> bool {
         )
 }
 
+pub(super) fn context_button(s: &State, c: &Colors, chrome: bool, show_value: bool) -> Option<El> {
+    let (used, limit) = s.context_meter.reading.filter(|&(_, max)| max > 0)?;
+    let percent = 100. * used as f32 / limit as f32;
+    let tone = if percent >= 90. { c.error } else if percent >= 80. { c.waiting } else { c.secondary };
+    let open = s.work_area && s.work_area_state.picker.is_none()
+        && matches!(s.work_area_state.active_tab().map(|t| &t.kind), Some(crate::work_area::WorkTabKind::Context(_)));
+    let help = format!("Context · {used} / {limit} tokens ({percent:.1}%)");
+    let mut meter = row().key(if chrome { "chrome-context" } else { "composer-context" })
+        .h(26.).px(6.).gap(5.).items_center().radius(7.)
+        .role("button").label(&help).help(help).focusable(true).cursor(Cursor::Pointer)
+        .hover_fill(c.panel.mix(c.text, 0.065)).press_fill(c.active)
+        .on_press(move |s: &mut State| {
+            if chrome && open {
+                s.close_work_area();
+            } else {
+                if !s.work_area { s.open_work_area(); }
+                s.work_area_state.open_context();
+            }
+        }).child(crate::desktop_surfaces::ui::meter_arc(percent, 14., 2., tone, c));
+    if chrome {
+        meter = meter.no_window_drag().expanded(open).w(68.).justify_center();
+        if open { meter = meter.fill(c.active); }
+    }
+    if show_value {
+        meter = meter.child(text(format!("{percent:.0}%")).font(META).color(tone));
+    }
+    Some(meter)
+}
+
 /// The composer with its model row under it. The model list and saved prompts float above
 /// the composer as anchored popovers (see [`overlays`]), so opening one never moves the chat.
 pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, desktop_footer: bool, composer: El) -> El {
@@ -123,19 +152,7 @@ pub(crate) fn with_model_strip(s: &State, c: &Colors, width: f32, desktop_footer
     let model = shows_picker(s);
     let mut tools = if model { model_strip(s, c) } else { row().w_full().px(6.) };
     tools = tools.child(super::composer_stash::chip(s, c));
-    if let Some((used, limit)) = s.context_meter.reading {
-        let percent = 100. * used as f32 / limit as f32;
-        let tone = if percent >= 90. { c.error } else if percent >= 80. { c.waiting } else { c.secondary };
-        let help = format!("Context · {used} / {limit} tokens ({percent:.1}%)");
-        let mut meter = row().key("composer-context").h(26.).px(6.).gap(5.).items_center().radius(7.)
-            .role("button").label(&help).help(help).focusable(true).cursor(Cursor::Pointer).hover_fill(c.hover)
-            .on_press(|s: &mut State| {
-                if !s.work_area { s.open_work_area(); }
-                s.work_area_state.open_context();
-            }).child(crate::desktop_surfaces::ui::meter_arc(percent, 14., 2., tone, c));
-        if width >= 400. {
-            meter = meter.child(text(format!("{percent:.0}%")).font(META).color(tone));
-        }
+    if let Some(meter) = context_button(s, c, false, width >= 400.) {
         tools = tools.child(el().grow(1.)).child(meter);
     }
     if let Some(message) = super::turn_control::error(s) {

@@ -506,10 +506,11 @@ fn sent_preview_body(v: &Viewer, thumbnail: Option<&Image>, bounds: (f32, f32), 
 
 pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> Option<El> {
     let v = s.media.viewer.as_ref()?;
-    let max_w = (window.0 - 64.).clamp(1., 720.);
-    let max_h = (window.1 - 140.).clamp(1., 640.);
+    let linked = v.file.is_none() && matches!(v.source, ViewerSource::Sent { .. });
+    let max_w = (window.0 - 64.).clamp(1., if linked { 1440. } else { 720. });
+    let max_h = (window.1 - 140.).clamp(1., if linked { 1080. } else { 640. });
     let bounds = (max_w, max_h);
-    let detail = size_label(v.size);
+    let detail = if linked { "Image preview".into() } else { size_label(v.size) };
     let header = row().w_full().h(44.).pl(14.).pr(6.).gap(10.).items_center()
         .child(kind_icon(v.image, c))
         .child(col().grow(1.).shrink().min_w(0.)
@@ -521,7 +522,10 @@ pub(crate) fn viewer(s: &State, c: &Colors, window: (f32, f32), scale: f32) -> O
                 super::chat_media::close_viewer(s);
                 tx.focus_when_shown("message", false);
             }));
-    let body = if v.image && matches!(v.source, ViewerSource::Sent { .. }) {
+    let body = if linked {
+        v.picture.as_ref().map_or_else(|| preview_placeholder(v, c).max_w(max_w),
+            |image| preview_picture(v, image, fit_picture(image, bounds, 2.), c))
+    } else if v.image && matches!(v.source, ViewerSource::Sent { .. }) {
         let thumbnail = v.file.as_ref().and_then(|file| s.media.preview(file));
         sent_preview_body(v, thumbnail, bounds, scale, c)
     } else if let Some(image) = &v.picture {

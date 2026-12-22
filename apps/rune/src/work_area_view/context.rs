@@ -57,7 +57,7 @@ fn style(label: &str, c: &ThemeColors) -> (&'static Icon, Color) {
         b: (b as f32 / 255.).powf(2.2),
         a: 1.,
     };
-    (glyph, if c.dark { tone } else { tone.mix(c.text, 0.32) })
+    (glyph, if c.dark { tone.mix(c.panel, 0.26) } else { tone.mix(c.text, 0.32) })
 }
 fn track(n: u64, total: u64, color: Color, c: &ThemeColors) -> El {
     let f = (n as f32 / total.max(1) as f32).min(1.);
@@ -68,14 +68,18 @@ fn track(n: u64, total: u64, color: Color, c: &ThemeColors) -> El {
         .child(el().h_full().grow(f * 100.).fill(color).radius(2.))
         .child(el().grow((1. - f) * 100.))
 }
-fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, get: fn(&mut S) -> &mut WorkAreaState) -> El {
+fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, c: &ThemeColors, get: fn(&mut S) -> &mut WorkAreaState) -> El {
     let name = cat.label.clone();
     let qualifier = if cat.estimated { "about " } else { "" };
     let description = format!("{name} · {qualifier}{} tokens", exact(cat.tokens));
+    let hover = rune::Curve::tween(0.12, rune::Easing::EASE_OUT);
     node.role("button")
+        .hover_motion(hover, hover)
         .label(&description)
         .cursor(Cursor::Pointer)
         .focusable(true)
+        .focus_ring(1., 1., c.secondary)
+        .press_fill(c.panel.mix(c.text, 0.05))
         .help(description)
         .on_press(move |s: &mut S| {
             if let Some(t) = get(s).context_mut() {
@@ -85,8 +89,7 @@ fn select<S: 'static>(node: El, cat: &Category, from_tile: bool, get: fn(&mut S)
             }
         })
 }
-fn details(cat: &Category, c: &ThemeColors, small: bool) -> El {
-    let (_, tone) = style(&cat.label, c);
+fn details(cat: &Category, c: &ThemeColors, from_tile: bool) -> El {
     let total: u64 = cat.details.iter().map(|part| part.count).fold(0, u64::saturating_add);
     let caption = match cat.label.as_str() {
         "Thinking" if cat.estimated => "Estimated reasoning tokens. Private reasoning stays hidden.".into(),
@@ -95,24 +98,23 @@ fn details(cat: &Category, c: &ThemeColors, small: bool) -> El {
         "Tool catalog" => format!("{total} tool definitions · available to the model"),
         "Tools" => format!("{total} direct calls · includes input and results"),
         "Code Mode" => format!("{total} code cells · includes nested tool results"),
-        _ => format!("{} · {}{} tokens", cat.label, if cat.estimated { "≈" } else { "" }, exact(cat.tokens)),
+        _ => String::new(),
     };
     let mut panel = col()
         .key(format!("context-details-{}", cat.label))
-        .w_full().gap(4.).padding(10.).fill(c.panel).radius(7.)
-        .child(txt(caption, META, c.secondary).wrap());
+        .w_full().gap(4.).pl(if from_tile { 10. } else { 32. }).pr(if from_tile { 10. } else { 30. })
+        .py(5.);
+    if !caption.is_empty() {
+        panel = panel.child(txt(caption, META, c.secondary).wrap());
+    }
     for part in &cat.details {
-        let mut line = row().w_full().items_center().gap(8.)
-            .child(txt(&part.label, BODY, c.text).w(0.).grow(1.).min_w(0.).truncate());
+        let mut line = row().w_full().items_center().gap(6.)
+            .child(txt(&part.label, BODY, c.secondary).help(part.label.clone()).min_w(0.).shrink().truncate());
         if part.count > 0 {
-            line = line.child(txt(format!("×{}", part.count), META, c.secondary));
+            line = line.child(txt(format!("×{}", part.count), META, c.muted));
         }
-        if !small {
-            line = line.child(track(part.tokens, cat.tokens, tone, c).w(110.));
-        }
-        panel = panel.child(line.child(row().w(64.).justify_end().child(
-            txt(format!("≈{}", exact(part.tokens)), META, c.text),
-        )));
+        panel = panel.child(line.child(el().grow(1.))
+            .child(txt(format!("≈{}", exact(part.tokens)), META, c.secondary)));
     }
     panel
 }
@@ -129,7 +131,7 @@ fn chart<S: 'static>(
         Metric::Total => "Context over time",
         Metric::Cache => "Cached input",
     };
-    let mut modes = row().items_center().padding(2.).fill(c.well).radius(9.).border(1., c.edge_soft);
+    let mut modes = row().items_center().gap(2.);
     for (mode, name) in [
         (Metric::Added, "Added"),
         (Metric::Total, "Total"),
@@ -148,7 +150,6 @@ fn chart<S: 'static>(
         ));
     }
     let head = row().w_full().items_center().gap(6.)
-        .child(icon(&hugeicons::CHART_LINE, 14.).color(c.secondary))
         .child(txt(if small { "History" } else { title }, LABEL, c.text).grow(1.).min_w(0.).truncate())
         .child(modes);
     let turns = &report.turns;
@@ -175,7 +176,7 @@ fn chart<S: 'static>(
             c.edge
         } else if v < 0 {
             c.paused
-        } else if metric == Metric::Cache {
+        } else if metric != Metric::Total {
             style("Shell", c).1
         } else {
             style("Tools", c).1
@@ -183,10 +184,9 @@ fn chart<S: 'static>(
         let h = 50. * v.unsigned_abs() as f32 / peak.max(1) as f32;
         bars = bars.child(
             col().w(0.).grow(1.).h_full().justify_end()
-                .fill(c.well.mix(c.text, 0.018)).radius(3.)
-                .hover_fill(c.hover)
-                .child(el().w_full().h(h.max(2.)).radius(2.)
-                    .fill(if i + 1 == values.len() { color } else { color.alpha(0.66) }))
+                .hover_fill(c.panel.mix(c.text, 0.075))
+                .child(el().w_full().h(h.max(2.)).radius(1.)
+                    .fill(if i + 1 == values.len() { color.mix(c.text, 0.09) } else { color }))
                 .help(format!(
                     "#{} · {}",
                     turns[start + i].ordinal,
@@ -203,8 +203,7 @@ fn chart<S: 'static>(
             .padding(10.)
             .gap(5.)
             .radius(8.)
-            .fill(c.well)
-            .border(1., c.edge)
+            .fill(c.panel.mix(c.text, 0.018))
             .child(bars)
             .child(
                 row()
@@ -235,22 +234,22 @@ fn chart<S: 'static>(
     )
 }
 
-fn usage_head(used: u64, limit: u64, small: bool, c: &ThemeColors) -> El {
+fn usage_head(used: u64, limit: u64, c: &ThemeColors) -> El {
     let pct = used as f32 * 100. / limit as f32;
     let tone = if pct >= 90. { c.error } else if pct >= 80. { c.waiting } else { c.working };
     let exact_total = format!("{} / {} tokens", exact(used), exact(limit));
-    let label = if small { format!("{} / {}", count(used), count(limit)) } else { exact_total.clone() };
+    let label = format!("· {} / {}", count(used), count(limit));
     row().items_center().gap(7.).min_w(0.).shrink()
         .child(crate::desktop_surfaces::ui::meter_arc(pct, 20., 2.5, tone, c))
         .child(txt(share_text(used, limit), TextStyle::new(17., 600.), c.text))
         .child(txt(label, LABEL, c.secondary).min_w(0.).shrink().truncate().help(exact_total))
 }
 
-fn provider_usage(data: &Report, used: u64, c: &ThemeColors, small: bool) -> El {
+fn provider_usage(data: &Report, used: u64, c: &ThemeColors) -> El {
     let mut summary = col().w_full().gap(7.);
     if let Some(limit) = data.limit.filter(|n| *n > 0) {
         // Each segment uses the full window as its denominator, including unitemized tokens.
-        let mut rail = row().key("context-capacity").w_full().h(7.).fill(c.well).clip_rounded(3.5);
+        let mut rail = row().key("context-capacity").w_full().h(4.).fill(c.panel.mix(c.text, 0.045)).clip_rounded(2.);
         let mut remaining = used.min(limit);
         for cat in &data.categories {
             let n = cat.tokens.min(remaining);
@@ -265,25 +264,6 @@ fn provider_usage(data: &Report, used: u64, c: &ThemeColors, small: bool) -> El 
         let free = limit.saturating_sub(used);
         summary = summary.child(rail.child(el().grow(free as f32))
             .help(format!("{} tokens available", exact(free))));
-    }
-    if let Some(input) = data.input {
-        let format = if small { count } else { exact };
-        let mut line = row().w_full().items_center().gap(5.)
-            .child(txt("Input", META, c.secondary)).child(txt(format(input), META, c.text));
-        if let Some(turn) = data.turns.last()
-            && turn.used == used && turn.input == Some(input)
-            && let Some(output) = turn.output
-            && input.checked_add(output) == Some(used)
-        {
-            line = line.child(el().w(5.)).child(txt("Output", META, c.secondary))
-                .child(txt(format(output), META, c.text));
-        }
-        if let Some(cached) = data.cached.filter(|n| input > 0 && *n <= input) {
-            line = line.child(el().grow(1.))
-                .child(txt(format!("{} cached", share_text(cached, input)), META, c.working)
-                    .help(format!("{} reused input tokens", exact(cached))));
-        }
-        summary = summary.child(line);
     }
     summary
 }
@@ -300,7 +280,7 @@ fn breakdown<S: 'static>(
     let remaining = used.saturating_sub(known);
     let mut section = col().key("context-coverage").w_full().gap(6.);
     let mut heading = row().w_full().items_center()
-        .child(txt("Token breakdown", LABEL, c.text).grow(1.));
+        .child(txt("Context used", LABEL, c.text).grow(1.));
     if known > 0 && remaining > 0 && remaining <= known {
         heading = heading.child(txt(format!("≈{} unitemized", exact(remaining)), META, c.secondary));
     }
@@ -322,32 +302,33 @@ fn breakdown<S: 'static>(
     let cards = if compact && categories.len() == 3 { 2 } else { categories.len().min(4) };
     let mut tiles = col().key("context-tiles").w_full().gap(4.);
     for group in categories[..cards].chunks(columns) {
-        let mut line = row().w_full().gap(4.);
+        let mut line = row().w_full().gap(3.);
+        let total = group.iter().map(|cat| cat.tokens as f32).sum::<f32>();
         for cat in group {
             let (glyph, tone) = style(&cat.label, c);
-            let selected = tab.selected.as_ref() == Some(&cat.label);
+            let selected = tab.from_tile && tab.selected.as_ref() == Some(&cat.label);
             let tile = col()
                 .key(format!("context-tile-{}", cat.label))
-                .w(0.).grow(1.).min_w(0.).padding(9.).gap(6.)
-                .radius(8.)
-                .border(1., if selected { tone } else { c.panel.mix(tone, 0.21) })
-                .fill(c.panel.mix(tone, if selected { 0.21 } else { 0.065 }))
-                .hover_fill(c.panel.mix(tone, 0.17))
+                .w(0.).grow(if compact { 1. } else { cat.tokens as f32 / total * 100. })
+                .min_w(if compact { 0. } else { 106. })
+                .h(if compact { 72. } else { 88. }).padding(9.).radius(6.)
+                .border(1., c.panel.mix(tone, 0.16))
+                .gradient(c.panel.mix(tone, if selected { 0.20 } else { 0.14 }), c.panel.mix(tone, 0.085))
+                .hover_fill(c.panel.mix(tone, 0.22))
                 .child(row().w_full().items_center().gap(5.)
                     .child(icon(glyph, 14.).color(tone))
                     .child(txt(&cat.label, TAB_FONT, c.text).min_w(0.).shrink().truncate()))
-                .child(row().w_full().items_center()
-                    .child(txt(share_text(cat.tokens, used), TITLE, c.text))
-                    .child(el().grow(1.))
-                    .child(txt(count(cat.tokens), META, c.secondary)))
-                .child(track(cat.tokens, used, tone, c).w_full());
-            line = line.child(select(tile, cat, true, get));
+                .child(el().grow(1.))
+                .child(row().w_full().items_center().gap(5.)
+                    .child(txt(share_text(cat.tokens, used), TextStyle::new(16., 600.), c.text))
+                    .child(txt(count(cat.tokens), META, c.secondary).min_w(0.).shrink().truncate()));
+            line = line.child(select(tile, cat, true, c, get));
         }
         tiles = tiles.child(line);
     }
     section = section.child(tiles);
     if tab.from_tile && let Some(cat) = categories[..cards].iter().find(|cat| tab.selected.as_ref() == Some(&cat.label)) {
-        section = section.child(details(cat, c, small));
+        section = section.child(details(cat, c, true));
     }
     section
 }
@@ -380,7 +361,7 @@ pub(super) fn view<S: 'static>(
     let mut head = row().key("context-header").items_center().w_full().gap(6.);
     let Some(data) = &tab.report else {
         if let Some((used, limit)) = tab.meter {
-            head = head.child(usage_head(used, limit, small, c));
+            head = head.child(usage_head(used, limit, c));
         } else {
             head = head.child(txt("Context", TITLE, c.text));
         }
@@ -393,10 +374,35 @@ pub(super) fn view<S: 'static>(
     let used = data.used.unwrap_or(0);
     let limit = data.limit.filter(|m| *m > 0);
     head = head.child(match (data.used, limit) {
-        (Some(n), Some(max)) => usage_head(n, max, small, c),
+        (Some(n), Some(max)) => usage_head(n, max, c),
         (Some(n), _) => txt(format!("{} tokens", exact(n)), TITLE, c.text),
         _ => txt("Context", TITLE, c.text),
     });
+    let mut compact_usage = None;
+    if let Some(input) = data.input {
+        let mut totals = format!("Input {}", exact(input));
+        if let Some(turn) = data.turns.last()
+            && turn.used == used && turn.input == Some(input)
+            && let Some(output) = turn.output
+            && input.checked_add(output) == Some(used)
+        {
+            totals.push_str(&format!(" · Output {}", exact(output)));
+        }
+        if let Some(cached) = data.cached.filter(|n| input > 0 && *n <= input) {
+            let cache = format!("Cache hit {}", share_text(cached, input));
+            let help = format!("{totals} · {} cached tokens", exact(cached));
+            if small {
+                compact_usage = Some(row().w_full().items_center().gap(6.)
+                    .child(txt(totals, META, c.secondary).w(0.).grow(1.).truncate())
+                    .child(txt(cache, META, c.secondary)).help(help));
+            } else {
+                head = head.child(txt(format!("· {cache}"), META, c.secondary)
+                    .min_w(0.).shrink().truncate().help(help));
+            }
+        } else {
+            compact_usage = Some(txt(totals, META, c.secondary));
+        }
+    }
     head = head
         .child(el().grow(1.))
         .child(chip_button(
@@ -471,10 +477,11 @@ pub(super) fn view<S: 'static>(
             .wrap(),
         );
     }
-    if limit.is_some() || data.input.is_some() {
-        body = body.child(provider_usage(data, used, c, small));
+    if limit.is_some() {
+        body = body.child(provider_usage(data, used, c));
     }
 
+    body = body.children(compact_usage);
     if used == 0 {
         return if data.turns.is_empty() { body } else { body.child(chart(data, tab.metric, c, small, get)) };
     }
@@ -493,18 +500,10 @@ pub(super) fn view<S: 'static>(
             continue;
         }
         let total = rows.iter().map(|cat| cat.tokens).fold(0, u64::saturating_add);
-        let mut list = col()
-            .w_full()
-            .radius(8.)
-            .padding(1.)
-            .fill(c.edge)
-            .border(1., c.edge)
-            .gap(1.)
-            .clip_rounded(8.);
+        let mut list = col().w_full().gap(1.);
         for cat in rows {
             let (glyph, tone) = style(&cat.label, c);
-            let active = tab.selected.as_ref() == Some(&cat.label);
-            let expanded = active && !tab.from_tile;
+            let expanded = !tab.from_tile && tab.selected.as_ref() == Some(&cat.label);
             let line = row()
                 .key(format!("context-row-{}", cat.label))
                 .w_full()
@@ -512,12 +511,9 @@ pub(super) fn view<S: 'static>(
                 .items_center()
                 .px(10.)
                 .gap(8.)
-                .fill(if active {
-                    c.active
-                } else {
-                    c.panel.mix(c.card, 0.3)
-                })
-                .hover_fill(c.hover)
+                .radius(6.)
+                .expanded(expanded)
+                .hover_fill(c.panel.mix(c.text, 0.024))
                 .child(icon(glyph, 14.).color(tone))
                 .child(
                     txt(&cat.label, BODY, c.text)
@@ -528,7 +524,7 @@ pub(super) fn view<S: 'static>(
                 )
                 .child(track(cat.tokens, used, tone, c).w(if small { 18. } else { 110. }))
                 .child(row().w(54.).justify_end().child(txt(
-                    if active {
+                    if expanded {
                         exact(cat.tokens)
                     } else {
                         count(cat.tokens)
@@ -542,10 +538,13 @@ pub(super) fn view<S: 'static>(
                     c.secondary,
                 )))
                 .child(icon(if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.).color(c.muted));
-            list = list.child(select(line, cat, false, get));
-            if expanded {
-                list = list.child(details(cat, c, small));
-            }
+            let line = select(line, cat, false, c, get);
+            list = list.child(if expanded {
+                col().w_full().radius(6.).fill(c.panel.mix(c.text, 0.012))
+                    .child(line).child(details(cat, c, false))
+            } else {
+                line
+            });
         }
         body = body.child(
             col()
