@@ -61,6 +61,8 @@ fn project_pr_diff_reviews_code_without_patch_syntax() {
     let fixture = Fixture::start();
     for (dark, width) in [(true, 1000.), (false, 1000.), (true, 360.), (false, 360.)] {
         let (mut rt, id) = runtime_at(&fixture, dark, width);
+        for font in crate::APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families(crate::APP_FAMILIES.0, crate::APP_FAMILIES.1);
         rt.state.wa.set_project_view(id, ProjectSubView::PullRequests);
         wait_for(&mut rt, "pull-17");
         click(&mut rt, "pull-17");
@@ -82,6 +84,9 @@ fn project_pr_diff_reviews_code_without_patch_syntax() {
         }
 
         let elements = rt.elements();
+        let code = elements.iter().find(|el| el.text.as_deref() == Some("    println!(\"Hello\");")).unwrap();
+        let family = if dark { "Geist Mono HighlightDark" } else { "Geist Mono Highlight" };
+        assert_eq!(code.text_style.as_ref().unwrap().family.as_deref(), Some(family));
         for expected in [
             "    println!(\"Hello\");",
             "    println!(\"Hello, {name}!\");  ",

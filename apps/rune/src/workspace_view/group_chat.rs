@@ -843,7 +843,7 @@ fn message_body(s: &State, message: &Message, c: &Colors) -> El {
                 if let crate::ChatLink::System(url) = s.route_chat_link(target) { let _ = tx.open_url(&url); }
             });
         let markdown = if paced.is_some() { markdown.streaming(true).reveal(WORD_FADE) } else { markdown };
-        markdown.render(&prose_style(c, body)).w_full()
+        render_reply(markdown, text, &prose_style(c, body), c.dark).w_full()
     })
 }
 

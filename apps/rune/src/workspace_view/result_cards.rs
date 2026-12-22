@@ -65,7 +65,7 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
                     .image_frame(|node, _| node.cursor(Cursor::Default));
             }
         }
-        let rendered = markdown.render(style);
+        let rendered = super::render_reply(markdown, body, style, c.dark);
         match statuses {
             Some(statuses) => super::pull_request_links::badges(rendered, &statuses, c),
             None => rendered,

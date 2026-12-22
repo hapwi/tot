@@ -7,6 +7,8 @@ Candidate: 2.30.2
 
 - Workers automatically link a GitHub pull request to their thread when a successful `gh pr create` command returns a single clear PR URL.
 
+- Chat code blocks, source files, working-tree changes, pull request reviews and worker code previews use syntax colors matched to your light or dark theme. Diff markers and line numbers keep their existing styling.
+
 - GitHub deployments appear as centered activity rows with the project icon and a green or red status in chat. Expand a row to see the deployment details and links. Multiple updates caught up together share one row.
 
 - The iPhone sidebar fits more projects on screen with paired shortcuts, compact task rows and a small usage chart beside Terminals and Settings. Long-press a running project task to preview its latest update.

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use rune::{Align, Color, Span};
-use rune_kit::syntax::{SyntaxTheme, highlight};
+use rune::{Align, Color};
+use rune_kit::syntax::SyntaxTheme;
 
 use super::{
     BODY, Cursor, El, META, ScrollSpec, TAB, ThemeColors, WorkAreaState, button, chip, col, para,
@@ -122,8 +122,24 @@ pub(super) fn view<S: 'static>(
         let page = pull.diff_page.min(pages.len() - 1);
         let value = &patch.raw()[pages[page].clone()];
         let mut lines = code::stack("pull-file-raw", wrap).padding(8.);
-        for line in value.lines() {
-            lines = lines.child(code::code_text(line, Vec::new(), wrap, c.text));
+        // Use the parser's byte ranges only for a matched file. A full patch
+        // may contain unrelated languages, headers and binary data.
+        let mut offset = pages[page].start;
+        let source = !full && code::source_file(path);
+        let rows = if source { patch.review().rows.as_slice() } else { &[] };
+        let mut ranges = rows.iter().filter_map(move |row| match row {
+            ReviewRow::Code { text, .. } if text.start > offset => Some(text.start),
+            _ => None,
+        }).peekable();
+        for raw_line in value.split_inclusive('\n') {
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            let ink = if ranges.next_if_eq(&(offset + 1)).is_some() {
+                code::Ink::Geist { dark: c.dark, prefix: 1 }
+            } else {
+                code::Ink::Plain
+            };
+            lines = lines.child(code::code_text(line, ink, wrap, c.text));
+            offset += raw_line.len();
         }
         let note = if full {
             "Patch received for the entire pull request. Copy preserves it exactly."
@@ -392,8 +408,8 @@ fn review_lines(
                 offset
             })
             .collect();
-        let previous = highlight(code::language(path), &old);
-        let current = highlight(code::language(path), &new);
+        let previous = code::Syntax::new(path, &old);
+        let current = code::Syntax::new(path, &new);
         let theme = SyntaxTheme::neutral(c.dark);
         for (r, offset) in section.iter().zip(offsets) {
             if let ReviewRow::Code { kind, text } = r {
@@ -403,8 +419,8 @@ fn review_lines(
                 } else {
                     &current
                 };
-                let spans = code::spans(&theme, tokens, offset, value.len(), 0);
-                lines = lines.child(change_line(*kind, value, spans, gutter, wrap, c));
+                let ink = tokens.line(&theme, offset, value.len(), 0, c.dark);
+                lines = lines.child(change_line(*kind, value, ink, gutter, wrap, c));
             } else {
                 lines = lines.child(
                     para("No newline at end of file", META, c.secondary)
@@ -424,7 +440,7 @@ fn shorten(line: &str) -> &str {
 fn change_line(
     kind: LineKind,
     value: &str,
-    spans: Vec<Span>,
+    ink: code::Ink,
     gutter: f32,
     wrap: bool,
     c: &ThemeColors,
@@ -457,7 +473,7 @@ fn change_line(
         .label(label)
         .child(line_number(before, gutter, c))
         .child(line_number(after, gutter, c))
-        .child(code::code_text(value, spans, wrap, c.text));
+        .child(code::code_text(value, ink, wrap, c.text));
     entry = entry
         .fill(accent.map_or(Color::TRANSPARENT, |color| color.alpha(0.12)))
         .border_sides([0., 0., 0., 2.], accent.unwrap_or(Color::TRANSPARENT));
