@@ -2516,14 +2516,20 @@ fn team_fade(pane: El, motion: bool) -> El {
 }
 
 fn team_disclosure(s: &State, c: &Colors, title: &str, count: usize, expanded: bool) -> El {
-    row().w_full().min_h(if s.embedded { 44. } else { 28. })
+    let header = row().w_full().min_h(if s.embedded { 44. } else { 28. })
         .px(8.).gap(6.).items_center().radius(7.)
         .hover_fill(c.hover).cursor(Cursor::Pointer)
         .role("button").label(format!("{title}, {count}")).expanded(expanded)
         .focusable(true).press_on_return()
-        .child(label(title, SECTION, c.muted))
-        .child(label(&count.to_string(), META, c.muted))
-        .child(el().grow(1.))
+        .child(label(title, SECTION, c.muted));
+    let count = label(&count.to_string(), META, c.muted);
+    let spacer = el().grow(1.);
+    let header = if title == "Finished" {
+        header.child(spacer).child(count)
+    } else {
+        header.child(count).child(spacer)
+    };
+    header
         .child(glyph(if expanded { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN }, 13., c.secondary))
 }
 
