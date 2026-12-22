@@ -4,14 +4,14 @@ struct RootView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section: TotSection?
     @State private var showPairing = false
     @State private var showingFind = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
-    @State private var drawerDrag: CGFloat = 0
+    @State private var drawerProgress: CGFloat = 0
+    @State private var openingByPan = false
     @State private var channelsOpen = false
     @State private var channelsDismissal: UUID?
     @State private var channelsOpeningFolders: [ProjectFolder] = []
@@ -59,22 +59,18 @@ struct RootView: View {
                 .accessibilityHidden(channelsPresented || callExpanded)
                 .allowsHitTesting(!channelsPresented && !callExpanded)
             if channelsPresented {
-                DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: surfaceWidth)
+                DrawerBackdrop(progress: $drawerProgress)
                     .ignoresSafeArea()
                     .onTapGesture { closeChannels() }
                     .accessibilityHidden(true)
-                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    .transition(.identity)
                     .zIndex(1)
                 GeometryReader { proxy in
                     let width = proxy.size.width
                     ChannelsDrawer(
-                        distance: $drawerDrag, open: channelsOpen, width: width,
+                        progress: $drawerProgress, width: width,
                         close: { closeChannels() },
-                        drag: { distance in
-                            guard channelsOpen, !reduceMotion else { return }
-                            drawerDrag = min(width, max(0, distance))
-                        },
-                        cancelDrag: { withAnimation(channelsAnimation) { drawerDrag = 0 } },
+                        restore: { withAnimation(channelsAnimation) { drawerProgress = 1 } },
                         main: { switchChatFromChannels { phoneChannel = nil } },
                         openMessage: { id in switchChatFromChannels {
                             phoneChannel = nil
@@ -102,13 +98,18 @@ struct RootView: View {
                 }
                 .accessibilityHidden(!channelsOpen)
                 .allowsHitTesting(channelsOpen)
-                .transition(.opacity)
+                .transition(.identity)
+                .onAppear {
+                    guard !openingByPan, channelsOpen else { return }
+                    withAnimation(channelsAnimation) { drawerProgress = 1 }
+                }
                 .zIndex(2)
             }
         }
         .background { theme.background.ignoresSafeArea() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
-        .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded(handleChannelSwipe))
+        .gesture(DrawerPan(opening: true, width: surfaceWidth, enabled: canSwipeOpen,
+                           change: updateOpening, finish: finishOpening))
         .modifier(CompanionActivity())
         .modifier(ChatPullFeed())
         .overlay {
@@ -125,7 +126,7 @@ struct RootView: View {
     }
 
     private var channelsAnimation: Animation? {
-        reduceMotion ? nil : .smooth(duration: 0.28, extraBounce: 0)
+        reduceMotion ? nil : .spring(duration: 0.36, bounce: 0)
     }
 
     // Switch the underlying conversation in place. Only modal destinations
@@ -151,6 +152,7 @@ struct RootView: View {
         channelsDismissal = dismissal
         withAnimation(channelsAnimation, completionCriteria: .logicallyComplete) {
             channelsOpen = false
+            drawerProgress = 0
         } completion: {
             guard channelsDismissal == dismissal else { return }
             channelsDismissal = nil
@@ -158,13 +160,30 @@ struct RootView: View {
         }
     }
 
-    private func handleChannelSwipe(_ value: DragGesture.Value) {
-        let rtl = direction == .rightToLeft
-        let horizontal = value.translation.width * (rtl ? -1 : 1)
-        let leadingDistance = rtl ? surfaceWidth - value.startLocation.x : value.startLocation.x
-        guard !channelsPresented, store.connection != nil, !showPairing, store.phase != "Pairing required",
-              leadingDistance <= 25, horizontal > 36, horizontal > abs(value.translation.height) * 1.5 else { return }
-        openChannels()
+    private var canSwipeOpen: Bool {
+        !channelsPresented && surfaceWidth > 0 && store.connection != nil &&
+            !showPairing && store.phase != "Pairing required" && !callExpanded &&
+            !showBrowser && section == nil && !showingFind && !showPhonePersonas &&
+            activityDrawer == nil && notificationRoutine == nil && notificationWorker == nil
+    }
+
+    private func updateOpening(_ progress: CGFloat) {
+        if !openingByPan {
+            guard canSwipeOpen else { return }
+            openingByPan = true
+            prepareChannels()
+        }
+        drawerProgress = progress
+    }
+
+    private func finishOpening(_ commit: Bool) {
+        guard openingByPan else { return }
+        openingByPan = false
+        if commit {
+            withAnimation(channelsAnimation) { drawerProgress = 1 }
+        } else {
+            closeChannels()
+        }
     }
 
     private var personaList: some View {
@@ -416,7 +435,7 @@ struct RootView: View {
                          dismissing: callDockClosing, retry: { startVoice(api) }, end: endCall, expand: expandCall)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
-                .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                .transition(.identity)
         }
     }
 
@@ -455,14 +474,18 @@ struct RootView: View {
             return
         }
         guard !channelsPresented else { return }
+        prepareChannels()
+    }
+
+    private func prepareChannels() {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
         // Seed the list before insertion so its header and count travel with the panel,
         // even if the host is busy and the catalog refresh takes another frame.
         channelsOpeningFolders = store.api?.projectFolders.rows ?? []
-        drawerDrag = 0
-        withAnimation(channelsAnimation) { channelsOpen = true }
+        drawerProgress = 0
+        channelsOpen = true
     }
 
     private var conversation: some View {
@@ -518,6 +541,8 @@ struct RootView: View {
         voice.cancel()
         callPresentation = .closed
         voice.endedReason = nil
+        openingByPan = false
+        drawerProgress = 0
         channelsOpen = false
         channelsDismissal = nil
         channelsOpeningFolders = []
@@ -621,9 +646,7 @@ struct RootView: View {
 private struct DrawerBackdrop: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
-    @Binding var distance: CGFloat
-    let open: Bool
-    let width: CGFloat
+    @Binding var progress: CGFloat
 
     var body: some View {
         let base = scheme == .dark ? Color.black : Color.white
@@ -634,6 +657,6 @@ private struct DrawerBackdrop: View {
                                startPoint: .leading, endPoint: .trailing)
             }
             .background(opaque ? base : .clear)
-            .opacity(open ? max(0, 1 - distance / max(1, width)) : 0)
+            .modifier(DrawerFade(progress: progress, range: 0...0.58))
     }
 }

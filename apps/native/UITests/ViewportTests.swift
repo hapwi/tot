@@ -416,6 +416,39 @@ final class ViewportTests: XCTestCase {
         capture("native-thread-and-project-cards")
     }
 
+    func testDrawerFollowsChatSwipes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_ACTIVITY_COUNT": "1",
+                                 "TOT_UI_APPEARANCE": "dark"]
+        app.launch()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 10))
+        let close = app.buttons["tot.channels.close"]
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        let middle = point(0.5, 0.5)
+        middle.press(forDuration: 0.05, thenDragTo: point(0.53, 0.24))
+        XCTAssertFalse(close.exists)
+        middle.press(forDuration: 0.05, thenDragTo: point(0.60, 0.5), withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+        XCTAssertFalse(close.exists)
+        middle.press(forDuration: 0.05, thenDragTo: point(0.94, 0.5), withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["tot.channels.main"].isHittable)
+        point(0.7, 0.45).press(forDuration: 0.05, thenDragTo: point(0.15, 0.45))
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        point(0.73, 0.35).press(forDuration: 0.05, thenDragTo: point(0.95, 0.35),
+                                withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+        app.totChannels.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.totChannels.waitForExistence(timeout: 5))
+    }
+
     func testComposerActivityOpensInFlight() {
         continueAfterFailure = false
         for count in [2, 1, 0] {

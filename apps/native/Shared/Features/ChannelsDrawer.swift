@@ -7,14 +7,11 @@ struct ChannelsDrawer: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scene
-    @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var distance: CGFloat
-    let open: Bool
+    @Binding var progress: CGFloat
     let width: CGFloat
     let close: () -> Void
-    let drag: (CGFloat) -> Void
-    let cancelDrag: () -> Void
+    let restore: () -> Void
     let main: () -> Void
     let openMessage: (String) -> Void
     let openWorker: (WorkerReference) -> Void
@@ -89,7 +86,7 @@ struct ChannelsDrawer: View {
             }
             .padding(.bottom, 66)
             .frame(width: searching ? width : max(0, width - 52))
-            .modifier(DrawerSlide(distance: $distance, open: open, width: width))
+            .modifier(DrawerReveal(progress: $progress, width: width))
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .trailing) {
                 if !searching {
@@ -103,7 +100,7 @@ struct ChannelsDrawer: View {
             actions
                 .padding(.horizontal, 22)
                 .padding(.bottom, 8)
-                .modifier(DrawerControlFade(distance: $distance, open: open, width: width))
+                .modifier(DrawerReveal(progress: $progress, width: 0, fade: 0.45...1))
         }
         .sheet(isPresented: Binding(get: { projectEntry != nil }, set: { if !$0 { projectEntry = nil } }),
                onDismiss: {
@@ -129,7 +126,8 @@ struct ChannelsDrawer: View {
         .accessibilityAction(.escape) {
             if searching { cancelSearch() } else { close() }
         }
-        .gesture(ChannelsDismissPan(direction: direction, close: close, drag: drag, cancelDrag: cancelDrag, isEnabled: !searching))
+        .gesture(DrawerPan(opening: false, width: width, enabled: !searching,
+                           change: { progress = 1 - $0 }, finish: { $0 ? close() : restore() }))
         .task(id: query) {
             let term = query
             guard !term.isEmpty, !term.hasPrefix("@"), !term.hasPrefix(">") else {
@@ -591,31 +589,35 @@ struct ChannelsDrawer: View {
 }
 
 // Only these layers subscribe to drag updates. The controls stay anchored while the list slides.
-private struct DrawerSlide: ViewModifier {
+private struct DrawerReveal: ViewModifier {
     @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Binding var distance: CGFloat
-    let open: Bool
+    @Binding var progress: CGFloat
     let width: CGFloat
-    @State private var entered = false
+    var fade: ClosedRange<CGFloat> = 0.2...1
 
     func body(content: Content) -> some View {
-        let offset = entered && open ? distance : width
+        let travel = (direction == .rightToLeft ? 1.0 : -1.0) * width * DrawerPan.travelFraction
         content
-            .offset(x: reduceMotion ? 0 : (direction == .rightToLeft ? 1 : -1) * offset)
-            .onAppear {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) { entered = true }
-            }
+            .offset(x: reduceMotion ? 0 : travel * (1 - progress))
+            .modifier(DrawerFade(progress: progress, range: fade))
     }
 }
 
-private struct DrawerControlFade: ViewModifier {
-    @Binding var distance: CGFloat
-    let open: Bool
-    let width: CGFloat
+/// Interpolate the same progress on taps and drags. Obscure the chat before
+/// the controls appear over it, and reverse that order on dismissal.
+nonisolated struct DrawerFade: ViewModifier, Animatable {
+    var progress: CGFloat
+    let range: ClosedRange<CGFloat>
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
 
     func body(content: Content) -> some View {
-        content.opacity(open ? max(0, 1 - distance / max(1, width)) : 0)
+        let fraction = (progress - range.lowerBound) / (range.upperBound - range.lowerBound)
+        content.opacity(min(1, max(0, fraction)))
     }
 }
 
@@ -625,14 +627,16 @@ struct UnreadIndicator: View {
     }
 }
 
-/// Give horizontal dismissal precedence over row taps without taking over vertical scrolling.
-private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
-    let direction: LayoutDirection
-    let close: () -> Void
-
-    let drag: (CGFloat) -> Void
-    let cancelDrag: () -> Void
-    let isEnabled: Bool
+/// Keep the recognizer on its original surface for the entire touch, even as
+/// the drawer is mounted above chat. Direction is locked before scrolling begins.
+struct DrawerPan: UIGestureRecognizerRepresentable {
+    static let travelFraction: CGFloat = 0.65
+    @Environment(\.layoutDirection) private var direction
+    let opening: Bool
+    let width: CGFloat
+    let enabled: Bool
+    let change: (CGFloat) -> Void
+    let finish: (Bool) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
@@ -645,29 +649,32 @@ private struct ChannelsDismissPan: UIGestureRecognizerRepresentable {
     }
 
     func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
-        pan.isEnabled = isEnabled
-        context.coordinator.sign = direction == .rightToLeft ? 1 : -1
+        context.coordinator.enabled = enabled
+        context.coordinator.sign = (direction == .rightToLeft ? -1 : 1) * (opening ? 1 : -1)
     }
 
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
         let sign = context.coordinator.sign
+        let travel = max(1, width * Self.travelFraction)
         let distance = pan.translation(in: pan.view?.window).x * sign
         switch pan.state {
-        case .changed: drag(distance)
+        case .began, .changed:
+            change(min(1, max(0, distance / travel)))
         case .ended:
             let velocity = pan.velocity(in: pan.view?.window).x * sign
-            if distance > 32 || (distance > 8 && velocity > 450) { close() }
-            else { cancelDrag() }
-        case .cancelled, .failed: cancelDrag()
+            let projected = distance + velocity * 0.18
+            finish(distance > 6 && projected > travel * 0.4)
+        case .cancelled, .failed: finish(false)
         default: break
         }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled = false
         var sign: CGFloat = -1
 
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            guard let pan = gesture as? UIPanGestureRecognizer else { return false }
+            guard enabled, let pan = gesture as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view?.window)
             return velocity.x * sign > abs(velocity.y) * 1.5
         }
