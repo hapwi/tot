@@ -110,6 +110,8 @@ Candidate: 2.30.2
 
 ### Changed
 
+- The sidebar slides up from the token chart into AI usage and slides back down when you return. The top row and footer stay in place.
+
 - In the desktop sidebar, opening Projects closes Finished and temporarily covers running work. Collapse Projects to see running work again.
 
 - Ready updates appear beside Settings in the bottom bar. Hover over the update icon to preview release notes with key points in bold. Click to review the update and restart. Tot fetches Latest notes in the background.

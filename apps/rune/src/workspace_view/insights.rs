@@ -252,8 +252,6 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     }
     let mut body = col()
         .key("usage-content")
-        .transition(rune::Transition::offset(0., 5.).combined(rune::Transition::opacity()))
-        .transition_motion(rune::Curve::tween(0.24, rune::Easing::EASE_OUT), rune::Anim::INSTANT)
         .w_full()
         .min_h(0.)
         .grow(1.)
@@ -356,4 +354,63 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
         body = body.child(label(if d.refreshing { "Updating…" } else { "Partial usage data" }, META, c.waiting));
     }
     panel.child(body)
+}
+
+#[test]
+fn sidebar_usage_slides_from_chart_and_back() {
+    use crate::tests::{find, press, settle, state};
+    use rune::{Env, Runtime};
+    let mut s = state("http://127.0.0.1:1", false);
+    let range = |n| Range {
+        tokens: 123456,
+        models: vec![Model { model: "Test".into(), provider: "codex".into(), tokens: 123456 }],
+        trend: (1..=n).map(|i| Period {
+            day: format!("2026-12-{i:02}"), until: format!("2026-12-{i:02}"), tokens: i * 13 % 31,
+        }).collect(),
+    };
+    s.insights.data = Some(Usage {
+        days: (0..147).map(|i| Day { day: i.to_string(), tokens: i * 17 % 41 }).collect(),
+        ranges: [range(7), range(28), range(28)],
+        streak: 6, best: 40, active: 57, sessions: 882, first: None,
+        readable: true, refreshing: false, partial: false,
+    });
+    let mut rt = Runtime::new(s, crate::view, (1100., 740.), Env::new(true, 1.));
+    settle(&mut rt);
+    let mut output = std::env::var_os("TOT_SURFACE_SNAPSHOTS").map(|dir| {
+        let gpu = rune::Gpu::headless();
+        let renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 1100, 740);
+        (std::path::PathBuf::from(dir), gpu, renderer, target)
+    });
+    let rail = find(&rt, "rail-home").unwrap();
+    let footer = find(&rt, "usage").unwrap();
+    let home = find(&rt, "main").unwrap();
+    let [x, y, w, h] = find(&rt, "sidebar-tokens").unwrap();
+    rt.pointer_down(x + w / 2., y + h - 20.);
+    rt.pointer_up(x + w / 2., y + h - 20.);
+    rt.frame(0.);
+    for (action, key, direction) in [("open", "rail-usage", -1.), ("close", "rail-home", 1.)] {
+        if action == "close" { press(&mut rt, "usage-back"); }
+        let mut previous = None;
+        for i in 0..=18 {
+            if i > 0 { rt.frame(1. / 60.); }
+            assert_eq!(find(&rt, "usage").unwrap(), footer);
+            assert_eq!(find(&rt, "main").unwrap(), home);
+            let [left, top, width, height] = find(&rt, key).unwrap();
+            assert_eq!([left, width, height], [rail[0], rail[2], rail[3]]);
+            if let Some(last) = previous {
+                assert!((top - last) * direction > 0., "{action} stopped or reversed at frame {i}");
+            }
+            if i == 0 || i == 9 || i == 18 {
+                let expected = rail[1] - direction * rail[3] * (1. - i as f32 / 18.);
+                assert!((top - expected).abs() < 1., "{action} frame {i} at {top}, expected {expected}");
+            }
+            previous = Some(top);
+            println!("{action} frame {i:02} x={left} y={top}");
+            if let Some((dir, gpu, renderer, target)) = &mut output {
+                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut rt);
+                rune::render::write_png(&dir.join(format!("{action}-{i:02}.png")), 1100, 740, &target.read(&gpu.device)).unwrap();
+            }
+        }
+    }
 }
