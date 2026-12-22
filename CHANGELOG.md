@@ -3,7 +3,7 @@
 ## Unreleased
 Candidate: 2.30.2
 
-- Opening and closing the work area now eases over longer distances, and sent messages follow the chat edge as it moves.
+- The work area slides more gently over longer distances. Chat bubbles resize smoothly and messages ease into place as text wraps.
 
 - Generated images appear larger and sharper in desktop chats and threads. Tot can show images that Codex saves without sending the image bytes in its reply.
 

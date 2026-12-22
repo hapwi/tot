@@ -2100,6 +2100,9 @@ impl State {
                 && (changed || !self.wait_for_wrap(width))
             {
                 self.pending_wrap.set(None);
+                // This poll continues the user’s slide. Let the bubble widths and
+                // transcript filter ease to their new targets on the rewrap frame.
+                if !changed { tx.animated(); }
                 return true;
             }
             changed

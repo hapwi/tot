@@ -3697,7 +3697,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // A rewrap moves existing text, so keep the last line fully opaque
         // while the following messages settle. Streaming keeps its usual edge outside the slide.
         rows = rows.items_start().growth(rune::GrowthSpec {
-            spring: rune::Spring::smooth(0.16, 0.),
+            spring: rune::Spring::smooth(0.26, 0.),
             edge: rune::edge::NO_MASK,
         });
     }
@@ -4066,8 +4066,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    item = item.child(user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
-                        message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
+                    let bubble = user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
+                        message.question_answers.as_deref().filter(|answers| !answers.is_empty()));
+                    // On expansion the longer lines are ready before the bubble reaches
+                    // its final width. Reveal them inside the moving trailing padding.
+                    item = item.child(if sliding_split {
+                        bubble.ride_trailing().clip_fade(0., 0., 14., 0.)
+                    } else { bubble });
                 }
                 if show_files {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
@@ -4203,7 +4208,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 &entry,
                 (
                     (&s.page, &participants, body, speaker, assistant, &message.role, same_speaker_group, earlier_request, (paced, streaming)),
-                    (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), s.embedded, thread_body.family),
+                    (&palette.id, c.dark, column.to_bits(), bubble_width.to_bits(), trailing && sliding_split, s.embedded, thread_body.family),
                     (found, expanded, menu, s.can_chat, message.queue_status, delivery_unconfirmed, follows_merge, continues_project_reply, verified_merges, live_prs.version()),
                 ),
                 build_entry,
@@ -4223,7 +4228,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(if sliding_split && trailing {
             // Keep sent messages on the moving right edge even while the text
             // waits for its single rewrap. Apply the animated width outside memo.
-            item.w(resting_column).frame_motion(pane_motion)
+            item.w(resting_column).frame_motion(pane_motion).animate_layout()
+                .motion(rune::Spring::smooth(0.2, 0.))
         } else if sliding_split {
             item.frame_motion(rune::Anim::INSTANT)
         } else if mine || message.role == "assistant" {
@@ -4276,7 +4282,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Scroll extent ends at the last child, so padding alone can't clear the floating card.
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
-    let transcript = scroll.child(transcript);
+    // Briefly soften the line swap in proportion to the change in wrapping width.
+    // The return to sharp text starts when the viewport crosses the wrap point.
+    let transcript = scroll.child(transcript)
+        .blur(if wait { ((wide_column - split_column) / 140.).min(1.) } else { 0. })
+        .blur_motion(rune::Curve::tween(0.12, rune::Easing::EASE_IN_OUT));
     let column = resting_column;
 
     let mut stage = col()
