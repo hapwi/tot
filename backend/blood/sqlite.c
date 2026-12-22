@@ -7,6 +7,12 @@
 #include <unistd.h>
 
 uintptr_t tot_open(const char *path) {
+    if (strcmp(path, ":memory:") == 0) {
+        sqlite3 *memory = NULL;
+        if (sqlite3_open(path, &memory) == SQLITE_OK) return (uintptr_t)memory;
+        sqlite3_close(memory);
+        return 0;
+    }
     int fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return 0;
     close(fd);

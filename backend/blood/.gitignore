@@ -1,3 +1,4 @@
 .blood/
 /tot
 /tot-dev.sqlite*
+/tot-dev.gateway.key

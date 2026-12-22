@@ -19,7 +19,11 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | GET /api/host-update-boundary | hostUpdateBoundaryView | Same session projection, excluding message content |
 | Identity and local pairing | Pairing, browser and device approvals | Host identity, local access, one-use invitations, bearer permissions and revocation |
 | Profile and memory settings | Owner name, facts, review, history, export | Name, corrections, suggestions, scoped lists, paging, forget operations and text export |
-| All other routes and execution | Existing host and bundled server | Unimplemented |
+| GET /api/memory | Conversation and personal memory search | FTS5 results, project filters, chronological pagination, and profile budget |
+| Project settings | Inventory and pins | Stored inventory, import summary, pins, open acknowledgements and public runtime migration fields |
+| Project limit recovery | Signed gateway callback | Loopback callback with exact owner, project, stop and hold checks |
+| Execution storage | Orchestrator V2 application log | Event and receipt primitives tested in memory, pending runtime integration |
+| Remaining routes and execution | Existing host and bundled server | Unimplemented |
 
 ### Reproduce the comparison
 
@@ -29,11 +33,14 @@ Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and 
 cd backend/blood
 blood build -o ./tot
 node compare.mjs ./tot
+blood test --release -k "event store"
 ```
 
-The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, opens a full database backup from a fresh TypeScript store, restarts the process, and compares the final stored JSON including deletion history. It also checks local pairing, revocation, memory views, redaction, profile corrections and export. It does not launch the desktop or measure performance.
+The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, opens a full database backup from a fresh TypeScript store, restarts the process, and compares the final stored JSON including deletion history. It also checks local pairing, revocation, memory views, redaction, profile corrections and export. It exercises recovery with synthetic keys, checks pins against SQLite and compares project-scoped conversation searches with the original host. It does not launch the desktop or measure performance.
 
-For manual development, run the binary from a disposable directory. It prints the local origin (set TOT_BLOOD_PORT for a stable loopback port), creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. Local processes are trusted. Bearer grants are scoped to the exact loopback endpoint and instance. Invitations expire after five minutes or at shutdown. Remote origins and forwarding headers are refused. Do not expose it remotely or use a live database.
+The native event test uses an in-memory database. Blood 0.0.19's default test link failed on a thread-local arena symbol on Linux. Release mode passed. The execution store is separate from the host settings database and is not wired to live dispatch yet.
+
+For manual development, run the binary from a disposable directory. It prints the local origin (set TOT_BLOOD_PORT for a stable loopback port), creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. Local processes are trusted. Bearer grants are scoped to the exact loopback endpoint and instance. Invitations expire after five minutes or at shutdown. Remote origins and forwarding headers are refused. Do not expose it remotely or use a live database. Recovery is disabled without a development-only tot-dev.gateway.key in the working directory. The harness creates that file in its temporary directory. Recovery currently requires an exact stored binding, refuses legacy unbound owners and keeps manual holds in force even for bounded changes.
 
 ## Remaining migration
 

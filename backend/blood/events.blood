@@ -1,0 +1,119 @@
+namespace tot
+
+// Application events share a global sequence. Each (kind, stream) owns its own version.
+const EVENT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS orchestration_events (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+  aggregate_kind TEXT NOT NULL, stream_id TEXT NOT NULL, stream_version INTEGER NOT NULL,
+  event_type TEXT NOT NULL, occurred_at TEXT NOT NULL, command_id TEXT,
+  causation_event_id TEXT, correlation_id TEXT, actor_kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL, metadata_json TEXT NOT NULL,
+  application_event_version INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_orch_events_stream_version ON orchestration_events(aggregate_kind,stream_id,stream_version);
+CREATE INDEX IF NOT EXISTS idx_orch_events_stream_sequence ON orchestration_events(aggregate_kind,stream_id,sequence);
+CREATE INDEX IF NOT EXISTS idx_orch_events_command_id ON orchestration_events(command_id);
+CREATE INDEX IF NOT EXISTS idx_orch_events_correlation_id ON orchestration_events(correlation_id);
+CREATE INDEX IF NOT EXISTS idx_orchestration_events_application_sequence ON orchestration_events(application_event_version,sequence);
+CREATE TABLE IF NOT EXISTS orchestration_command_receipts (
+  command_id TEXT PRIMARY KEY, aggregate_kind TEXT NOT NULL, aggregate_id TEXT NOT NULL,
+  accepted_at TEXT NOT NULL, result_sequence INTEGER NOT NULL, status TEXT NOT NULL,
+  error TEXT, command_type TEXT NOT NULL DEFAULT 'legacy'
+);
+CREATE INDEX IF NOT EXISTS idx_orch_command_receipts_aggregate ON orchestration_command_receipts(aggregate_kind,aggregate_id);
+"#
+
+fn init_events(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
+    provide { std.mem.Arena } {
+        check_db(SQLite.exec(db, std.ffi.CStr.from_str(EVENT_SCHEMA)?))?
+    }
+}
+
+@derive(std.Json)
+struct Event {
+    id: str, kind: str, stream: str, event_type: str, occurred: str,
+    command: Option<str> = .None, cause: Option<str> = .None, correlation: Option<str> = .None,
+    actor: str, payload: std.json.Value, metadata: std.json.Value
+}
+
+@derive(std.Json)
+struct Receipt {
+    command: str, kind: str, target: str, command_type: str, accepted: str,
+    sequence: i64, status: str, error: Option<str>
+}
+
+fn read_receipt(tx: Tx, command: str) -> Option<Receipt> needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = scalar(tx, r#"SELECT json_object('command',command_id,'kind',aggregate_kind,'target',aggregate_id,
+        'command_type',command_type,'accepted',accepted_at,'sequence',result_sequence,'status',status,'error',error)
+        FROM orchestration_command_receipts WHERE command_id=?"#, command, "null")?
+    std.json.decode<Option<Receipt>>(raw)?
+}
+
+fn write_receipt(tx: Tx, receipt: Receipt, replace: bool) -> bool needs { SQLite } fails { DbError } {
+    if (receipt.kind != "thread" && receipt.kind != "project") || receipt.target == "" || receipt.command == "" ||
+       receipt.sequence < 0 || (receipt.status != "accepted" && receipt.status != "rejected") {
+        fail DbError { code: 20 }
+    }
+    let conflict = if replace {
+        "DO UPDATE SET aggregate_kind=excluded.aggregate_kind, aggregate_id=excluded.aggregate_id, command_type=excluded.command_type, accepted_at=excluded.accepted_at, result_sequence=excluded.result_sequence, status=excluded.status, error=excluded.error"
+    } else { "DO NOTHING" }
+    let insert = r#"INSERT INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status,error)
+        VALUES(json_extract(?1,'$.command'),json_extract(?1,'$.kind'),json_extract(?1,'$.target'),json_extract(?1,'$.command_type'),
+        json_extract(?1,'$.accepted'),json_extract(?1,'$.sequence'),json_extract(?1,'$.status'),json_extract(?1,'$.error'))
+        ON CONFLICT(command_id) "#
+    scalar(tx, "$insert$conflict RETURNING command_id", std.json.encode(receipt), "")? == receipt.command
+}
+
+fn append_event(tx: Tx, event: Event) -> i64 needs { SQLite } fails { DbError } {
+    if (event.kind != "thread" && event.kind != "project") || event.stream == "" || event.id == "" ||
+       event.event_type == "" || !event.payload.is_object() || !event.metadata.is_object() { fail DbError { code: 20 } }
+    let seq = first(tx, r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
+        event_type,occurred_at,command_id,causation_event_id,correlation_id,actor_kind,payload_json,metadata_json,application_event_version)
+        VALUES(json_extract(?1,'$.id'),?2,?3,
+          coalesce((SELECT max(stream_version)+1 FROM orchestration_events WHERE aggregate_kind=?2 AND stream_id=?3),0),
+          json_extract(?1,'$.event_type'),json_extract(?1,'$.occurred'),json_extract(?1,'$.command'),
+          json_extract(?1,'$.cause'),json_extract(?1,'$.correlation'),json_extract(?1,'$.actor'),
+          json_extract(?1,'$.payload'),json_extract(?1,'$.metadata'),2) RETURNING sequence"#,
+          [std.json.encode(event), event.kind.clone(), event.stream.clone()], "")?
+    try { std.text.parse_i64(seq)? } catch { _ => fail DbError { code: 20 } }
+}
+
+struct EventFilter {
+    after: i64 = 0, through: i64 = 9007199254740991, limit: i64 = 100,
+    threads_only: bool = false, stream: str = "", command: str = "", event_type: str = ""
+}
+
+@derive(std.Json)
+struct StoredEvent {
+    sequence: i64, version: i64, @std.Json(flatten: true) event: Event
+}
+
+fn read_events(tx: Tx, filter: EventFilter) -> Vec<StoredEvent> needs { SQLite } fails { DbError, std.json.Bad } {
+    if filter.limit < 1 || filter.after < 0 { fail DbError { code: 20 } }
+    let projection = r#"SELECT json_object('sequence',e.sequence,'version',stream_version,'id',event_id,
+        'kind',aggregate_kind,'stream',stream_id,'event_type',event_type,'occurred',occurred_at,
+        'command',command_id,'cause',causation_event_id,'correlation',correlation_id,'actor',actor_kind,
+        'metadata',json(metadata_json),'payload',json(CASE WHEN event_type IN ('subagent.updated','turn-item.updated')
+          AND json_type(payload_json,'$.promptSequence')='integer'
+          THEN json_set(json_remove(payload_json,'$.promptSequence'),'$.prompt',
+            (SELECT json_extract(a.payload_json,'$.prompt') FROM orchestration_events a WHERE a.sequence=json_extract(e.payload_json,'$.promptSequence')))
+          ELSE payload_json END)) FROM orchestration_events e "#
+    let query = projection.clone()
+    if filter.command != "" { query.push("INDEXED BY idx_orch_events_command_id ") }
+    query.push("WHERE sequence>?1 AND sequence<=?2 AND ")
+    if filter.threads_only { query.push("aggregate_kind='thread' AND application_event_version=2") }
+    else { query.push("(aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2))") }
+    let args: Vec<str> = Vec.new()
+    args.push("${filter.after}")
+    args.push("${filter.through}")
+    if filter.command != "" { query.push(" AND command_id=?"); args.push(filter.command.clone()) }
+    if filter.stream != "" { query.push(" AND stream_id=?"); args.push(filter.stream.clone()) }
+    if filter.event_type != "" { query.push(" AND event_type=?"); args.push(filter.event_type.clone()) }
+    query.push(" ORDER BY sequence ASC LIMIT ?")
+    args.push("${filter.limit}")
+    let stmt = statement(tx, query, args)?
+    defer { let _ = SQLite.finish(stmt) }
+    let result: Vec<StoredEvent> = Vec.new()
+    while next_row(stmt)? { result.push(std.json.decode<StoredEvent>(column(stmt, 0)?)?) }
+    result
+}

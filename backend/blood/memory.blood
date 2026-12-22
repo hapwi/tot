@@ -96,6 +96,7 @@ fn memory_request(tx: Tx, req: http.Request) -> http.Response needs { SQLite } f
     if req.route_id() == 11 { return owner(tx, secrets)? }
     if req.route_id() == 14 { return memory_page(tx, req, secrets)? }
     if req.route_id() == 17 { return memory_export(tx, req, secrets)? }
+    if req.route_id() == 18 { return recall(tx, req, secrets)? }
     let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch {
         _ => return denied(400, "Invalid JSON.")
     }

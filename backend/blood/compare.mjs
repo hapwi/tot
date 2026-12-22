@@ -2,12 +2,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 
+import { createHash, randomBytes } from "node:crypto";
+import { projectRecoveryProof } from "../apps/server/src/totProjectRecovery.ts";
+import { readMemory } from "../../src/memory.ts";
 import { memoryPage } from "../../src/memory-settings.ts";
 import { correctFact, rememberedOwnerName, listMemory, exportPersonalMemory, forgetFromSettings, forgetJournalEntry } from "../../src/personal-memory.ts";
 import { PromptStash } from "../../src/prompt-stash.ts";
@@ -17,6 +20,8 @@ import { Store } from "../../src/store.ts";
 let url, headers;
 const binary = resolve(process.argv[2]);
 const directory = mkdtempSync(join(tmpdir(), "tot-blood-"));
+const gatewayKey = randomBytes(32).toString("hex");
+writeFileSync(join(directory, "tot-dev.gateway.key"), gatewayKey, { mode: 0o600 });
 const store = new Store(directory);
 const stash = new PromptStash(store);
 const file = join(directory, "tot-dev.sqlite");
@@ -98,6 +103,45 @@ async function comparePairing() {
   }
   console.log("pairing and revocation passed");
 }
+async function compareProjects() {
+  const request = async (path, data) => fetch(new URL("/api/" + path, url), data
+    ? { method: "POST", headers, body: JSON.stringify(data) }
+    : { headers });
+  const index = await (await request("projects")).json();
+  assert.deepEqual(index.projects, store.get("discovery").projects);
+  assert.equal(index.ready, true);
+  assert.equal(index.importSource.state, "disconnected");
+  const id = store.get("project-bot-thread:parent");
+  assert.deepEqual(await (await request("projects/opened", { environmentId: "chat", projectId: "p1" })).json(), { ok: true });
+  assert.equal((await request("projects/pin", { id: "unknown", pinned: true })).status, 404);
+  for (const pinned of [true, true, false]) {
+    assert.deepEqual(await (await request("projects/pin", { id, pinned })).json(), { ok: true, pinned });
+    const database = new DatabaseSync(file, { readOnly: true });
+    assert.deepEqual(JSON.parse(database.prepare("SELECT value FROM settings WHERE key='project-pins:chat'").get().value), pinned ? ["p1"] : []);
+    database.close();
+  }
+  const migration = await (await request("runtime/migration")).json();
+  assert.equal(migration.handoff.threadId, "child");
+  assert.equal(migration.handoff.privateData, undefined);
+  console.log("project inventory, pinning and migration passed");
+}
+async function compareRecovery() {
+  const claim = {
+    projectId: "p1", parentThreadId: "parent", threadId: "child", runIds: ["retry","accepted"], originalTaskId: null,
+  };
+  const check = (input, key = gatewayKey) => {
+    const body = JSON.stringify(input);
+    return fetch(new URL("/chat/project-limit-recovery", url), {
+      method: "POST", body, headers: { authorization: "Bearer " + projectRecoveryProof(key, body), "Content-Type": "application/json" },
+    });
+  };
+  assert.equal((await check(claim, "wrong")).status, 403);
+  assert.deepEqual(await (await check(claim)).json(), { allowed: true });
+  for (const patch of [{ projectId: "other" }, { threadId: "other" }, { runIds: ["retry"] }, { runIds: ["stopped", "accepted"] }, { runIds: ["held"] }]) {
+    assert.deepEqual(await (await check({ ...claim, ...patch })).json(), { allowed: false });
+  }
+  console.log("signed recovery and stop gates passed");
+}
 async function compareMemory() {
   const request = (path, data) => fetch(new URL("/api/" + path, url), data
     ? { method: "POST", headers, body: JSON.stringify(data) }
@@ -108,6 +152,15 @@ async function compareMemory() {
     assert.deepEqual(await response.json(), { name: rememberedOwnerName(store) });
   };
   await name();
+  for (const options of [{}, {limit:1}, {before:"m2"}, {query:"fixture"}, {query:"orchid"}, {projectId:"p1", query:"orchid"}, {query:"the"}]) {
+    const params = new URLSearchParams(options);
+    if (options.query) params.set("q", options.query);
+    const response = await request("memory?" + params);
+    assert.equal(response.status, 200, JSON.stringify(options));
+    assert.deepEqual(await response.json(), JSON.parse(JSON.stringify(readMemory(store, options))), JSON.stringify(options));
+  }
+  assert.equal((await request("memory?before=unknown")).status, 400);
+  assert.equal((await request("memory?projectId=p1&before=m1")).status, 400);
   const exported = await request("memory/export");
   assert.equal(exported.status, 200);
   assert.equal(await exported.text(), exportPersonalMemory(store));
@@ -180,10 +233,29 @@ try {
   store.db.prepare("UPDATE memory_facts SET value=? WHERE key=?").run("password=example", "test.2");
   store.db.prepare("INSERT INTO memory_journal VALUES(?,?,?,?,?,?)")
     .run("journal-1", "__workspace__", "note", "test journal", '{"kind":"user","reference":"test"}', new Date().toISOString());
+  store.set("discovery", { projects: [{ id: "p1", title: "Project One" }] });
+  const add = store.db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?)");
+  for (const [id, project] of [["m1", "__workspace__"], ["m2","p1"], ["m3","hidden"]]) {
+    add.run(id, project, "user", "orchid " + id, null, "2026-01-01T00:00:00Z");
+  }
+  store.set("connection", { owner: "tot", environmentId: "chat" });
+  store.set("chat-session:test", { ...store.get("chat-session:test"), id: "test", environmentId: "chat", backend: "tot-t3" });
+  const hash = createHash("sha256").update(JSON.stringify(["chat","p1"])).digest("hex");
+  store.set("project-bot-thread:parent", "project-bot-" + hash.slice(0,24));
+  for (const runId of ["accepted", "held"]) {
+    store.set("acting-for:chat:child:run:" + runId, {
+      originId: "origin-" + runId, environmentId: "chat", threadId: "child", route: "child", projectId: "p1", runId,
+    });
+  }
+  store.set("stopped-run:stopped", true);
+  store.set("ordered-work", { items: [{ workId: "origin-held", gate: "deferred" }] });
+  store.set("runtime-migration", { handoff: { threadId: "child", privateData: "private" } });
   await backup(store.db, file);
   await start();
   await compare("import");
   await comparePairing();
+  await compareRecovery();
+  await compareProjects();
   await compareMemory();
   await compareViews();
   await compare("retry", { put: [prompt(1)] }, 1);

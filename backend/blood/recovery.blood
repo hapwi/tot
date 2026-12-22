@@ -1,0 +1,112 @@
+namespace tot
+
+@derive(std.Json)
+struct Claim {
+    @std.Json(rename: "projectId") project: str,
+    @std.Json(rename: "parentThreadId") parent: str,
+    @std.Json(rename: "threadId") thread: str,
+    @std.Json(rename: "runIds") runs: Vec<str>,
+    @std.Json(rename: "originalTaskId") task: Option<str>
+}
+
+@derive(std.Json)
+struct Recovery { allowed: bool }
+
+fn valid_id(s: str) -> bool { s != "" && units(s) <= 1000 }
+
+fn marked(tx: Tx, key: str) -> bool needs { SQLite } fails { DbError } {
+    let value = setting(tx, key, "null")?
+    value != "null" && value != "false" && value != "0" && value != "\"\""
+}
+
+fn owner_id(tx: Tx, id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let goal = stored_json(tx, "work-goal:$id")?
+    if goal is .Str { value: root } { return root }
+    let owner = stored_json(tx, "request-owner:$id")?
+    let request = attr(owner, "ownerRequestId")
+    if request != "" { return request }
+    let association = stored_json(tx, "request-association:$id")?
+    association.as_str() ?? id.clone()
+}
+
+// Recovery must never reactivate a stopped worker or redispatch an update continuation.
+// Until the bounded-change workflow is ported, manual holds always take precedence.
+fn held(tx: Tx, id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if marked(tx, "stop:$id")? { return true }
+    let root = owner_id(tx, id)?
+    if marked(tx, "stop:$root")? { return true }
+    let ordered = setting(tx, "ordered-work", "null")?
+    let gates = statement(tx, r#"SELECT json_extract(value,'$.workId') FROM json_each(?,'$.items')
+        WHERE json_extract(value,'$.gate') IN ('deferred','check','stopped','cancelled')
+        AND json_type(value,'$.workId')='text'"#, [ordered.clone()])?
+    defer { let _ = SQLite.finish(gates) }
+    while next_row(gates)? {
+        if owner_id(tx, column(gates, 0)?)? == root { return true }
+    }
+    let rows = prepare(tx, r#"SELECT w.id FROM work w WHERE w.status IN ('interrupted','cancelled','rolled_back')
+        OR EXISTS(SELECT 1 FROM settings s WHERE s.key='stop:'||w.id AND s.value NOT IN ('null','false','0','""'))
+        OR EXISTS(SELECT 1 FROM settings s,json_each(s.value) child WHERE s.key='workers:'||w.id AND
+          (json_extract(child.value,'$.status') IN ('interrupted','cancelled','rolled_back')
+          OR EXISTS(SELECT 1 FROM settings t WHERE t.key='stopped-run:'||json_extract(child.value,'$.runId') AND t.value NOT IN ('null','false','0','""'))))"#)?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if owner_id(tx, column(rows, 0)?)? == root { return true }
+    }
+    false
+}
+
+fn recovery_allowed(tx: Tx, claim: Claim) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let runtime = stored_json(tx, "chat-t3-runtime")?
+    let env = attr(runtime, "environmentId")
+    let connection = stored_json(tx, "connection")?
+    if env == "" || attr(connection, "owner") != "tot" || attr(connection, "environmentId") != env { return false }
+    let session_id = stored_json(tx, "chat-current-session")?.as_str() ?? ""
+    let session = stored_json(tx, "chat-session:$session_id")?
+    if session_id == "" || attr(session, "environmentId") != env || attr(session, "id") != session_id { return false }
+    let pause = stored_json(tx, "chat-automation:$session_id")?
+    if (pause.get("paused") ?? std.json.Value.Null).as_bool() == .Some(true) { return false }
+    let project = claim.project
+    let parent = claim.parent
+    let thread = claim.thread
+    if project == WORKSPACE || !authorized(tx, project)? || marked(tx, "closed-worker:$env:$thread")? { return false }
+    let bot = bot_id(tx, env, project)?
+    if stored_json(tx, "project-bot-thread:$parent")?.as_str() != .Some(bot) { return false }
+    let key = "acting-for:$env:$thread:"
+    let owner = std.json.Value.Null
+    for run in claim.runs {
+        if marked(tx, "stopped-run:$run")? { return false }
+        if owner.is_null() {
+            owner = stored_json(tx, "${key}run:$run")?
+            if !owner.is_null() && attr(owner, "runId") != run { return false }
+        }
+    }
+    if owner.is_null() {
+        owner = stored_json(tx, "${key}thread")?
+        if claim.task.is_none() || claim.task != .Some(attr(owner, "taskId")) { return false }
+    }
+    if attr(owner, "environmentId") != env || attr(owner, "threadId") != thread ||
+       attr(owner, "route") != "child" || attr(owner, "projectId") != project { return false }
+    let origin = attr(owner, "originId")
+    let origin_run = attr(owner, "originRunId")
+    let task = attr(owner, "taskId")
+    if origin == "" || (origin_run != "" && marked(tx, "stopped-run:$origin_run")?) { return false }
+    !held(tx, origin)? && (task == "" || !held(tx, task)?)
+}
+
+fn recovery(db: u64, req: http.Request, key: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let invalid = denied(403, "Invalid recovery authority request.")
+    if !safe_headers(req) || req.header("Origin").is_some() || key == "" || req.body_bytes().len > 40960 { return invalid }
+    let bytes = Vec.new<u8>()
+    bytes.push_bytes(b"tot-project-limit-recovery-v1\x00")
+    bytes.push_bytes(req.body_bytes())
+    let mac = std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(key), bytes))
+    let auth = req.header("Authorization") ?? ""
+    if !std.crypto.ct_eq(std.bytes.of_str(auth), std.bytes.of_str("Bearer $mac")) { return invalid }
+    let claim = try { std.json.decode_bytes<Claim>(req.body_bytes())? } catch { _ => return invalid }
+    if !valid_id(claim.project) || !valid_id(claim.parent) || !valid_id(claim.thread) ||
+       claim.runs.len() == 0 || claim.runs.len() > 32 { return invalid }
+    if claim.task is .Some(id) && !valid_id(id) { return invalid }
+    for run in claim.runs { if !valid_id(run) { return invalid } }
+    let allowed = transaction(db, false, |mut tx: Tx| -> bool { recovery_allowed(tx, claim)? })?
+    http.Response.json(200, Recovery { allowed })
+}
