@@ -9,7 +9,31 @@ use std::{
 const CODE: TextStyle = TextStyle::new(12., 400.).lh(18.).mono();
 const GUTTER: TextStyle = TextStyle::new(11., 400.).lh(18.).mono();
 
-pub(super) fn language(path: &str) -> Option<&str> {
+pub(crate) fn geist(dark: bool) -> rune::Family {
+    rune::Family::Named(if dark { "Geist Mono HighlightDark, OpenMono" } else { "Geist Mono Highlight, OpenMono" })
+}
+
+pub(super) fn source_file(path: &str) -> bool {
+    language(path).is_some_and(|lang| !matches!(lang, "md" | "markdown" | "diff" | "patch") && rune_kit::syntax::known(lang))
+}
+
+pub(crate) fn worker_diff(view: El, paths: &str, source: &str, dark: bool) -> El {
+    use super::patch::{Review, ReviewRow};
+    if paths.lines().count() != 1 || !source_file(paths) {
+        return view;
+    }
+    // Worker details can be a unified patch or the replacement source alone.
+    if !source.lines().any(|line| line.starts_with("@@")) {
+        return view.font(CODE.family(geist(dark)));
+    }
+    let review = Review::parse(source);
+    view.span_families(review.rows.into_iter().filter_map(|row| match row {
+        ReviewRow::Code { text, .. } if !text.is_empty() => Some((text, geist(dark))),
+        _ => None,
+    }))
+}
+
+fn language(path: &str) -> Option<&str> {
     if path.ends_with("Dockerfile") {
         return Some("dockerfile");
     }
@@ -22,7 +46,37 @@ pub(super) fn language(path: &str) -> Option<&str> {
     })
 }
 
-pub(super) fn spans(
+pub(super) enum Syntax {
+    Geist,
+    Tokens(Rc<[Highlight]>),
+}
+
+impl Syntax {
+    pub(super) fn new(path: &str, source: &str) -> Self {
+        if source_file(path) && source.lines().all(|line| line.len() <= super::patch::LINE_BYTES) {
+            Self::Geist
+        } else {
+            Self::Tokens(highlight(language(path), source))
+        }
+    }
+
+    pub(super) fn line(&self, theme: &SyntaxTheme, start: usize, len: usize, prefix: usize, dark: bool) -> Ink {
+        match self {
+            Self::Geist => Ink::Geist { dark, prefix },
+            Self::Tokens(tokens) => Ink::Spans(spans(theme, tokens, start, len, prefix)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) enum Ink {
+    #[default]
+    Plain,
+    Geist { dark: bool, prefix: usize },
+    Spans(Vec<Span>),
+}
+
+fn spans(
     theme: &SyntaxTheme,
     tokens: &[Highlight],
     start: usize,
@@ -39,9 +93,18 @@ pub(super) fn spans(
     theme.spans(&row, prefix)
 }
 
-pub(super) fn code_text(value: &str, spans: Vec<Span>, wrap: bool, fg: Color) -> El {
+pub(super) fn code_text(value: &str, ink: Ink, wrap: bool, fg: Color) -> El {
     let preview = if value.is_empty() { " " } else { value };
-    let view = text(preview).font(CODE).color(fg).spans(spans).selectable(true);
+    let view = text(preview).font(CODE).color(fg).selectable(true);
+    let view = match ink {
+        Ink::Geist { dark, prefix: 0 } => view.font(TextStyle::new(13., 400.).lh(18.).family(geist(dark))),
+        // Preserve the patch marker's color and keep the original line intact for copying.
+        Ink::Geist { dark, prefix } if value.len() > prefix => view
+            .font(TextStyle::new(13., 400.).lh(18.).mono())
+            .span_family(prefix..value.len(), geist(dark)),
+        Ink::Spans(spans) => view.spans(spans),
+        _ => view,
+    };
     if wrap { view.grow(1.).min_w(0.).wrap_anywhere() } else { view.w_fit().single_line() }
 }
 
@@ -115,8 +178,8 @@ struct Document {
     content: String,
     diff: bool,
     lines: Vec<Line>,
-    previous: Rc<[Highlight]>,
-    current: Rc<[Highlight]>,
+    previous: Syntax,
+    current: Syntax,
 }
 
 impl Document {
@@ -152,9 +215,8 @@ impl Document {
             offset += raw.len() + 1;
             lines.push(line);
         }
-        let lang = language(path);
-        let previous = highlight(lang, &old);
-        let current = highlight(lang, if diff { &new } else { content });
+        let previous = Syntax::new(path, &old);
+        let current = Syntax::new(path, if diff { &new } else { content });
         Self { path: path.to_owned(), content: content.to_owned(), diff, lines, previous, current }
     }
 }
@@ -216,13 +278,8 @@ pub(crate) fn viewer<S: 'static>(
                     let colors = line
                         .token
                         .map(|(new, start)| {
-                            spans(
-                                &theme,
-                                if new { &doc.current } else { &doc.previous },
-                                start,
-                                value.len() - prefix,
-                                prefix,
-                            )
+                            let syntax = if new { &doc.current } else { &doc.previous };
+                            syntax.line(&theme, start, value.len() - prefix, prefix, c.dark)
                         })
                         .unwrap_or_default();
                     let (fg, bg) = if selected.or(anchor.map(|a| a.0)) == Some(i + 1) {
@@ -267,7 +324,11 @@ pub(crate) fn viewer<S: 'static>(
                                 .on_press(move |s: &mut S| get_mut(s).reference(reference.clone())),
                         );
                     }
-                    let mut code = code_text(value, colors, wrap, fg);
+                    let mut code = if diff && matches!(colors, Ink::Geist { .. }) {
+                        code_text(value, colors, wrap, c.text).spans(vec![Span::new(0, 1).color(fg)])
+                    } else {
+                        code_text(value, colors, wrap, fg)
+                    };
                     if let Some((number, id)) = anchor
                         && number == i + 1
                     {

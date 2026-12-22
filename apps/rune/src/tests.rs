@@ -3135,6 +3135,29 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
 }
 
 #[test]
+fn geist_chat_code_uses_the_theme_palette() {
+    for dark in [false, true] {
+        let mut s = state("http://127.0.0.1:1", false);
+        s.surfaces.appearance = appearance::AppearanceStore::default();
+        s.history_loaded = true;
+        s.catalog_loaded = true;
+        s.messages = vec![serde_json::from_value(json!({
+            "id":"answer","role":"assistant","createdBy":"agent",
+            "text":"Use `formatCount` to show the number of open tasks.\n\n```ts\n// Hide completed tasks\nfunction formatCount(tasks: Task[]) {\n  const count = tasks.filter(task => !task.done).length;\n  return count === 1 ? \"1 task\" : count + \" tasks\";\n}\n```"
+        })).unwrap()];
+        let mut rt = Runtime::new(s, view, (1000., 640.), Env::new(dark, 1.));
+        for font in APP_FONTS { rt.add_font(*font); }
+        rt.set_font_families(APP_FAMILIES.0, APP_FAMILIES.1);
+        settle(&mut rt);
+        capture_surface(&mut rt, if dark { "dark" } else { "light" }, 1000, 640);
+        let elements = rt.elements();
+        let code = elements.iter().find(|el| el.text.as_deref().is_some_and(|t| t.contains("const count"))).unwrap();
+        let family = code.text_style.as_ref().unwrap().family.as_deref().unwrap();
+        assert_eq!(family, if dark { "Geist Mono HighlightDark" } else { "Geist Mono Highlight" });
+    }
+}
+
+#[test]
 fn thread_family_switch_restyles_cached_messages_and_composer_independently_of_chrome() {
     let mut s = state("http://127.0.0.1:1", false);
     s.surfaces.appearance = appearance::AppearanceStore::default();
@@ -3158,7 +3181,7 @@ fn thread_family_switch_restyles_cached_messages_and_composer_independently_of_c
         let elements = rt.elements();
         for (sample, expected) in [
             ("Projects", ui), ("How do I start the app?", thread), ("Getting started", thread),
-            ("Run this from the project folder.", thread), ("vp run dev", "OpenMono"), ("message", thread),
+            ("Run this from the project folder.", thread), ("vp run dev", "Geist Mono HighlightDark"), ("message", thread),
         ] {
             let node = elements.iter().find(|el| !el.exiting &&
                 (el.text.as_deref().map(str::trim) == Some(sample) || el.key.as_deref() == Some(sample)))
