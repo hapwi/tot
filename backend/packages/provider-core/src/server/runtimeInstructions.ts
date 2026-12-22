@@ -13,9 +13,9 @@ import {
   workerCompletionGuidance,
   projectSubagentGuidance,
 } from "../../../shared/src/totProjectGuidance.ts";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 
 export function isTotConversationWorkspace(workspace?: string | null): boolean {
   const file = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
@@ -185,6 +185,38 @@ function readCoordinatorPolicyFile(): string {
   return text;
 }
 
+// Probe once per host PATH, without running binaries or searching relative to a project.
+let cachedTools: { path: string; guidance: string } | undefined;
+function workerShellGuidance(): string {
+  const path = process.env.PATH ?? "";
+  if (cachedTools?.path === path) return cachedTools.guidance;
+  const directories = path.split(delimiter).filter(isAbsolute);
+  const tools = {
+    bgrep: "text search",
+    bfd: "file discovery",
+    bdu: "disk usage summaries",
+    bjq: "simple JSON field extraction",
+    bawk: "whitespace field extraction",
+  };
+  const available = Object.entries(tools).filter(([name]) =>
+    directories.some((dir) => {
+      const file = join(dir, process.platform === "win32" ? `${name}.exe` : name);
+      try {
+        if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+        accessSync(file, constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  const guidance = available.length
+    ? ` For ad hoc read-only shell work, prefer ${available.map(([name, use]) => `${name} for ${use}`).join(", ")}. Use standard tools if unavailable or incompatible. Preserve requested commands and project scripts.`
+    : "";
+  cachedTools = { path, guidance };
+  return guidance;
+}
+
 const projectWorkerDelegation = `${projectSubagentGuidance}
 Prefer an available native helper for compatible same-provider work in this turn (Codex spawn_agent then wait, Claude Agent with run_in_background:false). Use delegate_task for another provider, requested settings, separate checkouts (isolation:"worktree"), background work or unavailable native slots. Check orchestrator_capabilities before the first delegate_task. Never silently substitute a requested model or provider. Give each helper a distinct scope, constraints and success check. Isolate concurrent writers. For async calls use stable clientRequestIds, keep taskId and await completion notifications without polling. Cancel unneeded delegates with task_cancel. Verify and integrate results before reporting completion. Disclose unavailable or incomplete requested help.`;
 
@@ -232,10 +264,10 @@ Verify the checkout before writing. Coordinate dependencies via tot_project_boar
       : "";
     if (!gitHandoff)
       return "You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself. Do not delegate again unless this assignment explicitly requests it. Preserve permissions, stops and scope. Honor skills and repo rules. Write only as authorized. Try allowed shell steps before reporting blockers. Continue past partial results until done or blocked. Check each criterion, fix gaps and cite evidence and limits. For Outcome to review, await lead review before approved merges.";
-    return `You are Tot's private execution worker, not its coordinator. Choose your method and recover within scope. Write only for authorized implementation. ${projectWorkerDelegation} Try authorized shell steps before reporting a blocker. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance}${gitHandoff}`;
+    return `You are Tot's private execution worker, not its coordinator. Choose your method and recover within scope. Write only for authorized implementation. ${projectWorkerDelegation}${workerShellGuidance()} Try authorized shell steps before reporting a blocker. Follow applicable skills and repository rules. Preserve permissions, stops and scope. ${workerCompletionGuidance}${gitHandoff}`;
   }
   if (!isTotConversationWorkspace(workspace))
-    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${projectWorkerDelegation} ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${workerCompletionGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
+    return `You are a Tot project worker in Tot’s own project thread. Implement the accepted project request in this thread’s bound workspace. ${projectWorkerDelegation}${workerShellGuidance()} ${LOCAL_DEVELOPMENT} ${projectVerificationGuidance} ${workerCompletionGuidance} Follow repository instructions and native permissions. The main Tot conversation owns durable tasks and user communication. Report concrete results and blockers; keep project execution inside Tot. Background work and other projects retain their own owners. Thread completion does not prove delivery or authorize shipping. ${localGitHandoffGuidance}`;
   return `${readCoordinatorPolicyFile()}\n\n${TOT_CHAT_VOICE}\n\n${TOT_STATUS_FOLLOWUPS}`;
 }
 

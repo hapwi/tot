@@ -105,7 +105,7 @@ function shellSegments(script: string): Segment[] | undefined {
 function isSimpleRg(segments: Segment[] | undefined): boolean {
   if (!segments || segments.length !== 1) return false;
   const [raw = "", ...args] = segments[0]!.words;
-  if (raw.replace(/^(?:\/usr)?\/bin\//u, "") !== "rg") return false;
+  if (!["rg", "bgrep"].includes(raw.replace(/^(?:\/usr)?\/bin\//u, ""))) return false;
   let files = false;
   let explicitPattern = false;
   let index = 0;
@@ -157,7 +157,7 @@ function classifyTitle(script: string): string {
   const name = (words[index] ?? "").replace(/^['"]|['"]$/gu, "").replace(/^(?:\/usr)?\/bin\//u, "");
   const arg0 = words[index + 1] ?? "";
   const arg1 = words[index + 2] ?? "";
-  if (name === "rg" || name === "grep" || name === "find") return "File search";
+  if (["rg", "bgrep", "grep", "find", "fd", "bfd"].includes(name)) return "File search";
   if (name === "git") return "Git command";
   if (checkPrograms.has(name) && (checkActions.has(arg0) || checkActions.has(arg1))) return "Run checks";
   if (scriptPrograms.has(name)) return "Run script";
