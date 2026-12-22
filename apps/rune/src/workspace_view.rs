@@ -1702,6 +1702,10 @@ fn sidebar_update_overlay(s: &State, c: &Colors, size: (f32, f32)) -> El {
             }
             false
         });
+    if !s.surfaces.sidebar_update_open() {
+        return card.on_hover_change(|s: &mut State, inside, _| s.surfaces.hover_update_preview(inside))
+            .hover_delays(std::time::Duration::ZERO, std::time::Duration::from_millis(180));
+    }
     el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
         .child(
             el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -2982,17 +2986,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 s.browser.voice_overlay(None);
             }
             window = window.children(voice_overlay);
-            if s.surfaces.sidebar_update_open() {
+            if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                 window = window.child(sidebar_update_overlay(s, &c, window_size));
-            } else if s.surfaces.previewing_update()
-                && let Some(preview) = crate::desktop_surfaces::fleet::sidebar_update_preview(
-                    &s.surfaces, |state: &mut State| &mut state.surfaces, &c, window_size,
-                )
-            {
-                window = window.child(surface(preview, &c, 6.)
-                    .anchored_fit("sidebar-update", rune::Side::Top, rune::Align::Center, 6.)
-                    .on_hover_change(|s: &mut State, inside, _| s.surfaces.hover_update_preview(inside))
-                    .hover_delays(std::time::Duration::ZERO, std::time::Duration::from_millis(180)));
             }
             let available = (width, window_size.1 - keyboard - top - bottom);
             window = window.children(composer_model::overlays(s, &c, available));

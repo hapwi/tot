@@ -2094,7 +2094,7 @@ fn sidebar_popover_runtime(surfaces: DesktopSurfacesState) -> Runtime<HarnessSta
         HarnessState { surfaces },
         |s: &HarnessState, cx| {
             let c = s.surfaces.colors(cx.system_dark());
-            if s.surfaces.sidebar_update_open() {
+            if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                 super::fleet::sidebar_update_card(
                     &s.surfaces,
                     |st: &mut HarnessState| &mut st.surfaces,
@@ -2129,12 +2129,13 @@ fn sidebar_installs_one_ready_desktop_without_a_second_review() {
         hook.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }));
-    surfaces.fleet.sidebar_open = true;
+    surfaces.hover_update_trigger(true);
     let mut rt = sidebar_popover_runtime(surfaces);
     assert!(rt.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")
         && el.label.as_deref() == Some("Install & relaunch")));
     click_key(&mut rt, "sidebar-update-confirm");
     let s = &mut rt.state.surfaces;
+    assert!(s.sidebar_update_open());
     poll_surfaces_until(s, &mut 0., |s| s.pending_quit);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(!s.client_update_confirm_install && s.fleet.confirm.is_none());
@@ -2199,16 +2200,11 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             |s: &HarnessState, cx| {
                 let c = s.surfaces.colors(cx.system_dark());
                 let mut root = rune::col().w_full().h_full().padding(12.).items_start().fill(c.chrome);
-                if s.surfaces.sidebar_update_open() {
+                if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                     root = root.child(fleet::sidebar_update_card(
                         &s.surfaces, |st: &mut HarnessState| &mut st.surfaces,
                         &c, cx.window_size(),
                     ).fill(c.panel).radius(12.).border_gradient(1., c.edge_top, c.edge));
-                }
-                if s.surfaces.previewing_update() {
-                    root = root.child(fleet::sidebar_update_preview(
-                        &s.surfaces, |st: &mut HarnessState| &mut st.surfaces, &c, cx.window_size(),
-                    ).unwrap().fill(c.panel).radius(6.).border(1., c.edge));
                 }
                 root
             },
@@ -2327,9 +2323,9 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
             s.surfaces.hover_update_trigger(true);
         });
         inspect(&mut rt, "preview");
-        assert!(has_key(&rt, "sidebar-update-preview"));
+        assert!(has_key(&rt, "sidebar-update-popover"));
         assert!(has_key(&rt, "sidebar-update-notes-scroll"));
-        assert!(!has_key(&rt, "sidebar-update-confirm"));
+        assert_eq!(element(&rt, "sidebar-update-confirm").label.as_deref(), Some("Install & relaunch"));
         rt.update(|s, _| {
             if let ClientUpdatePhase::Ready { offer, .. } = &mut s.surfaces.client_update_phase {
                 offer.history = long_history;
@@ -3368,7 +3364,15 @@ fn fleet_workspace_sidebar_button_offers_in_place_and_persists_status_on_drop() 
     assert!(!has(&rt, "sidebar-update-popover"));
     assert!(rt.state.surfaces.active().is_none());
 
-    // Clicking sidebar-update opens the fleet confirmation popover IN PLACE without opening Settings!
+    // A host-only offer exposes the same action before and after pinning.
+    let [x, y, w, h] = crate::tests::find(&rt, "sidebar-update").unwrap();
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(!rt.state.surfaces.sidebar_update_open());
+    assert!(has(&rt, "sidebar-update-popover"));
+    assert!(has(&rt, "sidebar-update-confirm"));
     click(&mut rt, "sidebar-update");
     for _ in 0..5 {
         rt.frame(1. / 60.);
@@ -3689,7 +3693,7 @@ fn native_settings_and_update_popover_capture_fixture() {
             assert!(x + w <= sx && w == sw && y == sy && h == sh);
             rt.pointer_move(x + w / 2., y + h / 2.);
             crate::tests::settle(&mut rt);
-            assert!(crate::tests::find(&rt, "sidebar-update-preview").is_some());
+            assert!(crate::tests::find(&rt, "sidebar-update-popover").is_some());
             crate::tests::press(&mut rt, "sidebar-update");
             crate::tests::settle(&mut rt);
             assert!(crate::tests::find(&rt, "sidebar-update-confirm").is_some());
