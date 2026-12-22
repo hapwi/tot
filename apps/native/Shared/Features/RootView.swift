@@ -263,6 +263,7 @@ struct RootView: View {
                     }
             } else {
                 conversation
+                    .modifier(ChatDrawerDepth(progress: $drawerProgress))
                     .toolbar { ToolbarItem(placement: .topBarLeading) { channelButton } }
                     .navigationDestination(item: $phoneChannel) { channel in
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
@@ -270,6 +271,7 @@ struct RootView: View {
                                          openVoice: { if let api = store.api { startVoice(api) } },
                                          callDock: AnyView(callDock))
                             .id(channel.id)
+                            .modifier(ChatDrawerDepth(progress: $drawerProgress))
                             .navigationBarBackButtonHidden()
                     }
             }
@@ -642,6 +644,21 @@ struct RootView: View {
 
 // Read the gesture binding only at the moving layers. Rebuilding the chat
 // and project list on each pan event competes with the interactive transition.
+private struct ChatDrawerDepth: ViewModifier {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var progress: CGFloat
+
+    func body(content: Content) -> some View {
+        // Scale the mounted chat without changing the transcript’s layout or scroll position.
+        let scale = reduceMotion ? 1 : 1 - 0.035 * min(1, progress / 0.6)
+        content
+            .geometryGroup()
+            .scaleEffect(scale)
+            .background { theme.background.ignoresSafeArea() }
+    }
+}
+
 private struct DrawerBackdrop: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
