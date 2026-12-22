@@ -1117,19 +1117,21 @@ impl Host {
             .query(&[("path", path)]))
     }
 
-    pub(crate) fn chat_image(&self, message_id: &str, src: &str) -> Result<(Vec<u8>, String), String> {
+    pub(crate) fn chat_media(&self, message_id: &str, src: &str, archive: bool) -> Result<(Vec<u8>, String), String> {
         use std::io::Read;
         const LIMIT: u64 = 40 * 1024 * 1024;
         let request = self.client.get(self.origin.join("/api/media").unwrap())
             .query(&[("messageId", message_id), ("src", src)]);
         let response = self.response(request)?;
         let mime = response.headers().get("content-type").and_then(|v| v.to_str().ok())
-            .filter(|v| matches!(*v, "image/png" | "image/jpeg" | "image/webp" | "image/gif"))
-            .ok_or("This chat preview is not a supported image.")?.to_owned();
+            .filter(|v| if archive { *v == "application/zip" } else {
+                matches!(*v, "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/svg+xml")
+            })
+            .ok_or("Unsupported chat file type.")?.to_owned();
         let mut bytes = Vec::new();
-        response.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| "The image was interrupted.")?;
+        response.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|_| "The file transfer was interrupted.")?;
         if bytes.is_empty() || bytes.len() as u64 > LIMIT {
-            return Err("The image is empty or exceeds the preview limit.".into());
+            return Err("The file is empty or exceeds the preview limit.".into());
         }
         Ok((bytes, mime))
     }

@@ -22,6 +22,7 @@ import type { Store } from "./store.ts";
 import { isHtmlRenderTool } from "./shared/visual-tool.ts";
 
 const types: Record<string, string> = {
+  ".zip": "application/zip",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -45,10 +46,10 @@ export function localMediaPath(source: unknown) {
 // A media reference published by the assistant is an allowlist entry, never a general file reader.
 export function rememberMedia(store: Store, messageId: string, text: string) {
   const raw = String(text);
-  const paths = raw.includes("![")
+  const paths = raw.includes("](")
     ? [
         ...new Set(
-          [...raw.matchAll(/!\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g)]
+          [...raw.matchAll(/\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)/g)]
             .map((m) => m[1] ?? m[2])
             .filter(localMediaPath),
         ),
@@ -76,7 +77,8 @@ function mediaFile(store: Store, source: unknown) {
     : [];
   const roots = [
     ...projects.map((p) => p.workspaceRoot),
-    "/tmp",
+    join(realpathSync(store.directory), "chat", "workspace"),
+    realpathSync("/tmp"),
     `${homedir()}/.codex/generated_images`,
     `${homedir()}/.t3/userdata/attachments`,
   ].filter((root): root is string => typeof root === "string" && Boolean(root));
@@ -89,9 +91,15 @@ function mediaFile(store: Store, source: unknown) {
   const info = statSync(real);
   if (!info.isFile() || info.size > 40 * 1024 * 1024)
     throw new Error("Media must be a file up to 40 MB.");
+  const mimeType = types[extname(real).toLowerCase()];
+  if (!mimeType || mimeType !== types[extname(path).toLowerCase()])
+    throw new Error("The linked file type changed.");
+  const bytes = readFileSync(real);
+  if (mimeType === "application/zip" && !["504b0304", "504b0506"].includes(bytes.subarray(0, 4).toString("hex")))
+    throw new Error("This file is not a ZIP archive.");
   return {
-    bytes: readFileSync(real),
-    mimeType: types[extname(real).toLowerCase()] ?? types[extname(path).toLowerCase()],
+    bytes,
+    mimeType,
   };
 }
 
