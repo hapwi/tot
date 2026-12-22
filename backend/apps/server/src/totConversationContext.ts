@@ -159,8 +159,6 @@ ${text}`;
     const seconds = Math.floor((DateTime.toEpochMillis(now) - previous) / 1000);
     const gap = previous && seconds >= 0 ? `, previous turn ended ${Duration.format(Duration.seconds(seconds))} ago` : "";
     text = `Host time: ${DateTime.formatIso(now)}${gap}.
-If asking for the latest on one project (including “any news?” or a repeat), send one read-only tot_act_as check now unless already pending. Even seconds-old reports are historical. For a recap of what was said, use history.
-
 User message:\n${text}`;
   }
   const input = outcomePrefix ? `${outcomePrefix}\n\nCurrent message:\n${text}` : text;
