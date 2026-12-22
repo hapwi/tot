@@ -78,6 +78,8 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(policy.guides.workers, /For new work in a registered project, use tot_act_as/);
   assert.match(policy.guides.workers, /Keep an explicitly authorized merge with the owning worker/);
   assert.match(policy.guides.workers, /Ask only when merge authority is missing/);
+  assert.match(policy.guides.workers, /automatic deployment to its established environment and audience/);
+  assert.doesNotMatch(policy.guides.workers, /Merge grants no release, deployment/);
   assert.doesNotMatch(policy.guides.workers, /before requesting a merge decision/);
   assert.match(text, /Workers implement and run focused checks/);
   assert.match(text, /Keep project execution in this Tot host, never in a separate coding app/);
