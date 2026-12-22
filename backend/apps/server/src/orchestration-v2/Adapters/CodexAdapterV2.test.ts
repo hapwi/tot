@@ -4679,7 +4679,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     answers: ReadonlyArray<{
       readonly id: string;
       readonly text: string;
-      readonly phase?: "commentary" | "final_answer" | null;
+      readonly phase?: "commentary" | "partial_answer" | "final_answer" | null;
       readonly omitPhase?: boolean;
       readonly streamed?: boolean;
       readonly initialDeltaLength?: number;
@@ -5189,6 +5189,27 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("keeps a partial answer distinct from the final answer", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeCodexReplayHarness(finalAnswerTranscript("codex-partial-answer", [
+          { id: "part", text: "The favicon is readable.", phase: "partial_answer", streamed: true },
+          { id: "answer", text: "Both sizes passed." },
+        ]));
+        yield* harness.runtime.startTurn(makeCodexTestTurnInput({
+          threadId: harness.threadId, providerThread: harness.providerThread,
+          now: yield* DateTime.now, attemptId: RunAttemptId.make("attempt-partial"),
+          text: "Reply with the requested recovery marker.",
+        }));
+        yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
+        assert.deepEqual(
+          assistantTurnItems(harness.events).filter(item => !item.streaming).map(item => item.phase),
+          ["partial_answer", "final_answer"],
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+    ),
+  );
+
   it.effect("preserves an empty final answer when only commentary preceded it", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -5210,6 +5231,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
 
+        assert.deepEqual(
+          assistantTurnItems(harness.events).filter(item => !item.streaming).map(item => item.phase),
+          ["commentary", "final_answer"],
+        );
         assert.deepEqual(
           assistantMessages(harness.events).map((event) => event.message.text),
           ["Working on it.", ""],

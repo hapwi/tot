@@ -608,8 +608,9 @@ export function projectBotBinding(
 
 export function projectBotRuns(projection: ChatProjection, anchorRunId: string) {
   const runIds = new Set([anchorRunId]);
+  const inputs = new Map(projection.messages.map(message => [message.id, message]));
   for (const run of projection.runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
-    const input = projection.messages.find((message) => message.id === run.userMessageId);
+    const input = inputs.get(run.userMessageId);
     const parent = input?.delegatedCompletion?.parentRunId ?? run.restartContinuationOfRunId;
     if (parent && runIds.has(parent)) runIds.add(run.id);
   }
@@ -620,15 +621,17 @@ export function projectBotRuns(projection: ChatProjection, anchorRunId: string) 
 export function projectBotOutcomeRun(projection: ChatProjection, anchorRunId: string) {
   const runs = projectBotRuns(projection, anchorRunId);
   if (runs.some((run) => !terminalRunStatuses.has(run.status))) return undefined;
+  const consumed = new Set(runs.map(run => run.userMessageId));
   if (runs.some((run) => {
     const completion = run.delegatedCompletion;
     return completion?.disposition === "open" && completion.delivery &&
-      !runs.some((member) => member.userMessageId === completion.delivery?.messageId);
+      !consumed.has(completion.delivery.messageId);
   }))
     return undefined;
+  const parents = new Map(runs.map(run => [run.id, run]));
   if (
     projection.subagents.some((child) => {
-      const parent = runs.find((run) => run.id === child.runId);
+      const parent = child.runId ? parents.get(child.runId) : undefined;
       if (
         !parent ||
         child.origin !== "app_owned" ||

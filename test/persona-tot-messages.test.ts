@@ -228,3 +228,23 @@ test("routed project results wait for sibling handoffs and reach Tot once", asyn
   assert.equal(text.split("Created README.").length, 2);
   assert.match(text, /Missing folder/);
 });
+
+test("a project result waits for the active conversation and stays queued across restart", async t => {
+  const f = fixture(t);
+  const busy = t.mock.method(f.chat, "session", () => ({ ...session, activeRunId: "live", state: "running" }));
+  f.messages.queueProjectResult(session as never, "work", {
+    personaId: "nfl-odds", personaName: "Calendar", threadId: "tot-project-bot:calendar",
+    runId: "checked", text: "The standalone icon is legible.",
+  });
+  assert.equal(f.messages.deliverNext(), false);
+  assert.equal(f.dispatched.length, 0);
+  f.messages.close();
+  busy.mock.restore();
+  const restarted = new PersonaTotMessages(f.chat as never);
+  t.after(() => restarted.close());
+  assert.equal(restarted.deliverNext(), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restarted.deliverNext(), false);
+  assert.equal(f.dispatched.length, 1);
+  assert.match(f.dispatched[0].events[0].text, /The standalone icon is legible/);
+});

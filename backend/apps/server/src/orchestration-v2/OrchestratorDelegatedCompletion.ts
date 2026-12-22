@@ -1,4 +1,4 @@
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   type NodeId,
   OrchestrationV2Command,
@@ -1014,6 +1014,34 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
         OrchestrationV2Subagent["id"],
         OrchestrationV2Subagent["completionDelivery"]
       >();
+      // Only a failed start can leave a result unread. Never repeat a child,
+      // a user stop, or a turn with evidence of provider acceptance.
+      const retry = new Set<NodeId>();
+      if (deliveryRun.status === "failed" && cohort.disposition === "open" &&
+          projection.thread.archivedAt === null && projection.thread.deletedAt === null) {
+        const evidence = yield* projectionStore.getThreadRecords(
+          threadId, ["attempts", "providerTurns", "turnItems"],
+          { turnItemRunId: runId, turnItemTypes: ["error", "run_interrupt_request"] },
+        );
+        const failure = latestRootProviderFailure(deliveryRun, evidence.turnItems);
+        const attempts = evidence.attempts.filter(attempt => attempt.runId === runId);
+        const ids = new Set(attempts.map(attempt => attempt.id));
+        if (deliveryRun.activeAttemptId) ids.add(deliveryRun.activeAttemptId);
+        const started = attempts.some(attempt => attempt.providerTurnId !== null) ||
+          evidence.providerTurns.some(turn => turn.runAttemptId !== null && ids.has(turn.runAttemptId));
+        const stopped = evidence.turnItems.some(item => item.type === "run_interrupt_request");
+        if (!started && !stopped && failure?.retryable !== false &&
+            (failure?.class === "transport_error" || failure?.class === "provider_error")) {
+          // Bound retries per result across restarts, even when siblings
+          // arrive between attempts and share the next delivery.
+          for (const id of delivery.taskIds) retry.add(id);
+          for (const input of projection.messages) {
+            if (input.id === delivery.messageId || input.delegatedCompletion?.parentRunId !== parentRun.id)
+              continue;
+            for (const id of input.delegatedCompletion.taskIds) retry.delete(id);
+          }
+        }
+      }
       const deliveredTaskIds = new Set(delivery.taskIds);
       for (const task of projection.subagents) {
         if (
@@ -1025,7 +1053,7 @@ export function createOrchestratorDelegatedCompletion(deps: OrchestratorQueue) {
           continue;
         }
         nextTaskStates.set(task.id, {
-          state: deliveryRun.status === "cancelled" ? "pending" : "delivered",
+          state: deliveryRun.status === "cancelled" || retry.has(task.id) ? "pending" : "delivered",
           observedByRunId: null,
         });
       }

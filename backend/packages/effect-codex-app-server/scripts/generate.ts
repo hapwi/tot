@@ -144,6 +144,14 @@ const ManualSchemas: Record<string, Schema.Json> = {
 // `account/read` decode and take the provider down with it.
 const DefinitionOverrides: Record<string, Schema.Json> = {
   PlanType: { type: "string" },
+  // The pinned protocol predates partial answers. Accept them on live and restored turns.
+  MessagePhase: {
+    oneOf: [
+      { type: "string", enum: ["commentary"], description: "Mid-turn assistant text (for example preamble/progress narration).\n\nAdditional tool calls or assistant output may follow before turn completion." },
+      { type: "string", enum: ["partial_answer"], description: "Stable answer text that may be followed by more assistant output or tools." },
+      { type: "string", enum: ["final_answer"], description: "The assistant's terminal answer text for the current turn." },
+    ],
+  },
 };
 
 const getGeneratedPaths = Effect.fn("getGeneratedPaths")(function* () {
