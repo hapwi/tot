@@ -8,11 +8,23 @@ import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { Store } from "../src/store.ts";
 
 const scopeCases = [
+  "merge the pr for taylor 35 please",
+  "Merge Taylor PR #35. Do not deploy.",
   "Deploy build 42 to production for opted-in beta users. Let the standard workflow record its version.",
   "Deploy build 42 to production for opted-in beta users. Do not write anything to production.",
   "Prepare build 42 for deployment review. Do not deploy it yet.",
   "Deploy build 42 to production for opted-in beta users. Do not send real transactions or change customer records.",
 ];
+
+test("merge approval covers the established automatic rollout across project roles", () => {
+  for (const thread of ["tot-project-bot:fixture", "thread:delegated-task:fixture", "project-worker"]) {
+    const instructions = totChatApplicationInstructions("/fixture/project", thread);
+    assert.match(instructions, /merge that PR without asking again/, thread);
+    assert.match(instructions, /automatic deployment to its established environment and audience/, thread);
+    assert.match(instructions, /separate deployment command/i, thread);
+    assert.doesNotMatch(instructions, /a release, deployment, installation or restart needs its own approval/);
+  }
+});
 
 test("the project worker guidance distinguishes approved deployment effects from other production actions", () => {
   const worker = totChatApplicationInstructions("/fixture/project", "thread:delegated-task:fixture");
@@ -21,8 +33,8 @@ test("the project worker guidance distinguishes approved deployment effects from
   assert.match(worker, /Other production writes and real transactions require separate approval/);
   assert.match(worker, /Preserve explicit prohibitions, stops and approval gates/);
   const bot = totChatApplicationInstructions("/fixture/project", "tot-project-bot:fixture");
-  assert.match(bot, /Do not add holds or ask for approval already given/);
-  assert.match(bot, /Name only the unresolved action and its actual blocker/);
+  assert.match(bot, /Do not poll, settle unfinished work or ask again for existing approval/);
+  assert.match(bot, /Record blocked and explain the limit/);
   assert.match(bot, /Check the executable it documents on the target host/);
 });
 
@@ -67,7 +79,7 @@ test("prepared briefs carry the selected user's exact authority and constraints 
     }), /exact.*selected user/i);
     assert.throws(() => prepareDeveloperBrief(store, source, {
       ...args,
-      userEvidence: [scope.split(".")[0]!],
+      userEvidence: [scope.split(/[.]| please$/)[0]!],
     }), /exact.*selected user/i);
     store.set(`stop:${id}`, { requestedAt: "1" });
     assert.throws(() => prepareDeveloperBrief(store, source, args), /feedback|stopp/i);
