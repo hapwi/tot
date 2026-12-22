@@ -666,6 +666,29 @@ pub(super) fn chat_events<'a>(s: &'a State, project: Option<&'a Channel>) -> Vec
     events
 }
 
+pub(super) fn open_project_pulls(s: &mut State, project_id: &str, title: &str, tx: &mut Tx) {
+    let single = {
+        let mut pending = s.review.pending(Some(project_id));
+        pending.next().filter(|_| pending.next().is_none())
+            .map(|item| (item.key.clone(), item.pr.clone()))
+    };
+    if s.embedded {
+        if let Some((key, pr)) = single {
+            s.open_review();
+            s.review.deselect();
+            s.review.selected = Some(key);
+            load_detail(s, pr);
+        } else {
+            s.work_area_state.open_inset_pulls(project_id, title);
+            tx.focus_when_shown("project-pulls-back", false);
+        }
+    } else {
+        let link = single.as_ref().map(|(_, pr)| (pr.repository.as_str(), pr.number));
+        s.show_project_pulls(project_id, title, link);
+        if link.is_none() { tx.focus_when_shown("pulls-search-input", tx.by_keys()); }
+    }
+}
+
 pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, embedded: bool, c: &Colors) -> El {
     let pr = item.pr.clone();
     let name = item.project_title.clone();
@@ -1152,6 +1175,41 @@ mod tests {
             "mergeability": "mergeable", "blockers": [], "status": status, "byTot": true, "proofCount": 0,
             "task": {"id": "w1", "title": "Add dark mode"},
         })
+    }
+
+    #[test]
+    fn project_review_badge_opens_the_pending_pull_request() {
+        let fixture = crate::work_area_client::project_fixture::Fixture::start();
+        let mut s = state(&fixture.endpoint, false);
+        s.work_area_state.set_client(fixture.client());
+        let project = &mut s.catalog.project_bots[0];
+        project.project_id = Some("demo".into());
+        project.name = "Demo".into();
+        project.workers.clear();
+        project.working = false;
+        s.page = Page::Project(project.id.clone());
+        let mut pr = item(17, "needs-review", "Demo");
+        pr["ref"]["projectId"] = json!("demo");
+        pr["ref"]["repository"] = json!("example/demo");
+        s.review.load_for_test(json!({"items":[pr],"waiting":1}), None);
+        let mut rt = Runtime::new(s, view, (1180., 720.), Env::new(true, 1.));
+        settle(&mut rt);
+        press(&mut rt, "sidebar-review/project");
+        assert!(rt.state.work_area);
+        let tab = rt.state.work_area_state.active_tab().unwrap();
+        let crate::work_area::WorkTabKind::Project(project) = &tab.kind else {
+            panic!("expected a project PR tab");
+        };
+        assert_eq!(project.project_id, "demo");
+        assert_eq!(project.extra.pull.as_ref().unwrap().number, 17);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rt.find("pull-tab-summary").is_none() {
+            assert!(std::time::Instant::now() < deadline, "PR details did not load");
+            rt.update(|s, _| { s.work_area_state.poll(&s.catalog, true); });
+            rt.invalidate();
+            rt.frame(0.);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]

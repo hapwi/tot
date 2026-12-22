@@ -1418,10 +1418,20 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
             if selected && !matches!(s.page, Page::Project(_)) {
                 item = rail_selected(item, c);
             }
-            if let Some((count, hint)) = p.project_id.as_deref().and_then(|id| s.review.project_summary(id)) {
+            if let Some(id) = p.project_id.as_deref()
+                && let Some((count, hint)) = s.review.project_summary(id)
+            {
+                let page = Page::Project(p.id.clone());
+                let title = p.name.clone();
+                let project_id = id.to_owned();
                 item = item.child(row().key(format!("sidebar-review/{}", p.id))
                     .h(18.).px(5.).gap(3.).center().radius(6.).fill(c.pill)
-                    .role("image").label(&hint).help(&hint)
+                    .role("button").label(&hint).help(&hint).hover_fill(c.hover)
+                    .cursor(Cursor::Pointer).focusable(true).press_on_return()
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if s.page != page || !conversation_shown(s) { s.open(page.clone()); }
+                        review::open_project_pulls(s, &project_id, &title, tx);
+                    })
                     .child(glyph(&crate::hugeicons::GIT_PULL_REQUEST, 12., c.secondary))
                     .child(label(&count.to_string(), BADGE, c.secondary)));
             }
@@ -3494,13 +3504,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .no_window_drag().role("button").label(&hint).help(&hint)
             .focusable(true).press_on_return()
             .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
-                if s.embedded {
-                    s.work_area_state.open_inset_pulls(&project_id, &title);
-                    tx.focus_when_shown("project-pulls-back", false);
-                } else {
-                    s.show_project_pulls(&project_id, &title, None);
-                    tx.focus_when_shown("pulls-search-input", tx.by_keys());
-                }
+                review::open_project_pulls(s, &project_id, &title, tx);
             })
             .child(face.hover_fill(c.hover)));
     }
