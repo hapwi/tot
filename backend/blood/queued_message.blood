@@ -26,6 +26,17 @@ fn queue_message(db: u64, cmd: std.json.Value, target: QueueTarget, now: str) ->
             fail DbError { code: 19 }
         }
         let sequence = append_message(tx,cmd,provider,target.provider_thread,target.held,"","",now)?
+        // Only a follow-up accepted behind our own active worker can be
+        // promoted automatically. Imported projections never grant execution.
+        run_sql(tx,r#"INSERT INTO tot_codex_queue
+            SELECT q.run_id,t.thread_id,?2,t.runtime_mode,t.interaction_mode
+            FROM orchestration_v2_projection_threads t
+            JOIN orchestration_v2_projection_runs q USING(thread_id)
+            JOIN (SELECT thread_id,run_id FROM tot_codex_starts UNION ALL
+                  SELECT thread_id,run_id FROM tot_local_captures) l USING(thread_id)
+            WHERE t.thread_id=?1 AND q.payload_json->>'userMessageId'=?2 AND q.status='queued'
+              AND q.provider_thread_id=t.active_provider_thread_id AND l.run_id=?3"#,
+            [id.clone(),message.clone(),target.run.clone()])?
         let receipt = Receipt { command: key.clone(), kind: "thread", target: id.clone(), command_type: "message.dispatch",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
@@ -85,12 +96,17 @@ fn append_message(tx: Tx, cmd: std.json.Value, provider: str, binding: str, held
     let _ = emit_thread(tx,cmd,"run-attempt.created",attempt_data,provider,"",now)?
     let _ = emit_thread(tx,cmd,"node.updated",node_data,provider,"",now)?
     if scope != "" {
-        let checkpoint = first(tx,r#"SELECT json_object('id',?,'threadId',?,'runId',?,'nodeId',?,'parentScopeId',NULL,
-            'providerThreadId',?,'kind','root_run','ordinalWithinParent',0,'advancesAppRunCount',json('true'),
-            'cwd',?,'createdAt',?)"#,[scope.clone(),id.clone(),run.clone(),node,binding.clone(),cwd.clone(),now.clone()],"")?
-        let _ = emit_thread(tx,cmd,"checkpoint-scope.created",checkpoint,provider,"",now)?
+        emit_scope(tx,cmd,id,scope,run,node,binding,provider,cwd,now)?
     }
     let sequence = emit_thread(tx,cmd,"message.updated",body,provider,"",now)?
     if scope == "" { return sequence }
     finish_start(tx,cmd,body,provider,binding,run,now)?
+}
+
+fn emit_scope(tx: Tx, cmd: std.json.Value, id: str, scope: str, run: str, node: str, binding: str, provider: str, cwd: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let checkpoint = first(tx,r#"SELECT json_object('id',?,'threadId',?,'runId',?,'nodeId',?,'parentScopeId',NULL,
+        'providerThreadId',?,'kind','root_run','ordinalWithinParent',0,'advancesAppRunCount',json('true'),
+        'cwd',?,'createdAt',?)"#,[scope.clone(),id.clone(),run.clone(),node.clone(),binding.clone(),cwd.clone(),now.clone()],"")?
+    let _ = emit_thread(tx,cmd,"checkpoint-scope.created",checkpoint,provider,"",now)?
 }

@@ -1,0 +1,57 @@
+namespace tot
+
+// Publish the next start with the preceding checkpoint. A held or unsupported
+// head blocks delivery, including later entries that would otherwise be ready.
+fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let data = first(tx,r#"WITH next AS (
+        SELECT * FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued'
+        ORDER BY coalesce(payload_json->>'queuePosition',ordinal),ordinal LIMIT 1
+    )
+    SELECT json_object('run',json_set(q.payload_json,'$.status','starting','$.queuePosition',NULL),
+        'node',json_set(n.payload_json,'$.checkpointScopeId',?3),'message',json(m.payload_json))
+    FROM next q JOIN tot_codex_queue l USING(run_id,thread_id)
+    JOIN orchestration_v2_projection_threads t USING(thread_id)
+    JOIN projection_projects p ON p.project_id=t.project_id
+    JOIN orchestration_v2_projection_nodes n ON n.run_id=q.run_id AND n.thread_id=t.thread_id
+        AND n.node_id=q.payload_json->>'rootNodeId' AND n.status='pending'
+    JOIN orchestration_v2_projection_run_attempts a ON a.run_id=q.run_id AND a.thread_id=t.thread_id
+        AND a.attempt_id=q.payload_json->>'activeAttemptId' AND a.status='pending'
+    JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=q.run_id
+        AND m.message_id=l.message_id AND m.message_id=q.payload_json->>'userMessageId' AND m.node_id=n.node_id
+    WHERE q.ordinal=(?2->>'ordinal')+1 AND q.provider_thread_id=?2->>'providerThreadId'
+        AND q.provider_thread_id=t.active_provider_thread_id AND a.provider_thread_id=q.provider_thread_id
+        AND q.provider_instance_id=t.provider_instance_id AND q.payload_json->'modelSelection'=t.payload_json->'modelSelection'
+        AND coalesce(t.payload_json->>'worktreePath',p.workspace_root)=?4 AND p.deleted_at IS NULL
+        AND t.runtime_mode=l.runtime_mode AND t.interaction_mode=l.interaction_mode
+        AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
+        AND m.payload_json->>'createdBy'='user' AND m.payload_json->>'context' IS NULL
+        AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
+        AND m.payload_json->>'senderThreadId' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+            AND (r.status IN ('preparing','starting','running','waiting')
+                OR (r.status='queued' AND r.payload_json->>'queueHeld'=1)))"#,
+        [thread.clone(),prior.run.clone(),prior.scope.clone(),prior.cwd.clone()],"")?
+    if data == "" { return }
+    let value = std.json.decode<std.json.Value>(data)?
+    let record = value.get("run") ?? std.json.Value.Null
+    let run = attr(record,"id")
+    let binding = attr(record,"providerThreadId")
+    let before = scalar(tx,"SELECT ?->>'id'",prior.run,"")?
+    let provider = resumed_binding(tx,thread,before,binding,prior.instance,prior.cwd,now)?
+    if provider == "" { return }
+    let key = "command:system:start-queued:$run"
+    let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('commandId',?,'threadId',?,'messageId',?)",
+        [key.clone(),thread.clone(),attr(record,"userMessageId")],"")?)?
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,prior.instance,"codex",now)?
+    let _ = emit_thread(tx,cmd,"run.updated",std.json.encode(record),prior.instance,"",now)?
+    let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),prior.instance,"",now)?
+    emit_scope(tx,cmd,thread,prior.scope,run,attr(record,"rootNodeId"),binding,prior.instance,prior.cwd,now)?
+    let body = std.json.encode(value.get("message") ?? std.json.Value.Null)
+    let sequence = finish_start(tx,cmd,body,prior.instance,binding,run,now)?
+    register_codex_start(tx,key,thread)?
+    let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "message.dispatch",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    run_sql(tx,"DELETE FROM tot_codex_queue WHERE run_id=?",[run])?
+}

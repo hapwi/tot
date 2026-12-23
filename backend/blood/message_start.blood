@@ -2,9 +2,9 @@ namespace tot
 
 struct AdapterTarget { driver: str, instance: str, shared_session: bool }
 
-// First ordinary user turn on a new or explicitly imported thread. Provider
+// Ordinary immediate turns on a new, imported or idle thread. Provider
 // selection and authorization happen before the caller supplies the adapter.
-fn start_first_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let thread = attr(cmd,"threadId")
     let key = attr(cmd,"commandId")
@@ -23,7 +23,8 @@ fn start_first_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: s
             FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
             WHERE t.thread_id=?1 AND t.provider_instance_id=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL
               AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'
-              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1)
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
+                  AND status IN ('queued','preparing','starting','running','waiting'))
               AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?3)"#,
             [thread.clone(),adapter.instance.clone(),message.clone()],"")?
         if cwd == "" { fail DbError { code: 19 } }
@@ -36,21 +37,59 @@ fn start_first_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: s
             "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","notification","delegatedCompletion"] {
             if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
         }
-        let binding = bind_first_turn(tx,cmd,adapter,attr(snapshot,"activeProviderThreadId"),now)?
+        let active = attr(snapshot,"activeProviderThreadId")
+        let binding = if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")? == "" {
+            bind_first_turn(tx,cmd,adapter,active,now)?
+        } else {
+            if adapter.driver != "codex" { fail DbError { code: 19 } }
+            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",thread,"")?
+            let next = resumed_binding(tx,thread,prior,active,adapter.instance,cwd,now)?
+            if next == "" { fail DbError { code: 19 } }
+            let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
+            active.clone()
+        }
         let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
         let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
         if adapter.driver == "codex" {
-            run_sql(tx,r#"INSERT INTO tot_codex_starts(effect_id,thread_id,run_id,attempt_id)
-                SELECT e.effect_id,r.thread_id,r.run_id,r.payload_json->>'activeAttemptId'
-                FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_runs r
-                ON r.run_id=e.payload_json->>'runId' AND r.thread_id=e.thread_id
-                WHERE e.command_id=? AND e.thread_id=? AND e.effect_type='provider-turn.start'"#,[key.clone(),thread.clone()])?
+            register_codex_start(tx,key,thread)?
         }
         let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
         receipt
     })?
+}
+
+fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_codex_starts(effect_id,thread_id,run_id,attempt_id)
+        SELECT e.effect_id,r.thread_id,r.run_id,r.payload_json->>'activeAttemptId'
+        FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_runs r
+        ON r.run_id=e.payload_json->>'runId' AND r.thread_id=e.thread_id
+        WHERE e.command_id=? AND e.thread_id=? AND e.effect_type='provider-turn.start'"#,[key.clone(),thread.clone()])?
+}
+
+// Continuations require a settled predecessor on the same workspace and
+// native binding. A stale provider reference must never start a new session.
+fn resumed_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str) -> str
+    needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',r.ordinal+1,'$.updatedAt',?6)
+        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_provider_threads p
+          ON p.thread_id=t.thread_id AND p.provider_thread_id=t.active_provider_thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.provider_thread_id=p.provider_thread_id
+        JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id
+          AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.provider_thread_id=p.provider_thread_id
+          AND a.status='completed' AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.run_id=r.run_id AND s.thread_id=t.thread_id
+        JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
+          AND c.scope_id=s.scope_id AND c.thread_id=t.thread_id AND c.run_id=r.run_id
+        WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status='completed' AND p.provider_thread_id=?3
+          AND p.provider_instance_id=?4 AND r.provider_instance_id=?4 AND t.provider_instance_id=?4
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.payload_json->>'cwd'=?5
+          AND p.driver='codex' AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
+          AND p.payload_json->>'$.nativeThreadRef.driver'='codex' AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
+          AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
+          AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'"#,
+        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone()],"")?
 }
 
 fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: str, now: str) -> str
@@ -85,9 +124,11 @@ fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: 
     let thread = attr(cmd,"threadId")
     let item = "turn-item:message:${provider_component(attr(cmd,"messageId"))}"
     let position = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-        SELECT ?1,?2,coalesce(max(ordinal),1000000)+1 FROM orchestration_v2_turn_item_positions
-        WHERE thread_id=?1 AND ordinal BETWEEN 1000000 AND 1999999
-        HAVING coalesce(max(ordinal),1000000)<1999999 RETURNING ordinal"#,[thread.clone(),item.clone()],"")?
+        SELECT ?1,?2,coalesce(max(i.ordinal),r.ordinal*1000000)+1
+        FROM orchestration_v2_projection_runs r LEFT JOIN orchestration_v2_turn_item_positions i
+          ON i.thread_id=r.thread_id AND i.ordinal BETWEEN r.ordinal*1000000 AND r.ordinal*1000000+999999
+        WHERE r.thread_id=?1 AND r.run_id=?3 GROUP BY r.ordinal
+        HAVING coalesce(max(i.ordinal),0)<r.ordinal*1000000+999999 RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
     if position == "" { fail DbError { code: 19 } }
     let turn = first(tx,r#"SELECT json_set(json_remove(?1,'$.role','$.streaming','$.createdAt'),
         '$.id',?2,'$.messageId',?1->>'id','$.providerThreadId',?3,'$.providerTurnId',NULL,'$.nativeItemRef',NULL,

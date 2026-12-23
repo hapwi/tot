@@ -29,7 +29,7 @@ priv fn submit_fixture(db: u64, scenario: str) needs { SQLite, std.sys.Random } 
     let message = scalar(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId','send-'||?1,
         'messageId','m-'||?1,'text',?1,'attachments',json_array(),'createdBy','user','creationSource','web',
         'dispatchMode',json_object('type','start_immediately'))"#,scenario,"")?
-    let _ = start_first_turn(db,std.json.decode<std.json.Value>(message)?,AdapterTarget { driver: "codex", instance: "local", shared_session: true },now)?
+    let _ = start_turn(db,std.json.decode<std.json.Value>(message)?,AdapterTarget { driver: "codex", instance: "local", shared_session: true },now)?
 }
 
 priv fn wait_record(tx: Tx, query: str, key: str, expected: str) needs { SQLite, std.sys.Clock } fails { DbError } {
@@ -131,7 +131,19 @@ priv fn fixture_git(dir: str, args: [str]) -> str needs { std.sys.Process } fail
     out.stdout.to_str()?
 }
 
-test "compiled worker captures separate Git trees and replays checkpoint projections" {
+priv fn enqueue_fixture(db: u64, active: str, text: str, held: bool, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tx = Tx { db }
+    let binding = scalar(tx,"SELECT provider_thread_id FROM orchestration_v2_projection_runs WHERE run_id=?",active,"")?
+    let target = QueueTarget { run: active.clone(), provider_thread: binding, held }
+    let raw = scalar(tx,r#"SELECT json_object('type','message.dispatch','commandId',?1,'threadId','git',
+        'messageId','m-'||?1,'text',?1,'createdBy','user','creationSource','web','attachments',json_array())"#,text,"")?
+    let cmd = std.json.decode<std.json.Value>(raw)?
+    let receipt = queue_message(db,cmd,target,now)?
+    assert queue_message(db,cmd,target,now)?.sequence == receipt.sequence
+}
+
+test "compiled worker resumes in order and replays Git checkpoint projections" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-checkpoint", |dir: str| -> () {
             let repo = "$dir/repository"
@@ -166,6 +178,40 @@ test "compiled worker captures separate Git trees and replays checkpoint project
                 JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
                 JOIN orchestration_v2_projection_turn_items i ON i.payload_json->>'checkpointId'=c.checkpoint_id,
                 json_each(i.payload_json,'$.files') f WHERE i.type='checkpoint' AND f.value->>'path' IN ('note.txt','new file.txt')"#,[],"")? == "2"
+            let second = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"second","threadId":"git",
+                "messageId":"m2","text":"second","dispatchMode":{"type":"start_immediately"},"createdBy":"user",
+                "creationSource":"web","attachments":[]}"#)?
+            let adapter = AdapterTarget { driver: "codex", instance: "local", shared_session: true }
+            let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+            run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads
+                SET payload_json=json_set(payload_json,'$.nativeThreadRef.nativeId','another-thread')"#,[])?
+            let stale: Option<Receipt> = try start_turn(db,second,adapter,now)
+            assert stale.is_none() && read_receipt(tx,"second")?.is_none()
+            replay_thread(db,"git")?
+            let receipt = start_turn(db,second,adapter,now)?
+            let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
+            wait_record(tx,status,"m2","running")?
+            enqueue_fixture(db,"run:thread:git:ordinal:2","third",false,now)?
+            enqueue_fixture(db,"run:thread:git:ordinal:2","fourth",false,now)?
+            assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "2"
+            std.sys.write_text("$repo/release-second","ok")?
+            wait_record(tx,status,"m-fourth","running")?
+            enqueue_fixture(db,"run:thread:git:ordinal:4","held",true,now)?
+            std.sys.write_text("$repo/release-fourth","ok")?
+            wait_record(tx,status,"m-fourth","completed")?
+            assert start_turn(db,second,adapter,now)?.sequence == receipt.sequence
+            assert fixture_git(repo,["show","$prefix/2:note.txt"])? == "twice\n"
+            assert fixture_git(repo,["show","$prefix/1:note.txt"])? == "before\nafter\n"
+            replay_thread(db,"git")?
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='ready'",[],"")? == "5"
+            assert first(tx,"SELECT last_run_ordinal FROM orchestration_v2_projection_provider_threads",[],"")? == "4"
+            assert first(tx,"SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE payload_json->>'messageId'='m2'",[],"")? == "2000001"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_turns",[],"")? == "4"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='completed'",[],"")? == "4"
+            assert scalar(tx,status,"m-held","")? == "queued"
+            assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
+            assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "1"
+            assert std.sys.Fs.read_text("$repo/deliveries")? == "git\nsecond\nthird\nfourth\n"
         })?
     }
 }

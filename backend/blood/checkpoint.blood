@@ -81,5 +81,6 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
             command_type: "checkpoint.capture", accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(t,receipt,false)? || !resolve_effect(t,job,"succeeded",now,"",0)? { fail DbError { code: 19 } }
         run_sql(t,"DELETE FROM tot_local_captures WHERE effect_id=?",[job.id.clone()])?
+        if waiting { promote_codex_queue(t,job.thread,context,now)? }
     })?
 }

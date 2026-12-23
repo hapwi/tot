@@ -38,6 +38,12 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
           AND p.driver='codex' AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
           AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'='codex'
             AND p.payload_json->>'$.nativeThreadRef.strength'='strong' AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
+          AND (r.ordinal=1 OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs prev JOIN orchestration_v2_projection_run_attempts old
+              ON old.run_id=prev.run_id AND old.thread_id=prev.thread_id AND old.attempt_id=prev.payload_json->>'activeAttemptId'
+            WHERE prev.thread_id=t.thread_id AND prev.ordinal=r.ordinal-1 AND prev.status='completed'
+              AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
+              AND old.status='completed' AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
           AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
           AND m.payload_json->>'context' IS NULL AND m.payload_json->>'notification' IS NULL
           AND coalesce(r.payload_json->>'$.modelSelection.options','{}')='{}'"#,

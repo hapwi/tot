@@ -1,6 +1,10 @@
 namespace tot
 
 const EFFECT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_codex_queue (
+    run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, message_id TEXT UNIQUE NOT NULL,
+    runtime_mode TEXT NOT NULL, interaction_mode TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_local_captures (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (

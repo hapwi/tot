@@ -2,6 +2,7 @@
 """Offline app-server transcript, launched only from the compiled worker test."""
 import json
 import sys
+import time
 from pathlib import Path
 
 assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
@@ -22,13 +23,16 @@ if Path("exit-before-initialize").exists():
     sys.exit(2)
 send(id=hello["id"], result={"userAgent": "offline/0.171.0"})
 request("initialized")
-start = request("thread/start")
+resume = Path(".git").is_dir() and Path("deliveries").exists()
+start = request("thread/resume" if resume else "thread/start")
+if resume:
+    assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
 assert cwd == Path.cwd() and ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").is_dir())
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 scenario = turn["params"]["input"][0]["text"]
-assert scenario in {"finish", "disconnect", "stop", "git"}
+assert scenario in {"finish", "disconnect", "stop", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 send(id=turn["id"], result={"turn": {"id": scenario}})
@@ -36,7 +40,14 @@ params = {"threadId": "fixture-thread", "turnId": scenario}
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
 if scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"finish", "git"}:
+elif scenario in {"finish", "git", "second", "third", "fourth"}:
+    if scenario in {"second", "fourth"}:
+        deadline = time.monotonic() + 8
+        while not Path("release-" + scenario).exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+    if scenario == "second":
+        (cwd / "note.txt").write_text("twice\n")
     if scenario == "git":
         (cwd / "note.txt").write_text("before\nafter\n")
         (cwd / "new file.txt").write_text("new\n")

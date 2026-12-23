@@ -75,7 +75,7 @@ test "Codex transport matches native identities and preserves interleaved notifi
                 "dispatchMode":{"type":"start_immediately"},"text":"hello 🩸","messageId":"m:1","attachments":[],
                 "createdBy":"user","creationSource":"web"}"#)?
             let adapter = AdapterTarget { driver: "codex", instance: "local", shared_session: true }
-            let _ = start_first_turn(db,start,adapter,now)?
+            let _ = start_turn(db,start,adapter,now)?
             let .Some(job) = claim_effect(db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
             let child = codex_spawn(protocol_child(scenario))?
             defer std.sys.IoChild.abort(move child)
