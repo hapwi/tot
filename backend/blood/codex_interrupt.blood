@@ -3,23 +3,32 @@ namespace tot
 fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let command = "command:tot-stop:$run"
-    let request = first(tx,r#"SELECT json_object('type','provider-turn.interrupt','providerSessionId',p.provider_session_id,
-        'providerThreadId',p.provider_thread_id,'providerTurnId',v.provider_turn_id)
-        FROM tot_codex_starts l JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
-        JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id,attempt_id)
-        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=l.thread_id AND p.provider_thread_id=r.provider_thread_id
-        JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=l.thread_id AND v.run_attempt_id=l.attempt_id
-          AND v.provider_turn_id=a.provider_turn_id AND v.provider_thread_id=p.provider_thread_id
-        WHERE l.thread_id=?1 AND l.run_id=?2 AND l.attempt_id=r.payload_json->>'activeAttemptId'
-          AND r.status='running' AND a.status='running' AND v.status='running' AND p.driver='codex'
-          AND p.provider_session_id IS NOT NULL AND p.owner_node_id IS NULL AND v.node_id=r.payload_json->>'rootNodeId'"#,
-        [thread.clone(),run.clone()],"")?
-    if request == "" { return false }
-    let turn = attr(std.json.decode<std.json.Value>(request)?,"providerTurnId")
+    let request = bound_interrupt(tx,thread,run)?
+    // The start lease is still owned locally before turn/start returns an ID.
+    // The transaction committing running is the delivery boundary.
+    let phase = if request != "" { "bound" } else {
+        first(tx,r#"SELECT r.status FROM tot_codex_starts l
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id,attempt_id)
+            JOIN orchestration_v2_projection_nodes n ON n.thread_id=r.thread_id AND n.run_id=r.run_id
+              AND n.node_id=r.payload_json->>'rootNodeId' AND n.node_id=a.root_node_id
+            JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=r.thread_id
+              AND p.provider_thread_id=r.provider_thread_id AND p.provider_thread_id=a.provider_thread_id
+            JOIN orchestration_v2_effect_outbox e ON e.thread_id=l.thread_id AND e.effect_id=l.effect_id
+              AND e.effect_type='provider-turn.start' AND e.payload_json->>'runId'=l.run_id
+            WHERE l.thread_id=? AND l.run_id=? AND l.attempt_id=r.payload_json->>'activeAttemptId'
+              AND p.driver='codex' AND p.owner_node_id IS NULL AND a.provider_turn_id IS NULL
+              AND n.provider_turn_id IS NULL AND (
+                (r.status='starting' AND a.status='pending' AND n.status='pending' AND e.status IN ('pending','running'))
+                OR (r.status='running' AND a.status='running' AND n.status='running' AND e.status='running'))"#,
+            [thread.clone(),run.clone()],"")?
+    }
+    if phase == "" { return false }
+    let turn = if request == "" { "" } else { attr(std.json.decode<std.json.Value>(request)?,"providerTurnId") }
     let effect = "effect:$command:provider-turn.interrupt:$turn"
     if read_receipt(tx,command)? is .Some(prior) {
         return prior.target == thread && prior.command_type == "run.interrupt" &&
-            scalar(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id=?",effect,"failed")? != "failed"
+            (phase == "running" || scalar(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id=?",effect,"failed")? != "failed")
     }
     let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('commandId',?,'threadId',?)",
         [command.clone(),thread.clone()],"")?)?
@@ -42,7 +51,11 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
         if queued == "" { break }
         sequence = emit_thread(tx,cmd,"run.updated",queued,provider,"",now)?
     }
-    enqueue_effect(tx,effect,command,thread,request,now,now)?
+    if phase == "starting" {
+        sequence = interrupt_before_start(tx,cmd,run,provider,data,now)?
+    } else if phase == "bound" {
+        enqueue_effect(tx,effect,command,thread,request,now,now)?
+    }
     let receipt = Receipt { command, kind: "thread", target: thread.clone(), command_type: "run.interrupt",
         accepted: now.clone(), sequence, status: "accepted", error: .None }
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
@@ -75,4 +88,66 @@ fn finish_interrupt(tx: Tx, thread: str, run: str, status: str, now: str) needs 
         lease_owner=NULL,lease_expires_at=NULL WHERE thread_id=?3 AND command_id=?4
         AND effect_type='provider-turn.interrupt' AND status IN ('pending','running')"#,
         [status.clone(),now.clone(),thread.clone(),"command:tot-stop:$run"])?
+}
+
+// Cancelling the start and recording the result share the delivery lock with
+// commit_codex_running. A late initialization cannot revive the prompt.
+priv fn interrupt_before_start(tx: Tx, cmd: std.json.Value, run: str, provider: str, signal: str, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(cmd,"threadId")
+    let result = "turn-item:run:${provider_component(run)}:signal:interrupt-result"
+    let ordinal = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        VALUES(?1,?2,(?3->>'ordinal')+1) RETURNING ordinal"#,[thread.clone(),result.clone(),signal.clone()],"")?
+    let item = first(tx,r#"SELECT json_set(?1,'$.id',?2,'$.parentItemId',?1->>'id','$.ordinal',CAST(?3 AS INTEGER),
+        '$.status','interrupted','$.title','Interrupted','$.type','run_interrupt_result',
+        '$.message','Run interrupted before provider start')"#,[signal.clone(),result,ordinal],"")?
+    let sequence = emit_thread(tx,cmd,"turn-item.updated",item,provider,"",now)?
+    for kind in ["run-attempt.updated","node.updated","run.updated"] {
+        let query = match kind {
+            "run-attempt.updated" => "SELECT payload_json FROM orchestration_v2_projection_run_attempts WHERE attempt_id=(SELECT attempt_id FROM tot_codex_starts WHERE run_id=?)",
+            "node.updated" => "SELECT payload_json FROM orchestration_v2_projection_nodes WHERE run_id=? AND node_id=root_node_id",
+            _ => "SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id=?"
+        }
+        let record = scalar(tx,query,run,"")?
+        let updated = first(tx,"SELECT json_set(?,'$.status','interrupted','$.completedAt',?)",[record,now.clone()],"")?
+        sequence = emit_thread(tx,cmd,kind,updated,provider,"",now)?
+    }
+    let cancelled = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='cancelled',updated_at=?1,
+        completed_at=?1,lease_owner=NULL,lease_expires_at=NULL,last_error='Run interrupted before provider start'
+        WHERE effect_id=(SELECT effect_id FROM tot_codex_starts WHERE run_id=?2 AND thread_id=?3)
+          AND status IN ('pending','running') RETURNING effect_id"#,[now.clone(),run.clone(),thread],"")?
+    if cancelled == "" { fail DbError { code: 19 } }
+    run_sql(tx,"DELETE FROM tot_codex_starts WHERE effect_id=?",[cancelled])?
+    sequence
+}
+
+// A request accepted after the delivery boundary must wait for the actual
+// provider turn. Publish its effect atomically with that turn's binding.
+fn bind_pending_interrupt(tx: Tx, plan: CodexStart, turn: str, now: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let command = "command:tot-stop:${plan.run}"
+    let .Some(receipt) = read_receipt(tx,command)? else { return }
+    if receipt.target != plan.thread || receipt.command_type != "run.interrupt" || receipt.status != "accepted" { return }
+    let request = bound_interrupt(tx,plan.thread,plan.run)?
+    let bound = std.json.decode<std.json.Value>(request)?
+    if attr(bound,"providerThreadId") != plan.binding || attr(bound,"providerTurnId") != turn ||
+       first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?
+          AND run_id=? AND type='run_interrupt_request'"#,[plan.thread.clone(),plan.run.clone()],"")? != "1" {
+        fail DbError { code: 19 }
+    }
+    enqueue_effect(tx,"effect:$command:provider-turn.interrupt:$turn",command,plan.thread,request,now,now)?
+}
+
+priv fn bound_interrupt(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object('type','provider-turn.interrupt','providerSessionId',p.provider_session_id,
+        'providerThreadId',p.provider_thread_id,'providerTurnId',v.provider_turn_id)
+        FROM tot_codex_starts l JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id,attempt_id)
+        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=l.thread_id AND p.provider_thread_id=r.provider_thread_id
+        JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=l.thread_id AND v.run_attempt_id=l.attempt_id
+          AND v.provider_turn_id=a.provider_turn_id AND v.provider_thread_id=p.provider_thread_id
+        WHERE l.thread_id=?1 AND l.run_id=?2 AND l.attempt_id=r.payload_json->>'activeAttemptId'
+          AND r.status='running' AND a.status='running' AND v.status='running' AND p.driver='codex'
+          AND p.provider_session_id IS NOT NULL AND p.owner_node_id IS NULL AND v.node_id=r.payload_json->>'rootNodeId'
+          AND a.provider_thread_id=p.provider_thread_id AND p.provider_instance_id=r.provider_instance_id"#,
+        [thread.clone(),run.clone()],"")?
 }

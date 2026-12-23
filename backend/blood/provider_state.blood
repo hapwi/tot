@@ -92,9 +92,10 @@ fn commit_codex_turn(db: u64, claim: EffectClaim, plan: CodexStart, native_turn:
             [id.clone(),run.clone()],"")?
         let node = first(tx,r#"SELECT json_set(payload_json,'$.providerTurnId',?1)
             FROM orchestration_v2_projection_nodes WHERE node_id=?2->>'rootNodeId' AND status='running'"#,
-            [id,run],"")?
+            [id.clone(),run],"")?
         let _ = emit_thread(tx,cmd,"provider-turn.updated",turn,plan.instance,"codex",now)?
         let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?
         let _ = emit_thread(tx,cmd,"node.updated",node,plan.instance,"",now)?
+        bind_pending_interrupt(tx,plan,id,now)?
     })?
 }

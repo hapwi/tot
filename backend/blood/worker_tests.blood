@@ -346,3 +346,87 @@ priv fn stop_fixture(origin: str, body: str) -> str needs { std.sys.Process } fa
     }
     std.sys.run_bytes(curl,10000)?.stdout.to_str()?
 }
+
+priv fn wait_fixture_file(path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, DbError } {
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    while std.sys.Clock.now() < deadline {
+        if std.sys.Fs.exists(path)? { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail DbError { code: 5 }
+}
+
+test "compiled worker stops before delivery and binds an interrupt to a delayed native turn" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-start-stop", |dir: str| -> () {
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            {
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
+                    'title','Project','workspaceRoot',?)"#,dir,"")?
+                let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                let local = Tx { db: settings }
+                refresh_projects(local,tx,worker_environment(local,tx)?)?
+                std.sys.write_text("$dir/hold-thread-start","hold")?
+                submit_fixture(db,"opening")?
+                wait_fixture_file("$dir/thread-requested")?
+                submit_fixture(db,"unclaimed")?
+                let stop = r#"{"threadId":"opening","runId":"run:thread:opening:ordinal:1","stopMode":"stop"}"#
+                let start = "SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.start'"
+                assert scalar(tx,start,"opening","")? == "running"
+                assert scalar(tx,start,"unclaimed","")? == "pending"
+                for thread in ["unclaimed","opening"] {
+                    let body = std.text.replace(stop,"opening",thread)
+                    let result = stop_fixture(origin,body)?
+                    assert result.ends_with("200") && result.contains(r#""runStatus":"interrupted""#)
+                    assert stop_fixture(origin,body)?.contains(r#""status":"confirmed""#)
+                    replay_thread(db,thread)?
+                    assert scalar(tx,start,thread,"")? == "cancelled"
+                    assert scalar(tx,r#"SELECT count(*) FROM orchestration_v2_projection_runs r
+                        JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id)
+                        JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id)
+                        WHERE r.thread_id=? AND r.status='interrupted' AND n.status='interrupted'
+                          AND a.status='interrupted' AND a.provider_turn_id IS NULL"#,thread,"")? == "1"
+                    assert scalar(tx,"SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND type='run_interrupt_result'",thread,"")? == "1"
+                }
+                assert !std.sys.Fs.exists("$dir/deliveries")?
+                std.sys.Fs.remove("$dir/hold-thread-start")?
+                submit_fixture(db,"delayed")?
+                wait_fixture_file("$dir/deliveries")?
+                let delayed = std.text.replace(stop,"opening","delayed")
+                assert stop_fixture(origin,delayed)?.contains(r#""status":"pending""#)
+                assert stop_fixture(origin,delayed)?.contains(r#""status":"pending""#)
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt'",[],"")? == "0"
+                std.sys.write_text("$dir/confirm-stop","ok")?
+                std.sys.write_text("$dir/return-turn-id","ok")?
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?","delayed","interrupted")?
+                assert stop_fixture(origin,delayed)?.contains(r#""status":"confirmed""#)
+                wait_record(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='checkpoint.capture'","delayed","succeeded")?
+                assert first(tx,r#"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt'
+                    AND status='succeeded' AND attempt_count=1 AND payload_json->>'providerTurnId'='provider-turn:provider:codex:native-turn:delayed'"#,[],"")? == "1"
+                assert first(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE command_type='run.interrupt'",[],"")? == "3"
+                assert std.sys.Fs.read_text("$dir/deliveries")? == "delayed\n"
+                submit_fixture(db,"lost-ack")?
+                wait_fixture_file("$dir/awaiting-ack")?
+                assert stop_fixture(origin,std.text.replace(stop,"opening","lost-ack"))?.contains(r#""status":"pending""#)
+            }
+            let restarted = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move restarted)
+            assert read_origin(mut restarted)?.starts_with("http://127.0.0.1:")
+            replay_thread(db,"lost-ack")?
+            assert first(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id='lost-ack'",[],"")? == "failed"
+            assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt'",[],"")? == "1"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "delayed\nlost-ack\n"
+        })?
+    }
+}

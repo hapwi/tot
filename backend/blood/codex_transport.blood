@@ -6,6 +6,8 @@ struct CodexWire {
     input: std.bytes.Bytes,
     line: std.bytes.Bytes,
     poll: bool = false,
+    startup_db: u64 = 0,
+    startup_effect: str = "",
     offset: u64 = 0,
     pending: Vec<std.json.Value>,
     pending_bytes: u64 = 0,
@@ -99,7 +101,7 @@ fn codex_receive(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
 }
 
 fn codex_call(mut child: std.sys.IoChild, mut wire: CodexWire, method: str, params: std.json.Value, deadline: u64) -> std.json.Value
-    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
     wire.serial += 1
     let id = "tot-${wire.serial}"
     let request = std.json.object()
@@ -109,6 +111,12 @@ fn codex_call(mut child: std.sys.IoChild, mut wire: CodexWire, method: str, para
     codex_send(mut child,std.json.encode(std.json.ObjectBuilder.finish(move request)),deadline)?
     loop {
         let frame = codex_receive(mut child,mut wire,deadline)?
+        if frame.is_null() && wire.startup_db != 0 {
+            if scalar(Tx { db: wire.startup_db },"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",wire.startup_effect,"")? == "" {
+                fail CodexError { reason: "start withdrawn" }
+            }
+            continue
+        }
         if attr(frame,"method") != "" {
             wire.pending_bytes += std.json.encode(frame).len()
             if wire.pending_bytes > 16777216 || wire.pending.len() >= 4096 { fail CodexError { reason: "notification backlog" } }

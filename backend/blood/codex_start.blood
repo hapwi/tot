@@ -57,7 +57,7 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
 }
 
 fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
-    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
     let params = std.json.decode<std.json.Value>(r#"{"clientInfo":{"name":"tot","title":"Tot","version":"0.1.0-dev"},
         "capabilities":{"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]}}"#)?
     let hello = codex_call(mut child,mut wire,"initialize",params,deadline)?
@@ -108,6 +108,9 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
             json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?
     } else if plan.interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
     commit_codex_running(db,claim,plan,native)?
+    wire.poll = false
+    wire.startup_db = 0
+    wire.startup_effect = ""
     let reply = codex_call(mut child,mut wire,"turn/start",std.json.decode<std.json.Value>(turn)?,deadline)?
     let turn_id = attr(reply.get("turn") ?? std.json.Value.Null,"id")
     if turn_id == "" { fail CodexError { reason: "missing native turn" } }

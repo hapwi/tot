@@ -29,16 +29,29 @@ if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
 assert cwd == Path.cwd() and ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").is_dir())
+if Path("hold-thread-start").exists():
+    Path("thread-requested").touch()
+    assert not sys.stdin.readline()
+    sys.exit(0)
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 scenario = turn["params"]["input"][0]["text"]
-assert scenario in {"finish", "disconnect", "stop", "interrupt", "quick", "git", "second", "third", "fourth"}
+assert scenario in {"finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
+if scenario == "lost-ack":
+    Path("awaiting-ack").touch()
+    assert not sys.stdin.readline()
+    sys.exit(0)
+if scenario == "delayed":
+    deadline = time.monotonic() + 10
+    while not Path("return-turn-id").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 send(id=turn["id"], result={"turn": {"id": scenario}})
 params = {"threadId": "fixture-thread", "turnId": scenario}
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
-if scenario in {"interrupt", "quick"}:
+if scenario in {"interrupt", "quick", "delayed"}:
     split = json.dumps({"method": "item/agentMessage/delta", "params": {
         **params, "itemId": scenario, "delta": " 🩸"}}, ensure_ascii=False).encode() + b"\n"
     cut = split.index("🩸".encode()) + 1

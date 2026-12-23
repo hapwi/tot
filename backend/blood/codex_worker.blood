@@ -25,9 +25,13 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
     let ordinal = std.text.parse_i64(scalar(tx,"SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id=?",plan.run,"")?) ?? 0i64
     if ordinal < 1 { fail DbError { code: 19 } }
     let _ = snapshot(plan.cwd,checkpoint_ref(tx,scope,ordinal-1)?)?
+    if scalar(tx,"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",claim.id,"")? == "" { return }
     let child = codex_spawn(codex_command(executable,plan.cwd))?
     defer std.sys.IoChild.abort(move child)
     let wire = codex_wire()
+    wire.startup_db = db
+    wire.startup_effect = claim.id.clone()
+    wire.poll = true
     let deadline = std.sys.Clock.now() + 120_000_000_000
     codex_initialize(mut child,mut wire,deadline)?
     let started = codex_start(db,claim,mut child,mut wire,deadline)?
