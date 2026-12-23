@@ -50,7 +50,7 @@ fn chat_interrupt(host: Tx, execution: u64, req: http.Request) -> http.Response
                 if attr(receipt,"threadId") != thread || attr(receipt,"personaId") != bot {
                     return denied(409,"The project conversation changed.")
                 }
-                run = first(tx,r#"SELECT run_id FROM tot_project_chat WHERE source_id=? AND message_id=?
+                run = first(tx,r#"SELECT run_id FROM tot_project_inputs WHERE source_id=? AND message_id=?
                     AND thread_id=? AND bot_id=? AND environment_id=? AND identity_hash=?"#,
                     [source.clone(),attr(receipt,"messageId"),thread.clone(),bot.clone(),env.clone(),digest(identity)],"")?
             } else if first(tx,"SELECT 1 FROM tot_project_chat WHERE thread_id=? AND run_id=? AND bot_id=? AND environment_id=?",
@@ -59,7 +59,7 @@ fn chat_interrupt(host: Tx, execution: u64, req: http.Request) -> http.Response
             }
         } else {
             if submitted {
-                run = first(tx,"SELECT run_id FROM tot_chat_delivery WHERE thread_id=? AND message_id=?",
+                run = first(tx,"SELECT run_id FROM tot_chat_inputs WHERE thread_id=? AND message_id=?",
                     [thread.clone(),source.clone()],"")?
                 if run == "" && scalar(host,"SELECT 1 FROM work WHERE id=?",source,"")? == "" {
                     return chat_stop_reply(true)?

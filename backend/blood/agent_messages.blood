@@ -54,15 +54,18 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
     // turn item. Keep the same client and item IDs when it starts.
     let page = first(tx,r#"WITH transcript AS (
         SELECT i.turn_item_id,i.type,i.status,i.run_id,i.payload_json j,i.ordinal,0 pending,
-          b.source_id client,NULL queue
-        FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_project_chat b
+          b.source_id client,NULL queue,CASE WHEN i.payload_json->>'inputIntent'='steer' AND EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox e WHERE e.command_id='act-as:'||b.message_id
+              AND e.thread_id=i.thread_id AND e.effect_type='provider-turn.steer' AND e.status IN ('failed','cancelled'))
+            THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END delivery
+        FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_project_inputs b
           ON b.thread_id=i.thread_id AND b.run_id=i.run_id AND i.type='user_message'
           AND b.message_id=i.payload_json->>'messageId'
         WHERE i.thread_id=?1 AND i.type IN ('user_message','assistant_message')
         UNION ALL
         SELECT 'turn-item:message:'||replace(m.message_id,':','%3A'),'user_message','pending',r.run_id,
           json_set(m.payload_json,'$.messageId',m.message_id),r.ordinal,1,b.source_id,
-          CASE WHEN r.payload_json->>'queueHeld'=1 THEN 'held' ELSE 'queued' END
+          CASE WHEN r.payload_json->>'queueHeld'=1 THEN 'held' ELSE 'queued' END,NULL
         FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
           JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
         WHERE b.thread_id=?1 AND r.status='queued' AND m.role='user' AND m.message_id=r.payload_json->>'userMessageId'
@@ -81,7 +84,7 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
           'status',status,'runId',run_id,'sourceThreadId',?1,'messageId',j->>'messageId',
           'text',j->>'text','phase',j->>'phase','streaming',json(coalesce(j->'streaming','false')),
           'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt'),
-          json_object('clientRequestId',client,'queueStatus',queue,'createdBy',j->>'createdBy'))) FROM page)),
+          json_object('clientRequestId',client,'queueStatus',queue,'delivery',json(delivery),'createdBy',j->>'createdBy'))) FROM page)),
         'historyBefore',CASE WHEN lo>0 AND lo<total THEN lo END,
         'nextPosition',(SELECT max(pos) FROM page),
         'hasMore',json(CASE WHEN (CASE WHEN ?2='true' OR ?3<>'' THEN lo>0 ELSE lo+50<total END)

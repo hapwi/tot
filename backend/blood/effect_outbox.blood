@@ -19,6 +19,26 @@ CREATE TABLE IF NOT EXISTS tot_project_chat (
     message_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL, accepted_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tot_project_chat_bot ON tot_project_chat(environment_id,bot_id,thread_id);
+-- A run has one starting input and can have multiple direct steers. Preserve
+-- existing start receipts and their one-to-one constraints on reopen.
+CREATE TABLE IF NOT EXISTS tot_chat_steers (
+    message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES tot_chat_origin(thread_id),
+    run_id TEXT NOT NULL REFERENCES tot_chat_delivery(run_id), identity_hash TEXT NOT NULL, device_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_chat_steer_run ON tot_chat_steers(thread_id,run_id);
+CREATE VIEW IF NOT EXISTS tot_chat_inputs AS
+    SELECT * FROM tot_chat_delivery UNION ALL SELECT * FROM tot_chat_steers;
+CREATE TABLE IF NOT EXISTS tot_project_steers (
+    source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    message_id TEXT UNIQUE NOT NULL, run_id TEXT NOT NULL REFERENCES tot_project_chat(run_id), accepted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_project_steer_run ON tot_project_steers(thread_id,run_id);
+CREATE VIEW IF NOT EXISTS tot_project_inputs AS
+    SELECT * FROM tot_project_chat UNION ALL SELECT * FROM tot_project_steers;
+CREATE VIEW IF NOT EXISTS tot_direct_steers AS
+    SELECT thread_id,run_id,message_id,'tot-chat:'||message_id AS command_id FROM tot_chat_steers
+    UNION ALL SELECT thread_id,run_id,message_id,'act-as:'||message_id FROM tot_project_steers;
 CREATE TABLE IF NOT EXISTS tot_codex_output (
     item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT NOT NULL,
     output TEXT, omitted INTEGER NOT NULL DEFAULT 0

@@ -56,16 +56,16 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         let device = chat_device(host,req)?
         let identity = digest(first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
             [session,device.clone(),id.clone(),text.clone(),after.clone()],"")?)
-        let prior = scalar(tx,"SELECT identity_hash FROM tot_chat_delivery WHERE message_id=?",id,"")?
+        let prior = scalar(tx,"SELECT identity_hash FROM tot_chat_inputs WHERE message_id=?",id,"")?
         if prior != "" && prior != identity { return denied(409,"This ID belongs to another saved input.") }
         if prior == "" {
             if stored_json(host,"chat-access-ceiling")?.as_str() != .Some("approval-required") ||
                !enabled || held(host,id)? || marked(host,"project-bot-input:$id")? ||
                scalar(host,"SELECT 1 WHERE EXISTS(SELECT 1 FROM work WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE id=?1)",id,"")? != "" ||
-               scalar(tx,"SELECT 1 FROM tot_project_chat WHERE source_id=?",id,"")? != "" {
+               scalar(tx,"SELECT 1 FROM tot_project_inputs WHERE source_id=?",id,"")? != "" {
                 return denied(409,"This request is held, unavailable or already owned.")
             }
-            if after != "" && first(tx,"SELECT 1 FROM tot_chat_delivery WHERE thread_id=? AND message_id=? AND device_id=?",
+            if after != "" && first(tx,"SELECT 1 FROM tot_chat_inputs WHERE thread_id=? AND message_id=? AND device_id=?",
                 [thread.clone(),after,device.clone()],"")? != "1" {
                 return denied(409,"The previous message has not been accepted here yet.")
             }
@@ -85,15 +85,16 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
                 if active == "" { "start_immediately" } else { "queue_after_active" }],"")?
             let cmd = std.json.decode<std.json.Value>(command)?
             let now = worker_now(tx)?
+            let steered = steer_chat(tx,cmd,active,now)?
             if active == "" {
                 let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
-            } else {
+            } else if !steered {
                 let binding = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
                 let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: false },now)?
                 if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE message_id=?",id,"")? != "1" { fail DbError { code: 19 } }
             }
-            if first(tx,r#"INSERT INTO tot_chat_delivery SELECT message_id,thread_id,run_id,?1,?2
-                FROM orchestration_v2_projection_messages WHERE thread_id=?3 AND message_id=?4 RETURNING run_id"#,
+            let table = if steered { "tot_chat_steers" } else { "tot_chat_delivery" }
+            if first(tx,"INSERT INTO $table SELECT message_id,thread_id,run_id,?1,?2 FROM orchestration_v2_projection_messages WHERE thread_id=?3 AND message_id=?4 RETURNING run_id",
                 [identity,device,thread.clone(),id.clone()],"")? == "" { fail DbError { code: 19 } }
         }
         sync_chat(host,tx,record)?
@@ -118,12 +119,15 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
     let open_key = "chat-unfinished:$sid"
     let unfinished = setting(host,open_key,"[]")?
     let pending: Vec<str> = Vec.new()
-    let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,r.requested_at,
-        m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,r.requested_at),r.payload_json,coalesce(r.payload_json->>'queueHeld',0)
-        FROM orchestration_v2_projection_runs r JOIN tot_chat_delivery d USING(thread_id,run_id)
+    let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,m.created_at,
+        m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,m.created_at),r.payload_json,coalesce(r.payload_json->>'queueHeld',0),
+        d.message_id!=r.payload_json->>'userMessageId',coalesce(e.status,'')
+        FROM orchestration_v2_projection_runs r JOIN tot_chat_inputs d USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        LEFT JOIN orchestration_v2_effect_outbox e ON e.thread_id=r.thread_id AND e.command_id='tot-chat:'||d.message_id
+          AND e.effect_type='provider-turn.steer' AND e.payload_json->>'messageId'=d.message_id
         WHERE r.thread_id=?1 AND (r.ordinal>CAST(?2 AS INTEGER) OR r.run_id IN (SELECT value FROM json_each(?3)))
-        ORDER BY r.ordinal"#,[thread.clone(),cursor.clone(),unfinished])?
+        ORDER BY r.ordinal,10,m.rowid"#,[thread.clone(),cursor.clone(),unfinished])?
     defer { let _ = SQLite.finish(rows) }
     let active = ""
     let run = ""
@@ -145,7 +149,10 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         let created = column(rows,3)?
         let text = column(rows,4)?
         let terminal = state == "completed" || state == "failed" || state == "interrupted" || state == "cancelled"
-        if !terminal {
+        let steer = column(rows,9)? == "1"
+        let effect = column(rows,10)?
+        let uncertain = steer && (effect == "failed" || effect == "cancelled" || (terminal && effect != "succeeded"))
+        if !terminal && !steer {
             pending.push(rid.clone())
             if active == "" && column(rows,8)? == "0" { active = id.clone(); run = rid.clone() }
         }
@@ -155,10 +162,10 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         // and message. Revisit the run on release or cancellation.
         if column(rows,8)? == "1" && state == "queued" &&
            setting(host,"chat-run:$sid:$rid","")? == column(rows,7)? { continue }
-        let status = if terminal || state == "running" { state.clone() } else { "sending" }
+        let status = if uncertain { "recovering" } else if terminal || state == "running" { state.clone() } else { "sending" }
         if first(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,
             created_at,updated_at,error) VALUES(?1,'__workspace__',?2,?3,'',?4,?5,?6,?1,?7,?8,
-            CASE WHEN ?4='failed' THEN 'The provider turn failed.' END)
+            CASE WHEN ?4='failed' THEN 'The provider turn failed.' WHEN ?4='recovering' THEN 'Steering delivery was not confirmed.' END)
             ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,error=excluded.error
             WHERE work.coordinator_id=?2 AND work.thread_id=?5 AND work.run_id=?6 AND work.request=?3 AND work.message_id=?1
             RETURNING id"#,[id.clone(),coordinator.clone(),text.clone(),status,thread.clone(),rid.clone(),created.clone(),column(rows,6)?],"")? == "" {
@@ -175,8 +182,11 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         save_setting(host,"chat-run:$sid:$rid",column(rows,7)?)?
         save_setting(host,"provider-input:$id",first(host,r#"SELECT json_object('backend','tot-t3','id',?1,
             'workId',?1,'sessionId',?2,'messageId',?1,'commandId','tot-chat:'||?1,'kind','user',
-            'phase',?3,'runId',?4,'createdAt',?5)"#,[id.clone(),sid.clone(),if terminal { "terminal" } else { "accepted" },
-            rid.clone(),created],"")?)?
+            'phase',?3,'runId',?4,'createdAt',?5,'delivery',?6)"#,[id.clone(),sid.clone(),
+            if uncertain { "uncertain" } else if terminal { "terminal" } else { "accepted" },
+            rid.clone(),created,if steer { "steer" } else { "start" }],"")?)?
+        // The original request owns the reply, even when several inputs share its run.
+        if steer { continue }
         let replies = statement(tx,r#"SELECT message_id,payload_json->>'text',created_at,streaming
             FROM orchestration_v2_projection_messages WHERE thread_id=? AND run_id=? AND role='assistant'
             AND length(payload_json->>'text') BETWEEN 1 AND 500000 ORDER BY created_at,rowid"#,[thread.clone(),rid.clone()])?

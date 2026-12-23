@@ -33,6 +33,10 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
     SELECT json_object('messages',json_group_array(json_object('id',id,'role',role,'text',text,
         'project_id',project_id,'work_id',work_id,'created_at',created_at,'position',pos,
         'streaming',json(coalesce(source->'streaming','false')),'run_id',source->>'runId',
+        'delivery',CASE WHEN role='user' AND EXISTS (SELECT 1 FROM settings input
+            WHERE input.key='provider-input:'||shown.id AND input.value->>'phase'='uncertain'
+              AND input.value->>'delivery'='steer')
+            THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END,
         'photos',json_array(),'artifacts',json_array()) ORDER BY created_at,pos),
         'hasOlder',json(CASE WHEN (SELECT count(*) FROM window)>count(*) THEN 'true' ELSE 'false' END),
         'cursor',NULL) FROM shown"#,[boundary,"$count","$limit"],"")?
@@ -44,11 +48,14 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
     let id = query_arg(req,"trackMessageId","")
     if thread != "" && intake_id(id) {
         page = first(host,r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM work WHERE id=?2 AND thread_id=?3 AND message_id=?2)
-            THEN json_set(?1,'$.trackedSend',json((SELECT CASE WHEN w.status IN ('running','sending')
+            THEN json_set(?1,'$.trackedSend',json((SELECT CASE WHEN w.status='recovering' AND input.value->>'phase'='uncertain'
+                THEN json_object('id',?2,'working',json('false'),'phase','unconfirmed')
+                WHEN w.status IN ('running','sending')
                 AND coalesce(r.value->>'queueHeld',0)=0 AND coalesce(stop.value,'null') IN ('null','false','0') THEN json_object('id',?2,'working',json('true'),
                 'phase',CASE r.value->>'status' WHEN 'running' THEN 'working' WHEN 'queued' THEN 'queued' ELSE 'starting' END)
                 ELSE json_object('id',?2,'working',json('false')) END FROM work w
                 LEFT JOIN settings r ON r.key='chat-run:'||substr(w.coordinator_id,8)||':'||w.run_id
+                LEFT JOIN settings input ON input.key='provider-input:'||w.id
                 LEFT JOIN settings stop ON stop.key='stop:'||w.id WHERE w.id=?2))) ELSE ?1 END"#,
             [page,id,thread.clone()],"")?
     }

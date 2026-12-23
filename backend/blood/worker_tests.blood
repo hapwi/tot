@@ -766,7 +766,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,path,body,"","")?.ends_with("409")
             save_setting(local,"act-as-pending:$bot","[]")?
             let follow = scalar(tx,r#"SELECT json_set(?,'$.afterMessageId','request-00000001',
-                '$.messageId','request-00000002','$.text','third')"#,body,"")?
+                '$.messageId','request-00000002','$.text','/third')"#,body,"")?
             assert post_fixture(origin,path,follow,"","")?.ends_with("409")
             assert post_fixture(origin,path,std.text.replace(body,bot,"project-bot-foreign"),"","")?.ends_with("403")
             save_setting(local,"stop:$source","true")?
@@ -805,17 +805,34 @@ test "compiled project chat accepts direct and ordered messages once" {
             save_setting(local,"act-as-delivered:$source","null")?
             assert post_fixture(origin,path,body,"","")?.contains(r#""duplicate":true"#)
             assert marked(local,"act-as-delivered:$source")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
+            let steer = std.text.replace(std.text.replace(body,"fourth","adjust"),source,"request-00000009")
+            assert post_fixture(origin,path,steer,"","")?.ends_with("200")
+            assert post_fixture(origin,path,steer,"","")?.contains(r#""duplicate":true"#)
+            assert first(tx,"SELECT count(*) FROM tot_project_steers",[],"")? == "1"
+            wait_record(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.steer'",thread,"succeeded")?
+            let missed = std.text.replace(std.text.replace(steer,"adjust","wrong ack"),"00000009","00000010")
+            assert post_fixture(origin,path,missed,"","")?.ends_with("200")
+            wait_record(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.steer' AND status='failed'",thread,"1")?
+            assert std.sys.Fs.read_text("$dir/steers")? == "adjust\nwrong ack\n"
+            assert attr(stored_json(local,"act-as-delivered:request-00000009")?,"observedRunId") ==
+                scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
             assert post_fixture(origin,path,follow,"","")?.ends_with("200")
             assert attr(stored_json(local,"act-as-delivered:request-00000002")?,"observedRunId") ==
                 scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
             let next = first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000002'",[],"")?
             assert scalar(tx,status,next,"")? == "queued"
             let pending = transcript(origin,"threadId=$thread&window=recent")?
+            assert pending.contains("adjust") && pending.contains(r#""clientRequestId":"request-00000009""#)
             assert pending.contains(r#""queueStatus":"queued""#) && pending.contains(r#""clientRequestId":"request-00000002""#)
             assert !pending.contains("totProjectContext")
             std.sys.write_text("$dir/release-fourth","ok")?
             wait_record(tx,status,next,"completed")?
             assert post_fixture(origin,path,follow,"","")?.contains("already_replied")
+            let unconfirmed = post_fixture(origin,path,missed,"","")?
+            assert unconfirmed.contains(r#""delivered":false"#) && unconfirmed.contains("unconfirmed")
+            assert post_fixture(origin,path,steer,"","")?.contains("already_replied")
+            assert first(tx,"SELECT count(*) FROM tot_project_steers",[],"")? == "2"
             let last = std.text.replace(std.text.replace(body,"fourth","after"),source,"request-00000003")
             assert post_fixture(origin,path,last,instance,token)?.ends_with("200")
             wait_record(tx,status,first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000003'",[],"")?,"completed")?
@@ -823,6 +840,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             let page = transcript(origin,"threadId=$thread&window=recent")?
             assert page.ends_with("200") && page.contains("finished") && page.contains("fourth") && page.contains("third")
             assert !page.contains("coordination context") && !page.contains("project lead")
+            assert page.contains("unconfirmed")
             assert !page.contains("queueStatus") && page.contains(r#""clientRequestId":"request-00000002""#)
             assert transcript(origin,"threadId=$thread&environmentId=foreign")?.ends_with("403")
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
@@ -857,7 +875,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,path,pause,"","")?.ends_with("200")
             let pause_run = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='request-00000006'",[],"")?
             wait_record(tx,state,pause_run,"running")?
-            let hold = std.text.replace(std.text.replace(pause,"pause","held one"),"00000006","00000007")
+            let hold = std.text.replace(std.text.replace(pause,"pause","/held one"),"00000006","00000007")
             assert post_fixture(origin,path,hold,"","")?.ends_with("200")
             assert post_fixture(origin,stop_path,std.text.replace(stop,"00000004","00000007"),"","")?.ends_with("200")
             wait_record(tx,state,pause_run,"interrupted")?
@@ -904,7 +922,7 @@ test "compiled main chat recovers deliveries and pages native replies" {
             let first_id = "request-00000001"
             let second_id = "request-00000002"
             let body = r#"{"id":"request-00000001","text":" fourth ","orderedDelivery":true,"clientBrowser":"none"}"#
-            let follow = r#"{"id":"request-00000002","text":"third","orderedDelivery":true,"afterMessageId":"request-00000001"}"#
+            let follow = r#"{"id":"request-00000002","text":"/third","orderedDelivery":true,"afterMessageId":"request-00000001"}"#
             assert post_fixture(origin,"message",follow,"","")?.ends_with("409")
             save_setting(local,"stop:$first_id","true")?
             assert post_fixture(origin,"message",body,"","")?.ends_with("409")
@@ -927,6 +945,20 @@ test "compiled main chat recovers deliveries and pages native replies" {
             let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
             wait_record(tx,status,first_id,"running")?
             assert post_fixture(origin,"message",std.text.replace(body,"fourth","changed"),"","")?.ends_with("409")
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
+            let steer = r#"{"id":"request-00000006","text":"adjust"}"#
+            let wrong = r#"{"id":"request-00000007","text":"wrong ack"}"#
+            run_sql(tx,"CREATE TRIGGER reject_steer BEFORE INSERT ON orchestration_v2_effect_outbox WHEN NEW.effect_type='provider-turn.steer' BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
+            assert post_fixture(origin,"message",steer,"","")?.ends_with("500")
+            assert first(tx,"SELECT count(*) FROM tot_chat_steers",[],"")? == "0"
+            run_sql(tx,"DROP TRIGGER reject_steer",[])?
+            assert post_fixture(origin,"message",steer,"","")?.ends_with("202")
+            assert post_fixture(origin,"message",steer,"","")?.ends_with("202")
+            assert post_fixture(origin,"message",wrong,"","")?.ends_with("202")
+            let steer_status = "SELECT status FROM orchestration_v2_effect_outbox WHERE command_id=? AND effect_type='provider-turn.steer'"
+            wait_record(tx,steer_status,"tot-chat:request-00000006","succeeded")?
+            wait_record(tx,steer_status,"tot-chat:request-00000007","failed")?
+            assert activity_fixture(origin,"messages?trackMessageId=request-00000007","","")?.contains("unconfirmed")
             assert post_fixture(origin,"message",follow,"","")?.ends_with("202")
             assert scalar(tx,status,second_id,"")? == "queued"
             let queued = activity_fixture(origin,"messages?limit=50&view=native&trackMessageId=$second_id","","")?
@@ -940,11 +972,15 @@ test "compiled main chat recovers deliveries and pages native replies" {
             assert page.contains(r#""working":false"#) && page.contains("finished") && page.contains("tot-chat-message:$env:")
             let cursor = scalar(local,"SELECT ?->>'cursor'",page,"")?
             assert cursor != ""
-            let older = activity_fixture(origin,"messages?limit=2&view=native&before=$cursor","","")?
-            assert older.contains("fourth") && older.contains(r#""hasOlder":false"#)
+            let older = activity_fixture(origin,"messages?limit=5&view=native&before=$cursor","","")?
+            assert older.contains("fourth") && older.contains(r#""hasOlder":false"#) && older.contains("unconfirmed")
             assert activity_fixture(origin,"messages?before=bad","","")?.contains("Invalid history cursor")
             assert post_fixture(origin,"message",body,"","")?.contains(r#""status":"completed""#)
-            assert first(local,"SELECT count(*) FROM messages",[],"")? == "4"
+            assert first(local,"SELECT count(*) FROM messages",[],"")? == "6"
+            assert first(local,"SELECT count(*) FROM work WHERE run_id=(SELECT run_id FROM work WHERE id='request-00000001')",[],"")? == "3"
+            assert first(local,"SELECT status FROM work WHERE id='request-00000006'",[],"")? == "completed"
+            assert first(local,"SELECT status FROM work WHERE id='request-00000007'",[],"")? == "recovering"
+            assert std.sys.Fs.read_text("$workspace/steers")? == "adjust\nwrong ack\n"
             assert first(local,"SELECT count(*) FROM work WHERE result='finished'",[],"")? == "2"
             assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "2"
             assert std.sys.Fs.read_text("$workspace/deliveries")? == "fourth\nthird\n"
@@ -961,7 +997,7 @@ test "compiled main chat recovers deliveries and pages native replies" {
                 [sid.clone(),epoch.clone(),thread.clone(),run.clone()],"")?
             assert post_fixture(origin,stop_path,std.text.replace(exact,epoch,"different"),"","")?.ends_with("409")
             assert post_fixture(origin,stop_path,std.text.replace(stop,held_id,first_id),"","")?.ends_with("409")
-            assert post_fixture(origin,"message",r#"{"id":"request-00000004","text":"after"}"#,"","")?.ends_with("202")
+            assert post_fixture(origin,"message",r#"{"id":"request-00000004","text":"/after"}"#,"","")?.ends_with("202")
             assert post_fixture(origin,stop_path,stop,"","")?.contains(r#""ok":true"#)
             assert post_fixture(origin,stop_path,exact,"","")?.ends_with("200")
             assert activity_fixture(origin,"messages?trackMessageId=$held_id","","")?.contains(r#""working":false"#)
