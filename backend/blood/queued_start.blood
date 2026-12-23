@@ -19,6 +19,7 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
         AND a.attempt_id=q.payload_json->>'activeAttemptId' AND a.status='pending'
     JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=q.run_id
         AND m.message_id=l.message_id AND m.message_id=q.payload_json->>'userMessageId' AND m.node_id=n.node_id
+    JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
     WHERE ?2->>'id'=(SELECT x.run_id FROM orchestration_v2_projection_runs x
             WHERE x.thread_id=t.thread_id AND x.status!='queued'
               AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
@@ -32,7 +33,7 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
         AND t.runtime_mode=l.runtime_mode AND t.interaction_mode=l.interaction_mode
         AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
             WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
-        AND m.payload_json->>'createdBy'='user' AND (m.payload_json->>'context' IS NULL OR EXISTS (
+        AND m.payload_json->>'createdBy'='user' AND (ctx_ok.ok OR EXISTS (
             SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.project_id=t.project_id
               AND b.run_id=q.run_id AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)))
         AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL

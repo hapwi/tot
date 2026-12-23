@@ -26,6 +26,24 @@ CREATE VIEW IF NOT EXISTS tot_chat_prompt AS
         (m.payload_json->>'$.context.totProjectContext') ELSE '' END AS prompt
     FROM orchestration_v2_projection_messages m LEFT JOIN tot_chat_replies q USING(thread_id,message_id)
     WHERE m.role='user';
+CREATE TABLE IF NOT EXISTS tot_composer_inputs (
+    thread_id TEXT NOT NULL, message_id TEXT NOT NULL, original TEXT NOT NULL,
+    records TEXT NOT NULL, prompt TEXT NOT NULL, PRIMARY KEY(thread_id,message_id)
+);
+CREATE VIEW IF NOT EXISTS tot_composer_context_ok AS
+    SELECT m.thread_id,m.message_id,
+      (m.payload_json->>'context' IS NULL OR EXISTS(
+        SELECT 1 FROM tot_composer_inputs ci WHERE ci.thread_id=m.thread_id AND ci.message_id=m.message_id
+          AND m.thread_id GLOB 'tot-chat:*' AND m.payload_json->>'creationSource'='web'
+          AND ci.original=m.payload_json->>'text'
+          AND m.payload_json->'context'=json_object('version',1,'records',json(ci.records)))) AS ok
+    FROM orchestration_v2_projection_messages m;
+CREATE VIEW IF NOT EXISTS tot_provider_prompt AS
+    SELECT p.thread_id,p.message_id,CASE WHEN c.message_id IS NULL THEN p.prompt
+      ELSE c.prompt||substr(p.prompt,length(c.original)+1) END AS prompt
+    FROM tot_chat_prompt p JOIN orchestration_v2_projection_messages m USING(thread_id,message_id)
+    LEFT JOIN tot_composer_inputs c USING(thread_id,message_id)
+    WHERE c.message_id IS NULL OR (c.original=m.payload_json->>'text' AND c.records=m.payload_json->'$.context.records');
 CREATE TABLE IF NOT EXISTS tot_chat_predecessors (
     run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, observed_run_id TEXT NOT NULL
 );

@@ -1,7 +1,7 @@
 namespace tot
 
 // Match the short, human-readable reason in work-labels.ts before hashing it.
-priv fn flight_replace(text: str, pattern: str, replacement: str) -> str fails { DbError } {
+fn flight_replace(text: str, pattern: str, replacement: str) -> str fails { DbError } {
     let .Ok(matcher) = try regex.Matcher.compile(pattern,.{}) else { fail DbError { code: 20 } }
     let spans = regex.find_all(matcher,text)
     let out = ""

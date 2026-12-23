@@ -16,6 +16,7 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
     first(tx,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
         JOIN orchestration_v2_projection_threads t USING(thread_id)
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=?2
         JOIN orchestration_v2_projection_messages u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
@@ -27,7 +28,7 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
           AND q.payload_json->>'sourcePlanRef' IS NULL AND q.payload_json->>'workspacePreparation' IS NULL
           AND q.payload_json->>'steerWhenReady' IS NULL AND m.message_id=q.payload_json->>'userMessageId'
           AND m.role='user' AND m.payload_json->>'createdBy'='user' AND json_array_length(m.payload_json,'$.attachments')=0
-          AND m.payload_json->>'context' IS NULL AND m.payload_json->>'notification' IS NULL
+          AND ctx_ok.ok AND m.payload_json->>'notification' IS NULL
           AND m.payload_json->>'delegatedCompletion' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
           AND m.payload_json->>'senderThreadId' IS NULL AND length(trim(m.payload_json->>'text'))>0
           AND trim(m.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
@@ -158,7 +159,7 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
         'text',input.prompt)))))
         FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_messages m
           ON m.thread_id=e.thread_id AND m.message_id=e.payload_json->>'messageId' AND m.run_id=e.lease_owner
-        JOIN tot_chat_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
+        JOIN tot_provider_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
         WHERE e.effect_id=?4 AND m.role='user'"#,[id.clone(),started.native_thread.clone(),started.native_turn.clone(),effect],"")?
     if request == "" { fail DbError { code: 19 } }
     request

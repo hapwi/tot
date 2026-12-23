@@ -38,13 +38,15 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     let reply = field(input,"replyTo")
     let raw = std.json.encode(input.to_value())
     let ids = photo_ids(host,raw)?
+    let context = composer_context(host,raw)?
+    if context=="" { return denied(400,"The reply context is unreadable. Your draft is retained.") }
     if ids == "" || (req.route_id()==41) != (ids!="[]") { return denied(400,"Invalid photo selection.") }
     if (input.get("replyTo").is_some() && (reply == "" || units(reply)>512)) || !intake_id(source) || (text == "" && ids == "[]") || units(text)>20000 || !bot.starts_with("project-bot-") ||
        (input.get("afterMessageId").is_some() && (!intake_id(after) || after == source ||
         scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) {
         return denied(400,"Choose a project and a valid message.")
     }
-    if scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','messageId','text','orderedDelivery',
+    if scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','messageId','text','context','orderedDelivery',
         'afterMessageId','chatWindow','clientToken','clientBrowser','participants','attachments','photos','replyTo') OR (key='clientBrowser' AND value IS NOT 'none')
         OR (key IN ('participants','attachments') AND (type!='array' OR json_array_length(?1,'$.'||key)>0))
         OR (key='orderedDelivery' AND type NOT IN ('true','false')) LIMIT 1"#,raw,"")? != "" {
@@ -71,7 +73,7 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     }
     let device = chat_device(host,req)?
     let identity = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',nullif(?2,''),
-        ?3,?4,nullif(?5,''),json_array(),json(?6),NULL,'project-chat')"#,[session.clone(),device.clone(),bot.clone(),text.clone(),reply.clone(),ids.clone()],"")?
+        ?3,?4,nullif(?5,''),json_array(),json(?6),json(?7),'project-chat')"#,[session.clone(),device.clone(),bot.clone(),text.clone(),reply.clone(),ids.clone(),context],"")?
     let prior = stored_json(host,"project-bot-input:$source")?
     if (!prior.is_null() && prior.as_str() != .Some(identity.clone())) ||
        (prior.is_null() && marked(host,"act-as-delivered:$source")?) {
@@ -217,11 +219,13 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     run_sql(tx,r#"INSERT INTO tot_project_grants(thread_id,message_id,mode,session_id,epoch)
         VALUES(?1,?2,?3,?4->>'id',CAST(?4->>'epoch' AS TEXT))"#,
         [thread.clone(),message.clone(),mode.clone(),send.session.clone()])?
+    let context = scalar(host,"SELECT ?->9",send.identity,"null")?
+    save_composer_context(tx,thread,message,send.text,context)?
     let command = first(tx,r#"SELECT json_object('modelSelection',json(?7),'type','message.dispatch','commandId','act-as:'||?1,'messageId',?1,
         'threadId',?2,'text',?3,'attachments',json(?6),'createdBy','user','creationSource','server',
-        'context',json_object('version',1,'records',json_array(),'totDirectChat',json('true'),'totProjectContext',?4),
+        'context',json_object('version',1,'records',json(coalesce(?8->'records','[]')),'totDirectChat',json('true'),'totProjectContext',?4),
         'dispatchMode',json_object('type',?5))"#,[message.clone(),thread.clone(),send.text.clone(),project_brief(host,send)?,
-         if active == "" { "start_immediately" } else { "queue_after_active" },attachments,model.clone()],"")?
+         if active == "" { "start_immediately" } else { "queue_after_active" },attachments,model.clone(),context],"")?
     let cmd = std.json.decode<std.json.Value>(command)?
     let steered = !parked && steer_chat(tx,cmd,active,now)?
     if !steered {

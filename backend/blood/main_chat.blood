@@ -39,7 +39,7 @@ fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fail
 
 fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let write = req.route_id() == 35
+    let write = req.route_id() == 35 || req.route_id() == 106
     let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
     let changing = current != "" && marked(host,"chat-pending-selection:$current")?
     transaction(execution,write || changing,|mut tx: Tx| -> http.Response {
@@ -67,6 +67,10 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         let after = field(input,"afterMessageId")
         let raw = std.json.encode(input.to_value())
         let ids = photo_ids(host,raw)?
+        let context = composer_context(host,raw)?
+        if context=="" || (req.route_id()==106)!=(context!="null") {
+            return denied(400,"Choose valid saved context for this message.")
+        }
         let reply = field(input,"replyTo")
         let alias = field(input,"replyToMessageId")
         if reply == "" { reply = alias.clone() }
@@ -74,7 +78,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
            (alias != "" && alias != reply) ||
            (input.get("afterMessageId").is_some() && (!intake_id(after) || after == id ||
              scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) ||
-           scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','text','orderedDelivery',
+           scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','text','context','orderedDelivery',
                'afterMessageId','chatWindow','clientToken','clientBrowser','photos','replyTo','replyToMessageId')
                OR (key IN ('replyTo','replyToMessageId') AND type!='null' AND (type!='text' OR value=''))
                OR (key='clientBrowser' AND value IS NOT 'none')
@@ -85,6 +89,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         let base = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
             [session.clone(),device.clone(),id.clone(),text.clone(),after.clone()],"")?
         if ids != "[]" { base = first(host,"SELECT json_insert(?,'$[#]',json(?))",[base,ids.clone()],"")? }
+        if context!="null" { base = first(host,"SELECT json_insert(?,'$[#]',json(?))",[base,context.clone()],"")? }
         // Keep the existing digest for retries of messages without a reply.
         let identity = if reply == "" { digest(base) } else {
             digest(first(host,"SELECT json_insert(?,'$[#]',?)",[base,reply.clone()],"")?)
@@ -124,8 +129,12 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             if !bind_window(host,id,raw,window_device(device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
             let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,'messageId',?1,
                 'threadId',?2,'text',?3,'attachments',json(?5),'createdBy','user','creationSource','web',
-                'dispatchMode',json_object('type',?4))"#,[id.clone(),thread.clone(),text,
+                'dispatchMode',json_object('type',?4))"#,[id.clone(),thread.clone(),text.clone(),
                 if active == "" { "start_immediately" } else { "queue_after_active" },attachments],"")?
+            if context!="null" {
+                command = first(tx,"SELECT json_set(?,'$.context',json(?))",[command,context.clone()],"")?
+                save_composer_context(tx,thread,id,text,context)?
+            }
             let cmd = std.json.decode<std.json.Value>(command)?
             let now = worker_now(tx)?
             let steered = steer_chat(tx,cmd,active,now)?
