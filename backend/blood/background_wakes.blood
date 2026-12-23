@@ -49,7 +49,11 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
             return true
         }
     }
-    false
+    if !marked(host,"ordered-work")? { return false }
+    let raw = chat_owner(host,tx)?
+    if raw=="" { return false }
+    let session = std.json.decode<std.json.Value>(raw)?
+    main_chat_idle(host,tx,session)? && ordered_candidate(host,tx,session)?!=""
 }
 
 // Reconcile local wakes left in dispatching/uncertain/accepted after a crash

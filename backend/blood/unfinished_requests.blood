@@ -623,22 +623,7 @@ fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, n
             THEN json_array(json_object('kind','tot-request-review','runId',?1,'revision',CAST(?3 AS INTEGER),'text',?2))
             ELSE json_array(json_object('kind','tot-request-review','runId',?1,'text',?2)) END"#,
             [review_run.clone(),prompt.clone(),rev.clone()],"[]")?
-        let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,
-            'messageId',?1,'threadId',?2,'attachments',json_array(),'createdBy','agent','creationSource','server',
-            'dispatchMode',json_object('type','start_immediately'),
-            'notification',json_object('source',json_object('kind','background_task'),'outcome','updated',
-              'summary','Unfinished request check','detail',?3),'text',?4)"#,
-            [id.clone(),thread.clone(),detail,prompt],"")?
-        let _ = start_native_turn(tx,std.json.decode<std.json.Value>(command)?,
-            AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
-        let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
-            [thread.clone(),id.clone()],"")?
-        if run == "" { fail DbError { code: 19 } }
-        run_sql(tx,"INSERT INTO tot_chat_delivery(message_id,thread_id,run_id,identity_hash,device_id) VALUES(?,?,?,?,'')",
-            [id.clone(),thread.clone(),run,digest(command)])?
-        run_sql(tx,"INSERT INTO tot_background_deliveries(message_id,chat_thread,epoch,kind,review_run,created_at) VALUES(?,?,?,'request-control',?,?)",
-            [id.clone(),thread.clone(),epoch.clone(),review_run.clone(),now.clone()])?
-        bind_chat_guidance(host,tx,id)?
+        start_chat_control(host,tx,session,id,review_run,"Unfinished request check",prompt,detail,now)?
         save_setting(host,basis_key,std.json.encode(basis))?
         save_setting(host,"work-kind:$id",std.json.encode("request-control"))?
         save_setting(host,"chat-request-control:$id",std.json.encode(review_run))?
@@ -894,4 +879,27 @@ fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value)
         run_sql(host,"DELETE FROM settings WHERE key=?",["chat-request-focus:${plan.message}"])?
     }
     next
+}
+
+fn start_chat_control(host: Tx, tx: Tx, session: std.json.Value, id: str, review_run: str,
+    summary: str, prompt: str, detail: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(session,"threadId")
+    let epoch = attr(session,"epoch")
+    let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,
+        'messageId',?1,'threadId',?2,'attachments',json_array(),'createdBy','agent','creationSource','server',
+        'dispatchMode',json_object('type','start_immediately'),
+        'notification',json_object('source',json_object('kind','background_task'),'outcome','updated',
+          'summary',?5,'detail',?3),'text',?4)"#,
+        [id.clone(),thread.clone(),detail.clone(),prompt.clone(),summary.clone()],"")?
+    let _ = start_native_turn(tx,std.json.decode<std.json.Value>(command)?,
+        AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+    let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
+        [thread.clone(),id.clone()],"")?
+    if run == "" { fail DbError { code: 19 } }
+    run_sql(tx,"INSERT INTO tot_chat_delivery(message_id,thread_id,run_id,identity_hash,device_id) VALUES(?,?,?,?,'')",
+        [id.clone(),thread.clone(),run,digest(command)])?
+    run_sql(tx,"INSERT INTO tot_background_deliveries(message_id,chat_thread,epoch,kind,review_run,created_at) VALUES(?,?,?,'request-control',?,?)",
+        [id.clone(),thread.clone(),epoch.clone(),review_run.clone(),now.clone()])?
+    bind_chat_guidance(host,tx,id)?
 }

@@ -18,8 +18,8 @@ fn deliver_worker_results(db: u64) -> bool
 
 // Unified local background work pump: reconciles durable wakes, settles told
 // tasks and finished task requests, respects pause/dismissal/ownership, and
-// dispatches either a batched durable notification or an unfinished-request
-// check once Tot's current reply finishes.
+// delivers notifications, request checks and ordered tasks in priority order
+// once Tot's current reply finishes.
 fn deliver_background_work(host: Tx, tx: Tx) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if first(tx,"SELECT 1 FROM tot_quit_guard",[],"")? != "" { return false }
@@ -43,7 +43,8 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     capture_local_worker_reports(host,tx,session,pending,now)?
     if !main_chat_idle(host,tx,session)? { return false }
     if deliver_durable_notifications(host,tx,session,now)? { return true }
-    deliver_request_review(host,tx,session,now,now_ms)?
+    if deliver_request_review(host,tx,session,now,now_ms)? { return true }
+    deliver_ordered_work(host,tx,session,now)?
 }
 
 // Match the local delegation, parent, owner and original chat generation.

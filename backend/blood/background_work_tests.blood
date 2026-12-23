@@ -416,3 +416,70 @@ test "settle_told_tasks and settle_finished_task_requests respect told reports, 
         assert first(host,"SELECT count(*) FROM settings WHERE key GLOB 'chat-request-review:'||?||':task-result-*'",[sid],"")? == "1"
     }
 }
+
+test "ordered follow-through waits for exact user evidence and delivers one server notification per revision" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let sid = attr(session,"id")
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001","First inspect then ask","completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"then ask","items":[
+            {"id":"first","title":"Inspect","request":"Check","finishCriteria":"Read","gate":"continue","completion":"outcome"},
+            {"id":"second","title":"Next","request":"Ask","finishCriteria":"Answered","gate":"check","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001","First inspect then ask",args)?!=""
+        let plan = setting(host,"ordered-work","")?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.source.epoch','old')",plan,"")?)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.source.evidence','never said')",plan,"")?)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[0].gate','deferred')",plan,"")?)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",plan)?
+        let current = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+        assert scalar(host,"SELECT ?->>'$.event.action'",ordered_candidate(host,tx,current)?,"")?=="continue"
+        // A bound prerequisite needs current local V2 evidence even after user acceptance.
+        save_setting(host,"discovery",r#"{"environmentId":"env","projects":[{"id":"p"}]}"#)?
+        run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('w','p','c','Inspect','','completed','now','now')",[])?
+        save_setting(host,"work-environment:w",std.json.encode("env"))?
+        save_setting(host,"workers:w",r#"[{"projectId":"p","threadId":"t","runId":"r","environmentId":"env","status":"completed"}]"#)?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[0].workId','w')",plan,"")?)?
+        save_setting(host,"task-user-acceptance:w",scalar(host,"SELECT json_object('scopeBasis',?)",task_scope(host,"w")?,"")?)?
+        assert ordered_candidate(host,tx,current)?==""
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_threads VALUES('t','p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('r','t',1,'codex','codex',NULL,'completed','now','now','{}')",[])?
+        assert scalar(host,"SELECT ?->>'$.event.itemId'",ordered_candidate(host,tx,current)?,"")?=="second"
+        save_setting(host,"pending-input-records",r#"[{"environmentId":"env","threadId":"t","status":"unverified"}]"#)?
+        assert ordered_candidate(host,tx,current)?==""
+        save_setting(host,"pending-input-records","[]")?
+        save_setting(host,"work-environment:w",std.json.encode("remote"))?
+        assert ordered_candidate(host,tx,current)?==""
+        save_setting(host,"ordered-work",plan)?
+        save_setting(host,"task-activity:ordered:first",scalar(host,"SELECT json_object('state','done','targetBasis',?)",digest(r#"["first",1]"#),"")?)?
+        save_setting(host,"chat-automation:$sid",r#"{"paused":true}"#)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"chat-automation:$sid","{}")?
+        assert background_work_pending(host,tx)?
+        assert deliver_background_work(host,tx)?
+        assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages m
+            JOIN tot_background_deliveries b USING(message_id) WHERE b.message_id GLOB 'ordered-*'
+            AND m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
+            AND json_extract(m.payload_json->>'$.notification.detail','$[0].action')='ask'
+            AND json_extract(m.payload_json->>'$.notification.detail','$[0].prerequisite.title')='Inspect'"#,[],"")?=="1"
+        assert first(host,"SELECT count(*) FROM messages WHERE role='user'",[],"")?=="1"
+        let saved = setting(host,"ordered-work","")?
+        assert scalar(host,"SELECT ?->>'$.items[1].delivery.phase'",saved,"")?=="accepted"
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",plan)?
+        assert deliver_ordered_work(host,tx,current,worker_now(tx)?)?
+        assert setting(host,"ordered-work","")?==saved
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries",[],"")?=="1"
+    }
+}

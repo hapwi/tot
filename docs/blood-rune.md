@@ -220,7 +220,9 @@ Previously the Blood host rejected the `order` action on `tot_requests`. A verif
 
 The offline provider saved five tasks and retrieved pages of four and one. Cancelling one left four visible in the summary. Its revision increased to two while its neighbor stayed at one. The host rejected omitted IDs, duplicates, conflicting retries, stale versions, invented evidence and an automated turn attempting to change the plan. A separate SQLite reopen test preserved the original receipt, verified a deferred assignment’s resumption evidence and kept a stopped worker stopped.
 
-This port limits edits to current user evidence and local assignments. It does not grant authority through a focused older request. The compact summary hides cancellations and completed direct outcomes with matching revisions. Full worker lifecycle and shipment assessment and automatic ordered continuation remain outstanding.
+This port limits edits to current user evidence and local assignments. It does not grant authority through a focused older request. The compact summary hides cancellations and completed direct outcomes with matching revisions. The background loop now sends the next eligible item to an idle local chat after worker notifications and unfinished-request checks. It verifies source evidence, session identity and prerequisite receipts. Worker prerequisites also require the latest completed local V2 run and no pending inputs.
+
+Previously a saved plan alone produced no continuation. In the in-memory test, a completed first item and a second item requiring confirmation produced one server notification. Restoring the plan without its delivery receipt still left one notification and one original user message. A foreign worker environment, stale epoch, missing run, unverified input, pause and deferred gate each prevented delivery. Run `blood test --release background_work_tests.blood ordered_work_tests.blood` in `backend/blood`. This verifies dispatch and reconciliation. Full worker lifecycle and shipment assessment, binding new workers from ordered turns and provider execution of the next task remain outstanding.
 
 ### Worker settlement
 
