@@ -41,7 +41,11 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
           AND (r.ordinal=1 OR EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs prev JOIN orchestration_v2_projection_run_attempts old
               ON old.run_id=prev.run_id AND old.thread_id=prev.thread_id AND old.attempt_id=prev.payload_json->>'activeAttemptId'
-            WHERE prev.thread_id=t.thread_id AND prev.ordinal=r.ordinal-1 AND prev.status='completed'
+            WHERE prev.thread_id=t.thread_id AND prev.ordinal=(
+                SELECT max(x.ordinal) FROM orchestration_v2_projection_runs x
+                WHERE x.thread_id=t.thread_id AND x.ordinal<r.ordinal
+                  AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL))
+              AND prev.status='completed'
               AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
               AND old.status='completed' AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
           AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0

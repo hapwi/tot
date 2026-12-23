@@ -19,7 +19,11 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
         AND a.attempt_id=q.payload_json->>'activeAttemptId' AND a.status='pending'
     JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=q.run_id
         AND m.message_id=l.message_id AND m.message_id=q.payload_json->>'userMessageId' AND m.node_id=n.node_id
-    WHERE q.ordinal=(?2->>'ordinal')+1 AND q.provider_thread_id=?2->>'providerThreadId'
+    WHERE q.ordinal>(?2->>'ordinal')
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs gap
+            WHERE gap.thread_id=t.thread_id AND gap.ordinal>(?2->>'ordinal') AND gap.ordinal<q.ordinal
+              AND (gap.status!='cancelled' OR gap.payload_json->>'startedAt' IS NOT NULL))
+        AND q.provider_thread_id=?2->>'providerThreadId'
         AND q.provider_thread_id=t.active_provider_thread_id AND a.provider_thread_id=q.provider_thread_id
         AND q.provider_instance_id=t.provider_instance_id AND q.payload_json->'modelSelection'=t.payload_json->'modelSelection'
         AND coalesce(t.payload_json->>'worktreePath',p.workspace_root)=?4 AND p.deleted_at IS NULL

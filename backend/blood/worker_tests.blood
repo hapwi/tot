@@ -143,6 +143,24 @@ priv fn enqueue_fixture(db: u64, active: str, text: str, held: bool, now: str)
     assert queue_message(db,cmd,target,now)?.sequence == receipt.sequence
 }
 
+priv fn control_fixture(origin: str, body: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    paired_control(origin,body,"","")?
+}
+
+priv fn paired_control(origin: str, body: str, instance: str, token: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let curl = std.sys.command("curl")
+    if instance != "" {
+        for arg in ["-H","X-Tot-Instance: $instance","-H","Authorization: Bearer $token"] {
+            std.sys.arg(mut curl,arg)
+        }
+    }
+    for arg in ["--max-time","2","--noproxy","*","-w","%{http_code}","-H","Origin: $origin",
+        "-H","X-Tot-Request: 1","--json",body.clone(),"$origin/api/agent/native-control"] {
+        std.sys.arg(mut curl,arg)
+    }
+    std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+}
+
 test "compiled worker resumes in order and replays Git checkpoint projections" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-checkpoint", |dir: str| -> () {
@@ -154,7 +172,8 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             std.sys.write_text("$repo/note.txt","before\n")?
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
-            assert read_origin(mut host)?.starts_with("http://127.0.0.1:")
+            let origin = read_origin(mut host)?
+            assert origin.starts_with("http://127.0.0.1:")
             let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
             assert db != 0
             defer { let _ = SQLite.close(db) }
@@ -163,6 +182,14 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
                 'title','Git','workspaceRoot',?)"#,repo,"")?
             let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
+            let host_db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert host_db != 0
+            defer { let _ = SQLite.close(host_db) }
+            let settings = Tx { db: host_db }
+            let env = worker_environment(settings,tx)?
+            refresh_projects(settings,tx,env)?
+            save_setting(settings,"chat-current-session",std.json.encode("fixture"))?
+            save_setting(settings,"chat-session:fixture",scalar(tx,"SELECT json_object('id','fixture','environmentId',?)",env,"")?)?
             submit_fixture(db,"git")?
             wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?","git","completed")?
             let prefix = "refs/t3/orchestration-v2/checkpoints/OTVlY2ZkYTY4OTY2OWUxYzEyMTA2ZGFlNzZjNmUxNzE/ordinal"
@@ -191,24 +218,65 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             let receipt = start_turn(db,second,adapter,now)?
             let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
             wait_record(tx,status,"m2","running")?
+            enqueue_fixture(db,"run:thread:git:ordinal:2","cancel-this",false,now)?
             enqueue_fixture(db,"run:thread:git:ordinal:2","third",false,now)?
             enqueue_fixture(db,"run:thread:git:ordinal:2","fourth",false,now)?
+            assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "3"
+            let read = r#"{"action":"read","threadId":"git"}"#
+            let cancel = scalar(tx,r#"SELECT json_object('action','cancel-queued','threadId','git',
+                'runId','run:thread:git:ordinal:3','environmentId',?)"#,env,"")?
+            assert control_fixture(origin,read)?.ends_with("403")
+            save_setting(settings,"acting-for:$env:git:thread",scalar(tx,r#"SELECT json_object(
+                'route','worker','environmentId',?,'threadId','git','projectId','p','originId','work')"#,env,"")?)?
+            let token = secret()?
+            let instance = stored_json(settings,"pairing:instanceId")?.as_str() ?? ""
+            assert instance != ""
+            let credentials = first(tx,r#"SELECT json_array(json_object('instanceId',?1,'deviceId','client',
+                'endpoint',?2,'origin',?2,'label','test','deviceLabel','test','createdAt',1,'revokedAt',NULL,
+                'expiresAt',NULL,'invitationId',NULL,'tokenHash',?3,'scopes',json_array('read')))"#,
+                [instance.clone(),origin.clone(),digest(token)],"")?
+            save_setting(settings,"pairing:devices",credentials)?
+            assert paired_control(origin,cancel,instance,token)?.ends_with("403")
+            let operator = scalar(tx,"SELECT json_insert(?,'$[0].scopes[#]','agents:operate')",credentials,"")?
+            save_setting(settings,"pairing:devices",operator)?
+            let detail = paired_control(origin,read,instance,token)?
+            assert detail.ends_with("200") && detail.contains(r#""summary":"cancel-this""#) && detail.contains(r#""canCancel":true"#)
+            assert control_fixture(origin,std.text.replace(cancel,env,"foreign"))?.ends_with("403")
+            assert control_fixture(origin,std.text.replace(cancel,"ordinal:3","ordinal:2"))?.ends_with("409")
+            assert control_fixture(origin,std.text.replace(cancel,"cancel-queued","follow-up"))?.ends_with("403")
+            run_sql(tx,r#"CREATE TRIGGER reject_cancel BEFORE UPDATE ON orchestration_v2_projection_nodes
+                WHEN NEW.status='cancelled' BEGIN SELECT RAISE(ABORT,'fixture'); END"#,[])?
+            assert control_fixture(origin,cancel)?.ends_with("500")
+            assert scalar(tx,status,"m-cancel-this","")? == "queued"
+            run_sql(tx,"DROP TRIGGER reject_cancel",[])?
+            let result = paired_control(origin,cancel,instance,token)?
+            save_setting(settings,"pairing:devices",scalar(tx,"SELECT json_set(?,'$[0].revokedAt',2)",operator,"")?)?
+            assert paired_control(origin,read,instance,token)?.ends_with("401")
+            assert result.ends_with("200") && result.contains(r#""status":"confirmed""#) && result.contains(env)
+            assert control_fixture(origin,cancel)?.ends_with("409")
+            assert !control_fixture(origin,read)?.contains("cancel-this")
             assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "2"
             std.sys.write_text("$repo/release-second","ok")?
             wait_record(tx,status,"m-fourth","running")?
-            enqueue_fixture(db,"run:thread:git:ordinal:4","held",true,now)?
+            enqueue_fixture(db,"run:thread:git:ordinal:5","held",true,now)?
             std.sys.write_text("$repo/release-fourth","ok")?
             wait_record(tx,status,"m-fourth","completed")?
             assert start_turn(db,second,adapter,now)?.sequence == receipt.sequence
             assert fixture_git(repo,["show","$prefix/2:note.txt"])? == "twice\n"
             assert fixture_git(repo,["show","$prefix/1:note.txt"])? == "before\nafter\n"
             replay_thread(db,"git")?
-            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='ready'",[],"")? == "5"
-            assert first(tx,"SELECT last_run_ordinal FROM orchestration_v2_projection_provider_threads",[],"")? == "4"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='ready'",[],"")? == "6"
+            assert first(tx,"SELECT last_run_ordinal FROM orchestration_v2_projection_provider_threads",[],"")? == "5"
             assert first(tx,"SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE payload_json->>'messageId'='m2'",[],"")? == "2000001"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_turns",[],"")? == "4"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='completed'",[],"")? == "4"
             assert scalar(tx,status,"m-held","")? == "queued"
+            assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_runs r
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id)
+                JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id)
+                WHERE r.ordinal=3 AND r.status='cancelled' AND n.status='cancelled' AND a.status='cancelled'"#,[],"")? == "1"
+            assert first(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE command_type='queued-run.cancel'",[],"")? == "1"
+            assert control_fixture(origin,read)?.contains(r#""held":true"#)
             assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
             assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "1"
             assert std.sys.Fs.read_text("$repo/deliveries")? == "git\nsecond\nthird\nfourth\n"

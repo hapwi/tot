@@ -42,7 +42,7 @@ fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) ->
             bind_first_turn(tx,cmd,adapter,active,now)?
         } else {
             if adapter.driver != "codex" { fail DbError { code: 19 } }
-            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",thread,"")?
+            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY ordinal DESC LIMIT 1",thread,"")?
             let next = resumed_binding(tx,thread,prior,active,adapter.instance,cwd,now)?
             if next == "" { fail DbError { code: 19 } }
             let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
@@ -72,7 +72,9 @@ fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { 
 // native binding. A stale provider reference must never start a new session.
 fn resumed_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str) -> str
     needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',r.ordinal+1,'$.updatedAt',?6)
+    first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',
+          (SELECT coalesce(min(ordinal) FILTER (WHERE status='queued'),max(ordinal)+1)
+           FROM orchestration_v2_projection_runs WHERE thread_id=?1),'$.updatedAt',?6)
         FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_provider_threads p
           ON p.thread_id=t.thread_id AND p.provider_thread_id=t.active_provider_thread_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.provider_thread_id=p.provider_thread_id
