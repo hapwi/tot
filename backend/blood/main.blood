@@ -41,6 +41,8 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/chat/catalog", 33u32)?
         b.add(.Post, "/api/chat/selection", 34u32)?
         b.add(.Post, "/api/project-chat/message", 32u32)?
+        b.add(.Get, "/api/act-as", 42u32)?
+        b.add(.Post, "/api/persona-chat/read", 43u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
         b.add(.Post, "/api/agent/native-control", 28u32)?
@@ -97,10 +99,14 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 })?
                 return result.with_header("Cache-Control","no-store")
             }
-            if req.route_id() == 27 || req.route_id() == 31 {
-                let history = transaction(db,false,|mut host: Tx| -> http.Response {
+            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 {
+                let history = transaction(db,req.route_id()==43,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-                    transaction(execution,false,|mut tx: Tx| -> http.Response { agent_messages(host,tx,req)? })?
+                    transaction(execution,false,|mut tx: Tx| -> http.Response {
+                        if req.route_id() == 42 { return channel_catalog(host,tx,now)? }
+                        if req.route_id() == 43 { return mark_channel_read(host,tx,req)? }
+                        agent_messages(host,tx,req)?
+                    })?
                 })?
                 return history.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }

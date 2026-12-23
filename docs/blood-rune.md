@@ -29,6 +29,8 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Checkpoint capture | CheckpointCaptureService and GitVcsDriver | Blood settles a waiting turn after recording its checkpoint. Four completed turns and a cancelled queue entry in a temporary Git repo produced six ready checkpoint rows after replay, including the initial baseline and a baseline for the skipped ordinal. A non-Git directory produced two missing rows. |
 | Stop during startup | OrchestratorRunControl and provider start effects | The previous Blood path required a native turn ID. Two stops before delivery now produce zero prompts. Two stop requests during one delayed acknowledgement produce one interrupt after the ID arrives. |
 | Active worker Stop | Rune posts to `/api/agent/stop` | Blood sends a scoped Codex interrupt and checks the run for up to one second. Two identical POSTs produced one provider interrupt. GET observed pending and confirmed states. |
+| GET /api/act-as | Rune requests its project channels and current worker activity here. Blood formerly had no route. | Four registered projects matched TypeScript IDs, names, folders, pins, millisecond timestamps and order. Direct project turns, queues and native worker relationships come from V2 projections. |
+| POST /api/persona-chat/read | Record a read receipt for the latest channel reply | A paired request cleared the project unread marker. A stale reply after replay and a different environment both returned false. |
 | POST /api/chat/catalog and /api/chat/selection | Provider discovery, selection and initial handoff | A fresh host can discover local Codex models and start one native conversation with explicit approval-required access. Existing sources need a separate handoff. |
 | New messages after an interrupted turn | Main chat requests start immediately, project chat follows the queue | A new main request can pass verified holds. Project follow-ups inherit an existing hold and appear in Rune with their client request IDs. |
 | POST /api/chat/interrupt | Stop a submitted message or the displayed chat turn | Blood verifies the main session or project conversation, interrupts the exact active run and holds queued work |
@@ -64,6 +66,7 @@ blood test --release -k "project dispatch"
 blood test --release -k "thread dispatch"
 blood test --release -k "first turn"
 blood test --release -k "Codex transport"
+blood test --release -k "channel workers"
 TOT_TEST_HOST="$PWD/tot" blood test --release -k "compiled"
 ```
 
@@ -118,6 +121,10 @@ Rune can now interrupt native main and project chat turns. The compiled main cha
 The project chat check uses the resulting session. Its first five accepted messages produced three runs on one provider thread, including a queued follow-up and a paired write. A retry after removing the host receipt produced zero extra runs. A forced execution receipt failure left zero project bot threads. Changed device, text, project and conversation bindings were rejected.
 
 A second project interruption held one queued input. A later input joined the same hold. The compiled fixture recorded six provider starts and two steering requests for ten accepted messages. Replay retained two pending rows marked held with their original client IDs. No project messages appeared in main chat. Explicit release and cancellation of held chat messages are still outstanding. Worker queue controls remain scoped to workers.
+
+The native channel catalog reads registered project roots and current run state in one execution snapshot. A disposable four-project comparison against the TypeScript projectBots and sortProjectChannels helpers returned Zebra (pinned), Gamma (recent), Alpine and Beta. The compiled project test checked the channel before dispatch, while running with a queued message, after completion, after replay and after changing the owner mapping. The worker projection fixture returned three live workers from nine synthetic threads. It included a nested child and a main-chat worker, kept a settled worker separate and excluded a mismatched project, a disconnected parent, a dismissed worker, a cycle and a private chat root.
+
+This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and the unfinished-work view. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
 
 Project chat currently requires an existing session and an explicitly enabled local Codex executable in approval-required mode. Provider launch checks the execution receipt against the native environment, project, thread, run, message and dispatch command. The sandbox is read-only. This path supplies project context without exposing gateway tools. Worker delegation, browser context and steering while a turn is still starting remain open. A missing predecessor returns 409 for retry.
 

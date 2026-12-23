@@ -723,6 +723,10 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert created.ends_with("200")
             let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
             let bot = bot_id(local,env,project)?
+            let startup = activity_fixture(origin,"act-as","","")?
+            assert scalar(tx,"SELECT ?->>'$.projectBots[0].id'",startup,"")? == bot
+            assert startup.contains("Private project") && startup.contains(env) && !startup.contains(dir)
+            assert post_fixture(origin,"projects/pin",scalar(tx,"SELECT json_object('id',?,'pinned',json('true'))",bot,"")?,"","")?.ends_with("200")
             let path = "project-chat/message"
             let source = "request-00000001"
             let body = first(tx,r#"SELECT json_object('id',?,'messageId',?,'text','  fourth  ',
@@ -826,6 +830,13 @@ test "compiled project chat accepts direct and ordered messages once" {
                 scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
             let next = first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000002'",[],"")?
             assert scalar(tx,status,next,"")? == "queued"
+            let live = activity_fixture(origin,"act-as?settledProject=$bot","","")?
+            assert first(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.projectBots')=1
+                AND ?1->>'$.projectBots[0].threadId'=?2 AND ?1->>'$.projectBots[0].working'=1
+                AND ?1->>'$.projectBots[0].pinned'=1 AND ?1->>'$.projectBots[0].queued'=1
+                AND ?1->>'$.projectBots[0].lastActivityAtMs'>0 AND ?1->>'orderedChatDelivery'=1
+                AND ?1->>'$.projectBots[0].activeRunId'=(SELECT run_id FROM tot_project_chat WHERE source_id=?3)"#,
+                [live,thread.clone(),source.clone()],"")? == "1"
             let pending = transcript(origin,"threadId=$thread&window=recent")?
             assert pending.contains("/api/photo?id=$photo")
             assert pending.contains("adjust") && pending.contains(r#""clientRequestId":"request-00000009""#)
@@ -835,6 +846,15 @@ test "compiled project chat accepts direct and ordered messages once" {
             wait_record(tx,status,next,"completed")?
             assert post_fixture(origin,photo_path,follow,"","")?.contains("already_replied")
             assert transcript(origin,"threadId=$thread")?.contains("/api/photo?id=$photo")
+            let completed = activity_fixture(origin,"act-as","","")?
+            let reply_id = scalar(tx,"SELECT ?->>'$.projectBots[0].latestReplyId'",completed,"")?
+            assert reply_id != "" && completed.contains(r#""unread":true"#)
+            let mark = first(tx,"SELECT json_object('environmentId',?,'threadId',?,'messageId',?)",
+                [env.clone(),thread.clone(),reply_id.clone()],"")?
+            let read_path = "persona-chat/read"
+            assert post_fixture(origin,read_path,std.text.replace(mark,env,"foreign"),instance,token)?.contains(r#""read":false"#)
+            assert post_fixture(origin,read_path,mark,instance,token)?.contains(r#""read":true"#)
+            assert activity_fixture(origin,"act-as",instance,token)?.contains(r#""unread":false"#)
             let unconfirmed = post_fixture(origin,path,missed,"","")?
             assert unconfirmed.contains(r#""delivered":false"#) && unconfirmed.contains("unconfirmed")
             assert post_fixture(origin,path,steer,"","")?.contains("already_replied")
@@ -848,6 +868,8 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,path,last,instance,token)?.ends_with("409")
             wait_record(tx,status,first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000003'",[],"")?,"completed")?
             replay_thread(db,thread)?
+            assert post_fixture(origin,read_path,mark,instance,token)?.contains(r#""read":false"#)
+            assert activity_fixture(origin,"act-as","","")?.contains(r#""unread":true"#)
             let page = transcript(origin,"threadId=$thread&window=recent")?
             assert page.ends_with("200") && page.contains("finished") && page.contains("fourth") && page.contains("third")
             assert !page.contains("coordination context") && !page.contains("project lead")
@@ -903,6 +925,7 @@ test "compiled project chat accepts direct and ordered messages once" {
                 AND value->>'clientRequestId' IN ('request-00000007','request-00000008')"#,result,"")? == "2"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\nquick\nfinish\npause\n"
             save_setting(local,"project-bot-thread:$thread",std.json.encode("another"))?
+            assert !activity_fixture(origin,"act-as","","")?.contains(thread)
             assert transcript(origin,"threadId=$thread")?.ends_with("403")
             assert post_fixture(origin,stop_path,stop,"","")?.ends_with("403")
             let history = activity_fixture(origin,"messages?view=native&limit=500",instance,token)?
