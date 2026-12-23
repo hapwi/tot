@@ -3,8 +3,9 @@ namespace tot
 // Notifications can arrive before turn/start acknowledges the native id.
 // Drain those in order before touching the pipe again.
 fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std.sys.IoChild,
-    mut wire: CodexWire, deadline: u64) -> str
+    mut wire: CodexWire, deadline: u64, mut usage: CodexTurnTokenUsageState) -> str
     needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    begin_codex_turn_token_usage(mut usage,started.native_turn)
     wire.poll = true
     let next_poll = 0u64
     let interrupt_id = ""
@@ -79,6 +80,10 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         let params = frame.get("params") ?? std.json.Value.Null
         if attr(params,"threadId") != started.native_thread { continue }
+        if method == "thread/tokenUsage/updated" {
+            accumulate_codex_turn_token_usage(mut usage,attr(params,"turnId"),params.get("tokenUsage") ?? std.json.Value.Null)
+            continue
+        }
         if method=="serverRequest/resolved" {
             run_sql(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='sent' THEN 'answered' ELSE 'cancelled' END,
                 response=CASE WHEN status='sent' THEN response ELSE '' END,
@@ -96,7 +101,9 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             if status != "completed" && status != "failed" && status != "interrupted" {
                 fail CodexError { reason: "invalid terminal status" }
             }
-            transaction(db,true,|mut tx: Tx| -> () { settle_codex(tx,plan,started,status)? })?
+            let turn_usage = peek_codex_turn_token_usage(usage,started.native_turn,status == "completed")
+            transaction(db,true,|mut tx: Tx| -> () { settle_codex(tx,plan,started,status,turn_usage)? })?
+            let _ = complete_codex_turn_token_usage(mut usage,started.native_turn,status == "completed")
             return status
         }
         if attr(params,"turnId") != started.native_turn { continue }
@@ -117,6 +124,11 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
                               AND status IN ('pending','answering')"#,[plan.thread.clone(),plan.run.clone(),attr(item,"id")])?
                     }
                 })?
+                continue
+            }
+            if attr(item,"type") == "subAgentActivity" ||
+               (method == "item/completed" && attr(item,"type") == "collabAgentToolCall" && attr(item,"tool") == "spawnAgent") {
+                mark_codex_turn_subagents(mut usage,started.native_turn)
                 continue
             }
             if attr(item,"type") != "agentMessage" { continue }
@@ -195,7 +207,7 @@ priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: 
     let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,"codex",now)?
 }
 
-priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str)
+priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let run = active_codex_run(tx,plan,started)?
     let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
@@ -215,6 +227,9 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
             _ => run.clone()
         }
         let data = first(tx,"SELECT json_set(?,'$.status',?,'$.completedAt',?)",[payload,status.clone(),now.clone()],"")?
+        if kind == "provider-turn.updated" {
+            data = first(tx,"SELECT json_set(?,'$.turnTokenUsage',json(?))",[data,turn_usage.clone()],"")?
+        }
         if status == "completed" && (kind == "node.updated" || kind == "run.updated") {
             data = scalar(tx,"SELECT json_set(?,'$.status','waiting','$.completedAt',NULL)",data,"")?
         }

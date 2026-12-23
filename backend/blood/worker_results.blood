@@ -31,6 +31,7 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     let now_ms = window_now(host)?
     reconcile_local_wakes(host,tx,session,now)?
     retire_local_wakes(host,tx,session,now)?
+    sync_run_usage(host,tx,"")?
     settle_told_tasks(host,now)?
     settle_finished_task_requests(host,now)?
     recover_stranded_requests(host,tx,session)?

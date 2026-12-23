@@ -1,0 +1,331 @@
+namespace tot
+
+priv fn usage_event(total_in: i64, total_cached: i64, total_out: i64, total_reason: i64,
+    last_in: i64, last_cached: i64, last_out: i64, last_reason: i64) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode<std.json.Value>(
+        "{\"total\":{\"totalTokens\":${total_in + total_out},\"inputTokens\":$total_in,\"cachedInputTokens\":$total_cached,\"outputTokens\":$total_out,\"reasoningOutputTokens\":$total_reason},\"last\":{\"totalTokens\":${last_in + last_out},\"inputTokens\":$last_in,\"cachedInputTokens\":$last_cached,\"outputTokens\":$last_out,\"reasoningOutputTokens\":$last_reason},\"modelContextWindow\":200000}"
+    )?
+}
+
+priv fn usage_event_cw(total_in: i64, total_cached: i64, total_cw: i64, total_out: i64, total_reason: i64,
+    last_in: i64, last_cached: i64, last_cw: i64, last_out: i64, last_reason: i64) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode<std.json.Value>(
+        "{\"total\":{\"totalTokens\":${total_in + total_out},\"inputTokens\":$total_in,\"cachedInputTokens\":$total_cached,\"cacheWriteInputTokens\":$total_cw,\"outputTokens\":$total_out,\"reasoningOutputTokens\":$total_reason},\"last\":{\"totalTokens\":${last_in + last_out},\"inputTokens\":$last_in,\"cachedInputTokens\":$last_cached,\"cacheWriteInputTokens\":$last_cw,\"outputTokens\":$last_out,\"reasoningOutputTokens\":$last_reason},\"modelContextWindow\":200000}"
+    )?
+}
+
+test "Codex turn token usage matches CodexTurnTokenUsage.ts semantics" {
+    // 1. Resumed history excluded, repeated update counted once, multi-step summed.
+    let s1 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s1, "turn")
+    let first_u = usage_event(1010, 505, 102, 0, 10, 5, 2, 0)?
+    accumulate_codex_turn_token_usage(mut s1, "turn", first_u)
+    accumulate_codex_turn_token_usage(mut s1, "turn", first_u)
+    accumulate_codex_turn_token_usage(mut s1, "turn", usage_event(1030, 515, 108, 0, 20, 10, 6, 0)?)
+    assert complete_codex_turn_token_usage(mut s1, "turn", true) ==
+        r#"{"usageStatus":"complete","usageScope":"main_agent","inputTokens":30,"cachedInputTokens":15,"outputTokens":8,"reasoningTokens":0,"hasSubagents":false}"#
+
+    // 2. Compaction reset preserves prior responses, partial status & subagent flag.
+    let s2 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s2, "turn")
+    accumulate_codex_turn_token_usage(mut s2, "turn", usage_event(100, 40, 20, 5, 100, 40, 20, 5)?)
+    accumulate_codex_turn_token_usage(mut s2, "turn", usage_event(20, 5, 3, 1, 20, 5, 3, 1)?)
+    mark_codex_turn_subagents(mut s2, "turn")
+    assert complete_codex_turn_token_usage(mut s2, "turn", false) ==
+        r#"{"usageStatus":"partial","usageScope":"main_agent","inputTokens":120,"cachedInputTokens":45,"outputTokens":23,"reasoningTokens":6,"hasSubagents":true}"#
+
+    // 3. Late update for previous turn moves baseline without billing active turn.
+    let s3 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s3, "next")
+    accumulate_codex_turn_token_usage(mut s3, "previous", usage_event(100, 10, 20, 0, 100, 10, 20, 0)?)
+    accumulate_codex_turn_token_usage(mut s3, "next", usage_event(104, 12, 21, 0, 4, 2, 1, 0)?)
+    assert complete_codex_turn_token_usage(mut s3, "next", true) ==
+        r#"{"usageStatus":"complete","usageScope":"main_agent","inputTokens":4,"cachedInputTokens":2,"outputTokens":1,"reasoningTokens":0,"hasSubagents":false}"#
+    assert complete_codex_turn_token_usage(mut s3, "missing", false) ==
+        r#"{"usageStatus":"unavailable","usageScope":"main_agent","hasSubagents":false}"#
+
+    // 4. Cache write tracking, clamping, and omission when absent in later delta.
+    let s4 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s4, "cw")
+    accumulate_codex_turn_token_usage(mut s4, "cw", usage_event_cw(50, 60, 70, 10, 15, 50, 60, 70, 10, 15)?)
+    assert complete_codex_turn_token_usage(mut s4, "cw", true) ==
+        r#"{"usageStatus":"complete","usageScope":"main_agent","inputTokens":50,"cachedInputTokens":50,"cacheCreationTokens":50,"outputTokens":10,"reasoningTokens":10,"hasSubagents":false}"#
+
+    let s5 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s5, "drop-cw")
+    accumulate_codex_turn_token_usage(mut s5, "drop-cw", usage_event_cw(50, 10, 5, 10, 2, 50, 10, 5, 10, 2)?)
+    accumulate_codex_turn_token_usage(mut s5, "drop-cw", usage_event(60, 12, 14, 3, 10, 2, 4, 1)?)
+    assert complete_codex_turn_token_usage(mut s5, "drop-cw", true) ==
+        r#"{"usageStatus":"complete","usageScope":"main_agent","inputTokens":60,"cachedInputTokens":12,"outputTokens":14,"reasoningTokens":3,"hasSubagents":false}"#
+
+    // 5. Zero-delta update stays unavailable while retaining hasSubagents.
+    let s6 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s6, "zero")
+    accumulate_codex_turn_token_usage(mut s6, "zero", usage_event(0, 0, 0, 0, 0, 0, 0, 0)?)
+    mark_codex_turn_subagents(mut s6, "zero")
+    assert complete_codex_turn_token_usage(mut s6, "zero", true) ==
+        r#"{"usageStatus":"unavailable","usageScope":"main_agent","hasSubagents":true}"#
+
+    // 6. Malformed or negative counts are ignored without corrupting the accumulator.
+    let s7 = make_codex_turn_token_usage_state()
+    begin_codex_turn_token_usage(mut s7, "malformed")
+    accumulate_codex_turn_token_usage(mut s7, "malformed", std.json.decode<std.json.Value>(
+        r#"{"total":{"inputTokens":-5,"cachedInputTokens":0,"outputTokens":1,"reasoningOutputTokens":0},"last":{"inputTokens":-5,"cachedInputTokens":0,"outputTokens":1,"reasoningOutputTokens":0}}"#
+    )?)
+    assert complete_codex_turn_token_usage(mut s7, "malformed", true) ==
+        r#"{"usageStatus":"unavailable","usageScope":"main_agent","hasSubagents":false}"#
+}
+
+priv fn usage_protocol_child(scenario: str) -> std.sys.Command {
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd, "-I")
+    std.sys.arg(mut cmd, "-u")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, r#"
+import json, sys
+mode = sys.argv[1]
+def read(method):
+    frame = json.loads(sys.stdin.readline())
+    assert frame['method'] == method
+    return frame
+def send(value):
+    print(json.dumps(value, ensure_ascii=False), flush=True)
+init = read('initialize')
+send({'id': init['id'], 'result': {'userAgent': 'test/0.171.0'}})
+read('initialized')
+req = read('thread/start')
+send({'id': req['id'], 'result': {'thread': {'id': 'native/u1'}}})
+turn = read('turn/start')
+# Interleaved late usage from an earlier turn before turn/start reply
+send({'method': 'thread/tokenUsage/updated', 'params': {
+    'threadId': 'native/u1', 'turnId': 'turn/prev',
+    'tokenUsage': {
+        'total': {'totalTokens': 1100, 'inputTokens': 1000, 'cachedInputTokens': 500, 'outputTokens': 100, 'reasoningOutputTokens': 0},
+        'last': {'totalTokens': 1100, 'inputTokens': 1000, 'cachedInputTokens': 500, 'outputTokens': 100, 'reasoningOutputTokens': 0},
+    }
+}})
+send({'id': turn['id'], 'result': {'turn': {'id': 'turn/1'}}})
+# Foreign thread usage must be ignored
+send({'method': 'thread/tokenUsage/updated', 'params': {
+    'threadId': 'native/foreign', 'turnId': 'turn/1',
+    'tokenUsage': {
+        'total': {'totalTokens': 99999, 'inputTokens': 90000, 'cachedInputTokens': 0, 'outputTokens': 9999, 'reasoningOutputTokens': 0},
+        'last': {'totalTokens': 99999, 'inputTokens': 90000, 'cachedInputTokens': 0, 'outputTokens': 9999, 'reasoningOutputTokens': 0},
+    }
+}})
+if mode == 'complete':
+    u1 = {
+        'total': {'totalTokens': 1112, 'inputTokens': 1010, 'cachedInputTokens': 505, 'outputTokens': 102, 'reasoningOutputTokens': 1},
+        'last': {'totalTokens': 12, 'inputTokens': 10, 'cachedInputTokens': 5, 'outputTokens': 2, 'reasoningOutputTokens': 1},
+    }
+    send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1', 'tokenUsage': u1}})
+    send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1', 'tokenUsage': u1}})
+    send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1', 'tokenUsage': {
+        'total': {'totalTokens': 1138, 'inputTokens': 1030, 'cachedInputTokens': 515, 'outputTokens': 108, 'reasoningOutputTokens': 3},
+        'last': {'totalTokens': 26, 'inputTokens': 20, 'cachedInputTokens': 10, 'outputTokens': 6, 'reasoningOutputTokens': 2},
+    }}})
+    send({'method': 'item/completed', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1',
+          'item': {'type': 'collabAgentToolCall', 'id': 'spawn-1', 'tool': 'spawnAgent'}}})
+    send({'method': 'item/completed', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1',
+          'item': {'type': 'agentMessage', 'id': 'a1', 'phase': 'final_answer', 'text': 'done'}}})
+    send({'method': 'turn/completed', 'params': {'threadId': 'native/u1', 'turn': {'id': 'turn/1', 'status': 'completed'}}})
+elif mode == 'interrupted':
+    send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1', 'tokenUsage': {
+        'total': {'totalTokens': 1125, 'inputTokens': 1020, 'cachedInputTokens': 504, 'outputTokens': 105, 'reasoningOutputTokens': 2},
+        'last': {'totalTokens': 25, 'inputTokens': 20, 'cachedInputTokens': 4, 'outputTokens': 5, 'reasoningOutputTokens': 2},
+    }}})
+    send({'method': 'turn/completed', 'params': {'threadId': 'native/u1', 'turn': {'id': 'turn/1', 'status': 'interrupted'}}})
+elif mode == 'disconnect':
+    send({'method': 'thread/tokenUsage/updated', 'params': {'threadId': 'native/u1', 'turnId': 'turn/1', 'tokenUsage': {
+        'total': {'totalTokens': 1117, 'inputTokens': 1012, 'cachedInputTokens': 503, 'outputTokens': 105, 'reasoningOutputTokens': 1},
+        'last': {'totalTokens': 17, 'inputTokens': 12, 'cachedInputTokens': 3, 'outputTokens': 5, 'reasoningOutputTokens': 1},
+    }}})
+    sys.exit(0)
+elif mode == 'unavailable':
+    send({'method': 'turn/completed', 'params': {'threadId': 'native/u1', 'turn': {'id': 'turn/1', 'status': 'completed'}}})
+"#)
+    std.sys.arg(mut cmd, scenario)
+    cmd
+}
+
+test "Codex stream persists turnTokenUsage across complete, interrupted, disconnect and unavailable turns" {
+    provide { std.sys.Host, SQLite } {
+        for scenario in ["complete", "interrupted", "disconnect", "unavailable"] {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            let now = "2026-01-01T00:00:00.000Z"
+            let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+            let _ = dispatch_project(db, project, "project", now)?
+            let create = std.json.decode<std.json.Value>(r#"{"type":"thread.create","commandId":"create","threadId":"t/1","projectId":"p",
+                "createdBy":"user","creationSource":"web","title":"Thread","branch":null,"worktreePath":null,
+                "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"local","model":"example"}}"#)?
+            let _ = dispatch_thread(db, create, now)?
+            let start = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"send","threadId":"t/1",
+                "dispatchMode":{"type":"start_immediately"},"text":"hi","messageId":"m:1","attachments":[],
+                "createdBy":"user","creationSource":"web"}"#)?
+            let _ = start_turn(db, start, AdapterTarget { driver: "codex", instance: "local", shared_session: true }, now)?
+            let .Some(job) = claim_effect(db, "worker", "provider-turn.start", now, 5000, false)? else { assert false; return }
+            let child = codex_spawn(usage_protocol_child(scenario))?
+            defer std.sys.IoChild.abort(move child)
+            let wire = codex_wire()
+            let deadline = std.sys.Clock.now() + 5_000_000_000
+            codex_initialize(mut child, mut wire, deadline)?
+            let plan = load_codex_start(tx, job)?
+            let started = codex_start(db, job, mut child, mut wire, deadline)?
+            let usage = make_codex_turn_token_usage_state()
+            if scenario == "disconnect" {
+                let err = try {
+                    let _ = codex_stream(db, plan, started, mut child, mut wire, deadline, mut usage)?
+                    ""
+                } catch { CodexError { reason } => reason, other => fail other }
+                assert err == "closed stdout"
+                let partial = complete_active_codex_turn_token_usage(mut usage)
+                transaction(db, true, |mut t: Tx| -> () {
+                    fail_local_start_with_usage(t, job.id, err, false, partial)?
+                })?
+            } else {
+                let status = codex_stream(db, plan, started, mut child, mut wire, deadline, mut usage)?
+                if scenario == "interrupted" { assert status == "interrupted" }
+                else { assert status == "completed" }
+            }
+            replay_thread(db, "t/1")?
+            let stored = first(tx, "SELECT payload_json->'turnTokenUsage' FROM orchestration_v2_projection_provider_turns WHERE thread_id='t/1'", [], "")?
+            if scenario == "complete" {
+                assert stored == r#"{"usageStatus":"complete","usageScope":"main_agent","inputTokens":30,"cachedInputTokens":15,"outputTokens":8,"reasoningTokens":3,"hasSubagents":true}"#
+            } else if scenario == "interrupted" {
+                assert stored == r#"{"usageStatus":"partial","usageScope":"main_agent","inputTokens":20,"cachedInputTokens":4,"outputTokens":5,"reasoningTokens":2,"hasSubagents":false}"#
+            } else if scenario == "disconnect" {
+                assert stored == r#"{"usageStatus":"partial","usageScope":"main_agent","inputTokens":12,"cachedInputTokens":3,"outputTokens":5,"reasoningTokens":1,"hasSubagents":false}"#
+            } else {
+                assert stored == r#"{"usageStatus":"unavailable","usageScope":"main_agent","hasSubagents":false}"#
+            }
+        }
+    }
+}
+
+test "run-usage sync is idempotent, recovers across restarts, and preserves external identities" {
+    provide { std.sys.Host, SQLite } {
+        let host_db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert host_db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(host_db); let _ = SQLite.close(exec_db) }
+        initialize(host_db)?
+        init_execution(exec_db)?
+        let host = Tx { db: host_db }
+        let tx = Tx { db: exec_db }
+        let env = "local-env-1"
+        let now = "2026-12-23T05:00:00.000Z"
+        run_sql(tx, "INSERT INTO tot_environment VALUES(1, ?)", [env.clone()])?
+        save_setting(host, "connection", first(host, "SELECT json_object('owner','tot','environmentId',?)", [env.clone()], "")?)?
+        save_setting(host, "chat-t3-runtime", first(host, "SELECT json_object('environmentId',?)", [env.clone()], "")?)?
+        // Existing external and undated receipts must never be altered.
+        let ext_receipt = r#"{"environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","turnId":"ext-turn","status":"complete","inputTokens":777,"outputTokens":88,"hasSubagents":false,"recordedAt":"2026-01-01T00:00:00.000Z"}"#
+        let legacy_receipt = r#"{"threadId":"legacy-thread","status":"complete","inputTokens":9,"outputTokens":1}"#
+        save_setting(host, "run-usage:ext-keep", ext_receipt)?
+        save_setting(host, "run-usage:legacy-keep", legacy_receipt)?
+
+        // Seed 3 local threads (main chat, project bot, delegated worker) + 1 external thread + 1 subagent provider thread.
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id) VALUES
+            ('tot-chat:s1','tot-chat-project:local-env-1','Main','codex','approval-required','default',?1,?1,json_object('id','tot-chat:s1','historyOrigin','native'),'codex'),
+            ('tot-project-bot:pb1','proj-1','Lead','codex','approval-required','default',?1,?1,json_object('id','tot-project-bot:pb1','historyOrigin','native'),'codex'),
+            ('worker-1','proj-1','Worker','codex','approval-required','default',?1,?1,json_object('id','worker-1','historyOrigin','native'),'codex'),
+            ('ext-thread','proj-1','External','codex','approval-required','default',?1,?1,json_object('id','ext-thread','historyOrigin','external'),'remote')"#, [now.clone()])?
+        run_sql(tx, "INSERT INTO tot_chat_origin(environment_id,session_id,epoch,thread_id,selection_json,created_at) VALUES(?,'s1','1','tot-chat:s1','{}',?)", [env.clone(), now.clone()])?
+        run_sql(tx, "INSERT INTO tot_project_chat(source_id,identity_hash,environment_id,bot_id,project_id,thread_id,message_id,run_id,accepted_at) VALUES('src1','h1',?,'project-bot-1','proj-1','tot-project-bot:pb1','pm1','r-pb',?)", [env.clone(), now.clone()])?
+        run_sql(tx, r#"INSERT INTO tot_delegations(environment_id,parent_thread,parent_run,request_id,identity_hash,thread_id,run_id,binding)
+            VALUES(?1,'tot-chat:s1','r-main','req-1','dh1','worker-1','r-w',json_object('projectId','proj-1','threadId','worker-1','runId','r-w','environmentId',?1))"#, [env.clone()])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,owner_node_id,provider,provider_session_id,status,updated_at,payload_json,driver,provider_instance_id) VALUES
+            ('pt-main','tot-chat:s1',NULL,'codex','ps1','idle',?1,'{}','codex','codex'),
+            ('pt-sub','tot-chat:s1','node-sub','codex','ps1','idle',?1,'{}','codex','codex'),
+            ('pt-pb','tot-project-bot:pb1',NULL,'codex','ps2','idle',?1,'{}','codex','codex'),
+            ('pt-w','worker-1',NULL,'codex','ps3','idle',?1,'{}','codex','codex'),
+            ('pt-ext','ext-thread',NULL,'remote','ps4','idle',?1,'{}','codex','remote')"#, [now.clone()])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,completed_at,payload_json) VALUES
+            ('r-main','tot-chat:s1',1,'codex','codex','completed',?1,?1,'{}'),
+            ('r-pb','tot-project-bot:pb1',1,'codex','codex','interrupted',?1,?1,'{}'),
+            ('r-w','worker-1',1,'codex','codex','failed',?1,?1,'{}'),
+            ('r-ext','ext-thread',1,'remote','remote','completed',?1,?1,'{}')"#, [now.clone()])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_run_attempts(attempt_id,thread_id,run_id,attempt_ordinal,root_node_id,provider,provider_instance_id,provider_thread_id,provider_turn_id,status,payload_json) VALUES
+            ('a-main','tot-chat:s1','r-main',1,'n-main','codex','codex','pt-main','turn-main','completed','{}'),
+            ('a-pb','tot-project-bot:pb1','r-pb',1,'n-pb','codex','codex','pt-pb','turn-pb','interrupted','{}'),
+            ('a-w','worker-1','r-w',1,'n-w','codex','codex','pt-w','turn-w','failed','{}'),
+            ('a-ext','ext-thread','r-ext',1,'n-ext','remote','remote','pt-ext','turn-ext','completed','{}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_turns(provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json) VALUES
+            ('turn-main','tot-chat:s1','pt-main','n-main','a-main',1,'completed',?1,?1,
+                '{"id":"turn-main","tokenUsage":{"inputTokens":99999},"turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":100,"cachedInputTokens":20,"outputTokens":25,"reasoningTokens":4,"hasSubagents":false}}'),
+            ('turn-sub','tot-chat:s1','pt-sub','n-sub','a-main',1,'completed',?1,?1,
+                '{"id":"turn-sub","turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":500,"outputTokens":50,"hasSubagents":false}}'),
+            ('turn-pb','tot-project-bot:pb1','pt-pb','n-pb','a-pb',1,'interrupted',?1,?1,
+                '{"id":"turn-pb","turnTokenUsage":{"usageStatus":"partial","usageScope":"main_agent","inputTokens":40,"cachedInputTokens":10,"outputTokens":9,"reasoningTokens":1,"hasSubagents":true}}'),
+            ('turn-w','worker-1','pt-w','n-w','a-w',1,'failed',?1,?1,
+                '{"id":"turn-w","turnTokenUsage":{"usageStatus":"unavailable","usageScope":"main_agent","hasSubagents":false}}'),
+            ('turn-ext','ext-thread','pt-ext','n-ext','a-ext',1,'completed',?1,?1,
+                '{"id":"turn-ext","turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":888,"outputTokens":88,"hasSubagents":false}}')"#, [now.clone()])?
+
+        sync_run_usage(host, tx, "")?
+        // 3 local turns + 2 seeded receipts = 5 total (external thread and subagent provider thread excluded).
+        assert first(host, "SELECT count(*) FROM settings WHERE key GLOB 'run-usage:*'", [], "")? == "5"
+        assert setting(host, "run-usage:ext-keep", "")? == ext_receipt
+        assert setting(host, "run-usage:legacy-keep", "")? == legacy_receipt
+
+        let main_key = "run-usage:${digest(r#"["local-env-1","tot-chat:s1","turn-main"]"#)}"
+        let pb_key = "run-usage:${digest(r#"["local-env-1","tot-project-bot:pb1","turn-pb"]"#)}"
+        let w_key = "run-usage:${digest(r#"["local-env-1","worker-1","turn-w"]"#)}"
+        let ext_key = "run-usage:${digest(r#"["local-env-1","ext-thread","turn-ext"]"#)}"
+        assert setting(host, ext_key, "")? == ""
+        let main_saved = setting(host, main_key, "")?
+        assert scalar(host, "SELECT json_remove(?,'$.recordedAt')", main_saved, "")? ==
+            r#"{"environmentId":"local-env-1","threadId":"tot-chat:s1","runId":"r-main","turnId":"turn-main","status":"complete","inputTokens":100,"outputTokens":25,"hasSubagents":false}"#
+        let pb_saved = setting(host, pb_key, "")?
+        assert scalar(host, "SELECT json_remove(?,'$.recordedAt')", pb_saved, "")? ==
+            r#"{"environmentId":"local-env-1","threadId":"tot-project-bot:pb1","runId":"r-pb","turnId":"turn-pb","status":"partial","inputTokens":40,"outputTokens":9,"hasSubagents":true}"#
+        let w_saved = setting(host, w_key, "")?
+        assert scalar(host, "SELECT json_remove(?,'$.recordedAt')", w_saved, "")? ==
+            r#"{"environmentId":"local-env-1","threadId":"worker-1","runId":"r-w","turnId":"turn-w","status":"partial","inputTokens":null,"outputTokens":null,"hasSubagents":false}"#
+
+        // Strict idempotency: repeated sync must not write to settings at all.
+        run_sql(host, "CREATE TEMP TRIGGER no_repeat_usage BEFORE UPDATE ON settings WHEN NEW.key GLOB 'run-usage:*' BEGIN SELECT RAISE(ABORT,'repeat'); END", [])?
+        run_sql(host, "CREATE TEMP TRIGGER no_insert_usage BEFORE INSERT ON settings WHEN NEW.key GLOB 'run-usage:*' BEGIN SELECT RAISE(ABORT,'insert'); END", [])?
+        sync_run_usage(host, tx, "")?
+        run_sql(host, "DROP TRIGGER temp.no_repeat_usage", [])?
+        run_sql(host, "DROP TRIGGER temp.no_insert_usage", [])?
+
+        // Upgrading a partial receipt preserves the original recordedAt timestamp.
+        let orig_at = scalar(host, "SELECT ?->>'recordedAt'", w_saved, "")?
+        assert orig_at != ""
+        let worker_binding = RunUsageBinding { environment_id: env.clone(), thread_id: "worker-1", run_id: "r-w" }
+        assert record_provider_turn_usage(host, worker_binding,
+            r#"{"id":"turn-w","turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":55,"outputTokens":11,"hasSubagents":false}}"#,
+            "2099-01-01T00:00:00.000Z")?
+        let upgraded = setting(host, w_key, "")?
+        assert scalar(host, "SELECT ?->>'recordedAt'", upgraded, "")? == orig_at
+        assert scalar(host, "SELECT ?->>'status'", upgraded, "")? == "complete"
+        assert scalar(host, "SELECT ?->>'inputTokens'", upgraded, "")? == "55"
+
+        // Mismatched host environment must refuse to write any receipts.
+        run_sql(host, "DELETE FROM settings WHERE key=?", [main_key.clone()])?
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"other-env"}"#)?
+        sync_run_usage(host, tx, "")?
+        assert setting(host, main_key, "")? == ""
+        // Restoring matching environment recovers the missing receipt.
+        save_setting(host, "connection", first(host, "SELECT json_object('owner','tot','environmentId',?)", [env.clone()], "")?)?
+        sync_run_usage(host, tx, "")?
+        assert setting(host, main_key, "")? != ""
+
+        // Non-main_agent scope never trusts counts; oversized turnId (>300 UTF-16 units) is skipped.
+        assert record_provider_turn_usage(host, worker_binding,
+            r#"{"id":"turn-subscope","tokenUsage":{"inputTokens":5000},"turnTokenUsage":{"usageStatus":"complete","usageScope":"subagent","inputTokens":99,"outputTokens":11,"hasSubagents":true}}"#,
+            now)?
+        let sub_key = "run-usage:${digest(r#"["local-env-1","worker-1","turn-subscope"]"#)}"
+        assert scalar(host, "SELECT json_remove(?,'$.recordedAt')", setting(host, sub_key, "")?, "")? ==
+            r#"{"environmentId":"local-env-1","threadId":"worker-1","runId":"r-w","turnId":"turn-subscope","status":"partial","inputTokens":null,"outputTokens":null,"hasSubagents":false}"#
+        let huge_id = ""
+        for _ in 0..301 { huge_id.push("a") }
+        assert !record_provider_turn_usage(host, worker_binding,
+            "{\"id\":\"$huge_id\",\"turnTokenUsage\":{\"usageStatus\":\"complete\",\"usageScope\":\"main_agent\",\"inputTokens\":1,\"outputTokens\":1,\"hasSubagents\":false}}",
+            now)?
+    }
+}

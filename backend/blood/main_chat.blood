@@ -367,6 +367,7 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             }
         }
     }
+    sync_run_usage(host,tx,thread)?
 }
 
 // Lock the host before execution, matching the request handler.

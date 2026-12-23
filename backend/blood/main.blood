@@ -458,6 +458,11 @@ pub fn main() -> u8 {
                 }
                 if environment!="" {
                     recover_local_starts(execution)?
+                    transaction(db,true,|mut host: Tx| -> () {
+                        transaction(execution,false,|mut tx: Tx| -> () {
+                            sync_run_usage(host,tx,"")?
+                        })?
+                    })?
                     let root = scalar(Tx { db: execution },"SELECT thread_id FROM tot_chat_origin WHERE environment_id=?",environment,"")?
                     if root != "" { sync_main_turn(execution,root)? }
                 }

@@ -63,6 +63,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Worker transcript | Rune requests message windows from the TypeScript host | Blood serves local worker text from V2 projections at `/api/agent?view=messages`. The compiled test read both messages after restart, one per directional page, and a partial reply from an interrupted run. Foreign environments and private chat roots returned 403. |
 | Worker activity | Rune reads `/api/agent?view=worker-progress` and `/api/worker-activity` | Blood previously rejected the activity view. The offline host now returns local message and activity windows, plus details for commands, file edits, checkpoint files, stop requests, steering notices and transport errors. |
 | Codex stdio | CodexAdapterV2 | Text, file, image and audio inputs over a child process. New and resumed threads each replayed a corrected final answer. A third scenario refused a mismatched native thread. |
+| Per-run Codex token accounting | CodexTurnTokenUsage and run-usage receipts | Blood previously discarded `thread/tokenUsage/updated` frames and wrote zero `run-usage:*` receipts. Terminal `provider-turn.updated` events now persist `turnTokenUsage` (`complete`, `partial`, `unavailable`) and sync exact idempotent `run-usage:<sha256>` receipts into the host across main chat, project chat and delegated workers with restart recovery. |
 | First turn | OrchestratorMessageDispatch and EffectOutbox | Seven events and one pending provider start. A failed outbox insert left zero command events. A retry after reopening created no duplicate start. |
 | Queued follow-up | OrchestratorMessageDispatch and indexed projections | The compiled worker delivered two queued messages in order after an immediate follow-up. The final message stayed held. The previous Blood worker only executed the first turn. |
 | Workspace registration | Project add and create-workspace | Canonical paths, private directories, deterministic IDs and context seeds. Two registrations produced two events after alias and restart retries. |
@@ -473,4 +474,24 @@ The native host previously had no sidebar usage route. Rune can now request `GET
 
 The separate `tot-dev.usage.sqlite` cache keeps model names, token counts, timestamps and hashed file and session identities. It reuses files with unchanged sizes and modification times, rescans changed files and drops removed files. The scanner skips symlinks. Lines over 4 MiB are skipped and mark the reading partial. The scanner handles consecutive usage repeats, copied rollouts and the initial burst of inherited events in a forked session.
 
-In the isolated comparison, four complete reports matched the TypeScript sidebar calculation. The long history fixture had 103 tokens across two sessions, including a day outside the visible 147 days. The comparison checked all three ranges, calendar gaps, streaks, model totals, cache reuse and file replacement. Separate checks covered paired access, oversized lines and a blocked cache path. This measures Codex transcript usage only. Other providers, per-run receipts and pricing require separate coverage.
+In the isolated comparison, four complete reports matched the TypeScript sidebar calculation. The long history fixture had 103 tokens across two sessions, including a day outside the visible 147 days. The comparison checked all three ranges, calendar gaps, streaks, model totals, cache reuse and file replacement. Separate checks covered paired access, oversized lines and a blocked cache path. This measures Codex transcript usage only. Other providers and pricing require separate coverage.
+
+### Per-run Codex token accounting
+
+Blood previously ignored `thread/tokenUsage/updated` notifications and recorded no `run-usage:*` receipts in the host store. `codex_usage.blood` now mirrors `CodexTurnTokenUsage.ts` for local Orchestrator V2 Codex turns across main chat, project chat and delegated project workers. It tracks per-thread baselines so late updates from prior turns move the baseline without billing the active turn, deduplicates repeated frames, preserves prior steps across compaction resets, clamps cached input, optional cache-write and reasoning counts, ignores foreign thread notifications, and marks `hasSubagents` on `subAgentActivity` and completed `spawnAgent` tool calls.
+
+Terminal `provider-turn.updated` events now persist `turnTokenUsage` on normal completion (`complete` or `unavailable`), interruption or failure (`partial` or `unavailable`), mid-turn transport disconnects (`partial` or `unavailable`), and restart recovery of claimed running turns (`unavailable`), and replay restores them intact. Local terminal Codex turns belonging to the host's verified `tot_environment` (`tot_chat_origin`, `tot_project_chat`, `tot_delegations`, excluding external `historyOrigin` and subagent provider threads) sync idempotently into `tot-dev.sqlite` under the exact SHA-256 `run-usage:` key and JSON schema used by `src/run-usage.ts`, keeping first-sighting `recordedAt` timestamps and leaving external and legacy `run-usage:*` entries untouched.
+
+Reproduce the unit and compiled-host comparison from `backend/blood` with an offline peer and disposable stores:
+
+```sh
+blood test --release codex_usage_tests.blood codex_tests.blood
+tmp=$(mktemp -d)
+blood build --release -o "$tmp/tot"
+node compare-run-usage.mjs "$tmp/tot"
+rm -rf "$tmp"
+```
+
+The compiled-host comparison exercised seven local turns across main chat, a delegated worker and project chat (multi-step summed completion with prior-turn baseline exclusion and duplicate suppression, compaction reset with cache-write tokens and `hasSubagents`, real `/api/chat/interrupt` partial usage, mid-turn disconnect partial usage, missing-telemetry unavailable usage, and mid-turn host-crash recovery plus recovery of a deleted host receipt across restart). All `turnTokenUsage` payloads, `run-usage:<sha256>` keys and records, `usageSummary` totals (`tot` vs `workers`, including undated legacy turns), and `taskRunReceipt` usage views matched TypeScript while preserving external threads and external `run-usage:*` receipts.
+
+Remaining gaps: live context-window `tokenUsage` updates on running turns (`src/chat/context-usage.ts`), the main-chat `tot_usage` / coordinator usage query tool, non-Codex providers, remote/external environment turn ingestion, and live provider verification remain open.

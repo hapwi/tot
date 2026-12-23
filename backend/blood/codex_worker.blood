@@ -14,7 +14,7 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
     env
 }
 
-priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
+priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, mut usage: CodexTurnTokenUsageState)
     needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
@@ -41,10 +41,15 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
     let deadline = std.sys.Clock.now() + 120_000_000_000
     codex_initialize(mut child,mut wire,deadline)?
     let started = codex_start(db,claim,mut child,mut wire,deadline)?
-    let _ = codex_stream(db,plan,started,mut child,mut wire,std.sys.Clock.now() + 3_600_000_000_000)?
+    let _ = codex_stream(db,plan,started,mut child,mut wire,std.sys.Clock.now() + 3_600_000_000_000,mut usage)?
 }
 
 fn fail_local_start(tx: Tx, effect: str, message: str, lost: bool)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    fail_local_start_with_usage(tx,effect,message,lost,unavailable_codex_turn_token_usage(false))?
+}
+
+fn fail_local_start_with_usage(tx: Tx, effect: str, message: str, lost: bool, turn_usage: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let now = worker_now(tx)?
     let run = scalar(tx,r#"SELECT r.payload_json FROM orchestration_v2_projection_runs r
@@ -92,6 +97,9 @@ fn fail_local_start(tx: Tx, effect: str, message: str, lost: bool)
             _ => run.clone()
         }
         let failed = first(tx,"SELECT json_set(?,'$.status','failed','$.completedAt',?)",[data,now.clone()],"")?
+        if kind == "provider-turn.updated" {
+            failed = first(tx,"SELECT json_set(?,'$.turnTokenUsage',json(?))",[failed,turn_usage.clone()],"")?
+        }
         let _ = emit_thread(tx,cmd,kind,failed,provider,"",now)?
     }
     let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,provider,"codex",now)?
@@ -157,6 +165,18 @@ fn serve_provider_jobs(executable: str, environment: str, lane: str)
     }
 }
 
+priv fn sync_turn_after_work(db: u64, thread: str)
+    needs { SQLite, std.sys.Stdio, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if thread.starts_with("tot-chat:") {
+        sync_main_turn(db,thread)?
+    } else {
+        try { sync_thread_usage(db,thread)? } catch {
+            DbError { code } => std.sys.Stdio.eprintln("Tot could not synchronize run usage (SQLite $code)."),
+            other => fail other
+        }
+    }
+}
+
 fn worker_loop(executable: str, environment: str, lane: str)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
@@ -172,7 +192,7 @@ fn worker_loop(executable: str, environment: str, lane: str)
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_provider_job(db,owner,lane,"checkpoint.capture")? is .Some(capture) {
                 capture_checkpoint(db,capture)?
-                sync_main_turn(db,capture.thread)?
+                sync_turn_after_work(db,capture.thread)?
                 continue
             }
         }
@@ -208,8 +228,9 @@ fn worker_loop(executable: str, environment: str, lane: str)
             std.sys.Clock.sleep(std.time.millis(200))
             continue
         }
+        let usage = make_codex_turn_token_usage_state()
         let error = try {
-            execute_codex(db,job,executable)?
+            execute_codex(db,job,executable,mut usage)?
             ""
         } catch {
             CodexError { reason } => "Codex transport: $reason",
@@ -220,8 +241,9 @@ fn worker_loop(executable: str, environment: str, lane: str)
             other => fail other
         }
         if error != "" {
-            transaction(db,true,|mut t: Tx| -> () { fail_local_start(t,job.id,error,false)? })?
+            let turn_usage = complete_active_codex_turn_token_usage(mut usage)
+            transaction(db,true,|mut t: Tx| -> () { fail_local_start_with_usage(t,job.id,error,false,turn_usage)? })?
         }
-        sync_main_turn(db,job.thread)?
+        sync_turn_after_work(db,job.thread)?
     }
 }

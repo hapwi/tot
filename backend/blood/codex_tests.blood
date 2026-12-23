@@ -101,7 +101,8 @@ test "Codex transport matches native identities and preserves interleaved notifi
                     WHERE a.status='running' AND n.status='running' AND a.payload_json->>'nativeThreadId'='native/exact'"#,[],"")? == "turn/1"
                 assert wire.pending.len() == 1
                 assert attr(wire.pending[0].get("params") ?? std.json.Value.Null,"delta") == "🩸"
-                assert codex_stream(db,plan,result,mut child,mut wire,deadline)? == "completed"
+                let usage = make_codex_turn_token_usage_state()
+                assert codex_stream(db,plan,result,mut child,mut wire,deadline,mut usage)? == "completed"
                 replay_thread(db,"t/1")?
                 assert first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
                     JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)

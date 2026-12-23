@@ -295,6 +295,7 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
             save_setting(host,"project-job-title:$key",scalar(host,"SELECT json_quote(substr(replace(?,char(10),' '),1,112))",send.text,"")?)?
         }
     }
+    sync_run_usage(host,tx,thread)?
     // An earlier reply in the same run does not confirm a new steer.
     let receipt = first(tx,r#"SELECT json_patch(json_remove(?1,'$.at'),json_object(
         'delivered',json(CASE WHEN e.status IN ('failed','cancelled') THEN 'false' ELSE 'true' END),
