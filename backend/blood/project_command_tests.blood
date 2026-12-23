@@ -1,0 +1,52 @@
+namespace tot
+
+test "project dispatch survives reopen, conflicts, rollback and replay" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("projects", |dir: str| -> () {
+            let file = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let create = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"a","projectId":"p","title":"One","workspaceRoot":"/one"}"#)?
+            let now = "2026-01-01T00:00:00.000Z"
+            let first_db = SQLite.open(file)
+            assert first_db != 0
+            init_execution(first_db)?
+            assert dispatch_project(first_db,create,"one",now)?.sequence == 1
+            assert SQLite.close(first_db) == 0
+
+            let db = SQLite.open(file)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            assert dispatch_project(db,create,"again",now)?.status == "accepted"
+            let reused = std.json.decode<std.json.Value>(r#"{"type":"project.delete","commandId":"a","projectId":"p"}"#)?
+            let failure: Option<Receipt> = try dispatch_project(db,reused,"again",now)
+            assert failure.is_none()
+            let clash = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"b","projectId":"q","title":"Two","workspaceRoot":"/one"}"#)?
+            let denied = dispatch_project(db,clash,"two",now)?
+            assert denied.status == "rejected" && denied.sequence == 1
+            assert attr(std.json.decode<std.json.Value>(denied.error ?? "")?,"conflictingProjectId") == "p"
+            let update = std.json.decode<std.json.Value>(r#"{"type":"project.meta.update","commandId":"c","projectId":"p","autoPull":true,"faviconPath":"icon","projectIcon":{"kind":"monogram","text":"🇺🇸A"}} "#)?
+            run_sql(tx,"CREATE TRIGGER reject_update BEFORE UPDATE ON projection_projects BEGIN SELECT RAISE(ABORT,'test'); END",[])?
+            let failure: Option<Receipt> = try dispatch_project(db,update,"three",now)
+            assert failure.is_none()
+            assert read_receipt(tx,"c")?.is_none() && read_events(tx,EventFilter {})?.len() == 1
+            run_sql(tx,"DROP TRIGGER reject_update",[])?
+            assert dispatch_project(db,update,"three",now)?.sequence == 2
+            let clear = std.json.decode<std.json.Value>(r#"{"type":"project.meta.update","commandId":"d","projectId":"p","faviconPath":null}"#)?
+            assert dispatch_project(db,clear,"four",now)?.sequence == 3
+            let bad = std.json.decode<std.json.Value>(r#"{"type":"project.meta.update","commandId":"e","projectId":"p","scripts":[{"id":"UPPER"}]}"#)?
+            assert dispatch_project(db,bad,"five",now)?.status == "rejected"
+            let remove = std.json.decode<std.json.Value>(r#"{"type":"project.delete","commandId":"f","projectId":"p"}"#)?
+            assert dispatch_project(db,remove,"six",now)?.sequence == 4
+            assert dispatch_project(db,clash,"retry",now)?.error == denied.error
+            let replacement = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"g","projectId":"q","title":"Two","workspaceRoot":"/one"}"#)?
+            assert dispatch_project(db,replacement,"seven",now)?.sequence == 5
+            let query = "SELECT title FROM projection_projects WHERE project_id='p' AND auto_pull=1 AND favicon_path IS NULL AND project_icon_json->>'text'='🇺🇸A' AND deleted_at IS NOT NULL"
+            assert first(tx,query,[],"")? == "One"
+            rebuild_projects(db)?
+            assert first(tx,query,[],"")? == "One"
+            assert first(tx,"SELECT project_id FROM projection_projects WHERE deleted_at IS NULL",[],"")? == "q"
+            assert read_events(tx,EventFilter {})?.len() == 5
+        })?
+    }
+}

@@ -80,7 +80,7 @@ fn append_event(tx: Tx, event: Event) -> i64 needs { SQLite } fails { DbError } 
 
 struct EventFilter {
     after: i64 = 0, through: i64 = 9007199254740991, limit: i64 = 100,
-    threads_only: bool = false, stream: str = "", command: str = "", event_type: str = ""
+    threads_only: bool = false, projects_only: bool = false, stream: str = "", command: str = "", event_type: str = ""
 }
 
 @derive(std.Json)
@@ -101,7 +101,8 @@ fn read_events(tx: Tx, filter: EventFilter) -> Vec<StoredEvent> needs { SQLite }
     let query = projection.clone()
     if filter.command != "" { query.push("INDEXED BY idx_orch_events_command_id ") }
     query.push("WHERE sequence>?1 AND sequence<=?2 AND ")
-    if filter.threads_only { query.push("aggregate_kind='thread' AND application_event_version=2") }
+    if filter.projects_only { query.push("aggregate_kind='project'") }
+    else if filter.threads_only { query.push("aggregate_kind='thread' AND application_event_version=2") }
     else { query.push("(aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2))") }
     let args: Vec<str> = Vec.new()
     args.push("${filter.after}")
