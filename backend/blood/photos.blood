@@ -2,7 +2,7 @@ namespace tot
 
 // The bytes and the message claim share the execution transaction. Host
 // receipts can be rebuilt after a crash without making an attachment reusable.
-priv fn image_type(bytes: [u8], mime: str) -> bool {
+fn image_type(bytes: [u8], mime: str) -> bool {
     if bytes.len < 3 { return false }
     let head = std.enc.hex_str(bytes[0..std.num.min(bytes.len,12)])
     match mime {
@@ -14,9 +14,19 @@ priv fn image_type(bytes: [u8], mime: str) -> bool {
     }
 }
 
+fn wav_bytes(bytes: [u8]) -> bool {
+    bytes.len > 44 && std.enc.hex_str(bytes[0..4]) == "52494646" && std.enc.hex_str(bytes[8..12]) == "57415645"
+}
+
 fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let device = chat_device(host,req)?
+    if req.route_id() == 39 {
+        let archived = statement(host,r#"SELECT preview->>'mimeType',data,preview->>'type',preview->>'name',typeof(data)
+            FROM tot_visible_photos WHERE id=? LIMIT 1"#,[query_arg(req,"id","")])?
+        defer { let _ = SQLite.finish(archived) }
+        if next_row(archived)? { return attachment_response(req,archived)? }
+    }
     transaction(execution,req.route_id()!=39,|mut tx: Tx| -> http.Response {
         let session = chat_owner(host,tx)?
         if session == "" { return denied(409,"Reconnect to the original Tot Chat session.") }
@@ -31,8 +41,7 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
                 return denied(413,"Choose an image up to 10 MiB or a file up to 50 MiB.")
             }
             if image && !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
-            if mime == "audio/wav" && (size <= 44 || std.enc.hex_str(bytes[0..4]) != "52494646" ||
-                std.enc.hex_str(bytes[8..12]) != "57415645") { return denied(415,"Invalid WAV recording.") }
+            if mime == "audio/wav" && !wav_bytes(bytes) { return denied(415,"Invalid WAV recording.") }
             let name = ""
             let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {
                 return denied(400,"Invalid file name.")
@@ -71,24 +80,11 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
             return http.Response.json(200,Done { ok: true })
         }
         let id = query_arg(req,"id","")
-        let stmt = statement(tx,r#"SELECT meta->>'mimeType',data,typeof(data),meta->>'name' FROM tot_photos WHERE id=? AND
+        let stmt = statement(tx,r#"SELECT meta->>'mimeType',data,meta->>'type',meta->>'name',typeof(data) FROM tot_photos WHERE id=? AND
             (message_id IS NOT NULL OR (owner=? AND uploaded>unixepoch()-82800))"#,[id,owner])?
         defer { let _ = SQLite.finish(stmt) }
         if !next_row(stmt)? { return http.Response.status(404) }
-        if req.header("X-Tot-Document-Preview") == .Some("1") { return denied(404,"Preview unavailable.") }
-        let mime = column(stmt,0)?
-        if column(stmt,2)? == "blob" {
-            if !upload_mime(mime) || mime.starts_with("image/") { fail DbError { code: 11 } }
-            let filename = provider_component(column(stmt,3)?)
-            let file = file_bytes(stmt,1)?
-            return http.Response.bytes(200,move file).with_content_type(mime)
-                .with_header("Content-Disposition","attachment; filename*=UTF-8''$filename")
-                .with_header("Content-Security-Policy","default-src 'none'; sandbox")
-                .with_header("X-Content-Type-Options","nosniff")
-        }
-        let .Ok(bytes) = try std.enc.base64_decode_vec(std.bytes.of_str(column(stmt,1)?),.Standard) else { fail DbError { code: 11 } }
-        if !image_type(bytes.view_of(),mime) { fail DbError { code: 11 } }
-        http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+        attachment_response(req,stmt)?
     })?
 }
 
@@ -116,7 +112,7 @@ fn claim_photos(tx: Tx, ids: str, thread: str, message: str) needs { SQLite } fa
     if scalar(tx,"SELECT changes()=json_array_length(?)",ids,"")? != "1" { fail DbError { code: 19 } }
 }
 
-priv fn upload_mime(mime: str) -> bool {
+fn upload_mime(mime: str) -> bool {
     if mime.len < 3 || mime.len > 127 || mime.starts_with("/") || mime.ends_with("/") { return false }
     let slash = false
     for c in std.bytes.of_str(mime) {
@@ -134,4 +130,26 @@ fn file_bytes(stmt: u64, index: i32) -> Vec<u8> needs { SQLite } fails { DbError
     let bytes = Vec.filled<u8>(size.to_u64(),0u8)
     check_db(SQLite.copy(stmt,index,mut bytes))?
     bytes
+}
+
+priv fn attachment_response(req: http.Request, stmt: u64) -> http.Response needs { SQLite } fails { DbError } {
+    if req.header("X-Tot-Document-Preview") == .Some("1") { return denied(404,"Preview unavailable.") }
+    let mime = column(stmt,0)?
+    if column(stmt,2)? == "file" {
+        if !upload_mime(mime) || mime.starts_with("image/") { fail DbError { code: 11 } }
+        let filename = provider_component(column(stmt,3)?)
+        let file = file_bytes(stmt,1)?
+        return http.Response.bytes(200,move file).with_content_type(mime)
+            .with_header("Content-Disposition","attachment; filename*=UTF-8''$filename")
+            .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+            .with_header("X-Content-Type-Options","nosniff")
+    }
+    let bytes = if column(stmt,4)? == "blob" {
+        file_bytes(stmt,1)?
+    } else {
+        let .Ok(decoded) = try std.enc.base64_decode_vec(std.bytes.of_str(column(stmt,1)?),.Standard) else { fail DbError { code: 11 } }
+        decoded
+    }
+    if !image_type(bytes.view_of(),mime) { fail DbError { code: 11 } }
+    http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
 }

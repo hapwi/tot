@@ -1,0 +1,105 @@
+namespace tot
+
+// A historical upload grants read access only. It never enters the execution
+// database, the provider queue, or the pool of unclaimed drafts.
+fn init_photo_archive(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
+    provide { std.mem.Arena } {
+        check_db(SQLite.exec(db,std.ffi.CStr.from_str(r#"
+            CREATE TABLE IF NOT EXISTS tot_photo_archive(
+                id TEXT PRIMARY KEY, message_id TEXT NOT NULL, source TEXT NOT NULL,
+                preview TEXT NOT NULL, data BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS tot_photo_archive_message ON tot_photo_archive(message_id);
+            CREATE VIEW IF NOT EXISTS tot_visible_photos AS
+                SELECT a.id,a.message_id,a.preview,a.data,i.key AS position FROM tot_photo_archive a
+                JOIN messages m ON m.id=a.message_id AND m.role='user'
+                JOIN settings p ON p.key='photo:'||a.id AND p.value=a.source
+                JOIN settings s ON s.key='message-photos:'||a.message_id
+                JOIN json_each(s.value) i ON i.type='text' AND i.value=a.id;
+        "#)?))?
+    }
+}
+
+priv fn archived_extension(kind: str, mime: str) -> str {
+    if kind == "file" && !mime.starts_with("image/") && upload_mime(mime) {
+        return if mime == "audio/wav" { "wav" } else { "bin" }
+    }
+    if kind != "image" { return "" }
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "",
+    }
+}
+
+priv fn import_photo(tx: Tx, id: str, message: str, source: str) -> bool
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let .Ok(uuid) = try std.Uuid.parse(id) else { return false }
+    if uuid.text() != id { return false }
+    let preview = first(tx,r#"SELECT json_patch(json_object('id',?1,'type',coalesce(?3->>'type','image'),
+        'name',?3->>'name','mimeType',?3->>'mimeType','sizeBytes',?3->>'sizeBytes','url','/api/photo?id='||?1),
+        CASE WHEN json_type(?3,'$.imageDimensions.width')='integer' AND json_type(?3,'$.imageDimensions.height')='integer'
+          AND ?3->>'$.imageDimensions.width' BETWEEN 1 AND 64000000 AND ?3->>'$.imageDimensions.height' BETWEEN 1 AND 64000000
+          THEN json_object('imageDimensions',json_object('width',?3->>'$.imageDimensions.width','height',?3->>'$.imageDimensions.height'))
+          ELSE '{}' END)
+        WHERE ?3->>'id'=?1 AND ?3->>'claimed'=?2 AND json_type(?3,'$.name')='text'
+          AND json_type(?3,'$.sizeBytes')='integer' AND ?3->>'sizeBytes' BETWEEN 1 AND 52428800"#,
+        [id.clone(),message.clone(),source.clone()],"")?
+    if preview == "" { return false }
+    let record = std.json.decode<std.json.Value>(preview)?
+    let mime = attr(record,"mimeType")
+    let ext = archived_extension(attr(record,"type"),mime)
+    if ext == "" { return false }
+    let filename = "$id.$ext"
+    let path = scalar(tx,"SELECT ?->>'path'",source,"")?
+    // Old absolute paths may name a different machine. Only the canonical
+    // UUID basename in the copied photos directory is ever opened.
+    if path != filename && !(path.starts_with("/") && path.ends_with("/$filename")) { return false }
+    let size = std.num.parse_u64(scalar(tx,"SELECT ?->>'sizeBytes'",preview,"")?) ?? 0u64
+    if size == 0 || (mime.starts_with("image/") && size > 10485760) { return false }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("photos/$filename",size) else { return false }
+    if bytes.len() != size || (mime.starts_with("image/") && !image_type(bytes.view_of(),mime)) ||
+        (mime == "audio/wav" && !wav_bytes(bytes.view_of())) { return false }
+    let insert = prepare(tx,"INSERT INTO tot_photo_archive(id,message_id,source,preview,data) VALUES(?,?,?,?,?)")?
+    defer { let _ = SQLite.finish(insert) }
+    check_db(SQLite.bind(insert,1,std.bytes.of_str(id)))?
+    check_db(SQLite.bind(insert,2,std.bytes.of_str(message)))?
+    check_db(SQLite.bind(insert,3,std.bytes.of_str(source)))?
+    check_db(SQLite.bind(insert,4,std.bytes.of_str(preview)))?
+    check_db(SQLite.bind_blob(insert,5,bytes.view_of()))?
+    if next_row(insert)? { fail DbError { code: 19 } }
+    true
+}
+
+priv struct ArchiveResult { added: u64, retained: u64, skipped: u64 }
+
+fn import_photos(db: u64) -> u8 needs { SQLite, std.sys.Fs, std.sys.Stdio }
+    fails { DbError, std.json.Bad, std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.lstat("photos")?.kind != .Dir { fail DbError { code: 14 } }
+    let result = transaction(db,true,|mut tx: Tx| -> ArchiveResult {
+        init_photo_archive(tx.db)?
+        let added = 0u64
+        let retained = 0u64
+        let skipped = 0u64
+        let rows = statement(tx,r#"SELECT i.value,m.id,coalesce(p.value,'null')
+            FROM settings s JOIN messages m ON s.key='message-photos:'||m.id AND m.role='user'
+            JOIN json_each(s.value) i LEFT JOIN settings p ON p.key='photo:'||i.value
+            WHERE s.key GLOB 'message-photos:*' AND json_type(s.value)='array' AND i.type='text'"#,[])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let id = column(rows,0)?
+            let message = column(rows,1)?
+            let source = column(rows,2)?
+            let prior = first(tx,"SELECT message_id=?2 AND source=?3 FROM tot_photo_archive WHERE id=?1",
+                [id.clone(),message.clone(),source.clone()],"")?
+            if prior == "1" { retained += 1 }
+            else if prior == "" && import_photo(tx,id,message,source)? { added += 1 }
+            else { skipped += 1 }
+        }
+        ArchiveResult { added, retained, skipped }
+    })?
+    std.sys.Stdio.write_out("imported=${result.added} retained=${result.retained} skipped=${result.skipped}\n")?
+    if result.skipped == 0 { 0u8 } else { 2u8 }
+}

@@ -29,7 +29,12 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
     transaction(execution,write,|mut tx: Tx| -> http.Response {
         let session = chat_owner(host,tx)?
         if session == "" {
-            if !write && !marked(host,"chat-current-session")? { return chat_page(host,req,"")? }
+            // A restored host with no native chat origin can serve its saved
+            // transcript without interpreting an external run as local work.
+            if !write && (!marked(host,"chat-current-session")? ||
+                first(tx,"SELECT 1 FROM tot_chat_origin LIMIT 1",[],"")? == "") {
+                return chat_page(host,req,"")?
+            }
             return denied(409,"Reconnect to the original Tot Chat session.")
         }
         let record = std.json.decode<std.json.Value>(session)?

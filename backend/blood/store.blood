@@ -41,6 +41,7 @@ fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
         provide { std.mem.Arena } {
             check_db(SQLite.exec(tx.db, std.ffi.CStr.from_str(SCHEMA)?))?
         }
+        init_photo_archive(tx.db)?
         if first(tx, "SELECT name FROM pragma_table_info('knowledge') WHERE name='details'", [], "")? == "" {
             check_db(SQLite.exec(tx.db, c"ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"))?
         }

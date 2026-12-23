@@ -35,6 +35,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Replies | Main message and persona conversation references | Blood accepts Rune’s native reply IDs, verifies completed assistant responses and stores a bounded quote for local Codex turns and follow-ups. |
 | Active chat follow-ups | Automatic steering and queue fallback | Previously all follow-ups queued. Main and project chat now send eligible text to the active Codex turn, preserving independent receipts and one primary reply. |
 | POST /api/message and GET /api/messages | Main coordinator intake, work and transcript | Native plain text turns, queued follow-ups, work receipts, tracked sends and cursor paging on a fresh local Codex session |
+| Restored main chat uploads | A copied host database alone left file-backed messages without previews in Blood. | Three valid attachments from a TypeScript Store backup retained their original IDs and order. Six downloads across two launches matched the source bytes after the photos directory moved away. |
 | Rune files and recordings | Blood previously accepted images only. | A 52,428,800-byte file downloaded unchanged. One more byte returned 413. A binary file and a 46-byte WAV reached the offline Codex child together once across two identical submissions. |
 | Rune image uploads | The host accepts prepared images and files. Blood previously rejected all chat attachments. | An offline 10-byte PNG signature fixture round-tripped byte for byte. Two identical main requests produced one provider start. A queued project image retained its preview before and after delivery. |
 | POST /api/project-chat/message | Project bot conversation and handoff | Previously unavailable in Blood. Direct local text, ordered follow-ups, durable receipts and transcript reads now work for an existing native session. |
@@ -57,6 +58,7 @@ Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and 
 cd backend/blood
 blood build --release -o ./tot
 node compare.mjs ./tot
+node compare-photos.mjs ./tot
 blood test --release -k "event store"
 blood test --release -k "project dispatch"
 blood test --release -k "thread dispatch"
@@ -119,7 +121,7 @@ A second project interruption held one queued input. A later input joined the sa
 
 Project chat currently requires an existing session and an explicitly enabled local Codex executable in approval-required mode. Provider launch checks the execution receipt against the native environment, project, thread, run, message and dispatch command. The sandbox is read-only. This path supplies project context without exposing gateway tools. Worker delegation, browser context and steering while a turn is still starting remain open. A missing predecessor returns 409 for retry.
 
-Rune can upload files, WAV recordings and prepared PNG, JPEG, WebP and GIF images through `/api/photos`, fetch it through `/api/photo` and discard an unsent draft through `/api/photo/discard`. Main chat accepts upload IDs and project chat uses `/api/project-chat/photo-message`. The local execution database stores images as base64 and other files as SQLite blobs and claims them in the dispatch transaction. The host mirrors ordered IDs under `message-photos:`. Drafts expire after 23 hours and the next upload removes expired drafts. The offline checks rejected duplicate IDs, changed retries, reuse, cross-device submission and deletion after acceptance. The fixture checks binary transport, not image decoding or live provider behavior. Existing file-backed uploads still need migration. Image dimensions, PDF previews and peak memory at the aggregate image limit remain open.
+Rune can upload files, WAV recordings and prepared PNG, JPEG, WebP and GIF images through `/api/photos`, fetch it through `/api/photo` and discard an unsent draft through `/api/photo/discard`. Main chat accepts upload IDs and project chat uses `/api/project-chat/photo-message`. The local execution database stores images as base64 and other files as SQLite blobs and claims them in the dispatch transaction. The host mirrors ordered IDs under `message-photos:`. Drafts expire after 23 hours and the next upload removes expired drafts. The offline checks rejected duplicate IDs, changed retries, reuse, cross-device submission and deletion after acceptance. The fixture checks binary transport, not image decoding or live provider behavior. Claimed main chat uploads can be imported from a disposable copy as described below. Image dimensions, PDF previews and peak memory at the aggregate image limit remain open.
 
 For regular files, Blood supplies an absolute path in the prompt. For WAV recordings, it checks the selected model in the cached catalog before acceptance and reads the provider model list again before starting the turn. It sends recordings as localAudio items. The offline test rejected malformed WAV bytes and left both drafts unclaimed when audio support was absent. It verified that the provider could read both files under server-generated names with mode 0600 in a 0700 directory. These copies persist for follow-up turns. Retention and cleanup still need integration. File downloads include the sanitized name, declared type, attachment disposition and sandbox headers.
 
@@ -134,6 +136,14 @@ Pause records which queued runs it put on hold. Resume releases just those runs 
 The Git fixture uses a fresh repository with no commits. The staged version stayed intact while the baseline recorded the working copy and the final snapshot recorded one added line and one new file alongside fixture output. The test read both refs using the existing scope hash format, verified the branch list stayed empty and replayed the checkpoint and file records. The transport check reclaims a lost capture lease and rejects its stale owner. Only locally marked captures are eligible. Sparse checkouts, Git import filtering, rollback and full Git driver parity remain open. A repository containing the host state directory is excluded from capture.
 
 Blood 0.0.19 lint currently reports unwired dispatch and recovery functions, catch-all error handling and a redundant clone. The release build and focused tests can pass while these warnings remain.
+
+### Importing saved chat uploads offline
+
+The development binary accepts `TOT_BLOOD_IMPORT_PHOTOS=1` in a directory containing a disposable SQLite backup named `tot-dev.sqlite` and its copied `photos/` directory. It takes the development lock, writes a read-only attachment archive into the backup and exits before opening the execution database or HTTP listener. The archive stores bytes and public preview metadata separately from the provider delivery queue. The original settings and stored environment, thread and run IDs stay unchanged. A normal development launch can read the restored transcript without taking ownership of its conversation.
+
+The importer checks both sides of the message claim and reads only canonical UUID filenames in the copy. It accepts moved absolute paths by matching their basename. It refuses symlinks, size mismatches and unsupported formats. Repeating the import retains matching records. Exit 0 indicates no skipped references. Exit 2 preserves valid imports and reports skipped references. A database failure rolls back the batch and exits 1. Removing or changing the original claim hides its preview and download.
+
+The offline comparison uses the TypeScript upload function and Store backup, exercises recovery of a missing file and forces an insert failure after one row. It checks rollback, retry, a stale claim and a symlink. The restored external session produced zero provider effects and zero new runs. Unsent drafts, project and group history, assistant-generated media and provider session handoff still need their own migration paths.
 
 ## Remaining migration
 

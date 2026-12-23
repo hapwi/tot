@@ -149,10 +149,13 @@ pub fn main() -> u8 {
             let lock = std.sys.Fs.open("tot-dev.execution.lock",.ReadWriteCreateNoFollow)?
             defer { std.sys.Fs.close(move lock) ?? () }
             std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+            let archive = std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS") ?? ""
+            if archive != "" && (archive != "1" || std.sys.Fs.lstat("tot-dev.sqlite")?.kind != .File) { return 1u8 }
             let db = SQLite.open(c"tot-dev.sqlite")
             if db == 0 { return 1u8 }
             defer { let _ = SQLite.close(db) }
             {
+                if archive == "1" { return import_photos(db)? }
                 initialize(db)?
                 let execution = SQLite.open(c"tot-dev.execution.sqlite")
                 if execution == 0 { return 1u8 }
