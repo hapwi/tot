@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
@@ -17,7 +18,7 @@ client = build_opener(ProxyHandler({}))
 
 
 @contextmanager
-def launch(data, cwd=stage, reject=False):
+def launch(data, cwd=stage, reject=False, controlled=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -25,8 +26,14 @@ def launch(data, cwd=stage, reject=False):
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), TOT_HOST_RELEASE="1",
                TOT_APP_SERVICE_LEASE="1", TOT_DATA_DIR=str(data), TOT_PORT=str(port),
                TOT_BLOOD_CODEX=str(root / "codex"))
-    with subprocess.Popen([stage / "bin/tot-host"], cwd=cwd, env=env,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+    if controlled:
+        env["TOT_NATIVE_QUIT"] = "1"
+    parent, peer = socket.socketpair()
+    parent.settimeout(5)
+    with parent, peer, subprocess.Popen([stage / "bin/tot-host"], cwd=cwd, env=env,
+                                        stdin=peer if controlled else subprocess.PIPE,
+                                        stdout=subprocess.PIPE) as child:
+        peer.close()
         try:
             if reject:
                 assert child.wait(timeout=5) != 0 and not child.stdout.read()
@@ -34,8 +41,9 @@ def launch(data, cwd=stage, reject=False):
                 return
             assert select.select([child.stdout], [], [], 5)[0]
             assert child.stdout.readline().decode().strip() == origin
-            child.stdin.write(b"alive\n")
-            child.stdin.flush()
+            if not controlled:
+                child.stdin.write(b"alive\n")
+                child.stdin.flush()
 
             def call(path, body=None):
                 req = Request(origin + "/api/" + path,
@@ -44,9 +52,12 @@ def launch(data, cwd=stage, reject=False):
                 with client.open(req, timeout=5) as response:
                     return json.load(response)
 
-            yield call
-            assert child.poll() is None
-            child.stdin.close()
+            if controlled:
+                yield call, parent
+            else:
+                yield call
+                assert child.poll() is None
+                child.stdin.close()
             assert child.wait(timeout=5) == 0
         finally:
             if child.poll() is None:
@@ -88,10 +99,65 @@ with tempfile.TemporaryDirectory(prefix="tot-native-") as folder:
         assert call("chat/setup", {})["installed"] == setup["installed"]
         assert selection() == saved
         assert call("machines?identity=1") == info
+    execution = data / "tot-dev.execution.sqlite"
+    with launch(data, controlled=True) as (call, lease):
+        query = f"quit {info['instanceId']}\n".encode()
+
+        def refused():
+            lease.sendall(query)
+            assert lease.recv(1) == b"N"
+            assert call("machines?identity=1") == info
+
+        workspace = data / "tot-dev.execution/workspace"
+        call("message", {"id": "request-00000001", "text": "model-held"})
+        deadline = time.monotonic() + 6
+        while not (workspace / "deliveries").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.03)
+        refused()
+        (workspace / "release-model-held").touch()
+        with sqlite3.connect(data / "tot-dev.sqlite") as host:
+            deadline = time.monotonic() + 6
+            while host.execute("SELECT status FROM work WHERE id='request-00000001'").fetchone() != ("completed",):
+                assert time.monotonic() < deadline
+                time.sleep(0.03)
+        assert (workspace / "deliveries").read_text().splitlines() == ["model-held"]
+        with sqlite3.connect(execution) as db:
+            runs = "orchestration_v2_projection_runs"
+            db.execute(f"""INSERT INTO {runs}(run_id,thread_id,ordinal,provider,provider_instance_id,
+                       status,requested_at,payload_json) VALUES('held','test',1,'codex','codex',
+                       'queued','now','{{"queueHeld":true}}')""")
+            db.commit()
+            refused()
+            db.execute(f"UPDATE {runs} SET status='running' WHERE run_id='held'")
+            db.commit()
+            refused()
+            db.execute(f"UPDATE {runs} SET status='completed' WHERE run_id='held'")
+            db.execute("""INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,
+                       request_id,schema_hash,questions,title,created_at,status)
+                       VALUES('key',?,'test','held','req','hash','[]','Decision','now','pending')""",
+                       (info["chatEnvironmentId"],))
+            db.commit()
+            refused()
+            db.execute("UPDATE tot_pending_inputs SET status='answered' WHERE key='key'")
+            db.commit()
+        lease.sendall(query)
+        assert lease.recv(1) == b"Y"
+        lease.sendall(b"X")
+        assert lease.recv(1) == b"N"
+        assert call("machines?identity=1") == info
+        lease.sendall(query)
+        assert lease.recv(1) == b"Y"
+        lease.sendall(b"C")
+        assert lease.recv(1) == b"D"
+    with launch(data) as call:
+        assert call("machines?identity=1") == info
+        with sqlite3.connect(execution) as db:
+            assert not db.execute("SELECT * FROM tot_quit_guard").fetchall()
     (data / "tot-dev.execution.sqlite").rename(data / "held")
     with launch(data, reject=True):
         assert not (data / "tot-dev.execution.sqlite").exists()
     (data / "tot-dev.execution.sqlite").touch()
     with launch(data, reject=True):
         assert (data / "tot-dev.execution.sqlite").stat().st_size == 0
-    print("Native release identity, state isolation, provider selection, lease and reopen passed")
+    print("Native release identity, state isolation, provider selection, busy refusal, idle quit and reopen passed")

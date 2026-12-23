@@ -283,13 +283,14 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, SQLite, ServiceProcess } {
+    provide { std.sys.Host, SQLite, ServiceProcess, std.os.Libc } {
         try {
             let .Some(release) = host_release() else {
                 std.sys.Stdio.eprintln("Invalid Tot host release metadata.")
                 return 1u8
             }
             let packaged = std.sys.Env.var("TOT_HOST_RELEASE")==.Some("1")
+            let controlled = packaged && std.sys.Env.var("TOT_NATIVE_QUIT")==.Some("1")
             let leased = std.sys.Env.var("TOT_APP_SERVICE_LEASE")==.Some("1")
             let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
             let requested = std.num.parse_u16(std.sys.Env.var(if packaged { "TOT_PORT" } else { "TOT_BLOOD_PORT" }) ?? "0")?
@@ -351,12 +352,12 @@ pub fn main() -> u8 {
                 provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
-                        serve_live(listener,options,db,execution,port,instance,leased)?
+                        serve_live(listener,options,db,execution,port,instance,leased,controlled)?
                     } else {
                         let home = std.sys.Env.var("HOME") ?? ""
                         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
                         let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
-                        provide { std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+                        provide { std.tasks.PoolTasks, pty.PtySys } {
                             scope {
                                 let term0 = fork { serve_terminals(environment,"term0",home,path,shell) }
                                 defer std.tasks.Task.cancel(move term0)
@@ -374,7 +375,7 @@ pub fn main() -> u8 {
                                 defer std.tasks.Task.cancel(move isolated)
                                 let second = fork { serve_provider_jobs(executable,environment,"isolated") }
                                 defer std.tasks.Task.cancel(move second)
-                                serve_live(listener,options,db,execution,port,instance,leased)?
+                                serve_live(listener,options,db,execution,port,instance,leased,controlled)?
                             }
                         }
                     }

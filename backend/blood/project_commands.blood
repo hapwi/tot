@@ -6,6 +6,8 @@ fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     init_events(db)?
     check_db(SQLite.exec(db,c"CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)"))?
     transaction(db,true,|mut tx: Tx| -> () {
+        run_sql(tx,"CREATE TABLE IF NOT EXISTS tot_quit_guard(stopping INTEGER PRIMARY KEY)",[])?
+        run_sql(tx,"DELETE FROM tot_quit_guard",[])?
         let migrate = first(tx,"SELECT 1 FROM sqlite_schema WHERE name='orchestration_v2_projection_provider_session_bindings'",[],"")? == ""
         provide { std.mem.Arena } {
             check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?

@@ -354,10 +354,8 @@ pub fn quit_when_idle(instance: &str) -> Result<(), String> {
             Err(supervisor::RequestError::NotRunning),
         ))
     {
-        let bundle = bundled_host()
-            .ok_or("Tot couldn’t verify that the host is idle without its bundled host files.")?;
         session.request(Operation::PrepareQuit {
-            bundle,
+            bundle: bundled_host(),
             instance: instance.into(),
         })?;
     }

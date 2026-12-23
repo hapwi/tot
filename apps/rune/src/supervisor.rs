@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -136,12 +137,16 @@ impl std::fmt::Display for ListenError {
     }
 }
 
+enum Lease {
+    Pipe { _writer: ChildStdin },
+    Native(UnixStream),
+}
+
 struct Entry {
     pid: u32,
     stopping: Option<Instant>,
     started: Instant,
-    lease: Option<ChildStdin>,
-    native_host: bool,
+    lease: Option<Lease>,
 }
 #[derive(Default)]
 struct State {
@@ -239,6 +244,47 @@ impl Supervisor {
     #[cfg(test)]
     pub fn start(&self, unit: &str) -> Result<(), String> {
         start(&self.inner, unit)
+    }
+
+    // Owner-only operation. Never accept shutdown authorization through
+    // the shared supervisor request socket or the loopback HTTP listener.
+    pub fn prepare_native_quit(&self, instance: &str) -> Option<Result<(), String>> {
+        let mut state = self.inner.state.lock().unwrap();
+        let unit = "tot-local.service";
+        let Some(entry) = state.running.get_mut(unit) else {
+            return spec(&self.inner.directory, unit)
+                .is_ok_and(|spec| spec.native_host(unit))
+                .then(|| Err("The native Tot host is unavailable. Try again when it is ready.".into()));
+        };
+        let Some(Lease::Native(socket)) = &mut entry.lease else {
+            return None;
+        };
+        let mut check = || -> std::io::Result<bool> {
+            if instance.is_empty() || instance.len() > 100 || instance.contains(['\r', '\n']) {
+                return Ok(false);
+            }
+            socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(1)))?;
+            writeln!(socket, "quit {instance}")?;
+            let mut reply = [0u8; 1];
+            socket.read_exact(&mut reply)?;
+            if reply != *b"Y" {
+                return Ok(false);
+            }
+            socket.write_all(b"C")?;
+            socket.read_exact(&mut reply)?;
+            Ok(reply == *b"D")
+        };
+        Some(match check() {
+            Ok(true) => {
+                // Keep a pending start from replacing the host before the
+                // session owner releases the supervisor.
+                state.closed = true;
+                Ok(())
+            }
+            Ok(false) => Err("Tot couldn’t confirm the selected host is idle. Finish active work and try again.".into()),
+            Err(_) => Err("Tot couldn’t verify native host shutdown.".into()),
+        })
     }
 
     /// Stops the listed units in order, then any others, and releases the socket.
@@ -352,7 +398,16 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
     }
     let log = open_log(&inner.directory, unit)?;
     let errors = log.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    let lease = if spec.native_host(unit) {
+        let (parent, child) = UnixStream::pair().map_err(|e| e.to_string())?;
+        command.stdin(Stdio::from(OwnedFd::from(child)));
+        Some(Lease::Native(parent))
+    } else {
+        command.stdin(Stdio::piped());
+        None
+    };
+    command
         .arg("-c")
         .arg("umask 077; exec \"$0\" \"$@\"")
         .args(&spec.args)
@@ -361,9 +416,12 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
         .envs(&spec.environment)
         .env("TOT_APP_SERVICE_LEASE", "1")
         .process_group(0)
-        .stdin(Stdio::piped())
         .stdout(log)
-        .stderr(errors)
+        .stderr(errors);
+    if lease.is_some() {
+        command.env("TOT_NATIVE_QUIT", "1");
+    }
+    let mut child = command
         .spawn()
         .map_err(|_| format!("Could not start the Tot service {unit}."))?;
     let pid = child.id();
@@ -380,8 +438,7 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
             pid,
             stopping: None,
             started: Instant::now(),
-            lease: child.stdin.take(),
-            native_host: spec.native_host(unit),
+            lease: lease.or_else(|| child.stdin.take().map(|_writer| Lease::Pipe { _writer })),
         },
     );
     drop(state);
@@ -451,7 +508,7 @@ fn stop(inner: &Arc<Inner>, unit: &str) {
     if first {
         // Blood drains its reactor on EOF. Keep the existing deadline and
         // process-group fallback if a child cannot finish shutdown.
-        if entry.native_host {
+        if matches!(entry.lease, Some(Lease::Native(_))) {
             drop(entry.lease.take());
         } else {
             signal(pid, "TERM");
@@ -629,8 +686,6 @@ mod tests {
             write!(stream, "GET /api/machines?identity=1 HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nConnection: close\r\n\r\n").unwrap();
             let mut response = String::new();
             stream.read_to_string(&mut response).unwrap();
-            request(&dir, "stop", unit).unwrap();
-            assert!(!dir.join("tot-local.service.pid").exists());
             assert!(response.starts_with("HTTP/1.1 200 "));
             let (_, body) = response.split_once("\r\n\r\n").unwrap();
             let identity: Value = serde_json::from_str(body).unwrap();
@@ -640,8 +695,13 @@ mod tests {
                     .as_str()
                     .is_some_and(|s| !s.is_empty())
             );
+            assert!(supervisor.prepare_native_quit("wrong-instance").unwrap().is_err());
             if let Some(saved) = previous {
                 assert_eq!(identity, saved);
+                supervisor.prepare_native_quit(identity["instanceId"].as_str().unwrap()).unwrap().unwrap();
+            } else {
+                request(&dir, "stop", unit).unwrap();
+                assert!(!dir.join("tot-local.service.pid").exists());
             }
             previous = Some(identity);
         }
