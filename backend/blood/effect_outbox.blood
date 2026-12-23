@@ -207,6 +207,8 @@ fn claim_effect_tx(tx: Tx, worker: str, kind: str, now: str, lease_ms: i64, skip
         updated_at=?2,last_error=NULL WHERE effect_id=(
           SELECT c.effect_id FROM orchestration_v2_effect_outbox c
           WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
+            AND (?4!='provider-turn.start' OR (c.attempt_count=0 AND c.lease_owner IS NULL
+              AND c.lease_expires_at IS NULL AND c.completed_at IS NULL AND c.last_error IS NULL))
             AND (?7='' OR c.effect_id IN (SELECT value FROM json_each(?7)))
             AND (?6='false' OR EXISTS (SELECT 1 FROM (
                 SELECT effect_id,thread_id,run_id FROM tot_codex_starts WHERE ?4='provider-turn.start'
@@ -240,13 +242,107 @@ fn resolve_effect(tx: Tx, claim: EffectClaim, status: str, now: str, error: str,
         [status.clone(),now.clone(),"$delay_ms",error.clone(),claim.id.clone(),claim.worker.clone(),"${claim.attempt}"],"")? == claim.id
 }
 
+// Only a durably accepted local start that was provably never claimed may
+// survive a host restart. Any claimed, interrupted or uncertain start fails.
+fn preservable_local_start(tx: Tx, effect: str) -> bool needs { SQLite } fails { DbError } {
+    let target = scalar(tx,r#"SELECT json_array(s.thread_id,s.run_id)
+        FROM tot_codex_starts s
+        JOIN orchestration_v2_effect_outbox e ON e.effect_id=s.effect_id AND e.thread_id=s.thread_id
+        JOIN orchestration_command_receipts rec ON rec.command_id=e.command_id
+          AND rec.aggregate_kind='thread' AND rec.aggregate_id=s.thread_id
+          AND rec.command_type='message.dispatch' AND rec.status='accepted'
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id
+        JOIN projection_projects proj ON proj.project_id=t.project_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=s.thread_id AND r.run_id=s.run_id
+        JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=s.attempt_id
+          AND a.thread_id=s.thread_id AND a.run_id=s.run_id
+        JOIN orchestration_v2_projection_nodes n ON n.node_id=r.payload_json->>'rootNodeId'
+          AND n.node_id=a.root_node_id AND n.thread_id=s.thread_id AND n.run_id=s.run_id
+        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=s.thread_id
+          AND p.provider_thread_id=r.provider_thread_id
+        JOIN orchestration_v2_projection_checkpoint_scopes sc ON sc.scope_id=n.checkpoint_scope_id
+          AND sc.thread_id=s.thread_id AND sc.run_id=s.run_id AND sc.node_id=n.node_id
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=s.thread_id
+          AND m.run_id=s.run_id AND m.node_id=n.node_id AND m.message_id=r.payload_json->>'userMessageId'
+        JOIN orchestration_v2_projection_turn_items ui ON ui.thread_id=s.thread_id
+          AND ui.run_id=s.run_id AND ui.node_id=n.node_id AND ui.type='user_message'
+        WHERE s.effect_id=?1
+          AND e.effect_type='provider-turn.start' AND e.payload_json->>'runId'=s.run_id
+          AND e.status='pending' AND e.attempt_count=0
+          AND e.lease_owner IS NULL AND e.lease_expires_at IS NULL
+          AND e.completed_at IS NULL AND e.last_error IS NULL
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND t.thread_id NOT GLOB 'tot-persona:*' AND t.thread_id NOT GLOB 'tot-voice-call:*'
+          AND proj.deleted_at IS NULL
+          AND r.status='starting' AND r.payload_json->>'activeAttemptId'=s.attempt_id
+          AND r.payload_json->>'startedAt' IS NULL AND r.completed_at IS NULL
+          AND r.payload_json->>'checkpointId' IS NULL
+          AND r.provider_thread_id=t.active_provider_thread_id
+          AND r.provider_instance_id=t.provider_instance_id
+          AND a.status='pending' AND a.provider_thread_id=r.provider_thread_id
+          AND a.provider_instance_id=r.provider_instance_id
+          AND a.provider_turn_id IS NULL AND a.payload_json->>'startedAt' IS NULL
+          AND a.payload_json->>'completedAt' IS NULL AND a.payload_json->>'nativeThreadId' IS NULL
+          AND n.status='pending' AND n.provider_turn_id IS NULL
+          AND n.started_at IS NULL AND n.completed_at IS NULL
+          AND p.provider_instance_id=r.provider_instance_id AND p.driver='codex'
+          AND p.owner_node_id IS NULL AND p.status IN ('not_loaded','idle')
+          AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'='codex'
+            AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
+            AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
+          AND length(sc.payload_json->>'cwd')>0
+          AND sc.payload_json->>'cwd'=coalesce(t.payload_json->>'worktreePath',proj.workspace_root)
+          AND m.role='user' AND m.streaming=0
+          AND ui.payload_json->>'inputIntent'='turn_start'
+          AND ui.payload_json->>'messageId'=m.message_id AND ui.ordinal/1000000>=1
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns v
+            WHERE v.thread_id=s.thread_id AND (v.run_attempt_id=s.attempt_id OR v.node_id=n.node_id))
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages am
+            WHERE am.thread_id=s.thread_id AND am.run_id=s.run_id AND am.role!='user')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_nodes cn
+            WHERE cn.thread_id=s.thread_id AND cn.run_id=s.run_id AND cn.node_id!=n.node_id)
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items ti
+            WHERE ti.thread_id=s.thread_id AND ti.run_id=s.run_id
+              AND ti.type IN ('run_interrupt_request','run_interrupt_result'))
+          AND NOT EXISTS (SELECT 1 FROM tot_pending_inputs pi WHERE pi.run_id=s.run_id)
+          AND NOT EXISTS (SELECT 1 FROM tot_local_captures cap WHERE cap.run_id=s.run_id)
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox o
+            WHERE o.thread_id=s.thread_id AND o.effect_id!=e.effect_id
+              AND o.status IN ('pending','running') AND o.effect_type!='thread-title.generate'
+              AND (o.rowid<e.rowid OR o.status='running' OR o.payload_json->>'runId'=s.run_id))"#,effect,"")?
+    if target == "" { return false }
+    let thread = scalar(tx,"SELECT ?->>0",target,"")?
+    let run = scalar(tx,"SELECT ?->>1",target,"")?
+    let .Ok(cmd) = try interrupt_command(tx,thread,run) else { return false }
+    scalar(tx,"SELECT 1 FROM orchestration_command_receipts WHERE command_id=?",cmd,"")? == ""
+}
+
 // Caller must own the execution process and know that its predecessor exited.
 fn recover_effects(db: u64, now: str) needs { SQLite } fails { DbError } {
     transaction(db,true,|mut tx: Tx| -> () {
-        run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='cancelled',lease_owner=NULL,lease_expires_at=NULL,
-            completed_at=?1,updated_at=?1,last_error='Cancelled because the server process ended before the effect completed.'
-            WHERE status IN ('pending','running') AND effect_type IN ('provider-turn.start','provider-turn.interrupt',
-                'provider-turn.steer','provider-turn.restart','runtime-request.respond')"#,[now.clone()])?
+        let ids: Vec<str> = Vec.new()
+        let kinds: Vec<str> = Vec.new()
+        {
+            let rows = prepare(tx,r#"SELECT effect_id,effect_type FROM orchestration_v2_effect_outbox
+                WHERE status IN ('pending','running') AND effect_type IN ('provider-turn.start','provider-turn.interrupt',
+                    'provider-turn.steer','provider-turn.restart','runtime-request.respond') ORDER BY rowid"#)?
+            defer { let _ = SQLite.finish(rows) }
+            while next_row(rows)? {
+                ids.push(column(rows,0)?)
+                kinds.push(column(rows,1)?)
+            }
+        }
+        let i = 0u64
+        for id in ids {
+            let kind = kinds[i]
+            i += 1
+            if kind == "provider-turn.start" && preservable_local_start(tx,id)? { continue }
+            run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='cancelled',lease_owner=NULL,lease_expires_at=NULL,
+                completed_at=?1,updated_at=?1,last_error='Cancelled because the server process ended before the effect completed.'
+                WHERE effect_id=?2 AND status IN ('pending','running')"#,[now.clone(),id.clone()])?
+        }
         run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='pending',lease_owner=NULL,lease_expires_at=NULL,
             available_at=?1,updated_at=?1,last_error='Requeued after the previous server process ended.'
             WHERE status='running' AND effect_type IN ('provider-runtime.continue','provider-session.detach',

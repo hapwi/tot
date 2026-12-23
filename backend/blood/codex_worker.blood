@@ -21,8 +21,12 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
     let tx = Tx { db }
     if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") { let _ = authorized_codex_mode(db,claim,plan)? }
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
-    let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",
-        [plan.thread.clone(),plan.run.clone()],"")?
+    if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+    let scope = first(tx,r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
+          AND sc.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(),plan.run.clone(),plan.cwd.clone()],"")?
     if scope == "" { fail DbError { code: 19 } }
     let ordinal = std.text.parse_i64(scalar(tx,"SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message' AND payload_json->>'inputIntent'='turn_start'",plan.run,"")?) ?? 0i64
     if ordinal < 1 { fail DbError { code: 19 } }
@@ -99,10 +103,16 @@ fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbErro
             WHERE status='running' AND effect_type='checkpoint.capture' AND EXISTS (
                 SELECT 1 FROM tot_local_captures c WHERE c.effect_id=orchestration_v2_effect_outbox.effect_id
                 AND c.thread_id=orchestration_v2_effect_outbox.thread_id AND c.run_id=payload_json->>'runId')"#,[])?
-        loop {
-            let id = first(tx,"SELECT effect_id FROM tot_codex_starts LIMIT 1",[],"")?
-            if id == "" { break }
-            fail_local_start(tx,id,"The previous host stopped. The original message was not resent.",true)?
+        let starts: Vec<str> = Vec.new()
+        {
+            let rows = prepare(tx,"SELECT effect_id FROM tot_codex_starts ORDER BY rowid")?
+            defer { let _ = SQLite.finish(rows) }
+            while next_row(rows)? { starts.push(column(rows,0)?) }
+        }
+        for id in starts {
+            if !preservable_local_start(tx,id)? {
+                fail_local_start(tx,id,"The previous host stopped. The original message was not resent.",true)?
+            }
         }
     })?
 }

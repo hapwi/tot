@@ -48,8 +48,18 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
         LEFT JOIN tot_turn_guidance v ON v.message_id=d.message_id
         LEFT JOIN tot_chat_guidance g ON g.id=v.guidance_id
         WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
-          AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
-          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.active_provider_thread_id=p.provider_thread_id
+          AND e.attempt_count=1 AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
+          AND EXISTS (SELECT 1 FROM tot_codex_starts z WHERE z.effect_id=e.effect_id
+            AND z.thread_id=t.thread_id AND z.run_id=r.run_id AND z.attempt_id=a.attempt_id)
+          AND EXISTS (SELECT 1 FROM projection_projects proj WHERE proj.project_id=t.project_id
+            AND proj.deleted_at IS NULL AND coalesce(t.payload_json->>'worktreePath',proj.workspace_root)=s.payload_json->>'cwd')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items ti
+            WHERE ti.thread_id=t.thread_id AND ti.run_id=r.run_id
+              AND ti.type IN ('run_interrupt_request','run_interrupt_result'))
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND t.active_provider_thread_id=p.provider_thread_id
           AND t.provider_instance_id=p.provider_instance_id AND r.provider_instance_id=p.provider_instance_id
           AND p.driver='codex' AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
           AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'='codex'
@@ -240,7 +250,7 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         defer { let _ = SQLite.close(settings) }
         commit_direct_codex(settings,db,claim,plan,mode,native)?
     } else {
-        if (plan.mode=="auto-accept-edits" || plan.native!="") && !verify_delegation(tx,plan)? {
+        if !verify_delegation(tx,plan)? {
             fail CodexError { reason: "Worker access changed before turn start." }
         }
         commit_codex_running(db,claim,plan,native)?

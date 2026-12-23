@@ -292,8 +292,28 @@ priv fn mirror_delegation(host: Tx, env: str, thread: str, run: str, binding: st
 }
 
 fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if !is_folder(plan.cwd) { return false }
     let raw = scalar(tx,"SELECT binding FROM tot_delegations WHERE thread_id=?",plan.thread,"")?
-    if raw == "" { return plan.mode=="approval-required" }
+    if raw == "" {
+        if plan.mode != "approval-required" { return false }
+        let env = first(tx,"SELECT id FROM tot_environment",[],"")?
+        // Standalone in-memory protocol fixtures have no host. A persistent
+        // execution store must always have a matching local owner.
+        if env == "" {
+            return first(tx,"SELECT 1 FROM pragma_database_list WHERE name='main' AND file=''",[],"")?=="1"
+        }
+        if !(std.sys.Fs.exists("tot-dev.sqlite") ?? false) { return false }
+        let settings = SQLite.open(c"tot-dev.sqlite")
+        if settings == 0 { fail DbError { code: 14 } }
+        defer { let _ = SQLite.close(settings) }
+        check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+        return transaction(settings,false,|mut host: Tx| -> bool {
+            connected_environment(host)? == env &&
+                !marked(host,"stopped-run:${plan.run}")? &&
+                !marked(host,"closed-worker:$env:${plan.thread}")? &&
+                !marked(host,"dismissed-worker:$env:${plan.thread}")?
+        })?
+    }
     let entry = std.json.decode<std.json.Value>(raw)?
     let env = attr(entry,"environmentId")
     let project = attr(entry,"projectId")
@@ -317,7 +337,8 @@ fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.P
     check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     transaction(settings,true,|mut host: Tx| -> bool {
         if connected_environment(host)? != env || attr(entry,"threadId")!=thread ||
-           marked(host,"closed-worker:$env:$thread")? || marked(host,"stop:$origin")? { return false }
+           marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
+           marked(host,"stopped-run:${plan.run}")? || marked(host,"stop:$origin")? || held(host,origin)? { return false }
         if attr(entry,"route")=="worker" {
             let session = chat_owner(host,tx)?
             if session=="" || main_project_root(host,tx,project)?=="" || first(tx,r#"SELECT 1 FROM tot_chat_delivery m

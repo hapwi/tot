@@ -1,6 +1,6 @@
 namespace tot
 
-priv fn interrupt_command(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+fn interrupt_command(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
     if thread.starts_with("tot-project-bot:") { return "project-chat-interrupt:$run" }
     if thread.starts_with("tot-chat:") {
         let target = first(tx,"SELECT json_array(session_id,epoch,?) FROM tot_chat_origin WHERE thread_id=?",

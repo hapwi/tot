@@ -1991,3 +1991,129 @@ test "compiled main runtime changes preserve the native thread and restrict each
         })?
     }
 }
+
+priv fn submit_project_fixture(db: u64, project: str, thread: str, text: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.Malformed } {
+    let tx = Tx { db }
+    let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+    let create = first(tx,r#"SELECT json_object('type','thread.create','threadId',?1,'commandId','create-'||?1,
+        'projectId',?2,'title','Test','createdBy','user','creationSource','web','branch',NULL,'worktreePath',NULL,
+        'modelSelection',json_object('model','offline','instanceId','local'),'interactionMode','default',
+        'runtimeMode','approval-required')"#,[thread.clone(),project.clone()],"")?
+    let _ = dispatch_thread(db,std.json.decode<std.json.Value>(create)?,now)?
+    let message = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId','send-'||?1,
+        'messageId','m-'||?1,'text',?2,'attachments',json_array(),'createdBy','user','creationSource','web',
+        'dispatchMode',json_object('type','start_immediately'))"#,
+        [thread.clone(),text.clone()],"")?
+    let _ = start_turn(db,std.json.decode<std.json.Value>(message)?,AdapterTarget { driver: "codex", instance: "local", shared_session: true },now)?
+}
+
+test "compiled restart recovery delivers unclaimed local starts once and enforces gates" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-restart-recovery", |dir: str| -> () {
+            let missing = "$dir/removed-checkout"
+            private_dir(missing)?
+            private_dir("$missing/.git")?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let local = Tx { db: settings }
+            let status = "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?"
+            let outbox = "SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.start'"
+            {
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                assert read_origin(mut host)?.starts_with("http://127.0.0.1:")
+                let env = worker_environment(local,tx)?
+                let p1 = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
+                    'title','Project','workspaceRoot',?)"#,dir,"")?
+                let _ = dispatch_project(db,std.json.decode<std.json.Value>(p1)?,"project","2026-01-01T00:00:00.000Z")?
+                let p2 = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p2','projectId','p2',
+                    'title','Removed','workspaceRoot',?)"#,missing,"")?
+                let _ = dispatch_project(db,std.json.decode<std.json.Value>(p2)?,"project-2","2026-01-01T00:00:00.000Z")?
+                // Seed an external thread, run and outbox row that must stay untouched across restarts.
+                run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+                    runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+                    VALUES('external-thread','p','External','codex','approval-required','default','2026-01-01T00:00:00.000Z',
+                        '2026-01-01T00:00:00.000Z',json_object('id','external-thread','historyOrigin','external'),'remote')"#,[])?
+                run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,
+                    provider_instance_id,status,requested_at,payload_json)
+                    VALUES('external-run','external-thread',1,'codex','remote','running','2026-01-01T00:00:00.000Z',
+                        json_object('id','external-run','status','running'))"#,[])?
+                enqueue_effect(tx,"external-start","external-cmd","external-thread",
+                    r#"{"type":"provider-turn.start","runId":"external-run"}"#,"2026-01-01T00:00:00.000Z","2026-01-01T00:00:00.000Z")?
+                std.sys.write_text("$dir/hold-thread-start","hold")?
+                submit_fixture(db,"opening")?
+                wait_fixture_file("$dir/thread-requested")?
+                // Queue local starts behind the occupied shared lane so they are durably accepted but never claimed.
+                submit_fixture(db,"finish")?
+                submit_fixture(db,"after")?
+                submit_fixture(db,"third")?
+                submit_project_fixture(db,"p2","fourth","fourth")?
+                // Trip interruption and ownership gates on two unclaimed starts before restart.
+                save_setting(local,"stopped-run:run:thread:after:ordinal:1",r#"{"threadId":"after","stopMode":"stop"}"#)?
+                save_setting(local,"closed-worker:$env:third","true")?
+                assert scalar(tx,outbox,"opening","")? == "running:1"
+                for pending in ["finish","after","third","fourth"] {
+                    assert scalar(tx,outbox,pending,"")? == "pending:0"
+                }
+                assert !std.sys.Fs.exists("$dir/deliveries")?
+            }
+            std.sys.Fs.remove("$dir/hold-thread-start")?
+            std.sys.Fs.remove_tree(missing)?
+            // Configuration gate: restarting without TOT_BLOOD_CODEX must neither deliver nor drop pending local starts.
+            {
+                let disabled = worker_host(dir)?
+                disabled.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_BLOOD_PORT=0"])
+                let idle = std.sys.spawn_io(disabled,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move idle)
+                assert read_origin(mut idle)?.starts_with("http://127.0.0.1:")
+                assert scalar(tx,status,"opening","")? == "failed"
+                assert scalar(tx,outbox,"opening","")? == "cancelled:1"
+                assert scalar(tx,outbox,"finish","")? == "pending:0"
+                assert !std.sys.Fs.exists("$dir/deliveries")?
+            }
+            {
+                let restarted = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move restarted)
+                assert read_origin(mut restarted)?.starts_with("http://127.0.0.1:")
+                wait_record(tx,status,"finish","completed")?
+                wait_record(tx,status,"after","failed")?
+                wait_record(tx,status,"third","failed")?
+                wait_record(tx,status,"fourth","failed")?
+                assert scalar(tx,status,"opening","")? == "failed"
+                assert scalar(tx,outbox,"opening","")? == "cancelled:1"
+                assert scalar(tx,outbox,"finish","")? == "succeeded:1"
+                assert scalar(tx,outbox,"after","")? == "failed:1"
+                assert scalar(tx,outbox,"third","")? == "failed:1"
+                assert scalar(tx,outbox,"fourth","")? == "failed:1"
+                assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
+                assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\n"
+                replay_thread(db,"finish")?
+                assert scalar(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'","finish","")? == "finished"
+                assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?","external-run","")? == "running"
+                assert scalar(tx,"SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE effect_id=?","external-start","")? == "pending:0"
+                // Start a second turn that streams partial output and stops abruptly to verify restart after delivery never replays.
+                submit_fixture(db,"stop")?
+                wait_record(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'","stop","partial")?
+                assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\nstop\n"
+            }
+            let third = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move third)
+            assert read_origin(mut third)?.starts_with("http://127.0.0.1:")
+            assert scalar(tx,status,"finish","")? == "completed"
+            assert scalar(tx,outbox,"finish","")? == "succeeded:1"
+            assert scalar(tx,status,"stop","")? == "failed"
+            assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\nstop\n"
+            assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?","external-run","")? == "running"
+            assert scalar(tx,"SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE effect_id=?","external-start","")? == "pending:0"
+        })?
+    }
+}

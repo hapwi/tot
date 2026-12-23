@@ -375,6 +375,16 @@ pub fn main() -> u8 {
                         std.sys.Stdio.write_out("$output\n")?
                         return 0u8
                     }
+                } else {
+                    // Reconcile lost leases even with dispatch disabled. A
+                    // restored host may reference a different execution store.
+                    let local = first(Tx { db: execution },"SELECT id FROM tot_environment",[],"")?
+                    if local!="" && connected_environment(Tx { db })?==local &&
+                       attr(stored_json(Tx { db },"chat-t3-runtime")?,"environmentId")==local {
+                        environment = local.clone()
+                    }
+                }
+                if environment!="" {
                     recover_local_starts(execution)?
                     let root = scalar(Tx { db: execution },"SELECT thread_id FROM tot_chat_origin WHERE environment_id=?",environment,"")?
                     if root != "" { sync_main_turn(execution,root)? }
