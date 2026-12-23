@@ -242,6 +242,11 @@ priv fn control_fixture(origin: str, body: str) -> str needs { std.sys.Process }
 }
 
 priv fn paired_control(origin: str, body: str, instance: str, token: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    post_fixture(origin,"agent/native-control",body,instance,token)?
+}
+
+priv fn post_fixture(origin: str, path: str, body: str, instance: str, token: str) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let curl = std.sys.command("curl")
     if instance != "" {
         for arg in ["-H","X-Tot-Instance: $instance","-H","Authorization: Bearer $token"] {
@@ -249,7 +254,7 @@ priv fn paired_control(origin: str, body: str, instance: str, token: str) -> str
         }
     }
     for arg in ["--max-time","2","--noproxy","*","-w","%{http_code}","-H","Origin: $origin",
-        "-H","X-Tot-Request: 1","--json",body.clone(),"$origin/api/agent/native-control"] {
+        "-H","X-Tot-Request: 1","--json",body.clone(),"$origin/api/$path"] {
         std.sys.arg(mut curl,arg)
     }
     std.sys.run_bytes(curl,10000)?.stdout.to_str()?
@@ -694,5 +699,101 @@ test "compiled worker pauses and resumes once through native control" {
                 assert std.sys.Fs.read_text("$dir/deliveries")? == log
             })?
         }
+    }
+}
+
+test "compiled project chat accepts direct and ordered messages once" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-chat", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let env = worker_environment(local,tx)?
+            let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",dir,"")?
+            let created = post_fixture(origin,"projects/add",registration,"","")?
+            assert created.ends_with("200")
+            let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
+            let bot = bot_id(local,env,project)?
+            let path = "project-chat/message"
+            let source = "request-00000001"
+            let body = first(tx,r#"SELECT json_object('id',?,'messageId',?,'text','  fourth  ',
+                'orderedDelivery',json('true'),'clientBrowser','none')"#,[bot.clone(),source.clone()],"")?
+            assert post_fixture(origin,path,body,"","")?.ends_with("409")
+            let session = scalar(tx,r#"SELECT json_object('id','fixture','epoch','one','environmentId',?,
+                'selection',json_object('providerId','codex','modelId','offline','runtimeMode','approval-required'))"#,env,"")?
+            save_setting(local,"chat-session:fixture",session)?
+            save_setting(local,"chat-current-session",std.json.encode("fixture"))?
+            save_setting(local,"chat-selected-project:$source",std.json.encode("another"))?
+            assert post_fixture(origin,path,body,"","")?.ends_with("409")
+            save_setting(local,"chat-selected-project:$source",std.json.encode(project))?
+            save_setting(local,"act-as-pending:$bot","[{}]")?
+            assert post_fixture(origin,path,body,"","")?.ends_with("409")
+            save_setting(local,"act-as-pending:$bot","[]")?
+            let follow = scalar(tx,r#"SELECT json_set(?,'$.afterMessageId','request-00000001',
+                '$.messageId','request-00000002','$.text','third')"#,body,"")?
+            assert post_fixture(origin,path,follow,"","")?.ends_with("409")
+            assert post_fixture(origin,path,std.text.replace(body,bot,"project-bot-foreign"),"","")?.ends_with("403")
+            save_setting(local,"stop:$source","true")?
+            assert post_fixture(origin,path,body,"","")?.ends_with("409")
+            save_setting(local,"stop:$source","null")?
+            let token = secret()?
+            let instance = stored_json(local,"pairing:instanceId")?.as_str() ?? ""
+            let device = first(tx,r#"SELECT json_array(json_object('instanceId',?1,'deviceId','client',
+                'endpoint',?2,'origin',?2,'label','test','deviceLabel','test','createdAt',1,'revokedAt',NULL,
+                'expiresAt',NULL,'invitationId',NULL,'tokenHash',?3,'scopes',json_array('read')))"#,
+                [instance.clone(),origin.clone(),digest(token)],"")?
+            save_setting(local,"pairing:devices",device)?
+            assert post_fixture(origin,path,body,instance,token)?.ends_with("403")
+            std.sys.write_text("$dir/project-chat","on")?
+            std.sys.write_text("$dir/resume-worker","on")?
+            run_sql(tx,"CREATE TRIGGER reject_chat BEFORE INSERT ON tot_project_chat BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
+            assert post_fixture(origin,path,body,"","")?.ends_with("500")
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_threads",[],"")? == "0"
+            assert !marked(local,"project-bot-input:$source")?
+            run_sql(tx,"DROP TRIGGER reject_chat",[])?
+            let response = post_fixture(origin,path,body,"","")?
+            assert response.ends_with("200") && response.contains(r#""delivered":true"#)
+            let thread = stored_json(local,"act-as-thread:$bot")?.as_str() ?? ""
+            assert thread.starts_with("tot-project-bot:")
+            let message = "persona:${digest(first(tx,"SELECT json_array(?,?)",[bot.clone(),source.clone()],"")?)}"
+            assert response.contains(message) && response.contains(thread)
+            assert attr(stored_json(local,"acting-for:$env:$thread:message:$message")?,"originId") == source
+            let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
+            wait_record(tx,status,message,"running")?
+            assert post_fixture(origin,path,std.text.replace(body,"fourth","other"),"","")?.ends_with("409")
+            save_setting(local,"pairing:devices",scalar(tx,"SELECT json_insert(?,'$[0].scopes[#]','chat:write')",device,"")?)?
+            assert post_fixture(origin,path,body,instance,token)?.ends_with("409")
+            save_setting(local,"act-as-delivered:$source","null")?
+            assert post_fixture(origin,path,body,"","")?.contains(r#""duplicate":true"#)
+            assert marked(local,"act-as-delivered:$source")?
+            assert post_fixture(origin,path,follow,"","")?.ends_with("200")
+            let next = first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000002'",[],"")?
+            assert scalar(tx,status,next,"")? == "queued"
+            std.sys.write_text("$dir/release-fourth","ok")?
+            wait_record(tx,status,next,"completed")?
+            assert post_fixture(origin,path,follow,"","")?.contains("already_replied")
+            let last = std.text.replace(std.text.replace(body,"fourth","after"),source,"request-00000003")
+            assert post_fixture(origin,path,last,instance,token)?.ends_with("200")
+            wait_record(tx,status,first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000003'",[],"")?,"completed")?
+            replay_thread(db,thread)?
+            let page = transcript(origin,"threadId=$thread&window=recent")?
+            assert page.ends_with("200") && page.contains("finished") && page.contains("fourth") && page.contains("third")
+            assert !page.contains("coordination context") && !page.contains("project lead")
+            assert transcript(origin,"threadId=$thread&environmentId=foreign")?.ends_with("403")
+            save_setting(local,"project-bot-thread:$thread",std.json.encode("another"))?
+            assert transcript(origin,"threadId=$thread")?.ends_with("403")
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads",[],"")? == "1"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\n"
+        })?
     }
 }

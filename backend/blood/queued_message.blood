@@ -6,44 +6,47 @@ struct QueueTarget { run: str, provider_thread: str, held: bool }
 
 fn queue_message(db: u64, cmd: std.json.Value, target: QueueTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> Receipt { queue_message_tx(tx,cmd,target,now)? })?
+}
+
+fn queue_message_tx(tx: Tx, cmd: std.json.Value, target: QueueTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let id = attr(cmd,"threadId")
     let key = attr(cmd,"commandId")
     let message = attr(cmd,"messageId")
     if attr(cmd,"type") != "message.dispatch" || key == "" || id == "" || message == "" { fail DbError { code: 20 } }
-    transaction(db,true,|mut tx: Tx| -> Receipt {
-        if read_receipt(tx,key)? is .Some(old) {
-            if old.kind != "thread" || old.target != id || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
-            return old
-        }
-        let provider = first(tx,r#"SELECT p.provider_instance_id FROM orchestration_v2_projection_provider_threads p
-            JOIN orchestration_v2_projection_threads t USING(thread_id)
-            JOIN orchestration_v2_projection_runs r USING(thread_id)
-            WHERE t.thread_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL AND p.provider_thread_id=?
-              AND p.owner_node_id IS NULL AND r.run_id=? AND r.provider_thread_id IS NOT NULL
-              AND r.status IN ('queued','preparing','starting','running','waiting')"#,
-            [id.clone(),target.provider_thread.clone(),target.run.clone()],"")?
-        if provider == "" || scalar(tx,"SELECT message_id FROM orchestration_v2_projection_messages WHERE message_id=?",message,"")? != "" {
-            fail DbError { code: 19 }
-        }
-        let stopping = first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items
-            WHERE thread_id=? AND run_id=? AND type='run_interrupt_request' LIMIT 1"#,[id.clone(),target.run.clone()],"")? == "1"
-        let sequence = append_message(tx,cmd,provider,target.provider_thread,target.held || stopping,"","",now)?
-        // Only a follow-up accepted behind our own active worker can be
-        // promoted automatically. Imported projections never grant execution.
-        run_sql(tx,r#"INSERT INTO tot_codex_queue
-            SELECT q.run_id,t.thread_id,?2,t.runtime_mode,t.interaction_mode
-            FROM orchestration_v2_projection_threads t
-            JOIN orchestration_v2_projection_runs q USING(thread_id)
-            JOIN (SELECT thread_id,run_id FROM tot_codex_starts UNION ALL
-                  SELECT thread_id,run_id FROM tot_local_captures) l USING(thread_id)
-            WHERE t.thread_id=?1 AND q.payload_json->>'userMessageId'=?2 AND q.status='queued'
-              AND q.provider_thread_id=t.active_provider_thread_id AND l.run_id=?3"#,
-            [id.clone(),message.clone(),target.run.clone()])?
-        let receipt = Receipt { command: key.clone(), kind: "thread", target: id.clone(), command_type: "message.dispatch",
-            accepted: now.clone(), sequence, status: "accepted", error: .None }
-        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
-        receipt
-    })?
+    if read_receipt(tx,key)? is .Some(old) {
+        if old.kind != "thread" || old.target != id || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
+        return old
+    }
+    let provider = first(tx,r#"SELECT p.provider_instance_id FROM orchestration_v2_projection_provider_threads p
+        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE t.thread_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL AND p.provider_thread_id=?
+          AND p.owner_node_id IS NULL AND r.run_id=? AND r.provider_thread_id IS NOT NULL
+          AND r.status IN ('queued','preparing','starting','running','waiting')"#,
+        [id.clone(),target.provider_thread.clone(),target.run.clone()],"")?
+    if provider == "" || scalar(tx,"SELECT message_id FROM orchestration_v2_projection_messages WHERE message_id=?",message,"")? != "" {
+        fail DbError { code: 19 }
+    }
+    let stopping = first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=? AND run_id=? AND type='run_interrupt_request' LIMIT 1"#,[id.clone(),target.run.clone()],"")? == "1"
+    let sequence = append_message(tx,cmd,provider,target.provider_thread,target.held || stopping,"","",now)?
+    // Only a follow-up accepted behind our own active worker can be
+    // promoted automatically. Imported projections never grant execution.
+    run_sql(tx,r#"INSERT INTO tot_codex_queue
+        SELECT q.run_id,t.thread_id,?2,t.runtime_mode,t.interaction_mode
+        FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs q USING(thread_id)
+        JOIN (SELECT thread_id,run_id FROM tot_codex_starts UNION ALL
+              SELECT thread_id,run_id FROM tot_local_captures) l USING(thread_id)
+        WHERE t.thread_id=?1 AND q.payload_json->>'userMessageId'=?2 AND q.status='queued'
+          AND q.provider_thread_id=t.active_provider_thread_id AND l.run_id=?3"#,
+        [id.clone(),message.clone(),target.run.clone()])?
+    let receipt = Receipt { command: key.clone(), kind: "thread", target: id.clone(), command_type: "message.dispatch",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    receipt
 }
 
 // Append the shared run, attempt, node and message inside the command transaction.

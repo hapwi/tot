@@ -6,6 +6,11 @@ struct AdapterTarget { driver: str, instance: str, shared_session: bool }
 // selection and authorization happen before the caller supplies the adapter.
 fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> Receipt { start_turn_tx(tx,cmd,adapter,now)? })?
+}
+
+fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let thread = attr(cmd,"threadId")
     let key = attr(cmd,"commandId")
     let message = attr(cmd,"messageId")
@@ -14,50 +19,48 @@ fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) ->
        thread == "" || key == "" || message == "" || !provider_slug(adapter.driver) || !provider_slug(adapter.instance) {
         fail DbError { code: 20 }
     }
-    transaction(db,true,|mut tx: Tx| -> Receipt {
-        if read_receipt(tx,key)? is .Some(old) {
-            if old.kind != "thread" || old.target != thread || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
-            return old
-        }
-        let cwd = first(tx,r#"SELECT coalesce(t.payload_json->>'worktreePath',p.workspace_root)
-            FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
-            WHERE t.thread_id=?1 AND t.provider_instance_id=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL
-              AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'
-              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
-                  AND status IN ('queued','preparing','starting','running','waiting'))
-              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?3)"#,
-            [thread.clone(),adapter.instance.clone(),message.clone()],"")?
-        if cwd == "" { fail DbError { code: 19 } }
-        let snapshot = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
-        if (try cmd.get("modelSelection")) is .Ok(selection) {
-            let model = snapshot.get("modelSelection") ?? std.json.Value.Null
-            if std.json.encode(selection) != std.json.encode(model) { fail DbError { code: 20 } }
-        }
-        for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
-            "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","notification","delegatedCompletion"] {
-            if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
-        }
-        let active = attr(snapshot,"activeProviderThreadId")
-        let binding = if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")? == "" {
-            bind_first_turn(tx,cmd,adapter,active,now)?
-        } else {
-            if adapter.driver != "codex" { fail DbError { code: 19 } }
-            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
-            let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,"completed","")?
-            if next == "" { fail DbError { code: 19 } }
-            let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
-            active.clone()
-        }
-        let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
-        let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
-        if adapter.driver == "codex" {
-            register_codex_start(tx,key,thread)?
-        }
-        let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
-            accepted: now.clone(), sequence, status: "accepted", error: .None }
-        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
-        receipt
-    })?
+    if read_receipt(tx,key)? is .Some(old) {
+        if old.kind != "thread" || old.target != thread || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
+        return old
+    }
+    let cwd = first(tx,r#"SELECT coalesce(t.payload_json->>'worktreePath',p.workspace_root)
+        FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+        WHERE t.thread_id=?1 AND t.provider_instance_id=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
+              AND status IN ('queued','preparing','starting','running','waiting'))
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?3)"#,
+        [thread.clone(),adapter.instance.clone(),message.clone()],"")?
+    if cwd == "" { fail DbError { code: 19 } }
+    let snapshot = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
+    if (try cmd.get("modelSelection")) is .Ok(selection) {
+        let model = snapshot.get("modelSelection") ?? std.json.Value.Null
+        if std.json.encode(selection) != std.json.encode(model) { fail DbError { code: 20 } }
+    }
+    for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
+        "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","notification","delegatedCompletion"] {
+        if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
+    }
+    let active = attr(snapshot,"activeProviderThreadId")
+    let binding = if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")? == "" {
+        bind_first_turn(tx,cmd,adapter,active,now)?
+    } else {
+        if adapter.driver != "codex" { fail DbError { code: 19 } }
+        let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
+        let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,"completed","")?
+        if next == "" { fail DbError { code: 19 } }
+        let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
+        active.clone()
+    }
+    let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
+    let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
+    if adapter.driver == "codex" {
+        register_codex_start(tx,key,thread)?
+    }
+    let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    receipt
 }
 
 fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { DbError } {

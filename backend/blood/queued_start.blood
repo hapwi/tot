@@ -29,7 +29,9 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
         AND coalesce(t.payload_json->>'worktreePath',p.workspace_root)=?4 AND p.deleted_at IS NULL
         AND t.runtime_mode=l.runtime_mode AND t.interaction_mode=l.interaction_mode
         AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
-        AND m.payload_json->>'createdBy'='user' AND m.payload_json->>'context' IS NULL
+        AND m.payload_json->>'createdBy'='user' AND (m.payload_json->>'context' IS NULL OR EXISTS (
+            SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.project_id=t.project_id
+              AND b.run_id=q.run_id AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)))
         AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
         AND m.payload_json->>'senderThreadId' IS NULL AND m.payload_json->>'scheduledTaskId' IS NULL
         AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id

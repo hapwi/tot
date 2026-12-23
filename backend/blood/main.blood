@@ -31,6 +31,7 @@ layer Host(db: u64, execution: u64, port: u16, enabled: bool, move instance: str
         b.add(.Post, "/api/projects/add", 24u32)?
         b.add(.Post, "/api/projects/create-workspace", 25u32)?
         b.add(.Post, "/api/projects/context", 26u32)?
+        b.add(.Post, "/api/project-chat/message", 32u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
         b.add(.Post, "/api/agent/native-control", 28u32)?
@@ -54,9 +55,10 @@ layer Host(db: u64, execution: u64, port: u16, enabled: bool, move instance: str
                 })?
                 return history.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
-            if req.route_id() == 28 || req.route_id() == 29 || req.route_id() == 30 {
+            if req.route_id() == 32 || req.route_id() == 28 || req.route_id() == 29 || req.route_id() == 30 {
                 let control = transaction(db, true, |mut host: Tx| -> http.Response {
                     if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+                    if req.route_id() == 32 { return project_message(host,execution,req,enabled)? }
                     if req.route_id() != 28 { return worker_stop(host, execution, req)? }
                     worker_control(host, execution, req, enabled)?
                 })?

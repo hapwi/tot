@@ -36,6 +36,10 @@ if Path("hold-thread-start").exists():
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 scenario = turn["params"]["input"][0]["text"]
+if Path("project-chat").exists():
+    scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
+    assert "The project lead coordinates work" in context
+    assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
@@ -121,7 +125,7 @@ elif scenario in {"resumed", "after", "finish", "git", "second", "third", "fourt
                 "input": [{"type": "text", "text": text}],
             }
             send(id=steer["id"], result={"turnId": ack})
-    if scenario == "fourth":
+    if scenario == "fourth" and not Path("project-chat").exists():
         steer = request("turn/steer")
         assert steer["params"] == {
             "threadId": "fixture-thread", "expectedTurnId": "fourth",

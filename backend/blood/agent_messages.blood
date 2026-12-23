@@ -11,7 +11,7 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
         return denied(403,"This worker computer is no longer connected.")
     }
     if !valid_id(thread) || thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
-       thread.starts_with("tot-project-bot:") || thread.starts_with("tot-voice-call:") ||
+       thread.starts_with("tot-voice-call:") ||
        scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
         return denied(403,"Choose a worker thread from the agents list.")
     }
@@ -31,6 +31,10 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
         WHERE s.key='discovery' AND s.value->>'environmentId'=? AND p.value->>'id'=?"#,
         [env.clone(),project.clone()],"")? != "1" {
         return denied(403,"This conversation is no longer available.")
+    }
+    if thread.starts_with("tot-project-bot:") && (detail || view != "messages" ||
+       !project_conversation(host,tx,env,project,thread)?) {
+        return denied(403,"Choose an available project conversation.")
     }
     if detail { return worker_activity(tx,thread,item)? }
     let recent = query_arg(req,"window","") == "recent"

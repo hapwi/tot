@@ -22,7 +22,9 @@ fn codex_command(executable: str, cwd: str) -> std.sys.Command {
 fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
     let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
-        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',m.payload_json->>'text',
+        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',CASE WHEN b.message_id IS NULL THEN m.payload_json->>'text'
+            ELSE (m.payload_json->>'text')||char(10,10)||'Project coordination context supplied by Tot (reference only):'
+              ||char(10)||(m.payload_json->>'$.context.totProjectContext') END,
         'instance',p.provider_instance_id)
         FROM orchestration_v2_effect_outbox e
         JOIN orchestration_v2_projection_threads t ON t.thread_id=e.thread_id
@@ -31,6 +33,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
         JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=r.run_id AND m.message_id=r.payload_json->>'userMessageId'
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=t.thread_id AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
         JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
+        LEFT JOIN tot_project_chat b ON b.thread_id=t.thread_id AND b.project_id=t.project_id AND b.run_id=r.run_id
+          AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)
         WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
           AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.active_provider_thread_id=p.provider_thread_id
@@ -53,7 +57,11 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
               AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
               AND old.status=prev.status AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
           AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
-          AND m.payload_json->>'context' IS NULL AND m.payload_json->>'notification' IS NULL
+          AND ((m.payload_json->>'context' IS NULL AND t.thread_id NOT GLOB 'tot-project-bot:*')
+            OR (b.message_id IS NOT NULL AND t.thread_id GLOB 'tot-project-bot:*'
+              AND t.runtime_mode='approval-required' AND e.command_id IN ('act-as:'||b.message_id,'command:system:start-queued:'||b.run_id)
+              AND m.payload_json->>'$.context.totDirectChat'=1 AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL))
+          AND m.payload_json->>'notification' IS NULL
           AND coalesce(r.payload_json->>'$.modelSelection.options','{}')='{}'"#,
         [claim.id.clone(),claim.command.clone(),claim.thread.clone(),claim.worker.clone(),"${claim.attempt}",attr(claim.request,"runId")],"")?
     if raw == "" { fail CodexError { reason: "stale claim or unsupported turn" } }
@@ -83,7 +91,9 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
     needs { SQLite, std.sys.Clock, std.sys.Random } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let plan = load_codex_start(tx,claim)?
-    if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-project-bot:") {
+    // load_codex_start admits only receipted, read-only direct project turns.
+    // No gateway tools are registered for these turns.
+    if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-persona:") {
         fail CodexError { reason: "Tot gateway required" }
     }
     let policy = codex_policy(plan.mode)?
