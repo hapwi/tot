@@ -1,6 +1,6 @@
 namespace tot
 
-priv fn worker_now(tx: Tx) -> str needs { SQLite } fails { DbError } {
+fn worker_now(tx: Tx) -> str needs { SQLite } fails { DbError } {
     first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
 }
 
@@ -44,10 +44,11 @@ fn fail_local_start(tx: Tx, effect: str, message: str, lost: bool)
     let outcome = if lost { "cancelled" } else { "failed" }
     run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,updated_at=?2,completed_at=?2,
         lease_owner=NULL,lease_expires_at=NULL,last_error=?3 WHERE effect_id=?4 AND status IN ('running','pending')
-        AND EXISTS(SELECT 1 FROM tot_codex_starts WHERE effect_id=?4)"#,[outcome,now.clone(),message.clone(),effect.clone()])?
+        AND EXISTS(SELECT 1 FROM tot_codex_starts WHERE effect_id=?4)"#,[outcome.clone(),now.clone(),message.clone(),effect.clone()])?
     run_sql(tx,"DELETE FROM tot_codex_starts WHERE effect_id=?",[effect.clone()])?
     if run == "" { return }
     let record = std.json.decode<std.json.Value>(run)?
+    finish_interrupt(tx,attr(record,"threadId"),attr(record,"id"),outcome,now)?
     let thread = attr(record,"threadId")
     let id = attr(record,"id")
     let provider = attr(record,"providerInstanceId")

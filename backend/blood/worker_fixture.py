@@ -32,13 +32,28 @@ assert cwd == Path.cwd() and ((cwd / "tot-dev.execution.sqlite").exists() or (cw
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 scenario = turn["params"]["input"][0]["text"]
-assert scenario in {"finish", "disconnect", "stop", "git", "second", "third", "fourth"}
+assert scenario in {"finish", "disconnect", "stop", "interrupt", "quick", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 send(id=turn["id"], result={"turn": {"id": scenario}})
 params = {"threadId": "fixture-thread", "turnId": scenario}
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
-if scenario == "stop":
+if scenario in {"interrupt", "quick"}:
+    split = json.dumps({"method": "item/agentMessage/delta", "params": {
+        **params, "itemId": scenario, "delta": " 🩸"}}, ensure_ascii=False).encode() + b"\n"
+    cut = split.index("🩸".encode()) + 1
+    sys.stdout.buffer.write(split[:cut])
+    sys.stdout.buffer.flush()
+    signal = request("turn/interrupt")
+    assert signal["params"] == params
+    sys.stdout.buffer.write(split[cut:])
+    send(id=signal["id"], result={})
+    deadline = time.monotonic() + 8
+    while not Path("confirm-stop").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
+elif scenario == "stop":
     sys.stdin.readline()
 elif scenario in {"finish", "git", "second", "third", "fourth"}:
     if scenario in {"second", "fourth"}:

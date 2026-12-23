@@ -33,6 +33,8 @@ layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_
         b.add(.Post, "/api/projects/context", 26u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Post, "/api/agent/native-control", 28u32)?
+        b.add(.Post, "/api/agent/stop", 29u32)?
+        b.add(.Get, "/api/agent/stop", 30u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -44,9 +46,10 @@ layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_
         let endpoint = "http://127.0.0.1:$port"
         let now = std.sys.Clock.wall().ns / 1000000
         let response = try {
-            if req.route_id() == 28 {
+            if req.route_id() == 28 || req.route_id() == 29 || req.route_id() == 30 {
                 let control = transaction(db, true, |mut host: Tx| -> http.Response {
                     if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+                    if req.route_id() != 28 { return worker_stop(host, execution, req)? }
                     worker_control(host, execution, req)?
                 })?
                 return control.with_header("Cache-Control", "no-store")

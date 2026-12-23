@@ -4,6 +4,8 @@ namespace tot
 // A single reader owns each child and preserves notifications interleaved with responses.
 struct CodexWire {
     input: std.bytes.Bytes,
+    line: std.bytes.Bytes,
+    poll: bool = false,
     offset: u64 = 0,
     pending: Vec<std.json.Value>,
     pending_bytes: u64 = 0,
@@ -13,7 +15,7 @@ struct CodexWire {
 struct CodexError { reason: str }
 
 fn codex_wire() -> CodexWire {
-    CodexWire { input: std.bytes.Bytes.new(), pending: [] }
+    CodexWire { input: std.bytes.Bytes.new(), line: std.bytes.Bytes.new(), pending: [] }
 }
 
 fn codex_spawn(command: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
@@ -47,25 +49,37 @@ fn codex_send(mut child: std.sys.IoChild, frame: str, deadline: u64)
 
 fn codex_read(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> std.json.Value
     needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
-    let line = std.bytes.Bytes.new()
     loop {
         let remaining = time_left(deadline)?
         if wire.offset == wire.input.len() {
             wire.input.clear()
             wire.offset = 0
-            if child.read_stdout_within(mut wire.input,remaining)? == 0 { fail CodexError { reason: "closed stdout" } }
+            // Only the live stream polls for controls. Keep incomplete lines
+            // across timeouts, even in the middle of a UTF-8 character.
+            let wait = if wire.poll && remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+            let n = try {
+                child.read_stdout_within(mut wire.input,wait)?
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => {
+                    if wire.poll { return std.json.Value.Null }
+                    fail CodexError { reason: "timeout" }
+                },
+                other => fail other
+            }
+            if n == 0 { fail CodexError { reason: "closed stdout" } }
         }
         let start = wire.offset
         let bytes = wire.input.view_of()
         let end = start
         while end < bytes.len && bytes[end] != '\n' { end += 1 }
-        if line.len() + (end - start) > 16777216 { fail CodexError { reason: "frame too large" } }
-        line.push_bytes(bytes[start..end])
+        if wire.line.len() + (end - start) > 16777216 { fail CodexError { reason: "frame too large" } }
+        wire.line.push_bytes(bytes[start..end])
         wire.offset = end
         if end == bytes.len { continue }
         wire.offset += 1
-        if line.len() == 0 { continue }
-        let frame = std.json.decode<std.json.Value>(line.to_str()?)?
+        if wire.line.len() == 0 { continue }
+        let frame = std.json.decode<std.json.Value>(wire.line.to_str()?)?
+        wire.line.clear()
         if !frame.is_object() { fail CodexError { reason: "invalid envelope" } }
         return frame
     }

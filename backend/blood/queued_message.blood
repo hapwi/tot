@@ -25,7 +25,9 @@ fn queue_message(db: u64, cmd: std.json.Value, target: QueueTarget, now: str) ->
         if provider == "" || scalar(tx,"SELECT message_id FROM orchestration_v2_projection_messages WHERE message_id=?",message,"")? != "" {
             fail DbError { code: 19 }
         }
-        let sequence = append_message(tx,cmd,provider,target.provider_thread,target.held,"","",now)?
+        let stopping = first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=? AND run_id=? AND type='run_interrupt_request' LIMIT 1"#,[id.clone(),target.run.clone()],"")? == "1"
+        let sequence = append_message(tx,cmd,provider,target.provider_thread,target.held || stopping,"","",now)?
         // Only a follow-up accepted behind our own active worker can be
         // promoted automatically. Imported projections never grant execution.
         run_sql(tx,r#"INSERT INTO tot_codex_queue

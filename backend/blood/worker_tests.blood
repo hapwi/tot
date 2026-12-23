@@ -117,6 +117,54 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
                 WHERE m.streaming=0 AND m.payload_json->>'text'='partial' AND n.status='failed' AND i.status='failed'"#,[],"")? == "2"
             assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\ndisconnect\nstop\n"
+            let host_db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert host_db != 0
+            defer { let _ = SQLite.close(host_db) }
+            let settings = Tx { db: host_db }
+            save_setting(settings,"paused-agents",r#"[{"environmentId":"other","threadId":"interrupt","runId":"run:thread:interrupt:ordinal:1"}]"#)?
+            submit_fixture(db,"interrupt")?
+            let message = "SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'"
+            wait_record(tx,message,"interrupt","partial")?
+            let run = "run:thread:interrupt:ordinal:1"
+            let binding = scalar(tx,"SELECT provider_thread_id FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+            let next = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","threadId":"interrupt","commandId":"after-stop",
+                "messageId":"after-stop","createdBy":"user","creationSource":"web","text":"later","attachments":[]}"#)?
+            let _ = queue_message(db,next,QueueTarget { run: run.clone(), provider_thread: binding, held: false },worker_now(tx)?)?
+            let stop = r#"{"threadId":"interrupt","runId":"run:thread:interrupt:ordinal:1","stopMode":"stop"}"#
+            assert stop_fixture(base,"")?.ends_with("409")
+            assert stop_fixture(base,std.text.replace(stop,"ordinal:1","ordinal:2"))?.ends_with("409")
+            assert stop_fixture(base,std.text.replace(stop,"interrupt","finish-other"))?.ends_with("409")
+            assert stop_fixture(base,r#"{"environmentId":"other","threadId":"interrupt","runId":"run:thread:interrupt:ordinal:1"}"#)?.ends_with("403")
+            let pending = stop_fixture(base,stop)?
+            assert pending.ends_with("200") && pending.contains(r#""status":"pending""#)
+            wait_record(tx,message,"interrupt","partial 🩸")?
+            assert stop_fixture(base,stop)?.contains(r#""status":"pending""#)
+            assert stop_fixture(base,"")?.contains(r#""status":"pending""#)
+            std.sys.write_text("$dir/confirm-stop","ok")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",run,"interrupted")?
+            let confirmed = stop_fixture(base,"")?
+            assert confirmed.ends_with("200") && confirmed.contains(r#""status":"confirmed""#)
+            assert confirmed.contains(r#""runStatus":"interrupted""#) && confirmed.contains(run)
+            assert stop_fixture(base,stop)?.contains(r#""status":"confirmed""#)
+            wait_record(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='checkpoint.capture'","interrupt","succeeded")?
+            replay_thread(db,"interrupt")?
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE type='run_interrupt_request'",[],"")? == "1"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt' AND status='succeeded' AND attempt_count=1",[],"")? == "1"
+            assert scalar(tx,"SELECT payload_json->>'queueHeld' FROM orchestration_v2_projection_runs WHERE status='queued' AND thread_id=?","interrupt","")? == "1"
+            assert scalar(tx,"SELECT streaming FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'","interrupt","")? == "0"
+            assert scalar(tx,message,"interrupt","")? == "partial 🩸"
+            assert scalar(tx,status,"finish","")? == "completed"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\ndisconnect\nstop\ninterrupt\n"
+            let paused = setting(settings,"paused-agents","[]")?
+            assert scalar(tx,"SELECT json_array_length(?)",paused,"")? == "2"
+            assert scalar(tx,"SELECT ?->>'$[0].environmentId'",paused,"")? == "other"
+            assert scalar(tx,"SELECT ?->>'$[1].stopMode'",paused,"")? == "stop"
+            submit_fixture(db,"quick")?
+            wait_record(tx,message,"quick","partial")?
+            let quick = stop_fixture(base,std.text.replace(stop,"interrupt","quick"))?
+            assert quick.ends_with("200") && quick.contains(r#""status":"confirmed""#)
+            assert scalar(tx,status,"quick","")? == "interrupted"
+            assert scalar(tx,message,"quick","")? == "partial 🩸"
         })?
     }
 }
@@ -282,4 +330,19 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             assert std.sys.Fs.read_text("$repo/deliveries")? == "git\nsecond\nthird\nfourth\n"
         })?
     }
+}
+
+priv fn stop_fixture(origin: str, body: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","2","--noproxy","*","-w","%{http_code}","-H","Origin: $origin","-H","X-Tot-Request: 1"] {
+        std.sys.arg(mut curl,arg)
+    }
+    if body == "" {
+        std.sys.arg(mut curl,"$origin/api/agent/stop?threadId=interrupt&runId=run:thread:interrupt:ordinal:1")
+    } else {
+        std.sys.arg(mut curl,"--json")
+        std.sys.arg(mut curl,body)
+        std.sys.arg(mut curl,"$origin/api/agent/stop")
+    }
+    std.sys.run_bytes(curl,10000)?.stdout.to_str()?
 }
