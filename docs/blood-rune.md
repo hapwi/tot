@@ -66,6 +66,27 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
 | Remaining routes and execution | Existing host and bundled server | Unimplemented |
 
+### Local desktop package
+
+The local `--blood` build puts Rune and the Blood executable in the same desktop archive. It uses `out/blood-desktop/` for Cargo, staging, archives and artifact records. Release and snapshot builds retain their existing host. The local archive is for isolated tests only. Its native setup cannot migrate an existing installation.
+
+| Linux x64 | Regular desktop build | Local Blood build at `538033e71` |
+| --- | --- | --- |
+| Host command | `bin/node` with the JavaScript host | `bin/tot-host` (5,294,432 bytes) |
+| Execution server | Separate `runtime/tot-chat` distribution | Runs inside the host |
+| Host files in ZIP | Includes Node and the execution distribution | Five files, including the manifest and notices |
+| Desktop ZIP | No matched baseline measured | 53,772,042 bytes |
+
+From a clean checkout with locked dependencies available, build the Linux archive and run the packaged owner in a disposable home and network namespace. The test needs Linux user namespaces and `ip`. Only loopback is enabled. It extracts the launch files from the ZIP, verifies the hashes and starts the actual Rune supervisor with an offline provider. It exercises fresh setup, a held chat turn, refusal to quit while busy, completion, idle shutdown and reopening without replay. It does not open the graphical window.
+
+```sh
+node scripts/desktop-build.ts linux-x64 --blood
+unshare --user --map-root-user --net sh -ec '
+  ip link set lo up
+  python3 backend/blood/desktop_fixture.py out/blood-desktop/desktop-artifact.json
+'
+```
+
 ### Native host staging
 
 The installed host still launches `bin/node` and maintains a separate chat service. The staged Linux x64 build at `eace7ca81` ran the HTTP host and execution store in one Blood executable. Its staging directory measured 5,284,510 bytes with `du -sb`, including licenses and metadata. The binary linked system SQLite, libc and libm. This excludes provider executables. Bun is used at build time.
