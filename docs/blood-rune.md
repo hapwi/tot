@@ -55,6 +55,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | POST /api/project-chat/message | Project bot conversation and handoff | Previously unavailable in Blood. Direct local text, ordered follow-ups, durable receipts and transcript reads now work for an existing native session. |
 | Worker controls | Rune posts to `/api/agent/native-control` | Blood supports `read`, `cancel-queued`, `send-queued-now`, `pause`, `resume` and retirement of an exact pause via `stop` for locally owned workers. Previously all queued messages required a separate turn. The offline check promoted four messages across two turns and exposed three unconfirmed deliveries through Rune’s worker controls. |
 | Resume | Tot worker control and Orchestrator V2 manual continuation | Previously, two queued messages blocked resume. The offline HTTP fixture now starts one continuation and then delivers both messages in order. Three resume requests delivered one continuation. |
+| Desktop actions | WorkArea binds a chat request to its sending window | Blood registers and renews windows, binds main and project messages, and handles polling, checks, acknowledgements and receipt reads for native main chat actions. |
 | Worker transcript | Rune requests message windows from the TypeScript host | Blood serves local worker text from V2 projections at `/api/agent?view=messages`. The compiled test read both messages after restart, one per directional page, and a partial reply from an interrupted run. Foreign environments and private chat roots returned 403. |
 | Worker activity | Rune reads `/api/agent?view=worker-progress` and `/api/worker-activity` | Blood previously rejected the activity view. The offline host now returns local message and activity windows, plus details for commands, file edits, checkpoint files, stop requests, steering notices and transport errors. |
 | Codex stdio | CodexAdapterV2 | Text, file, image and audio inputs over a child process. New and resumed threads each replayed a corrected final answer. A third scenario refused a mismatched native thread. |
@@ -183,6 +184,14 @@ The offline model fixture used one running turn, one queued model change and two
 The native channel catalog reads registered project roots and current run state in one execution snapshot. A disposable four-project comparison against the TypeScript projectBots and sortProjectChannels helpers returned Zebra (pinned), Gamma (recent), Alpine and Beta. The compiled project test checked the channel before dispatch, while running with a queued message, after completion, after replay and after changing the owner mapping. The worker projection fixture returned three live workers from nine synthetic threads. It included a nested child and a main-chat worker, kept a settled worker separate and excluded a mismatched project, a disconnected parent, a dismissed worker, a cycle and a private chat root.
 
 This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and full task history. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
+
+### Desktop windows
+
+The TypeScript WorkArea and compiled Blood host each passed seven checks using disposable stores. Both returned the same three registration fields, preserved identity on renewal by window key and by token, issued a distinct second identity, returned an empty queue, rejected an invalid key and rejected an unknown polling token. Blood uses opaque 64-character tokens. Only the digest is stored in the host database.
+
+The offline Codex fixture called `tot_open` twice with the same request and got one pending action. Changed content was refused. The compiled host served the action over Rune’s polling interface, checked the originating window, accepted its destination and returned the saved acknowledgement to `tot_open_receipt`. The project chat test also checked rollback and verified that a duplicate message could not replace the original sender.
+
+Only native main chat can create actions through these tools. The legacy HTTP creation gateway, external browser control and remote project navigation remain unavailable. Preview links using Tot’s port are blocked even on other hosts. File targets require an existing regular file within the verified local checkout. These checks exercised the HTTP contract with a simulated provider and no running desktop.
 
 ### Live chat and worker history
 

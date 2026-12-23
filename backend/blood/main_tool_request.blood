@@ -39,6 +39,24 @@ fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite }
             AND run_id=?2 AND type='run_interrupt_request')"#,
         [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.binding.clone(),plan.cwd.clone()],"")?
     if request.trim()=="" { return "" }
+    bound_main_request(host,session,plan.thread,plan.run,plan.message,request)?
+}
+
+fn window_authority(host: Tx, tx: Tx, work: str, run: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let session = chat_owner(host,tx)?
+    if session=="" || work=="" || run=="" || held(host,work)? || marked(host,"stopped-run:$run")? { return "" }
+    let thread = attr(std.json.decode<std.json.Value>(session)?,"threadId")
+    if main_human_input(tx,thread,run)?!=work || active_turn_binding(tx,thread,run)?=="" { return "" }
+    let request = first(tx,r#"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages
+        WHERE thread_id=?1 AND run_id=?2 AND message_id=?3 AND NOT EXISTS(
+        SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
+          AND type='run_interrupt_request')"#,[thread.clone(),run.clone(),work.clone()],"")?
+    if request.trim()=="" || bound_main_request(host,session,thread,run,work,request)?=="" { return "" }
+    session
+}
+
+priv fn bound_main_request(host: Tx, session: str, thread: str, run: str, work: str, request: str) -> str
+    needs { SQLite } fails { DbError } {
     first(host,r#"SELECT w.request FROM work w JOIN messages m ON m.id=w.id AND m.work_id=w.id
         JOIN settings s ON s.key='work-source:'||w.id
         JOIN settings i ON i.key='provider-input:'||w.id
@@ -54,5 +72,5 @@ fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite }
           AND i.value->>'id'=?4 AND i.value->>'workId'=?4 AND i.value->>'messageId'=?4
           AND i.value->>'commandId'='tot-chat:'||?4 AND i.value->>'kind'='user'
           AND i.value->>'phase'='accepted' AND i.value->>'delivery'='start'"#,
-        [session,plan.thread.clone(),plan.run.clone(),plan.message.clone(),request],"")?
+        [session.clone(),thread.clone(),run.clone(),work.clone(),request.clone()],"")?
 }

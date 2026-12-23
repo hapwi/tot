@@ -1,0 +1,84 @@
+namespace tot
+
+priv fn action_fixture(tx: Tx) -> str needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno, std.json.Bad } {
+    pending_owner_fixture(tx)?
+    let work = "work-00000000001"
+    run_sql(tx,"UPDATE tot_chat_delivery SET message_id=?",[work.clone()])?
+    run_sql(tx,"UPDATE orchestration_v2_projection_messages SET message_id=?",[work.clone()])?
+    run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.userMessageId',?)",[work.clone()])?
+    sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
+    init_windows(tx)?
+    let registration = window_register(tx,r#"{"visible":true,"nativePreview":true}"#,"local",1000)?
+    assert bind_window(tx,work,registration,"local",1000)?
+    let list = first(tx,r#"SELECT json_array(json_object('requestId','open','fingerprint','private','workId',?1,'sourceWorkId',?1,
+        'coordinatorRunId','run','environmentId','env','sourceEnvironmentId','env','sourceSessionId','s','sourceEpoch','epoch',
+        'clientId',?2->>'clientId','bootId',?2->>'bootId','target',json_object('kind','preview'),
+        'status','pending','expiresAt',20000))"#,[work,registration.clone()],"")?
+    save_setting(tx,"work-area-actions",list)?
+    scalar(tx,"SELECT json_object('requestId','open','clientToken',?->>'clientToken')",registration,"")?
+}
+
+test "window action acknowledgement stays bound to the visible originating client and preserves its first receipt" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let input = action_fixture(tx)?
+        let .Text(pending) = window_action_request(tx,tx,63,input,"local",1001)?.body else { assert false; return }
+        assert !pending.contains("private") && !pending.contains("clientToken")
+        assert scalar(tx,"SELECT ?->>'$.requests[0].requestId'",pending,"")? == "open"
+        assert window_action_request(tx,tx,64,input,"other",1001)?.status == 403
+        assert window_action_request(tx,tx,64,input,"local",1001)?.status == 200
+        let other = window_register(tx,r#"{"visible":true}"#,"local",1001)?
+        let wrong = scalar(tx,"SELECT json_set(?,'$.requestId','open')",other,"")?
+        assert window_action_request(tx,tx,64,wrong,"local",1001)?.status == 403
+        let accepted = scalar(tx,"SELECT json_set(?,'$.status','accepted','$.surfaceId','browser-1','$.tabId','preview-2')",input,"")?
+        assert window_action_request(tx,tx,65,accepted.replace("preview-2","preview-2x"),"local",1002)?.status == 400
+        let receipt = window_action_request(tx,tx,65,accepted,"local",1003)?
+        assert receipt.status == 200
+        assert window_action_request(tx,tx,65,accepted.replace("accepted","failed"),"local",1004)?.body == receipt.body
+        assert window_action_request(tx,tx,66,input,"local",30000)?.body == receipt.body
+        let .Text(data) = receipt.body else { assert false; return }
+        assert !data.contains("fingerprint") && data.contains("preview-2") && data.contains("accepted")
+        let .Text(empty) = window_action_request(tx,tx,63,input,"local",1004)?.body else { assert false; return }
+        assert empty == r#"{"requests":[]}"#
+    }
+}
+
+test "window action expiry records final failure on stale source or disconnected window" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let input = action_fixture(tx)?
+        for change in [
+            "UPDATE settings SET value=json_set(value,'$[0].sourceEpoch','other') WHERE key='work-area-actions'",
+            "UPDATE settings SET value=json_set(value,'$[0].bootId','old') WHERE key='work-area-actions'",
+            "UPDATE tot_windows SET data=json_set(data,'$.visible',json('false'))",
+            "UPDATE work SET run_id='replacement'",
+            "DELETE FROM tot_windows"
+        ] {
+            run_sql(tx,"SAVEPOINT change",[])?
+            run_sql(tx,change,[])?
+            window_expire(tx,tx,1002)?
+            assert scalar(tx,"SELECT ?->>'$[0].status'",setting(tx,"work-area-actions","[]")?,"")? == "failed"
+            run_sql(tx,"ROLLBACK TO change",[])?
+            run_sql(tx,"RELEASE change",[])?
+        }
+        let list = setting(tx,"work-area-actions","[]")?
+        save_setting(tx,"work-area-actions",scalar(tx,"SELECT json_insert(?1,'$[#]',json_set(?1->0,'$.requestId','another','$.expiresAt',25000))",list,"")?)?
+        window_expire(tx,tx,20000)?
+        let fail_input = scalar(tx,"SELECT json_set(?,'$.requestId','another','$.status','failed','$.error','Preview unavailable')",input,"")?
+        let .Text(failure) = window_action_request(tx,tx,65,fail_input,"local",20001)?.body else { assert false; return }
+        assert failure.contains("Preview unavailable") && failure.contains("failed")
+        let .Text(expired) = window_action_request(tx,tx,66,input,"local",20001)?.body else { assert false; return }
+        assert expired.contains("failed") && expired.contains("will not be replayed") && !expired.contains("fingerprint")
+        assert window_action_request(tx,tx,64,input,"local",20002)?.status == 409
+    }
+}

@@ -1,0 +1,53 @@
+namespace tot
+
+fn window_device(device: str) -> str {
+    if device=="" { "local" } else { device.clone() }
+}
+
+fn window_now(host: Tx) -> i64 needs { SQLite } fails { DbError } {
+    std.text.parse_i64(first(host,"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)",[],"")?) ?? 0i64
+}
+
+// Called under the host and execution locks, after checking the provider
+// turn and its original human message. Never accept a tool-supplied sender.
+fn window_open(host: Tx, tx: Tx, work: str, run: str, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let request = attr(args,"requestId")
+    let read = attr(params,"tool")=="tot_open_receipt"
+    if !intake_id(request) || scalar(host,"SELECT count(*) FROM json_each(?)",std.json.encode(args),"")? !=
+        (if read { "1" } else { "2" }) { return "" }
+    let source = window_authority(host,tx,work,run)?
+    if source=="" { return "" }
+    let now = window_now(host)?
+    if now<=0 { return "" }
+    window_expire(host,tx,now)?
+    let records = setting(host,"work-area-actions","[]")?
+    let previous = first(host,r#"SELECT value FROM json_each(?) WHERE value->>'requestId'=?
+        AND value->>'environmentId'=?3->>'environmentId'"#,[records.clone(),request.clone(),source.clone()],"")?
+    let raw = std.json.encode(args.get("target") ?? std.json.Value.Null)
+    let fingerprint = first(host,"SELECT json_object('workId',?,'coordinatorRunId',?,'target',json(?))",
+        [work.clone(),run.clone(),raw.clone()],"")?
+    if previous!="" {
+        if first(host,r#"SELECT 1 WHERE ?1->>'workId'=?2 AND ?1->>'coordinatorRunId'=?3
+            AND ?1->>'sourceEpoch'=?4->>'epoch' AND ?1->>'sourceSessionId'=?4->>'id'
+            AND (?5='' OR ?1->>'fingerprint'=?5)"#,[previous.clone(),work.clone(),run.clone(),source.clone(),
+            if read { "" } else { fingerprint.clone() }],"")? != "1" { return "" }
+        return window_receipt(host,previous)?
+    }
+    if read { return "" }
+    let client = window_for(host,work,now)?
+    if client=="" || scalar(host,"SELECT ?->>'visible'",client,"")? != "1" { return "" }
+    let endpoint = first(host,"SELECT endpoint FROM tot_window_runtime",[],"")?
+    let target = window_target(host,tx,raw,endpoint)?
+    if target=="" || first(host,"SELECT 1 WHERE ?->>'kind'='preview' AND ?->>'nativePreview' IS NOT 1",
+        [target.clone(),client.clone()],"")?=="1" { return "" }
+    let record = first(host,r#"SELECT json_object('requestId',?1,'fingerprint',?2,'workId',?3,'sourceWorkId',?3,
+        'coordinatorRunId',?4,'environmentId',?5->>'environmentId','sourceEnvironmentId',?5->>'environmentId',
+        'sourceSessionId',?5->>'id','sourceEpoch',?5->>'epoch','clientId',?6->>'clientId','bootId',?6->>'bootId',
+        'target',json(?7),'status','pending','createdAt',?8,'expiresAt',?9+30000)"#,
+        [request,fingerprint,work.clone(),run.clone(),source,client,target,worker_now(host)?,"$now"],"")?
+    save_setting(host,"work-area-actions",first(host,r#"SELECT json_insert(json_group_array(json(value)),'$[#]',json(?2))
+        FROM json_each(?1) WHERE key>=json_array_length(?1)-127"#,[records,record.clone()],"")?)?
+    window_receipt(host,record)?
+}

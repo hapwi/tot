@@ -225,12 +225,20 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
 
     launch = "worker_t3_thread_launch"
     if scenario == "direct-launch":
-        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch]
+        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch, "tot_open", "tot_open_receipt"]
         listing = main_tool(1, "tot_projects", {}, True)["projects"]
         assert len(listing) == 1 and listing[0]["title"] == "Private project"
         assert set(listing[0]) == {"projectId", "title"}
         args = {"projectId": listing[0]["projectId"], "task": "model-next", "title": "Inspect", "clientRequestId": "direct"}
         mode = Path("isolation").read_text()
+        if mode == "shared":
+            lookup = {"requestId": "window-action-0001"}
+            action = {**lookup, "target": {"kind": "conversation"}}
+            receipt = main_tool(31, "tot_open", action, True)
+            assert receipt["status"] == "pending" and "fingerprint" not in receipt
+            assert main_tool(32, "tot_open", action, True) == receipt
+            main_tool(33, "tot_open", {**lookup, "target": {"kind": "project"}})
+            assert main_tool(34, "tot_open_receipt", lookup, True) == receipt
         args["isolation"] = "shared" if mode == "shared" else "worktree"
         main_tool(10, launch, {**args, "readOnly": "false"})
         main_tool(11, launch, {**args, "isolation": "shared", "readOnly": False})
@@ -250,6 +258,8 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
         while not Path("release-direct").exists():
             assert time.monotonic() < deadline
             time.sleep(0.02)
+        if mode == "shared":
+            assert main_tool(35, "tot_open_receipt", lookup, True)["status"] == "accepted"
     else:
         main_tool(8, launch, json.loads(Path("direct-receipt").read_text()))
         main_tool(9, "tot_projects", {})

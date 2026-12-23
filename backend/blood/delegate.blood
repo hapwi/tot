@@ -23,7 +23,11 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
         json_set(?1->0,'$.name','worker_t3_thread_launch',
           '$.description','Start one independent project thread for a user-requested task. Use a projectId from tot_projects. Reuse clientRequestId for retries. Results arrive later.',
           '$.inputSchema.properties.projectId',json('{"type":"string"}'),
-          '$.inputSchema.required[#]','projectId'))"#,project_tools(),"")?
+          '$.inputSchema.required[#]','projectId'),
+        json_object('name','tot_open','description','Open a destination in the requesting Tot window. Reuse requestId on retry.',
+          'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"},"target":{"type":"object"}},"required":["requestId","target"],"additionalProperties":false}')),
+        json_object('name','tot_open_receipt','description','Read the actual acknowledgement for this request.',
+          'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')))"#,project_tools(),"")?
 }
 
 priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
@@ -134,7 +138,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
-        tool=="tot_projects" || tool=="worker_t3_thread_launch"
+        tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch"
     } else { plan.thread.starts_with("tot-project-bot:") && tool=="delegate_task" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
@@ -163,9 +167,14 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
 
 priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
-    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(settings,true,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
+            if attr(params,"tool")=="tot_open" || attr(params,"tool")=="tot_open_receipt" {
+                let _ = active_codex_run(tx,plan,started)?
+                if main_tool_request(host,tx,plan)?=="" { return "" }
+                return window_open(host,tx,plan.message,plan.run,params)?
+            }
             if attr(params,"tool")=="tot_projects" {
                 let _ = active_codex_run(tx,plan,started)?
                 if std.json.encode(params.get("arguments") ?? std.json.Value.Null)!="{}" ||

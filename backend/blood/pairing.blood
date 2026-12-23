@@ -193,7 +193,7 @@ fn safe_headers(req: http.Request) -> bool {
         if key.starts_with("tailscale-") || key == "forwarded" || key.starts_with("x-forwarded-") {
             return false
         }
-        if key == "origin" || key == "host" || key == "authorization" || key == "x-tot-instance" ||
+        if key == "x-tot-client" || key == "origin" || key == "host" || key == "authorization" || key == "x-tot-instance" ||
            key == "x-tot-request" || key == "sec-fetch-site" || key == "content-type" {
             if !seen.insert(key.clone()) { return false }
         }
@@ -235,7 +235,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
             if d.expires is .Some(until) && until <= now { continue }
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
-                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 => d.scopes.contains("read"),
+                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 | 63 | 66 => d.scopes.contains("read"),
                 57 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     if field(doc.root(),"action") == "dismiss" {
@@ -246,7 +246,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                     d.scopes.contains("chat:write")
                 },
                 52 | 54 | 55 => d.scopes.contains("approvals:answer"),
-                2 | 21 | 22 | 32 | 35 | 38 | 40 | 41 => d.scopes.contains("chat:write"),
+                2 | 21 | 22 | 32 | 35 | 38 | 40 | 41 | 62 | 64 | 65 => d.scopes.contains("chat:write"),
                 28 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     d.scopes.contains("agents:operate") &&
