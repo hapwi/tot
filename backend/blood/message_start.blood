@@ -74,8 +74,13 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
         // Only an explicit new chat message may follow a stopped chat turn.
         // Worker resume and queued promotion have separate authorization paths.
         let status = "completed"
-        if (thread.starts_with("tot-chat:") && key == "tot-chat:$message") ||
-           (thread.starts_with("tot-project-bot:") && key == "act-as:$message") {
+        if thread.starts_with("tot-chat:") && key == "tot-chat:$message" {
+            if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
+                WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
+                  AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                status = "interrupted"
+            }
+        } else if thread.starts_with("tot-project-bot:") && key == "act-as:$message" {
             if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
                 JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id)
                 WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'

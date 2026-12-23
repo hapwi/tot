@@ -1,0 +1,168 @@
+namespace tot
+
+priv fn bg_worker_host(dir: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let executable = std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?
+    let fixture = std.sys.Fs.resolve("background_fixture.py")?
+    let cmd = std.sys.command(executable)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_BLOOD_CODEX=$fixture","TOT_BLOOD_PORT=0"])
+    cmd
+}
+
+test "compiled host runs unfinished-request checks after reply in read-only mode" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bg-requests", |dir: str| -> () {
+            let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"full-access"}"#
+            assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+            let workspace = "$dir/tot-dev.execution/workspace"
+            assert post_fixture(origin,"message",r#"{"id":"bg-retain-000001","text":"retain-work"}"#,"","")?.ends_with("202")
+            wait_fixture_file("$workspace/retain-started")?
+            // While Tot is still replying, zero unfinished-request checks may start!
+            assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='request-control'",[],"")? == "0"
+            std.sys.write_text("$workspace/release-retain","ok")?
+            // Once reply finishes, the unfinished-request check runs in read-only mode and addresses the request!
+            wait_record(local,"SELECT value->>'status' FROM settings WHERE key=?","chat-retained-request:bg-retain-000001","addressed")?
+            wait_record(local,"SELECT status FROM work WHERE id=?","bg-retain-000001","completed")?
+            wait_record(local,"SELECT count(*) FROM work WHERE id GLOB ? AND status='completed'","request-control-*","1")?
+            assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='request-control'",[],"")? == "1"
+            let page = activity_fixture(origin,"messages","","")?
+            assert page.contains("Initial reply sent; follow-up retained.")
+            assert page.contains("Unfinished request checked and addressed.")
+            assert !page.contains("Internal unfinished-request check.")
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "retain-work\nunfinished-check\n"
+        })?
+    }
+}
+
+test "compiled host delivers durable notifications after reply across pause, dismissal, restart and external refs" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bg-wakes", |dir: str| -> () {
+            let root = "$dir/project"
+            std.sys.Fs.create_dir_mode(root,448u32)?
+            let _ = fixture_git(root,["init","-q","-b","main"])?
+            std.sys.write_text("$root/marker","baseline")?
+            let _ = fixture_git(root,["add","."])?
+            let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"])?
+            let workspace = "$dir/tot-dev.execution/workspace"
+            let ext_wake = r#"{"key":"worker-wake:report-ext-remote","environmentId":"ext-env-remote","threadId":"ext-thread-99","runId":"ext-run-99","workId":"ext-work-99","status":"completed","observedAt":"2020-01-01T00:00:00.000Z","phase":"pending","event":{"environmentId":"ext-env-remote","threadId":"ext-thread-99","runId":"ext-run-99","workId":"ext-work-99","status":"completed","update":{"kind":"completed","text":"External result"}}}"#
+            let ext_report = r#"{"key":"worker-wake:report-ext-remote","phase":"pending","observedAt":"2020-01-01T00:00:00.000Z","event":{"environmentId":"ext-env-remote","threadId":"ext-thread-99","runId":"ext-run-99","workId":"ext-work-99","update":{"kind":"completed"}}}"#
+            let ext_owner = r#"{"originId":"ext-work-99","environmentId":"ext-env-remote","threadId":"ext-thread-99","runId":"ext-run-99","projectId":"ext-proj"}"#
+            let ext_workers = r#"[{"environmentId":"ext-env-remote","threadId":"ext-thread-99","runId":"ext-run-99","status":"running"}]"#
+            let sid = ""
+            let env = ""
+            let keep_thread = ""
+            let dismiss_thread = ""
+            {
+                let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let local = Tx { db: settings }
+                let registration = scalar(tx,"SELECT json_object('title','BG Project','workspaceRoot',?)",root,"")?
+                assert post_fixture(origin,"projects/add",registration,"","")?.ends_with("200")
+                assert post_fixture(origin,"chat/selection",r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#,"","")?.ends_with("200")
+                sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+                env = worker_environment(local,tx)?
+                // Pre-seed external environment references.
+                save_setting(local,"worker-wake:report-ext-remote",ext_wake)?
+                save_setting(local,"worker-report:ext-remote",ext_report)?
+                save_setting(local,"acting-for:ext-env-remote:ext-thread-99:run:ext-run-99",ext_owner)?
+                save_setting(local,"workers:ext-work-99",ext_workers)?
+                // Pause automation before launching workers so results queue durably without firing yet.
+                assert post_fixture(origin,"message",r#"{"id":"bg-launch-000001","text":"launch-two-workers"}"#,"","")?.ends_with("202")
+                wait_fixture_file("$workspace/launched-threads")?
+                observe_automation(local,sid,"2099-01-01T00:00:00.000Z",true)?
+                let launched = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$workspace/launched-threads")?)?
+                keep_thread = attr(launched,"keep")
+                dismiss_thread = attr(launched,"dismiss")
+                wait_record(local,"SELECT status FROM work WHERE id=?","bg-launch-000001","completed")?
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",keep_thread,"completed")?
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",dismiss_thread,"completed")?
+                // Both finished while paused: zero worker notifications dispatched!
+                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
+                assert first(tx,"SELECT count(*) FROM tot_background_deliveries",[],"")? == "0"
+                // Dismiss worker #2 via the real HTTP dismissal route!
+                let dismiss_body = scalar(tx,"SELECT json_object('threadId',?)",dismiss_thread,"")?
+                assert post_fixture(origin,"agent/dismiss",dismiss_body,"","")?.ends_with("200")
+                assert marked(local,"dismissed-worker:$env:$dismiss_thread")?
+                // Set pause timestamp to current time so the next user message releases it after restart.
+                save_setting(local,"chat-automation:$sid",r#"{"at":"2020-01-01T00:00:00.000Z","paused":true}"#)?
+            }
+            // Restart #1: spawn a fresh Blood host on the same temp dir!
+            {
+                let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let local = Tx { db: settings }
+                // Still paused across restart!
+                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
+                // Send strictly newer user message to release pause; hold its reply open.
+                assert post_fixture(origin,"message",r#"{"id":"bg-unpause-00002","text":"unpause-check"}"#,"","")?.ends_with("202")
+                wait_fixture_file("$workspace/unpause-active")?
+                // Must wait until Tot's current reply finishes!
+                assert first(tx,"SELECT count(*) FROM tot_background_deliveries",[],"")? == "0"
+                std.sys.write_text("$workspace/release-unpause","ok")?
+                // Now worker #1 delivers once; dismissed worker #2 is NEVER delivered!
+                wait_record(local,"SELECT count(*) FROM work WHERE id GLOB ? AND status='completed'","worker:*","1")?
+                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id GLOB 'worker:*'",[],"")? == "1"
+                assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='provider-control'",[],"")? == "1"
+                assert first(local,"SELECT count(*) FROM worker_wakes WHERE environment_id=? AND phase='delivered'",[env.clone()],"")? == "1"
+                assert first(local,"SELECT count(*) FROM settings WHERE key GLOB 'worker-report:*' AND value->>'phase'='delivered' AND value->>'toldAt' IS NOT NULL",[],"")? == "1"
+                let page = activity_fixture(origin,"messages","","")?
+                assert page.contains("Delivered surviving worker update.")
+                assert !page.contains("worker-dismiss")
+                assert std.sys.Fs.read_text("$workspace/deliveries")? == "launch-two-workers\nunpause-check\nworker-notification\n"
+                // External environment references remain byte-for-byte untouched!
+                assert setting(local,"worker-wake:report-ext-remote","")? == ext_wake
+                assert setting(local,"worker-report:ext-remote","")? == ext_report
+                assert setting(local,"acting-for:ext-env-remote:ext-thread-99:run:ext-run-99","")? == ext_owner
+                assert setting(local,"workers:ext-work-99","")? == ext_workers
+            }
+            // Restart #2: verify zero duplicate notifications after restart!
+            {
+                let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                assert activity_fixture(origin,"messages","","")?.contains("Delivered surviving worker update.")
+                std.sys.Clock.sleep(std.time.millis(600))
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                let local = Tx { db: settings }
+                assert std.sys.Fs.read_text("$workspace/deliveries")? == "launch-two-workers\nunpause-check\nworker-notification\n"
+                assert setting(local,"worker-wake:report-ext-remote","")? == ext_wake
+                assert setting(local,"worker-report:ext-remote","")? == ext_report
+            }
+        })?
+    }
+}

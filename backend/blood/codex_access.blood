@@ -32,8 +32,10 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
             WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')
           AND (?7='user' OR (m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
             AND m.payload_json->>'$.notification.source.kind'='background_task'
-            AND EXISTS (SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id
-              AND w.chat_thread=o.thread_id AND w.epoch=o.epoch)))"#,
+            AND (EXISTS (SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id
+                AND w.chat_thread=o.thread_id AND w.epoch=o.epoch)
+              OR EXISTS (SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id
+                AND bg.chat_thread=o.thread_id AND bg.epoch=o.epoch))))"#,
         [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.mode.clone(),plan.cwd.clone(),plan.binding.clone(),
             if human { "user" } else { "tool-result" }],"")?
     if body=="" { return "" }
@@ -54,8 +56,8 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
           AND i.value->>'id'=?4 AND i.value->>'workId'=?4 AND i.value->>'messageId'=?4
           AND i.value->>'commandId'='tot-chat:'||?4 AND i.value->>'kind'=?6
           AND i.value->>'phase'='accepted' AND i.value->>'delivery'='start'
-          AND ((?6='tool-result' AND k.value->>'$'='provider-control' AND w.request='')
-            OR (?6='user' AND k.value->>'$' IS NOT 'provider-control' AND w.request=?5->>'text'
+          AND ((?6='tool-result' AND k.value->>'$' IN ('provider-control','request-control') AND w.request='')
+            OR (?6='user' AND coalesce(k.value->>'$','') NOT IN ('provider-control','request-control') AND w.request=?5->>'text'
               AND EXISTS (SELECT 1 FROM messages m WHERE m.id=w.id AND m.work_id=w.id
                 AND m.project_id=w.project_id AND m.role='user' AND m.text=w.request)))"#,
         [session,plan.thread.clone(),plan.run.clone(),plan.message.clone(),body,

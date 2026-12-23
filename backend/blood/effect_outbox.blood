@@ -78,6 +78,17 @@ CREATE TABLE IF NOT EXISTS tot_worker_results (
 );
 CREATE INDEX IF NOT EXISTS tot_worker_pending ON tot_worker_results(chat_thread) WHERE message_id IS NULL;
 CREATE INDEX IF NOT EXISTS tot_worker_report ON tot_worker_results(message_id) WHERE message_id IS NOT NULL;
+-- Server-recorded main-chat background notifications (durable wakes and
+-- unfinished-request checks). Never created by public HTTP intake.
+CREATE TABLE IF NOT EXISTS tot_background_deliveries (
+    message_id TEXT PRIMARY KEY REFERENCES tot_chat_delivery(message_id),
+    chat_thread TEXT NOT NULL REFERENCES tot_chat_origin(thread_id),
+    epoch TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('provider-control','request-control')),
+    review_run TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_background_delivery_thread ON tot_background_deliveries(chat_thread,epoch);
 CREATE TABLE IF NOT EXISTS tot_project_chat (
     source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,

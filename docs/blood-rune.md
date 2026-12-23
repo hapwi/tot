@@ -206,6 +206,14 @@ Previously the project lead had no integration tool. The Blood host now accepts 
 
 In a disposable repository the compiled host refused six attempts before integration, covering missing acceptance, local edits in either checkout and stale branch or commit values. The accepted call advanced the primary branch by one commit changing one tracked file. A retry returned `already-applied` with no further change. A separate Git test rejected divergent history and configured merge options. The tool never pushes, switches branches or resolves conflicts. Automatic follow-up turns remain read-only for Git.
 
+### Background notifications and unfinished requests
+
+The earlier Blood worker loop delivered local results but did not schedule unfinished-request checks. The host now records pending notifications and runs a read-only check when the current reply has finished. The compiled offline fixture observed zero checks during the held reply and one afterward. The user saw the reply and follow-up without the internal instructions.
+
+A second fixture paused delivery with two worker results pending, dismissed one worker, restarted the host and held the next user reply open. No notification started during that reply. One worker update followed it. A second restart produced no duplicate. The external report and wake records retained their original values.
+
+With `TOT_TEST_HOST` pointing at the compiled host, run `blood test --release background_work_tests.blood background_runtime_tests.blood` from `backend/blood`. These tests use temporary stores and an offline Codex peer. Request ordering, advanced lifecycle actions, direct fact cards, budget checks and external thread watches remain outstanding. Live provider behavior is unverified.
+
 ### Worker settlement
 
 The local host supports `settle` through `/api/agent/native-control` and `settle` or `pin` through the project lead. The lead must own the assignment and have accepted the latest structured result. New quick assignments carry an explicit flag so a missing review record cannot bypass that check. Client settlement requires the current environment and latest run. Settlement retains history and the Git checkout. It detaches only the worker’s local session binding.

@@ -170,7 +170,9 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         d.message_id!=r.payload_json->>'userMessageId',coalesce(e.status,''),coalesce(q.target_id,''),
         m.payload_json->>'notification' IS NOT NULL,
         coalesce((SELECT max(i.payload_json->>'startedAt') FROM orchestration_v2_projection_turn_items i
-          WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id AND i.type='run_interrupt_request'),'')
+          WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id AND i.type='run_interrupt_request'),''),
+        coalesce((SELECT bg.kind FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id),''),
+        coalesce((SELECT bg.review_run FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id),'')
         FROM orchestration_v2_projection_runs r JOIN tot_chat_inputs d USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
         LEFT JOIN tot_chat_replies q ON q.message_id=m.message_id AND q.thread_id=m.thread_id
@@ -183,6 +185,15 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
     let run = ""
     let last = cursor.clone()
     let changed = false
+    let finished_runs: Vec<str> = Vec.new()
+    let finished_states: Vec<str> = Vec.new()
+    let finished_ids: Vec<str> = Vec.new()
+    let finished_reports: Vec<bool> = Vec.new()
+    let finished_kinds: Vec<str> = Vec.new()
+    let finished_fresh: Vec<bool> = Vec.new()
+    let user_done_ids: Vec<str> = Vec.new()
+    let user_done_runs: Vec<str> = Vec.new()
+    let user_done_states: Vec<str> = Vec.new()
     while next_row(rows)? {
         if !changed {
             run_sql(host,r#"INSERT INTO coordinators(id,project_id,selection,title,thread_id,launch_state)
@@ -209,6 +220,14 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         let steer = column(rows,9)? == "1"
         let effect = column(rows,10)?
         let uncertain = steer && (effect == "failed" || effect == "cancelled" || (terminal && effect != "succeeded"))
+        let prev_phase = scalar(host,"SELECT coalesce(?->>'phase','')",setting(host,"provider-input:$id","{}")?,"")?
+        let was_terminal = prev_phase == "terminal"
+        let bg_kind = column(rows,14)?
+        let bg_review = column(rows,15)?
+        let control_kind = if bg_kind == "request-control" || id.starts_with("request-control-") {
+            "request-control"
+        } else { "provider-control" }
+        if !report && !terminal { observe_request(host,session,id,rid)? }
         if !terminal && !steer {
             pending.push(rid.clone())
             if active == "" && column(rows,8)? == "0" { active = id.clone(); run = rid.clone() }
@@ -229,8 +248,11 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             fail DbError { code: 19 }
         }
         if report {
-            save_setting(host,"work-kind:$id",std.json.encode("provider-control"))?
+            save_setting(host,"work-kind:$id",std.json.encode(control_kind.clone()))?
             save_setting(host,"chat-message-input:$sid:$id",std.json.encode(id))?
+            if bg_review != "" && setting(host,"chat-request-control:$id","")? == "" {
+                save_setting(host,"chat-request-control:$id",std.json.encode(bg_review))?
+            }
         } else if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
             VALUES(?1,'__workspace__','user',?2,?1,?3) ON CONFLICT(id) DO UPDATE SET text=excluded.text
             WHERE messages.work_id=?1 AND messages.text=?2 AND messages.role='user' RETURNING id"#,
@@ -255,6 +277,19 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             'phase',?3,'runId',?4,'createdAt',?5,'delivery',?6)"#,[id.clone(),sid.clone(),
             if uncertain { "uncertain" } else if terminal { "terminal" } else { "accepted" },
             rid.clone(),created,if steer { "steer" } else { "start" },if report { "tool-result" } else { "user" }],"")?)?
+        if terminal && !report {
+            user_done_ids.push(id.clone())
+            user_done_runs.push(rid.clone())
+            user_done_states.push(state.clone())
+        }
+        if terminal && !steer {
+            finished_runs.push(rid.clone())
+            finished_states.push(state.clone())
+            finished_ids.push(id.clone())
+            finished_reports.push(report)
+            finished_kinds.push(control_kind)
+            finished_fresh.push(!was_terminal)
+        }
         // The original request owns the reply, even when several inputs share its run.
         if steer { continue }
         let replies = statement(tx,r#"SELECT message_id,payload_json->>'text',created_at,streaming
@@ -287,6 +322,38 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             THEN ?1 ELSE json_set(?1,'$.activeInputId',nullif(?2,''),'$.activeRunId',nullif(?3,''),
             '$.state',CASE WHEN ?2='' THEN 'idle' ELSE 'running' END,'$.updatedAt',?4) END"#,
             [setting(host,key,"null")?,active,run,worker_now(host)?],"")?)?
+        let fi = 0u64
+        for frid in finished_runs {
+            let fstate = finished_states[fi]
+            let fid = finished_ids[fi]
+            let freport = finished_reports[fi]
+            let fkind = finished_kinds[fi]
+            let ffresh = finished_fresh[fi]
+            fi += 1
+            let cut_off = fstate == "interrupted" && !marked(host,"stopped-run:$frid")?
+            let end_status = if cut_off { "completed" } else { fstate.clone() }
+            let worker_delivered = ffresh && fstate == "completed" && freport && fkind == "provider-control"
+            settle_requests(host,tx,session,frid,end_status,SettleFlags {
+                new_user_turn: ffresh && !freport, worker_result_delivered: worker_delivered
+            })?
+            if ffresh && end_status == "completed" && freport && fkind == "request-control" {
+                rearm_request_review_after_turn(host,tx,session,fid,end_status,window_now(host)?)?
+            }
+        }
+        let ui = 0u64
+        for uid in user_done_ids {
+            let urid = user_done_runs[ui]
+            let ustate = user_done_states[ui]
+            ui += 1
+            if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$uid","[]")?,"0")? == "0" {
+                let cut_off = ustate == "interrupted" && !marked(host,"stopped-run:$urid")?
+                let end_status = if cut_off { "completed" } else { ustate.clone() }
+                let mapped = retained_status(host,uid,end_status)?
+                if mapped != ustate {
+                    run_sql(host,"UPDATE work SET status=? WHERE id=?",[mapped,uid.clone()])?
+                }
+            }
+        }
     }
 }
 

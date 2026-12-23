@@ -194,8 +194,10 @@ fn worker_loop(executable: str, environment: str, lane: str)
                         std.sys.Stdio.eprintln("Tot could not synchronize worker results (SQLite $code).")
                         restore_report = first(tx,r#"SELECT j.thread_id FROM tot_provider_jobs j
                             JOIN tot_chat_delivery d USING(thread_id,run_id)
-                            JOIN tot_worker_results w ON w.message_id=d.message_id AND w.chat_thread=d.thread_id
-                            WHERE j.lane='chat' AND j.status='pending' AND j.effect_type='provider-turn.start' LIMIT 1"#,[],"")?
+                            WHERE j.lane='chat' AND j.status='pending' AND j.effect_type='provider-turn.start'
+                              AND (EXISTS(SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id AND w.chat_thread=d.thread_id)
+                                OR EXISTS(SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id AND bg.chat_thread=d.thread_id))
+                            LIMIT 1"#,[],"")?
                         check_results = std.sys.Clock.now() + 5_000_000_000
                         false
                     },

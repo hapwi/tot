@@ -408,7 +408,7 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
 
     launch = "worker_t3_thread_launch"
     if scenario == "direct-launch":
-        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch, "tot_open", "tot_open_receipt", "tot_terminal"]
+        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch, "tot_open", "tot_open_receipt", "tot_terminal", "tot_requests"]
         listing = main_tool(1, "tot_projects", {}, True)["projects"]
         assert len(listing) == 1 and listing[0]["title"] == "Private project"
         assert set(listing[0]) == {"projectId", "title"}

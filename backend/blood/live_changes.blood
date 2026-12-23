@@ -52,7 +52,7 @@ priv fn watch_execution(tx: Tx) needs { SQLite } fails { DbError } {
         watch_table(tx,"live_execution",table,"projects=projects+1")?
     }
     for table in ["tot_pending_inputs","tot_optional_inputs","tot_permission_choices","tot_codex_starts",
-                  "tot_worker_results","tot_delegations","tot_worker_continuations"] {
+                  "tot_worker_results","tot_background_deliveries","tot_delegations","tot_worker_continuations"] {
         watch_table(tx,"live_execution",table,"activity=activity+1")?
     }
 }

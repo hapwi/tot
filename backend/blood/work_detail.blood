@@ -154,7 +154,7 @@ fn work_detail(host: Tx, tx: Tx, id: str) -> http.Response needs { SQLite } fail
         LEFT JOIN settings env ON env.key='work-environment:'||w.id LEFT JOIN settings worker ON worker.key='work-worker-environment:'||w.id
         LEFT JOIN settings g ON g.key='work-goal:'||w.id LEFT JOIN settings o ON o.key='request-owner:'||w.id
         LEFT JOIN settings a ON a.key='request-association:'||w.id LEFT JOIN settings retired ON retired.key='runtime-retired:'||w.coordinator_id
-        WHERE w.id=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key='work-kind:'||w.id AND value->>'$'='provider-control')"#,id,"")?
+        WHERE w.id=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key='work-kind:'||w.id AND value->>'$' IN ('provider-control','request-control'))"#,id,"")?
     if work=="" { return denied(404,"This assignment is unavailable.") }
     let native = if scalar(host,"SELECT coalesce(?->>'$.source.backend','')",work,"")?=="tot-t3" { work_native(tx,work)? } else { "{}" }
     let workers = setting(host,"workers:$id","[]")?

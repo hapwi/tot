@@ -30,7 +30,7 @@ priv fn window_work(host: Tx, tx: Tx, env: str, id: str, coordinator: str) -> bo
         LEFT JOIN settings e ON e.key='work-environment:'||w.id
         LEFT JOIN settings a ON a.key='work-worker-environment:'||w.id
         LEFT JOIN settings k ON k.key='work-kind:'||w.id
-        WHERE coalesce(a.value->>'$',e.value->>'$')=?1 AND k.value->>'$' IS NOT 'provider-control'
+        WHERE coalesce(a.value->>'$',e.value->>'$')=?1 AND coalesce(k.value->>'$','') NOT IN ('provider-control','request-control')
           AND ((?2!='' AND w.id=?2) OR (?3!='' AND w.coordinator_id=?3))
         ORDER BY w.updated_at DESC LIMIT 1"#,[env.clone(),id.clone(),coordinator.clone()],"")?
     project==WORKSPACE || main_project_root(host,tx,project)?!=""

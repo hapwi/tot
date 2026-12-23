@@ -11,7 +11,8 @@ fn main_human_input(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails
           AND m.payload_json->>'creationSource'='web' AND m.payload_json->>'notification' IS NULL
           AND m.payload_json->>'context' IS NULL AND m.payload_json->>'senderThreadId' IS NULL
           AND m.payload_json->>'scheduledTaskId' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
-          AND NOT EXISTS(SELECT 1 FROM tot_worker_results WHERE message_id=d.message_id)"#,
+          AND NOT EXISTS(SELECT 1 FROM tot_worker_results WHERE message_id=d.message_id)
+          AND NOT EXISTS(SELECT 1 FROM tot_background_deliveries WHERE message_id=d.message_id)"#,
         [thread.clone(),run.clone()],"")?
 }
 

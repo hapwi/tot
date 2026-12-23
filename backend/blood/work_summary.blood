@@ -10,7 +10,7 @@ fn flight_tasks(host: Tx, pending: str) -> str needs { SQLite } fails { DbError,
         LEFT JOIN settings g ON g.key='work-goal:'||w.id
         LEFT JOIN settings o ON o.key='request-owner:'||w.id
         LEFT JOIN settings a ON a.key='request-association:'||w.id
-        WHERE k.value IS NOT '"provider-control"')
+        WHERE coalesce(k.value->>'$','') NOT IN ('provider-control','request-control'))
         SELECT owner,json_group_array(json_object('id',id,'project_id',project_id,'request',request,
             'created_at',created_at,'updated_at',updated_at) ORDER BY created_at,pos)
         FROM grouped GROUP BY owner HAVING max(EXISTS(SELECT 1 FROM settings WHERE key IN (
