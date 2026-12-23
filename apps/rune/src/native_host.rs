@@ -54,7 +54,7 @@ fn copy_bundle(bundle: &Path, root: &Path) -> io::Result<Value> {
         ));
     }
     write_new(&root.join(BINARY), &binary, 0o700)?;
-    for name in ["LICENSE", "backend-LICENSE"] {
+    for name in ["LICENSE", "backend-LICENSE", "Blood-NOTICES.txt"] {
         write_new(&root.join(name), &fs::read(bundle.join(name))?, 0o600)?;
     }
     write_new(&root.join(MANIFEST), &metadata, 0o600)?;

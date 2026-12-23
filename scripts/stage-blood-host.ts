@@ -97,6 +97,7 @@ try {
   chmodSync(host, 0o755);
   copyFileSync(join(work, "LICENSE"), join(output, "LICENSE"), constants.COPYFILE_EXCL);
   copyFileSync(join(work, "backend/LICENSE"), join(output, "backend-LICENSE"), constants.COPYFILE_EXCL);
+  copyFileSync(join(cwd, "Blood-NOTICES.txt"), join(output, "Blood-NOTICES.txt"), constants.COPYFILE_EXCL);
   writeFileSync(join(output, "tot-host-release.json"), JSON.stringify(release, null, 2) + "\n", {
     flag: "wx",
   });

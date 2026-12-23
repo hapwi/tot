@@ -4,7 +4,6 @@ import { joinBuilds, withBuildDirectory, withBuildLock } from "./build-cleanup.t
 import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
 import { assertSnapshotConfig, mainSequence, snapshotIdentity, snapshotPreview } from "./snapshot-identity.ts";
-import { stageHostBundle } from "./host-bundle.ts";
 import { signMacHostBinaries } from "./mac-runtime-signing.ts";
 import { browserTeam, engineBundle, packageMacEngine } from "../apps/cef/package-mac.ts";
 import {
@@ -26,7 +25,6 @@ import { execFileSync, spawn } from "node:child_process";
 import type { PathLike } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { writeRuneNotices } from "./rune-notices.ts";
-import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap.js";
 
 export const SHELL = "rune-native";
 export const MAC_BUNDLE_ID = "com.hapwi.tot";
@@ -139,6 +137,7 @@ export async function collectNestedMachOFiles(directory: string): Promise<string
 export type { MacNotaryConfig } from "./mac-disk-image.ts";
 
 export type PackageDesktopOptions = {
+  blood?: boolean;
   root?: string;
   target?: string;
   environment?: NodeJS.ProcessEnv;
@@ -255,12 +254,16 @@ export async function packageDesktop({
   git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim(),
   buildRuneBinary,
   buildMacEngine = packageMacEngine,
-  stageHost = stageHostBundle,
+  stageHost,
+  blood = false,
   writeNotices = writeRuneNotices,
   hostSourceDigest = () => sourceIdentity().sourceDigest,
   signMacBundle = defaultSignMacBundle,
   buildDiskImage = buildMacDiskImage,
-  buildMacBlockMap = (archive, blockmap) => buildBlockMap(archive, "gzip", blockmap),
+  buildMacBlockMap = async (archive, blockmap) => {
+    const { buildBlockMap } = await import("app-builder-lib/out/targets/blockmap/blockmap.js");
+    return buildBlockMap(archive, "gzip", blockmap);
+  },
 }: PackageDesktopOptions = {}) {
   if (!(requested in targets))
     throw new Error(
@@ -281,6 +284,24 @@ export async function packageDesktop({
   const sourceCommit = git("rev-parse", "HEAD");
   const sourceBranch = git("branch", "--show-current") || environment.GITHUB_REF_NAME || "";
   const sourceDirty = Boolean(git("status", "--porcelain", "--untracked-files=normal"));
+
+  if (blood && (environment.TOT_BUILD_CHANNEL || environment.TOT_MAC_SIGN_IDENTITY || sourceDirty))
+    throw new Error("Blood desktop packages require a clean local build without release credentials.");
+  const outputRoot = join(root, "out", ...(blood ? ["blood-desktop"] : []));
+  let nativeDigest: string | undefined;
+  const stage = stageHost ?? (async (source: string, destination: string) => {
+    if (!blood) {
+      const { stageHostBundle } = await import("./host-bundle.ts");
+      return stageHostBundle(source, destination);
+    }
+    await new Promise<void>((done, reject) => {
+      const child = spawn("bun", [join(source, "scripts/stage-blood-host.ts"), destination], {
+        cwd: source, env: environment, stdio: ["ignore", "ignore", "inherit"],
+      });
+      child.once("error", reject);
+      child.once("close", (code) => code === 0 ? done() : reject(new Error("Blood host staging failed.")));
+    });
+  });
 
   let buildIdentity: Record<string, string | number | undefined> | undefined;
   if (development) {
@@ -336,10 +357,10 @@ export async function packageDesktop({
     };
   }
 
-  return withBuildLock(root, target, async () => {
-    const out = resolve(environment.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
+  return withBuildLock(root, blood ? `blood-${target}` : target, async () => {
+    const out = resolve((blood ? undefined : environment.TOT_DESKTOP_OUTPUT) ?? join(outputRoot, "desktop", target));
     const artifacts = resolve(
-      environment.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target),
+      (blood ? undefined : environment.TOT_DESKTOP_ARTIFACTS) ?? join(outputRoot, "install", target),
     );
     await mkdir(out, { recursive: true });
     await mkdir(artifacts, { recursive: true });
@@ -431,10 +452,21 @@ export async function packageDesktop({
     // Keep the previous package intact until all components are ready.
     await withBuildDirectory(out, ".stage-", async (scratch) => {
       const temporary = release && platform === "darwin" && environment.TOT_RELEASE_SCRATCH_CARGO === "1";
-      const runeBuild = resolve(environment.TOT_RUNE_TARGET_DIR ??
+      const runeBuild = blood ? join(outputRoot, "cargo") : resolve(environment.TOT_RUNE_TARGET_DIR ??
         (temporary ? join(scratch, "cargo") : join(root, "out/rune")));
       const staged = join(scratch, "host");
-      const binary = await joinBuilds(compile(runeBuild), stageHost(root, staged));
+      const binary = await joinBuilds(compile(runeBuild), stage(root, staged));
+      if (blood) {
+        const metadata = JSON.parse(await readFile(join(staged, "tot-host-release.json"), "utf8"));
+        const host = join(staged, "bin/tot-host");
+        if (metadata.product !== "Tot" || metadata.version !== version ||
+            metadata.platform !== platform || metadata.arch !== arch ||
+            metadata.sourceCommit !== sourceCommit || !/^[a-f0-9]{64}$/.test(metadata.sourceDigest) ||
+            !(await lstat(host)).isFile() || metadata.binarySha256 !== createHash("sha256").update(await readFile(host)).digest("hex") ||
+            git("rev-parse", "HEAD") !== sourceCommit || git("status", "--porcelain", "--untracked-files=normal"))
+          throw new Error("The staged Blood host does not match the clean desktop source.");
+        nativeDigest = metadata.sourceDigest;
+      }
       const engine = platform === "darwin"
         ? await buildMacEngine(root, scratch, join(runeBuild, "browser"), environment)
         : undefined;
@@ -575,9 +607,9 @@ export async function packageDesktop({
           : "No application signing performed",
       notarization: notary ? "Notarized and stapled" : "Not performed",
       execution: "Not validated on target platform by packaging",
-      hostProgram: "javascript-v1",
-      hostSourceDigest: hostSourceDigest(),
-      serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
+      hostProgram: blood ? "blood-v1" : "javascript-v1",
+      hostSourceDigest: nativeDigest ?? hostSourceDigest(),
+      serviceMode: blood ? "supervised-native" : platform === "darwin" ? "remote-client" : "existing-local-linux-service",
       ...(platform === "darwin" ? { minimumMacOS: MAC_MINIMUM } : {}),
     };
     const manifestPath = join(artifacts, `Tot-${version}-${target}.manifest.json`);
@@ -603,14 +635,14 @@ export async function packageDesktop({
       checksumPath,
       sha256: manifest.sha256,
     };
-    await mkdir(join(root, "out"), { recursive: true });
+    await mkdir(outputRoot, { recursive: true });
     await writeFile(
-      join(root, `out/desktop-artifact-${target}.json`),
+      join(outputRoot, `desktop-artifact-${target}.json`),
       JSON.stringify(metadata, null, 2) + "\n",
     );
     if (target === "linux-x64")
       await writeFile(
-        join(root, "out/desktop-artifact.json"),
+        join(outputRoot, "desktop-artifact.json"),
         JSON.stringify(metadata, null, 2) + "\n",
       );
     return metadata;
@@ -618,9 +650,10 @@ export async function packageDesktop({
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  if (process.argv.length > 3)
-    throw new Error(
-      "Usage: node scripts/desktop-build.ts [linux-x64|darwin-arm64]. Intel Mac and universal builds are unsupported.",
-    );
-  console.log(JSON.stringify(await packageDesktop({ target: process.argv[2] ?? "linux-x64" }), null, 2));
+  const args = process.argv.slice(2);
+  const blood = args.at(-1) === "--blood";
+  if (blood) args.pop();
+  if (args.length > 1)
+    throw new Error("Usage: node scripts/desktop-build.ts [linux-x64|darwin-arm64] [--blood]");
+  console.log(JSON.stringify(await packageDesktop({ target: args[0] ?? "linux-x64", blood }), null, 2));
 }
