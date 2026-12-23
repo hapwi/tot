@@ -66,6 +66,24 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
 | Remaining routes and execution | Existing host and bundled server | Unimplemented |
 
+### Native host staging
+
+The installed host still launches `bin/node` and maintains a separate chat service. The staged Linux x64 build at `eace7ca81` ran the HTTP host and execution store in one Blood executable. Its staging directory measured 5,284,510 bytes with `du -sb`, including licenses and metadata. The binary linked system SQLite, libc and libm. This excludes provider executables. Bun is used at build time.
+
+From a clean checkout with the locked Blood dependencies cached, run these commands at the repository root.
+
+```sh
+stage=$(mktemp -d)
+TMPDIR="$stage" bun scripts/stage-blood-host.ts "$stage/host"
+python3 backend/blood/service_fixture.py "$stage/host"
+```
+
+The fixture starts the executable from the staged directory with a fixed loopback port, release metadata, a private disposable data directory and an offline Codex peer. It verifies the instance and environment across two launches, repeats chat setup without clearing selection and closes the supervisor pipe to stop each child. It checks rejection of malformed metadata, legacy state, a competing process and missing or empty execution databases.
+
+Staged mode requires `TOT_HOST_RELEASE=1`, `TOT_PORT`, an absolute `TOT_BLOOD_CODEX` and an absolute `TOT_DATA_DIR`. With `TOT_APP_SERVICE_LEASE=1`, EOF on stdin ends the service. The private directory retains the development filenames `tot-dev.sqlite` and `tot-dev.execution.sqlite`. Use only disposable native data. There is no installed-store migration here. Native chat setup reports null for the separate service unit, endpoint and upstream revision. Rune installation, update and quit paths still require integration.
+
+At that revision, 69 of 206 distinct literal `/api/` paths compared with `url.pathname ===` in `src/server.ts` also appeared in Blood router registrations. This inventory excludes dynamic paths and does not measure method, authorization or response parity.
+
 ### Reproduce the comparison
 
 Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and the repository's Node version. The build requires SQLite development headers and a library with FTS5 and JSON support. The bundled Blood SQLite implementation could not open the full host fixture, so the host links system SQLite. From the repository root run
