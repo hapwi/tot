@@ -24,7 +24,7 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
           AND trim(m.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
           AND trim(u.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
-            AND type='run_interrupt_request')
+            AND (type='run_interrupt_request' OR (type='compaction' AND status='running')))
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
             AND status='queued' AND payload_json->>'queueHeld'=1)"#,[thread.clone(),active.clone()],"[]")?
 }
@@ -80,8 +80,10 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
             AND p.payload_json->>'$.nativeThreadRef.nativeId'=?4 AND v.payload_json->>'$.nativeTurnRef.nativeId'=?5
             AND v.provider_turn_id=e.payload_json->>'providerTurnId' AND p.provider_thread_id=e.payload_json->>'providerThreadId'
             AND p.provider_session_id=e.payload_json->>'providerSessionId'
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
+              WHERE thread_id=?2 AND status='queued' AND payload_json->>'queueHeld'=1)
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
-              WHERE thread_id=?2 AND run_id=?1 AND type='run_interrupt_request')
+              WHERE thread_id=?2 AND run_id=?1 AND (type='run_interrupt_request' OR (type='compaction' AND status='running')))
           ORDER BY i.ordinal LIMIT 1) RETURNING effect_id"#,
         [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),started.native_thread.clone(),started.native_turn.clone()],"")?
     if effect == "" { return "" }
@@ -95,13 +97,57 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
     request
 }
 
-fn finish_steers(tx: Tx, thread: str, run: str, effect: str, status: str, now: str) needs { SQLite } fails { DbError } {
-    run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,completed_at=?2,updated_at=?2,
-        lease_owner=NULL,lease_expires_at=NULL,last_error=CASE WHEN ?1!='succeeded' THEN 'Steering delivery was not confirmed.' END
-        WHERE thread_id=?3 AND effect_type='provider-turn.steer' AND command_id GLOB 'tot-worker-send-queued:*'
-          AND ((?5!='' AND effect_id=?5 AND lease_owner=?4 AND status='running')
-            OR (?5='' AND status IN ('pending','running') AND EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_messages m WHERE m.thread_id=?3 AND m.run_id=?4
-                AND m.message_id=orchestration_v2_effect_outbox.payload_json->>'messageId')))"#,
-        [status.clone(),now.clone(),thread.clone(),run.clone(),effect.clone()])?
+// Terminal provider events can race the acknowledgement. Resolve each local
+// effect once, in the same transaction as its notice and command receipt.
+fn finish_steers(tx: Tx, thread: str, run: str, effect: str, status: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    loop {
+        let settled = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,completed_at=?2,updated_at=?2,
+            lease_owner=NULL,lease_expires_at=NULL,last_error=CASE WHEN ?1!='succeeded' THEN 'Steering delivery was not confirmed.' END
+            WHERE effect_id=(SELECT e.effect_id FROM orchestration_v2_effect_outbox e
+              JOIN orchestration_command_receipts c ON c.command_id=e.command_id AND c.aggregate_id=e.thread_id
+                AND c.aggregate_kind='thread' AND c.command_type='queued-message.promote-to-steer' AND c.status='accepted'
+              JOIN orchestration_v2_projection_messages m ON m.thread_id=e.thread_id AND m.run_id=?4
+                AND m.message_id=e.payload_json->>'messageId'
+              WHERE e.thread_id=?3 AND e.effect_type='provider-turn.steer' AND e.command_id GLOB 'tot-worker-send-queued:*'
+                AND (?5='' OR e.effect_id=?5)
+                AND ((?5='' AND e.status='pending') OR (e.lease_owner=?4 AND e.status='running'))
+              ORDER BY e.created_at,e.effect_id LIMIT 1) RETURNING effect_id"#,
+            [status.clone(),now.clone(),thread.clone(),run.clone(),effect.clone()],"")?
+        if settled == "" { return }
+        if status != "succeeded" { steering_notice(tx,thread,run,settled,now)? }
+        if effect != "" { return }
+    }
+}
+
+priv fn steering_notice(tx: Tx, thread: str, run: str, effect: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let key = "command:steer-unconfirmed:$effect"
+    if read_receipt(tx,key)?.is_some() { return }
+    let source = first(tx,r#"SELECT i.payload_json FROM orchestration_v2_effect_outbox e
+        JOIN orchestration_v2_projection_turn_items i ON i.thread_id=e.thread_id AND i.run_id=?2
+          AND i.payload_json->>'messageId'=e.payload_json->>'messageId'
+          AND i.payload_json->>'providerTurnId'=e.payload_json->>'providerTurnId'
+          AND i.payload_json->>'providerThreadId'=e.payload_json->>'providerThreadId'
+        WHERE e.thread_id=?1 AND e.effect_id=?3 AND i.type='user_message' AND i.node_id IS NOT NULL
+          AND i.payload_json->>'inputIntent'='promoted_queued_to_steer'"#,[thread.clone(),run.clone(),effect.clone()],"")?
+    if source == "" { return }
+    let item = "turn-item:steering-unconfirmed:${attr(std.json.decode<std.json.Value>(source)?,"id")}"
+    let position = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        SELECT ?1,?2,max(ordinal)+1 FROM orchestration_v2_turn_item_positions
+        WHERE thread_id=?1 HAVING max(ordinal)%1000000<999999 RETURNING ordinal"#,[thread.clone(),item.clone()],"")?
+    if position == "" { fail DbError { code: 19 } }
+    let data = first(tx,r#"SELECT json_object('id',?1,'parentItemId',?2->>'id','threadId',?2->>'threadId',
+        'runId',?2->>'runId','nodeId',?2->>'nodeId','providerThreadId',?2->>'providerThreadId',
+        'providerTurnId',?2->>'providerTurnId','nativeItemRef',NULL,'ordinal',CAST(?3 AS INTEGER),
+        'type','system_notice','title','Steering not confirmed','status','completed',
+        'message','Tot could not confirm delivery of this follow-up. The original message is retained and was not resent.',
+        'startedAt',?4,'completedAt',?4,'updatedAt',?4)"#,[item,source,position,now.clone()],"")?
+    let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('threadId',?,'commandId',?)",
+        [thread.clone(),key.clone()],"")?)?
+    let provider = scalar(tx,"SELECT provider_instance_id FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+    let sequence = emit_thread(tx,cmd,"turn-item.updated",data,provider,"",now)?
+    let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "steering.delivery-unconfirmed",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
 }

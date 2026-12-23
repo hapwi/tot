@@ -120,6 +120,9 @@ priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, la
         'status',CASE WHEN ?5='true' AND r.status IN ('interrupted','cancelled') THEN 'paused'
           WHEN ?5='true' AND r.status IN ('preparing','starting','running','waiting') THEN 'pausing' ELSE r.status END,
         'modelSelection',json(t.payload_json->'modelSelection'),
+        'steeringNotice',(SELECT i.payload_json->>'message' FROM orchestration_v2_projection_turn_items i
+          WHERE i.thread_id=?1 AND i.run_id=?3 AND i.type='system_notice'
+            AND i.payload_json->>'title'='Steering not confirmed' ORDER BY i.ordinal DESC LIMIT 1),
         'queue',json((SELECT json_group_array(json_object('runId',run_id,'ordinal',ordinal,
           'held',json(coalesce(j->'queueHeld','false')),'modelSelection',json(j->'modelSelection'),
           'summary',substr(trim(body),1,min(160,instr(trim(body)||char(10),char(10))-1)),

@@ -46,7 +46,9 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         if method == "" && steer_id != "" && attr(frame,"id") == steer_id {
             let result = frame.get("result") ?? std.json.Value.Null
             let ok = !frame.get_view("error").is_some() && attr(result,"turnId") == started.native_turn
-            finish_steers(tx,plan.thread,plan.run,steer_effect,if ok { "succeeded" } else { "failed" },worker_now(tx)?)?
+            transaction(db,true,|mut t: Tx| -> () {
+                finish_steers(t,plan.thread,plan.run,steer_effect,if ok { "succeeded" } else { "failed" },worker_now(t)?)?
+            })?
             steer_id = ""
             continue
         }

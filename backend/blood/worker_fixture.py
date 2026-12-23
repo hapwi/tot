@@ -80,6 +80,14 @@ elif scenario in {"resumed", "after", "finish", "git", "second", "third", "fourt
                 "input": [{"type": "text", "text": text}],
             }
             send(id=steer["id"], result={"turnId": ack})
+    if scenario == "fourth":
+        steer = request("turn/steer")
+        assert steer["params"] == {
+            "threadId": "fixture-thread", "expectedTurnId": "fourth",
+            "input": [{"type": "text", "text": "no ack"}],
+        }
+        # End this turn without acknowledging the request.
+        Path("steer-received").touch()
     if scenario in {"second", "fourth", "resumed"}:
         deadline = time.monotonic() + 8
         while not Path("release-" + scenario).exists():

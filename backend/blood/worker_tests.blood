@@ -317,6 +317,8 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             let delivery = "SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer' AND payload_json->>'messageId'=?"
             wait_record(tx,delivery,"m-steer now","succeeded")?
             wait_record(tx,delivery,"m-wrong ack","failed")?
+            let warning = r#""steeringNotice":"Tot could not confirm delivery of this follow-up. The original message is retained and was not resent.""#
+            assert paired_control(origin,read,instance,token)?.contains(warning)
             assert first(tx,"SELECT sum(attempt_count) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")? == "2"
             let result = paired_control(origin,cancel,instance,token)?
             save_setting(settings,"pairing:devices",scalar(tx,"SELECT json_set(?,'$[0].revokedAt',2)",operator,"")?)?
@@ -327,15 +329,38 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "2"
             std.sys.write_text("$repo/release-second","ok")?
             wait_record(tx,status,"m-fourth","running")?
+            assert !control_fixture(origin,read)?.contains(warning)
+            enqueue_fixture(db,"run:thread:git:ordinal:5","no ack",false,now)?
+            let fourth = std.text.replace(std.text.replace(steer,"ordinal:2","ordinal:5"),"ordinal:6","ordinal:8")
+            assert control_fixture(origin,fourth)?.ends_with("200")
+            wait_fixture_file("$repo/steer-received")?
+            assert !control_fixture(origin,read)?.contains(warning)
+            enqueue_fixture(db,"run:thread:git:ordinal:5","pending",false,now)?
+            assert control_fixture(origin,std.text.replace(fourth,"ordinal:8","ordinal:9"))?.ends_with("200")
             enqueue_fixture(db,"run:thread:git:ordinal:5","held",true,now)?
-            let blocked = std.text.replace(std.text.replace(steer,"ordinal:2","ordinal:5"),"ordinal:6","ordinal:8")
+            let blocked = std.text.replace(fourth,"ordinal:8","ordinal:10")
             assert control_fixture(origin,blocked)?.ends_with("409")
             std.sys.write_text("$repo/release-fourth","ok")?
             wait_record(tx,status,"m-fourth","completed")?
+            assert scalar(tx,delivery,"m-no ack","")? == "cancelled"
+            assert scalar(tx,delivery,"m-pending","")? == "cancelled"
+            assert first(tx,"SELECT sum(attempt_count) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")? == "3"
             assert start_turn(db,second,adapter,now)?.sequence == receipt.sequence
             assert fixture_git(repo,["show","$prefix/2:note.txt"])? == "twice\n"
             assert fixture_git(repo,["show","$prefix/1:note.txt"])? == "before\nafter\n"
             replay_thread(db,"git")?
+            assert control_fixture(origin,read)?.contains(warning)
+            let selected = "SELECT json_set(?,'$.runId','run:thread:git:ordinal:2')"
+            assert control_fixture(origin,scalar(tx,selected,read,"")?)?.contains(warning)
+            assert !control_fixture(origin,scalar(tx,std.text.replace(selected,"ordinal:2","ordinal:4"),read,"")?)?.contains(warning)
+            assert first(tx,r#"SELECT count(*) FROM orchestration_command_receipts
+                WHERE command_type='steering.delivery-unconfirmed' AND status='accepted'"#,[],"")? == "3"
+            assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_turn_items i
+                JOIN orchestration_v2_projection_turn_items m ON m.turn_item_id=i.payload_json->>'parentItemId'
+                  AND m.thread_id=i.thread_id AND m.run_id=i.run_id
+                WHERE i.type='system_notice' AND i.payload_json->>'title'='Steering not confirmed'
+                  AND i.turn_item_id='turn-item:steering-unconfirmed:'||m.turn_item_id
+                  AND m.payload_json->>'messageId' IN ('m-wrong ack','m-no ack','m-pending')"#,[],"")? == "3"
             assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_runs q
                 JOIN orchestration_v2_projection_messages m ON m.message_id=q.payload_json->>'userMessageId'
                 JOIN orchestration_v2_projection_turn_items i ON i.run_id=m.run_id AND i.payload_json->>'messageId'=m.message_id
