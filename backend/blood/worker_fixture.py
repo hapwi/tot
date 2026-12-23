@@ -23,6 +23,22 @@ if Path("exit-before-initialize").exists():
     sys.exit(2)
 send(id=hello["id"], result={"userAgent": "offline/0.171.0"})
 request("initialized")
+if Path.cwd().name == "workspace" and Path.cwd().parent.name == "tot-dev.execution":
+    account = request("account/read")
+    assert account["params"] == {}
+    if Path("signed-out").exists() and Path("signed-out").read_text() == "yes":
+        send(id=account["id"], result={"account": None, "requiresOpenaiAuth": True})
+        assert not sys.stdin.readline()
+        sys.exit(0)
+    send(id=account["id"], result={"account": {"type": "chatgpt", "email": "private@example.invalid"}, "requiresOpenaiAuth": True})
+    first = request("model/list")
+    assert first["params"] == {}
+    send(id=first["id"], result={"data": [{"model": "hidden", "hidden": True}], "nextCursor": "more"})
+    last = request("model/list")
+    assert last["params"] == {"cursor": "more"}
+    send(id=last["id"], result={"data": [{"model": "offline", "displayName": "Offline", "isDefault": True}], "nextCursor": None})
+    sys.stdin.readline()
+    sys.exit(0)
 resume = (Path(".git").is_dir() or Path("resume-worker").exists()) and Path("deliveries").exists()
 start = request("thread/resume" if resume else "thread/start")
 if resume:

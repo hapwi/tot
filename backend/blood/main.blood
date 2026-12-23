@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, port: u16, enabled: bool, move instance: str, move gateway_key: str): http.App needs { SQLite, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -31,6 +31,8 @@ layer Host(db: u64, execution: u64, port: u16, enabled: bool, move instance: str
         b.add(.Post, "/api/projects/add", 24u32)?
         b.add(.Post, "/api/projects/create-workspace", 25u32)?
         b.add(.Post, "/api/projects/context", 26u32)?
+        b.add(.Post, "/api/chat/catalog", 33u32)?
+        b.add(.Post, "/api/chat/selection", 34u32)?
         b.add(.Post, "/api/project-chat/message", 32u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
@@ -47,7 +49,37 @@ layer Host(db: u64, execution: u64, port: u16, enabled: bool, move instance: str
         }
         let endpoint = "http://127.0.0.1:$port"
         let now = std.sys.Clock.wall().ns / 1000000
+        let enabled = executable != ""
         let response = try {
+            if req.route_id() == 33 || req.route_id() == 34 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if !enabled { return denied(409,"No local provider is configured.") }
+                let env = worker_environment(host,Tx { db: execution })?
+                let workspace = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
+                if !is_folder(workspace) || std.sys.Fs.resolve("tot-dev.execution/workspace")? != workspace {
+                    return denied(409,"The local chat workspace is unavailable.")
+                }
+                // No host or execution write lock while waiting on the provider.
+                let catalog = try { chat_catalog(host,executable,workspace,env)? } catch {
+                    CodexError { .. } => return denied(503,"Cannot read the local Codex catalog."),
+                    std.sys.IoError { .. } => return denied(503,"The Codex process is unavailable."),
+                    std.Malformed { .. } => return denied(502,"Invalid Codex encoding."),
+                    std.json.Bad { .. } => return denied(502,"Invalid Codex catalog JSON."),
+                    DbError { .. } => return denied(500,"Cannot prepare the Codex catalog.")
+                }
+                let result = transaction(db,true,|mut tx: Tx| -> http.Response {
+                    if guard(tx,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
+                    if worker_environment(tx,Tx { db: execution })? != env ||
+                       attr(stored_json(tx,"chat-t3-runtime")?,"workspace") != workspace {
+                        return denied(409,"The chat environment changed.")
+                    }
+                    save_setting(tx,"chat-catalog",catalog)?
+                    if req.route_id() == 33 { return http.Response.json(200,std.json.decode<std.json.Value>(catalog)?) }
+                    chat_selection(tx,execution,req,catalog,workspace,env)?
+                })?
+                return result.with_header("Cache-Control","no-store")
+            }
             if req.route_id() == 27 || req.route_id() == 31 {
                 let history = transaction(db,false,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
@@ -130,7 +162,7 @@ pub fn main() -> u8 {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, executable != "", move instance, move gateway_key) } {
+                provide { Host(db, execution, port, executable.clone(), move instance, move gateway_key) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 25165824 } }
                     if executable == "" {
                         http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?

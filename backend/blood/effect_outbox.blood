@@ -1,6 +1,10 @@
 namespace tot
 
 const EFFECT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_chat_origin (
+    environment_id TEXT PRIMARY KEY, session_id TEXT UNIQUE NOT NULL, epoch TEXT UNIQUE NOT NULL,
+    thread_id TEXT UNIQUE NOT NULL, selection_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_project_chat (
     source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,

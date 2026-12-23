@@ -728,10 +728,37 @@ test "compiled project chat accepts direct and ordered messages once" {
             let body = first(tx,r#"SELECT json_object('id',?,'messageId',?,'text','  fourth  ',
                 'orderedDelivery',json('true'),'clientBrowser','none')"#,[bot.clone(),source.clone()],"")?
             assert post_fixture(origin,path,body,"","")?.ends_with("409")
-            let session = scalar(tx,r#"SELECT json_object('id','fixture','epoch','one','environmentId',?,
-                'selection',json_object('providerId','codex','modelId','offline','runtimeMode','approval-required'))"#,env,"")?
-            save_setting(local,"chat-session:fixture",session)?
-            save_setting(local,"chat-current-session",std.json.encode("fixture"))?
+            let catalog = post_fixture(origin,"chat/catalog","{}","","")?
+            assert catalog.ends_with("200") && catalog.contains("offline") && !catalog.contains("hidden")
+            assert catalog.contains("authenticated") && !catalog.contains("private@example.invalid")
+            let select_path = "chat/selection"
+            let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            let signed_out = "$dir/tot-dev.execution/workspace/signed-out"
+            std.sys.write_text(signed_out,"yes")?
+            assert post_fixture(origin,select_path,choice,"","")?.ends_with("409")
+            assert !marked(local,"chat-current-session")?
+            std.sys.write_text(signed_out,"no")?
+            assert post_fixture(origin,select_path,std.text.replace(choice,"offline","hidden"),"","")?.ends_with("400")
+            assert post_fixture(origin,select_path,std.text.replace(choice,"approval-required","full-access"),"","")?.ends_with("400")
+            save_setting(local,"provider-current-session",std.json.encode("retained"))?
+            assert post_fixture(origin,select_path,choice,"","")?.ends_with("409")
+            save_setting(local,"provider-current-session","null")?
+            // Reject only COMMIT, after the execution database has committed.
+            run_sql(local,"CREATE TABLE fail_commit(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
+            run_sql(local,"CREATE TRIGGER reject_session AFTER INSERT ON settings WHEN NEW.key='chat-current-session' BEGIN INSERT INTO fail_commit VALUES('missing'); END",[])?
+            assert post_fixture(origin,select_path,choice,"","")?.ends_with("500")
+            assert !marked(local,"chat-current-session")?
+            let original = first(tx,"SELECT session_id FROM tot_chat_origin",[],"")?
+            assert original != ""
+            run_sql(local,"DROP TRIGGER reject_session",[])?
+            let selection = post_fixture(origin,select_path,choice,"","")?
+            assert selection.ends_with("200") && selection.contains("Offline") && selection.contains(env)
+            assert post_fixture(origin,select_path,choice,"","")? == selection
+            assert stored_json(local,"chat-current-session")?.as_str() == .Some(original.clone())
+            let session = stored_json(local,"chat-session:$original")?
+            assert attr(session,"threadId") == "tot-chat:$original" && attr(session,"state") == "idle"
+            assert attr(session,"epoch") == attr(stored_json(local,"chat-handoff")?,"epoch")
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_threads",[],"")? == "1"
             save_setting(local,"chat-selected-project:$source",std.json.encode("another"))?
             assert post_fixture(origin,path,body,"","")?.ends_with("409")
             save_setting(local,"chat-selected-project:$source",std.json.encode(project))?
@@ -753,11 +780,13 @@ test "compiled project chat accepts direct and ordered messages once" {
                 [instance.clone(),origin.clone(),digest(token)],"")?
             save_setting(local,"pairing:devices",device)?
             assert post_fixture(origin,path,body,instance,token)?.ends_with("403")
+            assert post_fixture(origin,select_path,choice,instance,token)?.ends_with("403")
+            assert post_fixture(origin,"chat/catalog","{}",instance,token)?.ends_with("403")
             std.sys.write_text("$dir/project-chat","on")?
             std.sys.write_text("$dir/resume-worker","on")?
             run_sql(tx,"CREATE TRIGGER reject_chat BEFORE INSERT ON tot_project_chat BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
             assert post_fixture(origin,path,body,"","")?.ends_with("500")
-            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_threads",[],"")? == "0"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_threads",[],"")? == "1"
             assert !marked(local,"project-bot-input:$source")?
             run_sql(tx,"DROP TRIGGER reject_chat",[])?
             let response = post_fixture(origin,path,body,"","")?
@@ -792,7 +821,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             save_setting(local,"project-bot-thread:$thread",std.json.encode("another"))?
             assert transcript(origin,"threadId=$thread")?.ends_with("403")
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
-            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads",[],"")? == "1"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\n"
         })?
     }
