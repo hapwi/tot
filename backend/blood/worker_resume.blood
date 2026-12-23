@@ -170,14 +170,7 @@ priv fn record_resume(host: Tx, target: WorkerTarget, record: std.json.Value, ow
     save_setting(host,"resume-run:$source",receipt)?
     let binding = first(host,r#"SELECT json_set(?1,'$.runId',?2->>'runId','$.dispatch',?2->>'messageId','$.boundAt',?3)"#,
         [std.json.encode(owner),result.clone(),now.clone()],"")?
-    save_setting(host,"acting-for:$env:$thread:run:$run",binding)?
-    let origin = attr(owner,"originId")
-    let owners = first(host,r#"WITH recent AS (SELECT key,value FROM json_each(?1)
-        WHERE value->>'threadId' IS NOT ?2 OR value->>'environmentId' IS NOT ?3 OR value->>'runId' IS NOT ?4
-        ORDER BY key DESC LIMIT 19)
-        SELECT json_insert((SELECT json_group_array(json(value)) FROM (SELECT value FROM recent ORDER BY key)),'$[#]',json(?5))"#,
-        [setting(host,"request-owners:$origin","[]")?,thread.clone(),env.clone(),run.clone(),binding],"")?
-    save_setting(host,"request-owners:$origin",owners)?
+    save_run_owner(host,env,thread,run,binding)?
     remove_pause(host,target)?
     let rows = statement(host,r#"SELECT w.id,coalesce(w.run_id,'') FROM work w
         JOIN settings s ON s.key='workers:'||w.id WHERE EXISTS(SELECT 1 FROM json_each(s.value)
@@ -244,4 +237,15 @@ fn retire_pause(host: Tx, tx: Tx, target: WorkerTarget) -> http.Response needs {
     let result = first(tx,"SELECT json_object('environmentId',?,'threadId',?,'runId',?,'status','confirmed')",
         [target.env.clone(),target.thread.clone(),run.clone()],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}
+
+fn save_run_owner(host: Tx, env: str, thread: str, run: str, binding: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    save_setting(host,"acting-for:$env:$thread:run:$run",binding)?
+    let origin = attr(std.json.decode<std.json.Value>(binding)?,"originId")
+    let owners = first(host,r#"WITH recent AS (SELECT key,value FROM json_each(?1)
+        WHERE value->>'threadId' IS NOT ?2 OR value->>'environmentId' IS NOT ?3 OR value->>'runId' IS NOT ?4
+        ORDER BY key DESC LIMIT 19)
+        SELECT json_insert((SELECT json_group_array(json(value)) FROM (SELECT value FROM recent ORDER BY key)),'$[#]',json(?5))"#,
+        [setting(host,"request-owners:$origin","[]")?,thread.clone(),env.clone(),run.clone(),binding.clone()],"")?
+    save_setting(host,"request-owners:$origin",owners)?
 }

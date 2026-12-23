@@ -43,6 +43,11 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         if frame.is_null() { continue }
         let method = attr(frame,"method")
+        if method == "item/tool/call" && frame.get_view("id").is_some() {
+            let response = tool_response(db,plan,started,frame)?
+            codex_send(mut child,response,deadline)?
+            continue
+        }
         if method == "" && steer_id != "" && attr(frame,"id") == steer_id {
             let result = frame.get("result") ?? std.json.Value.Null
             let ok = !frame.get_view("error").is_some() && attr(result,"turnId") == started.native_turn

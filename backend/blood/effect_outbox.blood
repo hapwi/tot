@@ -47,6 +47,11 @@ CREATE INDEX IF NOT EXISTS tot_chat_delivery_thread ON tot_chat_delivery(thread_
 CREATE TABLE IF NOT EXISTS tot_project_models (
     thread_id TEXT NOT NULL, message_id TEXT PRIMARY KEY, selection_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tot_delegations (
+    environment_id TEXT NOT NULL, parent_thread TEXT NOT NULL, parent_run TEXT NOT NULL, request_id TEXT NOT NULL,
+    identity_hash TEXT NOT NULL, thread_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL,
+    binding TEXT NOT NULL, PRIMARY KEY(parent_thread,parent_run,request_id)
+);
 CREATE TABLE IF NOT EXISTS tot_project_chat (
     source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,

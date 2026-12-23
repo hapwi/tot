@@ -1405,3 +1405,67 @@ test "compiled preferences preserve partial updates and user guidance across res
         })?
     }
 }
+
+test "compiled delegation binds a live project turn to idempotent model-specific workers" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-delegate", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let env = worker_environment(local,tx)?
+            let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",dir,"")?
+            let created = post_fixture(origin,"projects/add",registration,"","")?
+            assert created.ends_with("200")
+            let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
+            let bot = bot_id(local,env,project)?
+            let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+            let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
+            assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
+            std.sys.write_text("$dir/project-chat","on")?
+            std.sys.write_text("$dir/delegate","on")?
+            let initial = scalar(tx,"SELECT json_object('id',?,'messageId','request-00000001','text','delegate')",bot,"")?
+            assert post_fixture(origin,"project-chat/message",initial,"","")?.ends_with("200")
+            wait_fixture_file("$dir/accepted")?
+            let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-1'",[],"")?
+            assert activity_fixture(origin,"act-as","","")?.contains(thread)
+            // Simulate a lost host commit before the execution worker claims the start.
+            run_sql(local,"DELETE FROM settings WHERE key GLOB ?",["acting-for:$env:$thread:*"])?
+            let owners = "request-owners:request-00000001"
+            save_setting(local,owners,first(local,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'threadId'!=?",
+                [setting(local,owners,"[]")?,thread.clone()],"")?)?
+            let fact = "INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference',?,'fixture','now','now')"
+            run_sql(local,fact,[WORKSPACE,"Use the alternate model"])?
+            assert post_fixture(origin,"preferences",r#"{"workerModel":null}"#,"","")?.ends_with("200")
+            assert worker_selection(local,env,project,"")?.contains("offline")
+            run_sql(local,fact,[project.clone(),"Use the Alternate model"])?
+            assert worker_selection(local,env,project,"")?.contains("alternate")
+            run_sql(local,"UPDATE memory_facts SET value='retired' WHERE scope=?",[project.clone()])?
+            assert worker_selection(local,env,project,"")? == ""
+            std.sys.write_text("$dir/release-delegate","ok")?
+            wait_record(tx,r#"SELECT count(*) FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+                WHERE environment_id=? AND status='completed'"#,env,"2")?
+            let run = scalar(tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
+            assert scalar(local,"SELECT count(*) FROM json_each(?) WHERE value->>'route'='child'",setting(local,owners,"[]")?,"")?=="2"
+            let parent = first(tx,"SELECT thread_id FROM tot_project_chat",[],"")?
+            replay_thread(db,thread)?
+            assert scalar(tx,"SELECT payload_json->>'$.lineage.parentThreadId' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? == parent
+            let query = first(tx,"SELECT json_object('action','read','threadId',?,'runId',?,'environmentId',?)",
+                [thread.clone(),run.clone(),env.clone()],"")?
+            let detail = control_fixture(origin,query)?
+            assert detail.ends_with("200") && detail.contains("alternate") && detail.contains("high")
+            assert control_fixture(origin,std.text.replace(query,env,"foreign"))?.ends_with("403")
+            let log = std.sys.Fs.read_text("$dir/deliveries")?
+            assert log=="delegate\nmodel-next\nmodel-follow\n" || log=="delegate\nmodel-follow\nmodel-next\n"
+        })?
+    }
+}

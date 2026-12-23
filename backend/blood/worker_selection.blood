@@ -1,0 +1,62 @@
+namespace tot
+
+// Match the normalized model IDs and display names accepted by savedProjectModel.
+priv fn model_words(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    for b in std.bytes.of_str(s) {
+        if (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) {
+            if gap && out.len()>0 { out.push_byte(32) }
+            gap = false
+            out.push_byte(if b>=65 && b<=90 { b+32 } else { b })
+        } else { gap = true }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn memory_model(host: Tx, value: str) -> str needs { SQLite } fails { DbError } {
+    let words = model_words(value)
+    let choice = std.text.strip_prefix(words,"use the ") ?? std.text.strip_prefix(words,"use ") ?? words
+    let rows = statement(host,r#"SELECT value->>'slug',coalesce(value->>'name','')
+        FROM json_each(?,'$.providers[0].models')"#,[setting(host,"chat-catalog","{}")?])?
+    defer { let _ = SQLite.finish(rows) }
+    let best = ""
+    let length = 0u64
+    while next_row(rows)? {
+        let id = column(rows,0)?
+        for name in [id.clone(),column(rows,1)?] {
+            let label = model_words(name)
+            if label != "" && "$choice ".starts_with("$label ") {
+                if label.len()>length { best = id.clone(); length = label.len() }
+                else if label.len()==length && best != id { best = "" }
+            }
+        }
+    }
+    if best == "" { return "" }
+    scalar(host,"SELECT json_object('providerId','codex','modelId',?)",best,"")?
+}
+
+fn worker_selection(host: Tx, env: str, project: str, target: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let selection = ""
+    if target != "" {
+        selection = scalar(host,r#"SELECT json_remove(json_set(?1,'$.providerId','codex','$.modelId',?1->>'model'),'$.model','$.providerInstanceId')
+            WHERE json_type(?1,'$.model')='text' AND coalesce(?1->>'providerInstanceId','codex')='codex'
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,target,"")?
+    } else {
+        let fact = scalar(host,r#"SELECT json_object('scope',scope,'value',value) FROM memory_facts
+            WHERE scope IN (?1,'__workspace__') AND category='preference' AND status='current'
+            AND key IN ('project-work.default-model','project-work.model')
+            ORDER BY (scope=?1) DESC,updated_at DESC,key ASC LIMIT 1"#,project,"{}")?
+        let saved = scalar(host,"SELECT coalesce(?->'workerModel','')",setting(host,"preferences","{}")?,"")?
+        if saved != "" && scalar(host,"SELECT coalesce(?->>'scope','__workspace__')",fact,"")? == WORKSPACE {
+            selection = saved.clone()
+        } else if fact != "{}" {
+            selection = memory_model(host,scalar(host,"SELECT ?->>'value'",fact,"")?)?
+        } else { selection = "null" }
+        if selection == "null" { selection = setting(host,"chat-selection","")? }
+    }
+    if selection == "" { return "" }
+    let normalized = preference_model(host,selection,true)?
+    if normalized == "" { return "" }
+    codex_run_model(host,env,normalized)?
+}

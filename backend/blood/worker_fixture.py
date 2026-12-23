@@ -83,7 +83,7 @@ if inputs[0]["type"] == "localAudio":
         assert path.parent.stat().st_mode & 0o777 == 0o700
 else:
     scenario = "image-check" if inputs == [image] else inputs[0]["text"]
-if Path("project-chat").exists():
+if Path("project-chat").exists() and (not Path("delegate").exists() or "dynamicTools" in start["params"]):
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
     assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
@@ -118,7 +118,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -132,6 +132,36 @@ if scenario == "delayed":
         time.sleep(0.02)
 send(id=turn["id"], result={"turn": {"id": scenario}})
 params = {"threadId": "fixture-thread", "turnId": scenario}
+if scenario == "delegate":
+    assert [t["name"] for t in start["params"]["dynamicTools"]] == ["delegate_task"]
+    args = {"clientRequestId": "job-1", "title": "Inspect project", "task": "model-next"}
+
+    def delegate(number, arguments, current=params, success=False):
+        call = {**current, "tool": "delegate_task", "callId": f"call-{number}", "arguments": arguments}
+        send(method="item/tool/call", id=number, params=call)
+        frame = json.loads(sys.stdin.readline())
+        assert frame["id"] == number and frame["result"]["success"] is success, frame
+        if success:
+            return json.loads(frame["result"]["contentItems"][0]["text"])
+
+    delegate(1, args, {**params, "turnId": "other"})
+    delegate(2, {**args, "runtimeMode": "full-access"})
+    delegate(3, {**args, "target": {"model": "hidden"}})
+    worker = delegate(4, args, success=True)
+    assert worker["status"] == "accepted"
+    assert delegate("retry", args, success=True) == worker
+    delegate(6, {**args, "task": "changed"})
+    other = delegate(7, {**args, "clientRequestId": "job-2", "task": "model-follow",
+                         "target": {"model": "offline"}}, success=True)
+    assert other["threadId"] != worker["threadId"]
+    Path("accepted").touch()
+    deadline = time.monotonic() + 8
+    while not Path("release-delegate").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+elif Path("delegate").exists():
+    assert "dynamicTools" not in start["params"]
+    assert start["params"]["sandbox"] == "read-only"
 if scenario in {"finish", "disconnect", "stop", "interrupt"}:
     command = {"type": "commandExecution", "id": "cmd-" + scenario,
                "command": "git status --short", "status": "inProgress"}
@@ -198,7 +228,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

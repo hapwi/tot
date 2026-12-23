@@ -49,6 +49,11 @@ fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str,
 
 fn create_thread(tx: Tx, cmd: std.json.Value, now: str) -> i64
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    create_thread_with_parent(tx,cmd,now,"")?
+}
+
+fn create_thread_with_parent(tx: Tx, cmd: std.json.Value, now: str, parent: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let id = attr(cmd,"threadId")
     let project = attr(cmd,"projectId")
     let model = cmd.get("modelSelection") ?? std.json.Value.Null
@@ -73,6 +78,14 @@ fn create_thread(tx: Tx, cmd: std.json.Value, now: str) -> i64
           AND json_type(?1,'$.branch') IN ('null','text') AND json_type(?1,'$.worktreePath') IN ('null','text')"#,
         [std.json.encode(cmd),now.clone()],"")?
     if data == "" { fail DbError { code: 20 } }
+    if parent != "" {
+        data = first(tx,r#"SELECT json_set(?1,'$.lineage',json_object('parentThreadId',thread_id,
+            'relationshipToParent','subagent','rootThreadId',payload_json->>'$.lineage.rootThreadId'))
+            FROM orchestration_v2_projection_threads WHERE thread_id=?2 AND project_id=?3
+              AND deleted_at IS NULL AND archived_at IS NULL AND payload_json->>'$.lineage.rootThreadId'=thread_id"#,
+            [data,parent.clone(),project.clone()],"")?
+        if data == "" { fail DbError { code: 19 } }
+    }
     let sequence = emit_thread(tx,cmd,"thread.created",data,provider,"",now)?
     let .Ok(native) = try cmd.get("importedNativeThread") else { return sequence }
     let reference = native.get("ref") ?? std.json.Value.Null

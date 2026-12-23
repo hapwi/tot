@@ -50,7 +50,7 @@ fn appearance_settings(host: Tx, stored: str, patch: str) -> str needs { SQLite 
         [stored.clone(),patch.clone(),companion_choices()],"")?
 }
 
-priv fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     if raw == "null" || raw == "" { return raw.clone() }
     let env = connected_environment(host)?
     let choice = raw.clone()

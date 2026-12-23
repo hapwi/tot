@@ -19,6 +19,7 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
     let tx = Tx { db }
+    if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
     let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",
         [plan.thread.clone(),plan.run.clone()],"")?
     if scope == "" { fail DbError { code: 19 } }

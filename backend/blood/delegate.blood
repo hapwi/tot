@@ -1,0 +1,149 @@
+namespace tot
+
+// Only project leads receive this capability. A child never selects its own
+// project, checkout, access mode, parent or provider session.
+fn project_tools() -> str {
+    r#"[{"type":"function","name":"delegate_task",
+        "description":"Queue an independent read-only worker in this project. It starts after this turn. Use only for work the user requested. Return its thread ID without waiting. Reuse clientRequestId for retries.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId"],
+          "properties":{"task":{"type":"string"},"title":{"type":"string"},"clientRequestId":{"type":"string"},
+            "target":{"type":"object","additionalProperties":false,"required":["model"],
+              "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string","enum":["codex"]},
+                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"}}}}}}}}]"#
+}
+
+priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let task = attr(args,"task")
+    let title = std.text.trim(attr(args,"title"))
+    let request = attr(args,"clientRequestId")
+    if !valid_id(request) || std.text.trim(request)=="" || title=="" || units(title)>160 ||
+       std.text.trim(task)=="" || units(task)>60000 || scalar(tx,r#"SELECT 1 FROM json_each(?)
+          WHERE key NOT IN ('task','title','clientRequestId','target') LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
+    let env = connected_environment(host)?
+    if env == "" || chat_owner(host,tx)? == "" || plan.mode!="approval-required" { return "" }
+    let _ = active_codex_run(tx,plan,started)?
+    let source = first(tx,r#"SELECT json_object('id',b.source_id,'project',b.project_id,'bot',b.bot_id)
+        FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
+        JOIN projection_projects p USING(project_id)
+        WHERE b.thread_id=?1 AND b.run_id=?2 AND b.message_id=?3 AND b.environment_id=?4 AND p.workspace_root=?5
+          AND p.deleted_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.runtime_mode='approval-required'
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
+            AND type='run_interrupt_request')"#,[plan.thread.clone(),plan.run.clone(),plan.message.clone(),env.clone(),plan.cwd.clone()],"")?
+    if source == "" { return "" }
+    let parent = std.json.decode<std.json.Value>(source)?
+    let project = attr(parent,"project")
+    let origin = attr(parent,"id")
+    let registered = chat_project(host,env,attr(parent,"bot"))?
+    if !project_conversation(host,tx,env,project,plan.thread)? || marked(host,"stop:$origin")? ||
+       registered == "" || scalar(host,"SELECT ?->>'workspaceRoot'",registered,"")? != plan.cwd { return "" }
+    let identity = digest(std.json.encode(args))
+    let previous = first(tx,r#"SELECT json_object('hash',identity_hash,'binding',json(binding)) FROM tot_delegations
+        WHERE environment_id=? AND parent_thread=? AND parent_run=? AND request_id=?"#,
+        [env.clone(),plan.thread.clone(),plan.run.clone(),request.clone()],"")?
+    if previous != "" {
+        if scalar(tx,"SELECT ?->>'hash'",previous,"")? != identity { return "" }
+        return scalar(tx,"SELECT ?->'binding'",previous,"")?
+    }
+    let model = worker_selection(host,env,project,scalar(tx,"SELECT coalesce(?->'target','')",std.json.encode(args),"")?)?
+    if model == "" { return "" }
+    let now = worker_now(tx)?
+    let thread = std.Uuid.v4()?.text()
+    let message = std.Uuid.v4()?.text()
+    let create = first(tx,r#"SELECT json_object('type','thread.create','commandId','create:'||?1,'threadId',?1,
+        'projectId',?2,'title',?3,'createdBy','agent','creationSource','mcp','modelSelection',json(?4),
+        'interactionMode','default','runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
+        [thread.clone(),project.clone(),title,model],"")?
+    let sequence = create_thread_with_parent(tx,std.json.decode<std.json.Value>(create)?,now,plan.thread)?
+    let receipt = Receipt { command: "create:$thread", kind: "thread", target: thread.clone(), command_type: "thread.create",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','delegate:'||?1,'messageId',?1,
+        'threadId',?2,'text',?3,'attachments',json_array(),'createdBy','agent','creationSource','mcp',
+        'senderThreadId',?4,'dispatchMode',json_object('type','start_immediately'))"#,
+        [message.clone(),thread.clone(),task,plan.thread.clone()],"")?
+    let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(command)?,
+        AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+    let run = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")?
+    if run == "" { fail DbError { code: 19 } }
+    let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route','child',
+        'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch','delegate_task')"#,
+        [origin,env.clone(),project,thread.clone(),run.clone(),message,plan.thread.clone(),plan.run.clone(),now],"")?
+    run_sql(tx,r#"INSERT INTO tot_delegations(environment_id,parent_thread,parent_run,request_id,identity_hash,thread_id,run_id,binding)
+        VALUES(?,?,?,?,?,?,?,?)"#,[env,plan.thread.clone(),plan.run.clone(),request,identity,thread,run,binding.clone()])?
+    binding
+}
+
+priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !plan.thread.starts_with("tot-project-bot:") || attr(params,"threadId") != started.native_thread ||
+       attr(params,"turnId") != started.native_turn || attr(params,"tool")!="delegate_task" || attr(params,"namespace")!="" ||
+       !valid_id(attr(params,"callId")) { return "" }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    transaction(settings,true,|mut host: Tx| -> str {
+        transaction(db,true,|mut tx: Tx| -> str {
+            let binding = delegate_project(host,tx,plan,started,params)?
+            if binding == "" { return "" }
+            let entry = std.json.decode<std.json.Value>(binding)?
+            let env = attr(entry,"environmentId")
+            let thread = attr(entry,"threadId")
+            let run = attr(entry,"runId")
+            if !mirror_delegation(host,env,thread,run,binding)? { fail DbError { code: 19 } }
+            scalar(tx,r#"SELECT json_object('status','accepted','threadId',?1->>'threadId','runId',?1->>'runId',
+                'environmentId',?1->>'environmentId','projectId',?1->>'projectId')"#,binding,"")?
+        })?
+    })?
+}
+
+fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> str
+    needs { SQLite, std.sys.Random } fails { DbError } {
+    let result = try { dispatch_tool(db,plan,started,frame.get("params") ?? std.json.Value.Null)? } catch {
+        DbError { .. } => "Cannot confirm storage of this request. Retry with the same clientRequestId.",
+        std.json.Bad { .. } => "Invalid worker dispatch data.",
+        std.os.Errno { .. } => "Cannot allocate a worker identity."
+    }
+    let ok = result.starts_with("{")
+    let text = if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }
+    first(Tx { db },r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),
+        'contentItems',json_array(json_object('type','inputText','text',?3))))"#,
+        [std.json.encode(frame),"$ok",text],"")?
+}
+
+// Reconcile only the exact run accepted in this environment. Never replace
+// another ownership record, even after an execution-only commit.
+priv fn mirror_delegation(host: Tx, env: str, thread: str, run: str, binding: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let current = setting(host,"acting-for:$env:$thread:run:$run","")?
+    let root = setting(host,"acting-for:$env:$thread:thread","")?
+    if current!="" && current!=binding || root!="" && root!=binding { return false }
+    if current=="" { save_run_owner(host,env,thread,run,binding)? }
+    if root=="" { save_setting(host,"acting-for:$env:$thread:thread",binding)? }
+    true
+}
+
+fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = scalar(tx,"SELECT binding FROM tot_delegations WHERE thread_id=?",plan.thread,"")?
+    if raw == "" { return true }
+    let entry = std.json.decode<std.json.Value>(raw)?
+    let env = attr(entry,"environmentId")
+    let project = attr(entry,"projectId")
+    let parent = attr(entry,"parentThreadId")
+    let origin = attr(entry,"originId")
+    let thread = plan.thread.clone()
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    transaction(settings,true,|mut host: Tx| -> bool {
+        if connected_environment(host)? != env || attr(entry,"threadId")!=thread ||
+           marked(host,"closed-worker:$env:$thread")? || marked(host,"stop:$origin")? ||
+           !project_conversation(host,tx,env,project,parent)? { return false }
+        let found = chat_project(host,env,bot_id(host,env,project)?)?
+        if found == "" || scalar(host,"SELECT ?->>'workspaceRoot'",found,"")? != plan.cwd { return false }
+        mirror_delegation(host,env,thread,attr(entry,"runId"),raw)?
+    })?
+}
