@@ -36,7 +36,7 @@ fn pause_worker(host: Tx, tx: Tx, target: WorkerTarget) -> http.Response
     http.Response.json(200,std.json.decode<std.json.Value>(response)?)
 }
 
-priv fn resume_allowed(host: Tx, owner: std.json.Value) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+fn worker_continuation_allowed(host: Tx, owner: std.json.Value) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     let origin = attr(owner,"originId")
     let run = attr(owner,"originRunId")
     let task = attr(owner,"taskId")
@@ -101,7 +101,7 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
     }
     let stop = stored_json(host,"stopped-run:$source")?
     if source != target.latest || attr(stop,"threadId") != thread || attr(stop,"stopMode") != "pause" ||
-       attr(stop,"retiredEnvironmentId") != "" || !resume_allowed(host,owner)? {
+       attr(stop,"retiredEnvironmentId") != "" || !worker_continuation_allowed(host,owner)? {
         return denied(409,"Choose the exact paused run and resolve any request hold first.")
     }
     let cwd = first(tx,r#"SELECT coalesce(t.payload_json->>'worktreePath',p.workspace_root)

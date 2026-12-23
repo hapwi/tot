@@ -3,7 +3,7 @@ namespace tot
 fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let command = "command:tot-stop:$run"
-    let request = bound_interrupt(tx,thread,run)?
+    let request = active_turn_binding(tx,thread,run)?
     // The start lease is still owned locally before turn/start returns an ID.
     // The transaction committing running is the delivery boundary.
     let phase = if request != "" { "bound" } else {
@@ -127,7 +127,7 @@ fn bind_pending_interrupt(tx: Tx, plan: CodexStart, turn: str, now: str) needs {
     let command = "command:tot-stop:${plan.run}"
     let .Some(receipt) = read_receipt(tx,command)? else { return }
     if receipt.target != plan.thread || receipt.command_type != "run.interrupt" || receipt.status != "accepted" { return }
-    let request = bound_interrupt(tx,plan.thread,plan.run)?
+    let request = active_turn_binding(tx,plan.thread,plan.run)?
     let bound = std.json.decode<std.json.Value>(request)?
     if attr(bound,"providerThreadId") != plan.binding || attr(bound,"providerTurnId") != turn ||
        first(tx,r#"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?
@@ -137,7 +137,7 @@ fn bind_pending_interrupt(tx: Tx, plan: CodexStart, turn: str, now: str) needs {
     enqueue_effect(tx,"effect:$command:provider-turn.interrupt:$turn",command,plan.thread,request,now,now)?
 }
 
-priv fn bound_interrupt(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+fn active_turn_binding(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_object('type','provider-turn.interrupt','providerSessionId',p.provider_session_id,
         'providerThreadId',p.provider_thread_id,'providerTurnId',v.provider_turn_id)
         FROM tot_codex_starts l JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)

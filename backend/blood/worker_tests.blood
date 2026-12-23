@@ -298,6 +298,26 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             assert control_fixture(origin,cancel)?.ends_with("500")
             assert scalar(tx,status,"m-cancel-this","")? == "queued"
             run_sql(tx,"DROP TRIGGER reject_cancel",[])?
+            enqueue_fixture(db,"run:thread:git:ordinal:2","steer now",false,now)?
+            enqueue_fixture(db,"run:thread:git:ordinal:2","wrong ack",false,now)?
+            let steer = scalar(tx,r#"SELECT json_set(?,'$.action','send-queued-now','$.runId','run:thread:git:ordinal:6',
+                '$.targetRunId','run:thread:git:ordinal:2')"#,cancel,"")?
+            assert paired_control(origin,steer,instance,token)?.ends_with("403")
+            assert control_fixture(origin,read)?.contains(r#""sendNowTargetRunId":"run:thread:git:ordinal:2""#)
+            save_setting(settings,"pairing:devices",scalar(tx,"SELECT json_insert(?,'$[0].scopes[#]','chat:write')",operator,"")?)?
+            assert paired_control(origin,std.text.replace(steer,"ordinal:2","ordinal:1"),instance,token)?.ends_with("409")
+            run_sql(tx,r#"CREATE TRIGGER reject_steer BEFORE INSERT ON orchestration_v2_effect_outbox
+                WHEN NEW.effect_type='provider-turn.steer' BEGIN SELECT RAISE(ABORT,'fixture'); END"#,[])?
+            assert paired_control(origin,steer,instance,token)?.ends_with("500")
+            assert scalar(tx,status,"m-steer now","")? == "queued"
+            run_sql(tx,"DROP TRIGGER reject_steer",[])?
+            assert paired_control(origin,steer,instance,token)?.ends_with("200")
+            assert control_fixture(origin,steer)?.ends_with("409")
+            assert control_fixture(origin,std.text.replace(steer,"ordinal:6","ordinal:7"))?.ends_with("200")
+            let delivery = "SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer' AND payload_json->>'messageId'=?"
+            wait_record(tx,delivery,"m-steer now","succeeded")?
+            wait_record(tx,delivery,"m-wrong ack","failed")?
+            assert first(tx,"SELECT sum(attempt_count) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer'",[],"")? == "2"
             let result = paired_control(origin,cancel,instance,token)?
             save_setting(settings,"pairing:devices",scalar(tx,"SELECT json_set(?,'$[0].revokedAt',2)",operator,"")?)?
             assert paired_control(origin,read,instance,token)?.ends_with("401")
@@ -308,12 +328,19 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             std.sys.write_text("$repo/release-second","ok")?
             wait_record(tx,status,"m-fourth","running")?
             enqueue_fixture(db,"run:thread:git:ordinal:5","held",true,now)?
+            let blocked = std.text.replace(std.text.replace(steer,"ordinal:2","ordinal:5"),"ordinal:6","ordinal:8")
+            assert control_fixture(origin,blocked)?.ends_with("409")
             std.sys.write_text("$repo/release-fourth","ok")?
             wait_record(tx,status,"m-fourth","completed")?
             assert start_turn(db,second,adapter,now)?.sequence == receipt.sequence
             assert fixture_git(repo,["show","$prefix/2:note.txt"])? == "twice\n"
             assert fixture_git(repo,["show","$prefix/1:note.txt"])? == "before\nafter\n"
             replay_thread(db,"git")?
+            assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_runs q
+                JOIN orchestration_v2_projection_messages m ON m.message_id=q.payload_json->>'userMessageId'
+                JOIN orchestration_v2_projection_turn_items i ON i.run_id=m.run_id AND i.payload_json->>'messageId'=m.message_id
+                WHERE q.status='cancelled' AND q.payload_json->>'promotedToRunId'=m.run_id
+                AND m.run_id='run:thread:git:ordinal:2' AND i.payload_json->>'inputIntent'='promoted_queued_to_steer'"#,[],"")? == "2"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='ready'",[],"")? == "6"
             assert first(tx,"SELECT last_run_ordinal FROM orchestration_v2_projection_provider_threads",[],"")? == "5"
             assert first(tx,"SELECT ordinal FROM orchestration_v2_projection_turn_items WHERE payload_json->>'messageId'='m2'",[],"")? == "2000001"

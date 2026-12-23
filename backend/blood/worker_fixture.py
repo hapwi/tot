@@ -72,6 +72,14 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
 elif scenario == "stop":
     sys.stdin.readline()
 elif scenario in {"resumed", "after", "finish", "git", "second", "third", "fourth"}:
+    if scenario == "second":
+        for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
+            steer = request("turn/steer")
+            assert steer["params"] == {
+                "threadId": "fixture-thread", "expectedTurnId": "second",
+                "input": [{"type": "text", "text": text}],
+            }
+            send(id=steer["id"], result={"turnId": ack})
     if scenario in {"second", "fourth", "resumed"}:
         deadline = time.monotonic() + 8
         while not Path("release-" + scenario).exists():
