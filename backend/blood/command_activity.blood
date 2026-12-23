@@ -1,0 +1,90 @@
+namespace tot
+
+// Hide the whole field if safe boundaries are ambiguous. Check the complete
+// value before taking a preview or tail so truncation cannot bypass the filter.
+const ACTIVITY_SECRET: str = r###"(?i)(?:[\x00-\x08\x0b-\x1f\x7f]|\p{Cf}|secret|token|passwd|password|credential|api[-_ ]?key|bearer|basic\s|cookie|authorization|private[ _-]?key|gh[pousr]_|github_pat_|sk-|xox[baprs]-|ya29\.|AKIA|ASIA|eyJ[\w-]{8,}\.|https?://[^\s]*[?#@]|\.env|\.(?:ssh|aws|kube|gnupg|npmrc|netrc|pypirc|pem|p12|pfx|jks|key)\b|id_(?:rsa|ed25519|ecdsa|dsa)|auth\.json|/environ|\b(?:env|set|export|declare|compgen|printenv|security|pass|vault|op|bw)\b)"###
+
+priv fn command_filter() -> regex.Matcher fails { DbError } {
+    let .Ok(pattern) = try regex.Matcher.compile(ACTIVITY_SECRET,.{}) else { fail DbError { code: 20 } }
+    pattern
+}
+
+priv fn command_title(input: str) -> str {
+    let parts = std.text.split(input.trim()," ")
+    if parts.len() == 0 { return "Command" }
+    match parts[0] {
+        "rg" | "bgrep" | "grep" | "find" | "fd" | "bfd" => "File search",
+        "git" => "Git command",
+        "node" | "python" | "python3" | "ruby" | "sh" | "bash" | "zsh" => "Run script",
+        "cat" | "head" | "tail" | "nl" => "File read",
+        "cargo" | "npm" | "bun" | "pnpm" | "yarn" | "npx" => {
+            for action in ["test","check","lint","typecheck","build","fmt","clippy"] {
+                if (parts.len()>1 && parts[1]==action) || (parts.len()>2 && parts[2]==action) { return "Run checks" }
+            }
+            "Command"
+        },
+        _ => "Command"
+    }
+}
+
+fn command_summaries(tx: Tx, thread: str, raw: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if !raw.contains("command_execution") { return raw.clone() }
+    let secrets = command_filter()?
+    let .Ok(search) = try regex.Matcher.compile(r#"^(/(usr/)?bin/)?(rg|bgrep) +(-[niSsFwlcHvN]{1,6} +)*[a-zA-Z0-9_./]+( +[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)*$"#,.{}) else { fail DbError { code: 20 } }
+    let rows = statement(tx,r#"SELECT p.key,coalesce(i.payload_json->>'input',''),i.payload_json
+        FROM json_each(?1,'$.items') p JOIN orchestration_v2_projection_turn_items i
+          ON i.turn_item_id=p.value->>'itemId' AND i.thread_id=?2 AND i.type='command_execution'"#,
+        [raw.clone(),thread.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let cards = std.json.object()
+    while next_row(rows)? {
+        let input = column(rows,1)?
+        let hidden = input == "" || input.len()>65536 || regex.is_match(secrets,input)
+        let title = if hidden { "Command" } else { command_title(input) }
+        let simple = !hidden && regex.is_match(search,input)
+        let card = first(tx,r#"WITH verdict AS (SELECT ?4='true' AND ?2->>'exitCode'=1 AND ?2->>'output'=''
+            AND ?2->>'toolNonExecutionKind' IS NULL AND coalesce(?2->>'outputIndicatesFailure',0)=0
+            AND (?2->>'status'='completed' OR (?2->>'status'='failed' AND ?2->>'attemptFailureSource'='codex-completion'
+                AND ?2->>'$.nativeItemRef.driver'='codex' AND ?2->>'$.nativeItemRef.strength'='strong')) AS empty_search)
+            SELECT json_object('title',?1,
+            'status',CASE WHEN empty_search THEN 'completed' WHEN ?2->>'status'='completed' AND coalesce(?2->>'exitCode',0)!=0
+              THEN 'failed' ELSE ?2->>'status' END,
+            'text',CASE WHEN json_type(?2,'$.exitCode')='integer' THEN 'Exit code '||(?2->>'exitCode') END,
+            'workerContext',json_object('command',json('true'),'inputHidden',json(?3),
+              'outcome',CASE WHEN empty_search THEN 'no_matches' WHEN ?2->>'toolNonExecutionKind'='declined' THEN 'declined' END,
+              'preview',CASE WHEN ?3='false' THEN substr(replace(trim(?2->>'input'),char(10),'; '),1,180) END)) FROM verdict"#,
+            [title,column(rows,2)?,"$hidden","$simple"],"")?
+        cards.push(column(rows,0)?,std.json.decode<std.json.Value>(card)?)
+    }
+    first(tx,r#"SELECT json_set(?1,'$.items',json_group_array(json_patch(value,coalesce(?2->('$."'||key||'"'),'{}')) ORDER BY key))
+        FROM json_each(?1,'$.items')"#,[raw.clone(),std.json.encode(std.json.ObjectBuilder.finish(move cards))],"")?
+}
+
+fn command_detail(tx: Tx, thread: str, item: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let row = first(tx,r#"SELECT json_object('input',i.payload_json->>'input','status',i.status,
+        'output',coalesce(o.output,i.payload_json->>'output'),
+        'omitted',coalesce(o.omitted,i.payload_json->>'outputOmitted',0))
+        FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_codex_output o ON o.item_id=i.turn_item_id
+          AND o.thread_id=i.thread_id AND o.run_id=i.run_id
+        WHERE i.thread_id=?1 AND i.turn_item_id=?2 AND i.type='command_execution'"#,[thread.clone(),item.clone()],"")?
+    if row == "" { return "" }
+    let record = std.json.decode<std.json.Value>(row)?
+    let input = attr(record,"input")
+    let output = attr(record,"output")
+    let secrets = command_filter()?
+    if input == "" || input.len()>65536 || regex.is_match(secrets,input) {
+        return r#"{"detail":{"label":"Output","state":"hidden"}}"#
+    }
+    let hidden = output.len()>65536 || regex.is_match(secrets,output)
+    // A provider can split an authorization value across frames.
+    if attr(record,"status") == "running" && !output.ends_with("\n") {
+        return r#"{"detail":{"label":"Output","state":"waiting"}}"#
+    }
+    first(tx,r#"SELECT json_object('detail',json_object('label','Output','inputLabel','Command',
+        'input',substr(?1->>'input',1,4096),'inputTruncated',json(CASE WHEN length(?1->>'input')>4096 THEN 'true' ELSE 'false' END),
+        'state',CASE WHEN ?2='true' OR ?1->>'omitted'=1 THEN 'hidden' WHEN ?1->>'status'='running' THEN 'waiting'
+          WHEN ?1->>'output' IS NULL THEN 'unavailable' WHEN ?1->>'output'='' THEN 'empty' ELSE 'visible' END,
+        'text',CASE WHEN ?2='false' AND ?1->>'omitted'=0 THEN substr(?1->>'output',-8192) END,
+        'truncated',json(CASE WHEN length(?1->>'output')>8192 THEN 'true' ELSE 'false' END),
+        'redacted',json(?2)))"#,[row,"$hidden"],"")?
+}

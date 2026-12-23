@@ -1,0 +1,87 @@
+namespace tot
+
+// Keep a bounded live buffer. Never expose a clipped prefix of a secret.
+// The final provider aggregate takes precedence over streamed fragments.
+fn command_delta(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, delta: str)
+    needs { SQLite } fails { DbError } {
+    if native == "" || delta == "" { return }
+    let item = "turn-item:provider:codex:native-item:${provider_component(native)}"
+    let turn = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+    run_sql(tx,r#"UPDATE tot_codex_output SET
+        omitted=length(CAST(coalesce(output,'')||?4 AS BLOB))>65536,
+        output=CASE WHEN length(CAST(coalesce(output,'')||?4 AS BLOB))<=65536 THEN coalesce(output,'')||?4 END
+        WHERE item_id=?1 AND thread_id=?2 AND run_id=?3 AND omitted=0 AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?1 AND thread_id=?2
+            AND run_id=?3 AND provider_turn_id=?5 AND type='command_execution' AND status='running')"#,
+        [item,plan.thread.clone(),plan.run.clone(),delta.clone(),turn])?
+}
+
+fn command_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.Value, method: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let native = attr(item,"id")
+    if native == "" { return }
+    let status = match attr(item,"status") {
+        "completed" => "completed",
+        "declined" => "cancelled",
+        "failed" => "failed",
+        "inProgress" => "running",
+        _ => return
+    }
+    let run = active_codex_run(tx,plan,started)?
+    let suffix = "provider:codex:native-item:${provider_component(native)}"
+    let id = "turn-item:$suffix"
+    let turn = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+    let previous = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?",id,"{}")?
+    let old = std.json.decode<std.json.Value>(previous)?
+    if previous != "{}" {
+        if attr(old,"threadId") != plan.thread || attr(old,"runId") != plan.run || attr(old,"providerTurnId") != turn ||
+           attr(old,"type") != "command_execution" { fail DbError { code: 19 } }
+        if attr(old,"status") != "running" || method == "item/started" { return }
+    }
+    let now = worker_now(tx)?
+    let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
+    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+    let record = native_item_node(tx,plan,run,suffix,turn,native,"tool_call",status,since,now)?
+    let raw = std.json.encode(item)
+    let data = first(tx,r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
+        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type','command_execution',
+        '$.parentItemId',NULL,'$.ordinal',p.ordinal,'$.updatedAt',?3,'$.title',NULL,
+        '$.input',coalesce(?5->>'input',?4->>'command','')),json_object(
+          'exitCode',CASE WHEN json_type(?4,'$.exitCode')='integer' THEN ?4->>'exitCode' END,
+          'toolNonExecutionKind',CASE WHEN ?4->>'status'='declined' THEN 'declined' END,
+          'attemptFailureSource',CASE WHEN ?4->>'status'='failed' THEN 'codex-completion' END,
+          'output',coalesce(?4->>'aggregatedOutput',o.output,?5->>'output'),
+          'outputOmitted',CASE WHEN o.omitted=1 AND ?4->>'aggregatedOutput' IS NULL THEN json('true') END))
+        FROM orchestration_v2_turn_item_positions p LEFT JOIN tot_codex_output o ON o.item_id=p.turn_item_id
+        WHERE p.turn_item_id=?2 AND p.thread_id=?1->>'threadId'"#,[record.clone(),id.clone(),now.clone(),raw,previous],"")?
+    let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,"codex",now)?
+    let _ = emit_thread(tx,cmd,"turn-item.updated",data,plan.instance,"codex",now)?
+    if status == "running" {
+        run_sql(tx,"INSERT INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
+            [id,plan.thread.clone(),plan.run.clone()])?
+    } else {
+        run_sql(tx,"DELETE FROM tot_codex_output WHERE item_id=?",[id])?
+    }
+}
+
+fn close_commands(tx: Tx, cmd: std.json.Value, run: str, provider: str, outcome: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let status = if outcome == "completed" { "cancelled" } else { outcome.clone() }
+    loop {
+        let row = first(tx,r#"SELECT json_object('id',o.item_id,
+            'node',json_set(n.payload_json,'$.status',?3,'$.completedAt',?4),
+            'item',json_patch(json_set(i.payload_json,'$.status',?3,'$.completedAt',?4,'$.updatedAt',?4),
+              json_object('output',coalesce(o.output,i.payload_json->>'output'),
+                'outputOmitted',CASE WHEN o.omitted=1 THEN json('true') END)))
+            FROM tot_codex_output o JOIN orchestration_v2_projection_turn_items i
+              ON i.turn_item_id=o.item_id AND i.thread_id=o.thread_id AND i.run_id=o.run_id
+            JOIN orchestration_v2_projection_nodes n ON n.node_id=i.node_id AND n.run_id=i.run_id AND n.thread_id=i.thread_id
+            WHERE o.thread_id=?1 AND o.run_id=?2 AND i.type='command_execution' AND i.status='running'
+            ORDER BY i.ordinal LIMIT 1"#,[attr(cmd,"threadId"),run.clone(),status.clone(),now.clone()],"")?
+        if row == "" { break }
+        let value = std.json.decode<std.json.Value>(row)?
+        let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),provider,"codex",now)?
+        let _ = emit_thread(tx,cmd,"turn-item.updated",std.json.encode(value.get("item") ?? std.json.Value.Null),provider,"codex",now)?
+        run_sql(tx,"DELETE FROM tot_codex_output WHERE item_id=?",[attr(value,"id")])?
+    }
+}

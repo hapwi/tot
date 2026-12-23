@@ -109,6 +109,21 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
             assert transcript(base,"threadId=tot-chat:private")?.ends_with("403")
             assert transcript(base,"threadId=stop")?.contains("partial")
             assert scalar(tx,status,"stop","")? == "failed"
+            replay_thread(db,"finish")?
+            let activity = activity_fixture(base,"agent?view=worker-progress&threadId=finish&window=recent","","")?
+            assert activity.contains("Git command") && activity.contains("Exit code 0") && !activity.contains("Exit code 98")
+            assert activity.contains("Run checks") && activity.contains(r#""outcome":"declined""#)
+            assert activity.contains(r#""outcome":"no_matches""#)
+            assert !activity.contains("private-") && !activity.contains("cat .env") && !activity.contains("source.rs")
+            assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.items') WHERE value->>'type'='command_execution'",activity,"")? == "5"
+            let path = "worker-activity?threadId=finish&itemId=turn-item:provider:codex:native-item:"
+            let output = activity_fixture(base,"${path}cmd-finish","","")?
+            assert output.contains("source.rs") && output.contains("git status --short") && !output.contains("working")
+            for key in ["hidden","filtered"] {
+                let result = activity_fixture(base,"$path$key","","")?
+                assert result.contains(r#""state":"hidden""#) && !result.contains("private-") && !result.contains(".env")
+            }
+            assert activity_fixture(base,"worker-activity?threadId=stop&itemId=turn-item:provider:codex:native-item:cmd-finish","","")?.contains("unavailable")
             replay_thread(db,"disconnect")?
             replay_thread(db,"stop")?
             assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages m
@@ -125,6 +140,8 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
             submit_fixture(db,"interrupt")?
             let message = "SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'"
             wait_record(tx,message,"interrupt","partial")?
+            let live = activity_fixture(base,"worker-activity?threadId=interrupt&itemId=turn-item:provider:codex:native-item:cmd-interrupt","","")?
+            assert live.contains(r#""state":"waiting""#) && live.contains("working") && !live.contains("foreign")
             let run = "run:thread:interrupt:ordinal:1"
             let binding = scalar(tx,"SELECT provider_thread_id FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
             let next = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","threadId":"interrupt","commandId":"after-stop",
@@ -148,6 +165,12 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
             assert stop_fixture(base,stop)?.contains(r#""status":"confirmed""#)
             wait_record(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='checkpoint.capture'","interrupt","succeeded")?
             replay_thread(db,"interrupt")?
+            assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_turn_items i
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+                WHERE i.type='command_execution' AND n.kind='tool_call' AND i.status=n.status
+                  AND i.status=CASE WHEN i.thread_id='interrupt' THEN 'interrupted' ELSE 'failed' END
+                  AND i.thread_id IN ('interrupt','disconnect','stop') AND i.payload_json->>'output'='working'||char(10)"#,[],"")? == "3"
+            assert first(tx,"SELECT count(*) FROM tot_codex_output",[],"")? == "0"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE type='run_interrupt_request'",[],"")? == "1"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt' AND status='succeeded' AND attempt_count=1",[],"")? == "1"
             assert scalar(tx,"SELECT payload_json->>'queueHeld' FROM orchestration_v2_projection_runs WHERE status='queued' AND thread_id=?","interrupt","")? == "1"

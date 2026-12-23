@@ -70,12 +70,18 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             return status
         }
         if attr(params,"turnId") != started.native_turn { continue }
-        if method == "item/agentMessage/delta" {
+        if method == "item/commandExecution/outputDelta" {
+            command_delta(tx,plan,started,attr(params,"itemId"),attr(params,"delta"))?
+        } else if method == "item/agentMessage/delta" {
             transaction(db,true,|mut tx: Tx| -> () {
                 assistant_item(tx,plan,started,attr(params,"itemId"),attr(params,"delta"),"","delta")?
             })?
         } else if method == "item/started" || method == "item/completed" {
             let item = params.get("item") ?? std.json.Value.Null
+            if attr(item,"type") == "commandExecution" {
+                transaction(db,true,|mut tx: Tx| -> () { command_item(tx,plan,started,item,method)? })?
+                continue
+            }
             if attr(item,"type") != "agentMessage" { continue }
             transaction(db,true,|mut tx: Tx| -> () {
                 assistant_item(tx,plan,started,attr(item,"id"),attr(item,"text"),attr(item,"phase"),method)?
@@ -85,7 +91,7 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     }
 }
 
-priv fn active_codex_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
+fn active_codex_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
     let data = first(tx,r#"SELECT r.payload_json FROM orchestration_v2_projection_runs r
         JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id AND p.thread_id=r.thread_id
         JOIN orchestration_v2_projection_provider_turns v ON v.provider_thread_id=p.provider_thread_id
@@ -98,6 +104,21 @@ priv fn active_codex_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str
     data
 }
 
+// Repeated provider frames share one stable node and transcript position.
+fn native_item_node(tx: Tx, plan: CodexStart, run: str, suffix: str, turn: str, native: str, kind: str,
+    status: str, since: str, now: str) -> str needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        SELECT ?1,?2,max(ordinal)+1 FROM orchestration_v2_turn_item_positions WHERE thread_id=?1
+        HAVING max(ordinal)%1000000<999999 ON CONFLICT(thread_id,turn_item_id) DO NOTHING"#,
+        [plan.thread.clone(),"turn-item:$suffix"])?
+    first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id',
+        'rootNodeId',?2->>'rootNodeId','parentNodeId',?2->>'rootNodeId','kind',?8,'status',?3,
+        'countsForRun',json('false'),'providerThreadId',?2->>'providerThreadId','providerTurnId',?4,
+        'nativeItemRef',json_object('driver','codex','nativeId',?5,'strength','strong'),'runtimeRequestId',NULL,
+        'checkpointScopeId',NULL,'startedAt',?6,'completedAt',CASE WHEN ?3!='running' THEN ?7 END)"#,
+        ["node:$suffix",run.clone(),status.clone(),turn.clone(),native.clone(),since.clone(),now.clone(),kind.clone()],"")?
+}
+
 priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, phase: str, method: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if native == "" { fail DbError { code: 20 } }
@@ -106,12 +127,11 @@ priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: 
     let suffix = "provider:codex:native-item:${provider_component(native)}"
     let item_id = "turn-item:$suffix"
     let message = "message:$suffix"
-    let node = "node:$suffix"
     let turn = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
     let previous = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?",item_id,"{}")?
     let old = std.json.decode<std.json.Value>(previous)?
     if previous != "{}" {
-        if attr(old,"threadId") != plan.thread || attr(old,"providerTurnId") != turn { fail DbError { code: 19 } }
+        if attr(old,"threadId") != plan.thread || attr(old,"runId") != plan.run || attr(old,"providerTurnId") != turn || attr(old,"type") != "assistant_message" { fail DbError { code: 19 } }
         if attr(old,"status") == "completed" || method == "item/started" { return }
     }
     let full = if method == "delta" { "${attr(old,"text")}$text" } else { text.clone() }
@@ -119,16 +139,7 @@ priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: 
     let status = if done { "completed" } else { "running" }
     let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
-    run_sql(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-        SELECT ?1,?2,max(ordinal)+1 FROM orchestration_v2_turn_item_positions
-        WHERE thread_id=?1 HAVING max(ordinal)%1000000<999999
-        ON CONFLICT(thread_id,turn_item_id) DO NOTHING"#,[plan.thread.clone(),item_id.clone()])?
-    let record = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id',
-        'rootNodeId',?2->>'rootNodeId','parentNodeId',?2->>'rootNodeId','kind','assistant_message','status',?3,
-        'countsForRun',json('false'),'providerThreadId',?2->>'providerThreadId','providerTurnId',?4,
-        'nativeItemRef',json_object('driver','codex','nativeId',?5,'strength','strong'),'runtimeRequestId',NULL,
-        'checkpointScopeId',NULL,'startedAt',?6,'completedAt',CASE WHEN ?3='completed' THEN ?7 END)"#,
-        [node,run,status.clone(),turn,native.clone(),since,now.clone()],"")?
+    let record = native_item_node(tx,plan,run,suffix,turn,native,"assistant_message",status,since,now)?
     let body = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'runId',
         'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json_array(),
         'text',?3,'streaming',json(CASE WHEN ?2->>'status'='completed' THEN 'false' ELSE 'true' END),
@@ -157,6 +168,7 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
     let turn = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1->>'providerTurnId'",attempt,"")?
     let provider = first(tx,"SELECT json_set(payload_json,'$.status','idle','$.updatedAt',?) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?",
         [now.clone(),plan.binding.clone()],"")?
+    close_commands(tx,cmd,plan.run,plan.instance,status,now)?
     close_partial_replies(tx,cmd,plan.run,plan.instance,status,now)?
     for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
         let payload = match kind {

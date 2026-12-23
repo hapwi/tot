@@ -53,6 +53,26 @@ if scenario == "delayed":
         time.sleep(0.02)
 send(id=turn["id"], result={"turn": {"id": scenario}})
 params = {"threadId": "fixture-thread", "turnId": scenario}
+if scenario in {"finish", "disconnect", "stop", "interrupt"}:
+    command = {"type": "commandExecution", "id": "cmd-" + scenario,
+               "command": "git status --short", "status": "inProgress"}
+    for _ in range(2):
+        send(method="item/started", params={**params, "item": command})
+    stream = {**params, "itemId": command["id"]}
+    send(method="item/commandExecution/outputDelta", params={**stream, "turnId": "other", "delta": "foreign"})
+    for chunk in ("work", "ing\n"):
+        send(method="item/commandExecution/outputDelta", params={**stream, "delta": chunk})
+    if scenario == "finish":
+        completed = {**command, "status": "completed", "aggregatedOutput": " M source.rs\n", "exitCode": 0}
+        send(method="item/completed", params={**params, "item": completed})
+        send(method="item/completed", params={**params, "item": {**completed, "exitCode": 98}})
+        for key, script, result in [("hidden", "cat .env", "private-input"),
+                                    ("filtered", "npm test", "Bearer private-output"),
+                                    ("search", "rg -n absent src", ""),
+                                    ("declined", "cargo check", None)]:
+            send(method="item/completed", params={**params, "item": {
+                "id": key, "type": "commandExecution", "command": script, "aggregatedOutput": result,
+                "status": "declined" if result is None else "failed", "exitCode": None if result is None else 1}})
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
 if scenario in {"pause", "interrupt", "quick", "delayed"}:
     split = json.dumps({"method": "item/agentMessage/delta", "params": {
