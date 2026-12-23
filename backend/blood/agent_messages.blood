@@ -48,11 +48,16 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
     if view == "worker-progress" {
         return worker_window(tx,thread,query_arg(req,"detail","") == "messages",recent,before,after)?
     }
+    let page = agent_message_page(tx,thread,recent,before,after)?
+    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}
+
+fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str) -> str needs { SQLite } fails { DbError } {
     // Positions count visible messages, not sparse provider ordinals. Select
     // the page and its cursors in the same snapshot, including partial replies.
     // A queued project message has a run and a message but no started
     // turn item. Keep the same client and item IDs when it starts.
-    let page = first(tx,r#"WITH transcript AS (
+    first(tx,r#"WITH transcript AS (
         SELECT i.turn_item_id,i.type,i.status,i.run_id,i.payload_json j,i.ordinal,0 pending,
           b.source_id client,NULL queue,CASE WHEN i.payload_json->>'inputIntent'='steer' AND EXISTS (
             SELECT 1 FROM orchestration_v2_effect_outbox e WHERE e.command_id='act-as:'||b.message_id
@@ -92,6 +97,5 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
         'hasMore',json(CASE WHEN (CASE WHEN ?2='true' OR ?3<>'' THEN lo>0 ELSE lo+50<total END)
           THEN 'true' ELSE 'false' END))
     FROM orchestration_v2_projection_threads,bounds WHERE thread_id=?1"#,
-        [thread.clone(),if recent { "true" } else { "false" },before,after],"")?
-    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+        [thread.clone(),if recent { "true" } else { "false" },before.clone(),after.clone()],"")?
 }

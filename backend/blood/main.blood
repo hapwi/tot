@@ -253,10 +253,10 @@ pub fn main() -> u8 {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, executable.clone(), move instance, move gateway_key, std.sys.Env.var("HOME") ?? "") } {
+                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "") } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
-                        http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
+                        serve_live(listener,options,db,execution,port,instance)?
                     } else {
                         provide { std.tasks.PoolTasks } {
                             scope {
@@ -268,7 +268,7 @@ pub fn main() -> u8 {
                                 defer std.tasks.Task.cancel(move isolated)
                                 let second = fork { serve_provider_jobs(executable,environment,"isolated") }
                                 defer std.tasks.Task.cancel(move second)
-                                http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
+                                serve_live(listener,options,db,execution,port,instance)?
                             }
                         }
                     }

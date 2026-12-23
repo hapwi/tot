@@ -1,0 +1,70 @@
+namespace tot
+
+test "live snapshot uses verified current runs and public activity with stable reply identifiers" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        assert live_snapshot(tx,tx)?==""
+        pending_owner_fixture(tx)?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+            ('answer','tot-chat:s','run','node','assistant',1,'now','now','{"text":"Hello! <tot-facts>[private"}'),
+            ('outside','other','run','node','assistant',1,'now','now','{"text":"private reply"}'),
+            ('steer','tot-chat:s','run','node','user',0,'now','now','{"text":"private steer"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_chat_steers VALUES('steer','tot-chat:s','run','hash','')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            VALUES('reason','tot-chat:s','run',1,'reasoning','completed','now','{"text":"private reasoning"}'),
+                ('tool','tot-chat:s','run',2,'dynamic_tool','running','now','{"toolName":"mcp__image_gen__imagegen","arguments":"private"}'),
+                ('cmd','tot-chat:s','run',3,'command_execution','running','now','{"command":"private command"}'),
+                ('hidden','tot-chat:s','run',4,'user_message','completed','now','{"text":"private user"}')"#,[])?
+        sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
+        let frame = live_snapshot(tx,tx)?
+        assert !frame.contains("private") && !frame.contains("tot-facts")
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'type'='snapshot' AND ?1->>'threadId'='tot-chat:s'
+            AND ?1->>'$.runs[0].workId'='msg' AND ?1->>'$.runs[0].activityWorkId'='steer'
+            AND json_array_length(?1,'$.replies')=1 AND ?1->>'$.replies[0].text'='Hello!'
+            AND ?1->>'$.replies[0].id'='tot-chat-message:env:answer' AND ?1->>'$.replies[0].workId'='msg'
+            AND json_type(?1,'$.replies[0].streaming')='true' AND json_array_length(?1,'$.activity')=3
+            AND ?1->>'$.activity[0].title'='Thinking' AND ?1->>'$.activity[1].generatingImage'=1
+            AND ?1->>'$.activity[2].title'='Run command' AND ?1->>'$.activity[2].workId'='steer'"#,frame,"")?=="1"
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+        assert live_snapshot(tx,tx)?==r#"{"type":"snapshot","threadId":"tot-chat:s","runs":[],"replies":[],"activity":[]}"#
+        run_sql(tx,"UPDATE tot_chat_origin SET epoch='stale'",[])?
+        assert live_snapshot(tx,tx)?==""
+    }
+}
+
+test "live snapshot and history keep fact envelopes private while preserving user text and quotes" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let session = stored_json(tx,"chat-session:s")?
+        assert live_reply_text("<tot-facts>[private]</tot-facts> ")==""
+        let raw = "  Hello.\n<tot-facts>[private]</tot-facts>"
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text',?)",[raw.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+            ('answer','tot-chat:s','run','node','assistant',0,'now','now',json_object('text',?))"#,[raw.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+        sync_chat(tx,tx,session)?
+        let target = "tot-chat-message:env:answer"
+        assert scalar(tx,"SELECT text FROM messages WHERE id=?",target,"")?=="  Hello."
+        assert first(tx,"SELECT text FROM messages WHERE id='msg'",[],"")?==raw
+        assert first(tx,"SELECT result FROM work WHERE id='msg'",[],"")?=="  Hello."
+        assert first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id='answer'",[],"")?==raw
+        let quote = main_reference(tx,tx,session,target)?
+        assert scalar(tx,"SELECT ?->>'excerpt'",quote,"")?=="  Hello."
+        run_sql(tx,"UPDATE messages SET text='forged' WHERE id=?",[target.clone()])?
+        assert main_reference(tx,tx,session,target)?==""
+        for sample in ["> <tot-facts>[]</tot-facts>","```xml\n<tot-facts>[","\"<tot-facts>[]</tot-facts>\""] {
+            assert live_reply_text(sample)==sample
+        }
+    }
+}

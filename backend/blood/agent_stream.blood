@@ -1,0 +1,67 @@
+namespace tot
+
+// Recheck authorization on every snapshot. A thread ID in a disconnected
+// environment is never a request for the same ID in the current database.
+fn agent_stream(host: Tx, tx: Tx, thread: str, env: str, view: str, messages_only: bool) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if env == "" || connected_environment(host)? != env || !valid_id(thread) ||
+       (view != "" && view != "messages" && view != "worker-progress") ||
+       thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
+       thread.starts_with("tot-voice-call:") ||
+       scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" { return "" }
+    let project = scalar(tx,r#"SELECT project_id FROM orchestration_v2_projection_threads
+        WHERE thread_id=? AND deleted_at IS NULL AND archived_at IS NULL"#,thread,"")?
+    if project == "" || main_project_root(host,tx,project)? == "" { return "" }
+    if thread.starts_with("tot-project-bot:") &&
+       (view == "worker-progress" || !project_conversation(host,tx,env,project,thread)?) { return "" }
+    if view == "" { return "threads" }
+    if view == "messages" {
+        return bounded_agent_page(tx,agent_message_page(tx,thread,true,"","")?)?
+    }
+    let response = worker_window(tx,thread,messages_only,true,"","")?
+    let .Text(page) = response.body else { return "" }
+    bounded_agent_page(tx,page)?
+}
+
+// Keep the newest message whole and move the older-history cursor with the
+// retained tail. A single oversized event falls back to the normal HTTP read.
+priv fn bounded_agent_page(tx: Tx, page: str) -> str needs { SQLite } fails { DbError } {
+    if page.len() <= 49024 { return page.clone() }
+    let tail = scalar(tx,r#"WITH sizes AS (
+        SELECT key,value,sum(length(CAST(value AS BLOB))+1) OVER (ORDER BY key DESC)
+          +length(CAST(json_set(?1,'$.items',json_array()) AS BLOB))-1 bytes
+        FROM json_each(?1,'$.items')
+    ), selected AS (
+        SELECT key,value FROM sizes WHERE bytes<=49024 OR key=(SELECT max(key) FROM sizes)
+    ) SELECT CASE WHEN min(key)>0 THEN json_set(?1,
+        '$.items',json_group_array(json(value) ORDER BY key),'$.hasMore',json('true'),
+        '$.historyBefore',(SELECT value->>'position' FROM selected ORDER BY key LIMIT 1))
+        ELSE ?1 END FROM selected"#,page,"")?
+    if tail.len()>131072 { "threads" } else { tail }
+}
+
+// A history base belongs to one connection. Only reuse an unchanged prefix
+// when the retained identities still occur in order in the replacement page.
+fn history_frame(tx: Tx, previous: str, sequence: u64, page: str) -> str needs { SQLite } fails { DbError } {
+    let snapshot = "{\"v\":1,\"sequence\":$sequence,\"page\":$page}"
+    if previous=="" { return snapshot }
+    let patch = first(tx,r#"WITH
+        old AS MATERIALIZED (SELECT key,value,value->>'position' pos,value->>'itemId' id FROM json_each(?1,'$.items')),
+        fresh AS MATERIALIZED (SELECT key,value,value->>'position' pos,value->>'itemId' id FROM json_each(?2,'$.items')),
+        bounds AS (SELECT min(key) skipped FROM old WHERE pos>=coalesce((SELECT min(pos) FROM fresh),0)),
+        retained AS (SELECT f.pos,lag(f.pos,1,-1) OVER (ORDER BY o.key) prior FROM old o
+            LEFT JOIN fresh f ON f.id=o.id WHERE o.key>=(SELECT skipped FROM bounds)),
+        counts AS (SELECT skipped,coalesce((SELECT min(f.key) FROM fresh f LEFT JOIN old o
+            ON o.key=f.key+skipped WHERE o.value IS NOT f.value),(SELECT count(*) FROM fresh)) kept FROM bounds),
+        delta AS (SELECT skipped,json_object('v',1,'sequence',cast(?3 AS INTEGER),'base',?3-1,'drop',skipped,'keep',kept,
+            'items',json((SELECT json_group_array(json(value) ORDER BY key) FROM fresh WHERE key>=kept))) payload FROM counts)
+        SELECT CASE WHEN coalesce((SELECT max(pos) FROM old),-1)>coalesce((SELECT max(pos) FROM fresh),-1)
+            OR EXISTS(SELECT 1 FROM retained WHERE pos IS NULL OR pos<=prior) THEN 'reset'
+          WHEN skipped IS NULL THEN ''
+          WHEN json_remove(?1,'$.items')=json_remove(?2,'$.items') THEN payload
+          ELSE json_set(payload,'$.meta',json_remove(?2,'$.items')) END FROM delta"#,
+        [previous.clone(),page.clone(),"$sequence"],"")?
+    if patch=="reset" { return "{\"v\":1,\"sequence\":$sequence,\"page\":$page,\"reset\":true}" }
+    if patch!="" && patch.len()+64<snapshot.len() { return patch }
+    snapshot
+}

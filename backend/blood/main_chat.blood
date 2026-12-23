@@ -252,7 +252,9 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         while next_row(replies)? {
             let native = column(replies,0)?
             let mid = "tot-chat-message:$env:$native"
-            let answer = column(replies,1)?
+            let raw = column(replies,1)?
+            if units(raw)>500000 { continue }
+            let answer = live_reply_text(raw)
             if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
                 VALUES(?1,'__workspace__','assistant',?2,?3,?4) ON CONFLICT(id) DO UPDATE SET text=excluded.text
                 WHERE messages.work_id=?3 AND messages.role='assistant' RETURNING id"#,

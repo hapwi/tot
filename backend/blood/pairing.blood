@@ -235,7 +235,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
             if d.expires is .Some(until) && until <= now { continue }
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
-                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 => d.scopes.contains("read"),
+                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 => d.scopes.contains("read"),
                 57 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     if field(doc.root(),"action") == "dismiss" {

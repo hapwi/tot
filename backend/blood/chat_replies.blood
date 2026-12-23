@@ -37,13 +37,14 @@ fn main_reference(host: Tx, tx: Tx, session: std.json.Value, target: str) -> str
     if row == "" { return "" }
     let record = std.json.decode<std.json.Value>(row)?
     let text = attr(record,"text")
-    if text == "" || first(tx,r#"SELECT 1 FROM orchestration_v2_projection_messages m
+    if text == "" { return "" }
+    let provider_text = first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
         JOIN tot_chat_delivery d USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages u ON u.thread_id=d.thread_id AND u.run_id=d.run_id AND u.message_id=d.message_id
         WHERE m.thread_id=?1 AND m.run_id=?2->>'run' AND m.message_id=?2->>'message'
           AND d.message_id=?2->>'work' AND u.payload_json->>'text'=?2->>'request'
-          AND m.role='assistant' AND m.streaming=0 AND m.payload_json->>'text'=?2->>'text'"#,
-        [thread,row],"")? != "1" { return "" }
+          AND m.role='assistant' AND m.streaming=0 AND json_type(m.payload_json,'$.text')='text'"#,[thread,row],"")?
+    if live_reply_text(provider_text)!=text { return "" }
     first(tx,r#"SELECT json_object('kind','message','messageId',?1,'workId',?2,'projectId','__workspace__',
         'environmentId',NULL,'excerpt',?3,'truncated',json(?4),'source',json_object('runId',?5),
         'originalRequest',?6)"#,[target.clone(),attr(record,"work"),reply_excerpt(text,1600),

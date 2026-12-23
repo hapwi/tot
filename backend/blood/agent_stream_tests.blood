@@ -1,0 +1,65 @@
+namespace tot
+
+test "agent stream rechecks native access and returns scoped recent history" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+            ('worker','p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex'),
+            ('tot-project-bot:p','p','Lead','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"WITH RECURSIVE input(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM input WHERE n<11)
+            INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            SELECT 'item-'||n,'worker',n*100,CASE WHEN n=11 THEN 'checkpoint' ELSE 'assistant_message' END,'completed','now',
+                json_object('text','message '||n,'private','hidden') FROM input"#,[])?
+        assert agent_stream(tx,tx,"worker","env","",false)? == "threads"
+        for view in ["","messages","worker-progress"] {
+            assert agent_stream(tx,tx,"worker","remote",view,false)? == ""
+            assert agent_stream(tx,tx,"tot-chat:s","env",view,false)? == ""
+            assert agent_stream(tx,tx,"tot-project-bot:p","env",view,false)? == ""
+        }
+        assert agent_stream(tx,tx,"worker","env","context",false)? == ""
+        let page = agent_stream(tx,tx,"worker","env","worker-progress",false)?
+        assert !page.contains("hidden")
+        assert scalar(tx,"SELECT json_array_length(?,'$.items')",page,"")? == "11"
+        let compact = agent_stream(tx,tx,"worker","env","worker-progress",true)?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.items')=8 AND ?1->>'historyBefore'=2
+            AND ?1->>'$.items[7].text'='message 10'"#,compact,"")? == "1"
+        let bot = bot_id(tx,"env","p")?
+        save_setting(tx,"act-as-thread:$bot",std.json.encode("tot-project-bot:p"))?
+        save_setting(tx,"project-bot-thread:tot-project-bot:p",std.json.encode(bot))?
+        save_setting(tx,"act-as-thread-project:tot-project-bot:p",std.json.encode("p"))?
+        run_sql(tx,"INSERT INTO tot_project_chat VALUES('source','hash','env',?,'p','tot-project-bot:p','input','lead','now')",[bot])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            VALUES('project-item','tot-project-bot:p','lead',1,'user_message','completed','now','{"messageId":"input","text":"hello"}')"#,[])?
+        let project = agent_stream(tx,tx,"tot-project-bot:p","env","messages",false)?
+        assert scalar(tx,"SELECT ?->>'$.items[0].clientRequestId'",project,"")? == "source"
+        assert agent_stream(tx,tx,"tot-project-bot:p","env","worker-progress",false)? == ""
+        run_sql(tx,"UPDATE projection_projects SET workspace_root='/changed' WHERE project_id='p'",[])?
+        assert agent_stream(tx,tx,"worker","env","worker-progress",false)? == ""
+        assert agent_stream(tx,tx,"tot-project-bot:p","env","messages",false)? == ""
+    }
+}
+
+test "agent stream bounds large tails without cutting the latest item" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let page = first(tx,r#"SELECT json_object('items',json_array(
+            json_object('position',42,'text',hex(zeroblob(18000))),
+            json_object('position',43,'text',hex(zeroblob(18000)))))"#,[],"")?
+        let bounded = bounded_agent_page(tx,page)?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.items')=1 AND ?1->>'historyBefore'=43
+            AND ?1->>'hasMore'=1 AND length(?1->>'$.items[0].text')=36000"#,bounded,"")? == "1"
+        let huge = scalar(tx,"SELECT json_set(?,'$.items[1].text',hex(zeroblob(70000)))",page,"")?
+        assert bounded_agent_page(tx,huge)? == "threads"
+    }
+}

@@ -184,11 +184,19 @@ The native channel catalog reads registered project roots and current run state 
 
 This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and full task history. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
 
+### Live chat and worker history
+
+The Blood listener now serves Rune's event streams alongside ordinary HTTP requests. GET /api/events?chatUpdates=1 starts with ready. Adding live=1 includes snapshots of the current main thread with verified run and message identities. Visible assistant text excludes private fact envelopes in both the live overlay and saved replies. GET /api/agent?updates=1 rechecks the environment, project and thread before sending recent history. A compact reader gets a replacement page on connect, a smaller patch when possible and a reset when the retained history changes order or shrinks.
+
+The isolated socket check kept three streams open through an ordinary HTTP read. It observed committed changes, closed a revoked device and a deleted worker stream, and reconnected to the current reply. The initial history frame, one edited reply and a reset matched the TypeScript scopedHistoryFrame output. The edit used 433 JSON bytes for a 916-byte page. Run `python backend/blood/live_fixture.py /absolute/path/to/compiled-host` with a development binary. The fixture creates temporary databases and uses no provider process.
+
+Local SQLite triggers count changes on the host's connection. Commits on other connections invalidate all four topic groups because SQLite's data version does not name the affected table. The listener checks for changes every 120 ms while subscribed, limits live readers to 128, and bounds queued writes per reader to 1 MiB. Slow-consumer behavior at capacity has not been measured. Main chat sends full snapshots of active turns, with paged history as the fallback for large replies. Suggestion events, terminal events, host update events, remote subscriptions and full state-feed revision parity remain open.
+
 ### Worker history and dismissal
 
 Assignment reads omit private prompts and credential IDs. Stored worker identities take priority. Local V2 runs can supply missing observations for verified main-chat deliveries. Fallback task titles and reasoning labels still use simpler rules than TypeScript. Activity pages use existing coordinator events or the local V2 projection. Remote sessions without saved history remain unavailable.
 
-Dismissal requires a local delegation, the current chat generation and a verified project. The host and execution databases stay locked through the idle check and deletion. If the execution commit succeeds first, repeating the request can rebuild host receipts from the deletion timestamp. Reports, paused workers and pending inputs are retired only for the matching environment and thread. A separate cleanup record retains the branch and worktree path. Automated worktree cleanup, terminal and preview disposal, remote provider detachment and live notifications remain open.
+Dismissal requires a local delegation, the current chat generation and a verified project. The host and execution databases stay locked through the idle check and deletion. If the execution commit succeeds first, repeating the request can rebuild host receipts from the deletion timestamp. Reports, paused workers and pending inputs are retired only for the matching environment and thread. A separate cleanup record retains the branch and worktree path. Automated worktree cleanup, terminal and preview disposal, and remote provider detachment remain open.
 
 An isolated migration restored two live thread bindings to one shared Codex session and skipped a deleted worker. A second initialization kept an explicitly detached binding absent. Event replay after dismissal left the main chat attached. The compiled test used the offline provider fixture and temporary Git repositories.
 
@@ -198,7 +206,7 @@ Blood now serves GET and POST /api/in-flight and the optional unfinishedWork lis
 
 A disposable TypeScript store contained four work rows, including a blocked login fix, and a separate deferred plan item. The compiled Blood host returned the same two items as TypeScript, including both revision hashes and the saved project chat. The catalog fallback returned both without controls. Preparing a retry and dismissing the blocked item twice left all four work rows unchanged. A replacement worker run invalidated the receipt in a separate in-memory test.
 
-This comparison covers a local execution environment. Broader task history still needs shipment and cleanup receipts, contributions across tasks, private research grouping and title handling. Unusual URLs and project IDs outside the Unicode basic multilingual plane can differ. Live change notifications remain open.
+This comparison covers a local execution environment. Broader task history still needs shipment and cleanup receipts, contributions across tasks, private research grouping and title handling. Unusual URLs and project IDs outside the Unicode basic multilingual plane can differ. Changes to attention receipts now invalidate the activity view.
 
 Project chat currently requires an existing session and an explicitly enabled local Codex executable in approval-required mode. Provider launch checks the execution receipt against the native environment, project, thread, run, message and dispatch command. The sandbox is read-only. This path supplies project context without exposing gateway tools. Browser context and steering while a turn is still starting remain open. A missing predecessor returns 409 for retry.
 

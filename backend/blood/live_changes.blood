@@ -1,0 +1,77 @@
+namespace tot
+
+struct LiveChanges { main: str, projects: str, activity: str, pulls: str }
+
+// TEMP triggers see only this connection's writes. Their updates roll back
+// with the transaction, including savepoint rollbacks. All SQL fragments here
+// are internal constants. A key or thread rename invalidates both owners.
+priv fn watch_table(tx: Tx, counters: str, table: str, changes: str) needs { SQLite } fails { DbError } {
+    // Reading chat reconciles the same rows again while a turn is active.
+    // Suppress identical writes so a refresh cannot request another refresh.
+    let difference = scalar(tx,r#"SELECT group_concat(printf('OLD."%w" IS NOT NEW."%w"',name,name),' OR ')
+        FROM pragma_table_info(?)"#,table,"")?
+    for op in ["INSERT","UPDATE","DELETE"] {
+        let condition = if op=="UPDATE" { "WHEN $difference" } else { "" }
+        let action = "UPDATE $counters SET $changes;"
+        let body = action.replace("ROW.",if op == "DELETE" { "OLD." } else { "NEW." })
+        if op == "UPDATE" && action.contains("ROW.") { body.push(action.replace("ROW.","OLD.")) }
+        run_sql(tx,"CREATE TEMP TRIGGER IF NOT EXISTS ${counters}_${table}_$op AFTER $op ON main.$table $condition BEGIN $body END",[])?
+    }
+}
+
+priv fn watch_host(host: Tx) needs { SQLite } fails { DbError } {
+    watch_table(host,"live_host","messages","chat=chat+1")?
+    for table in ["work","coordinators","worker_wakes"] {
+        watch_table(host,"live_host",table,"activity=activity+1")?
+    }
+    watch_table(host,"live_host","settings",r#"chat=chat+(ROW.key GLOB 'chat-*' OR ROW.key GLOB 'message-*'
+            OR ROW.key GLOB 'provider-input:*' OR ROW.key='connection'),
+        projects=projects+(ROW.key GLOB 'project-*' OR ROW.key GLOB 'act-as-*' OR ROW.key GLOB 'persona*'
+            OR ROW.key IN ('discovery','connection','chat-t3-runtime')),
+        activity=activity+1,pulls=pulls+(ROW.key GLOB 'pull-request*' OR ROW.key GLOB 'review-*')"#)?
+}
+
+priv fn watch_execution(tx: Tx) needs { SQLite } fails { DbError } {
+    for table in ["orchestration_v2_projection_messages","orchestration_v2_projection_turn_items",
+                  "orchestration_v2_projection_runs","tot_photos","tot_chat_replies"] {
+        watch_table(tx,"live_execution",table,r#"chat=chat+(ROW.thread_id IS NULL OR ROW.thread_id GLOB 'tot-chat:*'),
+            projects=projects+(ROW.thread_id IS NULL OR ROW.thread_id NOT GLOB 'tot-chat:*'),activity=activity+1"#)?
+    }
+    for table in ["tot_environment","orchestration_v2_projection_threads"] {
+        watch_table(tx,"live_execution",table,"chat=chat+1,projects=projects+1,activity=activity+1,pulls=pulls+1")?
+    }
+    watch_table(tx,"live_execution","projection_projects","projects=projects+1,activity=activity+1")?
+    for table in ["tot_chat_delivery","tot_chat_steers","tot_chat_origin"] {
+        watch_table(tx,"live_execution",table,"chat=chat+1")?
+    }
+    for table in ["tot_project_chat","tot_project_steers","tot_project_models"] {
+        watch_table(tx,"live_execution",table,"projects=projects+1")?
+    }
+    for table in ["tot_pending_inputs","tot_optional_inputs","tot_permission_choices","tot_codex_starts",
+                  "tot_worker_results","tot_delegations","tot_worker_continuations"] {
+        watch_table(tx,"live_execution",table,"activity=activity+1")?
+    }
+}
+
+// SQLite's data_version changes on another connection's commit, without
+// identifying the affected table. Conservatively invalidate every topic then.
+// Compare only snapshots taken on the same pair of long-lived handles.
+priv fn counter_snapshot(tx: Tx, counters: str) -> LiveChanges needs { SQLite } fails { DbError } {
+    if scalar(tx,"SELECT 1 FROM temp.sqlite_schema WHERE name=?",counters,"")? == "" {
+        if counters == "live_host" { watch_host(tx)? } else { watch_execution(tx)? }
+        run_sql(tx,"CREATE TEMP TABLE $counters AS SELECT 0 chat,0 projects,0 activity,0 pulls",[])?
+    }
+    let stmt = prepare(tx,"SELECT chat,projects,activity,pulls,data_version FROM temp.$counters,pragma_data_version")?
+    defer { let _ = SQLite.finish(stmt) }
+    if !next_row(stmt)? { fail DbError { code: 1 } }
+    let version = column(stmt,4)?
+    LiveChanges { main: "$version.${column(stmt,0)?}", projects: "$version.${column(stmt,1)?}",
+        activity: "$version.${column(stmt,2)?}", pulls: "$version.${column(stmt,3)?}" }
+}
+
+fn live_changes(host: Tx, tx: Tx) -> LiveChanges needs { SQLite } fails { DbError } {
+    let a = counter_snapshot(host,"live_host")?
+    let b = counter_snapshot(tx,"live_execution")?
+    LiveChanges { main: "${a.main}:${b.main}", projects: "${a.projects}:${b.projects}",
+        activity: "${a.activity}:${b.activity}", pulls: "${a.pulls}:${b.pulls}" }
+}
