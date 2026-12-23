@@ -75,6 +75,28 @@ reply = "done"
 if main_chat:
     if text == "retain-work":
         assert sandbox == "dangerFullAccess", sandbox
+        def order(number, ok=True, **values):
+            return call_tool(number, "tot_requests", {"action": "order", **values}, ok)
+
+        assert order(101)["version"] == 0
+        tasks = [dict(id=f"part-{i}", title=f"Part {i}", request="Keep work", finishCriteria="Verified",
+                      gate="deferred", completion="outcome") for i in range(5)]
+        order(102, False, version=0, items=tasks, evidence="invented")
+        first = order(103, version=0, items=tasks, evidence=text)
+        assert first["version"] == 1 and first["recorded"]
+        assert order(104, version=0, items=tasks, evidence=text) == first
+        order(105, False, version=0, items=tasks[:2], evidence=text)
+        order(106, False, version=1, items=tasks[:2], evidence=text)
+        order(107, False, version=1, items=tasks + tasks[:1], evidence=text)
+        page = order(108, offset=0)
+        assert len(page["items"]) == 4 and page["nextOffset"] == 4
+        assert order(109, offset=4)["items"][0]["id"] == "part-4"
+        assert order(110, version=1, workId="ordered:part-2", gate="cancelled", evidence=text)["version"] == 2
+        summary = order(111)
+        assert summary["hiddenFinishedCount"] == 1 and len(summary["items"]) == 4
+        assert order(112, workId="part-2")["items"][0]["revision"] == 2
+        assert order(113, workId="part-3")["items"][0]["revision"] == 1
+        order(114, False, version=3, items=tasks, evidence=text)
         retained = call_tool(1, "tot_requests", {"action": "retain", "reason": "Verify follow-up step"}, True)
         assert retained["retained"] is True and retained["status"] == "pending" and retained["revision"] == 1
         Path("retain-started").touch()
@@ -84,6 +106,8 @@ if main_chat:
         label = "unfinished-check"
         # Background checks MUST always run read-only even when main chat is full-access!
         assert sandbox == "readOnly", sandbox
+        call_tool(115, "tot_requests", {"action": "order", "workId": "part-2", "version": 2,
+                                        "gate": "continue", "evidence": "retain-work"}, False)
         page = call_tool(10, "tot_requests", {"action": "read"}, True)
         assert len(page["items"]) == 1, page
         item = page["items"][0]

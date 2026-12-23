@@ -1,6 +1,6 @@
 namespace tot
 
-const REQUEST_TOOL: str = r#"{"type":"function","name":"tot_requests","description":"Track the user's unfinished requests across turns. Use read or focus to inspect or select an unfinished request (pass its current revision). Settle with addressed (concrete delivered result), blocked (next step), retain (keep current user request pending), or cancelled/resume (only with the current user's exact words).","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["read","retain","focus","addressed","blocked","cancelled","resume"]},"workId":{"type":"string"},"revision":{"type":"integer","minimum":0},"reason":{"type":"string"},"evidence":{"type":"string"},"offset":{"type":"integer","minimum":0}}}}"#
+const REQUEST_TOOL: str = r#"{"type":"function","name":"tot_requests","description":"Track the user's unfinished requests across turns. Use read or focus to inspect or select an unfinished request (pass its current revision). Settle with addressed (concrete delivered result), blocked (next step), retain (keep current user request pending), or cancelled/resume (only with the current user's exact words). Use order to read the plan, page full items using offset, replace all items, or change a single workId gate. Changes require version and exact current user evidence.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["read","retain","focus","addressed","blocked","cancelled","resume","order"]},"workId":{"type":"string"},"revision":{"type":"integer","minimum":0},"reason":{"type":"string"},"evidence":{"type":"string"},"offset":{"type":"integer","minimum":0},"version":{"type":"integer","minimum":0},"gate":{"type":"string","enum":["continue","check","deferred","cancelled","stopped"]},"items":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"request":{"type":"string"},"finishCriteria":{"type":"string"},"gate":{"type":"string","enum":["continue","check","deferred","cancelled","stopped"]},"completion":{"type":"string","enum":["shipment","outcome"]},"workId":{"type":["string","null"]},"projectIds":{"type":"array","items":{"type":"string"},"maxItems":16}},"required":["id","title","request","finishCriteria","gate","completion"],"additionalProperties":false}}}}}"#
 
 // Only newly observed, nonterminal native inputs enroll. Replaying terminal
 // history never re-arms an already completed request.
@@ -728,6 +728,13 @@ fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value)
     needs { SQLite } fails { DbError, std.json.Bad } {
     let args = params.get("arguments") ?? std.json.Value.Null
     let args_raw = std.json.encode(args)
+    if attr(args,"action")=="order" {
+        if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
+            ('action','workId','version','items','gate','evidence','offset') LIMIT 1"#,args_raw,"")? != "" { return "" }
+        let request = main_tool_request(host,tx,plan)?
+        if request=="" { return "" }
+        return order_request(host,plan.message,request,args)?
+    }
     if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
         ('action','workId','revision','reason','evidence','offset') LIMIT 1"#,args_raw,"")? != "" { return "" }
     let action = attr(args,"action")

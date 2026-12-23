@@ -212,7 +212,15 @@ The earlier Blood worker loop delivered local results but did not schedule unfin
 
 A second fixture paused delivery with two worker results pending, dismissed one worker, restarted the host and held the next user reply open. No notification started during that reply. One worker update followed it. A second restart produced no duplicate. The external report and wake records retained their original values.
 
-With `TOT_TEST_HOST` pointing at the compiled host, run `blood test --release background_work_tests.blood background_runtime_tests.blood` from `backend/blood`. These tests use temporary stores and an offline Codex peer. Request ordering, advanced lifecycle actions, direct fact cards, budget checks and external thread watches remain outstanding. Live provider behavior is unverified.
+With `TOT_TEST_HOST` pointing at the compiled host, run `blood test --release background_work_tests.blood background_runtime_tests.blood` from `backend/blood`. These tests use temporary stores and an offline Codex peer. Advanced lifecycle actions, direct fact cards, budget checks and external thread watches remain outstanding. Live provider behavior is unverified.
+
+### Ordered requests
+
+Previously the Blood host rejected the `order` action on `tot_requests`. A verified user turn can now read the plan, retrieve four full items per page, replace the plan while retaining its history, or change one gate by ID. Changes require the current version and a quote from that user turn. Recording a plan starts no workers.
+
+The offline provider saved five tasks and retrieved pages of four and one. Cancelling one left four visible in the summary. Its revision increased to two while its neighbor stayed at one. The host rejected omitted IDs, duplicates, conflicting retries, stale versions, invented evidence and an automated turn attempting to change the plan. A separate SQLite reopen test preserved the original receipt, verified a deferred assignment’s resumption evidence and kept a stopped worker stopped.
+
+This port limits edits to current user evidence and local assignments. It does not grant authority through a focused older request. The compact summary hides cancellations and completed direct outcomes with matching revisions. Full worker lifecycle and shipment assessment and automatic ordered continuation remain outstanding.
 
 ### Worker settlement
 
