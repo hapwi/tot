@@ -79,7 +79,9 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         if attr(params,"threadId") != started.native_thread { continue }
         if method=="serverRequest/resolved" {
             run_sql(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='sent' THEN 'answered' ELSE 'cancelled' END,
-                response=CASE WHEN status='sent' THEN response ELSE '' END WHERE thread_id=? AND run_id=?
+                response=CASE WHEN status='sent' THEN response ELSE '' END,
+                questions=CASE WHEN status='sent' THEN questions ELSE '[]' END,
+                title=CASE WHEN status='sent' THEN title ELSE '' END WHERE thread_id=? AND run_id=?
                   AND native_thread=? AND native_turn=? AND rpc_id=? AND status IN ('pending','answering','sent')"#,
                 [plan.thread.clone(),plan.run.clone(),started.native_thread.clone(),started.native_turn.clone(),
                  std.json.encode(params.get("requestId") ?? std.json.Value.Null)])?

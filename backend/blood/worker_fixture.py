@@ -139,7 +139,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -165,6 +165,25 @@ if scenario in {"decision-stop", "decision-restart"}:
         send(id=signal["id"], result={})
         send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
     sys.exit(0)
+if scenario == "decision-optional":
+    assert main_chat
+    optional = {**params, "itemId": "optional", "isBlocking": False, "autoResolutionMs": 1,
+                "questions": [{"header": "Optional", "id": "note", "question": "Anything to add?"}]}
+    send(id=10, method="item/tool/requestUserInput", params={**optional, "isBlocking": "false"})
+    rejected = json.loads(sys.stdin.readline())
+    assert rejected["id"] == 10 and "error" in rejected
+    for _ in range(2):
+        send(id=11, method="item/tool/requestUserInput", params=optional)
+    send(id=12, method="item/tool/requestUserInput", params={**optional, "itemId": "expires"})
+    send(method="item/agentMessage/delta", params={**params, "itemId": turn_id, "delta": "Still working"})
+    deadline = time.monotonic() + 8
+    while not Path("withdraw-optional").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": 12})
+    answer = json.loads(sys.stdin.readline())
+    assert answer == {"id": 11, "result": {"answers": {"note": {"answers": ["A detail"]}}}}, answer
+    send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": 11})
 if scenario == "decisions":
     assert main_chat
     question = {**params, "itemId": "q1", "isBlocking": True, "questions": [{
@@ -279,6 +298,14 @@ elif Path(".git").is_file():
     else:
         assert start["params"]["sandbox"] == "read-only"
         assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
+    if Path("worker-questions").exists():
+        for rpc, flags in [("optional", {"isBlocking": False}), ("legacy", {})]:
+            send(id=rpc, method="item/tool/requestUserInput", params={
+                **params, **flags, "itemId": rpc, "questions": [
+                    {"id": "topic", "header": "Worker", "question": "Which change?"}]})
+            assert json.loads(sys.stdin.readline()) == {
+                "id": rpc, "result": {"answers": {"topic": {"answers": [rpc]}}}}
+            send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": rpc})
     Path("isolated-active").touch()
     deadline = time.monotonic() + 12
     while not Path("release-isolated").exists():
@@ -357,7 +384,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"overlap", "worker-report", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

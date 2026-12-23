@@ -21,6 +21,7 @@ priv fn pending_list(host: Tx, tx: Tx, env: str, req: http.Request) -> http.Resp
         let rows = statement(tx,r#"SELECT thread_id,run_id,json_object('key',key,'environmentId',environment_id,
             'threadId',thread_id,'nativeRunId',run_id,'requestId',request_id,'title',title,
             'schemaHash',schema_hash,'questions',json(questions),'status','pending','firstSeenAt',created_at,
+            'blocking',json(CASE WHEN key IN (SELECT key FROM tot_optional_inputs) THEN 'false' ELSE 'true' END),
             'responding',json(CASE status WHEN 'pending' THEN 'false' ELSE 'true' END))
             FROM tot_pending_inputs WHERE environment_id=?1 AND kind='question' AND request_id!=''
             AND status IN ('pending','answering','sent') AND (?2='' OR thread_id=?2) ORDER BY created_at,key"#,

@@ -98,6 +98,7 @@ fn worker_question_request(status: &str, schema_hash: Option<&str>) -> PendingIn
         schema_hash: schema_hash.map(str::to_owned),
         status: status.into(),
         responding: false,
+        blocking: None,
         error: None,
         first_seen_at: Some("2026-12-02T05:00:00Z".into()),
     }
@@ -143,6 +144,39 @@ fn poll_until(state: &mut DecisionState, catalog: &Catalog, mut done: impl FnMut
         thread::sleep(Duration::from_millis(10));
     }
     panic!("timed out waiting for DecisionState condition");
+}
+
+#[test]
+fn worker_blocking_controls_attention_without_hiding_answerable_questions() {
+    let catalog = sample_catalog();
+    let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+    let scope = DrawerScope::Thread {
+        thread_id: "worker-thr-1".into(),
+        environment_id: Some("env-local".into()),
+    };
+    for blocking in [None, Some(false), Some(true)] {
+        let mut wire = json!({
+            "key": "wk-key-1", "threadId": "worker-thr-1", "environmentId": "env-local",
+            "requestId": "req-1", "schemaHash": "hash-1", "status": "pending",
+            "questions": [{"id":"branch", "question":"Which branch?", "options":[{"label":"main"}]}]
+        });
+        if let Some(value) = blocking {
+            wire["blocking"] = json!(value);
+        }
+        state.apply_snapshot(DecisionsSnapshot {
+            pending_inputs: Ok(vec![serde_json::from_value(wire).unwrap()]),
+            coordinator: Ok(CoordinatorStatus::default()),
+        }, &catalog);
+        let urgent = blocking.unwrap_or(true);
+        assert_eq!(state.live_decision_count(), usize::from(urgent));
+        assert_eq!(state.live_attention_for_thread("worker-thr-1").is_some(), urgent);
+        assert_eq!(state.live_attention_for_channel(&catalog.project_bots[0]).is_some(), urgent);
+        assert_eq!(state.items_for_scope(&scope).len(), 1);
+        assert_eq!(state.actionable_count(), 1);
+        let id = DecisionId::worker("wk-key-1");
+        state.toggle_option(&id, "branch", "main", false);
+        assert!(state.can_submit_question(&id));
+    }
 }
 
 #[test]

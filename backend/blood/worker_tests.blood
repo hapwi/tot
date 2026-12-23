@@ -1598,6 +1598,7 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 std.sys.write_text("$root/marker","baseline")?
                 let writing = mode=="edit" || mode=="revoked"
                 if mode=="revoked" { std.sys.write_text("$root/revoke","on")? }
+                if mode=="worktree" { std.sys.write_text("$root/worker-questions","on")? }
                 let _ = fixture_git(root,["add","."])?
                 let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"])?
                 let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",root,"")?
@@ -1632,6 +1633,23 @@ test "compiled main chat launches one ordinary project worker and reports after 
                     assert (std.sys.Fs.read_text("$checkout/deliveries") ?? "")==""
                     save_setting(local,"chat-access-ceiling",std.json.encode("auto-accept-edits"))?
                 } else if mode!="shared" {
+                    if mode=="worktree" {
+                        let badge = r#"SELECT count(*) FROM json_each(?,'$.agents')
+                            WHERE value->>'threadId'=? AND value->>'attention'='question'"#
+                        for rpc in ["optional","legacy"] {
+                            wait_record(tx,"SELECT status FROM tot_pending_inputs WHERE request_id=?",rpc,"pending")?
+                            let inventory = activity_fixture(origin,"agents","","")?
+                            let expected = if rpc=="optional" { "0" } else { "1" }
+                            assert first(tx,badge,[inventory,thread.clone()],"")?==expected
+                            let cards = activity_fixture(origin,"pending-input?environmentId=$env&threadId=$thread","","")?
+                            let answer = first(tx,r#"SELECT json_object('key',value->>'key','schemaHash',value->>'schemaHash',
+                                'answers',json_object('topic',?2)) FROM json_each(?1,'$.requests')
+                                WHERE value->>'requestId'=?2 AND value->>'blocking'=cast(?3 AS INTEGER)"#,
+                                [cards,rpc.clone(),expected],"")?
+                            assert answer!="" && post_fixture(origin,"pending-input/answer",answer,"","")?.contains("resolved")
+                        }
+                        assert first(tx,badge,[activity_fixture(origin,"agents","","")?,thread.clone()],"")?=="0"
+                    }
                     wait_fixture_file("$checkout/isolated-active")?
                     if writing {
                         assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("409")
@@ -1780,5 +1798,49 @@ test "compiled decisions expire on interruption and isolated host recovery" {
                 assert std.sys.Fs.read_text("$dir/tot-dev.execution/workspace/deliveries")?=="$scenario\n"
             })?
         }
+    }
+}
+
+test "compiled optional questions allow progress and queue follow-ups until provider resolution" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-decisions", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let _ = worker_environment(local,tx)?
+            let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+            let workspace = "$dir/tot-dev.execution/workspace"
+            assert post_fixture(origin,"message",r#"{"id":"request-00000001","text":"decision-optional"}"#,"","")?.ends_with("202")
+            wait_record(tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE payload_json->>'text'=?","Still working","1")?
+            let list = activity_fixture(origin,"pending-input","","")?
+            assert scalar(tx,r#"SELECT count(*) FROM json_each(?,'$.requests')
+                WHERE json_type(value,'$.blocking')='false' AND value->>'status'='pending'"#,list,"")?=="2"
+            assert first(tx,"SELECT count(*) FROM tot_pending_inputs",[],"")?=="2"
+            let build = r#"SELECT json_object('key',value->>'key','schemaHash',value->>'schemaHash',
+                'answers',json_object('note','A detail')) FROM json_each(?,'$.requests') WHERE value->>'requestId'=?"#
+            let answer = first(tx,build,[list.clone(),"11"],"")?
+            let expired = first(tx,build,[list,"12"],"")?
+            assert answer!="" && expired!=""
+            assert post_fixture(origin,"message",r#"{"id":"request-00000002","text":"after"}"#,"","")?.ends_with("202")
+            assert first(tx,"SELECT count(*) FROM tot_chat_steers",[],"")?=="0"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='queued'",[],"")?=="1"
+            std.sys.write_text("$workspace/withdraw-optional","ok")?
+            wait_record(tx,"SELECT status FROM tot_pending_inputs WHERE request_id=?","12","cancelled")?
+            assert post_fixture(origin,"pending-input/answer",expired,"","")?.ends_with("409")
+            assert post_fixture(origin,"pending-input/answer",answer,"","")?.contains("resolved")
+            wait_record(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status=?","completed","2")?
+            assert first(tx,"SELECT count(*) FROM tot_pending_inputs WHERE status='cancelled' AND response='' AND questions='[]'",[],"")?=="1"
+            assert std.sys.Fs.read_text("$workspace/deliveries")?=="decision-optional\nafter\n"
+        })?
     }
 }

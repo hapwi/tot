@@ -735,6 +735,8 @@ pub struct PendingInputRequest {
     #[serde(default)]
     pub responding: bool,
     #[serde(default)]
+    pub blocking: Option<bool>,
+    #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
     pub first_seen_at: Option<String>,

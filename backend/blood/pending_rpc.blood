@@ -56,8 +56,13 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
     let question = method=="item/tool/requestUserInput"
     let questions = "[]"
     let title = "Question"
+    let optional = false
     if question {
-        if scalar(tx,"SELECT coalesce(json_type(?,'$.isBlocking'),'true')",std.json.encode(p),"")? !="true" { return false }
+        // Codex owns expiry through serverRequest/resolved. The deprecated
+        // autoResolutionMs field does not determine whether work can continue.
+        let blocking = scalar(tx,"SELECT coalesce(json_type(?,'$.isBlocking'),'true')",std.json.encode(p),"")?
+        if blocking!="true" && blocking!="false" { return false }
+        optional = blocking=="false"
         questions = pending_questions(tx,p)?
         if questions=="" || questions=="[]" || questions.len()>131072 { return false }
         title = scalar(tx,"SELECT ?->>'$[0].header'",questions,"")?
@@ -71,15 +76,19 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
     let existing = scalar(tx,"SELECT status FROM tot_pending_inputs WHERE key=?",key,"")?
     if existing!="" {
         return first(tx,r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
-            AND status IN ('pending','answering','sent')"#,[key,item,hash,kind,title],"")?=="1"
+            AND status IN ('pending','answering','sent')
+            AND EXISTS(SELECT 1 FROM tot_optional_inputs WHERE key=?1)=json_extract(?6,'$')"#,
+            [key,item,hash,kind,title,"$optional"],"")?=="1"
     }
-    first(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+    let inserted = first(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
         schema_hash,questions,title,created_at,status,native_thread,native_turn)
         SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
         WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
           AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
         [key.clone(),plan.thread.clone(),plan.run.clone(),rpc,kind,item,hash,questions,title,worker_now(tx)?,
          started.native_thread.clone(),started.native_turn.clone()],"")?==key
+    if inserted && optional { run_sql(tx,"INSERT INTO tot_optional_inputs(key) VALUES(?)",[key])? }
+    inserted
 }
 
 // Only the process owning this native turn can consume a response. Never

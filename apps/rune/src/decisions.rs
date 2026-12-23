@@ -148,6 +148,10 @@ pub struct DecisionCard {
 }
 
 impl DecisionCard {
+    fn needs_attention(&self) -> bool {
+        self.blocking && self.availability.is_live_pending()
+    }
+
     pub fn badge_label(&self) -> &'static str {
         match self.kind {
             DecisionKind::Approval => "Approval needed",
@@ -531,7 +535,7 @@ impl DecisionState {
             summary: None,
             questions: req.questions,
             schema_hash,
-            blocking: true,
+            blocking: req.blocking.unwrap_or(true),
             host_status: req.status,
             host_error: req.error.filter(|s| !s.trim().is_empty()),
             availability,
@@ -708,12 +712,12 @@ impl DecisionState {
         draft.schema_changed
     }
 
-    /// Count of verified live pending decisions (for urgent In flight badges).
+    /// Count of verified blocking decisions (for urgent In flight badges).
     pub fn live_decision_count(&self) -> usize {
         self.items
             .iter()
             .filter(|item| {
-                !self.confirmed.contains(&item.id) && item.availability.is_live_pending()
+                !self.confirmed.contains(&item.id) && item.needs_attention()
             })
             .count()
     }
@@ -738,7 +742,7 @@ impl DecisionState {
     pub(crate) fn pending_for_thread(&self, thread_id: &str) -> Option<&DecisionCard> {
         self.items.iter().filter(|item| {
             item.target.thread_id.as_deref() == Some(thread_id)
-                && !self.confirmed.contains(&item.id) && item.availability.is_live_pending()
+                && !self.confirmed.contains(&item.id) && item.needs_attention()
         }).min_by_key(|item| item.kind != DecisionKind::Approval)
     }
 
@@ -2124,7 +2128,7 @@ where
 
     if state.drawer_collapsed {
         let preview = current.questions.first().map_or(current.title.as_str(), |q| &q.question);
-        let icon_color = if current.availability.is_live_pending() {
+        let icon_color = if current.needs_attention() {
             c.waiting
         } else if matches!(current.availability, DecisionAvailability::Uncertain(_)) {
             c.paused
@@ -2315,7 +2319,7 @@ where
         })
     };
     let mut header = row().w_full().gap(7.).items_center().child(if is_question {
-        glyph(&icons::STATUS_WAITING, 13., if live_pending { c.waiting } else { c.muted })
+        glyph(&icons::STATUS_WAITING, 13., if card.needs_attention() { c.waiting } else { c.muted })
     } else {
         status
     });

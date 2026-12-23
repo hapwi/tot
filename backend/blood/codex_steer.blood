@@ -1,9 +1,17 @@
 namespace tot
 
+// V2 defers steering for every pending user decision, even an asynchronous
+// question that permits the provider to keep working until it is answered.
+priv fn waiting_for_decision(tx: Tx, thread: str, run: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM tot_pending_inputs d WHERE d.thread_id=? AND d.run_id=?
+        AND d.status IN ('pending','answering','sent') LIMIT 1"#,
+        [thread.clone(),run.clone()],"")? == "1"
+}
+
 // Both the control view and the command use the same eligibility snapshot.
 // A hold anywhere in the queue blocks steering, including later messages.
 fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fails { DbError } {
-    if active_turn_binding(tx,thread,active)? == "" { return "[]" }
+    if active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return "[]" }
     first(tx,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
@@ -47,7 +55,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     let thread = attr(cmd,"threadId")
     let key = attr(cmd,"commandId")
     let id = attr(cmd,"messageId")
-    if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" { return false }
+    if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return false }
     let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId','$.modelSelection'),
         '$.id',?3->>'messageId','$.runId',r.run_id,'$.nodeId',r.payload_json->>'rootNodeId',
         '$.role','user','$.streaming',json('false'),'$.createdAt',?4,'$.updatedAt',?4)
@@ -131,6 +139,8 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
             AND p.payload_json->>'$.nativeThreadRef.nativeId'=?4 AND v.payload_json->>'$.nativeTurnRef.nativeId'=?5
             AND v.provider_turn_id=e.payload_json->>'providerTurnId' AND p.provider_thread_id=e.payload_json->>'providerThreadId'
             AND p.provider_session_id=e.payload_json->>'providerSessionId'
+            AND NOT EXISTS (SELECT 1 FROM tot_pending_inputs d WHERE d.thread_id=?2 AND d.run_id=?1
+              AND d.status IN ('pending','answering','sent'))
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
               WHERE thread_id=?2 AND status='queued' AND payload_json->>'queueHeld'=1)
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items

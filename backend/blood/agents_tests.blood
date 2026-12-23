@@ -56,3 +56,51 @@ test "agent inventory verifies local owners and separates paused and running wor
         assert scalar(tx,"SELECT ?->'environments'",agent_snapshot(tx,tx,1000)?,"")? == "[]"
     }
 }
+
+test "agent inventory highlights only live blocking worker questions" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex',
+            'approval-required','default','w','now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('child','worker',1,'codex','codex','w','running','now',NULL,
+            '{"rootNodeId":"w","activeAttemptId":"w","userMessageId":"task"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_codex_starts VALUES('w','worker','child','w')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_run_attempts VALUES('w','worker','child',1,'w','codex','codex','w','w','running','{}')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_threads VALUES('w','worker',NULL,'codex','w','running',1,1,'now','{}','codex','codex')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_turns VALUES('w','worker','w','w','w',1,'running','now',NULL,'{}')",[])?
+        let binding = r#"{"originId":"msg","environmentId":"env","projectId":"p","route":"worker","threadId":"worker","runId":"child","messageId":"task","parentThreadId":"tot-chat:s","parentRunId":"run"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-chat:s','run','job','hash','worker','child',?)",[binding.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+        save_setting(tx,"acting-for:env:worker:thread",binding)?
+        save_run_owner(tx,"env","worker","child",binding)?
+        run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
+            VALUES('q','env','worker','child','request','hash','[]','Question','now','pending')"#,[])?
+        let attention = "SELECT ?->'$.agents[0].attention'"
+        assert scalar(tx,attention,agent_snapshot(tx,tx,1000)?,"")? == std.json.encode("question")
+        for change in [
+            "INSERT INTO tot_optional_inputs VALUES('q')",
+            "UPDATE tot_pending_inputs SET run_id='previous'",
+            "UPDATE tot_pending_inputs SET environment_id='other'",
+            "UPDATE tot_pending_inputs SET status='answering'",
+            "UPDATE tot_pending_inputs SET kind='permission'",
+            "UPDATE tot_worker_results SET epoch='old'"
+        ] {
+            run_sql(tx,"SAVEPOINT change",[])?
+            run_sql(tx,change,[])?
+            assert scalar(tx,attention,agent_snapshot(tx,tx,1000)?,"")? == "null"
+            run_sql(tx,"ROLLBACK TO change",[])?
+            run_sql(tx,"RELEASE change",[])?
+        }
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json='{"pendingRuntimeRequest":{"kind":"approval"}}'
+            WHERE thread_id='worker'"#,[])?
+        assert scalar(tx,attention,agent_snapshot(tx,tx,1000)?,"")? == std.json.encode("approval")
+    }
+}
