@@ -23,7 +23,7 @@ if Path("exit-before-initialize").exists():
     sys.exit(2)
 send(id=hello["id"], result={"userAgent": "offline/0.171.0"})
 request("initialized")
-resume = Path(".git").is_dir() and Path("deliveries").exists()
+resume = (Path(".git").is_dir() or Path("resume-worker").exists()) and Path("deliveries").exists()
 start = request("thread/resume" if resume else "thread/start")
 if resume:
     assert start["params"]["threadId"] == "fixture-thread"
@@ -36,7 +36,10 @@ if Path("hold-thread-start").exists():
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 scenario = turn["params"]["input"][0]["text"]
-assert scenario in {"finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+if scenario.startswith("Resume the remaining"):
+    assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
+    scenario = "resumed"
+assert scenario in {"pause", "resumed", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -51,7 +54,7 @@ if scenario == "delayed":
 send(id=turn["id"], result={"turn": {"id": scenario}})
 params = {"threadId": "fixture-thread", "turnId": scenario}
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
-if scenario in {"interrupt", "quick", "delayed"}:
+if scenario in {"pause", "interrupt", "quick", "delayed"}:
     split = json.dumps({"method": "item/agentMessage/delta", "params": {
         **params, "itemId": scenario, "delta": " 🩸"}}, ensure_ascii=False).encode() + b"\n"
     cut = split.index("🩸".encode()) + 1
@@ -68,7 +71,7 @@ if scenario in {"interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"finish", "git", "second", "third", "fourth"}:
+elif scenario in {"resumed", "finish", "git", "second", "third", "fourth"}:
     if scenario in {"second", "fourth"}:
         deadline = time.monotonic() + 8
         while not Path("release-" + scenario).exists():

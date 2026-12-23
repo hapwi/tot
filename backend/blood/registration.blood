@@ -14,7 +14,7 @@ fn private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError, DbError 
 fn local_execution(host: Tx, execution: u64)
     needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.sys.IoError } {
     let tx = Tx { db: execution }
-    check_db(SQLite.exec(execution, c"PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)"))?
+    check_db(SQLite.exec(execution, c"PRAGMA busy_timeout=3000"))?
     let env = first(tx,"SELECT id FROM tot_environment",[],"")?
     // Never bind a restored host to a newly allocated execution environment.
     if setting(host,"chat-t3-runtime","")? == "" && setting(host,"connection","")? == "" && setting(host,"discovery","")? == "" {

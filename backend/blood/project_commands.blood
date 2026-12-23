@@ -4,6 +4,7 @@ namespace tot
 // belong to the calling service, before dispatching a ProjectCommand.
 fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     init_events(db)?
+    check_db(SQLite.exec(db,c"CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)"))?
     provide { std.mem.Arena } {
         check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?
         check_db(SQLite.exec(db, std.ffi.CStr.from_str(RUN_SCHEMA)?))?

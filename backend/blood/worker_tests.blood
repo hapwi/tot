@@ -430,3 +430,96 @@ test "compiled worker stops before delivery and binds an interrupt to a delayed 
         })?
     }
 }
+
+test "compiled worker pauses and resumes once through native control" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-resume", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
+                'title','Project','workspaceRoot',?)"#,dir,"")?
+            let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            let local = Tx { db: settings }
+            let env = worker_environment(local,tx)?
+            refresh_projects(local,tx,env)?
+            save_setting(local,"chat-current-session",std.json.encode("fixture"))?
+            save_setting(local,"chat-session:fixture",scalar(tx,"SELECT json_object('id','fixture','environmentId',?)",env,"")?)?
+            save_setting(local,"acting-for:$env:pause:thread",scalar(tx,r#"SELECT json_object('route','worker',
+                'environmentId',?,'threadId','pause','projectId','p','originId','work')"#,env,"")?)?
+            let run = "run:thread:pause:ordinal:1"
+            let next = "run:thread:pause:ordinal:2"
+            let pause = scalar(tx,r#"SELECT json_object('action','pause','threadId','pause',
+                'runId','run:thread:pause:ordinal:1','environmentId',?)"#,env,"")?
+            let resume = scalar(tx,"SELECT json_set(?,'$.action','resume')",pause,"")?
+            submit_fixture(db,"pause")?
+            wait_record(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'","pause","partial")?
+            assert control_fixture(origin,resume)?.ends_with("409")
+            assert control_fixture(origin,pause)?.contains(r#""status":"pausing""#)
+            std.sys.write_text("$dir/confirm-stop","ok")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='checkpoint.capture'","pause","succeeded")?
+            assert control_fixture(origin,pause)?.contains(r#""status":"paused""#)
+            assert scalar(local,"SELECT ?->>'$[0].runId'",setting(local,"paused-agents","[]")?,"")? == run
+            assert control_fixture(origin,std.text.replace(resume,env,"other"))?.ends_with("403")
+            save_setting(local,"ordered-work",r#"{"items":[{"workId":"work","gate":"deferred"}]}"#)?
+            assert control_fixture(origin,resume)?.ends_with("409")
+            save_setting(local,"ordered-work","null")?
+            // The other worker shares this checkout. A waiting response must
+            // not create a receipt or a provider start.
+            std.sys.Fs.remove("$dir/confirm-stop")?
+            submit_fixture(db,"quick")?
+            wait_record(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'","quick","partial")?
+            assert control_fixture(origin,resume)?.contains("waiting-for-checkout")
+            assert !marked(local,"resume-run:$run")?
+            save_setting(local,"acting-for:$env:quick:thread",scalar(tx,r#"SELECT json_object('route','worker',
+                'environmentId',?,'threadId','quick','projectId','p','originId','work')"#,env,"")?)?
+            let quick_pause = scalar(tx,r#"SELECT json_object('action','pause','threadId','quick',
+                'runId','run:thread:quick:ordinal:1','environmentId',?)"#,env,"")?
+            assert control_fixture(origin,quick_pause)?.contains("pausing")
+            std.sys.write_text("$dir/confirm-stop","ok")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='checkpoint.capture'","quick","succeeded")?
+            let retire = scalar(tx,"SELECT json_set(?,'$.action','stop')",quick_pause,"")?
+            assert control_fixture(origin,retire)?.contains("confirmed")
+            assert control_fixture(origin,retire)?.contains("confirmed")
+            assert control_fixture(origin,std.text.replace(resume,"pause","quick"))?.ends_with("409")
+            std.sys.write_text("$dir/resume-worker","on")?
+            run_sql(local,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,run_id,created_at,updated_at)
+                VALUES('work','p','c','task','task','running','owner','now','now')"#,[])?
+            save_setting(local,"workers:work",first(tx,r#"SELECT json_array(
+                json_object('environmentId',?1,'threadId','pause','runId',?2),
+                json_object('environmentId','other','threadId','pause','runId',?2))"#,[env.clone(),run.clone()],"")?)?
+            save_setting(local,"queue",r#"[{"workId":"work","status":"paused"}]"#)?
+            run_sql(tx,"CREATE TRIGGER reject_resume BEFORE INSERT ON tot_codex_resumes BEGIN SELECT RAISE(ABORT,'test'); END",[])?
+            assert control_fixture(origin,resume)?.ends_with("500")
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id='pause'",[],"")? == "1"
+            assert !marked(local,"resume-run:$run")?
+            run_sql(tx,"DROP TRIGGER reject_resume",[])?
+            let response = control_fixture(origin,resume)?
+            assert response.ends_with("200") && response.contains(next) && response.contains("tot-user-resume:")
+            assert control_fixture(origin,resume)? == response
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",next,"completed")?
+            assert scalar(local,"SELECT ?->>'$[0].runId'",setting(local,"workers:work","[]")?,"")? == next
+            assert scalar(local,"SELECT ?->>'$[1].runId'",setting(local,"workers:work","[]")?,"")? == run
+            assert scalar(local,"SELECT ?->>'$[0].runId'",setting(local,"accepted-runs:work","[]")?,"")? == run
+            assert first(local,"SELECT status FROM work WHERE id='work'",[],"")? == "waiting_for_workers"
+            assert setting(local,"paused-agents","null")? == "[]"
+            assert scalar(local,"SELECT ?->>'$[0].status'",setting(local,"queue","[]")?,"")? == "running"
+            assert attr(stored_json(local,"acting-for:$env:pause:run:$next")?,"originId") == "work"
+            save_setting(local,"resume-run:$run","null")?
+            assert control_fixture(origin,resume)? == response
+            assert marked(local,"resume-run:$run")?
+            replay_thread(db,"pause")?
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id='pause'",[],"")? == "2"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id='pause'",[],"")? == "1"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "pause\nquick\nresumed\n"
+        })?
+    }
+}

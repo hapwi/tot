@@ -2,18 +2,22 @@ namespace tot
 
 // Keep host ownership and the execution snapshot stable through the command.
 // Only Tot's current environment can operate a local worker.
-fn worker_control(host: Tx, execution: u64, req: http.Request) -> http.Response
-    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
     let input = doc.root()
     let action = field(input,"action")
     let thread = field(input,"threadId")
     let requested = field(input,"runId")
     let cancel = action == "cancel-queued"
+    let change = action != "read"
+    if action == "resume" && (input.get("modelSelection").is_some() || input.get("clientRequestId").is_some()) {
+        return denied(400,"Resume uses the current model and the paused run identity.")
+    }
     if input.get("message").is_some() || input.get("photos").is_some() || action == "follow-up" {
         return denied(403,"Worker conversations are read-only. Send your follow-up to Main Tot or the project bot.")
     }
-    if (!cancel && action != "read") || !valid_id(thread) || ((cancel || input.get("runId").is_some()) && !valid_id(requested)) {
+    if (change && !cancel && action != "stop" && action != "pause" && action != "resume") || !valid_id(thread) || ((change || input.get("runId").is_some()) && !valid_id(requested)) {
         return denied(400,"Choose a supported worker action and exact target.")
     }
     let env = connected_environment(host)?
@@ -22,13 +26,13 @@ fn worker_control(host: Tx, execution: u64, req: http.Request) -> http.Response
     if env == "" || session == "" || attr(chat,"id") != session || attr(chat,"environmentId") != env ||
        attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
        attr(stored_json(host,"discovery")?,"environmentId") != env ||
-       ((cancel || input.get("environmentId").is_some()) && field(input,"environmentId") != env) ||
+       ((change || input.get("environmentId").is_some()) && field(input,"environmentId") != env) ||
        marked(host,"closed-worker:$env:$thread")? || thread == attr(chat,"threadId") ||
        thread.starts_with("tot-project-bot:") || thread.starts_with("tot-persona:") || thread.starts_with("tot-chat:") ||
        thread.starts_with("tot-voice-call:") || scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
         return denied(403,"Choose a worker on the current Tot host.")
     }
-    transaction(execution,cancel,|mut tx: Tx| -> http.Response {
+    transaction(execution,change,|mut tx: Tx| -> http.Response {
         let raw = first(tx,r#"SELECT t.payload_json FROM orchestration_v2_projection_threads t
             JOIN projection_projects p USING(project_id)
             WHERE thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
@@ -40,22 +44,31 @@ fn worker_control(host: Tx, execution: u64, req: http.Request) -> http.Response
                 AND NOT (status='cancelled' AND coalesce(payload_json->>'queueHeld',0)=1) THEN 1 ELSE 2 END,
               ordinal DESC LIMIT 1"#,thread,"")?
         let selected = if cancel || requested == "" { latest.clone() } else { requested.clone() }
-        if raw == "" || selected == "" || !worker_owned(host,tx,env,thread,selected,std.json.decode<std.json.Value>(raw)?)? {
-            return denied(403,"Choose a worker in this Tot project.")
+        if raw == "" || selected == "" { return denied(403,"Choose a worker in this Tot project.") }
+        let record = std.json.decode<std.json.Value>(raw)?
+        let owner = worker_binding(host,tx,env,thread,selected,record)?
+        if owner.is_null() { return denied(403,"Choose a worker in this Tot project.") }
+        if action == "pause" || action == "resume" || action == "stop" {
+            let target = WorkerTarget { env: env.clone(), thread: thread.clone(), run: selected.clone(),
+                project: attr(record,"projectId"), latest: latest.clone() }
+            if action == "stop" { return retire_pause(host,tx,target)? }
+            if !enabled { return denied(409,"The local provider is disabled.") }
+            if action == "pause" { return pause_worker(host,tx,target)? }
+            return resume_worker(host,tx,target,record,owner)?
         }
         if cancel { return cancel_queued(tx,env,thread,requested)? }
         worker_detail(host,tx,env,thread,selected,latest)?
     })?
 }
 
-priv fn worker_owned(host: Tx, tx: Tx, env: str, thread: str, selected: str, record: std.json.Value) -> bool
+priv fn worker_binding(host: Tx, tx: Tx, env: str, thread: str, selected: str, record: std.json.Value) -> std.json.Value
     needs { SQLite } fails { DbError, std.json.Bad } {
     let project = attr(record,"projectId")
-    if project == "" || project == WORKSPACE || !authorized(host,project)? || attr(record,"id") != thread { return false }
+    if project == "" || project == WORKSPACE || !authorized(host,project)? || attr(record,"id") != thread { return std.json.Value.Null }
     let lineage = record.get("lineage") ?? std.json.Value.Null
     let parent = attr(lineage,"parentThreadId")
     if parent != "" && (attr(lineage,"relationshipToParent") != "subagent" ||
-        stored_json(host,"project-bot-thread:$parent")?.as_str() != .Some(bot_id(host,env,project)?)) { return false }
+        stored_json(host,"project-bot-thread:$parent")?.as_str() != .Some(bot_id(host,env,project)?)) { return std.json.Value.Null }
     let key = "acting-for:$env:$thread:"
     let current = selected.clone()
     let seen: Vec<str> = Vec.new()
@@ -63,10 +76,10 @@ priv fn worker_owned(host: Tx, tx: Tx, env: str, thread: str, selected: str, rec
     while current != "" && seen.len() < 32 && !seen.contains(current) {
         let run = first(tx,"SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=?",
             [thread.clone(),current.clone()],"")?
-        if run == "" { return false }
+        if run == "" { return std.json.Value.Null }
         binding = stored_json(host,"${key}run:$current")?
         if !binding.is_null() {
-            if attr(binding,"runId") != current { return false }
+            if attr(binding,"runId") != current { return std.json.Value.Null }
             break
         }
         seen.push(current.clone())
@@ -74,8 +87,9 @@ priv fn worker_owned(host: Tx, tx: Tx, env: str, thread: str, selected: str, rec
     }
     if binding.is_null() { binding = stored_json(host,"${key}thread")? }
     let route = if parent == "" { "worker" } else { "child" }
-    attr(binding,"environmentId") == env && attr(binding,"threadId") == thread &&
-        attr(binding,"projectId") == project && attr(binding,"route") == route
+    if attr(binding,"environmentId") == env && attr(binding,"threadId") == thread &&
+        attr(binding,"projectId") == project && attr(binding,"route") == route { return binding }
+    std.json.Value.Null
 }
 
 priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, latest: str) -> http.Response

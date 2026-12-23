@@ -72,6 +72,11 @@ fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { 
 // native binding. A stale provider reference must never start a new session.
 fn resumed_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str) -> str
     needs { SQLite } fails { DbError } {
+    continuation_binding(tx,thread,prior,active,instance,cwd,now,"completed")?
+}
+
+fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str, status: str) -> str
+    needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',
           (SELECT coalesce(min(ordinal) FILTER (WHERE status='queued'),max(ordinal)+1)
            FROM orchestration_v2_projection_runs WHERE thread_id=?1),'$.updatedAt',?6)
@@ -80,18 +85,18 @@ fn resumed_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, 
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.provider_thread_id=p.provider_thread_id
         JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id
           AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.provider_thread_id=p.provider_thread_id
-          AND a.status='completed' AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+          AND a.status=?7 AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.run_id=r.run_id AND s.thread_id=t.thread_id
         JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
           AND c.scope_id=s.scope_id AND c.thread_id=t.thread_id AND c.run_id=r.run_id
-        WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status='completed' AND p.provider_thread_id=?3
+        WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status=?7 AND p.provider_thread_id=?3
           AND p.provider_instance_id=?4 AND r.provider_instance_id=?4 AND t.provider_instance_id=?4
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.payload_json->>'cwd'=?5
           AND p.driver='codex' AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
           AND p.payload_json->>'$.nativeThreadRef.driver'='codex' AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
           AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
           AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'"#,
-        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone()],"")?
+        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone()],"")?
 }
 
 fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: str, now: str) -> str

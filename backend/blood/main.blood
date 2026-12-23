@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_key: str): http.App needs { SQLite, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, port: u16, enabled: bool, move instance: str, move gateway_key: str): http.App needs { SQLite, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -50,7 +50,7 @@ layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_
                 let control = transaction(db, true, |mut host: Tx| -> http.Response {
                     if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
                     if req.route_id() != 28 { return worker_stop(host, execution, req)? }
-                    worker_control(host, execution, req)?
+                    worker_control(host, execution, req, enabled)?
                 })?
                 return control.with_header("Cache-Control", "no-store")
             }
@@ -123,7 +123,7 @@ pub fn main() -> u8 {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, move instance, move gateway_key) } {
+                provide { Host(db, execution, port, executable != "", move instance, move gateway_key) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 25165824 } }
                     if executable == "" {
                         http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?

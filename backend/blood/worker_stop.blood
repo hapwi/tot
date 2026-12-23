@@ -86,16 +86,20 @@ priv fn stop_snapshot(host: Tx, execution: u64, env: str, thread: str, run: str,
                 if request && mode == "stop" && attr(stop,"stopMode") == "pause" {
                     save_setting(host,"stopped-run:$run",scalar(host,"SELECT json_set(?,'$.stopMode','stop')",std.json.encode(stop),"")?)?
                 }
-                let list = first(host,r#"WITH saved AS (
-                    SELECT key,value FROM json_each(?1) WHERE value->>'runId' IS NOT ?2->>'runId'
-                      OR value->>'threadId' IS NOT ?2->>'threadId' OR value->>'environmentId' IS NOT ?2->>'environmentId'
-                    ORDER BY key DESC LIMIT 49
-                ) SELECT json_insert((SELECT json_group_array(json(value)) FROM (SELECT value FROM saved ORDER BY key)),
-                    '$[#]',json_set(?2,'$.resumable',json('true'),'$.stoppedByUser',json('true'),'$.stopMode',?3))"#,
-                    [setting(host,"paused-agents","[]")?,raw.clone(),disposition],"")?
-                save_setting(host,"paused-agents",list)?
+                remember_stopped(host,raw,disposition)?
             }
         }
         .Some(http.Response.json(200,std.json.decode<std.json.Value>(response)?))
     })?
+}
+
+fn remember_stopped(host: Tx, raw: str, disposition: str) needs { SQLite } fails { DbError } {
+    let list = first(host,r#"WITH saved AS (
+        SELECT key,value FROM json_each(?1) WHERE value->>'runId' IS NOT ?2->>'runId'
+          OR value->>'threadId' IS NOT ?2->>'threadId' OR value->>'environmentId' IS NOT ?2->>'environmentId'
+        ORDER BY key DESC LIMIT 49
+    ) SELECT json_insert((SELECT json_group_array(json(value)) FROM (SELECT value FROM saved ORDER BY key)),
+        '$[#]',json_set(?2,'$.resumable',json('true'),'$.stoppedByUser',json('true'),'$.stopMode',?3))"#,
+        [setting(host,"paused-agents","[]")?,raw.clone(),disposition.clone()],"")?
+    save_setting(host,"paused-agents",list)?
 }
