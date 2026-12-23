@@ -140,7 +140,9 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
         tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch"
-    } else { plan.thread.starts_with("tot-project-bot:") && tool=="delegate_task" }
+    } else if plan.thread.starts_with("tot-project-bot:") {
+        tool=="delegate_task"
+    } else { tool=="tot_terminal" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
        !valid_id(attr(params,"callId")) { return "" }
@@ -173,7 +175,8 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
         transaction(db,true,|mut tx: Tx| -> str {
             if attr(params,"tool")=="tot_terminal" {
                 let _ = active_codex_run(tx,plan,started)?
-                return terminal_tool(host,tx,plan,params)?
+                if plan.thread.starts_with("tot-chat:") { return terminal_tool(host,tx,plan,params)? }
+                return worker_terminal_tool(host,tx,plan,params)?
             }
             if attr(params,"tool")=="tot_open" || attr(params,"tool")=="tot_open_receipt" {
                 let _ = active_codex_run(tx,plan,started)?

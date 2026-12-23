@@ -36,6 +36,7 @@ test "direct project access follows the exact accepted input, registration and a
                 let plan = load_codex_start(tx,job)?
                 assert plan.mode==mode
                 assert project_launch_mode(host,tx,plan)?==mode
+                assert project_terminal_owner(host,tx,plan.thread)?==(mode=="full-access")
                 for change in [
                     "UPDATE settings SET value=json_quote('auto') WHERE key='chat-access-ceiling'",
                     "DELETE FROM settings WHERE key='project-bot-input:request-00000001'",
@@ -46,6 +47,7 @@ test "direct project access follows the exact accepted input, registration and a
                     run_sql(host,"SAVEPOINT fixture",[])?
                     run_sql(host,change,[])?
                     assert project_launch_mode(host,tx,plan)?==""
+                    assert !project_terminal_owner(host,tx,plan.thread)?
                     run_sql(host,"ROLLBACK TO fixture",[])?
                     run_sql(host,"RELEASE fixture",[])?
                 }
@@ -62,12 +64,18 @@ test "direct project access follows the exact accepted input, registration and a
                     run_sql(tx,"ROLLBACK TO fixture",[])?
                     run_sql(tx,"RELEASE fixture",[])?
                 }
+                for status in ["completed","failed","interrupted","queued"] {
+                    run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=?",[status.clone()])?
+                    assert !project_turn_authorized(host,tx,plan.thread,plan.run)?
+                    assert project_terminal_owner(host,tx,plan.thread)?==(status=="completed" && mode=="full-access")
+                }
                 for status in ["running","waiting"] {
                     run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=?",[status.clone()])?
                     assert project_turn_authorized(host,tx,plan.thread,plan.run)?
                     assert project_launch_mode(host,tx,plan)?==""
                 }
                 run_sql(tx,"DELETE FROM tot_project_grants",[])?
+                assert !project_terminal_owner(host,tx,plan.thread)?
                 assert project_turn_authorized(host,tx,plan.thread,plan.run)?==(mode=="approval-required")
             }
         })?

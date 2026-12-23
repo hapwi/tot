@@ -22,6 +22,20 @@ fn project_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
 
 fn project_turn_authorized(host: Tx, tx: Tx, thread: str, run: str) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
+    project_grant_matches(host,tx,thread,run,false)?
+}
+
+// A completed direct turn may host a main-chat terminal. Its receipt never
+// authorizes additional provider input, approvals or delegation.
+fn project_terminal_owner(host: Tx, tx: Tx, thread: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let run = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1"#,thread,"")?
+    run!="" && chat_access_mode(host)?=="full-access" && project_grant_matches(host,tx,thread,run,true)?
+}
+
+priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, terminal: bool) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
     let mode = chat_access_mode(host)?
     if !thread.starts_with("tot-project-bot:") || run=="" || mode=="" || marked(host,"stopped-run:$run")? { return false }
     let session = chat_owner(host,tx)?
@@ -51,7 +65,8 @@ fn project_turn_authorized(host: Tx, tx: Tx, thread: str, run: str) -> bool
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'worktreePath' IS NULL
           AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
           AND t.payload_json->>'$.lineage.parentThreadId' IS NULL AND s.payload_json->>'cwd'=?3
-          AND r.status IN ('starting','running','waiting') AND r.payload_json->>'userMessageId'=b.message_id
+          AND (r.status IN ('starting','running','waiting') OR (?8='true' AND r.status='completed'))
+          AND r.payload_json->>'userMessageId'=b.message_id
           AND m.role='user' AND m.streaming=0 AND m.payload_json->>'createdBy'='user'
           AND m.payload_json->>'creationSource'='server' AND m.payload_json->>'$.context.totDirectChat'=1
           AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL
@@ -59,7 +74,7 @@ fn project_turn_authorized(host: Tx, tx: Tx, thread: str, run: str) -> bool
           AND m.payload_json->>'scheduledTaskId' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
             WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')"#,
-        [thread.clone(),run.clone(),cwd,env.clone(),session.clone(),mode.clone(),project.clone()],"")?
+        [thread.clone(),run.clone(),cwd,env.clone(),session.clone(),mode.clone(),project.clone(),"$terminal"],"")?
     if record=="" || !project_conversation(host,tx,env,project,thread)? { return false }
     project_input_authorized(host,session,record,thread,env,project)?
 }

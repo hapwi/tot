@@ -15,8 +15,7 @@ fn terminal_directory(host: Tx, tx: Tx, env: str, main: str, thread: str) -> str
         return root
     }
     if thread.starts_with("tot-project-bot:") {
-        if !project_conversation(host,tx,env,project,thread)? ||
-           scalar(tx,"SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=? AND payload_json->>'worktreePath' IS NULL",thread,"")?=="" { return "" }
+        if !project_terminal_owner(host,tx,thread)? { return "" }
         let workspace = bench_workspace(host,tx,project,"")?
         if workspace=="" { return "" }
         return scalar(host,"SELECT ?->>'root'",workspace,"")?

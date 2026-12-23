@@ -1,0 +1,71 @@
+namespace tot
+
+// Resolve the worker from this native turn, never from the tool arguments.
+// pending_visible checks the local parent input, current session and both
+// host ownership receipts, including the latest manual continuation.
+priv fn worker_terminal_project(host: Tx, tx: Tx, env: str, plan: CodexStart) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let thread = plan.thread
+    if env=="" || plan.instance!="codex" || plan.interaction!="default" || plan.cwd=="" ||
+       (plan.mode!="approval-required" && plan.mode!="auto-accept-edits") ||
+       !pending_visible(host,tx,thread,plan.run)? { return "" }
+    if plan.mode=="auto-accept-edits" && !worker_edit_authorized(host,tx,env,thread,plan.run)? { return "" }
+    let project = first(tx,r#"SELECT t.project_id FROM tot_delegations d
+        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN orchestration_v2_projection_threads parent ON parent.thread_id=d.parent_thread
+        JOIN orchestration_v2_projection_runs pr ON pr.run_id=d.parent_run AND pr.thread_id=d.parent_thread
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=?3
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
+          AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        WHERE d.environment_id=?1 AND d.thread_id=?2 AND coalesce(c.run_id,d.run_id)=?3
+          AND r.status='running' AND r.payload_json->>'userMessageId'=?4 AND r.provider_thread_id=?5
+          AND s.payload_json->>'cwd'=?6 AND t.runtime_mode=?7 AND t.interaction_mode='default'
+          AND t.provider_instance_id='codex' AND d.binding->>'runtimeMode'=?7
+          AND d.binding->>'threadId'=d.thread_id AND d.binding->>'environmentId'=d.environment_id
+          AND d.binding->>'runId'=d.run_id AND d.binding->>'parentThreadId'=d.parent_thread
+          AND d.binding->>'parentRunId'=d.parent_run
+          AND (c.run_id IS NULL OR c.binding=json_set(d.binding,'$.runId',?3,'$.dispatch',?4,'$.boundAt',c.binding->>'boundAt'))
+          AND parent.deleted_at IS NULL AND parent.archived_at IS NULL AND pr.status IN ('running','completed')
+          AND ((d.binding->>'route'='worker' AND d.binding->>'dispatch'='worker_t3_thread_launch')
+            OR (d.binding->>'route'='child' AND d.binding->>'dispatch'='delegate_task' AND parent.project_id=t.project_id))
+          AND (t.payload_json->>'worktreePath' IS NOT NULL OR NOT EXISTS(
+            SELECT 1 FROM tot_worker_checkouts WHERE thread_id=t.thread_id))"#,
+        [env.clone(),thread.clone(),plan.run.clone(),plan.message.clone(),plan.binding.clone(),plan.cwd.clone(),plan.mode.clone()],"")?
+    if project=="" { return "" }
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" || attr(std.json.decode<std.json.Value>(workspace)?,"root")!=plan.cwd { return "" }
+    project
+}
+
+fn worker_terminal_tool(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let action = attr(args,"action")
+    if action!="list" && action!="scripts" && action!="read" { return "" }
+    if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN ('action','threadId','terminalId')
+        OR type!='text' OR length(value)=0 LIMIT 1"#,std.json.encode(args),"")?!="" { return "" }
+    let thread = plan.thread
+    let id = attr(args,"terminalId")
+    if (action=="read" && !valid_id(id)) || (action!="read" && id!="") ||
+       (attr(args,"threadId")!="" && attr(args,"threadId")!=thread) { return "" }
+    let env = channel_environment(host,tx)?
+    let project = worker_terminal_project(host,tx,env,plan)?
+    if project=="" { return "" }
+    if action=="scripts" {
+        let scripts = terminal_scripts(tx,thread)?
+        if scripts=="" { return "" }
+        return first(tx,r#"SELECT json_object('threadId',?1,'scripts',json_group_array(
+            json_object('id',value->>'id','name',value->>'name'))) FROM json_each(?2)
+            WHERE type='object' AND json_type(value,'$.id')='text' AND json_type(value,'$.name')='text'"#,
+            [thread.clone(),scripts],"")?
+    }
+    if action=="list" {
+        let rows = terminal_list(tx,env,thread,project)?
+        return first(tx,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'cwd'=?",
+            [rows,plan.cwd.clone()],"[]")?
+    }
+    if first(tx,"SELECT 1 FROM tot_terminals WHERE environment=? AND thread=? AND terminal=? AND cwd=?",
+        [env.clone(),thread.clone(),id.clone(),plan.cwd.clone()],"")?=="" { return "" }
+    terminal_read(tx,env,thread,id)?
+}

@@ -1,5 +1,14 @@
 namespace tot
 
+const WORKER_TERMINAL_TOOL: str = r#"{
+    "name":"tot_terminal",
+    "description":"List this worker's terminals or saved scripts, or read an existing terminal by ID.",
+    "inputSchema":{"type":"object","properties":{
+        "action":{"type":"string","enum":["list","scripts","read"]},
+        "threadId":{"type":"string"},"terminalId":{"type":"string"}
+    },"required":["action"],"additionalProperties":false}
+}"#
+
 const TERMINAL_TOOL: str = r#"{
     "name":"tot_terminal",
     "description":"Manage local foreground processes. Start requires full access and a short stable name plus one command or saved scriptId. Omit the target for this conversation. List, read and stop using the returned IDs.",

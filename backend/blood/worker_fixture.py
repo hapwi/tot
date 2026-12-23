@@ -98,8 +98,9 @@ if inputs[0]["type"] == "localAudio":
         assert path.parent.stat().st_mode & 0o777 == 0o700
 else:
     scenario = "image-check" if inputs == [image] else inputs[0]["text"]
+tools = [tool["name"] for tool in start["params"].get("dynamicTools", [])]
 project_access = False
-if Path("project-chat").exists() and (not Path("delegate").exists() or "dynamicTools" in start["params"]):
+if Path("project-chat").exists() and (not Path("delegate").exists() or "delegate_task" in tools):
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
     project_access = scenario.startswith("access-")
@@ -138,9 +139,9 @@ if scenario.startswith("Internal project work update."):
 access = ""
 if main_chat or project_access:
     mode = "approval-required"
-    if scenario in {"terminal-denied", "terminal-run"}:
+    if scenario in {"terminal-denied", "terminal-run", "project-terminal-denied", "project-terminal-run"}:
         access = scenario
-        if scenario == "terminal-run":
+        if scenario != "terminal-denied":
             mode = "full-access"
         scenario = "third"
     if scenario.startswith("access-"):
@@ -192,20 +193,51 @@ if scenario == "delayed":
 turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else (access or scenario)
 send(id=turn["id"], result={"turn": {"id": turn_id}})
 params = {"threadId": "fixture-thread", "turnId": turn_id}
-if access in {"terminal-denied", "terminal-run"}:
-    def terminal(number, action, ok=True, **args):
-        send(method="item/tool/call", id=number, params={
-            **params, "tool": "tot_terminal", "callId": f"terminal-{number}",
-            "arguments": {"action": action, **args}})
-        frame = json.loads(sys.stdin.readline())
-        assert frame["id"] == number and frame["result"]["success"] is ok, frame
-        if ok:
-            return json.loads(frame["result"]["contentItems"][0]["text"])
 
+
+def terminal(number, action, ok=True, **args):
+    send(method="item/tool/call", id=number, params={
+        **params, "tool": "tot_terminal", "callId": f"terminal-{number}",
+        "arguments": {"action": action, **args}})
+    frame = json.loads(sys.stdin.readline())
+    assert frame["id"] == number and frame["result"]["success"] is ok, frame
+    if ok:
+        return json.loads(frame["result"]["contentItems"][0]["text"])
+
+
+if access in {"terminal-denied", "terminal-run", "project-terminal-denied", "project-terminal-run"}:
     assert terminal(1, "list") == []
     terminal(2, "start", False, name="Invalid", command="exit 9", threadId="foreign")
     terminal(3, "start", False, name="Invalid", command="exit 9", cwd="/tmp")
-    if access == "terminal-denied":
+    if access.startswith("project-terminal-"):
+        target = json.loads(Path("project-terminal-target").read_text())
+        project = target["projectId"]
+        thread = target["threadId"]
+        command = "test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf project-running; exec sleep 30"
+        args = {"projectId": project, "name": "Project job", "command": command}
+        terminal(4, "start", False, threadId=thread, **args)
+        if access == "project-terminal-denied":
+            terminal(5, "start", False, **args)
+            assert terminal(6, "list", projectId=project) == []
+        else:
+            receipt = terminal(5, "start", **args)
+            assert receipt["status"] == "started" and receipt["threadId"] == thread, receipt
+            key = {"threadId": thread, "terminalId": receipt["terminalId"]}
+            reused = terminal(6, "start", **args)
+            assert reused["reused"] and all(reused[k] == v for k, v in key.items()), reused
+            terminal(7, "read", False, projectId=project, **key)
+            deadline = time.monotonic() + 4
+            while True:
+                result = terminal(8, "read", **key)
+                assert result["status"] == "running", result
+                if result["output"] == "project-running":
+                    break
+                assert time.monotonic() < deadline, result
+                time.sleep(0.04)
+            item, = terminal(9, "list", projectId=project)
+            assert item["cwd"] == target["cwd"] and all(item[k] == v for k, v in key.items()), item
+            Path("project-terminal-ready").write_text(json.dumps(key))
+    elif access == "terminal-denied":
         terminal(4, "start", False, name="Denied", command="exit 9")
     else:
         assert terminal(13, "scripts")["scripts"] == [{"id": "status", "name": "Status"}]
@@ -388,7 +420,9 @@ elif scenario == "delegate":
         assert time.monotonic() < deadline
         time.sleep(0.02)
 elif Path(".git").is_file():
-    assert "dynamicTools" not in start["params"] and scenario == "model-next"
+    assert tools == ["tot_terminal"] and scenario == "model-next"
+    assert terminal(901, "list") == []
+    terminal(902, "start", False, name="Denied", command="exit 9")
     assert (cwd / "marker").read_text() == "baseline"
     if start["params"]["sandbox"] == "workspace-write":
         assert start["params"]["approvalPolicy"] == turn["params"]["approvalPolicy"] == "on-request"
@@ -447,7 +481,7 @@ elif Path(".git").is_file():
         time.sleep(0.02)
 elif Path("delegate").exists():
     assert start["params"]["sandbox"] == "read-only"
-    assert "dynamicTools" not in start["params"]
+    assert tools == ["tot_terminal"]
 if scenario in {"finish", "disconnect", "stop", "interrupt"}:
     command = {"type": "commandExecution", "id": "cmd-" + scenario,
                "command": "git status --short", "status": "inProgress"}
