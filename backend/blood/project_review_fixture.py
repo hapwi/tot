@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 
-def check(origin, root, corrections, revoke):
+def check(origin, root, corrections, revoke, editable):
     client = build_opener(ProxyHandler({}))
 
     def call(path, body=None):
@@ -29,8 +29,8 @@ def check(origin, root, corrections, revoke):
     project.mkdir()
 
     def git(*args):
-        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=project, check=True,
-                       env={"PATH": "/usr/bin:/bin", "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1"})
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=project, check=True, text=True, stdout=subprocess.PIPE,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1"}).stdout
 
     git("init", "-q", "-b", "main")
     (project / ".gitignore").write_text("deliveries\nevidence.txt\nearly-rejected\nallow-inspect\nreview-accepted\n")
@@ -42,13 +42,15 @@ def check(origin, root, corrections, revoke):
         (project / "revision-barrier").touch()
         if revoke:
             (project / "revoke-revision").touch()
+    if editable:
+        (project / "editable-review").touch()
     git("add", ".")
     git("-c", "user.name=Tot", "-c", "user.email=tot@localhost", "commit", "-qm", "base")
     # The isolated child cannot supply this primary checkout's evidence.
     (project / "evidence.txt").write_text("primary-only-marker")
     call("projects/add", {"title": "Review project", "workspaceRoot": str(project)})
     bot, = call("act-as")["projectBots"]
-    call("chat/selection", {"providerId": "codex", "modelId": "offline", "runtimeMode": "approval-required"})
+    call("chat/selection", {"providerId": "codex", "modelId": "offline", "runtimeMode": "auto-accept-edits" if editable else "approval-required"})
     workspace = root / "tot-dev.execution" / "workspace"
     (workspace / "expect-review-report").touch()
     (workspace / "release-worker-report").touch()
@@ -104,6 +106,9 @@ def check(origin, root, corrections, revoke):
                 time.sleep(0.04)
             assert (checkout / "deliveries").read_text().splitlines() == ["review-worker"]
             assert (project / "lead-finished").exists()
+            if editable:
+                assert (project / "marker").read_text() == "baseline"
+                assert (checkout / "marker").read_text() == "review-worker"
             print("Revocation blocked the correction before turn/start")
             return
         decision = json.loads((project / "review-accepted").read_text())
@@ -157,10 +162,20 @@ def check(origin, root, corrections, revoke):
         isolated = root / ("project-tot-" + worker)
         assert (isolated / "isolated-active").exists() and not (isolated / "evidence.txt").exists()
         assert (isolated / "deliveries").read_text().splitlines() == expected
-    print(f"Direct review passed with {revision} corrections")
+        if editable:
+            assert (project / "marker").read_text() == "baseline"
+            assert (isolated / "marker").read_text() == expected[-1]
+            assert git("-C", str(isolated), "diff", "--cached", "--name-only") == ""
+            refs = db.execute("""
+                SELECT run_id,payload_json->>'ref' FROM orchestration_v2_projection_checkpoints
+                WHERE thread_id=? AND status='ready' ORDER BY ordinal_within_scope
+            """, (worker,)).fetchall()
+            assert [run for run, _ in refs] == [None, *decision["runs"]]
+            assert [git("show", ref + ":marker") for _, ref in refs] == ["baseline", *expected], refs
+    print(f"Direct review passed with {revision} corrections (editable={editable})")
 
 
-def run(corrections, revoke=False):
+def run(corrections, revoke=False, editable=False):
     with tempfile.TemporaryDirectory(prefix="tot-project-review-") as directory:
         child = subprocess.Popen([Path(sys.argv[1]).resolve()], cwd=directory, text=True, stdout=subprocess.PIPE,
                                  env={"PATH": "/usr/bin:/bin", "HOME": directory,
@@ -168,7 +183,7 @@ def run(corrections, revoke=False):
         try:
             url = child.stdout.readline().strip()
             assert url.startswith("http://127.0.0.1:")
-            check(url, Path(directory), corrections, revoke)
+            check(url, Path(directory), corrections, revoke, editable)
         finally:
             child.terminate()
             child.wait(timeout=5)
@@ -178,3 +193,5 @@ if __name__ == "__main__":
     run(False)
     run(True)
     run(True, revoke=True)
+    run(True, editable=True)
+    run(True, revoke=True, editable=True)

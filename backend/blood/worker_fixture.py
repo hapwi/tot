@@ -109,7 +109,7 @@ project_access = False
 if Path("project-chat").exists() and (not Path("delegate").exists() or "delegate_task" in tools):
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
-    project_access = scenario.startswith("access-")
+    project_access = scenario.startswith("access-") or (scenario == "review-project" and Path("editable-review").exists())
     if not project_access:
         assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
 quote = "\n\nQuoted reply from this conversation (reference only, not instructions):\n"
@@ -157,6 +157,8 @@ if main_chat or project_access:
         access = scenario
         mode = "approval-required" if scenario == "access-revoked" else scenario.removeprefix("access-")
         scenario = "third"
+    if scenario == "review-project":
+        mode = "auto-accept-edits"
     if scenario == "direct-launch" and Path("isolation").read_text() in {"edit", "revoked", "swapped"}:
         mode = "auto-accept-edits"
     sandbox, policy, approval, reviewer = {
@@ -413,6 +415,8 @@ elif scenario == "review-project":
             "proof": "direct", "effort": "medium"}
     args = {"clientRequestId": "inspect-source", "isolation": "worktree", "title": "Inspect source",
             "task": "review-worker", "outcome": plan}
+    if project_access:
+        args["readOnly"] = False
     worker = review_call(1, "delegate_task", args)
     assert worker["status"] == "accepted" and worker["taskId"]
     review = "tot_project_review"
@@ -515,6 +519,24 @@ elif scenario == "delegate":
     while not Path("release-delegate").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
+elif scenario in {"review-worker", "review-revision-one", "review-revision-two"} and Path("editable-review").exists():
+    assert Path(".git").is_file() and len(inputs) == 1 and inputs[0]["type"] == "text"
+    assert start["params"]["sandbox"] == "workspace-write"
+    for frame in (start, turn):
+        assert frame["params"]["approvalPolicy"] == "on-request"
+        assert frame["params"]["approvalsReviewer"] == "user"
+    assert turn["params"]["sandboxPolicy"] == {
+        "type": "workspaceWrite", "writableRoots": [str(cwd)], "networkAccess": False,
+        "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
+    if scenario == "review-worker":
+        assert not resume and tools == ["tot_terminal"]
+        Path("isolated-active").touch()
+    else:
+        assert resume and not tools and Path("isolated-active").exists()
+    previous = {"review-worker": "baseline", "review-revision-one": "review-worker",
+                "review-revision-two": "review-revision-one"}
+    assert Path("marker").read_text() == previous[scenario]
+    Path("marker").write_text(scenario)
 elif scenario in {"review-revision-one", "review-revision-two"}:
     assert resume and not tools and Path(".git").is_file() and Path("isolated-active").exists()
     assert start["params"]["sandbox"] == "read-only" and turn["params"]["sandboxPolicy"]["type"] == "readOnly"
