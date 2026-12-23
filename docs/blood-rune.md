@@ -114,7 +114,7 @@ An editable worker requires an applied grant of at least auto-accept-edits, an e
 
 ### Project result review
 
-The project lead’s Codex tools include `delegate_task`, `tot_project_review`, `tot_project_files`, a read-only `tot_terminal` and `t3_thread_organize`. New project assignments require either `quick` or a structured outcome. Blood saves the criteria with the assignment and sends only the task text to the worker. The child message ID identifies the task across retries.
+The project lead’s Codex tools include `delegate_task`, `tot_project_review`, `tot_project_files`, a read-only `tot_terminal` `t3_thread_organize` and `tot_project_apply_worker`. New project assignments require either `quick` or a structured outcome. Blood saves the criteria with the assignment and sends only the task text to the worker. The child message ID identifies the task across retries.
 
 The lead can inspect a completed worker during the original active lead turn. The host checks the current delegation, latest worker run, project registration, ownership, holds and pending decisions. Execution evidence can include a recent file change and successful command output. Direct proof requires a successful file or terminal read after inspection. The receipt stores IDs, timestamps and findings without copying the excerpts.
 
@@ -128,7 +128,13 @@ With the previous build, a worker finishing after its project lead produced zero
 
 The host checks the original human input, current grant and exact worker ownership again before resuming the lead. These turns allow review, file reads and settlement of the exact accepted worker. Pinning and new delegation require a direct turn. A correction reuses the worker’s existing permission and checkout. A lead waiting for its own Git capture retains the worker grant. Other waiting states do not.
 
-The host dispatches one structured task per review. Multi-task batching, retry after a failed provider start, integration of worker changes and reads at a Git revision remain open. A finished review turn without a decision falls back to main-chat reporting. Existing provider sessions may lack the new tools until their next thread creation.
+The host dispatches one structured task per review. Multi-task batching, retry after a failed provider start, integration from read-only follow-up turns and reads at a Git revision remain open. A finished review turn without a decision falls back to main-chat reporting. Existing provider sessions may lack the new tools until their next thread creation.
+
+### Local worker integration
+
+Previously the project lead had no integration tool. The Blood host now accepts a local fast-forward on a direct full-access lead turn. It checks the original assignment, latest completed run, review decision for structured tasks, registered root and isolated checkout. The provider supplies the worker thread ID, full local branch ref and both commit IDs. The host checks those again under the application locks before Git runs. This does not lock out independent Git processes.
+
+In a disposable repository the compiled host refused six attempts before integration, covering missing acceptance, local edits in either checkout and stale branch or commit values. The accepted call advanced the primary branch by one commit changing one tracked file. A retry returned `already-applied` with no further change. A separate Git test rejected divergent history and configured merge options. The tool never pushes, switches branches or resolves conflicts. Automatic follow-up turns remain read-only for Git.
 
 ### Worker settlement
 

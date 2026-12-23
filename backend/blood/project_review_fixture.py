@@ -70,7 +70,7 @@ def delayed_review(project, host, db, original, stopped, deadline):
         time.sleep(0.04)
 
 
-def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, quick, blocked):
+def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, quick, blocked, apply_worker):
     client = build_opener(ProxyHandler({}))
 
     def call(path, body=None, expected_status=200):
@@ -116,13 +116,20 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, qu
             (project / "revoke-revision").touch()
     if editable:
         (project / "editable-review").touch()
+    if apply_worker:
+        assert editable and not (corrections or delayed)
+        (project / "apply-worker").touch()
+        with (project / ".git/info/exclude").open("a") as exclude:
+            exclude.write("\n/isolated-active\n")
     git("add", ".")
     git("-c", "user.name=Tot", "-c", "user.email=tot@localhost", "commit", "-qm", "base")
+    base = git("rev-parse", "HEAD").strip()
     # The isolated child cannot supply this primary checkout's evidence.
     (project / "evidence.txt").write_text("primary-only-marker")
     call("projects/add", {"title": "Review project", "workspaceRoot": str(project)})
     bot, = call("act-as")["projectBots"]
-    call("chat/selection", {"providerId": "codex", "modelId": "offline", "runtimeMode": "auto-accept-edits" if editable else "approval-required"})
+    mode = "full-access" if apply_worker else "auto-accept-edits" if editable else "approval-required"
+    call("chat/selection", {"providerId": "codex", "modelId": "offline", "runtimeMode": mode})
     workspace = root / "tot-dev.execution" / "workspace"
     (workspace / "expect-review-report").touch()
     if blocked:
@@ -176,6 +183,8 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, qu
             assert time.monotonic() < deadline, (row, checked_early)
             time.sleep(0.04)
         assert (delayed or quick or checked_early) and row[0] == "completed", row
+        if not apply_worker:
+            assert git("rev-parse", "HEAD").strip() == base and (project / "marker").read_text() == "baseline"
         reviewer = row[1]
         if delayed:
             reviewer = delayed_review(project, host, db, row[1], stopped, deadline)
@@ -308,8 +317,14 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, qu
         isolated = root / ("project-tot-" + worker)
         assert (isolated / "isolated-active").exists() and not (isolated / "evidence.txt").exists()
         assert (isolated / "deliveries").read_text().splitlines() == expected
+        if apply_worker:
+            commit = git("-C", str(isolated), "rev-parse", "HEAD").strip()
+            assert git("symbolic-ref", "HEAD").strip() == "refs/heads/main"
+            assert git("rev-parse", "HEAD").strip() == commit and git("rev-parse", "HEAD^").strip() == base
+            assert git("diff", "--name-only", base, commit).splitlines() == ["marker"]
+            assert (project / "marker").read_text() == "review-worker"
+            assert not git("status", "--porcelain") and not git("-C", str(isolated), "status", "--porcelain")
         if editable:
-            assert (project / "marker").read_text() == "baseline"
             assert (isolated / "marker").read_text() == expected[-1]
             assert git("-C", str(isolated), "diff", "--cached", "--name-only") == ""
             refs = db.execute("""
@@ -318,10 +333,10 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, qu
             """, (worker,)).fetchall()
             assert [run for run, _ in refs] == [None, *decision["runs"]]
             assert [git("show", ref + ":marker") for _, ref in refs] == ["baseline", *expected], refs
-    print(f"Direct review passed with {revision} corrections (editable={editable}, delayed={delayed})")
+    print(f"Direct review passed with {revision} corrections (editable={editable}, delayed={delayed}, apply={apply_worker})")
 
 
-def run(corrections, revoke=False, editable=False, delayed=False, stopped=False, pin=False, quick=False, blocked=False):
+def run(corrections, revoke=False, editable=False, delayed=False, stopped=False, pin=False, quick=False, blocked=False, apply_worker=False):
     with tempfile.TemporaryDirectory(prefix="tot-project-review-") as directory:
         child = subprocess.Popen([Path(sys.argv[1]).resolve()], cwd=directory, text=True, stdout=subprocess.PIPE,
                                  env={"PATH": "/usr/bin:/bin", "HOME": directory,
@@ -329,7 +344,7 @@ def run(corrections, revoke=False, editable=False, delayed=False, stopped=False,
         try:
             url = child.stdout.readline().strip()
             assert url.startswith("http://127.0.0.1:")
-            check(url, Path(directory), corrections, revoke, editable, delayed, stopped, pin, quick, blocked)
+            check(url, Path(directory), corrections, revoke, editable, delayed, stopped, pin, quick, blocked, apply_worker)
         finally:
             child.terminate()
             child.wait(timeout=5)
@@ -347,3 +362,4 @@ if __name__ == "__main__":
     run(False, delayed=True)
     run(False, delayed=True, stopped=True)
     run(True, editable=True, delayed=True)
+    run(False, editable=True, apply_worker=True)

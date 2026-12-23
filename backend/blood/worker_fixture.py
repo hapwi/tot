@@ -2,11 +2,20 @@
 """Offline app-server transcript, launched only from the compiled worker test."""
 import base64
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 assert sys.argv[1:] == ["app-server", "--listen", "stdio://"]
+
+
+def review_git(*args):
+    # Only the disposable project and its linked checkout take part in this test.
+    assert Path.cwd().parent.name.startswith("tot-project-review-")
+    return subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args], text=True,
+                                   env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null",
+                                        "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0"}).strip()
 
 
 def request(method):
@@ -171,7 +180,7 @@ if main_chat or project_access:
         mode = "approval-required" if scenario == "access-revoked" else scenario.removeprefix("access-")
         scenario = "third"
     if scenario == "review-project":
-        mode = "auto-accept-edits"
+        mode = "full-access" if Path("apply-worker").exists() else "auto-accept-edits"
     if scenario == "direct-launch" and Path("isolation").read_text() in {"edit", "revoked", "swapped"}:
         mode = "auto-accept-edits"
     sandbox, policy, approval, reviewer = {
@@ -374,7 +383,7 @@ if scenario in {"review-project", "review-wake"}:
             return json.loads(result["contentItems"][0]["text"])
 
 if scenario == "review-project":
-    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files", "t3_thread_organize"]
+    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files", "t3_thread_organize", "tot_project_apply_worker"]
     plan = {"goal": "Verify the project source", "context": "Offline fixture",
             "criteria": ["The primary file contains the expected marker."],
             "risk": "A different checkout might look similar.", "inspect": "Read evidence.txt",
@@ -520,6 +529,24 @@ elif scenario in {"review-project", "review-wake"}:
             break
         if Path("revoke-revision").exists():
             break
+    if Path("apply-worker").exists():
+        apply_tool = "tot_project_apply_worker"
+        checkout = cwd.with_name(cwd.name + "-tot-" + worker["threadId"])
+        assert (checkout / ".git").is_file()
+        branch = "refs/heads/main"
+        base = review_git("rev-parse", "HEAD")
+        commit = review_git("-C", str(checkout), "rev-parse", "HEAD")
+        assert base != commit and review_git("rev-parse", commit + "^") == base
+        apply_args = {"threadId": worker["threadId"], "expectedBranch": branch, "expectedHead": base,
+                      "workerCommit": commit}
+
+        def rejected_apply(number, **changes):
+            review_call(number, apply_tool, {**apply_args, **changes}, False)
+            assert review_git("rev-parse", "HEAD") == base and Path("marker").read_text() == "baseline"
+
+        assert not review_git("status", "--porcelain")
+        assert not review_git("-C", str(checkout), "status", "--porcelain")
+        rejected_apply(60)
     if Path("revoke-revision").exists():
         Path("lead-finished").touch()
     elif Path("block-review").exists():
@@ -531,6 +558,21 @@ elif scenario in {"review-project", "review-wake"}:
         assert decision == {"action": "accept", "taskId": worker["taskId"], "runId": runs[-1]}, decision
         assert review_call(42, review, accept) == decision
         review_call(43, review, {**accept, "findings": ["Changed finding"]}, False)
+        if Path("apply-worker").exists():
+            for number, directory in enumerate((checkout, cwd), 61):
+                dirty = directory / "local-work.txt"
+                with dirty.open("x") as output:
+                    output.write("preserve me")
+                rejected_apply(number)
+                assert dirty.read_text() == "preserve me"
+                dirty.unlink()
+            rejected_apply(63, expectedBranch="refs/heads/other")
+            rejected_apply(64, expectedHead=commit)
+            rejected_apply(65, workerCommit=base)
+            for number, status in [(66, "applied"), (67, "already-applied")]:
+                applied = review_call(number, apply_tool, apply_args)
+                assert applied == {"status": status, "branch": branch, "commit": commit}, applied
+                assert review_git("rev-parse", "HEAD") == commit and Path("marker").read_text() == "review-worker"
         review_call(44, organize, {**settle, "threadId": "other"}, False)
         review_call(45, organize, {**settle, "runId": runs[-1]}, False)
         if Path("pin-worker").exists():
@@ -547,7 +589,7 @@ elif scenario in {"review-project", "review-wake"}:
             review_call(50, review, inspect, False)
         Path("review-accepted").write_text(json.dumps({**decision, "runs": runs}))
 elif scenario == "delegate":
-    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files", "t3_thread_organize"]
+    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files", "t3_thread_organize", "tot_project_apply_worker"]
     args = {"clientRequestId": "job-1", "isolation": "worktree", "title": "Inspect project",
             "task": "model-next", "outcome": "quick"}
 
@@ -605,6 +647,10 @@ elif scenario in {"review-worker", "review-revision-one", "review-revision-two"}
                 "review-revision-two": "review-revision-one"}
     assert Path("marker").read_text() == previous[scenario]
     Path("marker").write_text(scenario)
+    if Path("apply-worker").exists():
+        assert review_git("symbolic-ref", "HEAD").startswith("refs/heads/tot/")
+        review_git("-c", "user.name=Tot", "-c", "user.email=tot@localhost", "commit", "-qm", "Worker change", "--", "marker")
+        assert not review_git("status", "--porcelain")
 elif scenario in {"review-revision-one", "review-revision-two"}:
     assert resume and not tools and Path(".git").is_file() and Path("isolated-active").exists()
     assert start["params"]["sandbox"] == "read-only" and turn["params"]["sandboxPolicy"]["type"] == "readOnly"
