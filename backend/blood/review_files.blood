@@ -1,0 +1,61 @@
+namespace tot
+
+const REVIEW_FILES_TOOL: str = r#"{"name":"tot_project_files",
+    "description":"After tot_project_review inspect, read worker evidence by relative path in the registered project. Use nextOffset for long files. Assign new investigations and edits to workers.",
+    "inputSchema":{"type":"object","properties":{"action":{"enum":["list","read"]},"path":{"type":"string"},
+        "offset":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}}"#
+
+@derive(std.Json)
+priv struct ReviewEntry { name: str, path: str, kind: str }
+
+@derive(std.Json)
+priv struct ReviewDirectory { path: str, entries: Vec<ReviewEntry>, truncated: bool }
+
+priv fn review_directory(root: str, path: str) -> str needs { std.sys.Fs } {
+    let .Some(items) = bench_list(root,path) else { return "" }
+    items.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering {
+        if a.kind!=b.kind { return if a.kind==.Dir { .Less } else { .Greater } }
+        std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.name,b.name))
+    })
+    let entries: Vec<ReviewEntry> = []
+    for item in items {
+        if entries.len()>=500 { break }
+        entries.push(ReviewEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
+            kind: if item.kind==.Dir { "directory" } else { "file" } })
+    }
+    std.json.encode(ReviewDirectory { path: path.clone(), entries, truncated: items.len()>500 })
+}
+
+// The caller verifies an active inspection. Never accept a checkout or revision
+// override, or pass workbench metadata (including absolute paths) to the model.
+fn review_files(host: Tx, tx: Tx, project: str, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let action = attr(args,"action")
+    if action!="read" && action!="list" { return "" }
+    let start = scalar(host,r#"SELECT coalesce(?1->>'offset',0)
+        WHERE NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('action','path','offset'))
+          AND coalesce(json_type(?1,'$.path'),'text')='text'
+          AND coalesce(json_type(?1,'$.offset'),'integer')='integer'
+          AND coalesce(?1->>'offset',0) BETWEEN 0 AND 9007199254740991"#,std.json.encode(args),"")?
+    let parsed: Option<u64> = try std.text.parse_u64(start)
+    let .Some(offset) = parsed else { return "" }
+    let .Some(path) = bench_path(attr(args,"path")) else { return "" }
+    let workspace = bench_workspace(host,tx,project,"")?
+    if workspace=="" { return "" }
+    if action=="list" { return review_directory(scalar(host,"SELECT ?->>'root'",workspace,"")?,path) }
+    if path=="" { return "" }
+    let response = bench_file(host,workspace,path)?
+    if response.status!=200 { return "" }
+    let .Text(raw) = response.body else { return "" }
+    let file = std.json.decode<std.json.Value>(raw)?
+    if attr(file,"kind")!="text" { return "" }
+    let units = std.utf16.utf8_to_utf16(attr(file,"text"))
+    let begin = if offset>units.len() { units.len() } else { offset }
+    let end = if begin+12000<units.len() { begin+12000 } else { units.len() }
+    // Advance in UTF-16 units without splitting a surrogate pair between pages.
+    if end<units.len() && units[end]>=56320 && units[end]<=57343 { end-=1 }
+    let text = std.utf16.utf16_to_utf8_lossy(units.view_of()[begin..end])
+    let next = if end<units.len() { "$end" } else { "null" }
+    first(host,"SELECT json_object('path',?,'text',?,'nextOffset',json(?),'truncated',json(?->'truncated'))",
+        [path,text,next,raw],"")?
+}

@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS tot_delegations (
     identity_hash TEXT NOT NULL, thread_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL,
     binding TEXT NOT NULL, PRIMARY KEY(parent_thread,parent_run,request_id)
 );
+CREATE TABLE IF NOT EXISTS tot_review_tasks (
+    task_id TEXT PRIMARY KEY, worker_run TEXT UNIQUE NOT NULL REFERENCES tot_delegations(run_id),
+    plan TEXT NOT NULL, revision INTEGER NOT NULL, prompt TEXT NOT NULL
+);
 -- Capture the destination at acceptance. Never infer it from a later session.
 CREATE TABLE IF NOT EXISTS tot_worker_results (
     worker_run TEXT PRIMARY KEY REFERENCES tot_delegations(run_id),

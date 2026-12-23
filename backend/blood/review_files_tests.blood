@@ -1,0 +1,40 @@
+namespace tot
+
+test "review files restricts evidence to filtered registered text and pages by UTF-16 offset" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-review", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            save_setting(tx,"discovery",scalar(tx,"SELECT json_object('environmentId','env','projects',json_array(json_object('id','p','workspaceRoot',?)))",root,"")?)?
+            run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[root.clone()])?
+            assert scalar(tx,"SELECT ?->>'name'",REVIEW_FILES_TOOL,"")?=="tot_project_files"
+            std.sys.Fs.make_dir_all("$root/src")?
+            std.sys.write_text("$root/src/.env","hidden")?
+            std.sys.Fs.symlink("$root/src/.env","$root/src/link")?
+            std.sys.write_text("$root/blob","a\0b")?
+            let prefix = scalar(tx,"SELECT replace(hex(zeroblob(3000)),'0',?)","🌙","")?
+            std.sys.write_text("$root/src/demo","${prefix}tail")?
+            let list = review_files(tx,tx,"p",std.json.decode<std.json.Value>(r#"{"action":"list","path":"./src"}"#)?)?
+            assert list==r#"{"path":"src","entries":[{"name":"demo","path":"src/demo","kind":"file"}],"truncated":false}"#
+            let read = r#"{"action":"read","path":"src/demo","offset":0}"#
+            let page = review_files(tx,tx,"p",std.json.decode<std.json.Value>(read)?)?
+            assert scalar(tx,"SELECT ?->>'nextOffset'",page,"")?=="12000"
+            assert scalar(tx,"SELECT ?->>'text'",page,"")?==prefix
+            assert review_files(tx,tx,"p",std.json.decode<std.json.Value>(read.replace(":0",":12000"))?)?==
+                r#"{"path":"src/demo","text":"tail","nextOffset":null,"truncated":false}"#
+            for bad in [read.replace("demo","link"),read.replace("demo",".env"),read.replace("src/demo","blob"),
+                read.replace("src/demo","../demo"),read.replace(":0",":-1"),read.replace(":0",":true"),
+                read.replace("offset","threadId"),read.replace("\"offset\":0","\"revision\":\"HEAD\""),
+                r#"{"action":"list","path":null}"#,r#"{"action":"read"}"#] {
+                assert review_files(tx,tx,"p",std.json.decode<std.json.Value>(bad)?)?==""
+            }
+            assert review_files(tx,tx,"other",std.json.decode<std.json.Value>(read)?)?==""
+        })?
+    }
+}

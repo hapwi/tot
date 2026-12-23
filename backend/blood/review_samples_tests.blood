@@ -1,0 +1,37 @@
+namespace tot
+
+test "review samples choose the latest safe completed evidence from one worker run" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        assert review_safe("Added command tests")
+        assert !review_safe("Authorization: Bearer abcdefghijkl")
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json) VALUES
+            ('early','t','r',1,'file_change','completed','now','{"fileName":"a","diffStr":"old"}'),
+            ('file','t','r',2,'file_change','completed','now','{"fileName":"b","diffStr":"","newStr":"new"}'),
+            ('test','t','r',3,'command_execution','completed','now','{"input":"bun test","exitCode":0,"output":"passed"}'),
+            ('bad','t','r',4,'command_execution','completed','now','{"input":"test","exitCode":1,"output":"failed"}'),
+            ('flag','t','r',5,'command_execution','completed','now','{"input":"test","exitCode":0,"outputIndicatesFailure":true,"output":"failed"}'),
+            ('empty','t','r',6,'command_execution','completed','now','{"input":"test","exitCode":0,"output":" \n"}'),
+            ('raw','t','r',7,'command_execution','completed','now','{"input":"token=private","exitCode":0,"output":"passed"}'),
+            ('path','t','r',8,'file_change','completed','now','{"fileName":"password=private","diffStr":"safe"}'),
+            ('other','u','r',9,'file_change','completed','now','{"fileName":"c","diffStr":"other"}'),
+            ('prior','t','s',10,'command_execution','completed','now','{"input":"other","exitCode":0,"output":"other"}'),
+            ('partial','t','r',11,'file_change','running','now','{"fileName":"d","diffStr":"partial"}'),
+            ('final','t','r',12,'assistant_message','completed','now','{"fileName":"e","diffStr":"claim"}'),
+            ('secret','t','r',13,'file_change','completed','now',json_object('fileName','e','diffStr',printf('%0600d',1)||' secret=private')),
+            ('output','t','r',14,'command_execution','completed','now',json_object('input','test','exitCode',0,'output','token=private '||printf('%0400d',1)))"#,[])?
+        assert review_samples(tx,"t","r")?==r#"[{"id":"file","file":"b","excerpt":"new"},{"id":"test","command":"bun test","excerpt":"passed"}]"#
+        assert review_samples(tx,"t","missing")?=="[]"
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_object(
+            'input',printf('%0130d',1),'exitCode',0,'output','start🩸'||printf('%0359d',1)) WHERE turn_item_id='test'"#,[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_object(
+            'fileName',printf('%0170d',1),'diffStr',printf('%0550d',1),'newStr','ignored') WHERE turn_item_id='file'"#,[])?
+        assert scalar(tx,r#"SELECT 1 WHERE length(?1->>'$[0].file')=160 AND length(?1->>'$[0].excerpt')=540
+            AND length(?1->>'$[1].command')=120 AND ?1->>'$[1].excerpt'=printf('%0359d',1)"#,review_samples(tx,"t","r")?,"")?=="1"
+    }
+}

@@ -1,0 +1,73 @@
+namespace tot
+
+// A task belongs to the original delegation even after a manual resume.
+// Resolve the latest run through the continuation receipt, never by title
+// or by choosing the most recent completed run from the thread.
+fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if !valid_id(task) || plan.instance!="codex" || plan.interaction!="default" ||
+       plan.mode!=chat_access_mode(host)? || held(host,task)? ||
+       !project_turn_authorized(host,tx,plan.thread,plan.run)? ||
+       active_turn_binding(tx,plan.thread,plan.run)?=="" { return "" }
+    let session = chat_owner(host,tx)?
+    if session=="" { return "" }
+    let rows = statement(tx,r#"SELECT json_object('threadId',t.thread_id,'runId',r.run_id,'projectId',t.project_id,
+            'environmentId',d.environment_id,'taskId',q.task_id,'plan',json(q.plan),'revision',q.revision),
+            d.binding,coalesce(c.binding,d.binding),d.run_id
+        FROM tot_review_tasks q JOIN tot_delegations d ON d.run_id=q.worker_run
+        JOIN tot_worker_results w ON w.worker_run=q.worker_run
+        JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run
+        JOIN orchestration_v2_projection_runs lead ON lead.thread_id=b.thread_id AND lead.run_id=b.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id AND t.project_id=b.project_id
+        JOIN projection_projects p ON p.project_id=t.project_id
+        JOIN orchestration_v2_projection_runs base ON base.run_id=d.run_id AND base.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=d.thread_id AND m.run_id=d.run_id AND m.message_id=q.task_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id
+          AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.provider_thread_id=r.provider_thread_id
+        JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=t.thread_id AND v.run_attempt_id=a.attempt_id
+          AND v.provider_turn_id=a.provider_turn_id AND v.provider_thread_id=r.provider_thread_id
+        WHERE q.task_id=?1 AND b.thread_id=?2 AND b.run_id=?3 AND b.message_id=?4 AND lead.provider_thread_id=?5
+          AND p.workspace_root=?6 AND p.deleted_at IS NULL AND d.environment_id=?7->>'environmentId'
+          AND b.environment_id=d.environment_id AND b.message_id=lead.payload_json->>'userMessageId'
+          AND w.chat_thread=?7->>'threadId' AND w.epoch=?7->>'epoch' AND w.message_id IS NULL
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND t.payload_json->>'$.lineage.parentThreadId'=b.thread_id
+          AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
+          AND d.binding->>'route'='child' AND d.binding->>'dispatch'='delegate_task'
+          AND d.binding->>'threadId'=t.thread_id AND d.binding->>'runId'=d.run_id
+          AND d.binding->>'environmentId'=d.environment_id AND d.binding->>'projectId'=t.project_id
+          AND d.binding->>'parentThreadId'=b.thread_id AND d.binding->>'parentRunId'=b.run_id
+          AND d.binding->>'originId'=b.source_id AND d.binding->>'messageId'=q.task_id
+          AND d.binding->>'runtimeMode'=t.runtime_mode AND base.payload_json->>'userMessageId'=q.task_id
+          AND m.role='user' AND m.streaming=0 AND m.payload_json->>'senderThreadId'=b.thread_id
+          AND m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='mcp'
+          AND (c.run_id IS NULL OR EXISTS(SELECT 1 FROM tot_codex_resumes l WHERE l.environment_id=d.environment_id
+            AND l.thread_id=t.thread_id AND l.run_id=c.run_id AND l.command_id=r.payload_json->>'userMessageId'
+            AND c.binding=json_set(d.binding,'$.runId',c.run_id,'$.dispatch',l.command_id,'$.boundAt',c.binding->>'boundAt')))
+          AND r.status='completed' AND a.status='completed' AND v.status='completed'
+          AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id)
+          AND json_valid(q.plan) AND json_type(q.plan)='object' AND q.revision>=0"#,
+        [task.clone(),plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.binding.clone(),plan.cwd.clone(),session])?
+    defer { let _ = SQLite.finish(rows) }
+    if !next_row(rows)? { return "" }
+    let page = column(rows,0)?
+    let target = std.json.decode<std.json.Value>(page)?
+    let env = attr(target,"environmentId")
+    let thread = attr(target,"threadId")
+    let run = attr(target,"runId")
+    let key = "acting-for:$env:$thread"
+    if setting(host,"$key:thread","")?!=column(rows,1)? ||
+       setting(host,"$key:run:${column(rows,3)?}","")?!=column(rows,1)? ||
+       setting(host,"$key:run:$run","")?!=column(rows,2)? ||
+       marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
+       marked(host,"stopped-run:$run")? || worker_delete_block(tx,thread)?!="" { return "" }
+    // Restored V2 stores can carry an explicit completion disposition.
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE name='orchestration_v2_projection_subagents'",[],"")?=="1" &&
+       first(tx,r#"SELECT 1 FROM orchestration_v2_projection_subagents WHERE subagent_id=? AND
+           (thread_id IS NOT ? OR run_id IS NOT ? OR child_thread_id IS NOT ? OR origin!='app_owned'
+            OR status!='completed' OR payload_json->>'$.completionDelivery.state'='disposed')"#,
+           [task.clone(),plan.thread.clone(),plan.run.clone(),thread.clone()],"")?=="1" { return "" }
+    page
+}
