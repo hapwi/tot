@@ -1,0 +1,174 @@
+namespace tot
+
+// Codex transcript semantics from Drivers/codexUsage.ts (MIT, backend/LICENSE).
+// Keep the first session identity and carry model changes across token events.
+priv struct Rollout {
+    model: str = "", session: str = "", prior: str = "", meta: bool = false,
+    fork_anchor: i64 = -1
+}
+
+priv fn usage_line(tx: Tx, mut state: Rollout, line: str) needs { SQLite } fails { DbError } {
+    if !line.contains("\"token_count\"") && !line.contains("\"turn_context\"") && !line.contains("\"session_meta\"") { return }
+    let .Ok(doc) = try std.json.Doc.parse(line) else { return }
+    let root = doc.root()
+    let .Some(payload) = root.get("payload") else { return }
+    let kind = field(root,"type")
+    if kind=="session_meta" {
+        if state.meta { return }
+        state.meta = true
+        let id = field(payload,"id")
+        if id=="" { id = field(payload,"session_id") }
+        if id!="" { state.session = digest(id) }
+        let time = scalar(tx,r#"SELECT cast(round(unixepoch(?1->>'timestamp','subsec')*1000) AS INTEGER)
+            WHERE json_type(?1,'$.payload.forked_from_id')='text'
+            OR json_type(?1,'$.payload.source.subagent.thread_spawn.parent_thread_id')='text'"#,line,"")?
+        state.fork_anchor = std.text.parse_i64(time) ?? -1i64
+        return
+    }
+    if kind=="turn_context" {
+        if payload.get("model") is .Some(model) {
+            if model.as_str() is .Some(name) { state.model = if name.len()<=512 { name.clone() } else { "" } }
+        }
+        return
+    }
+    if state.model=="" || field(payload,"type")!="token_count" { return }
+    let .Some(info) = payload.get("info") else { return }
+    let .Some(last) = info.get("last_token_usage") else { return }
+    if !last.is_object() { return }
+    let timestamp = field(root,"timestamp")
+    let ms = std.text.parse_i64(scalar(tx,"SELECT cast(round(unixepoch(?,'subsec')*1000) AS INTEGER)",timestamp,"")?) ?? -1i64
+    if ms<0 { return }
+    let raw = std.json.encode(last.to_value())
+    let signature = digest(raw)
+    if signature==state.prior { return }
+    state.prior = signature.clone()
+    if state.fork_anchor>=0 {
+        if ms-state.fork_anchor<1000 { state.fork_anchor=ms; return }
+        state.fork_anchor = -1
+    }
+    // Reasoning is included in output. Cache reads and writes are normally
+    // included in input, but may also be reported without an input total.
+    run_sql(tx,r#"WITH counts AS (
+        SELECT key,cast(value AS INTEGER) n FROM json_each(?1)
+        WHERE type IN ('integer','real') AND value BETWEEN 0 AND 9007199254740991
+    ), parts AS (
+        SELECT coalesce(max(n) FILTER(WHERE key='input_tokens'),0) inp,
+            coalesce(max(n) FILTER(WHERE key='cached_input_tokens'),0) cached,
+            coalesce(max(n) FILTER(WHERE key='cache_write_input_tokens'),0) written,
+            coalesce(max(n) FILTER(WHERE key='output_tokens'),0) outp,
+            coalesce(max(n) FILTER(WHERE key='reasoning_output_tokens'),0) reasoning FROM counts
+    )
+    INSERT INTO staging SELECT ?2,?3,?4,json_array(max(0,inp-cached-written),cached,written,outp,min(outp,reasoning)),
+        max(inp,cached+written)+outp FROM parts WHERE max(inp,cached+written)+outp>0"#,
+        [raw,state.session.clone(),"$ms",state.model.clone()])?
+}
+
+priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } fails { DbError } {
+    let .Ok(before) = try std.sys.Fs.lstat(target) else { return false }
+    if before.kind!=.File { return false }
+    let key = digest(target)
+    let stamp = "${before.len}:${before.modified.ns}"
+    let previous = scalar(tx,"SELECT stamp FROM files WHERE file=?",key,"")?
+    if previous==stamp || previous=="$stamp:partial" {
+        run_sql(tx,"INSERT INTO seen VALUES(?)",[key])?
+        return previous==stamp
+    }
+    let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return false }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    if !bench_pinned(fd,target) { return false }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
+    if info!=before { return false }
+    run_sql(tx,"DELETE FROM staging",[])?
+    let state = Rollout {}
+    let line = std.bytes.Bytes.new()
+    let block = std.bytes.Bytes.new()
+    let offset = 0u64
+    let skip = false
+    let truncated = false
+    while offset<info.len {
+        if std.tasks.scope_cancelled() { return false }
+        block.clear()
+        let size = if info.len-offset>262144 { 262144u64 } else { info.len-offset }
+        let .Ok(n) = try std.sys.Fs.read_at(fd,offset,size,mut block) else { return false }
+        if n==0 { return false }
+        offset += n
+        let bytes = block.view_of()
+        let start = 0u64
+        while start<n {
+            let end = start
+            while end<n && bytes[end]!='\n' { end+=1 }
+            if line.len()+(end-start)>4194304 { skip=true; truncated=true }
+            if !skip { line.push_bytes(bytes[start..end]) }
+            if end<n || offset==info.len {
+                if !skip {
+                    if (try line.to_str()) is .Ok(text) { usage_line(tx,mut state,text)? }
+                }
+                line.clear()
+                skip=false
+            }
+            start=end+1
+        }
+    }
+    let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return false }
+    if info!=after || !bench_pinned(fd,target) { return false }
+    let saved = if truncated { "$stamp:partial" } else { stamp.clone() }
+    transaction(tx.db,true,|mut cache: Tx| -> () {
+        run_sql(cache,"DELETE FROM samples WHERE file=?",[key.clone()])?
+        run_sql(cache,"INSERT INTO samples SELECT ?,* FROM staging",[key.clone()])?
+        run_sql(cache,"INSERT OR REPLACE INTO files VALUES(?,?)",[key.clone(),saved.clone()])?
+        run_sql(cache,"INSERT INTO seen VALUES(?)",[key.clone()])?
+    })?
+    !truncated
+}
+
+priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs } fails { DbError } {
+    run_sql(tx,"DELETE FROM seen",[])?
+    let pending: Vec<str> = [""]
+    let partial = false
+    while pending.len()>0 {
+        if std.tasks.scope_cancelled() { fail DbError { code: 9 } }
+        let dir = pending.remove(pending.len()-1) ?? ""
+        let .Some(entries) = bench_list(root,dir) else { partial=true; continue }
+        for entry in entries {
+            let path = if dir=="" { entry.name.clone() } else { "$dir/${entry.name}" }
+            if entry.kind==.Dir { pending.push(path.clone()) }
+            else if entry.name.ends_with(".jsonl") && !scan_rollout(tx,"$root/$path")? { partial=true }
+        }
+    }
+    run_sql(tx,"DELETE FROM samples WHERE file NOT IN (SELECT file FROM seen)",[])?
+    run_sql(tx,"DELETE FROM files WHERE file NOT IN (SELECT file FROM seen)",[])?
+    partial
+}
+
+priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let db = sidebar_open()?
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000; CREATE TEMP TABLE seen(file TEXT PRIMARY KEY); CREATE TEMP TABLE staging(session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)"))?
+    let tx = Tx { db }
+    while !std.tasks.scope_cancelled() {
+        if first(tx,"SELECT requested FROM report",[],"")?=="1" {
+            let readable = root.starts_with("/") && (std.sys.Fs.resolve(root) ?? "")==root && is_folder(root)
+            let snapshot = if readable {
+                let partial = scan_sessions(tx,root)?
+                sidebar_json(tx,true,partial)?
+            } else { sidebar_json(tx,false,false)? }
+            run_sql(tx,"UPDATE report SET requested=0,snapshot=?,expires=unixepoch()+60",[snapshot])?
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+fn serve_usage(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        try { usage_worker(root)? } catch { _ => {
+            if std.tasks.scope_cancelled() { return }
+            std.sys.Stdio.eprintln("Usage history scan failed.")
+            let db = SQLite.open(c"tot-dev.usage.sqlite")
+            if db!=0 {
+                let _ = SQLite.exec(db,c"UPDATE report SET requested=0,expires=unixepoch()+5,snapshot=json_set(snapshot,'$.partial',json('true'))")
+                let _ = SQLite.close(db)
+            }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        } }
+    }
+}

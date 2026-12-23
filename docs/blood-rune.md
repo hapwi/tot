@@ -465,4 +465,12 @@ Rune previously had zero of its three account-limit routes on the Blood host. It
 
 Redemption requires the latest displayed credit, a provider account ID and a matching fresh reading in the same child process used for consumption. A changed account or credit balance requires another confirmation. The host keeps a pending idempotency key by account hash until Codex returns a recognized outcome. An ambiguous failure requires a fresh reading and another explicit request.
 
-The offline comparison uses the compiled host, a disposable provider peer and the TypeScript phone snapshot. It covers the paid and monthly window shapes, expired readings, caching, failed probes, account changes and two attempts with one idempotency key after a lost reply. No real credit was used. Other providers, shared account sources, localized last-read notices and the sidebar token history remain separate work.
+The offline comparison uses the compiled host, a disposable provider peer and the TypeScript phone snapshot. It covers the paid and monthly window shapes, expired readings, caching, failed probes, account changes and two attempts with one idempotency key after a lost reply. No real credit was used. Other providers, shared account sources and localized last-read notices remain separate work.
+
+### Sidebar token history
+
+The native host previously had no sidebar usage route. Rune can now request `GET /api/usage/sidebar` with full control access. The first authorized request queues a background scan of the configured Codex sessions directory. Rune receives a refreshing state while the scan runs. The finished report lasts 60 seconds. Missing history stays unreadable and cache initialization failure leaves the rest of the host available.
+
+The separate `tot-dev.usage.sqlite` cache keeps model names, token counts, timestamps and hashed file and session identities. It reuses files with unchanged sizes and modification times, rescans changed files and drops removed files. The scanner skips symlinks. Lines over 4 MiB are skipped and mark the reading partial. The scanner handles consecutive usage repeats, copied rollouts and the initial burst of inherited events in a forked session.
+
+In the isolated comparison, four complete reports matched the TypeScript sidebar calculation. The long history fixture had 103 tokens across two sessions, including a day outside the visible 147 days. The comparison checked all three ranges, calendar gaps, streaks, model totals, cache reuse and file replacement. Separate checks covered paired access, oversized lines and a blocked cache path. This measures Codex transcript usage only. Other providers, per-run receipts and pricing require separate coverage.

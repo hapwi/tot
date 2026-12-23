@@ -39,7 +39,7 @@ priv fn bench_location(root: str, raw: str) -> Option<str> needs { std.sys.Fs } 
 
 // A resolved name alone cannot authorize a read. Pin the opened object and
 // verify the kernel's path before and after use, including directory listings.
-priv fn bench_pinned(fd: std.os.Fd, target: str) -> bool needs { std.sys.Fs } {
+fn bench_pinned(fd: std.os.Fd, target: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.native_fd(fd).is_some() && (std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}") ?? "")==target
 }
 
