@@ -1,0 +1,99 @@
+namespace tot
+
+priv fn worker_host(dir: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let executable = std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?
+    let fixture = std.sys.Fs.resolve("worker_fixture.py")?
+    let cmd = std.sys.command(executable)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_BLOOD_CODEX=$fixture","TOT_BLOOD_PORT=0"])
+    cmd
+}
+
+priv fn read_origin(mut child: std.sys.IoChild) -> str fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut bytes,5_000_000_000)? != 0 {
+        let raw = bytes.to_str()?
+        if raw.contains("\n") { return raw.trim() }
+    }
+    ""
+}
+
+priv fn submit_fixture(db: u64, scenario: str) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.Malformed } {
+    let tx = Tx { db }
+    let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+    let create = scalar(tx,r#"SELECT json_object('type','thread.create','threadId',?1,'commandId','create-'||?1,
+        'projectId','p','title','Test','createdBy','user','creationSource','web','branch',NULL,'worktreePath',NULL,
+        'modelSelection',json_object('model','offline','instanceId','local'),'interactionMode','default',
+        'runtimeMode','approval-required')"#,scenario,"")?
+    let _ = dispatch_thread(db,std.json.decode<std.json.Value>(create)?,now)?
+    let message = scalar(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId','send-'||?1,
+        'messageId','m-'||?1,'text',?1,'attachments',json_array(),'createdBy','user','creationSource','web',
+        'dispatchMode',json_object('type','start_immediately'))"#,scenario,"")?
+    let _ = start_first_turn(db,std.json.decode<std.json.Value>(message)?,AdapterTarget { driver: "codex", instance: "local", shared_session: true },now)?
+}
+
+priv fn wait_record(tx: Tx, query: str, key: str, expected: str) needs { SQLite, std.sys.Clock } fails { DbError } {
+    let deadline = std.sys.Clock.now() + 7_000_000_000
+    while std.sys.Clock.now() < deadline {
+        if scalar(tx,query,key,"")? == expected { return }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    fail DbError { code: 5 }
+}
+
+test "compiled worker owns starts, serves HTTP and recovers without duplicate delivery" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker", |dir: str| -> () {
+            let cmd = worker_host(dir)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let status = "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?"
+            {
+                let host = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                assert origin.starts_with("http://127.0.0.1:")
+                let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
+                    'title','Project','workspaceRoot',?)"#,dir,"")?
+                let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
+                std.sys.write_text("$dir/exit-before-initialize","exit")?
+                submit_fixture(db,"startup")?
+                wait_record(tx,status,"startup","failed")?
+                assert first(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id='startup'",[],"")? == "failed"
+                std.sys.Fs.remove("$dir/exit-before-initialize")?
+                submit_fixture(db,"finish")?
+                wait_record(tx,status,"finish","completed")?
+                submit_fixture(db,"disconnect")?
+                wait_record(tx,status,"disconnect","failed")?
+                submit_fixture(db,"stop")?
+                wait_record(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='assistant'","stop","partial")?
+                let curl = std.sys.command("curl")
+                std.sys.arg(mut curl,"--max-time")
+                std.sys.arg(mut curl,"2")
+                std.sys.arg(mut curl,"--noproxy")
+                std.sys.arg(mut curl,"*")
+                std.sys.arg(mut curl,"$origin/api/projects")
+                assert std.sys.run_bytes(curl,10000)?.stdout.to_str()?.contains("projects")
+                let other = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move other)
+                assert other.wait_within(2_000_000_000)? is .Some(.Code { code: 1 })
+                assert scalar(tx,status,"stop","")? == "running"
+            }
+            let restarted = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move restarted)
+            assert read_origin(mut restarted)?.starts_with("http://127.0.0.1:")
+            assert scalar(tx,status,"stop","")? == "failed"
+            replay_thread(db,"disconnect")?
+            replay_thread(db,"stop")?
+            assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages m
+                JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id,node_id)
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+                WHERE m.streaming=0 AND m.payload_json->>'text'='partial' AND n.status='failed' AND i.status='failed'"#,[],"")? == "2"
+            assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\ndisconnect\nstop\n"
+        })?
+    }
+}

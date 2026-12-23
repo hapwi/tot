@@ -32,7 +32,7 @@ const prompt = (id) => ({
 });
 let child;
 async function start() {
-  child = spawn(binary, [], { cwd: directory, env: { ...process.env, TOT_BLOOD_PORT: "0" }, stdio: ["ignore", "pipe", "inherit"] });
+  child = spawn(binary, [], { cwd: directory, env: { ...process.env, TOT_BLOOD_PORT: "0", TOT_BLOOD_CODEX: "" }, stdio: ["ignore", "pipe", "inherit"] });
   const ready = once(child, "spawn");
   const lines = createInterface({ input: child.stdout });
   const announced = once(lines, "line", { signal: AbortSignal.timeout(5000) });

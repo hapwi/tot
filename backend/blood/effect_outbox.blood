@@ -1,6 +1,7 @@
 namespace tot
 
 const EFFECT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (
     effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
     effect_type TEXT NOT NULL, payload_json TEXT NOT NULL,
@@ -33,6 +34,11 @@ fn enqueue_effect(tx: Tx, id: str, command: str, thread: str, request: str, now:
 fn claim_effect(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool) -> Option<EffectClaim>
     needs { SQLite } fails { DbError, std.json.Bad } {
     if worker == "" || kind == "" || lease_ms < 1 { fail DbError { code: 20 } }
+    claim_next(db,worker,kind,now,lease_ms,skip_continuations,false)?
+}
+
+fn claim_next(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool, local_codex: bool) -> Option<EffectClaim>
+    needs { SQLite } fails { DbError, std.json.Bad } {
     transaction(db,true,|mut tx: Tx| -> Option<EffectClaim> {
         let raw = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',
             attempt_count=attempt_count+1,lease_owner=?1,
@@ -40,6 +46,8 @@ fn claim_effect(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_c
             updated_at=?2,last_error=NULL WHERE effect_id=(
               SELECT c.effect_id FROM orchestration_v2_effect_outbox c
               WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
+                AND (?6='false' OR EXISTS (SELECT 1 FROM tot_codex_starts s WHERE s.effect_id=c.effect_id
+                    AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId'))
                 AND (?5='false' OR c.effect_type!='provider-runtime.continue')
                 AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox a WHERE a.thread_id=c.thread_id
                   AND (a.effect_type='thread-title.generate')=(c.effect_type='thread-title.generate')
@@ -48,7 +56,7 @@ fn claim_effect(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_c
               ORDER BY c.available_at,c.created_at,c.effect_id LIMIT 1)
             RETURNING json_object('id',effect_id,'command',command_id,'thread',thread_id,'request',json(payload_json),
               'worker',lease_owner,'attempt',attempt_count,'expires',lease_expires_at)"#,
-            [worker.clone(),now.clone(),"$lease_ms",kind.clone(),"$skip_continuations"],"null")?
+            [worker.clone(),now.clone(),"$lease_ms",kind.clone(),"$skip_continuations","$local_codex"],"null")?
         std.json.decode<Option<EffectClaim>>(raw)?
     })?
 }

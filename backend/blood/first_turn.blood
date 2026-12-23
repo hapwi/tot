@@ -39,6 +39,13 @@ fn start_first_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: s
         let binding = bind_first_turn(tx,cmd,adapter,attr(snapshot,"activeProviderThreadId"),now)?
         let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
         let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
+        if adapter.driver == "codex" {
+            run_sql(tx,r#"INSERT INTO tot_codex_starts(effect_id,thread_id,run_id,attempt_id)
+                SELECT e.effect_id,r.thread_id,r.run_id,r.payload_json->>'activeAttemptId'
+                FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_runs r
+                ON r.run_id=e.payload_json->>'runId' AND r.thread_id=e.thread_id
+                WHERE e.command_id=? AND e.thread_id=? AND e.effect_type='provider-turn.start'"#,[key.clone(),thread.clone()])?
+        }
         let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }

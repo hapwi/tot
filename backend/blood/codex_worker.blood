@@ -1,0 +1,122 @@
+namespace tot
+
+priv fn worker_now(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+}
+
+// Use only locally registered starts. Never search for work by a project title,
+// a native provider id, or a thread id belonging to a different environment.
+fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = first(execution,"SELECT id FROM tot_environment",[],"")?
+    if env == "" || connected_environment(host)? != env || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env {
+        fail DbError { code: 19 }
+    }
+    env
+}
+
+priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let plan = load_codex_start(Tx { db },claim)?
+    let child = codex_spawn(codex_command(executable,plan.cwd))?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+    codex_initialize(mut child,mut wire,deadline)?
+    let started = codex_start(db,claim,mut child,mut wire,deadline)?
+    let _ = codex_stream(db,plan,started,mut child,mut wire,std.sys.Clock.now() + 3_600_000_000_000)?
+}
+
+fn fail_local_start(tx: Tx, effect: str, message: str, lost: bool)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let now = worker_now(tx)?
+    let run = scalar(tx,r#"SELECT r.payload_json FROM orchestration_v2_projection_runs r
+        JOIN tot_codex_starts s ON s.run_id=r.run_id AND s.thread_id=r.thread_id
+          AND s.attempt_id=r.payload_json->>'activeAttemptId'
+        WHERE s.effect_id=? AND r.status IN ('starting','running')"#,effect,"")?
+    let outcome = if lost { "cancelled" } else { "failed" }
+    run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,updated_at=?2,completed_at=?2,
+        lease_owner=NULL,lease_expires_at=NULL,last_error=?3 WHERE effect_id=?4 AND status IN ('running','pending')
+        AND EXISTS(SELECT 1 FROM tot_codex_starts WHERE effect_id=?4)"#,[outcome,now.clone(),message.clone(),effect.clone()])?
+    run_sql(tx,"DELETE FROM tot_codex_starts WHERE effect_id=?",[effect.clone()])?
+    if run == "" { return }
+    let record = std.json.decode<std.json.Value>(run)?
+    let thread = attr(record,"threadId")
+    let id = attr(record,"id")
+    let provider = attr(record,"providerInstanceId")
+    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",thread,"")?)?
+    let attempt = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?1->>'activeAttemptId'",run,"")?
+    let node = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id=?1->>'rootNodeId'",run,"")?
+    let turn = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1->>'providerTurnId'",attempt,"")?
+    let binding = first(tx,r#"SELECT json_set(payload_json,'$.status',CASE WHEN payload_json->>'nativeThreadRef' IS NULL
+        THEN 'not_loaded' ELSE 'idle' END,'$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads
+        WHERE provider_thread_id=?2->>'providerThreadId' AND thread_id=?2->>'threadId'"#,[now.clone(),run.clone()],"")?
+    close_partial_replies(tx,cmd,id,provider,"failed",now)?
+    let item = "turn-item:run:${provider_component(id)}:signal:provider-transport-failure"
+    let ordinal = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        SELECT ?1,?2,coalesce(max(ordinal),0)+1 FROM orchestration_v2_turn_item_positions WHERE thread_id=?1
+        RETURNING ordinal"#,[thread,item.clone()],"")?
+    let failure = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id',
+        'nodeId',?2->>'rootNodeId','providerThreadId',?2->>'providerThreadId','providerTurnId',NULL,
+        'nativeItemRef',NULL,'parentItemId',NULL,'ordinal',CAST(?3 AS INTEGER),'status','failed',
+        'startedAt',?4,'updatedAt',?4,'completedAt',?4,'type','error','title','Provider connection failed',
+        'failure',json_object('class','transport_error','message',?5,'code',NULL,'retryable',NULL))"#,
+        [item,run.clone(),ordinal,now.clone(),message.clone()],"")?
+    let _ = emit_thread(tx,cmd,"turn-item.updated",failure,provider,"",now)?
+    for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
+        if kind == "provider-turn.updated" && turn == "" { continue }
+        let data = match kind {
+            "provider-turn.updated" => turn.clone(),
+            "run-attempt.updated" => attempt.clone(),
+            "node.updated" => node.clone(),
+            _ => run.clone()
+        }
+        let failed = first(tx,"SELECT json_set(?,'$.status','failed','$.completedAt',?)",[data,now.clone()],"")?
+        let _ = emit_thread(tx,cmd,kind,failed,provider,"",now)?
+    }
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,provider,"codex",now)?
+}
+
+fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        loop {
+            let id = first(tx,"SELECT effect_id FROM tot_codex_starts LIMIT 1",[],"")?
+            if id == "" { break }
+            fail_local_start(tx,id,"The previous host stopped. The original message was not resent.",true)?
+        }
+    })?
+}
+
+fn worker_loop(executable: str, environment: str)
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let db = SQLite.open(c"tot-dev.execution.sqlite")
+    if db == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    let tx = Tx { db }
+    if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
+    let owner = std.Uuid.v4()?.text()
+    while !std.tasks.scope_cancelled() {
+        if first(tx,"SELECT 1 FROM tot_codex_starts LIMIT 1",[],"")? == "" {
+            std.sys.Clock.sleep(std.time.millis(200))
+            continue
+        }
+        let .Some(job) = claim_next(db,owner,"provider-turn.start",worker_now(tx)?,120000,false,true)? else {
+            std.sys.Clock.sleep(std.time.millis(200))
+            continue
+        }
+        let error = try {
+            execute_codex(db,job,executable)?
+            ""
+        } catch {
+            CodexError { reason } => "Codex transport: $reason",
+            std.sys.IoError { .. } => "Codex process I/O failed.",
+            std.Malformed { .. } => "Codex returned invalid UTF-8.",
+            std.json.Bad { .. } => "Codex returned invalid JSON.",
+            other => fail other
+        }
+        if error != "" {
+            transaction(db,true,|mut t: Tx| -> () { fail_local_start(t,job.id,error,false)? })?
+        }
+    }
+}

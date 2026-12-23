@@ -75,6 +75,9 @@ layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_
 pub fn main() -> u8 {
     provide { std.sys.Host, SQLite } {
         try {
+            let lock = std.sys.Fs.open("tot-dev.execution.lock",.ReadWriteCreateNoFollow)?
+            defer { std.sys.Fs.close(move lock) ?? () }
+            std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
             let db = SQLite.open(c"tot-dev.sqlite")
             if db == 0 { return 1u8 }
             defer { let _ = SQLite.close(db) }
@@ -92,6 +95,13 @@ pub fn main() -> u8 {
                     save_setting(tx, "pairing:instanceId", std.json.encode(id))?
                     id
                 })?
+                let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
+                let environment = ""
+                if executable != "" {
+                    if !executable.starts_with("/") { fail DbError { code: 14 } }
+                    environment = worker_environment(Tx { db },Tx { db: execution })?
+                    recover_local_starts(execution)?
+                }
                 let requested = std.num.parse_u16(std.sys.Env.var("TOT_BLOOD_PORT") ?? "0")?
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
@@ -100,7 +110,23 @@ pub fn main() -> u8 {
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
                 provide { Host(db, execution, port, move instance, move gateway_key) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 25165824 } }
-                    http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
+                    if executable == "" {
+                        http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
+                    } else {
+                        provide { std.tasks.PoolTasks } {
+                            scope {
+                                let worker = fork {
+                                    try {
+                                        worker_loop(executable,environment)?
+                                    } catch {
+                                        _ => std.sys.Stdio.eprintln("Tot provider worker stopped after a storage or runtime failure.")
+                                    }
+                                }
+                                defer std.tasks.Task.cancel(move worker)
+                                http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
+                            }
+                        }
+                    }
                     0u8
                 }
             }

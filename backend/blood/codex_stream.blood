@@ -114,6 +114,7 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
     let turn = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1->>'providerTurnId'",attempt,"")?
     let provider = first(tx,"SELECT json_set(payload_json,'$.status','idle','$.updatedAt',?) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?",
         [now.clone(),plan.binding.clone()],"")?
+    close_partial_replies(tx,cmd,plan.run,plan.instance,status,now)?
     for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
         let payload = match kind {
             "provider-turn.updated" => turn.clone(),
@@ -125,10 +126,36 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
         let _ = emit_thread(tx,cmd,kind,data,plan.instance,"codex",now)?
     }
     let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,plan.instance,"codex",now)?
+    run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=? AND thread_id=?",[plan.run.clone(),plan.thread.clone()])?
     if status != "failed" {
         let request = first(tx,"SELECT json_object('type','checkpoint.capture','runId',?1,'scopeId',?2->>'checkpointScopeId')",
             [plan.run.clone(),node],"")?
         let id = "effect:checkpoint.capture:${plan.run}"
         enqueue_effect(tx,id,"command:$id",plan.thread,request,now,now)?
+    }
+}
+
+// A provider can disconnect after a delta but before the final item. Preserve
+// the partial transcript and close all three records in the terminal transaction.
+fn close_partial_replies(tx: Tx, cmd: std.json.Value, run: str, provider: str, status: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    loop {
+        let row = first(tx,r#"SELECT json_object(
+            'message',json_set(m.payload_json,'$.streaming',json('false'),'$.updatedAt',?3),
+            'item',json_set(i.payload_json,'$.streaming',json('false'),'$.status',?4,'$.updatedAt',?3,'$.completedAt',?3),
+            'node',json_set(n.payload_json,'$.status',?4,'$.completedAt',?3))
+            FROM orchestration_v2_projection_messages m
+            JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id,node_id)
+            JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+            WHERE m.thread_id=?1 AND m.run_id=?2 AND m.role='assistant' AND m.streaming=1
+              AND i.type='assistant_message' AND i.payload_json->>'messageId'=m.message_id
+            ORDER BY i.ordinal LIMIT 1"#,[attr(cmd,"threadId"),run.clone(),now.clone(),status.clone()],"")?
+        if row == "" { break }
+        let value = std.json.decode<std.json.Value>(row)?
+        for key in ["node","message","item"] {
+            let kind = if key == "item" { "turn-item.updated" } else { "$key.updated" }
+            let data = std.json.encode(value.get(key) ?? std.json.Value.Null)
+            let _ = emit_thread(tx,cmd,kind,data,provider,"codex",now)?
+        }
     }
 }
