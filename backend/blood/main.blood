@@ -95,6 +95,9 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Get, "/api/project-icon", 103u32)?
         b.add(.Post, "/api/projects/import/disconnect", 104u32)?
         b.add(.Get, "/api/workbench/brief", 105u32)?
+        b.add(.Get, "/api/usage/limits", 110u32)?
+        b.add(.Post, "/api/usage/refresh", 111u32)?
+        b.add(.Post, "/api/usage/redeem", 112u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -114,6 +117,13 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 if req.header("Origin") is .Some(origin) && origin!=endpoint { return http.Response.status(403) }
                 let paired = remote && browser_session(Tx { db },req,endpoint,instance,now)?!=""
                 return http.Response.json(200,Access { requires_pairing: remote,paired }).with_header("Cache-Control","private, no-store")
+            }
+            if req.route_id()>=110 && req.route_id()<=112 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if !enabled { return denied(409,"No local provider is configured.") }
+                let result = usage_limits(host,Tx { db: execution },req,executable)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()==100 || req.route_id()==101 {
                 let write = req.route_id()==101 || (try { std.json.Doc.parse_bytes(req.body_bytes())?.root().get("change").is_some() } catch { std.json.Bad { .. } => false })
@@ -412,6 +422,7 @@ pub fn main() -> u8 {
                 }
                 require_v2_store(Tx { db: execution })?
                 initialize(db)?
+                check_db(SQLite.exec(db,c"CREATE TEMP TABLE tot_limits(env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT); CREATE TEMP TABLE tot_limit_lock(id INTEGER PRIMARY KEY)"))?
                 init_execution(execution)?
                 transaction(execution,true,|mut tx: Tx| -> () { terminal_init(tx)? })?
                 transaction(db, true, |mut tx: Tx| -> () { local_execution(tx, execution)? })?

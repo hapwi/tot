@@ -1,0 +1,143 @@
+namespace tot
+
+// Match CodexProvider and codexUsageLimits (MIT, backend/LICENSE). Only the
+// main allowance belongs to the account. Never expose a raw account or RPC.
+priv fn codex_limit_snapshot(host: Tx, account: str, result: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"WITH reading AS (
+        SELECT coalesce(?1->>'$.rateLimitsByLimitId.codex',?1->>'rateLimits','{}') AS limits,
+            ?1->>'$.rateLimitResetCredits.availableCount' AS credits,
+            strftime('%Y-%m-%dT%H:%M:%fZ','now') AS checked,
+            CASE ?2->>'$.account.planType'
+                WHEN 'free' THEN 'Free' WHEN 'go' THEN 'Go' WHEN 'plus' THEN 'Plus'
+                WHEN 'pro' THEN 'Pro 20x' WHEN 'prolite' THEN 'Pro 5x' WHEN 'promax' THEN 'Pro Max'
+                WHEN 'team' THEN 'Team' WHEN 'business' THEN 'Business'
+                WHEN 'self_serve_business_prolite' THEN 'Business' WHEN 'self_serve_business_usage_based' THEN 'Business'
+                WHEN 'enterprise' THEN 'Enterprise' WHEN 'enterprise_cbp_automation' THEN 'Enterprise'
+                WHEN 'enterprise_cbp_usage_based' THEN 'Enterprise' WHEN 'ent26' THEN 'Enterprise'
+                WHEN 'edu' THEN 'Edu' WHEN 'edu_plus' THEN 'Edu' WHEN 'edu_pro' THEN 'Edu'
+                WHEN 'unknown' THEN '' END AS plan
+    ), slots(id,position) AS (VALUES('primary',1),('secondary',2)), measurements AS (
+        SELECT id,position,limits->id AS w,limits->>'planType' AS tier FROM reading,slots
+        WHERE coalesce(limits->>'limitId','') IN ('','codex')
+    ), durations AS (
+        SELECT id,position,min(100,max(0,w->>'usedPercent')) AS used,
+            CASE WHEN json_type(w,'$.windowDurationMins') IN ('integer','real') THEN w->>'windowDurationMins'
+                WHEN id='secondary' THEN 10080 WHEN tier IN ('free','go') THEN 43200 ELSE 300 END AS mins,
+            CASE WHEN json_type(w,'$.resetsAt') IN ('integer','real') AND w->>'resetsAt'>0
+                THEN strftime('%Y-%m-%dT%H:%M:%fZ',w->>'resetsAt','unixepoch') END AS resets
+        FROM measurements WHERE json_type(w,'$.usedPercent') IN ('integer','real')
+    ), bars AS (
+        SELECT *,CASE WHEN mins>=43200 THEN 'Monthly' WHEN mins>=10080 THEN 'Weekly' ELSE 'Session' END AS label
+        FROM durations
+    ), summary AS (
+        SELECT *, (SELECT group_concat(label,', ' ORDER BY position) FROM bars WHERE resets<=checked) AS expired,
+            (SELECT json_group_array(json_patch(json_object('id',id,'kind',lower(label),'label',label,
+                'windowDurationMins',mins,'usedPercent',used),json_object('resetsAt',resets)) ORDER BY position)
+                FROM bars WHERE resets IS NULL OR resets>checked) AS windows FROM reading
+    )
+    SELECT json_object('accounts',json(CASE WHEN windows='[]' THEN '[]' ELSE json_array(json_patch(
+        json_object('id','codex','label','Codex','provider','codex','checkedAt',checked,'stale',json('false'),'windows',json(windows)),
+        json_object('plan','ChatGPT '||CASE WHEN plan='' THEN '' ELSE plan||' ' END||'Subscription',
+            'credits',CASE WHEN typeof(credits)='integer' THEN max(0,credits) END,
+            'creditId',CASE WHEN typeof(credits)='integer' AND credits>0 AND length(?1->>'accountId')>0
+                THEN json_array(json_object('instanceId','codex'),credits,checked)||'' END))) END),
+        'notices',json(CASE WHEN expired IS NULL AND windows!='[]' THEN '[]' ELSE json_array(json_object(
+            'driver','codex','subject','Codex','message',coalesce(expired||': Waiting for a post-reset reading.','No limits reported.'))) END),
+        'links',json_array()) FROM summary"#,[result.clone(),account.clone()],"")?
+}
+
+priv struct LimitRead { snapshot: str, binding: str }
+
+priv fn probe_limits(host: Tx, executable: str, workspace: str, expected: str) -> LimitRead
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random }
+    fails { DbError, std.json.Bad, std.sys.IoError, CodexError, std.Malformed, std.os.Errno } {
+    let child = codex_spawn(codex_command(executable,workspace))?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 8_000_000_000
+    codex_initialize(mut child,mut wire,deadline)?
+    let account = codex_call(mut child,mut wire,"account/read",std.json.decode<std.json.Value>("{}")?,deadline)?
+    if scalar(host,"SELECT ?->>'$.account.type'",std.json.encode(account),"")? != "chatgpt" {
+        return LimitRead { binding: "", snapshot: r#"{"accounts":[],"notices":[{"driver":"codex","subject":"Codex","message":"A ChatGPT account is required to read Codex limits."}],"links":[]}"# }
+    }
+    let result = codex_call(mut child,mut wire,"account/rateLimits/read",std.json.decode<std.json.Value>("null")?,deadline)?
+    let raw = std.json.encode(result)
+    if scalar(host,"SELECT json_type(?,'$.rateLimits')",raw,"")? != "object" {
+        fail CodexError { reason: "Invalid limit snapshot." }
+    }
+    let snapshot = codex_limit_snapshot(host,std.json.encode(account),raw)?
+    let id = attr(result,"accountId")
+    let binding = if id=="" || scalar(host,"SELECT ?->>'$.accounts[0].creditId'",snapshot,"")?=="" { "" }
+        else { digest(first(host,"SELECT json_array(?1,?2->>'$.account.email',?3->'rateLimitResetCredits')",
+            [id.clone(),std.json.encode(account),raw],"")?) }
+    if expected=="" { return LimitRead { snapshot,binding } }
+    if expected!=binding { return LimitRead { snapshot: "",binding: "" } }
+    // Keep the attempt across ambiguous transport failures and restarts.
+    // Only an explicit provider outcome retires it.
+    run_sql(host,"CREATE TABLE IF NOT EXISTS tot_pending_reset(account_hash TEXT PRIMARY KEY,attempt TEXT NOT NULL)",[])?
+    let key = digest(id)
+    run_sql(host,"INSERT OR IGNORE INTO tot_pending_reset VALUES(?,?)",[key.clone(),std.Uuid.v4()?.text()])?
+    let params = scalar(host,"SELECT json_object('idempotencyKey',attempt) FROM tot_pending_reset WHERE account_hash=?",key,"")?
+    let reply = codex_call(mut child,mut wire,"account/rateLimitResetCredit/consume",
+        std.json.decode<std.json.Value>(params)?,std.sys.Clock.now()+20_000_000_000)?
+    let outcome = attr(reply,"outcome")
+    if outcome!="reset" && outcome!="alreadyRedeemed" && outcome!="nothingToReset" && outcome!="noCredit" {
+        fail CodexError { reason: "Unknown credit outcome." }
+    }
+    run_sql(host,"DELETE FROM tot_pending_reset WHERE attempt=?->>'idempotencyKey'",[params])?
+    LimitRead { snapshot: scalar(host,"SELECT json_object('outcome',?)",outcome,"")?,binding }
+
+}
+
+fn usage_limits(host: Tx, execution: Tx, req: http.Request, executable: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random }
+    fails { DbError, std.json.Bad, std.sys.IoError } {
+    let env = worker_environment(host,execution)?
+    let workspace = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
+    if !is_folder(workspace) || std.sys.Fs.resolve("tot-dev.execution/workspace")? != workspace {
+        return denied(409,"The local chat workspace is unavailable.")
+    }
+    if first(host,"INSERT OR IGNORE INTO temp.tot_limit_lock VALUES(1) RETURNING id",[],"")?=="" {
+        return denied(409,"An account limit request is already in progress.")
+    }
+    defer { let _ = SQLite.exec(host.db,c"DELETE FROM temp.tot_limit_lock") }
+    if req.route_id()==112 {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let credit = field(doc.root(),"creditId")
+        let conflict = "This reset credit changed. Refresh the account before continuing."
+        if field(doc.root(),"account")!="codex" || credit=="" { return denied(409,conflict) }
+        let expected = first(host,r#"DELETE FROM temp.tot_limits WHERE env=? AND expires>unixepoch()
+            AND snapshot->>'$.accounts[0].creditId'=? RETURNING binding"#,[env,credit],"")?
+        if expected=="" { return denied(409,conflict) }
+        let answer = try { probe_limits(host,executable,workspace,expected)? } catch { _ => {
+            return denied(503,"Codex could not confirm the reset credit. Refresh the account before retrying.")
+        } }
+        if answer.binding!=expected { return denied(409,conflict) }
+        return http.Response.json(200,std.json.decode<std.json.Value>(answer.snapshot)?)
+    }
+    let refresh = req.route_id()==111
+    let snapshot = scalar(host,"SELECT snapshot FROM temp.tot_limits WHERE env=? AND expires>unixepoch()",env,"")?
+    let fresh = refresh
+    if refresh {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        if doc.root().get("fresh") is .Some(flag) { fresh = flag.to_value().as_bool()!=.Some(false) }
+    }
+    if fresh || snapshot=="" {
+        // No SQLite transaction spans a provider call. Discard the previous
+        // reading on failure so an expired allowance cannot be reused.
+        run_sql(host,"DELETE FROM temp.tot_limits",[])?
+        let reading = try { probe_limits(host,executable,workspace,"")? } catch {
+            _ => {
+                if refresh { return denied(503,"Codex did not answer the usage request.") }
+                return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"accounts":[],"notices":[{"driver":"codex","subject":"Codex","message":"Codex did not answer the usage request."}],"links":[]}"#)?)
+            }
+        }
+        snapshot = reading.snapshot.clone()
+        if worker_environment(host,execution)? != env { return denied(409,"The local environment changed.") }
+        run_sql(host,r#"INSERT OR REPLACE INTO temp.tot_limits(env,snapshot,expires,binding)
+            SELECT ?1,?2,min(unixepoch()+30,coalesce(min(unixepoch(value->>'resetsAt')),unixepoch()+30)),?3
+            FROM json_each(?2,'$.accounts[0].windows')"#,[env,snapshot.clone(),reading.binding])?
+    }
+    if refresh { return http.Response.json(200,Done { ok: true }) }
+    http.Response.json(200,std.json.decode<std.json.Value>(snapshot)?)
+}

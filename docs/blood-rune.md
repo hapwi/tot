@@ -458,3 +458,11 @@ Blood owns the store logic and uses the SQLite library through `sqlite.c`. We bu
 2. Port the remaining database schema and migrations, event streams, history, attachments and recovery. Exercise upgrades and rollback on disposable copies. Test non-ASCII tie ordering because Blood compares bytes where TypeScript uses localeCompare. The revision query currently expects canonical decimal text.
 3. Port chat, providers, project execution, Orchestrator V2, worktrees, terminals, background jobs and host integrations. Preserve exact external environment, thread and run references. Verify cancellation and recovery across a host restart.
 4. Compare the complete API with the Rune and mobile clients, including Host mode after window close. Measure startup, resident memory and latency under identical workloads before changing packaging or removing Node.
+
+### Local Codex account limits
+
+Rune previously had zero of its three account-limit routes on the Blood host. It can now read limits, refresh the reading and submit a confirmed reset credit. The local Codex app-server supplies the main account windows directly. Temporary readings expire after 30 seconds or at the first reset, whichever comes first. A failed refresh clears the reading. The response omits account identifiers, emails and raw provider errors.
+
+Redemption requires the latest displayed credit, a provider account ID and a matching fresh reading in the same child process used for consumption. A changed account or credit balance requires another confirmation. The host keeps a pending idempotency key by account hash until Codex returns a recognized outcome. An ambiguous failure requires a fresh reading and another explicit request.
+
+The offline comparison uses the compiled host, a disposable provider peer and the TypeScript phone snapshot. It covers the paid and monthly window shapes, expired readings, caching, failed probes, account changes and two attempts with one idempotency key after a lost reply. No real credit was used. Other providers, shared account sources, localized last-read notices and the sidebar token history remain separate work.
