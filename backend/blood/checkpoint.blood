@@ -64,11 +64,18 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
             [id.clone(),context.run.clone(),context.scope.clone(),parent,target.clone(),result.clone(),files.clone(),now.clone(),"${context.ordinal}"],"")?
         let _ = emit_thread(t,cmd,"checkpoint.captured",checkpoint,context.instance,"codex",now)?
         let item_id = "turn-item:provider:codex:native-item:${provider_component("checkpoint:$id")}"
+        // The checkpoint closes this execution block, even when a manual
+        // continuation ran before lower-numbered queued submissions.
+        let position = first(t,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+            SELECT ?1,?2,max(ordinal)+1 FROM orchestration_v2_turn_item_positions
+            WHERE thread_id=?1 HAVING max(ordinal)%1000000<999999 RETURNING ordinal"#,
+            [job.thread.clone(),item_id.clone()],"")?
+        if position == "" { fail DbError { code: 19 } }
         let item = first(t,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id','nodeId',?2->>'rootNodeId',
             'providerThreadId',?2->>'providerThreadId','providerTurnId',?3->>'providerTurnId','nativeItemRef',NULL,
-            'parentItemId',NULL,'ordinal',(?2->>'ordinal')*100+99,'status','completed','title',NULL,'startedAt',?4,
+            'parentItemId',NULL,'ordinal',CAST(?8 AS INTEGER),'status','completed','title',NULL,'startedAt',?4,
             'completedAt',?4,'updatedAt',?4,'type','checkpoint','checkpointId',?5,'scopeId',?6,'files',json(?7))"#,
-            [item_id,context.run.clone(),context.node.clone(),now.clone(),id.clone(),context.scope.clone(),files.clone()],"")?
+            [item_id,context.run.clone(),context.node.clone(),now.clone(),id.clone(),context.scope.clone(),files.clone(),position],"")?
         let _ = emit_thread(t,cmd,"turn-item.updated",item,context.instance,"codex",now)?
         let waiting = scalar(t,"SELECT ?->>'status'",context.run,"")? == "waiting"
         let run = first(t,r#"SELECT json_set(json_remove(?1,'$.delegatedCompletion'),'$.checkpointId',?2,

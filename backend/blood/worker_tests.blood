@@ -210,6 +210,20 @@ priv fn paired_control(origin: str, body: str, instance: str, token: str) -> str
     std.sys.run_bytes(curl,10000)?.stdout.to_str()?
 }
 
+priv fn activity_fixture(origin: str, path: str, instance: str, token: str) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let curl = std.sys.command("curl")
+    if instance != "" {
+        for arg in ["-H","X-Tot-Instance: $instance","-H","Authorization: Bearer $token","-w","%header{x-tot-instance}:%{http_code}"] {
+            std.sys.arg(mut curl,arg)
+        }
+    }
+    for arg in ["--max-time","2","--noproxy","*","-H","Origin: $origin","$origin/api/$path"] {
+        std.sys.arg(mut curl,arg)
+    }
+    std.sys.run_bytes(curl,60000)?.stdout.to_str()?
+}
+
 test "compiled worker resumes in order and replays Git checkpoint projections" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-checkpoint", |dir: str| -> () {
@@ -285,6 +299,10 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
                 'expiresAt',NULL,'invitationId',NULL,'tokenHash',?3,'scopes',json_array('read')))"#,
                 [instance.clone(),origin.clone(),digest(token)],"")?
             save_setting(settings,"pairing:devices",credentials)?
+            let history = "agent?view=worker-progress&threadId=git&window=recent"
+            let paired = activity_fixture(origin,history,instance,token)?
+            assert paired.ends_with("$instance:200") && paired.contains(r#""workerOrder":1000001"#)
+            assert activity_fixture(origin,"$history&environmentId=foreign",instance,token)?.ends_with(":403")
             assert paired_control(origin,cancel,instance,token)?.ends_with("403")
             let operator = scalar(tx,"SELECT json_insert(?,'$[0].scopes[#]','agents:operate')",credentials,"")?
             save_setting(settings,"pairing:devices",operator)?
@@ -323,6 +341,7 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             let result = paired_control(origin,cancel,instance,token)?
             save_setting(settings,"pairing:devices",scalar(tx,"SELECT json_set(?,'$[0].revokedAt',2)",operator,"")?)?
             assert paired_control(origin,read,instance,token)?.ends_with("401")
+            assert activity_fixture(origin,history,instance,token)?.ends_with(":401")
             assert result.ends_with("200") && result.contains(r#""status":"confirmed""#) && result.contains(env)
             assert control_fixture(origin,cancel)?.ends_with("409")
             assert !control_fixture(origin,read)?.contains("cancel-this")
@@ -381,6 +400,36 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
             assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")? == "1"
             assert std.sys.Fs.read_text("$repo/deliveries")? == "git\nsecond\nthird\nfourth\n"
+            let feed = activity_fixture(origin,history,"","")?
+            assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.items') WHERE value->>'type'='checkpoint' AND value->>'workerProgress'=1",feed,"")? == "4"
+            assert scalar(tx,"SELECT ?->>'$.items[#-1].type'",feed,"")? == "checkpoint"
+            let notice = scalar(tx,"SELECT value->>'itemId' FROM json_each(?,'$.items') WHERE value->>'type'='system_notice' LIMIT 1",feed,"")?
+            assert notice != "" && feed.contains(r#""workerContext":{"preview":"Tot could not confirm delivery"#)
+            let detail = activity_fixture(origin,"worker-activity?threadId=git&itemId=${provider_component(notice)}","","")?
+            assert detail.contains("Tot could not confirm delivery") && detail.contains(r#""state":"visible""#)
+            let small = activity_fixture(origin,"$history&detail=messages","","")?
+            assert scalar(tx,"SELECT json_array_length(?,'$.items')",small,"")? == "8"
+            assert scalar(tx,"SELECT ?->>'historyBefore'",small,"")? == "4"
+            let older = activity_fixture(origin,"agent?view=worker-progress&threadId=git&detail=messages&beforePosition=4","","")?
+            assert scalar(tx,"SELECT json_array_length(?,'$.items')",older,"")? == "4"
+            assert !older.contains("system_notice") && !small.contains("checkpoint")
+            assert first(tx,r#"SELECT count(*) FROM json_each(?1,'$.items') m JOIN json_each(?2,'$.items') a
+                ON m.value->>'itemId'=a.value->>'itemId' AND m.value->>'workerOrder'=a.value->>'workerOrder'"#,
+                [small,feed],"")? == "8"
+            // More than one page of events after the last reply. A hidden
+            // reasoning item must consume a position without leaking content.
+            run_sql(tx,r#"WITH RECURSIVE series(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM series WHERE i<52)
+                INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+                SELECT 'fixture-'||i,'git',6000000+i,CASE WHEN i=22 THEN 'reasoning' ELSE 'checkpoint' END,
+                  'completed','now',json_object('text','private-content','files',json_array('private-file')) FROM series"#,[])?
+            let recent = activity_fixture(origin,history,"","")?
+            assert !recent.contains("private-") && !recent.contains("fixture-22")
+            assert scalar(tx,"SELECT json_array_length(?,'$.items')",recent,"")? == "50"
+            assert scalar(tx,"SELECT ?->>'$.earlierConversation.messageId'",recent,"")? == "m-pending"
+            let cursor = scalar(tx,"SELECT ?->>'historyBefore'",recent,"")?
+            let earlier = activity_fixture(origin,"agent?view=worker-progress&threadId=git&beforePosition=$cursor","","")?
+            assert scalar(tx,"SELECT ?->>'$.items[#-1].itemId'",earlier,"")? == "fixture-1"
+            assert activity_fixture(origin,"worker-activity?threadId=git&itemId=fixture-22","","")?.contains("unavailable")
         })?
     }
 }
