@@ -25,6 +25,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Execution storage | Orchestrator V2 application log | Event and receipt storage connected to project registration |
 | Project commands | ProjectService and ProjectStore | Create, edit and soft delete in SQLite. Five accepted events reproduced two rows with one active workspace after replay. |
 | Workspace registration | Project add and create-workspace | Canonical paths, private directories, deterministic IDs and context seeds. Two registrations produced two events after alias and restart retries. |
+| POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
 | Remaining routes and execution | Existing host and bundled server | Unimplemented |
 
 ### Reproduce the comparison

@@ -15,7 +15,7 @@ import { memoryPage } from "../../src/memory-settings.ts";
 import { correctFact, rememberedOwnerName, listMemory, exportPersonalMemory, forgetFromSettings, forgetJournalEntry } from "../../src/personal-memory.ts";
 import { PromptStash } from "../../src/prompt-stash.ts";
 import { hostIdentityView, hostUpdateBoundaryView } from "../../src/host-update-boundary.ts";
-import { seedProjectContext } from "../../src/project-context.ts";
+import { editProjectContext, seedProjectContext } from "../../src/project-context.ts";
 import { Store } from "../../src/store.ts";
 
 let url, headers;
@@ -96,7 +96,7 @@ async function comparePairing() {
     const auth = { ...instance, Authorization: "Bearer " + device.accessToken };
     const read = () => fetch(url, { headers: { ...headers, ...auth } });
     assert.equal((await read()).status, 200);
-    assert.equal((await post("/api/projects/add", { workspaceRoot: directory }, auth)).status, access === "control" ? 409 : 403);
+    assert.equal((await post("/api/projects/add", { workspaceRoot: directory }, auth)).status, access === "control" ? 400 : 403);
     assert.equal((await post("/api/prompt-stash", {}, auth)).status, access === "control" ? 200 : 403);
     assert.equal((await fetch(url + "?credential=test", { headers: { ...headers, ...auth } })).status, 400);
     assert.equal((await post("/pairing/revoke", {}, auth)).status, 200);
@@ -134,13 +134,38 @@ async function compareRegistration() {
   const env = store.get("chat-t3-runtime").environmentId;
   seedProjectContext(store, env, id);
   const key = "project-context:" + JSON.stringify([env,id]);
+  const context = change => post("context", { projectId: id, change });
+  assert.equal((await post("context", { projectId: "missing" })).status, 404);
+  assert.deepEqual(await (await context()).json(), store.get(key));
+  const instructions = { kind: "instructions", text: "  edited  ", revision: 0 };
+  assert.deepEqual(await (await context(instructions)).json(), editProjectContext(store, env, id, instructions));
+  for (const change of [
+    instructions, { kind: "instructions", text: "🩸".repeat(2049), revision: 1 },
+    { kind: "add", name: "../file", text: "no", revision: 1 },
+    { kind: "add", name: "doc", text: "x".repeat(24576), revision: 1 },
+    { kind: "remove", id: "unknown", revision: 1 },
+  ]) {
+    const result = await context(change);
+    assert.equal(result.status, 400);
+    const { error } = await result.json();
+    assert.throws(() => editProjectContext(store, env, id, change), { message: error });
+  }
+  const addDoc = { kind: "add", name: "  doc  ", text: "line 1\nline 2 🩸", revision: 1 };
+  const updated = await (await context(addDoc)).json();
+  const expected = editProjectContext(store, env, id, addDoc);
+  assert.match(updated.documents[0].id, /^[0-9a-f-]{36}$/);
+  expected.documents[0].id = updated.documents[0].id;
+  store.set(key, expected);
+  assert.deepEqual(updated, expected);
   await stop();
   const host = new DatabaseSync(file);
   assert.deepEqual(JSON.parse(host.prepare("SELECT value FROM settings WHERE key=?").get(key).value), store.get(key));
-  host.prepare("UPDATE settings SET value=json_set(value,'$.instructions','edited') WHERE key=?").run(key);
   host.exec("DELETE FROM settings WHERE key='discovery'");
   host.close();
   await start();
+  assert.deepEqual(await (await context()).json(), expected);
+  const remove = { kind: "remove", id: updated.documents[0].id, revision: 2 };
+  assert.deepEqual(await (await context(remove)).json(), editProjectContext(store, env, id, remove));
   const restored = await (await fetch(new URL("/api/projects", url), { headers })).json();
   assert.deepEqual(restored.projects, [project, second]);
   assert.deepEqual(await (await add(alias)).json(), project);
@@ -158,7 +183,7 @@ async function compareProjects() {
   const request = async (path, data) => fetch(new URL("/api/" + path, url), data
     ? { method: "POST", headers, body: JSON.stringify(data) }
     : { headers });
-  assert.equal((await request("projects/add", { workspaceRoot: directory })).status, 409);
+  assert.equal((await request("projects/add", { workspaceRoot: directory })).status, 400);
   const index = await (await request("projects")).json();
   assert.deepEqual(index.projects, store.get("discovery").projects);
   assert.equal(index.ready, true);

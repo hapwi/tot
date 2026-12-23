@@ -238,7 +238,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                 1 | 5 | 11 | 14 | 17 | 18 | 20 => d.scopes.contains("read"),
                 2 | 21 | 22 => d.scopes.contains("chat:write"),
                 12 | 13 | 15 | 16 => d.scopes.contains("settings:write"),
-                7 | 8 | 24 | 25 => {
+                7 | 8 | 24 | 25 | 26 => {
                     for scope in scopes(true) {
                         if !d.scopes.contains(scope) { return .Some(http.Response.status(403)) }
                     }

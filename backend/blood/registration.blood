@@ -61,7 +61,7 @@ fn register_project(host: Tx, execution: u64, req: http.Request) -> http.Respons
     let env = connected_environment(host)?
     let runtime = stored_json(host,"chat-t3-runtime")?
     if env == "" || attr(runtime,"environmentId") != env || first(tx,"SELECT id FROM tot_environment",[],"")? != env {
-        return denied(409,"Tot project execution is not ready yet.")
+        return denied(400,"Tot project execution is not ready yet.")
     }
     let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch { _ => return denied(400,"Invalid JSON.") }
     let input = doc.root()
@@ -74,7 +74,7 @@ fn register_project(host: Tx, execution: u64, req: http.Request) -> http.Respons
             return denied(400,"Choose a project name of up to 160 characters.")
         }
         let base = std.sys.Fs.resolve("tot-dev.execution")?
-        if base != attr(runtime,"baseDir") { return denied(409,"The hosting environment is unavailable.") }
+        if base != attr(runtime,"baseDir") { return denied(400,"The hosting environment is unavailable.") }
         private_dir("$base/project-workspaces")?
         path = "$base/project-workspaces/$request"
         private_dir(path)?
@@ -106,12 +106,12 @@ fn register_project(host: Tx, execution: u64, req: http.Request) -> http.Respons
                 [key,id,title.clone(),root.clone()],"")?
             let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
             let result = dispatch_project(execution,std.json.decode<std.json.Value>(raw)?,std.Uuid.v4()?.text(),now)?
-            if result.status != "accepted" { return denied(409,"Project registration conflicted with an existing project.") }
+            if result.status != "accepted" { return denied(400,"Project registration conflicted with an existing project.") }
             project = scalar(tx,lookup,root,"")?
             break
         }
     }
-    if project == "" { return denied(409,"Tot could not find a free project identifier for this folder.") }
+    if project == "" { return denied(400,"Tot could not find a free project identifier for this folder.") }
     refresh_projects(host,tx,env)?
     http.Response.json(200,std.json.decode<std.json.Value>(project)?)
 }

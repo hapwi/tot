@@ -30,6 +30,7 @@ layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_
         b.add(.Get, "/api/runtime/migration", 23u32)?
         b.add(.Post, "/api/projects/add", 24u32)?
         b.add(.Post, "/api/projects/create-workspace", 25u32)?
+        b.add(.Post, "/api/projects/context", 26u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -61,6 +62,7 @@ layer Host(db: u64, execution: u64, port: u16, move instance: str, move gateway_
                 21u32 | 22u32 => transaction(db, true, |mut tx: Tx| -> http.Response { project_change(tx, req)? })?,
                 23u32 => transaction(db, false, |mut tx: Tx| -> http.Response { migration_view(tx)? })?,
                 24u32 | 25u32 => transaction(db, true, |mut tx: Tx| -> http.Response { register_project(tx, execution, req)? })?,
+                26u32 => transaction(db, true, |mut tx: Tx| -> http.Response { project_context(tx, req)? })?,
                 _ => http.Response.status(404),
             }
         } catch {
