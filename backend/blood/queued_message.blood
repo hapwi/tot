@@ -43,7 +43,16 @@ fn queue_message_tx(tx: Tx, cmd: std.json.Value, target: QueueTarget, now: str) 
         WHERE t.thread_id=?1 AND q.payload_json->>'userMessageId'=?2 AND q.status='queued'
           AND q.provider_thread_id=t.active_provider_thread_id AND l.run_id=?3"#,
         [id.clone(),message.clone(),target.run.clone()])?
-    if id.starts_with("tot-chat:") || id.starts_with("tot-project-bot:") {
+    if target.held && id.starts_with("tot-project-bot:") {
+        // Parked inputs have no live provider lease or observed active turn.
+        run_sql(tx,r#"INSERT INTO tot_codex_queue
+            SELECT r.run_id,r.thread_id,?2,q.runtime_mode,q.interaction_mode
+            FROM orchestration_v2_projection_runs r JOIN tot_codex_queue q ON q.thread_id=r.thread_id
+            JOIN orchestration_v2_projection_runs held ON held.run_id=q.run_id AND held.thread_id=q.thread_id
+            WHERE r.thread_id=?1 AND q.run_id=?3 AND held.status='queued' AND held.payload_json->>'queueHeld'=1
+              AND r.status='queued' AND r.payload_json->>'userMessageId'=?2 AND r.payload_json->>'queueHeld'=1"#,
+            [id.clone(),message.clone(),target.run.clone()])?
+    } else if id.starts_with("tot-chat:") || id.starts_with("tot-project-bot:") {
         // A submitted-message stop must never follow the queue to a different active run.
         run_sql(tx,r#"INSERT INTO tot_chat_predecessors SELECT run_id,thread_id,?3 FROM tot_codex_queue
             WHERE thread_id=?1 AND message_id=?2"#,[id.clone(),message.clone(),target.run.clone()])?

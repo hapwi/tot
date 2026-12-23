@@ -810,6 +810,9 @@ test "compiled project chat accepts direct and ordered messages once" {
                 scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
             let next = first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000002'",[],"")?
             assert scalar(tx,status,next,"")? == "queued"
+            let pending = transcript(origin,"threadId=$thread&window=recent")?
+            assert pending.contains(r#""queueStatus":"queued""#) && pending.contains(r#""clientRequestId":"request-00000002""#)
+            assert !pending.contains("totProjectContext")
             std.sys.write_text("$dir/release-fourth","ok")?
             wait_record(tx,status,next,"completed")?
             assert post_fixture(origin,path,follow,"","")?.contains("already_replied")
@@ -820,6 +823,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             let page = transcript(origin,"threadId=$thread&window=recent")?
             assert page.ends_with("200") && page.contains("finished") && page.contains("fourth") && page.contains("third")
             assert !page.contains("coordination context") && !page.contains("project lead")
+            assert !page.contains("queueStatus") && page.contains(r#""clientRequestId":"request-00000002""#)
             assert transcript(origin,"threadId=$thread&environmentId=foreign")?.ends_with("403")
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
@@ -849,6 +853,25 @@ test "compiled project chat accepts direct and ordered messages once" {
             wait_record(tx,state,fresh_run,"completed")?
             assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\nquick\nfinish\n"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
+            let pause = std.text.replace(std.text.replace(fourth,"quick","pause"),"00000004","00000006")
+            assert post_fixture(origin,path,pause,"","")?.ends_with("200")
+            let pause_run = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='request-00000006'",[],"")?
+            wait_record(tx,state,pause_run,"running")?
+            let hold = std.text.replace(std.text.replace(pause,"pause","held one"),"00000006","00000007")
+            assert post_fixture(origin,path,hold,"","")?.ends_with("200")
+            assert post_fixture(origin,stop_path,std.text.replace(stop,"00000004","00000007"),"","")?.ends_with("200")
+            wait_record(tx,state,pause_run,"interrupted")?
+            let late = std.text.replace(std.text.replace(hold,"held one","held two"),"00000007","00000008")
+            assert post_fixture(origin,path,late,"","")?.ends_with("200")
+            assert post_fixture(origin,path,late,"","")?.contains(r#""duplicate":true"#)
+            replay_thread(db,thread)?
+            let held = transcript(origin,"threadId=$thread&window=recent")?
+            assert held.ends_with("200") && held.contains("held one") && held.contains("held two")
+            let result = std.text.strip_suffix(held,"200") ?? ""
+            assert scalar(tx,r#"SELECT count(*) FROM json_each(?,'$.items') WHERE value->>'queueStatus'='held'
+                AND value->>'status'='pending' AND value->>'createdBy'='user'
+                AND value->>'clientRequestId' IN ('request-00000007','request-00000008')"#,result,"")? == "2"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\nquick\nfinish\npause\n"
             save_setting(local,"project-bot-thread:$thread",std.json.encode("another"))?
             assert transcript(origin,"threadId=$thread")?.ends_with("403")
             assert post_fixture(origin,stop_path,stop,"","")?.ends_with("403")
@@ -946,10 +969,21 @@ test "compiled main chat recovers deliveries and pages native replies" {
             wait_record(tx,status,active_id,"interrupted")?
             wait_record(local,"SELECT status FROM work WHERE id=?",active_id,"interrupted")?
             assert scalar(tx,status,held_id,"")? == "queued"
-            assert post_fixture(origin,"message",r#"{"id":"request-00000005","text":"finish"}"#,"","")?.ends_with("409")
+            let fresh = r#"{"id":"request-00000005","text":"finish"}"#
+            assert post_fixture(origin,"message",fresh,"","")?.ends_with("202")
+            wait_record(tx,status,"request-00000005","completed")?
+            wait_record(local,"SELECT status FROM work WHERE id=?","request-00000005","completed")?
+            let held_run = scalar(tx,"SELECT run_id FROM tot_chat_delivery WHERE message_id=?",held_id,"")?
+            assert setting(local,"chat-projected:$sid","")? == "5"
+            assert setting(local,"chat-unfinished:$sid","")? == scalar(local,"SELECT json_array(?)",held_run,"")?
+            run_sql(local,"CREATE TRIGGER reject_repeat BEFORE UPDATE ON work BEGIN SELECT RAISE(ABORT,'unexpected second projection'); END",[])?
+            assert post_fixture(origin,"message",fresh,"","")?.contains(r#""status":"completed""#)
+            assert activity_fixture(origin,"messages?trackMessageId=$held_id","","")?.contains(r#""working":false"#)
+            run_sql(local,"DROP TRIGGER reject_repeat",[])?
+            assert scalar(tx,status,held_id,"")? == "queued"
             assert attr(stored_json(local,"chat-session:$sid")?,"state") == "idle"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE command_id GLOB 'tot-chat-interrupt-v2:*'",[],"")? == "1"
-            assert std.sys.Fs.read_text("$workspace/deliveries")? == "fourth\nthird\nquick\n"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "fourth\nthird\nquick\nfinish\n"
             assert post_fixture(origin,stop_path,exact,"","")?.ends_with("409")
             replay_thread(db,thread)?
             assert scalar(tx,status,held_id,"")? == "queued"

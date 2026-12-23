@@ -73,8 +73,10 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
                 AND status IN ('starting','running','preparing') LIMIT 1"#,thread,"")?
             if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE thread_id=?1
                 AND (status='waiting' OR ((status='failed' OR (status='interrupted' AND payload_json->>'checkpointId' IS NULL)) AND ordinal=(
-                SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1))
-                OR (status='queued' AND payload_json->>'queueHeld'=1)) LIMIT 1"#,thread,"")? != "" {
+                SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))
+                OR (status='queued' AND coalesce(payload_json->>'queueHeld',0)=0 AND NOT EXISTS(
+                    SELECT 1 FROM orchestration_v2_projection_runs a WHERE a.thread_id=?1
+                      AND a.status IN ('starting','running','preparing')))) LIMIT 1"#,thread,"")? != "" {
                 return denied(409,"Resolve the current turn before sending another message.")
             }
             let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,'messageId',?1,
@@ -104,8 +106,8 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
     })?
 }
 
-// Host rows and the contiguous terminal ordinal commit together. Any active
-// or queued turn remains eligible for streaming updates and crash recovery.
+// Commit the highest observed ordinal with the exact unfinished run IDs.
+// A held message can outlive many newer turns without pinning their history.
 fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails { DbError, std.json.Bad } {
     let thread = attr(session,"threadId")
     let sid = attr(session,"id")
@@ -113,16 +115,19 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
     let coordinator = "tot-t3:$sid"
     let mark = "chat-projected:$sid"
     let cursor = setting(host,mark,"0")?
+    let open_key = "chat-unfinished:$sid"
+    let unfinished = setting(host,open_key,"[]")?
+    let pending: Vec<str> = Vec.new()
     let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,r.requested_at,
         m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,r.requested_at),r.payload_json,coalesce(r.payload_json->>'queueHeld',0)
         FROM orchestration_v2_projection_runs r JOIN tot_chat_delivery d USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
-        WHERE r.thread_id=? AND r.ordinal>CAST(? AS INTEGER) ORDER BY r.ordinal"#,[thread.clone(),cursor.clone()])?
+        WHERE r.thread_id=?1 AND (r.ordinal>CAST(?2 AS INTEGER) OR r.run_id IN (SELECT value FROM json_each(?3)))
+        ORDER BY r.ordinal"#,[thread.clone(),cursor.clone(),unfinished])?
     defer { let _ = SQLite.finish(rows) }
     let active = ""
     let run = ""
     let last = cursor.clone()
-    let advance = true
     let changed = false
     while next_row(rows)? {
         if !changed {
@@ -141,10 +146,15 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         let text = column(rows,4)?
         let terminal = state == "completed" || state == "failed" || state == "interrupted" || state == "cancelled"
         if !terminal {
-            advance = false
+            pending.push(rid.clone())
             if active == "" && column(rows,8)? == "0" { active = id.clone(); run = rid.clone() }
         }
-        if advance { last = column(rows,5)? }
+        let ordinal = column(rows,5)?
+        if (std.text.parse_i64(ordinal) ?? 0i64) > (std.text.parse_i64(last) ?? 0i64) { last = ordinal }
+        // The first projection of a hold has already saved the matching work
+        // and message. Revisit the run on release or cancellation.
+        if column(rows,8)? == "1" && state == "queued" &&
+           setting(host,"chat-run:$sid:$rid","")? == column(rows,7)? { continue }
         let status = if terminal || state == "running" { state.clone() } else { "sending" }
         if first(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,
             created_at,updated_at,error) VALUES(?1,'__workspace__',?2,?3,'',?4,?5,?6,?1,?7,?8,
@@ -188,9 +198,12 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
     }
     if changed {
         if cursor != last { save_setting(host,mark,last)? }
+        save_setting(host,open_key,std.json.encode(pending))?
         let key = "chat-session:$sid"
-        save_setting(host,key,first(host,r#"SELECT json_set(?1,'$.activeInputId',nullif(?2,''),'$.activeRunId',nullif(?3,''),
-            '$.state',CASE WHEN ?2='' THEN 'idle' ELSE 'running' END,'$.updatedAt',?4)"#,
+        save_setting(host,key,first(host,r#"SELECT CASE WHEN ?1->>'activeInputId' IS nullif(?2,'')
+            AND ?1->>'activeRunId' IS nullif(?3,'') AND ?1->>'state'=CASE WHEN ?2='' THEN 'idle' ELSE 'running' END
+            THEN ?1 ELSE json_set(?1,'$.activeInputId',nullif(?2,''),'$.activeRunId',nullif(?3,''),
+            '$.state',CASE WHEN ?2='' THEN 'idle' ELSE 'running' END,'$.updatedAt',?4) END"#,
             [setting(host,key,"null")?,active,run,worker_now(host)?],"")?)?
     }
 }

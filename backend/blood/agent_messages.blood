@@ -50,25 +50,38 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
     }
     // Positions count visible messages, not sparse provider ordinals. Select
     // the page and its cursors in the same snapshot, including partial replies.
-    let page = first(tx,r#"WITH visible AS (
-        SELECT turn_item_id, row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos
-        FROM orchestration_v2_projection_turn_items
-        WHERE thread_id=?1 AND type IN ('user_message','assistant_message')
+    // A queued project message has a run and a message but no started
+    // turn item. Keep the same client and item IDs when it starts.
+    let page = first(tx,r#"WITH transcript AS (
+        SELECT i.turn_item_id,i.type,i.status,i.run_id,i.payload_json j,i.ordinal,0 pending,
+          b.source_id client,NULL queue
+        FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_project_chat b
+          ON b.thread_id=i.thread_id AND b.run_id=i.run_id AND i.type='user_message'
+          AND b.message_id=i.payload_json->>'messageId'
+        WHERE i.thread_id=?1 AND i.type IN ('user_message','assistant_message')
+        UNION ALL
+        SELECT 'turn-item:message:'||replace(m.message_id,':','%3A'),'user_message','pending',r.run_id,
+          json_set(m.payload_json,'$.messageId',m.message_id),r.ordinal,1,b.source_id,
+          CASE WHEN r.payload_json->>'queueHeld'=1 THEN 'held' ELSE 'queued' END
+        FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+          JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE b.thread_id=?1 AND r.status='queued' AND m.role='user' AND m.message_id=r.payload_json->>'userMessageId'
+    ), visible AS (
+        SELECT *,row_number() OVER (ORDER BY pending,ordinal,turn_item_id)-1 pos FROM transcript
     ), bounds AS (
         SELECT count(*) total, CASE WHEN ?2='true' THEN max(0,count(*)-50)
           WHEN ?3<>'' THEN max(0,CAST(?3 AS INTEGER)-50)
           WHEN ?4<>'' THEN CAST(?4 AS INTEGER)+1 ELSE 0 END lo,
           CASE WHEN ?2='false' AND ?3<>'' THEN CAST(?3 AS INTEGER) ELSE count(*) END hi FROM visible
     ), page AS (
-        SELECT v.pos, i.turn_item_id, i.type, i.status, i.run_id, i.payload_json j
-        FROM visible v JOIN orchestration_v2_projection_turn_items i USING(turn_item_id), bounds
-        WHERE v.pos>=lo AND v.pos<hi AND i.thread_id=?1 ORDER BY v.pos LIMIT 50
+        SELECT v.* FROM visible v,bounds WHERE v.pos>=lo AND v.pos<hi ORDER BY v.pos LIMIT 50
     )
     SELECT json_object('thread',json_object('threadId',thread_id,'projectId',project_id,'title',title,'itemCount',total),
-        'items',json((SELECT json_group_array(json_object('itemId',turn_item_id,'position',pos,'type',type,
+        'items',json((SELECT json_group_array(json_patch(json_object('itemId',turn_item_id,'position',pos,'type',type,
           'status',status,'runId',run_id,'sourceThreadId',?1,'messageId',j->>'messageId',
           'text',j->>'text','phase',j->>'phase','streaming',json(coalesce(j->'streaming','false')),
-          'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt')) FROM page)),
+          'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt'),
+          json_object('clientRequestId',client,'queueStatus',queue,'createdBy',j->>'createdBy'))) FROM page)),
         'historyBefore',CASE WHEN lo>0 AND lo<total THEN lo END,
         'nextPosition',(SELECT max(pos) FROM page),
         'hasMore',json(CASE WHEN (CASE WHEN ?2='true' OR ?3<>'' THEN lo>0 ELSE lo+50<total END)

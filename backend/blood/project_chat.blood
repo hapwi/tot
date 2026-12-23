@@ -148,6 +148,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     let now = worker_now(tx)?
     let thread = target.clone()
     let active = ""
+    let parked = false
     let binding = ""
     if thread == "" {
         if first(tx,"SELECT 1 FROM tot_project_chat WHERE environment_id=? AND bot_id=? LIMIT 1",
@@ -174,14 +175,25 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
               AND t.payload_json->>'worktreePath' IS NULL AND t.payload_json->'modelSelection'=?4
               AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
               AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
-                AND (r.status='queued' AND r.payload_json->>'queueHeld'=1 OR (r.status='failed' OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
-                  AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1)))"#,
-            [thread.clone(),send.project.clone(),mode,model.clone(),bot.clone()],"")?
+                AND (r.status='failed' OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
+                  AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))"#,
+            [thread.clone(),send.project.clone(),mode.clone(),model.clone(),bot.clone()],"")?
         if binding == "" { return denied(409,"The project model, checkout or conversation state changed.") }
         active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
             AND status IN ('starting','running','waiting','preparing') LIMIT 1"#,thread,"")?
         if active == "" && scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")? != "" {
-            return denied(409,"The project queue needs attention.")
+            // Project delivery follows queue order even after an interrupt.
+            // Only append behind a hold owned by this local project conversation.
+            active = first(tx,r#"SELECT r.run_id FROM orchestration_v2_projection_runs r
+                JOIN tot_project_chat b USING(thread_id,run_id)
+                JOIN tot_codex_queue q USING(thread_id,run_id,message_id)
+                WHERE r.thread_id=?1 AND r.provider_thread_id=?2 AND r.status='queued'
+                  AND b.bot_id=?3 AND b.environment_id=?4 AND b.message_id=r.payload_json->>'userMessageId'
+                  AND r.payload_json->>'queueHeld'=1 AND q.runtime_mode=?5 AND q.interaction_mode='default'
+                  AND r.ordinal=(SELECT min(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued')"#,
+                [thread.clone(),binding.clone(),bot.clone(),send.env.clone(),mode.clone()],"")?
+            if active == "" { return denied(409,"The project queue needs attention.") }
+            parked = true
         }
     }
     let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','act-as:'||?1,'messageId',?1,
@@ -193,7 +205,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     if active == "" {
         let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
     } else {
-        let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: false },now)?
+        let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: parked },now)?
         if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE message_id=?",message,"")? != "1" { fail DbError { code: 19 } }
     }
     let accepted = first(tx,r#"INSERT INTO tot_project_chat
