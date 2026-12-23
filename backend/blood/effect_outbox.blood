@@ -108,6 +108,20 @@ CREATE TABLE IF NOT EXISTS tot_codex_queue (
 );
 CREATE TABLE IF NOT EXISTS tot_local_captures (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
+-- A successful start receipt can precede the end of the actual provider
+-- turn. Keep the checkout occupied until the local capture has finished.
+CREATE VIEW IF NOT EXISTS tot_provider_jobs AS
+    SELECT j.effect_id,j.thread_id,j.run_id,e.status,e.effect_type,
+        CASE WHEN j.thread_id GLOB 'tot-chat:*' THEN 'chat'
+             WHEN w.thread_id IS NOT NULL THEN 'isolated' ELSE 'shared' END lane,
+        s.payload_json->>'cwd' cwd
+    FROM (SELECT effect_id,thread_id,run_id FROM tot_codex_starts
+          UNION ALL SELECT effect_id,thread_id,run_id FROM tot_local_captures) j
+    JOIN orchestration_v2_effect_outbox e USING(effect_id,thread_id)
+    JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+    JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=j.thread_id
+      AND s.run_id=j.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+    LEFT JOIN tot_worker_checkouts w ON w.thread_id=j.thread_id;
 CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (
     effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
     effect_type TEXT NOT NULL, payload_json TEXT NOT NULL,
@@ -146,29 +160,36 @@ fn claim_effect(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_c
 fn claim_next(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool, local_codex: bool) -> Option<EffectClaim>
     needs { SQLite } fails { DbError, std.json.Bad } {
     transaction(db,true,|mut tx: Tx| -> Option<EffectClaim> {
-        let raw = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',
-            attempt_count=attempt_count+1,lease_owner=?1,
-            lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?2,printf('+%.3f seconds',?3/1000.0)),
-            updated_at=?2,last_error=NULL WHERE effect_id=(
-              SELECT c.effect_id FROM orchestration_v2_effect_outbox c
-              WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
-                AND (?6='false' OR EXISTS (SELECT 1 FROM (
-                    SELECT effect_id,thread_id,run_id FROM tot_codex_starts WHERE ?4='provider-turn.start'
-                    UNION ALL SELECT effect_id,thread_id,run_id FROM tot_local_captures WHERE ?4='checkpoint.capture'
-                  ) s WHERE s.effect_id=c.effect_id
-                    AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId'))
-                AND (?5='false' OR c.effect_type!='provider-runtime.continue')
-                AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox a WHERE a.thread_id=c.thread_id
-                  AND (a.effect_type='thread-title.generate')=(c.effect_type='thread-title.generate')
-                  AND (a.status='running' OR (a.status='pending' AND a.rowid<c.rowid
-                    AND (?5='false' OR a.effect_type!='provider-runtime.continue'))))
-              ORDER BY c.available_at,c.created_at,c.effect_id LIMIT 1)
-            RETURNING json_object('id',effect_id,'command',command_id,'thread',thread_id,'request',json(payload_json),
-              'worker',lease_owner,'attempt',attempt_count,'expires',lease_expires_at)"#,
-            [worker.clone(),now.clone(),"$lease_ms",kind.clone(),"$skip_continuations","$local_codex"],"null")?
-        std.json.decode<Option<EffectClaim>>(raw)?
+        claim_effect_tx(tx,worker,kind,now,lease_ms,skip_continuations,local_codex,"")?
     })?
 }
+
+fn claim_effect_tx(tx: Tx, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool,
+    local_codex: bool, eligible: str) -> Option<EffectClaim> needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',
+        attempt_count=attempt_count+1,lease_owner=?1,
+        lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?2,printf('+%.3f seconds',?3/1000.0)),
+        updated_at=?2,last_error=NULL WHERE effect_id=(
+          SELECT c.effect_id FROM orchestration_v2_effect_outbox c
+          WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
+            AND (?7='' OR c.effect_id IN (SELECT value FROM json_each(?7)))
+            AND (?6='false' OR EXISTS (SELECT 1 FROM (
+                SELECT effect_id,thread_id,run_id FROM tot_codex_starts WHERE ?4='provider-turn.start'
+                UNION ALL SELECT effect_id,thread_id,run_id FROM tot_local_captures WHERE ?4='checkpoint.capture'
+              ) s WHERE s.effect_id=c.effect_id
+                AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId'))
+            AND (?5='false' OR c.effect_type!='provider-runtime.continue')
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox a WHERE a.thread_id=c.thread_id
+              AND (a.effect_type='thread-title.generate')=(c.effect_type='thread-title.generate')
+              AND (a.status='running' OR (a.status='pending' AND a.rowid<c.rowid
+                AND (?5='false' OR a.effect_type!='provider-runtime.continue'))))
+          ORDER BY c.available_at,c.created_at,c.effect_id LIMIT 1)
+        RETURNING json_object('id',effect_id,'command',command_id,'thread',thread_id,'request',json(payload_json),
+          'worker',lease_owner,'attempt',attempt_count,'expires',lease_expires_at)"#,
+        [worker.clone(),now.clone(),"$lease_ms",kind.clone(),"$skip_continuations","$local_codex",eligible.clone()],"null")?
+    std.json.decode<Option<EffectClaim>>(raw)?
+}
+
 
 // Include attempt_count so a late completion cannot finish a newer claim by the same worker.
 fn resolve_effect(tx: Tx, claim: EffectClaim, status: str, now: str, error: str, delay_ms: i64) -> bool

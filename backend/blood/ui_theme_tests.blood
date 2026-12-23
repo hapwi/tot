@@ -1,0 +1,43 @@
+namespace tot
+
+test "custom UI theme rejects remote loads and allows quoted text and local URLs" {
+    for css in ["@im/**/port 'remote'","URL( remote )","url( #id)","url('https://remote')","image-set('remote')",
+        "src('remote')","url(data:image/png,') url(remote)","u/**/rl(remote)","url(data:x) url(remote)"] {
+        assert theme_fetches(css)
+    }
+    for css in ["/* @import */ body { color: red }","content: 'url(remote)'","url(\t#local)","url('data:image/png,AA')",
+        "url( \"#ref\")","url(DATA:text/plain,xx)","foosrc('local')"] {
+        assert !theme_fetches(css)
+    }
+}
+
+test "custom UI theme compares originals, preserves undo on no-op and projects native preferences" {
+    provide { SQLite, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        assert model_preferences(host)?.contains("\"themeCssCanUndo\":false")
+        assert apply_ui_theme(host,r#"{"action":"append","css":"a"}"#)?.status==400
+        assert apply_ui_theme(host,r#"{"action":"set","css":"a"}"#)?.status==409
+        assert apply_ui_theme(host,r#"{"action":"set","original":"","css":false}"#)?.status==400
+        assert apply_ui_theme(host,r#"{"action":"set","original":"","css":"url(remote)"}"#)?.status==400
+        let set = r#"{"action":"set","original":"","css":"  body{}  "}"#
+        assert apply_ui_theme(host,set)?.status==200
+        assert apply_ui_theme(host,set)?.status==409
+        assert model_preferences(host)?.contains("\"themeCss\":\"body{}\"")
+        assert model_preferences(host)?.contains("\"themeCssCanUndo\":true")
+        assert apply_ui_theme(host,r#"{"action":"reset","revision":"stale"}"#)?.status==400
+        assert apply_ui_theme(host,r#"{"action":"reset"}"#)?.status==200
+        let reset = setting(host,"ui-theme","")?
+        assert apply_ui_theme(host,r#"{"action":"reset"}"#)?.status==200
+        assert setting(host,"ui-theme","")?==reset
+        assert model_preferences(host)?.contains("\"themeCss\":\"\"")
+        assert model_preferences(host)?.contains("\"themeCssCanUndo\":true")
+        assert apply_ui_theme(host,r#"{"action":"undo"}"#)?.status==200
+        assert model_preferences(host)?.contains("\"themeCss\":\"body{}\"")
+        let large = first(host,"SELECT json_object('action','set','original','body{}','css',replace(hex(zeroblob(12500)),'0','😀')||'a')",[],"")?
+        assert apply_ui_theme(host,large)?.status==400
+    }
+}

@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -45,6 +45,10 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/preferences", 46u32)?
         b.add(.Post, "/api/project-chat/message", 32u32)?
         b.add(.Get, "/api/act-as", 42u32)?
+        b.add(.Post, "/api/ui-theme", 47u32)?
+        b.add(.Post, "/api/projects/browse", 48u32)?
+        b.add(.Post, "/api/projects/inspect", 49u32)?
+        b.add(.Get, "/api/agents", 50u32)?
         b.add(.Post, "/api/persona-chat/read", 43u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
@@ -107,13 +111,15 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 }
                 return result.with_header("Cache-Control","no-store")
             }
-            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 {
+            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 || req.route_id() == 49 || req.route_id() == 50 {
                 let history = transaction(db,req.route_id()==43 || req.route_id()==44,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                     transaction(execution,false,|mut tx: Tx| -> http.Response {
                         if req.route_id() == 42 { return channel_catalog(host,tx,now)? }
                         if req.route_id() == 43 { return mark_channel_read(host,tx,req)? }
                         if req.route_id() == 44 { return set_project_model(host,tx,req)? }
+                        if req.route_id() == 49 { return inspect_project(host,tx,req)? }
+                        if req.route_id() == 50 { return agent_inventory(host,tx,now)? }
                         agent_messages(host,tx,req)?
                     })?
                 })?
@@ -128,9 +134,10 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 })?
                 return control.with_header("Cache-Control", "no-store")
             }
-            if req.route_id() == 46 {
+            if req.route_id() == 46 || req.route_id() == 47 {
                 let saved = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.route_id() == 47 { return ui_theme(host,req)? }
                     save_preferences(host,req)?
                 })?
                 return saved.with_header("Cache-Control","private, no-store")
@@ -155,6 +162,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 21u32 | 22u32 => transaction(db, true, |mut tx: Tx| -> http.Response { project_change(tx, req)? })?,
                 23u32 => transaction(db, false, |mut tx: Tx| -> http.Response { migration_view(tx)? })?,
                 24u32 | 25u32 => transaction(db, true, |mut tx: Tx| -> http.Response { register_project(tx, execution, req)? })?,
+                48u32 => browse_project(req,home),
                 26u32 => transaction(db, true, |mut tx: Tx| -> http.Response { project_context(tx, req)? })?,
                 _ => http.Response.status(404),
             }
@@ -206,21 +214,21 @@ pub fn main() -> u8 {
                 let port = std.sys.Net.local_port(listener)?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, executable.clone(), move instance, move gateway_key) } {
+                provide { Host(db, execution, port, executable.clone(), move instance, move gateway_key, std.sys.Env.var("HOME") ?? "") } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
                         http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
                     } else {
                         provide { std.tasks.PoolTasks } {
                             scope {
-                                let worker = fork {
-                                    try {
-                                        worker_loop(executable,environment)?
-                                    } catch {
-                                        _ => std.sys.Stdio.eprintln("Tot provider worker stopped after a storage or runtime failure.")
-                                    }
-                                }
-                                defer std.tasks.Task.cancel(move worker)
+                                let chat = fork { serve_provider_jobs(executable,environment,"chat") }
+                                defer std.tasks.Task.cancel(move chat)
+                                let shared = fork { serve_provider_jobs(executable,environment,"shared") }
+                                defer std.tasks.Task.cancel(move shared)
+                                let isolated = fork { serve_provider_jobs(executable,environment,"isolated") }
+                                defer std.tasks.Task.cancel(move isolated)
+                                let second = fork { serve_provider_jobs(executable,environment,"isolated") }
+                                defer std.tasks.Task.cancel(move second)
                                 http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
                             }
                         }

@@ -235,7 +235,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
             if d.expires is .Some(until) && until <= now { continue }
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
-                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 => d.scopes.contains("read"),
+                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 => d.scopes.contains("read"),
                 2 | 21 | 22 | 32 | 35 | 38 | 40 | 41 => d.scopes.contains("chat:write"),
                 28 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
@@ -243,8 +243,8 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                         (field(doc.root(),"action") != "send-queued-now" || d.scopes.contains("chat:write"))
                 },
                 29 | 30 | 37 => d.scopes.contains("agents:operate"),
-                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 => d.scopes.contains("settings:write"),
-                7 | 8 | 24 | 25 | 26 => {
+                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 | 47 => d.scopes.contains("settings:write"),
+                7 | 8 | 24 | 25 | 26 | 48 | 49 => {
                     for scope in scopes(true) {
                         if !d.scopes.contains(scope) { return .Some(http.Response.status(403)) }
                     }

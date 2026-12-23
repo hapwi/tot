@@ -1,0 +1,58 @@
+namespace tot
+
+test "agent inventory verifies local owners and separates paused and running workers" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env"}"#)?
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/project"}]}"#)?
+        save_setting(tx,"project-recency:env",r#"{"p":"2025-01-01","other":"2026-01-01"}"#)?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/project','[]','now','now')",[])?
+        let bot = bot_id(tx,"env","p")?
+        save_setting(tx,"act-as-thread:$bot",std.json.encode("parent"))?
+        save_setting(tx,"project-bot-thread:parent",std.json.encode(bot))?
+        save_setting(tx,"act-as-thread-project:parent",std.json.encode("p"))?
+        run_sql(tx,"INSERT INTO tot_project_chat VALUES('work','hash','env',?,'p','parent','msg','parent-run','now')",[bot])?
+        run_sql(tx,r#"WITH input(id,parent) AS (VALUES ('child','parent'),('paused',NULL),('unowned',NULL))
+            INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+                runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+            SELECT id,'p',id,'codex','approval-required','default','now','2026-01-01',
+                json_object('lineage',json_object('parentThreadId',parent,'relationshipToParent','subagent')),'codex' FROM input"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,
+            status,requested_at,payload_json) SELECT 'run-'||thread_id,thread_id,1,'codex','codex',
+            CASE WHEN thread_id='paused' THEN 'interrupted' ELSE 'running' END,'2026-01-01',
+            '{"modelSelection":{"model":"offline","options":[{"id":"reasoningEffort","value":"high"}]}}'
+            FROM orchestration_v2_projection_threads"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+            ('later','child',2,'codex','codex',NULL,'queued','now',NULL,'{}'),
+            ('held','paused',2,'codex','codex',NULL,'queued','now',NULL,'{"queueHeld":true}')"#,[])?
+        let owner = r#"{"originId":"work","environmentId":"env","projectId":"p","route":"child","threadId":"child","runId":"run-child","parentThreadId":"parent","parentRunId":"parent-run"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','parent','parent-run','job','hash','child','run-child',?)",[owner.clone()])?
+        save_run_owner(tx,"env","child","run-child",owner)?
+        save_setting(tx,"acting-for:env:paused:thread",r#"{"originId":"work","environmentId":"env","projectId":"p","route":"worker","threadId":"paused"}"#)?
+        remember_stopped(tx,r#"{"environmentId":"env","threadId":"paused","runId":"run-paused","projectId":"p"}"#,"pause")?
+        let result = agent_snapshot(tx,tx,1000)?
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'checkedAt'='1970-01-01T00:00:01.000Z'
+            AND json_array_length(?1,'$.agents')=1 AND ?1->>'$.agents[0].runId'='run-child'
+            AND ?1->>'$.agents[0].reasoning.effort'='high' AND ?1->>'$.agents[0].ownedByTot'=1
+            AND ?1->>'$.paused[0].runId'='run-paused' AND ?1->>'$.paused[0].resumable'=1
+            AND ?1->>'$.projectActivity.latestByProject.p'='2026-01-01'
+            AND ?1->>'$.projectActivity.latestByProject.other' IS NULL"#,result,"")? == "1"
+        save_setting(tx,"stopped-run:run-paused",r#"{"threadId":"paused","stopMode":"stop","retiredEnvironmentId":"env"}"#)?
+        assert scalar(tx,"SELECT ?->'paused'",agent_snapshot(tx,tx,1000)?,"")? == "[]"
+        run_sql(tx,"UPDATE projection_projects SET workspace_root='/other'",[])?
+        assert scalar(tx,"SELECT ?->'agents'",agent_snapshot(tx,tx,1000)?,"")? == "[]"
+        run_sql(tx,"UPDATE projection_projects SET workspace_root='/project'",[])?
+        save_setting(tx,"acting-for:env:child:run:run-child","{}")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='run-paused'",[])?
+        assert scalar(tx,"SELECT 1 WHERE ?1->'agents'='[]' AND ?1->'paused'='[]'",agent_snapshot(tx,tx,1000)?,"")? == "1"
+        run_sql(tx,"UPDATE tot_environment SET id='other'",[])?
+        assert scalar(tx,"SELECT ?->'environments'",agent_snapshot(tx,tx,1000)?,"")? == "[]"
+    }
+}

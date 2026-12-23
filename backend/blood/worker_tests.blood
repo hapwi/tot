@@ -210,6 +210,11 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
             assert quick.ends_with("200") && quick.contains(r#""status":"confirmed""#)
             assert scalar(tx,status,"quick","")? == "interrupted"
             assert scalar(tx,message,"quick","")? == "partial 🩸"
+            submit_fixture(db,"conflict")?
+            wait_record(tx,status,"conflict","failed")?
+            assert scalar(tx,message,"finish","")? == "finished"
+            submit_fixture(db,"after")?
+            wait_record(tx,status,"after","completed")?
         })?
     }
 }
@@ -604,6 +609,7 @@ test "compiled worker pauses and resumes once through native control" {
                 let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
+                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
                 let local = Tx { db: settings }
                 let env = worker_environment(local,tx)?
                 refresh_projects(local,tx,env)?
@@ -789,6 +795,10 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,"chat/catalog","{}",instance,token)?.ends_with("403")
             assert post_fixture(origin,"project-chat/model","{}",instance,token)?.ends_with("403")
             assert post_fixture(origin,"preferences","{}",instance,token)?.ends_with("403")
+            assert post_fixture(origin,"ui-theme","{}",instance,token)?.ends_with("403")
+            assert post_fixture(origin,"projects/browse","{}",instance,token)?.ends_with("403")
+            assert post_fixture(origin,"projects/inspect","{}",instance,token)?.ends_with("403")
+            assert activity_fixture(origin,"agents",instance,token)?.ends_with(":200")
             std.sys.write_text("$dir/project-chat","on")?
             std.sys.write_text("$dir/resume-worker","on")?
             run_sql(tx,"CREATE TRIGGER reject_chat BEFORE INSERT ON tot_project_chat BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
@@ -1433,7 +1443,7 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 let root = "$dir/project"
                 std.sys.Fs.create_dir_mode(root,448u32)?
                 let _ = fixture_git(root,["init","-q","-b","main"])?
-                std.sys.write_text("$root/.gitignore","deliveries\naccepted\nrelease-delegate\n")?
+                std.sys.write_text("$root/.gitignore","deliveries\naccepted\nrelease-delegate\ncheckout-ready\nretry-checkout\n")?
                 std.sys.write_text("$root/marker","baseline")?
                 std.sys.write_text("$root/project-chat","on")?
                 std.sys.write_text("$root/delegate","on")?
@@ -1447,7 +1457,12 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
                 assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
                 let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
-                observe_automation(local,sid,"2020-01-01T00:00:00.000Z",true)?
+                assert post_fixture(origin,"projects/browse","{}","","")?.contains(root)
+                let style = r#"{"action":"set","original":"","css":"body { color: red; }"}"#
+                assert post_fixture(origin,"ui-theme",style,"","")?.ends_with("200")
+                assert post_fixture(origin,"ui-theme",style,"","")?.ends_with("409")
+                assert activity_fixture(origin,"state?native=1&messages=1","","")?.contains("body { color: red; }")
+                assert post_fixture(origin,"ui-theme",r#"{"action":"undo"}"#,"","")?.ends_with("200")
                 let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
                 assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
                 let initial = scalar(tx,"SELECT json_object('id',?,'messageId','request-00000001','text','delegate')",bot,"")?
@@ -1462,11 +1477,28 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-1'",[],"")?
                 assert thread == reserved
                 assert activity_fixture(origin,"act-as","","")?.contains(thread)
-                // Simulate a lost host commit before the execution worker claims the start.
-                run_sql(local,"DELETE FROM settings WHERE key GLOB ?",["acting-for:$env:$thread:*"])?
+                let shared = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-2'",[],"")?
+                let sibling = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-3'",[],"")?
+                wait_fixture_file("$root-tot-$thread/isolated-active")?
+                wait_fixture_file("$root-tot-$sibling/isolated-active")?
+                wait_record(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_turns WHERE status=?","running","3")?
+                assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",shared,"")? == "starting"
+                std.sys.Fs.symlink("$root-tot-$thread","$dir/alias")?
+                assert !checkout_available(tx,"$dir/alias")?
+                assert activity_fixture(origin,"agents","","")?.contains(thread)
+                assert post_fixture(origin,"message",r#"{"id":"request-00000003","text":"overlap"}"#,"","")?.ends_with("202")
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?","tot-chat:$sid","running")?
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_turns WHERE status='running'",[],"")? == "4"
+                std.sys.write_text("$dir/tot-dev.execution/workspace/release-overlap","ok")?
+                wait_record(local,"SELECT status FROM work WHERE id=?","request-00000003","completed")?
+                observe_automation(local,sid,worker_now(local)?,true)?
+                let inspect = scalar(tx,"SELECT json_object('projectId',?)",project,"")?
+                assert post_fixture(origin,"projects/inspect",inspect,"","")?.contains(r#""activeWork":4"#)
+                // The shared sibling cannot launch before the parent releases this checkout.
+                run_sql(local,"DELETE FROM settings WHERE key GLOB ?",["acting-for:$env:$shared:*"])?
                 let owners = "request-owners:request-00000001"
                 save_setting(local,owners,first(local,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'threadId'!=?",
-                    [setting(local,owners,"[]")?,thread.clone()],"")?)?
+                    [setting(local,owners,"[]")?,shared.clone()],"")?)?
                 let fact = "INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference',?,'fixture','now','now')"
                 run_sql(local,fact,[WORKSPACE,"Use the alternate model"])?
                 assert post_fixture(origin,"preferences",r#"{"workerModel":null}"#,"","")?.ends_with("200")
@@ -1476,10 +1508,14 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 run_sql(local,"UPDATE memory_facts SET value='retired' WHERE scope=?",[project.clone()])?
                 assert worker_selection(local,env,project,"","")? == ""
                 std.sys.write_text("$root/release-delegate","ok")?
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",shared,"completed")?
+                assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")? == "running"
+                std.sys.write_text("$root-tot-$thread/release-isolated","ok")?
+                std.sys.write_text("$root-tot-$sibling/release-isolated","ok")?
                 wait_record(tx,r#"SELECT count(*) FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
-                    WHERE environment_id=? AND status='completed'"#,env,"2")?
+                    WHERE environment_id=? AND status='completed'"#,env,"3")?
                 let run = scalar(tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
-                assert scalar(local,"SELECT count(*) FROM json_each(?) WHERE value->>'route'='child'",setting(local,owners,"[]")?,"")?=="2"
+                assert scalar(local,"SELECT count(*) FROM json_each(?) WHERE value->>'route'='child'",setting(local,owners,"[]")?,"")?=="3"
                 let parent = first(tx,"SELECT thread_id FROM tot_project_chat",[],"")?
                 replay_thread(db,thread)?
                 assert scalar(tx,"SELECT payload_json->>'$.lineage.parentThreadId' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? == parent
@@ -1494,8 +1530,8 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 assert std.sys.Fs.read_text("$checkout/deliveries")? == "model-next\n"
                 assert std.sys.Fs.read_text("$root/deliveries")? == "delegate\nmodel-follow\n"
                 assert fixture_git(root,["branch","--show-current"])? == "main\n"
-                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
-                assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "0"
+                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "3"
+                assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "1"
             }
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
@@ -1513,28 +1549,28 @@ test "compiled delegation binds a live project turn to idempotent model-specific
             let thread = "tot-chat:$sid"
             let workspace = "$dir/tot-dev.execution/workspace"
             assert post_fixture(origin,"message",r#"{"id":"request-00000002","text":"model-held"}"#,"","")?.ends_with("202")
-            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=? ORDER BY rowid DESC LIMIT 1",thread,"running")?
             assert scalar(local,"SELECT value->>'paused' FROM settings WHERE key=?","chat-automation:$sid","")? == "0"
-            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
+            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "3"
             // Fail the host COMMIT after the report and both receipt links commit in execution.
             run_sql(local,"CREATE TABLE missing_owner(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
             run_sql(local,"CREATE TRIGGER reject_report AFTER INSERT ON work WHEN NEW.id GLOB 'worker:*' BEGIN INSERT INTO missing_owner VALUES('missing'); END",[])?
             std.sys.write_text("$workspace/release-model-held","ok")?
             wait_fixture_file("$workspace/report-arrived")?
             assert first(local,"SELECT count(*) FROM work WHERE id GLOB 'worker:*'",[],"")? == "0"
-            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NOT NULL",[],"")? == "2"
+            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NOT NULL",[],"")? == "3"
             run_sql(local,"DROP TRIGGER reject_report",[])?
             std.sys.write_text("$workspace/release-worker-report","ok")?
             wait_record(local,"SELECT status FROM work WHERE id GLOB ?","worker:*","completed")?
             let page = activity_fixture(origin,"messages","","")?
-            assert page.contains("Both workers finished.") && !page.contains("Worker events")
-            assert scalar(local,"SELECT json_array_length(?1,'$.messages')",page,"")? == "3"
-            assert first(local,"SELECT count(*) FROM messages WHERE role='user'",[],"")? == "1"
+            assert page.contains("Three workers finished.") && !page.contains("Worker events")
+            assert scalar(local,"SELECT json_array_length(?1,'$.messages')",page,"")? == "5"
+            assert first(local,"SELECT count(*) FROM messages WHERE role='user'",[],"")? == "2"
             assert first(local,"SELECT count(*) FROM settings WHERE key GLOB 'provider-input:worker:*' AND value->>'kind'='tool-result'",[],"")? == "1"
             replay_thread(db,thread)?
             assert first(tx,"SELECT count(DISTINCT message_id) FROM tot_worker_results",[],"")? == "1"
             assert scalar(tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE thread_id=? AND payload_json->>'$.notification.source.kind'='background_task'",thread,"")? == "1"
-            assert std.sys.Fs.read_text("$workspace/deliveries")? == "model-held\nworker-report\n"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "overlap\nmodel-held\nworker-report\n"
         })?
     }
 }

@@ -1,0 +1,139 @@
+namespace tot
+
+// Mirror src/shared/theme-css.ts (adapted from T3 Code, MIT, backend/LICENSE).
+// This is early feedback. The renderer also checks the parsed declarations.
+priv fn theme_uncomment(css: str) -> str {
+    let out = ""
+    let start = 0u64
+    while start < css.len() {
+        let .Ok(open) = try css.find_from("/*",start) else { break }
+        let .Ok(close) = try css.find_from("*/",open+2) else { break }
+        out.push(css[start..open])
+        start = close+2
+    }
+    out.push(css[start..css.len()])
+    std.text.lower(out)
+}
+
+priv fn css_address(code: str, from: u64) -> u64 {
+    let i = from
+    while i < code.len() {
+        let b = code.byte(i)
+        if b!=32 && b!=9 && b!=10 && b!=12 && b!=13 { break }
+        i += 1
+    }
+    i
+}
+
+priv fn css_quote_end(code: str, start: u64) -> u64 {
+    if start==code.len() || (code.byte(start)!=34 && code.byte(start)!=39) { return start }
+    for i in start+1..code.len() {
+        let b = code.byte(i)
+        if b==code.byte(start) { return i+1 }
+        if b==10 || b==12 || b==13 { break }
+    }
+    start
+}
+
+priv fn local_css_url(code: str, start: u64) -> bool {
+    code[start..code.len()].starts_with("data:") || code[start..code.len()].starts_with("#")
+}
+
+fn theme_fetches(css: str) -> bool {
+    let code = theme_uncomment(css)
+    if code.contains("@import") { return true }
+    // Remove strings and quoted local URLs. In an unquoted URL even a quote
+    // is part of the address and must not hide a subsequent fetch.
+    let outside = ""
+    let start = 0u64
+    let i = 0u64
+    while i < code.len() {
+        let b = code.byte(i)
+        if b==117 && code[i..code.len()].starts_with("url(") {
+            let address = css_address(code,i+4)
+            let end = css_quote_end(code,address)
+            if end>address {
+                if !local_css_url(code,address+1) { return true }
+                outside.push(code[start..i])
+                start = end
+                i = end
+            } else if address<code.len() && (code.byte(address)==34 || code.byte(address)==39) {
+                i = address+1
+            } else { i = code.find_from(")",address) ?? code.len() }
+        } else if b==34 || b==39 {
+            let end = css_quote_end(code,i)
+            if end>i {
+                outside.push(code[start..i])
+                start = end
+                i = end
+            } else { i += 1 }
+        } else { i += 1 }
+    }
+    outside.push(code[start..code.len()])
+    let .Ok(fetch) = try regex.Matcher.compile(r#"image-set\(|\bsrc\("#,.{}) else { return true }
+    if regex.is_match(fetch,outside) { return true }
+    let offset = 0u64
+    while offset<outside.len() {
+        let .Ok(pos) = try outside.find_from("url(",offset) else { break }
+        offset = css_address(outside,pos+4)
+        if offset<outside.len() && (outside.byte(offset)==34 || outside.byte(offset)==39) { offset += 1 }
+        if !local_css_url(outside,offset) { return true }
+    }
+    false
+}
+
+// String.trim() in the editor includes Unicode spaces and the byte order mark.
+priv fn theme_space(c: u16) -> bool {
+    (c>=9 && c<=13) || c==32 || c==160 || c==5760 || (c>=8192 && c<=8202) ||
+        c==8232 || c==8233 || c==8239 || c==8287 || c==12288 || c==65279
+}
+
+priv fn trim_sheet(sheet: str) -> str {
+    let chars = std.utf16.utf8_to_utf16(sheet)
+    let start = 0u64
+    let end = chars.len()
+    while start<end && theme_space(chars[start]) { start += 1 }
+    while end>start && theme_space(chars[end-1]) { end -= 1 }
+    std.utf16.utf16_to_utf8_lossy(chars.view_of()[start..end])
+}
+
+fn ui_theme(host: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.header("Content-Type") != .Some("application/json") { return denied(400,"Expected JSON.") }
+    let .Ok(raw) = try std.bytes.to_str(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    apply_ui_theme(host,raw)?
+}
+
+fn apply_ui_theme(host: Tx, raw: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if units(raw)>601024 { return denied(400,"Request too large.") }
+    let .Ok(doc) = try std.json.Doc.parse(if raw=="" { "{}" } else { raw.clone() }) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    if !input.is_object() { return denied(400,"Expected a JSON object.") }
+    let action = field(input,"action")
+    if action!="set" && action!="undo" && action!="reset" { return denied(400,"Choose set, undo or reset.") }
+    let theme = stored_json(host,"ui-theme")?
+    let current = attr(theme,"css")
+    if action=="set" {
+        let original: Option<str> = if input.get("original") is .Some(v) { v.as_str() } else { .None }
+        if original!=.Some(current.clone()) {
+            return denied(409,"The saved style changed. Reopen the editor to use the latest version.")
+        }
+    }
+    if input.get("revision").is_some() && field(input,"revision")!=digest(current) {
+        return denied(400,"The saved style changed. Read it again before applying your edit.")
+    }
+    let css = ""
+    if action=="set" {
+        let value: Option<str> = if input.get("css") is .Some(v) { v.as_str() } else { .None }
+        let .Some(sheet) = value else { return denied(400,"set needs css.") }
+        css = trim_sheet(sheet)
+    } else if action=="undo" { css = attr(theme,"previous") }
+    let characters = units(css)
+    if characters>50000 { return denied(400,"Custom CSS must be at most 50,000 characters.") }
+    if theme_fetches(css) { return denied(400,"Custom CSS cannot load files: no @import, image-set() or remote url().") }
+    if css!=current {
+        let saved = first(host,r#"SELECT json_object('css',?,'updatedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+            'previous',nullif(?,''))"#,[css,current],"")?
+        save_setting(host,"ui-theme",saved)?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>("{\"ok\":true,\"characters\":$characters}")?)
+}

@@ -98,5 +98,7 @@ fn model_preferences(host: Tx) -> str needs { SQLite } fails { DbError } {
             'modelId',?2->>('$.'||?3||'.modelId'),'options',json(coalesce(?2->('$.'||?3||'.options'),'{}'))))
           ELSE ?1 END"#,[prefs,stored.clone(),key.clone()],"")?
     }
-    prefs
+    first(host,r#"SELECT json_set(?1,'$.themeCss',coalesce(?2->>'css',''),
+        '$.themeCssCanUndo',json(CASE WHEN coalesce(?2->>'css','')!=coalesce(?2->>'previous','')
+        THEN 'true' ELSE 'false' END))"#,[prefs,setting(host,"ui-theme","{}")?],"")?
 }

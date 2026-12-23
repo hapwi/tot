@@ -1,6 +1,6 @@
 namespace tot
 
-// Check after draining provider starts. Recheck under both locks so a user
+// Check after draining main-chat starts. Recheck under both locks so a user
 // message that arrived between the poll and dispatch always wins.
 fn deliver_worker_results(db: u64) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
@@ -70,6 +70,8 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLit
         JOIN projection_projects p ON p.project_id=t.project_id
         JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run AND b.project_id=t.project_id
         WHERE w.chat_thread=?1 AND w.epoch=?2 AND w.message_id IS NULL AND d.environment_id=?3 AND b.environment_id=?3
+          AND NOT EXISTS(SELECT 1 FROM tot_codex_starts WHERE run_id=d.parent_run)
+          AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE run_id=d.parent_run)
           AND d.binding->>'threadId'=t.thread_id AND d.binding->>'runId'=d.run_id AND d.binding->>'environmentId'=?3
           AND d.binding->>'originId'=b.source_id AND d.binding->>'projectId'=t.project_id
           AND (c.worker_run IS NULL OR (c.binding->>'runId'=r.run_id AND c.binding->>'threadId'=t.thread_id

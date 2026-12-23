@@ -1,0 +1,116 @@
+namespace tot
+
+// Inventory reads both snapshots under the same locks as the channel catalog.
+// Discovery authorizes a project only while the local checkout still matches.
+fn agent_inventory(host: Tx, tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    http.Response.json(200,std.json.decode<std.json.Value>(agent_snapshot(host,tx,now)?)?)
+}
+
+fn agent_snapshot(host: Tx, tx: Tx, now: i64) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    let discovery = setting(host,"discovery","{}")?
+    if env == "" || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       scalar(host,"SELECT ?->>'environmentId'",discovery,"")? != env ||
+       first(tx,"SELECT id FROM tot_environment",[],"")? != env { env = "" }
+    let agents: Vec<std.json.Value> = Vec.new()
+    let paused: Vec<std.json.Value> = Vec.new()
+    let activity = "{}"
+    if env != "" {
+        let projects = first(tx,r#"SELECT json_group_array(p.project_id)
+            FROM projection_projects p JOIN json_each(?1,'$.projects') j
+              ON j.value->>'id'=p.project_id AND j.value->>'workspaceRoot'=p.workspace_root
+            WHERE p.deleted_at IS NULL AND p.project_id!=?2 AND p.project_id!='tot-chat-project:'||?3"#,
+            [discovery,WORKSPACE,env.clone()],"[]")?
+        let coordinators = first(host,"SELECT json_group_array(thread_id) FROM coordinators WHERE thread_id IS NOT NULL",[],"[]")?
+        // Include saved recency without reintroducing removed projects.
+        activity = first(tx,r#"WITH times(project,at) AS (
+            SELECT key,value FROM json_each(?1)
+            UNION ALL SELECT t.project_id,t.updated_at FROM orchestration_v2_projection_threads t
+              WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+                AND t.thread_id NOT IN (SELECT value FROM json_each(?3))
+                AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id)
+        ) SELECT json_group_object(project,at) FROM (
+            SELECT project,at,max(julianday(at)) FROM times
+            WHERE project IN (SELECT value FROM json_each(?2)) AND julianday(at) IS NOT NULL GROUP BY project)"#,
+            [setting(host,"project-recency:$env","{}")?,projects.clone(),coordinators.clone()],"{}")?
+        // An active turn wins over later queued messages. A queue held by a
+        // pause must not hide the interrupted run that can release it.
+        let rows = statement(tx,r#"WITH workers AS (
+            SELECT t.thread_id,t.project_id,t.title,t.updated_at,t.payload_json body,p.title project_title,
+              (SELECT run_id FROM orchestration_v2_projection_runs q WHERE q.thread_id=t.thread_id
+                ORDER BY CASE WHEN status IN ('preparing','starting','running','waiting') THEN 0
+                  WHEN status='queued' AND coalesce(payload_json->>'queueHeld',0)=0 THEN 1
+                  WHEN status!='queued' AND payload_json->>'promotedToRunId' IS NULL THEN 2 ELSE 3 END,
+                  completed_at DESC,ordinal DESC LIMIT 1) latest
+            FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+            WHERE t.project_id IN (SELECT value FROM json_each(?1)) AND t.deleted_at IS NULL AND t.archived_at IS NULL
+              AND t.thread_id NOT IN (SELECT value FROM json_each(?3))
+              AND t.thread_id NOT GLOB 'tot-*:*' AND t.payload_json->>'settledAt' IS NULL
+              AND t.payload_json->>'settledOverride' IS NOT 'settled'
+        ) SELECT json_object('environmentId',?2,'threadId',t.thread_id,'projectId',t.project_id,
+              'title',t.title,'projectTitle',t.project_title,'targetVersion',NULL,'updatedAt',t.updated_at,
+              'parentThreadId',t.body->>'$.lineage.parentThreadId','role',NULL,'ownedByTot',json('true'),
+              'runId',r.run_id,'status',r.status,'requestedAt',r.requested_at,'startedAt',r.payload_json->>'startedAt',
+              'driverKind',r.provider,'providerInstanceId',r.provider_instance_id,'model',r.payload_json->>'$.modelSelection.model',
+              'attention',CASE t.body->>'$.pendingRuntimeRequest.kind' WHEN 'user_input' THEN 'question'
+                WHEN 'approval' THEN 'approval' END),
+            coalesce(c.binding,d.binding,''),coalesce(r.completed_at,''),
+            coalesce((SELECT value->>'value' FROM json_each(r.payload_json,'$.modelSelection.options')
+                WHERE type='object' AND value->>'id'='reasoningEffort' LIMIT 1),'')
+            FROM workers t JOIN orchestration_v2_projection_runs r ON r.run_id=t.latest
+            LEFT JOIN tot_delegations d ON d.thread_id=t.thread_id
+            LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+            WHERE r.status IN ('preparing','starting','running','waiting','queued','interrupted','cancelled')
+              AND (t.body->>'$.lineage.parentThreadId' IS NULL OR t.body->>'$.lineage.relationshipToParent'='subagent')
+              AND (d.thread_id IS NULL OR (d.environment_id=?2 AND coalesce(c.run_id,d.run_id)=r.run_id
+                AND d.parent_thread=t.body->>'$.lineage.parentThreadId'))
+            ORDER BY coalesce(r.payload_json->>'startedAt',r.requested_at),t.thread_id"#,[projects,env.clone(),coordinators])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let raw = column(rows,0)?
+            let row = std.json.decode<std.json.Value>(raw)?
+            let thread = attr(row,"threadId")
+            let run = attr(row,"runId")
+            let project = attr(row,"projectId")
+            let parent = attr(row,"parentThreadId")
+            if marked(host,"closed-worker:$env:$thread")? { continue }
+            let key = "acting-for:$env:$thread"
+            let binding = setting(host,"$key:run:$run","")?
+            let delegated = column(rows,1)?
+            if delegated != "" && delegated != binding { continue }
+            let exact = binding != ""
+            if binding == "" && parent == "" { binding = setting(host,"$key:thread","")? }
+            if binding == "" { continue }
+            let owner = std.json.decode<std.json.Value>(binding)?
+            let origin = attr(owner,"originId")
+            if origin == "" || attr(owner,"environmentId") != env || attr(owner,"threadId") != thread ||
+               attr(owner,"projectId") != project || ((exact || attr(owner,"runId") != "") && attr(owner,"runId") != run) { continue }
+            if parent != "" {
+                if attr(owner,"route") != "child" || attr(owner,"parentThreadId") != parent ||
+                   !project_conversation(host,tx,env,project,parent)? { continue }
+            } else if attr(owner,"route") != "worker" { continue }
+            let effort = column(rows,3)?
+            if effort != "" {
+                raw = first(host,"SELECT json_set(?1,'$.reasoning',json_object('effort',?2,'label',?2))",[raw,effort],"")?
+            }
+            if attr(row,"status") == "interrupted" || attr(row,"status") == "cancelled" {
+                let stop = stored_json(host,"stopped-run:$run")?
+                if !stop.is_null() && (attr(stop,"threadId") != thread || attr(stop,"retiredEnvironmentId") != "") { continue }
+                let saved = first(host,r#"SELECT json_set(?1,'$.completedAt',nullif(?2,''),'$.stoppedByUser',json('true'),
+                    '$.stopMode',a.value->>'stopMode','$.resumable',json(a.value->'resumable'))
+                    FROM settings s,json_each(s.value) a WHERE s.key='paused-agents'
+                      AND a.value->>'environmentId'=?1->>'environmentId' AND a.value->>'projectId'=?1->>'projectId'
+                      AND a.value->>'threadId'=?1->>'threadId' AND a.value->>'runId'=?1->>'runId'
+                      AND a.value->>'stopMode' IN ('pause','stop') LIMIT 1"#,[raw,column(rows,2)?],"")?
+                if saved != "" { paused.push(std.json.decode<std.json.Value>(saved)?) }
+            } else if !marked(host,"stop:$origin")? {
+                agents.push(std.json.decode<std.json.Value>(raw)?)
+            }
+        }
+    }
+    first(host,r#"WITH report AS (SELECT json_object('environmentId',nullif(?1,''),'latestByProject',json(?2)) data)
+        SELECT json_object('checkedAt',strftime('%Y-%m-%dT%H:%M:%fZ',?3/1000.0,'unixepoch'),
+          'agents',json(?4),'paused',json(?5),'errors',json_array(),'unverified',json_array(),
+          'projectActivity',json(data),'environments',json(CASE WHEN ?1='' THEN '[]' ELSE json_array(json(data)) END))
+        FROM report"#,[env,activity,"$now",std.json.encode(agents),std.json.encode(paused)],"")?
+}

@@ -106,7 +106,47 @@ fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbErro
     })?
 }
 
-fn worker_loop(executable: str, environment: str)
+// Hold the execution write lock only while selecting and claiming. A path
+// alias must not allow two providers to own the same working directory.
+fn claim_provider_job(db: u64, owner: str, lane: str, kind: str) -> Option<EffectClaim>
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if first(Tx { db },"SELECT 1 FROM tot_provider_jobs WHERE lane=? AND effect_type=? AND status='pending' LIMIT 1",
+        [lane.clone(),kind.clone()],"")? == "" { return .None }
+    transaction(db,true,|mut tx: Tx| -> Option<EffectClaim> {
+        let eligible: Vec<str> = Vec.new()
+        let rows = statement(tx,"SELECT effect_id,cwd FROM tot_provider_jobs WHERE lane=? AND effect_type=? AND status='pending'",
+            [lane.clone(),kind.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let id = column(rows,0)?
+            if kind=="checkpoint.capture" || checkout_available(tx,column(rows,1)?)? { eligible.push(id.clone()) }
+        }
+        if eligible.len()==0 { return .None }
+        claim_effect_tx(tx,owner,kind,worker_now(tx)?,120000,false,true,std.json.encode(eligible))?
+    })?
+}
+
+priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs } fails { DbError } {
+    let busy = statement(tx,"SELECT cwd FROM tot_provider_jobs WHERE status!='pending' OR effect_type='checkpoint.capture'",[])?
+    defer { let _ = SQLite.finish(busy) }
+    while next_row(busy)? {
+        let .Ok(path) = try std.sys.Fs.resolve(cwd) else { return false }
+        let .Ok(candidate) = try std.sys.Fs.stat(path) else { return false }
+        let .Ok(other) = try std.sys.Fs.resolve(column(busy,0)?) else { return false }
+        let .Ok(active) = try std.sys.Fs.stat(other) else { return false }
+        if candidate.file_id().is_none() || active.file_id().is_none() || candidate.file_id()==active.file_id() { return false }
+    }
+    true
+}
+
+fn serve_provider_jobs(executable: str, environment: str, lane: str)
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } {
+    try { worker_loop(executable,environment,lane)? } catch {
+        _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a storage or runtime failure.")
+    }
+}
+
+fn worker_loop(executable: str, environment: str, lane: str)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
     if db == 0 { fail DbError { code: 14 } }
@@ -118,14 +158,14 @@ fn worker_loop(executable: str, environment: str)
     let check_results = 0u64
     while !std.tasks.scope_cancelled() {
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
-            if claim_next(db,owner,"checkpoint.capture",worker_now(tx)?,120000,false,true)? is .Some(capture) {
+            if claim_provider_job(db,owner,lane,"checkpoint.capture")? is .Some(capture) {
                 capture_checkpoint(db,capture)?
                 sync_main_turn(db,capture.thread)?
                 continue
             }
         }
-        if first(tx,"SELECT 1 FROM tot_codex_starts LIMIT 1",[],"")? == "" {
-            if std.sys.Clock.now() >= check_results {
+        let .Some(job) = claim_provider_job(db,owner,lane,"provider-turn.start")? else {
+            if lane=="chat" && std.sys.Clock.now() >= check_results {
                 // The execution commit can survive a host commit failure. Keep
                 // servicing accepted starts and let sync_chat restore the mirror.
                 let sent = try { deliver_worker_results(db)? } catch {
@@ -141,10 +181,6 @@ fn worker_loop(executable: str, environment: str)
             std.sys.Clock.sleep(std.time.millis(200))
             continue
         }
-        let .Some(job) = claim_next(db,owner,"provider-turn.start",worker_now(tx)?,120000,false,true)? else {
-            std.sys.Clock.sleep(std.time.millis(200))
-            continue
-        }
         let error = try {
             execute_codex(db,job,executable)?
             ""
@@ -153,6 +189,7 @@ fn worker_loop(executable: str, environment: str)
             std.sys.IoError { .. } => "Codex process I/O failed.",
             std.Malformed { .. } => "Codex returned invalid UTF-8.",
             std.json.Bad { .. } => "Codex returned invalid JSON.",
+            DbError { code: 19 } => "Codex state conflicts with the recorded turn.",
             other => fail other
         }
         if error != "" {
