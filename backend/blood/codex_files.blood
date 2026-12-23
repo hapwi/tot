@@ -1,0 +1,103 @@
+namespace tot
+
+// Git quotes the entire path including the side prefix. Keep Unicode bytes
+// unchanged and escape control bytes so a file name cannot add patch lines.
+priv fn patch_path(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(34)
+    for byte in std.bytes.of_str(path) {
+        match byte {
+            34 | 92 => { out.push_byte(92); out.push_byte(byte) },
+            7 => out.push_str("\\a"),
+            8 => out.push_str("\\b"),
+            9 => out.push_str("\\t"),
+            10 => out.push_str("\\n"),
+            11 => out.push_str("\\v"),
+            12 => out.push_str("\\f"),
+            13 => out.push_str("\\r"),
+            _ => {
+                if byte < 32 || byte == 127 {
+                    out.push_byte(92)
+                    out.push_byte(48 + byte/64)
+                    out.push_byte(48 + byte/8%8)
+                    out.push_byte(48 + byte%8)
+                } else { out.push_byte(byte) }
+            }
+        }
+    }
+    out.push_byte(34)
+    out.to_str() ?? ""
+}
+
+priv fn patch_section(path: str, target: str, operation: str, diff: str) -> str {
+    let source = patch_path("a/$path")
+    let dest = patch_path("b/$target")
+    let header = "diff --git $source $dest\n"
+    if operation == "update" {
+        if diff.starts_with("diff --git ") { return diff.clone() }
+        if diff.starts_with("--- ") { return "$header$diff" }
+    }
+    let before = if operation == "add" { "/dev/null" } else { source.clone() }
+    let after = if operation == "delete" { "/dev/null" } else { dest.clone() }
+    let prefix = "${header}--- $before\n+++ $after\n"
+    if operation == "update" || diff == "" { return "$prefix$diff" }
+    let added = operation == "add"
+    let sign = if added { "+" } else { "-" }
+    let count = 0u64
+    let body = std.bytes.Bytes.new()
+    let start = true
+    for byte in std.bytes.of_str(diff) {
+        if start {
+            count += 1
+            body.push_str(sign)
+        }
+        body.push_byte(byte)
+        start = byte == 10
+    }
+    if !start { body.push_str("\n\\ No newline at end of file\n") }
+    let range = if added { "-0,0 +1,$count" } else { "-1,$count +0,0" }
+    "${prefix}@@ $range @@\n${body.to_str() ?? ""}"
+}
+
+// A single update already contains the provider's original diff. For a batch
+// retain each section and the original order, including old and new paths.
+fn file_fields(tx: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
+    // Reject malformed batches as a whole, before extracting any section.
+    if scalar(tx,r#"SELECT 1 WHERE json_type(?1,'$.changes')='array' AND json_array_length(?1,'$.changes')>0
+        AND NOT EXISTS (SELECT 1 FROM json_each(?1,'$.changes') WHERE CASE WHEN type!='object' THEN 1 ELSE
+            json_type(value,'$.path') IS NOT 'text' OR json_type(value,'$.kind.type') IS NOT 'text'
+            OR json_type(value,'$.diff') IS NOT 'text'
+            OR coalesce(json_type(value,'$.kind.move_path'),'null') NOT IN ('text','null') END)"#,raw,"")? != "1" { return "" }
+    let rows = statement(tx,r#"SELECT coalesce(value->>'path',''),coalesce(value->>'$.kind.type',''),
+        coalesce(value->>'$.kind.move_path',''),coalesce(value->>'diff',''),json_array_length(?1,'$.changes')
+        FROM json_each(?1,'$.changes') ORDER BY key"#,[raw.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let patch = std.bytes.Bytes.new()
+    let changes: Vec<std.json.Value> = Vec.new()
+    let first_path = ""
+    while next_row(rows)? {
+        let path = column(rows,0)?
+        let operation = column(rows,1)?
+        let moved = column(rows,2)?
+        let diff = column(rows,3)?
+        if path == "" || (operation != "add" && operation != "delete" && operation != "update") { return "" }
+        if first_path == "" { first_path = path.clone() }
+        let rename = operation == "update" && moved != ""
+        let target = if rename { moved.clone() } else { path.clone() }
+        let entry = std.json.object()
+        entry.push("operation",.Str(operation.clone()))
+        entry.push("path",.Str(target.clone()))
+        if rename { entry.push("oldPath",.Str(path.clone())) }
+        changes.push(std.json.ObjectBuilder.finish(move entry))
+        if column(rows,4)? == "1" && (operation == "update" || diff == "") {
+            patch.push_str(diff)
+        } else {
+            let section = patch_section(path,target,operation,diff)
+            patch.push_str(section)
+            if !section.ends_with("\n") { patch.push_byte(10) }
+        }
+    }
+    if first_path == "" { return "" }
+    first(tx,"SELECT json_object('fileName',?,'changes',json(?),'diffStr',?)",
+        [first_path,std.json.encode(changes),patch.to_str() ?? ""],"")?
+}

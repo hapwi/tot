@@ -117,6 +117,23 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
             assert !activity.contains("private-") && !activity.contains("cat .env") && !activity.contains("source.rs")
             assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.items') WHERE value->>'type'='command_execution'",activity,"")? == "5"
             let path = "worker-activity?threadId=finish&itemId=turn-item:provider:codex:native-item:"
+            assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.items') WHERE value->>'type'='file_change'",activity,"")? == "4"
+            assert activity.contains("File edit") && activity.contains("3 files reported") && activity.contains("src/b.rs")
+            assert !activity.contains("config/.env") && !activity.contains("+after") && !activity.contains("unrelated")
+            let patch = activity_fixture(base,"${path}edit-finish","","")?
+            let diff = scalar(tx,"SELECT ?->>'$.detail.text'",patch,"")?
+            assert diff.contains(r#"diff --git "a/src/new file.rs" "b/src/new file.rs""#)
+            assert diff.contains("@@ -0,0 +1,2 @@\n+first\n+second\n\\ No newline at end of file\n")
+            assert diff.contains("+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n")
+            assert diff.contains(r#"diff --git "a/src/a.rs" "b/src/b.rs""#) && diff.ends_with("-before\n+after")
+            let original = first(tx,r#"SELECT payload_json FROM orchestration_v2_projection_turn_items
+                WHERE turn_item_id='turn-item:provider:codex:native-item:plain'"#,[],"")?
+            assert scalar(tx,"SELECT ?->>'$.changes[0].oldPath'",original,"")? == "src/a.rs"
+            assert scalar(tx,"SELECT ?->>'diffStr'",original,"")? == "@@ -1 +1 @@\n-before\n+after\n"
+            for key in ["rename","config"] {
+                let hidden = activity_fixture(base,"$path$key","","")?
+                assert hidden.contains(r#""state":"hidden""#) && !hidden.contains("private-value") && !hidden.contains(".env")
+            }
             let output = activity_fixture(base,"${path}cmd-finish","","")?
             assert output.contains("source.rs") && output.contains("git status --short") && !output.contains("working")
             for key in ["hidden","filtered"] {
@@ -170,6 +187,11 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
                 WHERE i.type='command_execution' AND n.kind='tool_call' AND i.status=n.status
                   AND i.status=CASE WHEN i.thread_id='interrupt' THEN 'interrupted' ELSE 'failed' END
                   AND i.thread_id IN ('interrupt','disconnect','stop') AND i.payload_json->>'output'='working'||char(10)"#,[],"")? == "3"
+            assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_turn_items i
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+                WHERE i.type='file_change' AND n.kind='tool_call' AND i.status=n.status
+                  AND i.status=CASE WHEN i.thread_id='interrupt' THEN 'interrupted' ELSE 'failed' END
+                  AND i.thread_id IN ('interrupt','stop') AND i.payload_json->>'fileName'='src/new file.rs'"#,[],"")? == "2"
             assert first(tx,"SELECT count(*) FROM tot_codex_output",[],"")? == "0"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE type='run_interrupt_request'",[],"")? == "1"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt' AND status='succeeded' AND attempt_count=1",[],"")? == "1"
@@ -426,6 +448,9 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             let feed = activity_fixture(origin,history,"","")?
             assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.items') WHERE value->>'type'='checkpoint' AND value->>'workerProgress'=1",feed,"")? == "4"
             assert scalar(tx,"SELECT ?->>'$.items[#-1].type'",feed,"")? == "checkpoint"
+            let checkpoint = scalar(tx,"SELECT value->>'itemId' FROM json_each(?,'$.items') WHERE value->>'type'='checkpoint' LIMIT 1",feed,"")?
+            let files = activity_fixture(origin,"worker-activity?threadId=git&itemId=${provider_component(checkpoint)}","","")?
+            assert files.contains("Checkpoint files") && files.contains("note.txt") && files.contains("new file.txt")
             let notice = scalar(tx,"SELECT value->>'itemId' FROM json_each(?,'$.items') WHERE value->>'type'='system_notice' LIMIT 1",feed,"")?
             assert notice != "" && feed.contains(r#""workerContext":{"preview":"Tot could not confirm delivery"#)
             let detail = activity_fixture(origin,"worker-activity?threadId=git&itemId=${provider_component(notice)}","","")?

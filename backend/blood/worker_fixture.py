@@ -73,6 +73,27 @@ if scenario in {"finish", "disconnect", "stop", "interrupt"}:
             send(method="item/completed", params={**params, "item": {
                 "id": key, "type": "commandExecution", "command": script, "aggregatedOutput": result,
                 "status": "declined" if result is None else "failed", "exitCode": None if result is None else 1}})
+if scenario in {"finish", "interrupt", "stop"}:
+    added = {"path": "src/new file.rs", "kind": {"type": "add"}, "diff": "first\nsecond"}
+    change = {"id": "edit-" + scenario, "type": "fileChange", "status": "inProgress", "changes": [added]}
+    for bad in [[], ["invalid"], [added, {"kind": {"type": "update"}}]]:
+        send(method="item/started", params={**params, "item": {**change, "changes": bad}})
+    send(method="item/started", params={**params, "item": change})
+    if scenario == "finish":
+        removed = {"path": "src/old.rs", "kind": {"type": "delete"}, "diff": "old\n"}
+        moved = {"path": "src/a.rs", "kind": {"type": "update", "move_path": "src/b.rs"},
+                 "diff": "@@ -1 +1 @@\n-before\n+after\n"}
+        for changes in [[added, removed, moved], [added]]:
+            send(method="item/completed", params={**params, "item": {**change, "status": "completed", "changes": changes}})
+        for key, entry in [
+            ("rename", {**moved, "path": "config/.env.local", "diff": "private-value"}),
+            ("config", {**added, "path": "docs/example.md", "diff": "Bearer private-value"}),
+            ("plain", moved),
+        ]:
+            send(method="item/completed", params={**params, "item": {
+                **change, "id": key, "status": "completed", "changes": [entry]}})
+        send(method="item/completed", params={**params, "turnId": "other", "item": {
+            **change, "id": "unrelated", "status": "completed"}})
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
 if scenario in {"pause", "interrupt", "quick", "delayed"}:
     split = json.dumps({"method": "item/agentMessage/delta", "params": {

@@ -16,7 +16,7 @@ fn command_delta(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, d
         [item,plan.thread.clone(),plan.run.clone(),delta.clone(),turn])?
 }
 
-fn command_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.Value, method: str)
+fn codex_tool_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.Value, method: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let native = attr(item,"id")
     if native == "" { return }
@@ -27,6 +27,8 @@ fn command_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.
         "inProgress" => "running",
         _ => return
     }
+    let file = attr(item,"type") == "fileChange"
+    let kind = if file { "file_change" } else { "command_execution" }
     let run = active_codex_run(tx,plan,started)?
     let suffix = "provider:codex:native-item:${provider_component(native)}"
     let id = "turn-item:$suffix"
@@ -35,27 +37,24 @@ fn command_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.
     let old = std.json.decode<std.json.Value>(previous)?
     if previous != "{}" {
         if attr(old,"threadId") != plan.thread || attr(old,"runId") != plan.run || attr(old,"providerTurnId") != turn ||
-           attr(old,"type") != "command_execution" { fail DbError { code: 19 } }
+           attr(old,"type") != kind { fail DbError { code: 19 } }
         if attr(old,"status") != "running" || method == "item/started" { return }
     }
+    let raw = std.json.encode(item)
+    let fields = if file { file_fields(tx,raw)? } else { command_fields(tx,id,raw,previous)? }
+    if fields == "" { return }
     let now = worker_now(tx)?
     let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
     let record = native_item_node(tx,plan,run,suffix,turn,native,"tool_call",status,since,now)?
-    let raw = std.json.encode(item)
     let data = first(tx,r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
-        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type','command_execution',
-        '$.parentItemId',NULL,'$.ordinal',p.ordinal,'$.updatedAt',?3,'$.title',NULL,
-        '$.input',coalesce(?5->>'input',?4->>'command','')),json_object(
-          'exitCode',CASE WHEN json_type(?4,'$.exitCode')='integer' THEN ?4->>'exitCode' END,
-          'toolNonExecutionKind',CASE WHEN ?4->>'status'='declined' THEN 'declined' END,
-          'attemptFailureSource',CASE WHEN ?4->>'status'='failed' THEN 'codex-completion' END,
-          'output',coalesce(?4->>'aggregatedOutput',o.output,?5->>'output'),
-          'outputOmitted',CASE WHEN o.omitted=1 AND ?4->>'aggregatedOutput' IS NULL THEN json('true') END))
-        FROM orchestration_v2_turn_item_positions p LEFT JOIN tot_codex_output o ON o.item_id=p.turn_item_id
-        WHERE p.turn_item_id=?2 AND p.thread_id=?1->>'threadId'"#,[record.clone(),id.clone(),now.clone(),raw,previous],"")?
+        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
+        '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
+        FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
+        [record.clone(),id.clone(),now.clone(),kind,fields],"")?
     let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,"codex",now)?
     let _ = emit_thread(tx,cmd,"turn-item.updated",data,plan.instance,"codex",now)?
+    if file { return }
     if status == "running" {
         run_sql(tx,"INSERT INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
             [id,plan.thread.clone(),plan.run.clone()])?
@@ -64,19 +63,32 @@ fn command_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.json.
     }
 }
 
-fn close_commands(tx: Tx, cmd: std.json.Value, run: str, provider: str, outcome: str, now: str)
+priv fn command_fields(tx: Tx, id: str, raw: str, previous: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object('input',coalesce(?3->>'input',?2->>'command',''),
+          'exitCode',CASE WHEN json_type(?2,'$.exitCode')='integer' THEN ?2->>'exitCode' END,
+          'toolNonExecutionKind',CASE WHEN ?2->>'status'='declined' THEN 'declined' END,
+          'attemptFailureSource',CASE WHEN ?2->>'status'='failed' THEN 'codex-completion' END,
+          'output',coalesce(?2->>'aggregatedOutput',o.output,?3->>'output'),
+          'outputOmitted',CASE WHEN o.omitted=1 AND ?2->>'aggregatedOutput' IS NULL THEN json('true') END)
+        FROM (SELECT ?1 AS id) LEFT JOIN tot_codex_output o ON o.item_id=id"#,
+        [id.clone(),raw.clone(),previous.clone()],"")?
+}
+
+fn close_codex_tools(tx: Tx, cmd: std.json.Value, run: str, provider: str, outcome: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let status = if outcome == "completed" { "cancelled" } else { outcome.clone() }
     loop {
-        let row = first(tx,r#"SELECT json_object('id',o.item_id,
+        let row = first(tx,r#"SELECT json_object('id',i.turn_item_id,
             'node',json_set(n.payload_json,'$.status',?3,'$.completedAt',?4),
             'item',json_patch(json_set(i.payload_json,'$.status',?3,'$.completedAt',?4,'$.updatedAt',?4),
               json_object('output',coalesce(o.output,i.payload_json->>'output'),
                 'outputOmitted',CASE WHEN o.omitted=1 THEN json('true') END)))
-            FROM tot_codex_output o JOIN orchestration_v2_projection_turn_items i
+            FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_codex_output o
               ON i.turn_item_id=o.item_id AND i.thread_id=o.thread_id AND i.run_id=o.run_id
             JOIN orchestration_v2_projection_nodes n ON n.node_id=i.node_id AND n.run_id=i.run_id AND n.thread_id=i.thread_id
-            WHERE o.thread_id=?1 AND o.run_id=?2 AND i.type='command_execution' AND i.status='running'
+            WHERE i.thread_id=?1 AND i.run_id=?2 AND i.status='running' AND n.kind='tool_call'
+              AND i.payload_json->>'$.nativeItemRef.driver'='codex'
+              AND (i.type='file_change' OR (i.type='command_execution' AND o.item_id IS NOT NULL))
             ORDER BY i.ordinal LIMIT 1"#,[attr(cmd,"threadId"),run.clone(),status.clone(),now.clone()],"")?
         if row == "" { break }
         let value = std.json.decode<std.json.Value>(row)?

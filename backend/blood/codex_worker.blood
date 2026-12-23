@@ -64,7 +64,7 @@ fn fail_local_start(tx: Tx, effect: str, message: str, lost: bool)
     let binding = first(tx,r#"SELECT json_set(payload_json,'$.status',CASE WHEN payload_json->>'nativeThreadRef' IS NULL
         THEN 'not_loaded' ELSE 'idle' END,'$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads
         WHERE provider_thread_id=?2->>'providerThreadId' AND thread_id=?2->>'threadId'"#,[now.clone(),run.clone()],"")?
-    close_commands(tx,cmd,id,provider,"failed",now)?
+    close_codex_tools(tx,cmd,id,provider,"failed",now)?
     close_partial_replies(tx,cmd,id,provider,"failed",now)?
     let item = "turn-item:run:${provider_component(id)}:signal:provider-transport-failure"
     let ordinal = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)

@@ -78,8 +78,8 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             })?
         } else if method == "item/started" || method == "item/completed" {
             let item = params.get("item") ?? std.json.Value.Null
-            if attr(item,"type") == "commandExecution" {
-                transaction(db,true,|mut tx: Tx| -> () { command_item(tx,plan,started,item,method)? })?
+            if attr(item,"type") == "commandExecution" || attr(item,"type") == "fileChange" {
+                transaction(db,true,|mut tx: Tx| -> () { codex_tool_item(tx,plan,started,item,method)? })?
                 continue
             }
             if attr(item,"type") != "agentMessage" { continue }
@@ -168,7 +168,7 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
     let turn = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1->>'providerTurnId'",attempt,"")?
     let provider = first(tx,"SELECT json_set(payload_json,'$.status','idle','$.updatedAt',?) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?",
         [now.clone(),plan.binding.clone()],"")?
-    close_commands(tx,cmd,plan.run,plan.instance,status,now)?
+    close_codex_tools(tx,cmd,plan.run,plan.instance,status,now)?
     close_partial_replies(tx,cmd,plan.run,plan.instance,status,now)?
     for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
         let payload = match kind {

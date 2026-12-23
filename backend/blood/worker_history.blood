@@ -15,6 +15,8 @@ const WORKER_PREVIEW: str = r#"CASE
         END"#
 
 fn worker_activity(tx: Tx, thread: str, item: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let file = file_detail(tx,thread,item)?
+    if file != "" { return http.Response.json(200,std.json.decode<std.json.Value>(file)?) }
     let command = command_detail(tx,thread,item)?
     if command != "" { return http.Response.json(200,std.json.decode<std.json.Value>(command)?) }
     let query = r#"WITH target AS (
@@ -43,7 +45,7 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
         FROM candidates c JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
         WHERE (?3='' OR pos<CAST(?3 AS INTEGER)) AND (?4='' OR pos>CAST(?4 AS INTEGER))
           AND c.type IN ('user_message','assistant_message','checkpoint','run_interrupt_request','run_interrupt_result',
-                         'system_notice','error','thread_created','command_execution')
+                         'system_notice','error','thread_created','command_execution','file_change')
           AND NOT (c.type='user_message' AND i.payload_json->>'createdBy' IS 'system')
           AND NOT (c.type='assistant_message' AND i.payload_json->>'$.nativeItemRef.driver' IS 'claudeAgent'
             AND coalesce(i.payload_json->>'$.nativeItemRef.nativeId','') GLOB '*:thinking:[0-9]*')
@@ -85,5 +87,5 @@ fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str,
     let raw = first(tx,std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW),
         [thread.clone(),"$messages",before.clone(),after.clone(),"$backwards",limit,
             if recent && !messages && before == "" && after == "" { "true" } else { "false" }],"")?
-    http.Response.json(200,std.json.decode<std.json.Value>(command_summaries(tx,thread,raw)?)?)
+    http.Response.json(200,std.json.decode<std.json.Value>(tool_summaries(tx,thread,raw)?)?)
 }

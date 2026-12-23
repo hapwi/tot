@@ -4,7 +4,7 @@ namespace tot
 // value before taking a preview or tail so truncation cannot bypass the filter.
 const ACTIVITY_SECRET: str = r###"(?i)(?:[\x00-\x08\x0b-\x1f\x7f]|\p{Cf}|secret|token|passwd|password|credential|api[-_ ]?key|bearer|basic\s|cookie|authorization|private[ _-]?key|gh[pousr]_|github_pat_|sk-|xox[baprs]-|ya29\.|AKIA|ASIA|eyJ[\w-]{8,}\.|https?://[^\s]*[?#@]|\.env|\.(?:ssh|aws|kube|gnupg|npmrc|netrc|pypirc|pem|p12|pfx|jks|key)\b|id_(?:rsa|ed25519|ecdsa|dsa)|auth\.json|/environ|\b(?:env|set|export|declare|compgen|printenv|security|pass|vault|op|bw)\b)"###
 
-priv fn command_filter() -> regex.Matcher fails { DbError } {
+fn activity_filter() -> regex.Matcher fails { DbError } {
     let .Ok(pattern) = try regex.Matcher.compile(ACTIVITY_SECRET,.{}) else { fail DbError { code: 20 } }
     pattern
 }
@@ -27,17 +27,23 @@ priv fn command_title(input: str) -> str {
     }
 }
 
-fn command_summaries(tx: Tx, thread: str, raw: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
-    if !raw.contains("command_execution") { return raw.clone() }
-    let secrets = command_filter()?
+fn tool_summaries(tx: Tx, thread: str, raw: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if !raw.contains("command_execution") && !raw.contains("file_change") { return raw.clone() }
+    let secrets = activity_filter()?
+    let private_path = file_filter()?
     let .Ok(search) = try regex.Matcher.compile(r#"^(/(usr/)?bin/)?(rg|bgrep) +(-[niSsFwlcHvN]{1,6} +)*[a-zA-Z0-9_./]+( +[a-zA-Z0-9_./][a-zA-Z0-9_./-]*)*$"#,.{}) else { fail DbError { code: 20 } }
-    let rows = statement(tx,r#"SELECT p.key,coalesce(i.payload_json->>'input',''),i.payload_json
+    let rows = statement(tx,r#"SELECT p.key,coalesce(i.payload_json->>'input',''),i.payload_json,i.type
         FROM json_each(?1,'$.items') p JOIN orchestration_v2_projection_turn_items i
-          ON i.turn_item_id=p.value->>'itemId' AND i.thread_id=?2 AND i.type='command_execution'"#,
+          ON i.turn_item_id=p.value->>'itemId' AND i.thread_id=?2 AND i.type IN ('command_execution','file_change')"#,
         [raw.clone(),thread.clone()])?
     defer { let _ = SQLite.finish(rows) }
     let cards = std.json.object()
     while next_row(rows)? {
+        if column(rows,3)? == "file_change" {
+            let card = file_summary(tx,column(rows,2)?,secrets,private_path)?
+            cards.push(column(rows,0)?,std.json.decode<std.json.Value>(card)?)
+            continue
+        }
         let input = column(rows,1)?
         let hidden = input == "" || input.len()>65536 || regex.is_match(secrets,input)
         let title = if hidden { "Command" } else { command_title(input) }
@@ -71,7 +77,7 @@ fn command_detail(tx: Tx, thread: str, item: str) -> str needs { SQLite } fails 
     let record = std.json.decode<std.json.Value>(row)?
     let input = attr(record,"input")
     let output = attr(record,"output")
-    let secrets = command_filter()?
+    let secrets = activity_filter()?
     if input == "" || input.len()>65536 || regex.is_match(secrets,input) {
         return r#"{"detail":{"label":"Output","state":"hidden"}}"#
     }
