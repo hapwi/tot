@@ -151,7 +151,12 @@ if scenario.startswith("Internal project work update."):
         if Path("isolation").exists() and Path("isolation").read_text() in {"revoked", "swapped"}:
             assert event["update"] == {"kind": "failed", "text": "", "truncated": False}
         else:
-            assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
+            text = "finished"
+            if Path("expect-blocked").exists():
+                text = "Review blocked. Check the project conversation for the remaining gap.\n\n" + text
+            if Path("expect-unverified").exists():
+                text = "The worker finished. The result still needs verification.\n\n" + text
+            assert event["update"] == {"kind": "completed", "text": text, "truncated": False}, event
     scenario = "worker-report"
 access = ""
 if main_chat or project_access:
@@ -369,13 +374,15 @@ if scenario in {"review-project", "review-wake"}:
             return json.loads(result["contentItems"][0]["text"])
 
 if scenario == "review-project":
-    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files"]
+    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files", "t3_thread_organize"]
     plan = {"goal": "Verify the project source", "context": "Offline fixture",
             "criteria": ["The primary file contains the expected marker."],
             "risk": "A different checkout might look similar.", "inspect": "Read evidence.txt",
             "proof": "direct", "effort": "medium"}
     args = {"clientRequestId": "inspect-source", "isolation": "worktree", "title": "Inspect source",
             "task": "review-worker", "outcome": plan}
+    if Path("quick-worker").exists():
+        args["outcome"] = "quick"
     if project_access:
         args["readOnly"] = False
     worker = review_call(1, "delegate_task", args)
@@ -430,9 +437,23 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
     else:
         main_tool(8, launch, json.loads(Path("direct-receipt").read_text()))
         main_tool(9, "tot_projects", {})
+elif scenario == "review-project" and Path("quick-worker").exists():
+    settle = {"action": "settle", "threadId": worker["threadId"]}
+    deadline = time.monotonic() + 10
+    for number in range(2, 201):
+        result = review_call(number, "t3_thread_organize", settle, None)
+        if result is not None:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.08)
+    assert result == {"threadId": worker["threadId"], "status": "settled"}
+    Path("review-accepted").write_text(json.dumps(worker))
 elif scenario == "review-project" and Path("async-review").exists():
     Path("review-assignment").write_text(json.dumps(worker))
 elif scenario in {"review-project", "review-wake"}:
+    organize = "t3_thread_organize"
+    settle = {"action": "settle", "threadId": worker["threadId"]}
+    pin = {**settle, "action": "pin"}
     review = "tot_project_review"
     read = {"action": "read", "path": "evidence.txt"}
     inspect = {"action": "inspect", "taskId": worker["taskId"]}
@@ -470,6 +491,7 @@ elif scenario in {"review-project", "review-wake"}:
         accept["runId"] = runs[-1]
         number = 10 * revision
         review_call(number + 4, review, accept, False)
+        review_call(number + 9, organize, settle, False)
         page = review_call(number + 5, "tot_project_files", read)
         assert page["path"] == read["path"] and page["text"] == "primary-only-marker", page
         if not corrections:
@@ -500,14 +522,32 @@ elif scenario in {"review-project", "review-wake"}:
             break
     if Path("revoke-revision").exists():
         Path("lead-finished").touch()
+    elif Path("block-review").exists():
+        decision = review_call(41, review, {**inspect, "action": "blocked", "runId": runs[-1], "reason": "Missing proof"})
+        review_call(42, organize, settle, False)
+        Path("review-accepted").write_text(json.dumps({**decision, "threadId": worker["threadId"]}))
     elif finished_review:
         decision = review_call(41, review, accept)
         assert decision == {"action": "accept", "taskId": worker["taskId"], "runId": runs[-1]}, decision
         assert review_call(42, review, accept) == decision
         review_call(43, review, {**accept, "findings": ["Changed finding"]}, False)
+        review_call(44, organize, {**settle, "threadId": "other"}, False)
+        review_call(45, organize, {**settle, "runId": runs[-1]}, False)
+        if Path("pin-worker").exists():
+            pinned = review_call(46, organize, pin)
+            assert pinned["sequence"] > 0 and review_call(47, organize, pin) == pinned
+            review_call(48, organize, settle, False)
+        elif not Path("manual-settle").exists():
+            if scenario == "review-wake":
+                review_call(46, organize, pin, False)
+            settled = review_call(47, organize, settle)
+            assert settled == {"threadId": worker["threadId"], "status": "settled"}
+            assert review_call(48, organize, settle) == settled
+            review_call(49, organize, pin, False)
+            review_call(50, review, inspect, False)
         Path("review-accepted").write_text(json.dumps({**decision, "runs": runs}))
 elif scenario == "delegate":
-    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files"]
+    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files", "t3_thread_organize"]
     args = {"clientRequestId": "job-1", "isolation": "worktree", "title": "Inspect project",
             "task": "model-next", "outcome": "quick"}
 

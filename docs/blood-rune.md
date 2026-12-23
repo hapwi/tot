@@ -114,7 +114,7 @@ An editable worker requires an applied grant of at least auto-accept-edits, an e
 
 ### Project result review
 
-The project lead’s Codex tool list grew from one entry to four. Alongside `delegate_task`, it now offers `tot_project_review`, `tot_project_files` and a read-only `tot_terminal`. New project assignments require either `quick` or a structured outcome. Blood saves the criteria with the assignment and sends only the task text to the worker. The child message ID identifies the task across retries.
+The project lead’s Codex tools include `delegate_task`, `tot_project_review`, `tot_project_files`, a read-only `tot_terminal` and `t3_thread_organize`. New project assignments require either `quick` or a structured outcome. Blood saves the criteria with the assignment and sends only the task text to the worker. The child message ID identifies the task across retries.
 
 The lead can inspect a completed worker during the original active lead turn. The host checks the current delegation, latest worker run, project registration, ownership, holds and pending decisions. Execution evidence can include a recent file change and successful command output. Direct proof requires a successful file or terminal read after inspection. The receipt stores IDs, timestamps and findings without copying the excerpts.
 
@@ -126,9 +126,22 @@ The fixture also removed the host ownership record and restored the prior inspec
 
 With the previous build, a worker finishing after its project lead produced zero follow-up turns, zero review receipts and one main-chat report. Three additional offline scenarios cover delayed completion. With the new build, a read-only result resumed the same lead once, recorded one acceptance and sent one report. An editable worker completed three successive runs, each followed by one read-only review on the same lead thread. The three delivery generations matched the three worker run IDs and produced one final main-chat report. A stopped lead produced zero additional runs during the one-second observation after completion.
 
-The host checks the original human input, current grant and exact worker ownership again before resuming the lead. Only review and file reads are available on these turns. A correction reuses the worker’s existing permission and checkout. A lead waiting for its own Git capture retains the worker grant. Other waiting states do not.
+The host checks the original human input, current grant and exact worker ownership again before resuming the lead. These turns allow review, file reads and settlement of the exact accepted worker. Pinning and new delegation require a direct turn. A correction reuses the worker’s existing permission and checkout. A lead waiting for its own Git capture retains the worker grant. Other waiting states do not.
 
-The host dispatches one structured task per review. Multi-task batching, retry after a failed provider start, integration and settlement gates, and reads at a Git revision remain open. A finished review turn without a decision falls back to main-chat reporting. Existing provider sessions may lack the new tools until their next thread creation.
+The host dispatches one structured task per review. Multi-task batching, retry after a failed provider start, integration of worker changes and reads at a Git revision remain open. A finished review turn without a decision falls back to main-chat reporting. Existing provider sessions may lack the new tools until their next thread creation.
+
+### Worker settlement
+
+The local host supports `settle` through `/api/agent/native-control` and `settle` or `pin` through the project lead. The lead must own the assignment and have accepted the latest structured result. New quick assignments carry an explicit flag so a missing review record cannot bypass that check. Client settlement requires the current environment and latest run. Settlement retains history and the Git checkout. It detaches only the worker’s local session binding.
+
+| Offline case | Previous Blood build | Current Blood build |
+| --- | --- | --- |
+| Read worker after two corrections | No `canSettle` field | Latest run eligible, original run ineligible |
+| Settle the latest run | HTTP 400, zero settlement events | HTTP 200, one event including retry |
+| Worker review blocked | Plain completion text | Gap reported, thread remains open |
+| No decision for the latest result | Plain completion text | Verification still needed |
+
+The compiled fixture covers eleven scenarios, including a pinned worker that rejected settlement and an editable worker settled after two delayed corrections. Focused event tests check snapshot freshness, queued work, usage limits, retry and projection replay. The host defers settlement for unsupported live external provider bindings. Earlier quick assignments without explicit evidence of their type cannot be settled by the project lead. The client can still settle an eligible worker by exact run.
 
 ### Main chat access
 

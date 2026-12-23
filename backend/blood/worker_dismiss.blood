@@ -103,14 +103,18 @@ priv fn record_dismissal(host: Tx, env: str, thread: str, parent: str, record: s
     run_sql(host,r#"UPDATE settings SET value=json_set(value,'$.phase','dismissed')
         WHERE key GLOB 'worker-report:*' AND value->>'$.event.threadId'=?2 AND value->>'$.event.environmentId'=?1
           AND coalesce(value->>'phase','') NOT IN ('delivered','dismissed')"#,[env.clone(),thread.clone()])?
-    run_sql(host,r#"UPDATE settings SET value=(SELECT json_group_array(json(j.value) ORDER BY j.key)
-        FROM json_each(settings.value) j WHERE j.value->>'environmentId' IS NOT ?1 OR j.value->>'threadId' IS NOT ?2)
-        WHERE key='paused-agents' AND EXISTS(SELECT 1 FROM json_each(settings.value) j
-          WHERE j.value->>'environmentId'=?1 AND j.value->>'threadId'=?2)"#,[env.clone(),thread.clone()])?
+    retire_paused_worker(host,env,thread)?
     run_sql(host,r#"UPDATE settings SET value=(SELECT json_group_array(json(CASE WHEN j.value->>'environmentId'=?1
         AND j.value->>'threadId'=?2 AND j.value->>'status' IN ('pending','unverified')
         THEN json_set(j.value,'$.status','dismissed') ELSE j.value END) ORDER BY j.key) FROM json_each(settings.value) j)
         WHERE key='pending-input-records' AND EXISTS(SELECT 1 FROM json_each(settings.value) j
           WHERE j.value->>'environmentId'=?1 AND j.value->>'threadId'=?2 AND j.value->>'status' IN ('pending','unverified'))"#,
         [env.clone(),thread.clone()])?
+}
+
+fn retire_paused_worker(host: Tx, env: str, thread: str) needs { SQLite } fails { DbError } {
+    run_sql(host,r#"UPDATE settings SET value=(SELECT json_group_array(json(j.value) ORDER BY j.key)
+        FROM json_each(settings.value) j WHERE j.value->>'environmentId' IS NOT ?1 OR j.value->>'threadId' IS NOT ?2)
+        WHERE key='paused-agents' AND EXISTS(SELECT 1 FROM json_each(settings.value) j
+          WHERE j.value->>'environmentId'=?1 AND j.value->>'threadId'=?2)"#,[env.clone(),thread.clone()])?
 }

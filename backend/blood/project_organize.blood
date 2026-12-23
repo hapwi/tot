@@ -1,0 +1,75 @@
+namespace tot
+
+const ORGANIZE_TOOL: str = r#"{
+    "name":"t3_thread_organize",
+    "description":"Settle an idle worker after its entire assignment, review and requested integration are done. Keep it open for pending work or approvals. Pin an open worker only at the user's request. Supply the exact child threadId.",
+    "inputSchema":{"type":"object","additionalProperties":false,"required":["action","threadId"],
+        "properties":{"action":{"enum":["settle","pin"]},"threadId":{"type":"string"}}}
+}"#
+
+// Pinning never reopens settled work. Return the original event sequence on
+// a repeated request for the same pin, including after event replay.
+priv fn pin_worker(tx: Tx, thread: str, now: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let raw = scalar(tx,r#"SELECT payload_json FROM orchestration_v2_projection_threads
+        WHERE thread_id=? AND payload_json->>'id'=thread_id AND archived_at IS NULL AND deleted_at IS NULL
+          AND payload_json->>'archivedAt' IS NULL AND payload_json->>'deletedAt' IS NULL
+          AND payload_json->>'settledAt' IS NULL AND payload_json->>'settledOverride' IS NOT 'settled'"#,thread,"")?
+    if raw=="" { return "" }
+    let prior = first(tx,r#"SELECT json_object('sequence',sequence) FROM orchestration_events
+        WHERE stream_id=?1 AND aggregate_kind='thread' AND event_type='thread.pinned'
+          AND payload_json->>'pinnedAt'=?2->>'pinnedAt' AND ?2->>'snoozedAt' IS NULL
+          AND ?2->>'snoozedUntil' IS NULL ORDER BY sequence DESC LIMIT 1"#,[thread.clone(),raw.clone()],"")?
+    if prior!="" { return prior }
+    let snapshot = first(tx,r#"SELECT json_set(?1,'$.pinnedAt',coalesce(?1->>'pinnedAt',?2),
+        '$.snoozedAt',NULL,'$.snoozedUntil',NULL,'$.lastSnoozeWakeAt',
+        CASE WHEN ?1->>'snoozedUntil' IS NULL THEN ?1->>'lastSnoozeWakeAt' ELSE ?2 END,'$.updatedAt',?2)"#,
+        [raw,now.clone()],"")?
+    let key = std.Uuid.v4()?.text()
+    let cmd = first(tx,"SELECT json_object('type','thread.pin','commandId',?,'threadId',?,'requireOpen',json('true'))",
+        [key.clone(),thread.clone()],"")?
+    let sequence = emit_thread(tx,std.json.decode<std.json.Value>(cmd)?,"thread.pinned",snapshot,"codex","",now)?
+    if !write_receipt(tx,Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.pin",
+        accepted: now.clone(), sequence, status: "accepted", error: .None },false)? { fail DbError { code: 19 } }
+    scalar(tx,"SELECT json_object('sequence',CAST(? AS INTEGER))","$sequence","")?
+}
+
+// Called with both stores locked. The caller supplies only a child ID. Derive
+// the task, snapshot and latest run from the same assignment as review.
+fn organize_worker(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let action = attr(args,"action")
+    let thread = attr(args,"threadId")
+    if (action!="settle" && action!="pin") || !valid_id(thread) ||
+       scalar(tx,r#"SELECT min(1) FROM json_each(?) HAVING count(*)=2 AND count(DISTINCT key)=2
+        AND min(key IN ('action','threadId') AND type='text')=1"#,std.json.encode(args),"")?!="1" { return "" }
+    let task = first(tx,"SELECT binding->>'messageId' FROM tot_delegations WHERE thread_id=? AND parent_thread=?",
+        [thread.clone(),plan.thread.clone()],"")?
+    let raw = project_worker_result(host,tx,plan,task,true)?
+    if raw=="" { return "" }
+    let item = std.json.decode<std.json.Value>(raw)?
+    if attr(item,"threadId")!=thread { return "" }
+    let env = attr(item,"environmentId")
+    let run = attr(item,"runId")
+    let owner = stored_json(host,"acting-for:$env:$thread:run:$run")?
+    let origin = attr(owner,"originId")
+    if !worker_continuation_allowed(host,owner)? || marked(host,"report-only:$origin")? { return "" }
+    let now = worker_now(tx)?
+    if action=="pin" {
+        if !project_turn_authorized(host,tx,plan.thread,plan.run)? { return "" }
+        return pin_worker(tx,thread,now)?
+    }
+    let wait = setting(host,"project-checkout-wait:$env:$thread","null")?
+    if first(host,r#"SELECT 1 WHERE ?1->>'phase' IN ('waiting','released') AND ?1->>'runId'=?2
+        AND ?1->>'projectId'=?3 AND ?1->>'parentThreadId'=?4"#,
+        [wait,run.clone(),attr(item,"projectId"),plan.thread.clone()],"")?=="1" { return "" }
+    if scalar(tx,"SELECT json_type(?,'$.plan')",raw,"")?=="object" {
+        let key = revision_key(host,env,plan.thread,thread,task)?
+        if first(host,"SELECT 1 WHERE ?1->>'action'='accept' AND ?1->>'runId'=?2",
+            [setting(host,key,"null")?,run.clone()],"")?=="" { return "" }
+    }
+    let snapshot = scalar(tx,"SELECT updated_at FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    if !auto_settle_worker(tx,thread,snapshot,now)? { return "" }
+    retire_paused_worker(host,env,thread)?
+    scalar(tx,"SELECT json_object('threadId',?,'status','settled')",thread,"")?
+}

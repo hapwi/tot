@@ -61,6 +61,28 @@ test "review target requires this active lead, completed child and current owner
         assert review_request(tx,tx,plan,std.json.decode<std.json.Value>(blocked)?)?==result
         assert review_request(tx,tx,plan,read)?==""
         assert review_request(tx,tx,plan,std.json.decode<std.json.Value>(accept)?)?==""
+        let settle = std.json.decode<std.json.Value>(r#"{"action":"settle","threadId":"worker"}"#)?
+        assert organize_worker(tx,tx,plan,settle)?==""
+        run_sql(tx,"SAVEPOINT review_barriers",[])?
+        // Make the worker independently eligible so only the receipt and
+        // resource hold distinguish these denials from the successful call.
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET updated_at=?1,
+            payload_json=json_set(payload_json,'$.id',thread_id,'$.projectId',project_id,'$.title',title,
+              '$.providerInstanceId',provider_instance_id,'$.activeProviderThreadId',active_provider_thread_id,
+              '$.interactionMode',interaction_mode,'$.runtimeMode',runtime_mode,'$.createdAt',?1,'$.updatedAt',?1)
+            WHERE thread_id='worker'"#,[worker_now(tx)?])?
+        let key = revision_key(tx,"env",plan.thread,"worker","task")?
+        save_setting(tx,key,r#"{"action":"accept","runId":"old"}"#)?
+        assert organize_worker(tx,tx,plan,settle)?==""
+        save_setting(tx,key,r#"{"action":"accept","runId":"child"}"#)?
+        save_setting(tx,"project-checkout-wait:env:worker",r#"{"phase":"released","projectId":"p","parentThreadId":"tot-project-bot:p","runId":"child"}"#)?
+        assert organize_worker(tx,tx,plan,settle)?==""
+        run_sql(tx,"DELETE FROM settings WHERE key='project-checkout-wait:env:worker'",[])?
+        assert organize_worker(tx,tx,plan,settle)?.contains("settled")
+        run_sql(tx,"DELETE FROM tot_review_tasks",[])?
+        assert project_worker_result(tx,tx,plan,"task",true)?==""
+        run_sql(tx,"ROLLBACK TO review_barriers",[])?
+        run_sql(tx,"RELEASE review_barriers",[])?
         for mutation in [
             "UPDATE tot_delegations SET parent_run='other'",
             "UPDATE orchestration_v2_projection_threads SET archived_at='now' WHERE thread_id='worker'",

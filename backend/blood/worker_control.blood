@@ -11,6 +11,7 @@ fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) ->
     let requested = field(input,"runId")
     let cancel = action == "cancel-queued"
     let send = action == "send-queued-now"
+    let settle = action == "settle"
     let change = action != "read"
     if action == "resume" && (input.get("modelSelection").is_some() || input.get("clientRequestId").is_some()) {
         return denied(400,"Resume uses the current model and the paused run identity.")
@@ -18,7 +19,7 @@ fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) ->
     if input.get("message").is_some() || input.get("photos").is_some() || action == "follow-up" {
         return denied(403,"Worker conversations are read-only. Send your follow-up to Main Tot or the project bot.")
     }
-    if (change && !cancel && !send && action != "stop" && action != "pause" && action != "resume") || !valid_id(thread) || ((change || input.get("runId").is_some()) && !valid_id(requested)) {
+    if (change && !cancel && !send && !settle && action != "stop" && action != "pause" && action != "resume") || !valid_id(thread) || ((change || input.get("runId").is_some()) && !valid_id(requested)) {
         return denied(400,"Choose a supported worker action and exact target.")
     }
     let env = connected_environment(host)?
@@ -37,8 +38,8 @@ fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) ->
         let raw = first(tx,r#"SELECT t.payload_json FROM orchestration_v2_projection_threads t
             JOIN projection_projects p USING(project_id)
             WHERE thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
-              AND t.payload_json->>'settledAt' IS NULL AND coalesce(t.payload_json->>'settledOverride','')!='settled'
-              AND EXISTS (SELECT 1 FROM tot_environment WHERE id=?)"#,[thread.clone(),env.clone()],"")?
+              AND (?='true' OR (t.payload_json->>'settledAt' IS NULL AND coalesce(t.payload_json->>'settledOverride','')!='settled'))
+              AND EXISTS (SELECT 1 FROM tot_environment WHERE id=?)"#,[thread.clone(),"$settle",env.clone()],"")?
         let latest = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
             ORDER BY CASE WHEN status IN ('preparing','starting','running','waiting') THEN 0
               WHEN status!='queued' AND payload_json->>'promotedToRunId' IS NULL
@@ -49,6 +50,21 @@ fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) ->
         let record = std.json.decode<std.json.Value>(raw)?
         let owner = worker_binding(host,tx,env,thread,selected,record)?
         if owner.is_null() { return denied(403,"Choose a worker in this Tot project.") }
+        if settle {
+            if latest!=selected { return denied(409,"The worker run changed. Refresh the worker.") }
+            let snapshot = attr(record,"updatedAt")
+            let key = "tot-worker-settle:$thread:$latest:$snapshot"
+            if !settle_snapshot(tx,thread,snapshot,worker_now(tx)?,key)? {
+                return denied(409,"The worker still has work, a decision or a keep-active setting.")
+            }
+            run_sql(host,r#"UPDATE settings SET value=json_set(value,'$.stopMode','stop','$.retiredEnvironmentId',?1)
+                WHERE key='stopped-run:'||?2 AND value->>'threadId'=?3 AND value->>'stopMode'='pause'"#,
+                [env.clone(),latest.clone(),thread.clone()])?
+            retire_paused_worker(host,env,thread)?
+            let result = first(tx,"SELECT json_object('environmentId',?,'threadId',?,'runId',?,'status','confirmed')",
+                [env.clone(),thread.clone(),latest],"")?
+            return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+        }
         if action == "pause" || action == "resume" || action == "stop" {
             let target = WorkerTarget { env: env.clone(), thread: thread.clone(), run: selected.clone(),
                 project: attr(record,"projectId"), latest: latest.clone() }
@@ -105,6 +121,8 @@ priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, la
     needs { SQLite } fails { DbError, std.json.Bad } {
     let stop = stored_json(host,"stopped-run:$selected")?
     let paused = attr(stop,"threadId") == thread && attr(stop,"stopMode") == "pause"
+    let snapshot = scalar(tx,"SELECT updated_at FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let ready = selected==latest && settlement_snapshot(tx,thread,snapshot,worker_now(tx)?)?!=""
     let raw = first(tx,r#"WITH queue AS (
         SELECT q.run_id,q.ordinal,q.payload_json j,m.payload_json->>'text' body,
           l.run_id IS NOT NULL AND m.role='user' AND m.payload_json->>'delegatedCompletion' IS NULL cancellable
@@ -116,7 +134,7 @@ priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, la
         ORDER BY coalesce(q.payload_json->>'queuePosition',q.ordinal),q.ordinal
     )
     SELECT json_object('environmentId',?2,'threadId',?1,'runId',?3,
-        'supportsExactControl',json(CASE WHEN ?3=?4 THEN 'true' ELSE 'false' END),
+        'canSettle',json(?7),'supportsExactControl',json(CASE WHEN ?3=?4 THEN 'true' ELSE 'false' END),
         'status',CASE WHEN ?5='true' AND r.status IN ('interrupted','cancelled') THEN 'paused'
           WHEN ?5='true' AND r.status IN ('preparing','starting','running','waiting') THEN 'pausing' ELSE r.status END,
         'modelSelection',json(t.payload_json->'modelSelection'),
@@ -130,7 +148,7 @@ priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, la
           'sendNowTargetRunId',CASE WHEN run_id IN (SELECT value FROM json_each(?6)) THEN ?4 END,
           'sendNowReason',CASE WHEN run_id NOT IN (SELECT value FROM json_each(?6)) THEN 'This message needs its own turn.' END)) FROM queue)))
         FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
-        WHERE t.thread_id=?1 AND r.run_id=?3"#,[thread.clone(),env.clone(),selected.clone(),latest.clone(),"$paused",eligible.clone()],"")?
+        WHERE t.thread_id=?1 AND r.run_id=?3"#,[thread.clone(),env.clone(),selected.clone(),latest.clone(),"$paused",eligible.clone(),"$ready"],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
 }
 

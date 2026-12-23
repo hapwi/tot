@@ -53,6 +53,7 @@ priv fn stop_snapshot(host: Tx, execution: u64, env: str, thread: str, run: str,
             FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
             JOIN orchestration_v2_projection_runs r USING(thread_id)
             WHERE t.thread_id=?1 AND r.run_id=?2 AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+              AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
               AND EXISTS(SELECT 1 FROM tot_environment WHERE id=?3)
               AND r.run_id IN (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?1 ORDER BY ordinal DESC LIMIT 50)"#,
             [thread.clone(),run.clone(),env.clone()],"")?

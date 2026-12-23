@@ -16,8 +16,8 @@ fn delegate_schema() -> str {
 
 fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_array(json_set(?1->0,'$.inputSchema.properties.outcome',json(?2),
-        '$.inputSchema.required[#]','outcome'),json(?3),json(?4),json(?5))"#,
-        [delegate_schema(),OUTCOME_SCHEMA,REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL],"")?
+        '$.inputSchema.required[#]','outcome'),json(?3),json(?4),json(?5),json(?6))"#,
+        [delegate_schema(),OUTCOME_SCHEMA,REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL,ORGANIZE_TOOL],"")?
 }
 
 // Main chat selects only a registered project. The host supplies the root,
@@ -136,6 +136,8 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch',?11,'runtimeMode',?12)"#,
         [origin,env.clone(),project,thread.clone(),run.clone(),message.clone(),plan.thread.clone(),plan.run.clone(),now,
          if direct { "worker" } else { "child" },attr(params,"tool"),access],"")?
+    // A missing review plan must never downgrade a structured assignment.
+    if !direct && outcome=="quick" { binding=scalar(tx,"SELECT json_set(?,'$.quick',json('true'))",binding,"")? }
     run_sql(tx,r#"INSERT INTO tot_delegations(environment_id,parent_thread,parent_run,request_id,identity_hash,thread_id,run_id,binding)
         VALUES(?,?,?,?,?,?,?,?)"#,[env,plan.thread.clone(),plan.run.clone(),request,identity,thread,run.clone(),binding.clone()])?
     if outcome!="quick" {
@@ -155,7 +157,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     let permitted = if plan.thread.starts_with("tot-chat:") {
         tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch"
     } else if plan.thread.starts_with("tot-project-bot:") {
-        tool=="delegate_task" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files"
+        tool=="delegate_task" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize"
     } else { tool=="tot_terminal" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
@@ -191,6 +193,10 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
                 // A resumed native thread retains its original dynamic tools.
                 // Enforce the smaller wake allowlist on every actual dispatch.
                 let tool = attr(params,"tool")
+                if tool=="t3_thread_organize" {
+                    let _ = active_codex_run(tx,plan,started)?
+                    return organize_worker(host,tx,plan,params.get("arguments") ?? std.json.Value.Null)?
+                }
                 if scalar(tx,"SELECT 1 FROM tot_review_wakes WHERE run_id=?",plan.run,"")?=="1" &&
                    (plan.mode!="approval-required" || (tool!="tot_project_review" && tool!="tot_project_files")) {
                     return ""
@@ -253,6 +259,9 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
     }
     let ok = result.starts_with("{") || (terminal && result.starts_with("["))
     let text = if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
+        else if result=="" && attr(params,"tool")=="t3_thread_organize" {
+            "Choose an idle worker in this assignment. Accept its latest reviewed result and resolve pending work before settling."
+        }
         else if result=="" && attr(params,"tool").starts_with("tot_project_") {
             "Check the current assignment, review step and evidence. Inspect a completed task before reading its evidence or deciding."
         }

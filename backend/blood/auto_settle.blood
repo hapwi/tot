@@ -1,0 +1,85 @@
+namespace tot
+
+// Match latestExecutedRun and latestRootProviderFailure. A cancelled queue
+// entry that never started cannot hide a worker waiting on a usage limit.
+priv fn settlement_usage_limit(tx: Tx, thread: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(tx,r#"WITH latest AS (
+        SELECT run_id,status,payload_json->>'rootNodeId' root
+        FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'
+          AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
+        ORDER BY completed_at IS NULL DESC,julianday(completed_at) DESC,ordinal DESC LIMIT 1
+    ) SELECT i.payload_json->>'$.failure.class' FROM latest r
+        JOIN orchestration_v2_projection_turn_items i ON i.run_id=r.run_id AND i.node_id=r.root
+        WHERE r.status='failed' AND i.thread_id=?1 AND i.type='error' AND i.status='failed'
+        ORDER BY julianday(i.updated_at) DESC,i.ordinal DESC,i.turn_item_id DESC LIMIT 1"#,thread,"")?=="usage_limit"
+}
+
+// The caller verifies the assignment and review receipt and holds the write
+// transaction. Automatic settlement never cancels queued work or decisions.
+fn auto_settle_worker(tx: Tx, thread: str, snapshot: str, now: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    settle_snapshot(tx,thread,snapshot,now,"tot:project-bot-settle:$thread:$snapshot")?
+}
+
+fn settle_snapshot(tx: Tx, thread: str, snapshot: str, now: str, key: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if thread.trim()=="" || !(try std.time.parse_rfc3339(snapshot)).is_ok() ||
+       !(try std.time.parse_rfc3339(now)).is_ok() { return false }
+    let kind = "thread.auto-settle"
+    let state = scalar(tx,r#"SELECT CASE WHEN archived_at IS NOT NULL OR payload_json->>'archivedAt' IS NOT NULL
+          OR payload_json->>'settledAt' IS NOT NULL OR payload_json->>'settledOverride'='settled'
+          THEN 'settled' ELSE 'open' END
+        FROM orchestration_v2_projection_threads WHERE thread_id=? AND payload_json->>'id'=thread_id
+          AND deleted_at IS NULL AND payload_json->>'deletedAt' IS NULL"#,thread,"")?
+    if state=="" { return false }
+    if read_receipt(tx,key)? is .Some(old) {
+        if old.kind!="thread" || old.target!=thread || old.command_type!=kind || old.status!="accepted" { return false }
+        return state=="settled" && first(tx,r#"SELECT 1 FROM orchestration_events e
+          JOIN orchestration_events last ON last.sequence=?3 AND last.command_id=e.command_id AND last.stream_id=e.stream_id
+          WHERE e.command_id=?1 AND e.stream_id=?2 AND e.aggregate_kind='thread' AND e.event_type='thread.settled'
+            AND e.payload_json->>'id'=?2 AND e.payload_json->>'settledOverride'='settled'
+            AND e.sequence<=last.sequence AND last.event_type IN ('thread.settled','provider-session.detached')"#,
+            [key.clone(),thread.clone(),"${old.sequence}"],"")?=="1"
+    }
+    if state=="settled" { return true }
+    if scalar(tx,"SELECT 1 FROM orchestration_events WHERE command_id=? LIMIT 1",key,"")?=="1" { return false }
+    let data = settlement_snapshot(tx,thread,snapshot,now)?
+    if data=="" { return false }
+    data = scalar(tx,r#"SELECT CASE WHEN json_type(?1,'$.pullRequests')='array'
+        THEN json_set(?1,'$.pullRequests',json((SELECT json_group_array(json_remove(value,'$.watch'))
+          FROM json_each(?1,'$.pullRequests')))) ELSE ?1 END"#,data,"")?
+    let command = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('commandId',?,'threadId',?)",
+        [key.clone(),thread.clone()],"")?)?
+    let provider = scalar(tx,"SELECT ?->>'providerInstanceId'",data,"")?
+    let sequence = emit_thread(tx,command,"thread.settled",data,provider,"",now)?
+    // Blood's local adapter owns a process per turn. Only retire the binding
+    // for this thread, leaving other users of the shared session untouched.
+    let detach = first(tx,r#"SELECT json_object('providerSessionId',b.provider_session_id,'detachedAt',?2,
+          'reason','Thread settled.') FROM orchestration_v2_projection_provider_session_bindings b
+        JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
+        WHERE b.thread_id=?1 AND b.provider_session_id='provider-session:provider-instance:codex:shared'
+          AND s.status NOT IN ('stopped','error')"#,[thread.clone(),now.clone()],"")?
+    if detach!="" { sequence = emit_thread(tx,command,"provider-session.detached",detach,"codex","codex",now)? }
+    let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: kind,
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    true
+}
+
+// Share the native control eligibility check with the transaction that writes the event.
+fn settlement_snapshot(tx: Tx, thread: str, snapshot: str, now: str) -> str needs { SQLite } fails { DbError } {
+    if worker_delete_block(tx,thread)?!="" || settlement_usage_limit(tx,thread)? { return "" }
+    first(tx,r#"SELECT json_set(t.payload_json,'$.settledOverride','settled','$.settledAt',?3,
+          '$.unsettledAt',NULL,'$.pinnedAt',NULL,'$.pinOrderKey',NULL,'$.activeOrderKey',NULL,'$.updatedAt',?3)
+        FROM orchestration_v2_projection_threads t WHERE t.thread_id=?1
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+          AND t.payload_json->>'updatedAt'=t.updated_at AND julianday(t.updated_at)<=julianday(?2)
+          AND t.payload_json->>'providerInstanceId'=t.provider_instance_id
+          AND t.payload_json->>'settledOverride' IS NULL AND t.payload_json->>'pinnedAt' IS NULL
+          AND t.payload_json->>'autoSettleDisabledAt' IS NULL
+          AND (t.payload_json->>'snoozedAt' IS NULL OR julianday(t.payload_json->>'snoozedUntil')<=julianday(?3))
+          AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1)
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_provider_threads WHERE thread_id=?1
+            AND json_array_length(payload_json,'$.pendingBackgroundTasks')>0)"#,
+        [thread.clone(),snapshot.clone(),now.clone()],"")?
+}

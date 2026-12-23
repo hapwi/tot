@@ -70,19 +70,20 @@ def delayed_review(project, host, db, original, stopped, deadline):
         time.sleep(0.04)
 
 
-def check(origin, root, corrections, revoke, editable, delayed, stopped):
+def check(origin, root, corrections, revoke, editable, delayed, stopped, pin, quick, blocked):
     client = build_opener(ProxyHandler({}))
 
-    def call(path, body=None):
+    def call(path, body=None, expected_status=200):
         request = Request(origin + "/api/" + path, data=json.dumps(body).encode() if body is not None else None,
                           headers={"Origin": origin, "X-Tot-Request": "1", "Content-Type": "application/json"})
         try:
             with client.open(request, timeout=5) as response:
-                assert response.status == 200, (path, response.status)
+                assert response.status == expected_status, (path, response.status)
                 return json.load(response)
         except HTTPError as error:
             with error:
-                raise AssertionError((path, error.code, error.read())) from error
+                if error.code != expected_status:
+                    raise AssertionError((path, error.code, error.read())) from error
 
     project = root / "project"
     project.mkdir()
@@ -96,6 +97,15 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
     (project / "marker").write_text("baseline")
     (project / "project-chat").touch()
     (project / "delegate").touch()
+    manual = corrections and not editable and not revoke and not delayed
+    if quick:
+        (project / "quick-worker").touch()
+    if blocked:
+        (project / "block-review").touch()
+    if manual:
+        (project / "manual-settle").touch()
+    if pin:
+        (project / "pin-worker").touch()
     if delayed:
         (project / "async-review").touch()
     if corrections:
@@ -115,6 +125,10 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
     call("chat/selection", {"providerId": "codex", "modelId": "offline", "runtimeMode": "auto-accept-edits" if editable else "approval-required"})
     workspace = root / "tot-dev.execution" / "workspace"
     (workspace / "expect-review-report").touch()
+    if blocked:
+        (workspace / "expect-blocked").touch()
+    if stopped:
+        (workspace / "expect-unverified").touch()
     (workspace / "release-worker-report").touch()
     source = "request-00000001"
     call("project-chat/message", {"id": bot["id"], "messageId": source, "text": "review-project"})
@@ -161,7 +175,7 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
                     break
             assert time.monotonic() < deadline, (row, checked_early)
             time.sleep(0.04)
-        assert (delayed or checked_early) and row[0] == "completed", row
+        assert (delayed or quick or checked_early) and row[0] == "completed", row
         reviewer = row[1]
         if delayed:
             reviewer = delayed_review(project, host, db, row[1], stopped, deadline)
@@ -180,6 +194,23 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
             print("Revocation blocked the correction before turn/start")
             return
         decision = json.loads((project / "review-accepted").read_text())
+        if quick or blocked:
+            worker = decision["threadId"]
+            assert db.execute("SELECT count(*) FROM orchestration_events WHERE event_type='thread.settled' AND stream_id=?",
+                              (worker,)).fetchone() == (int(quick),)
+            if quick:
+                assert host.execute(receipts).fetchall() == []
+                assert db.execute("SELECT count(*) FROM tot_review_tasks").fetchone() == (0,)
+            else:
+                (raw,), = host.execute(receipts).fetchall()
+                assert json.loads(raw)["action"] == "blocked"
+            while not (workspace / "deliveries").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.04)
+            assert (workspace / "deliveries").read_text().splitlines() == ["worker-report"]
+            assert (workspace / "reported-run").read_text() == decision["runId"]
+            print("Quick worker settled" if quick else "Blocked worker stayed open and reported the gap")
+            return
         (raw,), = host.execute(receipts).fetchall()
         assert "primary-only-marker" not in raw
         receipt = json.loads(raw)
@@ -194,6 +225,45 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
             FROM tot_review_tasks q JOIN tot_delegations d ON d.run_id=q.worker_run
             WHERE q.task_id=? AND q.worker_run=? AND d.parent_run=?
         """, (decision["taskId"], decision["runs"][0], row[1])).fetchone()
+        environment, = db.execute("SELECT id FROM tot_environment").fetchone()
+        control = "agent/native-control"
+        target = {"environmentId": environment, "threadId": worker, "runId": decision["runId"]}
+        if manual or pin:
+            view = call(control, {**target, "action": "read"})
+            assert view["canSettle"] is manual and view["supportsExactControl"]
+        if pin:
+            call(control, {**target, "action": "settle"}, 409)
+        if manual:
+            stale = {**target, "runId": decision["runs"][0]}
+            assert not call(control, {**stale, "action": "read"})["canSettle"]
+            call(control, {**stale, "action": "settle"}, 409)
+            call(control, {**target, "environmentId": "elsewhere", "action": "settle"}, 403)
+            paused = [{**target, "environmentId": "elsewhere"}, target]
+            with host:
+                host.execute("INSERT OR REPLACE INTO settings VALUES('paused-agents',?)", (json.dumps(paused),))
+            assert call(control, {**target, "action": "settle"}) == {**target, "status": "confirmed"}
+            saved, = host.execute("SELECT value FROM settings WHERE key='paused-agents'").fetchone()
+            assert json.loads(saved) == paused[:1]
+            command, = db.execute("SELECT command_id FROM orchestration_events WHERE event_type='thread.settled'").fetchone()
+            assert command.startswith(f"tot-worker-settle:{worker}:{decision['runId']}:")
+        if not pin:
+            assert call(control, {**target, "action": "settle"}) == {**target, "status": "confirmed"}
+            call(control, {**target, "action": "resume"}, 403)
+            call("agent/stop", target, 409)
+        events = db.execute("""
+            SELECT e.event_type,c.command_type,c.status FROM orchestration_events e
+            JOIN orchestration_command_receipts c USING(command_id)
+            WHERE e.stream_id=? AND e.event_type IN ('thread.pinned','thread.settled')
+        """, (worker,)).fetchall()
+        state, = db.execute("SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?", (worker,)).fetchone()
+        state = json.loads(state)
+        assert not state.get("archivedAt") and not state.get("deletedAt")
+        if pin:
+            assert events == [("thread.pinned", "thread.pin", "accepted")]
+            assert state["pinnedAt"] and not state.get("settledAt")
+        else:
+            assert events == [("thread.settled", "thread.auto-settle", "accepted")]
+            assert state["settledAt"] and state["settledOverride"] == "settled"
         expected = ["review-worker"]
         if corrections:
             expected.extend(["review-revision-one", "review-revision-two"])
@@ -227,6 +297,14 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
             time.sleep(0.04)
         assert (workspace / "reported-run").read_text() == decision["runId"]
         assert (workspace / "deliveries").read_text().splitlines() == ["worker-report"]
+        current, = call("act-as")["projectBots"]
+        if pin:
+            assert not current["settledWorkers"]
+        else:
+            history, = current["settledWorkers"]
+            assert history["settled"] and history["threadId"] == worker and history["runId"] == decision["runId"]
+            transcript = call(f"agent?threadId={worker}&view=messages")
+            assert [m["runId"] for m in transcript["items"] if m.get("phase") == "final_answer"] == decision["runs"]
         isolated = root / ("project-tot-" + worker)
         assert (isolated / "isolated-active").exists() and not (isolated / "evidence.txt").exists()
         assert (isolated / "deliveries").read_text().splitlines() == expected
@@ -243,7 +321,7 @@ def check(origin, root, corrections, revoke, editable, delayed, stopped):
     print(f"Direct review passed with {revision} corrections (editable={editable}, delayed={delayed})")
 
 
-def run(corrections, revoke=False, editable=False, delayed=False, stopped=False):
+def run(corrections, revoke=False, editable=False, delayed=False, stopped=False, pin=False, quick=False, blocked=False):
     with tempfile.TemporaryDirectory(prefix="tot-project-review-") as directory:
         child = subprocess.Popen([Path(sys.argv[1]).resolve()], cwd=directory, text=True, stdout=subprocess.PIPE,
                                  env={"PATH": "/usr/bin:/bin", "HOME": directory,
@@ -251,7 +329,7 @@ def run(corrections, revoke=False, editable=False, delayed=False, stopped=False)
         try:
             url = child.stdout.readline().strip()
             assert url.startswith("http://127.0.0.1:")
-            check(url, Path(directory), corrections, revoke, editable, delayed, stopped)
+            check(url, Path(directory), corrections, revoke, editable, delayed, stopped, pin, quick, blocked)
         finally:
             child.terminate()
             child.wait(timeout=5)
@@ -259,6 +337,9 @@ def run(corrections, revoke=False, editable=False, delayed=False, stopped=False)
 
 if __name__ == "__main__":
     run(False)
+    run(False, pin=True)
+    run(False, quick=True)
+    run(False, blocked=True)
     run(True)
     run(True, revoke=True)
     run(True, editable=True)
