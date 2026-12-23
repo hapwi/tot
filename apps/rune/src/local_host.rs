@@ -2,6 +2,8 @@
 //!
 use crate::host_session::{HostSession, Operation, RelaunchTarget};
 use crate::supervisor;
+#[path = "native_host.rs"]
+mod native_host;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -314,8 +316,8 @@ fn host_installer(root: &Path) -> std::path::PathBuf {
 
 fn is_host_bundle(root: &Path) -> bool {
     root.is_absolute()
-        && root.join("bin/node").is_file()
-        && host_installer(root).is_file()
+        && (native_host::bundled(root)
+            || (root.join("bin/node").is_file() && host_installer(root).is_file()))
 }
 
 /// Installs or repairs this computer's host from the window's bundled host program files, as
@@ -386,6 +388,7 @@ pub(crate) fn prepare_quit(bundle: &Path, directory: &Path, instance: &str) -> R
 }
 
 pub(crate) fn run_installer(
+    owner: &supervisor::Supervisor,
     bundle: &Path,
     directory: &Path,
     diagnostic: &Path,
@@ -405,6 +408,15 @@ pub(crate) fn run_installer(
     ];
     if let Some(existing) = std::env::var_os("PATH") {
         path.extend(std::env::split_paths(&existing));
+    }
+    if native_host::bundled(bundle) {
+        if stable_return || directory != host_base()?.join("supervisor") {
+            return Err("Native setup requires a new host owned by this desktop.".into());
+        }
+        let path = std::env::join_paths(path.into_iter().filter(|p| p.is_absolute()))
+            .map_err(|_| "Invalid provider search path.")?;
+        return native_host::setup(owner, bundle, directory, &home, &path, 4317)
+            .map_err(|error| error.to_string().into());
     }
     let log = open_private(diagnostic)?;
     let mut command = Command::new(bundle.join("bin/node"));

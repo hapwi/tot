@@ -334,7 +334,7 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
                         diagnostic,
                         stable_return,
                     }) => {
-                        local_host::run_installer(&bundle, &directory, &diagnostic, stable_return)
+                        local_host::run_installer(&supervisor, &bundle, &directory, &diagnostic, stable_return)
                     }
                     Ok(Operation::PrepareQuit { bundle, instance }) => {
                         supervisor.prepare_native_quit(&instance).unwrap_or_else(|| {

@@ -290,6 +290,12 @@ pub fn main() -> u8 {
                 return 1u8
             }
             let packaged = std.sys.Env.var("TOT_HOST_RELEASE")==.Some("1")
+            let fresh = std.sys.Env.var("TOT_NATIVE_PREPARE")==.Some("1")
+            let pinned = std.sys.Env.var("TOT_NATIVE_INSTANCE")
+            let expected = std.sys.Env.var("TOT_NATIVE_ENVIRONMENT")
+            let bound = pinned.is_some() || expected.is_some()
+            if (fresh && bound) || (!packaged && (fresh || bound)) { return 1u8 }
+            let root = if fresh { std.sys.Fs.resolve(".")? } else { "" }
             let controlled = packaged && std.sys.Env.var("TOT_NATIVE_QUIT")==.Some("1")
             let leased = std.sys.Env.var("TOT_APP_SERVICE_LEASE")==.Some("1")
             let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
@@ -302,7 +308,7 @@ pub fn main() -> u8 {
                 executable = std.sys.Fs.resolve(executable)?
                 let provider = std.sys.Fs.stat(executable)?
                 if provider.kind!=.File || (provider.mode & 73u16)==0 ||
-                   !enter_host_state(std.sys.Env.var("TOT_DATA_DIR") ?? "")? {
+                   !enter_host_state(std.sys.Env.var("TOT_DATA_DIR") ?? "",fresh,bound)? {
                     std.sys.Stdio.eprintln("Check the provider executable and private native Tot data directory.")
                     return 1u8
                 }
@@ -317,10 +323,14 @@ pub fn main() -> u8 {
             defer { let _ = SQLite.close(db) }
             {
                 if archive == "1" { return import_photos(db)? }
-                initialize(db)?
                 let execution = SQLite.open(c"tot-dev.execution.sqlite")
                 if execution == 0 { return 1u8 }
                 defer { let _ = SQLite.close(execution) }
+                if bound && !bound_host(Tx { db },Tx { db: execution },pinned ?? "",expected ?? "")? {
+                    std.sys.Stdio.eprintln("The installed Tot host identity changed.")
+                    return 1u8
+                }
+                initialize(db)?
                 init_execution(execution)?
                 transaction(execution,true,|mut tx: Tx| -> () { terminal_init(tx)? })?
                 transaction(db, true, |mut tx: Tx| -> () { local_execution(tx, execution)? })?
@@ -335,6 +345,11 @@ pub fn main() -> u8 {
                 if executable != "" {
                     if !executable.starts_with("/") { fail DbError { code: 14 } }
                     environment = worker_environment(Tx { db },Tx { db: execution })?
+                    if fresh {
+                        let output = prepare_host(Tx { db },release,root,executable,requested,instance,environment)?
+                        std.sys.Stdio.write_out("$output\n")?
+                        return 0u8
+                    }
                     recover_local_starts(execution)?
                     let root = scalar(Tx { db: execution },"SELECT thread_id FROM tot_chat_origin WHERE environment_id=?",environment,"")?
                     if root != "" { sync_main_turn(execution,root)? }

@@ -49,7 +49,11 @@ impl Spec {
 fn spec(directory: &Path, unit: &str) -> Result<Spec, String> {
     let text = fs::read_to_string(directory.join(format!("{unit}.json")))
         .map_err(|_| format!("The Tot service {unit} is not installed."))?;
-    let spec: Spec = serde_json::from_str(&text).map_err(|_| "The Tot service spec is invalid.")?;
+    parse_spec(&text)
+}
+
+fn parse_spec(text: &str) -> Result<Spec, String> {
+    let spec: Spec = serde_json::from_str(text).map_err(|_| "The Tot service spec is invalid.")?;
     if spec.args.first().is_none_or(|arg| !arg.starts_with('/'))
         || !spec.cwd.starts_with('/')
         || !(spec.restart == "on-failure" || spec.restart == "no")
@@ -239,6 +243,26 @@ impl Supervisor {
             socket,
             _lock: lock,
         })
+    }
+
+    // Launch the prepared command without publishing a startable unit
+    // until its process proves the instance and both environment IDs.
+    pub fn start_native_setup(&self, text: &str) -> Result<u64, String> {
+        let unit = "tot-local.service";
+        let spec = parse_spec(text)?;
+        let generation = {
+            let mut state = self.inner.state.lock().unwrap();
+            if !spec.native_host(unit) || state.closed || !state.running.is_empty() {
+                return Err("The supervisor is unavailable for fresh host setup.".into());
+            }
+            next_generation(&mut state, unit)
+        };
+        launch(&self.inner, unit, spec, generation)?;
+        Ok(generation)
+    }
+
+    pub fn stop_native_setup(&self, generation: u64) {
+        stop_generation(&self.inner, "tot-local.service", Some(generation));
     }
 
     #[cfg(test)]
@@ -495,7 +519,14 @@ fn signal(pid: u32, name: &str) {
 }
 
 fn stop(inner: &Arc<Inner>, unit: &str) {
+    stop_generation(inner, unit, None);
+}
+
+fn stop_generation(inner: &Arc<Inner>, unit: &str, expected: Option<u64>) {
     let mut state = inner.state.lock().unwrap();
+    if expected.is_some() && state.generations.get(unit).copied() != expected {
+        return;
+    }
     next_generation(&mut state, unit);
     state.attempts.remove(unit);
     let Some(entry) = state.running.get_mut(unit) else {

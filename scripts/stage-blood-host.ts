@@ -82,6 +82,7 @@ try {
     product: "Tot",
     version,
     sourceCommit,
+    binarySha256: createHash("sha256").update(readFileSync(binary)).digest("hex"),
     sourceDigest: createHash("sha256").update(source).digest("hex"),
     platform,
     arch,

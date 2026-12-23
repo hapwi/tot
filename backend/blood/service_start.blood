@@ -7,10 +7,13 @@ extern service ServiceProcess {
     fn mask(mode: u32) -> u32 = "umask";
 }
 
-fn enter_host_state(path: str) -> bool needs { std.sys.Fs, ServiceProcess } fails { std.sys.IoError, std.os.Errno } {
+fn enter_host_state(path: str, fresh: bool, bound: bool) -> bool needs { std.sys.Fs, ServiceProcess } fails { std.sys.IoError, std.os.Errno } {
     if !path.starts_with("/") || path=="/" || path.contains("\0") { return false }
     let _ = ServiceProcess.mask(63u32)
-    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path,448u32)? }
+    if !std.sys.Fs.exists(path)? {
+        if bound { return false }
+        std.sys.Fs.create_dir_mode(path,448u32)?
+    }
     let info = std.sys.Fs.lstat(path)?
     if info.kind!=.Dir || (info.mode & 63u16)!=0 || info.file_id().is_none() { return false }
     let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
@@ -20,7 +23,8 @@ fn enter_host_state(path: str) -> bool needs { std.sys.Fs, ServiceProcess } fail
     // Never initialize an independent identity alongside a legacy store or
     // reconstruct one half of an existing pair from an empty database.
     let entries = std.sys.Fs.list(".")?
-    if entries.len()==0 { return true }
+    if entries.len()==0 { return !bound }
+    if fresh { return false }
     let host = false
     let execution = false
     for entry in entries {
@@ -32,4 +36,45 @@ fn enter_host_state(path: str) -> bool needs { std.sys.Fs, ServiceProcess } fail
         std.sys.Fs.lstat("tot-dev.execution.sqlite")?.len>0 &&
         std.sys.Fs.lstat("tot-dev.execution")?.kind==.Dir &&
         std.sys.Fs.lstat("tot-dev.execution/workspace")?.kind==.Dir
+}
+
+// A supervised installation is bound to both stores. Verify before migrations,
+// terminal recovery or opening intake. Never rebuild a missing installed store.
+fn bound_host(host: Tx, tx: Tx, instance: str, environment: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    instance!="" && environment!="" &&
+        stored_json(host,"pairing:instanceId")?.as_str()==.Some(instance.clone()) &&
+        worker_environment(host,tx)?==environment
+}
+
+// Prepare fresh state without opening an HTTP listener. The owner publishes
+// the receipt only after checking the supervised process against these IDs.
+fn prepare_host(host: Tx, release: str, root: str, executable: str, port: u16, instance: str, env: str) -> str
+    needs { SQLite, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Fs }
+    fails { DbError, std.json.Bad, std.sys.IoError, CodexError, std.Malformed } {
+    let workspace = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
+    let catalog = chat_catalog(host,executable,workspace,env)?
+    save_setting(host,"chat-catalog",catalog)?
+    let data = std.sys.Fs.resolve(".")?
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let supervisor = std.sys.Env.var("TOT_SUPERVISOR") ?? ""
+    if !home.starts_with("/") || !supervisor.starts_with("/") { fail DbError { code: 14 } }
+    let settings = std.json.object()
+    for key in ["XDG_CONFIG_HOME","XDG_DATA_HOME","SHELL"] {
+        if std.sys.Env.var(key) is .Some(value) {
+            if value.starts_with("/") { settings.push(key,.Str(value)) }
+        }
+    }
+    let extra = std.json.encode(std.json.ObjectBuilder.finish(move settings))
+    let unit = first(host,r#"SELECT json_object('args',json_array(?1||'/bin/tot-host'),'cwd',?1,
+        'restart','on-failure','restartSec',2,'environment',json_patch(json_object(
+        'HOME',?2,'PATH',?3,'TOT_HOST_RELEASE','1','TOT_PORT',?4,'TOT_DATA_DIR',?5,
+        'TOT_BLOOD_CODEX',?6,'TOT_SUPERVISOR',?7,'TOT_NATIVE_INSTANCE',?8,'TOT_NATIVE_ENVIRONMENT',?9),?10))"#,
+        [root.clone(),home,path.clone(),"$port",data.clone(),executable.clone(),supervisor,instance.clone(),env.clone(),extra],"")?
+    first(host,r#"SELECT json_object('unit',?1,'receipt',json_object('product','Tot','runtime','blood',
+        'version',?2->>'version','sourceCommit',?2->>'sourceCommit','root',?3,'unitSha256',?4,
+        'origin','http://127.0.0.1:'||?5,'port',CAST(?5 AS INTEGER),'dataDir',?6,'servicePath',?7,
+        'environment',json_object(),'instanceId',?8,'chatEnvironmentId',?9,'workerEnvironmentId',?9))"#,
+        [unit.clone(),release.clone(),root.clone(),digest(unit),"$port",data,path,instance.clone(),env.clone()],"")?
 }
