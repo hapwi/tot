@@ -164,11 +164,13 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
         assert !view_str.contains("Should Be Redacted")
         assert scalar(host, "SELECT ?->>'$.host.name'", view_str, "")? == "test-host"
         assert scalar(host, "SELECT ?->>'$.updateChecks'", view_str, "")? == "0"
-        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "2"
+        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "3"
         assert scalar(host, "SELECT ?->>'$.drivers[0]'", view_str, "")? == "claudeAgent"
         assert scalar(host, "SELECT ?->>'$.drivers[1]'", view_str, "")? == "codex"
+        assert scalar(host, "SELECT ?->>'$.drivers[2]'", view_str, "")? == "opencode"
         assert scalar(host, "SELECT ?->>'$.providers[0].instanceId'", view_str, "")? == "codex"
         assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view_str, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'$.providers[2].instanceId'", view_str, "")? == "opencode"
         assert scalar(host, "SELECT ?->>'$.providers[0].config.customModels'", view_str, "")? == "1"
         assert scalar(host, "SELECT ?->>'$.providers[0].config.environment[0]'", view_str, "")? == "API_SECRET"
         assert scalar(host, "SELECT ?->>'$.providers[0].inUse'", view_str, "")? == "0"
@@ -213,8 +215,8 @@ test "provider cold probe save and view path" {
         save_setting(host, "chat-t3-runtime", first(host, "SELECT json_object('environmentId','env-cold','workspace',?)", [ws.clone()], "{}")?)?
         let env = provider_env_id(host, exec_tx)?
         assert env == "env-cold"
-        let missing = collect_probe_specs(host, ProviderFallbacks { codex: "", claude: "" }, ws, true, "")?
-        assert missing.len() == 2
+        let missing = collect_probe_specs(host, ProviderFallbacks { codex: "", claude: "", opencode: "" }, ws, true, "")?
+        assert missing.len() == 3
         let now_iso = worker_now(host)?
         let snaps: Vec<(str, str)> = []
         for s in missing {
@@ -229,6 +231,9 @@ test "provider cold probe save and view path" {
         assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view, "")? == "claudeAgent"
         assert scalar(host, "SELECT ?->>'$.providers[1].installed'", view, "")? == "0"
         assert scalar(host, "SELECT ?->>'$.providers[1].status'", view, "")? == "error"
+        assert scalar(host, "SELECT ?->>'$.providers[2].instanceId'", view, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'$.providers[2].installed'", view, "")? == "0"
+        assert scalar(host, "SELECT ?->>'$.providers[2].status'", view, "")? == "error"
         let _ = std.json.decode<std.json.Value>(view)?
     }
 }

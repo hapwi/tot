@@ -1,0 +1,1784 @@
+namespace tot
+
+// Native Blood OpenCode execution transport for Orchestrator V2.
+// Speaks OpenCode 1.x HTTP+SSE (/session, /prompt_async, /event, /permission, /question, /mcp)
+// and OpenCode 2.x HTTP+SSE (/api/session, /api/event, /api/experimental/mcp) directly
+// over std.sys.Net with an ephemeral loopback HTTP MCP server for native Tot tools.
+// Zero Node host or SDK fallback.
+// Mirrors backend/packages/provider-opencode (MIT, backend/LICENSE).
+
+// Only advertise capabilities genuinely implemented by this native Blood transport.
+const OPENCODE_CAPABILITIES: str = r#"{
+    "sessions":{"supportsMultipleProviderThreadsPerSession":false,"supportsModelSwitchInSession":true,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
+    "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
+    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":false,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
+    "streaming":{"streamsAssistantText":true,"streamsReasoning":false,"streamsToolOutput":false,"streamsPlanText":false,"emitsMessageCompleted":true},
+    "tools":{"exposesToolItemIds":true,"emitsToolStarted":true,"emitsToolCompleted":true,"emitsToolOutput":true,"supportsMcpTools":true,"supportsDynamicToolCallbacks":false},
+    "approvals":{"supportsCommandApproval":true,"supportsFileReadApproval":true,"supportsFileChangeApproval":true,"supportsApplyPatchApproval":true,"approvalsHaveNativeRequestIds":true,"approvalCallbacksAreLiveOnly":true,"approvalsCanOriginateFromSubagents":false},
+    "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":true,"planDeltasHaveItemIds":false},
+    "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
+    "context":{"acceptsSystemContext":true,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":false,"canGenerateSummaries":false,"canConsumeHandoffSummaries":false,"supportsDeltaHandoff":false,"supportsFullThreadHandoff":false,"maxRecommendedHandoffChars":null},
+    "checkpointing":{"appCanCheckpointFilesystem":true,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
+    "identity":{"nativeThreadIds":"strong","nativeTurnIds":"weak","nativeItemIds":"strong","nativeRequestIds":"strong"},
+    "runtimePolicy":{"enforcement":"native"}
+}"#
+
+struct OpenCodePendingDecision {
+    native_id: str,
+    is_question: bool,
+    is_v2: bool,
+    is_file: bool,
+    file_path: str,
+    // For v1 questions: JSON array of question IDs in exact server order.
+    // For v2 forms: JSON array of {key, type} descriptors.
+    question_meta: str
+}
+
+linear struct OpenCodeMcpServer {
+    listener: Option<std.os.Fd>,
+    port: u16,
+    name: str,
+    auth_header: str,
+    active: bool
+}
+
+fn opencode_mcp_server_name(thread_id: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("t3-code-")
+    for b in std.bytes.of_str(thread_id) {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if ok { out.push_byte(b) } else { out.push_byte(95) }
+    }
+    let name = out.to_str() ?? "t3-code"
+    if name.len() <= 64 { return name }
+    let h = digest(thread_id)
+    let cut = if h.len() > 16 { h[0..16].clone() } else { h }
+    "t3-code-$cut"
+}
+
+fn opencode_v1_permission_rules(mode: str, interaction: str, project_lead: bool, read_only_worker: bool, mcp_name: str) -> str
+    fails { CodexError } {
+    if interaction != "default" && interaction != "plan" {
+        fail CodexError { reason: "unknown interaction mode" }
+    }
+    if project_lead {
+        if mcp_name != "" {
+            return "[{\"permission\":\"*\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"${mcp_name}_*\",\"pattern\":\"*\",\"action\":\"allow\"}]"
+        }
+        return r#"[{"permission":"*","pattern":"*","action":"deny"}]"#
+    }
+    let rules: Vec<str> = []
+    if read_only_worker {
+        rules.push(r#"{"permission":"*","pattern":"*","action":"deny"}"#)
+        for p in ["bash", "edit", "webfetch", "websearch", "codesearch", "external_directory", "doom_loop"] {
+            rules.push("{\"permission\":\"$p\",\"pattern\":\"*\",\"action\":\"deny\"}")
+        }
+        for p in ["question", "read", "glob", "grep", "lsp", "todowrite", "skill"] {
+            rules.push("{\"permission\":\"$p\",\"pattern\":\"*\",\"action\":\"allow\"}")
+        }
+        rules.push(r#"{"permission":"read","pattern":"*.env","action":"deny"}"#)
+        rules.push(r#"{"permission":"read","pattern":"*.env.*","action":"deny"}"#)
+        rules.push(r#"{"permission":"read","pattern":"*.env.example","action":"allow"}"#)
+        if mcp_name != "" {
+            rules.push(r#"{"permission":"t3-code-*","pattern":"*","action":"deny"}"#)
+            rules.push("{\"permission\":\"${mcp_name}_*\",\"pattern\":\"*\",\"action\":\"allow\"}")
+        }
+        return "[${std.text.join(rules, ",")}]"
+    }
+    if mode == "full-access" && interaction != "plan" {
+        rules.push(r#"{"permission":"*","pattern":"*","action":"allow"}"#)
+        rules.push(r#"{"permission":"external_directory","pattern":"*","action":"allow"}"#)
+        if mcp_name != "" {
+            rules.push(r#"{"permission":"t3-code-*","pattern":"*","action":"deny"}"#)
+            rules.push("{\"permission\":\"${mcp_name}_*\",\"pattern\":\"*\",\"action\":\"allow\"}")
+        }
+        return "[${std.text.join(rules, ",")}]"
+    }
+    if mode != "approval-required" && mode != "auto-accept-edits" && mode != "auto" && mode != "full-access" {
+        fail CodexError { reason: "unknown runtime policy" }
+    }
+    let edit_action = if interaction == "plan" { "deny" } else if mode == "auto-accept-edits" { "allow" } else { "ask" }
+    rules.push(r#"{"permission":"*","pattern":"*","action":"ask"}"#)
+    for p in ["question", "read", "glob", "grep", "lsp", "todowrite", "skill"] {
+        rules.push("{\"permission\":\"$p\",\"pattern\":\"*\",\"action\":\"allow\"}")
+    }
+    rules.push(r#"{"permission":"read","pattern":"*.env","action":"ask"}"#)
+    rules.push(r#"{"permission":"read","pattern":"*.env.*","action":"ask"}"#)
+    rules.push(r#"{"permission":"read","pattern":"*.env.example","action":"allow"}"#)
+    for p in ["bash", "webfetch", "websearch", "codesearch", "external_directory", "doom_loop"] {
+        rules.push("{\"permission\":\"$p\",\"pattern\":\"*\",\"action\":\"ask\"}")
+    }
+    rules.push("{\"permission\":\"edit\",\"pattern\":\"*\",\"action\":\"$edit_action\"}")
+    if mcp_name != "" {
+        rules.push(r#"{"permission":"t3-code-*","pattern":"*","action":"deny"}"#)
+        rules.push("{\"permission\":\"${mcp_name}_*\",\"pattern\":\"*\",\"action\":\"allow\"}")
+    }
+    "[${std.text.join(rules, ",")}]"
+}
+
+fn opencode_v2_permission_rules(mode: str, interaction: str, project_lead: bool, read_only_worker: bool, mcp_name: str) -> str
+    fails { CodexError } {
+    if interaction != "default" && interaction != "plan" {
+        fail CodexError { reason: "unknown interaction mode" }
+    }
+    if project_lead {
+        if mcp_name != "" {
+            return "[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"${mcp_name}_*\",\"resource\":\"*\",\"effect\":\"allow\"}]"
+        }
+        return r#"[{"action":"*","resource":"*","effect":"deny"}]"#
+    }
+    let rules: Vec<str> = []
+    if read_only_worker {
+        rules.push(r#"{"action":"shell","resource":"*","effect":"deny"}"#)
+        rules.push(r#"{"action":"edit","resource":"*","effect":"deny"}"#)
+        rules.push(r#"{"action":"external_directory","resource":"*","effect":"deny"}"#)
+    } else if mode == "full-access" {
+        rules.push(r#"{"action":"*","resource":"*","effect":"allow"}"#)
+    } else if mode == "approval-required" || mode == "auto-accept-edits" || mode == "auto" {
+        let edit_eff = if mode == "auto-accept-edits" { "allow" } else { "ask" }
+        rules.push(r#"{"action":"shell","resource":"*","effect":"ask"}"#)
+        rules.push("{\"action\":\"edit\",\"resource\":\"*\",\"effect\":\"$edit_eff\"}")
+        rules.push(r#"{"action":"external_directory","resource":"*","effect":"ask"}"#)
+    } else {
+        fail CodexError { reason: "unknown runtime policy" }
+    }
+    if interaction == "plan" {
+        rules.push(r#"{"action":"edit","resource":"*","effect":"deny"}"#)
+    }
+    if mcp_name != "" {
+        rules.push(r#"{"action":"t3-code-*","resource":"*","effect":"deny"}"#)
+        rules.push("{\"action\":\"${mcp_name}_*\",\"resource\":\"*\",\"effect\":\"allow\"}")
+    }
+    "[${std.text.join(rules, ",")}]"
+}
+
+priv fn opencode_start_mcp_server(thread_id: str) -> OpenCodeMcpServer
+    needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let port = std.sys.Net.local_port(listener)?
+    let token = opencode_generate_password()?
+    let name = opencode_mcp_server_name(thread_id)
+    OpenCodeMcpServer {
+        listener: .Some(listener),
+        port,
+        name,
+        auth_header: "Bearer $token",
+        active: true
+    }
+}
+
+priv fn opencode_close_mcp_server(move server: OpenCodeMcpServer) needs { std.sys.Net } {
+    let OpenCodeMcpServer { listener, .. } = server
+    match listener {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => ()
+    }
+}
+
+priv fn opencode_mcp_write_http(fd: std.os.Fd, status: u16, reason: str, body: str, deadline: u64)
+    needs { std.sys.Net, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let body_bytes = std.bytes.of_str(body)
+    out.push_str("HTTP/1.1 $status $reason\r\n")
+    out.push_str("Connection: close\r\n")
+    out.push_str("Cache-Control: no-store\r\n")
+    if body_bytes.len() > 0 {
+        out.push_str("Content-Type: application/json\r\n")
+    }
+    out.push_str("Content-Length: ${body_bytes.len()}\r\n\r\n")
+    out.push_bytes(body_bytes.view_of())
+    let _ = try { opencode_send_all(fd, out.view_of(), deadline)? } catch { _ => () }
+}
+
+priv fn opencode_mcp_handle_rpc(
+    db: u64,
+    plan: CodexStart,
+    started: Option<CodexStarted>,
+    mcp_name: str,
+    raw_body: str
+) -> (u16, str) needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let .Ok(msg) = try std.json.decode<std.json.Value>(raw_body) else {
+        return (400u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
+    }
+    if !msg.is_object() {
+        return (400u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}"#)
+    }
+    let method = attr(msg, "method")
+    let has_id = msg.get_view("id").is_some()
+    let rpc_id = if has_id { std.json.encode(msg.get("id") ?? std.json.Value.Null) } else { "null" }
+    if method == "notifications/initialized" || method.starts_with("notifications/") || !has_id {
+        return (202u16, "")
+    }
+    if method == "initialize" {
+        return (200u16, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"tot\",\"version\":\"0.1.0\"}}}")
+    }
+    let tx = Tx { db }
+    if method == "tools/list" {
+        let tools_json = if plan.thread.starts_with("tot-chat:") {
+            main_tools(tx)?
+        } else if plan.thread.starts_with("tot-project-bot:") {
+            project_tools(tx)?
+        } else if scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1" {
+            first(tx, "SELECT json_array(json(?))", [WORKER_TERMINAL_TOOL], "[]")?
+        } else { "[]" }
+        let normalized = scalar(tx, r#"SELECT coalesce(json_group_array(json_object(
+            'name', value->>'name',
+            'description', coalesce(value->>'description', ''),
+            'inputSchema', json(value->'inputSchema')
+        )), '[]') FROM json_each(?)"#, tools_json, "[]")?
+        return (200u16, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"result\":{\"tools\":$normalized}}")
+    }
+    if method == "tools/call" {
+        let .Some(st) = started else {
+            return (200u16, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"error\":{\"code\":-32000,\"message\":\"Turn is not active.\"}}")
+        }
+        let params = msg.get("params") ?? std.json.Value.Null
+        let raw_name = attr(params, "name")
+        let tool_name = std.text.strip_prefix(raw_name, "${mcp_name}_")
+            ?? std.text.strip_prefix(raw_name, "mcp__tot__")
+            ?? raw_name
+        let arguments = params.get("arguments") ?? std.json.decode<std.json.Value>("{}")?
+        let call_id = "opencode-mcp-${std.Uuid.v4() catch { std.os.Errno { .. } => std.Uuid.nil() }}"
+        let synth_frame_str = first(tx, r#"SELECT json_object('id', json(?1), 'params', json_object(
+            'tool', ?2, 'arguments', json(?3), 'threadId', ?4, 'turnId', ?5, 'namespace', '', 'callId', ?6))"#,
+            [rpc_id.clone(), tool_name, std.json.encode(arguments), st.native_thread.clone(),
+             st.native_turn.clone(), call_id], "")?
+        let synth_frame = std.json.decode<std.json.Value>(synth_frame_str)?
+        let tool_res_str = tool_response(db, plan, st, synth_frame)?
+        let tool_res = std.json.decode<std.json.Value>(tool_res_str)?
+        let res_inner = tool_res.get("result") ?? std.json.Value.Null
+        let ok = (res_inner.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
+        let text = scalar(tx, "SELECT coalesce(?->>'$.result.contentItems[0].text', '')", tool_res_str, "")?
+        let mcp_res = first(tx, r#"SELECT json_object(
+            'jsonrpc', '2.0', 'id', json(?1),
+            'result', json_object('content', json_array(json_object('type','text','text',?2)), 'isError', json(?3)))"#,
+            [rpc_id, text, std.json.encode(!ok)], "")?
+        return (200u16, mcp_res)
+    }
+    (200u16, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+}
+
+// Non-blocking accept and serve any waiting loopback HTTP MCP JSON-RPC requests.
+priv fn opencode_mcp_poll(
+    db: u64,
+    plan: CodexStart,
+    started: Option<CodexStarted>,
+    mcp: OpenCodeMcpServer
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } {
+    if !mcp.active { return }
+    let .Some(listen_fd) = mcp.listener else { return }
+    let handled: u64 = 0
+    while handled < 8 {
+        let .Ok(fd) = try std.sys.Net.accept_nonblocking(listen_fd) else { break }
+        handled += 1
+        defer std.sys.Net.close_quiet(move fd)
+        let conn_deadline = std.sys.Clock.now() + 2_000_000_000
+        let buf = std.bytes.Bytes.new()
+        let head_end: Option<u64> = .None
+        let method = ""
+        let path = ""
+        let auth = ""
+        let content_length: u64 = 0
+        let chunked = false
+        let bad = false
+        loop {
+            if head_end is .None {
+                if find_header_end(buf.view_of()) is .Some(end_idx) {
+                    let .Ok(head_str) = try std.text.from_utf8_slice(buf.view_of()[0..end_idx]) else { bad = true; break }
+                    let lines = head_str.split("\r\n")
+                    if lines.len() == 0 { bad = true; break }
+                    let req_parts = lines[0].split(" ")
+                    if req_parts.len() < 2 { bad = true; break }
+                    method = req_parts[0].clone()
+                    path = req_parts[1].clone()
+                    let li: u64 = 1
+                    while li < lines.len() {
+                        let line = lines[li]
+                        if (try line.find(":")) is .Ok(c) {
+                            let k = std.text.lower(line[0..c].trim())
+                            let v = line[c + 1..line.len()].trim()
+                            if k == "authorization" { auth = v }
+                            else if k == "content-length" {
+                                let cl_opt: Option<u64> = try std.num.parse_u64(v)
+                                if cl_opt is .Some(n) { content_length = n }
+                            } else if k == "transfer-encoding" && std.text.lower(v).contains("chunked") {
+                                chunked = true
+                            }
+                        }
+                        li += 1
+                    }
+                    head_end = .Some(end_idx + 4)
+                    if content_length > 2_097_152 { bad = true; break }
+                } else if buf.len() > 16384 { bad = true; break }
+            }
+            if head_end is .Some(body_start) {
+                let have = buf.len() - body_start
+                if !chunked && have >= content_length { break }
+                if chunked && decode_chunked_complete(buf.view_of()[body_start..buf.len()]).is_some() { break }
+                if have > 2_097_152 { bad = true; break }
+            }
+            if std.sys.Clock.now() >= conn_deadline { bad = true; break }
+            let n = try { std.sys.Net.recv_upto(fd, mut buf, 16384)? } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => {
+                    std.sys.Clock.sleep(std.time.millis(2))
+                    continue
+                },
+                _ => { bad = true; break }
+            }
+            if n == 0 { break }
+        }
+        if bad {
+            opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
+            continue
+        }
+        if auth != mcp.auth_header {
+            opencode_mcp_write_http(fd, 401u16, "Unauthorized", "", conn_deadline)
+            continue
+        }
+        if path != "/mcp" {
+            opencode_mcp_write_http(fd, 404u16, "Not Found", "", conn_deadline)
+            continue
+        }
+        if method == "DELETE" {
+            opencode_mcp_write_http(fd, 200u16, "OK", "{}", conn_deadline)
+            continue
+        }
+        if method != "POST" {
+            opencode_mcp_write_http(fd, 405u16, "Method Not Allowed", "", conn_deadline)
+            continue
+        }
+        let .Some(body_start) = head_end else {
+            opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
+            continue
+        }
+        let body_str = if chunked {
+            let .Some(dec) = decode_chunked_complete(buf.view_of()[body_start..buf.len()]) else {
+                opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
+                continue
+            }
+            std.text.from_utf8(dec) ?? ""
+        } else {
+            let end_pos = std.num.min(buf.len(), body_start + content_length)
+            std.text.from_utf8_slice(buf.view_of()[body_start..end_pos]) ?? ""
+        }
+        let reply = try {
+            opencode_mcp_handle_rpc(db, plan, started, mcp.name, body_str)?
+        } catch {
+            _ => (500u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal MCP error"}}"#)
+        }
+        let reason = if reply.0 == 202 { "Accepted" } else if reply.0 == 200 { "OK" } else if reply.0 == 400 { "Bad Request" } else { "Internal Server Error" }
+        opencode_mcp_write_http(fd, reply.0, reason, reply.1, conn_deadline)
+    }
+}
+
+// Perform an OpenCode HTTP request while also servicing any inbound loopback MCP
+// connections (preventing deadlock during mcp.add when OpenCode immediately probes the MCP URL).
+priv fn opencode_http_with_mcp(
+    db: u64,
+    plan: CodexStart,
+    started: Option<CodexStarted>,
+    mcp: OpenCodeMcpServer,
+    url: OpenCodeUrl,
+    method: str,
+    path_and_query: str,
+    auth_header: str,
+    directory: str,
+    body: str,
+    deadline: u64
+) -> OpenCodeHttpResponse needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { CodexError, std.sys.IoError, std.Malformed } {
+    let fd = opencode_connect_fd(url.addr, deadline)?
+    defer std.sys.Net.close_quiet(move fd)
+    let req = opencode_build_http_request(method, url, path_and_query, auth_header, directory, "application/json", body)
+    opencode_send_all(fd, req.view_of(), deadline)?
+    let buf = std.bytes.Bytes.new()
+    let head_end: Option<u64> = .None
+    let status: u16 = 0
+    let content_type = ""
+    let content_length: Option<u64> = .None
+    let chunked = false
+    loop {
+        opencode_mcp_poll(db, plan, started, mcp)
+        if head_end is .None {
+            if find_header_end(buf.view_of()) is .Some(end_idx) {
+                let .Ok(parsed) = parse_http_head(buf.view_of()[0..end_idx]) else {
+                    fail CodexError { reason: "invalid HTTP response" }
+                }
+                status = parsed.0
+                content_type = parsed.1
+                content_length = parsed.2
+                chunked = parsed.3
+                head_end = .Some(end_idx + 4)
+            } else if buf.len() > OPENCODE_HTTP_MAX_HEAD {
+                fail CodexError { reason: "HTTP headers too large" }
+            }
+        }
+        if head_end is .Some(body_start) {
+            let have = buf.len() - body_start
+            if status == 204 || status == 304 {
+                return OpenCodeHttpResponse { status, content_type, body: "" }
+            }
+            if content_length is .Some(cl) && have >= cl {
+                let body_str = std.text.from_utf8_slice(buf.view_of()[body_start..body_start + cl])?
+                return OpenCodeHttpResponse { status, content_type, body: body_str }
+            }
+            if chunked {
+                if decode_chunked_complete(buf.view_of()[body_start..buf.len()]) is .Some(decoded) {
+                    let body_str = std.text.from_utf8(decoded)?
+                    return OpenCodeHttpResponse { status, content_type, body: body_str }
+                }
+            }
+            if have > OPENCODE_HTTP_MAX_BODY {
+                fail CodexError { reason: "HTTP response body too large" }
+            }
+        }
+        let _ = time_left(deadline)?
+        let n = try { std.sys.Net.recv_upto(fd, mut buf, 65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            },
+            err => fail err
+        }
+        if n == 0 {
+            let .Some(body_start) = head_end else {
+                fail CodexError { reason: "unexpected EOF reading HTTP response" }
+            }
+            let body_slice = buf.view_of()[body_start..buf.len()]
+            let body_str = if chunked {
+                let .Some(decoded) = decode_chunked_complete(body_slice) else {
+                    fail CodexError { reason: "truncated chunked HTTP response" }
+                }
+                std.text.from_utf8(decoded)?
+            } else {
+                std.text.from_utf8_slice(body_slice)?
+            }
+            return OpenCodeHttpResponse { status, content_type, body: body_str }
+        }
+    }
+}
+
+priv fn opencode_image_ext(mime: str) -> str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => ""
+    }
+}
+
+// Materialize supported image & file attachments into OpenCode 1.x FilePartInput JSON array.
+priv fn opencode_v1_prompt_parts(tx: Tx, plan: CodexStart, prompt_text: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed, CodexError } {
+    let parts: Vec<str> = []
+    if prompt_text.trim() != "" {
+        parts.push(first(tx, "SELECT json_object('type','text','text',?1)", [prompt_text.clone()], "")?)
+    }
+    let rows = statement(tx, r#"SELECT id, meta->>'type', meta->>'name', meta->>'mimeType', data
+        FROM tot_photos WHERE thread_id=? AND message_id=? ORDER BY position"#,
+        [plan.thread.clone(), plan.message.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let root = ""
+    while next_row(rows)? {
+        let id = std.Uuid.parse(column(rows, 0)?)?.text()
+        let kind = column(rows, 1)?
+        let name = column(rows, 2)?
+        let mime = std.text.lower(column(rows, 3)?.trim())
+        if kind == "image" {
+            let ext = opencode_image_ext(mime)
+            if ext == "" { fail CodexError { reason: "Unsupported OpenCode image attachment type." } }
+            if root == "" {
+                let base = std.sys.Fs.resolve("tot-dev.execution")?
+                root = "$base/attachments"
+                private_dir(root)?
+            }
+            let raw_b64 = column(rows, 4)?
+            let bytes = std.enc.base64_decode_vec(std.bytes.of_str(raw_b64).view_of(), .Standard)?
+            if bytes.len() > 20_971_520 { continue }
+            let path = "$root/$id.$ext"
+            provider_file(path, bytes.view_of())?
+            let file_url = "file://$path"
+            parts.push(first(tx, "SELECT json_object('type','file','mime',?1,'filename',?2,'url',?3)",
+                [mime, name, file_url], "")?)
+        } else if kind == "file" && (mime == "text/plain" || mime == "application/pdf") {
+            let base = std.sys.Fs.resolve("tot-dev.execution")?
+            let path = "$base/attachments/$id.bin"
+            if (try std.sys.Fs.stat(path)) is .Ok(st) && st.len <= 20_971_520 {
+                parts.push(first(tx, "SELECT json_object('type','file','mime',?1,'filename',?2,'url',?3)",
+                    [mime, name, "file://$path"], "")?)
+            }
+        }
+    }
+    if parts.len() == 0 { fail CodexError { reason: "OpenCode turn requires text or a valid attachment." } }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn opencode_is_file_permission(perm: str) -> bool {
+    let p = std.text.lower(perm)
+    p == "edit" || p == "write" || p == "patch" || p == "apply_patch"
+}
+
+priv fn opencode_question_id(index: i64, header: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let prev_dash = false
+    for b in std.bytes.of_str(std.text.lower(header.trim())) {
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if ok {
+            out.push_byte(b)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push_byte(45)
+            prev_dash = true
+        }
+    }
+    let slug = out.to_str() ?? ""
+    if slug != "" { "question-$index-$slug" } else { "question-$index" }
+}
+
+// Convert OpenCode 1.x question.asked into Tot pending_questions JSON + ordered question IDs JSON.
+priv fn opencode_v1_questions(tx: Tx, req_props: std.json.Value) -> (str, str) needs { SQLite } fails { DbError } {
+    let raw = std.json.encode(req_props)
+    if scalar(tx, r#"SELECT 1 WHERE json_type(?1,'$.questions')='array'
+        AND json_array_length(?1,'$.questions') BETWEEN 1 AND 100"#, raw, "")? == "" {
+        return ("", "")
+    }
+    let rows = statement(tx, r#"SELECT key, coalesce(value->>'header',''), coalesce(value->>'question',''),
+        coalesce(value->>'multiple',0), coalesce(value->>'custom',1),
+        coalesce(value->'options','[]')
+        FROM json_each(?1,'$.questions') WHERE type='object'"#, [raw])?
+    defer { let _ = SQLite.finish(rows) }
+    let q_items: Vec<str> = []
+    let q_ids: Vec<str> = []
+    let idx: i64 = 0
+    while next_row(rows)? {
+        let header = column(rows, 1)?.trim()
+        let question = column(rows, 2)?.trim()
+        if question == "" { return ("", "") }
+        let multi = column(rows, 3)? == "1"
+        let custom = column(rows, 4)? != "0"
+        let opts_raw = column(rows, 5)?
+        let qid = opencode_question_id(idx, header)
+        let hdr = if header != "" { header } else { "Question ${idx + 1}" }
+        let opts = scalar(tx, r#"SELECT coalesce(json_group_array(json_object(
+            'label', coalesce(nullif(trim(o.value->>'label'),''), 'Option'),
+            'description', coalesce(o.value->>'description', '')
+        )), '[]') FROM json_each(?1) o WHERE o.type='object'"#, opts_raw, "[]")?
+        let item = first(tx, r#"SELECT json_object('id',?1,'header',?2,'question',?3,
+            'multiSelect',json(?4),'options',json(?5),'allowCustomAnswer',json(?6))"#,
+            [qid.clone(), hdr, question, std.json.encode(multi), opts, std.json.encode(custom)], "")?
+        q_items.push(item)
+        q_ids.push(std.json.encode(qid))
+        idx += 1
+    }
+    if q_items.len() == 0 { return ("", "") }
+    ("[${std.text.join(q_items, ",")}]", "[${std.text.join(q_ids, ",")}]")
+}
+
+// Convert OpenCode 2.x form.created into Tot pending_questions JSON + field metadata JSON.
+priv fn opencode_v2_form_questions(tx: Tx, form: std.json.Value) -> (str, str) needs { SQLite } fails { DbError } {
+    let raw = std.json.encode(form)
+    if scalar(tx, r#"SELECT 1 WHERE json_type(?1,'$.fields')='array'
+        AND json_array_length(?1,'$.fields') BETWEEN 1 AND 100"#, raw, "")? == "" {
+        return ("", "")
+    }
+    let rows = statement(tx, r#"SELECT coalesce(value->>'key',''), coalesce(value->>'type',''),
+        coalesce(value->>'title',''), coalesce(value->>'description',''),
+        coalesce(value->>'hidden',0), coalesce(json_array_length(value,'$.when'),0),
+        coalesce(value->>'custom',0), coalesce(value->'options','[]')
+        FROM json_each(?1,'$.fields') WHERE type='object'"#, [raw])?
+    defer { let _ = SQLite.finish(rows) }
+    let q_items: Vec<str> = []
+    let meta_items: Vec<str> = []
+    let idx: i64 = 0
+    while next_row(rows)? {
+        let fkey = column(rows, 0)?.trim()
+        let ftype = column(rows, 1)?
+        let ftitle = column(rows, 2)?.trim()
+        let fdesc = column(rows, 3)?.trim()
+        let hidden = column(rows, 4)? == "1"
+        let has_when = column(rows, 5)? != "0"
+        let custom = column(rows, 6)? == "1"
+        let opts_raw = column(rows, 7)?
+        if fkey == "" || hidden || has_when || (ftype != "string" && ftype != "multiselect") {
+            return ("", "")
+        }
+        let header = if ftitle != "" { ftitle } else { "Question ${idx + 1}" }
+        let question = if fdesc != "" { fdesc } else { header.clone() }
+        let opts = scalar(tx, r#"SELECT coalesce(json_group_array(json_object(
+            'label', coalesce(nullif(trim(o.value->>'label'),''), nullif(trim(o.value->>'value'),''), 'Option'),
+            'description', coalesce(nullif(trim(o.value->>'description'),''), nullif(trim(o.value->>'label'),''), '')
+        )), '[]') FROM json_each(?1) o WHERE o.type='object'"#, opts_raw, "[]")?
+        let has_opts = scalar(tx, "SELECT json_array_length(?)", opts, "0")? != "0"
+        let allow_custom = custom || !has_opts
+        let multi = ftype == "multiselect"
+        let item = first(tx, r#"SELECT json_object('id',?1,'header',?2,'question',?3,
+            'multiSelect',json(?4),'options',json(?5),'allowCustomAnswer',json(?6))"#,
+            [fkey.clone(), header, question, std.json.encode(multi), opts, std.json.encode(allow_custom)], "")?
+        q_items.push(item)
+        meta_items.push(first(tx, "SELECT json_object('key',?1,'type',?2)", [fkey, ftype], "")?)
+        idx += 1
+    }
+    if q_items.len() == 0 { return ("", "") }
+    ("[${std.text.join(q_items, ",")}]", "[${std.text.join(meta_items, ",")}]")
+}
+
+// Record a live OpenCode permission or question into tot_pending_inputs, enforcing
+// decision_authorized, delegated edit grants, symlink/worktree safety, and activity filter.
+priv fn opencode_receive_decision(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    native_id: str,
+    is_question: bool,
+    is_v2: bool,
+    perm_name: str,
+    patterns_json: str,
+    raw_obj: std.json.Value,
+    mut pending: Map<str, OpenCodePendingDecision>
+) -> bool needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    if native_id == "" || !valid_id(native_id) { return false }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    transaction(settings, false, |mut host: Tx| -> bool {
+        transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(host, tx, plan)? { return false }
+            if delegated_permission(plan, !is_question) &&
+               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
+                return false
+            }
+            let _ = active_provider_run(tx, plan, started)?
+            let rpc = std.json.encode(native_id)
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc.clone()], "")?)
+            let questions = "[]"
+            let qmeta = ""
+            let title = "Question"
+            let choices = "[]"
+            let is_file = false
+            let file_path = ""
+            if is_question {
+                let built = if is_v2 {
+                    opencode_v2_form_questions(tx, raw_obj)?
+                } else {
+                    opencode_v1_questions(tx, raw_obj)?
+                }
+                questions = built.0
+                qmeta = built.1
+                if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
+                title = scalar(tx, "SELECT ?->>'$[0].header'", questions, "")?
+            } else {
+                choices = r#"["accept","decline","cancel"]"#
+                is_file = opencode_is_file_permission(perm_name)
+                let first_pat = scalar(tx, "SELECT coalesce(?->>'$[0]','')", patterns_json, "")?
+                let pat_summary = scalar(tx, "SELECT coalesce((SELECT group_concat(value, ', ') FROM json_each(?)), '')", patterns_json, "")?
+                if is_file {
+                    file_path = first_pat.clone()
+                    if file_path.trim() == "" {
+                        let meta_obj = raw_obj.get("metadata") ?? std.json.Value.Null
+                        file_path = attr(meta_obj, "filepath")
+                        if file_path == "" { file_path = attr(meta_obj, "filePath") }
+                        if file_path == "" { file_path = attr(meta_obj, "path") }
+                    }
+                    if file_path.trim() == "" { return false }
+                    if !plan.thread.starts_with("tot-chat:") && !claude_worker_file_safe(plan.cwd, file_path) {
+                        return false
+                    }
+                    title = "Allow a file change in ${plan.cwd}\n$file_path"
+                } else if std.text.lower(perm_name) == "bash" || std.text.lower(perm_name) == "shell" {
+                    let cmd_text = pat_summary.clone()
+                    if cmd_text.trim() == "" {
+                        let meta_obj = raw_obj.get("metadata") ?? std.json.Value.Null
+                        cmd_text = attr(meta_obj, "command")
+                    }
+                    if cmd_text.trim() == "" { return false }
+                    title = "Run once in ${plan.cwd}\n$cmd_text"
+                } else {
+                    title = if pat_summary != "" {
+                        "Allow $perm_name in ${plan.cwd}\n$pat_summary"
+                    } else {
+                        "Allow $perm_name in ${plan.cwd}"
+                    }
+                }
+                if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+            }
+            let hash = digest(questions)
+            let kind = if is_question { "question" } else { "permission" }
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), native_id.clone(), hash, kind, title], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc, kind, native_id.clone(), hash, questions, title,
+                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted && !is_question {
+                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices])?
+            }
+            if inserted {
+                pending.insert(key, OpenCodePendingDecision {
+                    native_id: native_id.clone(),
+                    is_question,
+                    is_v2,
+                    is_file,
+                    file_path,
+                    question_meta: qmeta
+                })
+            }
+            inserted
+        })?
+    })?
+}
+
+// Take a user-answered decision from tot_pending_inputs, re-verify authorization and
+// symlink/worktree safety, and return (method, path_and_query, json_body) to send to OpenCode.
+priv fn take_opencode_decision(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    dir_q: str,
+    mut pending: Map<str, OpenCodePendingDecision>
+) -> Option<(str, str, str)> needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
+    let key = scalar(Tx { db }, "SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1", plan.run, "")?
+    if key == "" { return .None }
+    let permission = scalar(Tx { db }, "SELECT kind FROM tot_pending_inputs WHERE key=?", key, "")? == "permission"
+    if delegated_permission(plan, permission) && (plan.mode != "auto-accept-edits" || !verify_delegation(Tx { db }, plan)?) {
+        fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
+    }
+    let .Some(meta) = pending.lookup(key) else { return .None }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    let wire_opt: Option<(str, str, str)> = transaction(settings, false, |mut host: Tx| -> Option<(str, str, str)> {
+        transaction(db, true, |mut tx: Tx| -> Option<(str, str, str)> {
+            let _ = active_provider_run(tx, plan, started)?
+            if !decision_authorized(host, tx, plan)? { return .None }
+            if delegated_permission(plan, permission) &&
+               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
+                fail DbError { code: 19 }
+            }
+            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+                [key.clone(), if permission { "permission" } else { "question" }], "")?
+            if response == "" { return .None }
+            let req_id_enc = opencode_percent_encode(meta.native_id)
+            let sid_enc = opencode_percent_encode(started.native_thread)
+            let target = if permission {
+                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+                if choice == "accept" && !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                    if !claude_worker_file_safe(plan.cwd, meta.file_path) { fail DbError { code: 19 } }
+                }
+                let body = if choice == "accept" {
+                    r#"{"reply":"once"}"#
+                } else if choice == "decline" {
+                    r#"{"reply":"reject","message":"The user declined this request."}"#
+                } else {
+                    r#"{"reply":"reject"}"#
+                }
+                let path = if meta.is_v2 {
+                    "/api/session/$sid_enc/permission/$req_id_enc/reply"
+                } else {
+                    "/permission/$req_id_enc/reply?directory=$dir_q"
+                }
+                ("POST", path, body)
+            } else if meta.is_v2 {
+                let ans_obj = first(tx, r#"SELECT coalesce(json_group_object(m.value->>'key',
+                    CASE WHEN m.value->>'type'='multiselect'
+                      THEN json(coalesce(json_extract(?1, '$.answers."' || (m.value->>'key') || '".answers'), '[]'))
+                      ELSE coalesce((SELECT group_concat(a.value, ', ')
+                          FROM json_each(coalesce(json_extract(?1, '$.answers."' || (m.value->>'key') || '".answers'), '[]')) a), '')
+                    END), '{}') FROM json_each(?2) m"#, [response.clone(), meta.question_meta.clone()], "{}")?
+                let body = first(tx, "SELECT json_object('answers', json(?1))", [ans_obj], "{}")?
+                ("POST", "/api/session/$sid_enc/form/$req_id_enc/reply", body)
+            } else {
+                let ans_arr = first(tx, r#"SELECT coalesce(json_group_array(
+                    json(coalesce(json_extract(?1, '$.answers."' || q.value || '".answers'), '[]'))
+                ), '[]') FROM json_each(?2) q"#, [response.clone(), meta.question_meta.clone()], "[]")?
+                let body = first(tx, "SELECT json_object('answers', json(?1))", [ans_arr], "{}")?
+                ("POST", "/question/$req_id_enc/reply?directory=$dir_q", body)
+            }
+            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+            if updated != key { return .None }
+            .Some(target)
+        })?
+    })?
+    let .Some(wire) = wire_opt else { return .None }
+    let _ = pending.remove(key)
+    .Some(wire)
+}
+
+priv fn opencode_record_tool(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    call_id: str,
+    tool_name: str,
+    status: str,
+    input: std.json.Value,
+    output_text: str,
+    diff_text: str
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if call_id == "" { return }
+    let lower = std.text.lower(tool_name)
+    let is_cmd = lower.contains("bash") || lower.contains("shell")
+    let is_file = lower.contains("edit") || lower.contains("write") || lower.contains("patch")
+    if !is_cmd && !is_file { return }
+    let run = active_provider_run(tx, plan, started)?
+    let suffix = "provider:opencode:native-item:${provider_component(call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    let now = worker_now(tx)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let kind = if is_file { "file_change" } else { "command_execution" }
+    if previous == "{}" {
+        let fields = if is_cmd {
+            let cstr = attr(input, "command")
+            if cstr == "" { cstr = attr(input, "cmd") }
+            first(tx, "SELECT json_object('input', ?, 'output', NULL)", [cstr], "")?
+        } else {
+            let path = attr(input, "filePath")
+            if path == "" { path = attr(input, "path") }
+            if path == "" { path = attr(input, "file") }
+            let op = if lower.contains("write") { "add" } else { "update" }
+            first(tx, r#"SELECT json_object('fileName', ?1,
+                'changes', json_array(json_object('operation', ?2, 'path', ?1)),
+                'diffStr', ?3)"#, [path, op, diff_text.clone()], "")?
+        }
+        let record = native_item_node(tx, plan, run, suffix, started.provider_turn, call_id, "tool_call", status, now, now)?
+        let data = first(tx, r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
+            '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
+            '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
+            FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
+            [record.clone(), id.clone(), now.clone(), kind, fields], "")?
+        let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "opencode", now)?
+        let _ = emit_thread(tx, cmd, "turn-item.updated", data, plan.instance, "opencode", now)?
+        if is_cmd && status == "running" {
+            run_sql(tx, "INSERT OR IGNORE INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
+                [id, plan.thread.clone(), plan.run.clone()])?
+        }
+        return
+    }
+    let old = std.json.decode<std.json.Value>(previous)?
+    if attr(old, "threadId") != plan.thread || attr(old, "runId") != plan.run || attr(old, "status") != "running" { return }
+    if status == "running" { return }
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, call_id, "tool_call", status, attr(old, "startedAt"), now)?
+    let bounded = if output_text.len() > 65536 { "" } else { output_text.clone() }
+    let omitted = output_text.len() > 65536
+    let updated = if is_cmd {
+        first(tx, r#"SELECT json_patch(json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3),
+            json_object('output', nullif(?4,''), 'outputOmitted', CASE WHEN ?5='true' THEN json('true') END))"#,
+            [previous, status.clone(), now.clone(), bounded, "$omitted"], "")?
+    } else {
+        first(tx, r#"SELECT json_patch(json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3),
+            CASE WHEN ?4!='' THEN json_object('diffStr', ?4) ELSE '{}' END)"#,
+            [previous, status.clone(), now.clone(), diff_text.clone()], "")?
+    }
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "opencode", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", updated, plan.instance, "opencode", now)?
+    run_sql(tx, "DELETE FROM tot_codex_output WHERE item_id=?", [id])?
+}
+
+priv fn opencode_record_live_tokens(tx: Tx, plan: CodexStart, started: CodexStarted, tok_state: OpenCodeTokenState, max_tokens: Option<i64>)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_provider_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let token_usage = opencode_live_token_usage_json(tok_state, max_tokens, now)
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [started.provider_turn.clone(), plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, "opencode", now)?
+}
+
+priv fn opencode_lookup_context_window(instance_id: str, model_slug: str) -> Option<i64> needs { SQLite } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { return .None }
+    defer { let _ = SQLite.close(settings) }
+    let raw = try {
+        first(Tx { db: settings }, r#"SELECT coalesce(CAST(m.value->>'contextWindowTokens' AS TEXT),'')
+            FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
+            WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
+            [instance_id.clone(), model_slug.clone()], "")?
+    } catch { _ => "" }
+    if raw == "" { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(raw)
+    match parsed {
+        .Some(n) if n > 0 => .Some(n),
+        _ => .None
+    }
+}
+
+priv fn opencode_option_value(tx: Tx, options_json: str, id: str) -> str needs { SQLite } fails { DbError } {
+    first(tx, r#"SELECT coalesce(value->>'value','') FROM json_each(?1)
+        WHERE type='object' AND value->>'id'=?2 AND json_type(value,'$.value')='text' LIMIT 1"#,
+        [options_json.clone(), id.clone()], "")?
+}
+
+priv fn opencode_commit_assistant(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mid: str,
+    text: str,
+    phase: str,
+    method: str
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        assistant_item(t, plan, started, mid, text, phase, method)?
+    })?
+}
+
+priv fn opencode_commit_live_tokens(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    state: OpenCodeTokenState,
+    max_tokens: Option<i64>
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        opencode_record_live_tokens(t, plan, started, state, max_tokens)?
+    })?
+}
+
+priv fn opencode_commit_tool(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    call_id: str,
+    tool_name: str,
+    status: str,
+    input: std.json.Value,
+    output: str,
+    diff: str
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        opencode_record_tool(t, plan, started, call_id, tool_name, status, input, output, diff)?
+    })?
+}
+
+priv fn opencode_commit_settle(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    status: str,
+    usage_str: str
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        settle_codex(t, plan, started, status, usage_str)?
+    })?
+}
+
+priv fn opencode_stream_v1(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    handle: OpenCodeServerHandle,
+    dir_q: str,
+    mcp: OpenCodeMcpServer,
+    mut sse: OpenCodeSseStream,
+    max_tokens: Option<i64>,
+    admission_msg_id: str,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    let tx = Tx { db }
+    let sid = started.native_thread.clone()
+    let sid_enc = opencode_percent_encode(sid)
+    let next_poll = 0u64
+    let interrupt_sent = false
+    let tok_state = make_opencode_token_state()
+    let pending: Map<str, OpenCodePendingDecision> = Map.new()
+    let message_roles: Map<str, str> = Map.new()
+    let part_text: Map<str, str> = Map.new()
+    let part_msg: Map<str, str> = Map.new()
+    let observed_activity = false
+    loop {
+        let _ = time_left(deadline)?
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        let now = std.sys.Clock.now()
+        if now >= next_poll {
+            next_poll = now + 100_000_000
+            if !interrupt_sent && claim_interrupt(tx, plan, started)? {
+                interrupt_sent = true
+                let abort_res = try {
+                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
+                        "/session/$sid_enc/abort?directory=$dir_q", handle.auth_header, plan.cwd, "",
+                        std.sys.Clock.now() + 10_000_000_000)?
+                    r.status >= 200 && r.status < 300
+                } catch { _ => false }
+                finish_interrupt(tx, plan.thread, plan.run, if abort_res { "succeeded" } else { "failed" }, worker_now(tx)?)?
+            } else if !interrupt_sent {
+                if take_opencode_decision(db, plan, started, dir_q, mut pending)? is .Some(wire) {
+                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, wire.0,
+                        wire.1, handle.auth_header, plan.cwd, wire.2, std.sys.Clock.now() + 10_000_000_000)?
+                }
+            }
+        }
+        let ev_res: Result<Option<str>, CodexError> = try {
+            .Ok(opencode_sse_poll(mut sse)?)
+        } catch {
+            CodexError { reason } => .Err(CodexError { reason }),
+            other => fail other
+        }
+        let raw_opt = match ev_res {
+            .Ok(opt) => opt,
+            .Err(err) => {
+                if interrupt_sent && err.reason == "closed sse" {
+                    let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
+                    opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
+                    return "interrupted"
+                }
+                fail err
+            }
+        }
+        let .Some(payload) = raw_opt else {
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        let .Ok(ev) = try std.json.decode<std.json.Value>(payload) else { continue }
+        if !ev.is_object() { continue }
+        let kind = attr(ev, "type")
+        let props = ev.get("properties") ?? std.json.Value.Null
+        if !props.is_object() { continue }
+
+        if kind == "message.updated" {
+            let info = props.get("info") ?? std.json.Value.Null
+            let esid = attr(props, "sessionID")
+            if esid == "" { esid = attr(info, "sessionID") }
+            if esid != sid { continue }
+            let mid = attr(info, "id")
+            let role = attr(info, "role")
+            if mid != "" && role != "" { message_roles.insert(mid.clone(), role.clone()) }
+            if role == "user" && (mid == admission_msg_id || admission_msg_id == "") {
+                observed_activity = true
+            }
+            if role == "assistant" {
+                observed_activity = true
+                let time_obj = info.get("time") ?? std.json.Value.Null
+                if time_obj.is_object() && time_obj.get_view("completed").is_some() {
+                    // Finalize any accumulated text parts for this assistant message.
+                    let full_parts: Vec<str> = []
+                    for pk in part_msg.keys_view() {
+                        if part_msg.lookup(pk) == .Some(mid.clone()) {
+                            if part_text.lookup(pk) is .Some(t) && t != "" { full_parts.push(t) }
+                        }
+                    }
+                    let combined = std.text.join(full_parts, "")
+                    if combined != "" {
+                        opencode_commit_assistant(db, plan, started, mid, combined, "final_answer", "item/completed")?
+                    }
+                }
+            }
+            continue
+        }
+        if kind == "message.part.updated" {
+            let part = props.get("part") ?? std.json.Value.Null
+            if !part.is_object() || attr(part, "sessionID") != sid { continue }
+            observed_activity = true
+            let ptype = attr(part, "type")
+            let pid = attr(part, "id")
+            let mid = attr(part, "messageID")
+            if ptype == "text" {
+                if message_roles.lookup(mid) == .Some("user") { continue }
+                let txt = attr(part, "text")
+                let ptime = part.get("time") ?? std.json.Value.Null
+                let ended = ptime.is_object() && ptime.get_view("end").is_some()
+                if pid != "" {
+                    let prev = part_text.lookup(pid) ?? ""
+                    part_text.insert(pid.clone(), txt.clone())
+                    if mid != "" { part_msg.insert(pid.clone(), mid.clone()) }
+                    let target_mid = if mid != "" { mid } else { "msg-${plan.run}" }
+                    if txt != "" && txt != prev {
+                        let delta = std.text.strip_prefix(txt, prev) ?? ""
+                        if delta != "" {
+                            opencode_commit_assistant(db, plan, started, target_mid, delta, "", "delta")?
+                        } else {
+                            opencode_commit_assistant(db, plan, started, target_mid, txt, "", "update")?
+                        }
+                    }
+                    if ended && txt != "" {
+                        opencode_commit_assistant(db, plan, started, target_mid, txt, "final_answer", "item/completed")?
+                    }
+                }
+            } else if ptype == "step-finish" {
+                let tokens = part.get("tokens") ?? std.json.Value.Null
+                if opencode_record_step_tokens(mut tok_state, pid, tokens) {
+                    opencode_commit_live_tokens(db, plan, started, tok_state, max_tokens)?
+                }
+            } else if ptype == "tool" {
+                let call_id = attr(part, "callID")
+                let tname = attr(part, "tool")
+                if std.text.lower(tname) == "task" || std.text.lower(tname) == "subagent" {
+                    tok_state.has_subagents = true
+                }
+                let st_obj = part.get("state") ?? std.json.Value.Null
+                let st_raw = attr(st_obj, "status")
+                let mapped = match st_raw {
+                    "pending" | "running" => "running",
+                    "completed" => "completed",
+                    "error" => "failed",
+                    _ => ""
+                }
+                if mapped != "" {
+                    let inp = st_obj.get("input") ?? std.json.Value.Null
+                    let out_txt = if st_raw == "completed" { attr(st_obj, "output") } else if st_raw == "error" { attr(st_obj, "error") } else { "" }
+                    let meta = st_obj.get("metadata") ?? std.json.Value.Null
+                    let diff_txt = if meta.is_object() { attr(meta, "diff") } else { "" }
+                    opencode_commit_tool(db, plan, started, call_id, tname, mapped, inp, out_txt, diff_txt)?
+                }
+            }
+            continue
+        }
+        if kind == "message.part.delta" {
+            if attr(props, "sessionID") != sid || attr(props, "field") != "text" { continue }
+            observed_activity = true
+            let pid = attr(props, "partID")
+            let delta = attr(props, "delta")
+            if pid != "" && delta != "" {
+                let cur = part_text.lookup(pid) ?? ""
+                part_text.insert(pid.clone(), "$cur$delta")
+                let mid = part_msg.lookup(pid) ?? attr(props, "messageID")
+                if mid == "" { mid = "msg-${plan.run}" }
+                if message_roles.lookup(mid) != .Some("user") {
+                    opencode_commit_assistant(db, plan, started, mid, delta, "", "delta")?
+                }
+            }
+            continue
+        }
+        if kind == "permission.asked" {
+            if attr(props, "sessionID") != sid { continue }
+            observed_activity = true
+            let rid = attr(props, "id")
+            let perm = attr(props, "permission")
+            let pats = if (try props.get("patterns")) is .Ok(pv) { std.json.encode(pv) } else { "[]" }
+            let accepted = opencode_receive_decision(db, plan, started, rid, false, false, perm, pats, props, mut pending)?
+            if !accepted && rid != "" {
+                let r_enc = opencode_percent_encode(rid)
+                let _ = try {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
+                        "/permission/$r_enc/reply?directory=$dir_q", handle.auth_header, plan.cwd,
+                        r#"{"reply":"reject","message":"Tool execution is not permitted or invalid."}"#,
+                        std.sys.Clock.now() + 5_000_000_000)?
+                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+            }
+            continue
+        }
+        if kind == "question.asked" {
+            if attr(props, "sessionID") != sid { continue }
+            observed_activity = true
+            let rid = attr(props, "id")
+            let accepted = opencode_receive_decision(db, plan, started, rid, true, false, "", "[]", props, mut pending)?
+            if !accepted && rid != "" {
+                let r_enc = opencode_percent_encode(rid)
+                let _ = try {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
+                        "/question/$r_enc/reject?directory=$dir_q", handle.auth_header, plan.cwd, "",
+                        std.sys.Clock.now() + 5_000_000_000)?
+                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+            }
+            continue
+        }
+        if kind == "permission.replied" || kind == "question.replied" || kind == "question.rejected" {
+            let rid = attr(props, "requestID")
+            if rid != "" {
+                run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',questions='[]',title=''
+                    WHERE thread_id=? AND run_id=? AND rpc_id=? AND status IN ('pending','answering')"#,
+                    [plan.thread.clone(), plan.run.clone(), std.json.encode(rid)])?
+            }
+            continue
+        }
+        if kind == "session.status" {
+            if attr(props, "sessionID") != sid { continue }
+            let st_type = attr(props.get("status") ?? std.json.Value.Null, "type")
+            if st_type == "busy" || st_type == "retry" {
+                observed_activity = true
+                continue
+            }
+            if st_type == "idle" && (observed_activity || interrupt_sent) {
+                let final_status = if interrupt_sent { "interrupted" } else { "completed" }
+                let usage_str = opencode_turn_token_usage_json(tok_state, final_status)
+                opencode_commit_settle(db, plan, started, final_status, usage_str)?
+                return final_status
+            }
+            continue
+        }
+        if kind == "session.idle" {
+            if attr(props, "sessionID") != sid { continue }
+            if observed_activity || interrupt_sent {
+                let final_status = if interrupt_sent { "interrupted" } else { "completed" }
+                let usage_str = opencode_turn_token_usage_json(tok_state, final_status)
+                opencode_commit_settle(db, plan, started, final_status, usage_str)?
+                return final_status
+            }
+            continue
+        }
+        if kind == "session.error" {
+            let esid = attr(props, "sessionID")
+            if esid != "" && esid != sid { continue }
+            let err_obj = props.get("error") ?? std.json.Value.Null
+            let err_name = attr(err_obj, "name")
+            let is_aborted = interrupt_sent || err_name == "MessageAbortedError"
+            let final_status = if is_aborted { "interrupted" } else { "failed" }
+            let usage_str = opencode_turn_token_usage_json(tok_state, final_status)
+            opencode_commit_settle(db, plan, started, final_status, usage_str)?
+            return final_status
+        }
+    }
+}
+
+priv fn opencode_stream_v2(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    handle: OpenCodeServerHandle,
+    dir_q: str,
+    mcp: OpenCodeMcpServer,
+    mut sse: OpenCodeSseStream,
+    max_tokens: Option<i64>,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    let tx = Tx { db }
+    let sid = started.native_thread.clone()
+    let sid_enc = opencode_percent_encode(sid)
+    let next_poll = 0u64
+    let interrupt_sent = false
+    let tok_state = make_opencode_token_state()
+    let pending: Map<str, OpenCodePendingDecision> = Map.new()
+    let tool_names: Map<str, str> = Map.new()
+    let tool_inputs: Map<str, std.json.Value> = Map.new()
+    let text_acc: Map<str, str> = Map.new()
+    loop {
+        let _ = time_left(deadline)?
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        let now = std.sys.Clock.now()
+        if now >= next_poll {
+            next_poll = now + 100_000_000
+            if !interrupt_sent && claim_interrupt(tx, plan, started)? {
+                interrupt_sent = true
+                let abort_res = try {
+                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
+                        "/api/session/$sid_enc/interrupt", handle.auth_header, plan.cwd, "",
+                        std.sys.Clock.now() + 10_000_000_000)?
+                    r.status >= 200 && r.status < 300
+                } catch { _ => false }
+                finish_interrupt(tx, plan.thread, plan.run, if abort_res { "succeeded" } else { "failed" }, worker_now(tx)?)?
+            } else if !interrupt_sent {
+                if take_opencode_decision(db, plan, started, dir_q, mut pending)? is .Some(wire) {
+                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, wire.0,
+                        wire.1, handle.auth_header, plan.cwd, wire.2, std.sys.Clock.now() + 10_000_000_000)?
+                }
+            }
+        }
+        let ev_res: Result<Option<str>, CodexError> = try {
+            .Ok(opencode_sse_poll(mut sse)?)
+        } catch {
+            CodexError { reason } => .Err(CodexError { reason }),
+            other => fail other
+        }
+        let raw_opt = match ev_res {
+            .Ok(opt) => opt,
+            .Err(err) => {
+                if interrupt_sent && err.reason == "closed sse" {
+                    let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
+                    opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
+                    return "interrupted"
+                }
+                fail err
+            }
+        }
+        let .Some(payload) = raw_opt else {
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        let .Ok(ev) = try std.json.decode<std.json.Value>(payload) else { continue }
+        if !ev.is_object() { continue }
+        let kind = attr(ev, "type")
+        let data = ev.get("data") ?? std.json.Value.Null
+        if !data.is_object() { continue }
+        if attr(data, "sessionID") != sid { continue }
+
+        if kind == "session.text.delta" {
+            let mid = attr(data, "assistantMessageID")
+            if mid == "" { mid = "msg-${plan.run}" }
+            let delta = attr(data, "delta")
+            if delta != "" {
+                let prev = text_acc.lookup(mid) ?? ""
+                text_acc.insert(mid.clone(), "$prev$delta")
+                opencode_commit_assistant(db, plan, started, mid, delta, "", "delta")?
+            }
+            continue
+        }
+        if kind == "session.text.ended" {
+            let mid = attr(data, "assistantMessageID")
+            if mid == "" { mid = "msg-${plan.run}" }
+            let txt = attr(data, "text")
+            if txt == "" { txt = text_acc.lookup(mid) ?? "" }
+            if txt != "" {
+                text_acc.insert(mid.clone(), txt.clone())
+                opencode_commit_assistant(db, plan, started, mid, txt, "final_answer", "item/completed")?
+            }
+            continue
+        }
+        if kind == "session.tool.input.started" {
+            let tid = attr(data, "id")
+            let tname = attr(data, "name")
+            if tname == "subagent" { tok_state.has_subagents = true; continue }
+            if tname == "question" || tid == "" { continue }
+            tool_names.insert(tid.clone(), tname.clone())
+            let empty_in = std.json.decode<std.json.Value>("{}")?
+            tool_inputs.insert(tid.clone(), empty_in.clone())
+            opencode_commit_tool(db, plan, started, tid, tname, "running", empty_in, "", "")?
+            continue
+        }
+        if kind == "session.tool.called" {
+            let tid = attr(data, "id")
+            let tname = tool_names.lookup(tid) ?? attr(data, "name")
+            let inp = data.get("input") ?? std.json.Value.Null
+            if tid != "" && tname != "" {
+                tool_inputs.insert(tid.clone(), inp.clone())
+                opencode_commit_tool(db, plan, started, tid, tname, "running", inp, "", "")?
+            }
+            continue
+        }
+        if kind == "session.tool.success" {
+            let tid = attr(data, "id")
+            let tname = tool_names.remove(tid) ?? ""
+            let inp = tool_inputs.remove(tid) ?? std.json.Value.Null
+            if tid != "" && tname != "" {
+                let out_txt = extract_claude_tool_result_text(data.get("content") ?? std.json.Value.Null)
+                let meta = data.get("metadata") ?? std.json.Value.Null
+                let diff_txt = if meta.is_object() { attr(meta, "diff") } else { "" }
+                opencode_commit_tool(db, plan, started, tid, tname, "completed", inp, out_txt, diff_txt)?
+            }
+            continue
+        }
+        if kind == "session.tool.failed" {
+            let tid = attr(data, "id")
+            let tname = tool_names.remove(tid) ?? ""
+            let inp = tool_inputs.remove(tid) ?? std.json.Value.Null
+            if tid != "" && tname != "" {
+                let err_obj = data.get("error") ?? std.json.Value.Null
+                let st = if attr(err_obj, "type") == "aborted" { "interrupted" } else { "failed" }
+                let out_txt = attr(err_obj, "message")
+                opencode_commit_tool(db, plan, started, tid, tname, st, inp, out_txt, "")?
+            }
+            continue
+        }
+        if kind == "session.step.ended" || kind == "session.step.failed" {
+            let tokens = data.get("tokens") ?? std.json.Value.Null
+            let step_id = attr(data, "id")
+            if opencode_record_step_tokens(mut tok_state, step_id, tokens) {
+                opencode_commit_live_tokens(db, plan, started, tok_state, max_tokens)?
+            }
+            continue
+        }
+        if kind == "permission.asked" {
+            let rid = attr(data, "id")
+            let act = attr(data, "action")
+            let res_arr = if (try data.get("resources")) is .Ok(rv) { std.json.encode(rv) } else { "[]" }
+            let accepted = opencode_receive_decision(db, plan, started, rid, false, true, act, res_arr, data, mut pending)?
+            if !accepted && rid != "" {
+                let r_enc = opencode_percent_encode(rid)
+                let _ = try {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
+                        "/api/session/$sid_enc/permission/$r_enc/reply", handle.auth_header, plan.cwd,
+                        r#"{"reply":"reject","message":"Tool execution is not permitted or invalid."}"#,
+                        std.sys.Clock.now() + 5_000_000_000)?
+                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+            }
+            continue
+        }
+        if kind == "form.created" {
+            let form = data.get("form") ?? std.json.Value.Null
+            let fid = attr(form, "id")
+            let accepted = opencode_receive_decision(db, plan, started, fid, true, true, "", "[]", form, mut pending)?
+            if !accepted && fid != "" {
+                let f_enc = opencode_percent_encode(fid)
+                let _ = try {
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "DELETE",
+                        "/api/session/$sid_enc/form/$f_enc", handle.auth_header, plan.cwd, "",
+                        std.sys.Clock.now() + 5_000_000_000)?
+                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+            }
+            continue
+        }
+        if kind == "permission.replied" || kind == "form.replied" || kind == "form.cancelled" {
+            let rid = if kind == "permission.replied" { attr(data, "requestID") } else { attr(data, "id") }
+            if rid != "" {
+                run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',questions='[]',title=''
+                    WHERE thread_id=? AND run_id=? AND rpc_id=? AND status IN ('pending','answering')"#,
+                    [plan.thread.clone(), plan.run.clone(), std.json.encode(rid)])?
+            }
+            continue
+        }
+        if kind == "session.execution.succeeded" || kind == "session.execution.interrupted" || kind == "session.execution.failed" {
+            let final_status = if kind == "session.execution.interrupted" || (interrupt_sent && kind != "session.execution.failed") {
+                "interrupted"
+            } else if kind == "session.execution.succeeded" {
+                "completed"
+            } else {
+                "failed"
+            }
+            let usage_str = opencode_turn_token_usage_json(tok_state, final_status)
+            opencode_commit_settle(db, plan, started, final_status, usage_str)?
+            return final_status
+        }
+    }
+}
+
+priv fn opencode_run_session(
+    db: u64,
+    claim: EffectClaim,
+    plan: CodexStart,
+    handle: OpenCodeServerHandle,
+    direct: bool,
+    main: bool,
+    project_lead: bool,
+    mode: str,
+    read_only_worker: bool,
+    has_tot_tools: bool,
+    files: CodexFiles
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    let .Some(parsed_model) = parse_opencode_model_slug(plan.model) else {
+        fail CodexError { reason: "OpenCode model must use provider/model format." }
+    }
+    let variant = opencode_option_value(tx, plan.options, "variant")?
+    let agent = opencode_option_value(tx, plan.options, "agent")?
+    if agent == "" && plan.interaction == "plan" { agent = "plan" }
+    let dir_q = opencode_percent_encode(plan.cwd)
+    let is_v2 = handle.generation == "v2"
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+
+    // Host an ephemeral loopback HTTP MCP server for local OpenCode servers only.
+    let mcp = if has_tot_tools && !handle.external {
+        opencode_start_mcp_server(plan.thread)?
+    } else {
+        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    }
+    defer opencode_close_mcp_server(move mcp)
+
+    let mcp_registered = false
+    let mcp_name = if mcp.active { mcp.name.clone() } else { "" }
+    if mcp.active {
+        let mcp_url = "http://127.0.0.1:${mcp.port}/mcp"
+        let res = if is_v2 {
+            let body = first(tx, r#"SELECT json_object('config', json_object(
+                'type','remote','url',?1,'headers',json_object('Authorization',?2),'oauth',json('false')))"#,
+                [mcp_url, mcp.auth_header.clone()], "")?
+            let name_enc = opencode_percent_encode(mcp.name)
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "PUT",
+                "/api/experimental/mcp/$name_enc?directory=$dir_q", handle.auth_header, plan.cwd, body,
+                std.sys.Clock.now() + 15_000_000_000)?
+        } else {
+            let body = first(tx, r#"SELECT json_object('name',?1,'config', json_object(
+                'type','remote','url',?2,'headers',json_object('Authorization',?3),'oauth',json('false')))"#,
+                [mcp.name.clone(), mcp_url, mcp.auth_header.clone()], "")?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST",
+                "/mcp?directory=$dir_q", handle.auth_header, plan.cwd, body,
+                std.sys.Clock.now() + 15_000_000_000)?
+        }
+        if res.status >= 200 && res.status < 300 {
+            mcp_registered = true
+        }
+    }
+    defer {
+        if mcp_registered && is_v2 {
+            let name_enc = opencode_percent_encode(mcp_name)
+            let _ = try {
+                opencode_http_request(handle.url, "DELETE", "/api/experimental/mcp/$name_enc?directory=$dir_q",
+                    handle.auth_header, plan.cwd, "", std.sys.Clock.now() + 3_000_000_000)?
+            } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+        }
+    }
+
+    let rules_json = if is_v2 {
+        opencode_v2_permission_rules(mode, plan.interaction, project_lead, read_only_worker, if mcp_registered { mcp_name.clone() } else { "" })?
+    } else {
+        opencode_v1_permission_rules(mode, plan.interaction, project_lead, read_only_worker, if mcp_registered { mcp_name.clone() } else { "" })?
+    }
+
+    // Re-check startup cancellation before opening/resuming OpenCode session.
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+    if direct && authorized_codex_mode(db, claim, plan)? != mode {
+        fail CodexError { reason: "Chat access changed before thread open." }
+    }
+    if !direct && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker access changed before thread open." }
+    }
+
+    // Subscribe to the volatile SSE stream BEFORE creating/prompting the session.
+    let sse_path = if is_v2 { "/api/event" } else { "/event?directory=$dir_q" }
+    let sse = opencode_sse_open(handle.url, sse_path, handle.auth_header, plan.cwd, deadline)?
+    defer opencode_sse_close(move sse)
+
+    // Create or resume native OpenCode session.
+    let session_id = plan.native.clone()
+    let model_ref_v2 = if variant != "" {
+        first(tx, "SELECT json_object('providerID',?1,'id',?2,'variant',?3)", [parsed_model.0.clone(), parsed_model.1.clone(), variant.clone()], "")?
+    } else {
+        first(tx, "SELECT json_object('providerID',?1,'id',?2)", [parsed_model.0.clone(), parsed_model.1.clone()], "")?
+    }
+    if session_id == "" {
+        let create_res = if is_v2 {
+            let body = first(tx, r#"SELECT json_object(
+                'location', json_object('directory', ?1),
+                'model', json(?2),
+                'permissions', json(?3))"#, [plan.cwd.clone(), model_ref_v2.clone(), rules_json.clone()], "")?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST", "/api/session",
+                handle.auth_header, plan.cwd, body, deadline)?
+        } else {
+            let body = first(tx, "SELECT json_object('permission', json(?1))", [rules_json.clone()], "")?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST", "/session?directory=$dir_q",
+                handle.auth_header, plan.cwd, body, deadline)?
+        }
+        if create_res.status < 200 || create_res.status >= 300 {
+            fail CodexError { reason: "OpenCode session creation failed (HTTP ${create_res.status})." }
+        }
+        let created_val = std.json.decode<std.json.Value>(create_res.body)?
+        session_id = attr(created_val, "id")
+        if session_id == "" { fail CodexError { reason: "OpenCode session create returned no session ID." } }
+    } else {
+        let sid_enc = opencode_percent_encode(session_id)
+        let get_path = if is_v2 { "/api/session/$sid_enc" } else { "/session/$sid_enc?directory=$dir_q" }
+        let get_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "GET", get_path,
+            handle.auth_header, plan.cwd, "", deadline)?
+        if get_res.status < 200 || get_res.status >= 300 {
+            fail CodexError { reason: "OpenCode session resume failed (HTTP ${get_res.status})." }
+        }
+        let got_val = std.json.decode<std.json.Value>(get_res.body)?
+        if attr(got_val, "id") != session_id {
+            fail CodexError { reason: "native thread mismatch" }
+        }
+        let patch_body = if is_v2 {
+            first(tx, "SELECT json_object('permissions', json(?1))", [rules_json.clone()], "")?
+        } else {
+            first(tx, "SELECT json_object('permission', json(?1))", [rules_json.clone()], "")?
+        }
+        let patch_path = if is_v2 { "/api/session/$sid_enc" } else { "/session/$sid_enc?directory=$dir_q" }
+        let patch_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "PATCH", patch_path,
+            handle.auth_header, plan.cwd, patch_body, deadline)?
+        if patch_res.status < 200 || patch_res.status >= 300 {
+            fail CodexError { reason: "OpenCode session permission update failed." }
+        }
+        if is_v2 {
+            let target_agent = if plan.interaction == "plan" { "plan" } else { "build" }
+            let ag_body = first(tx, "SELECT json_object('agent', ?1)", [target_agent], "")?
+            let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST",
+                "/api/session/$sid_enc/agent", handle.auth_header, plan.cwd, ag_body, deadline)?
+            let mod_body = first(tx, "SELECT json_object('model', json(?1))", [model_ref_v2.clone()], "")?
+            let mod_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST",
+                "/api/session/$sid_enc/model", handle.auth_header, plan.cwd, mod_body, deadline)?
+            if mod_res.status < 200 || mod_res.status >= 300 {
+                fail CodexError { reason: "OpenCode model switch failed." }
+            }
+        }
+    }
+
+    let sys_prompt = if main {
+        "You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence."
+    } else { "" }
+
+    let sid_enc = opencode_percent_encode(session_id)
+    if is_v2 && sys_prompt != "" {
+        let inst_body = first(tx, "SELECT json_object('value', ?1)", [sys_prompt.clone()], "")?
+        let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "PUT",
+            "/api/experimental/session/$sid_enc/instructions/entries/t3-code",
+            handle.auth_header, plan.cwd, inst_body, deadline)?
+    }
+
+    let msg_id = "msg_tot_${provider_component(plan.run)}"
+    let prompt_body = if is_v2 {
+        first(tx, "SELECT json_object('id', ?1, 'text', ?2)", [msg_id.clone(), files.prompt.clone()], "")?
+    } else {
+        let parts_json = opencode_v1_prompt_parts(tx, plan, files.prompt)?
+        first(tx, r#"SELECT json_patch(json_object(
+            'messageID', ?1,
+            'model', json_object('providerID', ?2, 'modelID', ?3),
+            'parts', json(?4)
+        ), json_patch(
+            CASE WHEN ?5!='' THEN json_object('agent', ?5) ELSE '{}' END,
+            json_patch(
+                CASE WHEN ?6!='' THEN json_object('variant', ?6) ELSE '{}' END,
+                CASE WHEN ?7!='' THEN json_object('system', ?7) ELSE '{}' END
+            )
+        ))"#, [msg_id.clone(), parsed_model.0.clone(), parsed_model.1.clone(), parts_json, agent, variant, sys_prompt], "")?
+    }
+
+    // Re-check startup cancellation right before the durable delivery boundary commit.
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+    if direct {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        commit_direct_codex(settings, db, claim, plan, mode, session_id)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_id)?
+    }
+    let provider_turn_id = "provider-turn:provider:opencode:run:${provider_component(plan.run)}:attempt:1"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+    let started = CodexStarted {
+        native_thread: session_id.clone(),
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+
+    // Send prompt now that the running turn is durably committed.
+    let prompt_path = if is_v2 {
+        "/api/session/$sid_enc/prompt"
+    } else {
+        "/session/$sid_enc/prompt_async?directory=$dir_q"
+    }
+    let prompt_res = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
+        prompt_path, handle.auth_header, plan.cwd, prompt_body, deadline)?
+    if prompt_res.status < 200 || prompt_res.status >= 300 {
+        fail CodexError { reason: "OpenCode prompt submission failed (HTTP ${prompt_res.status})." }
+    }
+
+    let max_tokens = opencode_lookup_context_window(plan.instance, plan.model)
+    let stream_deadline = std.sys.Clock.now() + 3_600_000_000_000
+    if is_v2 {
+        let _ = opencode_stream_v2(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, stream_deadline)?
+    } else {
+        let _ = opencode_stream_v1(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, msg_id, stream_deadline)?
+    }
+}
+
+fn execute_opencode(
+    db: u64,
+    claim: EffectClaim,
+    plan: CodexStart,
+    fallbacks: ProviderFallbacks,
+    host_home: str,
+    path_env: str,
+    base_env: [(str, str)]
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    // Persona and voice roots still require the authenticated gateway.
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let main = plan.thread.starts_with("tot-chat:")
+    let project_lead = plan.thread.starts_with("tot-project-bot:")
+    let direct = main || project_lead
+    if direct { let _ = authorized_codex_mode(db, claim, plan)? }
+    else if !verify_delegation(tx, plan)? { fail CodexError { reason: "Project worker ownership changed." } }
+    if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+
+    let human = main && main_human_input(tx, plan.thread, plan.run)? == plan.message
+    let mode = if main && !human { "approval-required" } else { plan.mode.clone() }
+    if !direct && plan.mode == "auto-accept-edits" && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker edit access changed." }
+    }
+
+    let spec = {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+            fail CodexError { reason: "Provider instance is not configured." }
+        }
+        if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+        if s.server_url.trim() == "" && s.binary == "" {
+            fail CodexError { reason: "Provider executable is unavailable." }
+        }
+        s
+    }
+
+    let files = codex_files(tx, plan)?
+    if files.audio != "[]" { fail CodexError { reason: "model does not accept audio" } }
+    if parse_opencode_model_slug(plan.model).is_none() {
+        fail CodexError { reason: "OpenCode model must use provider/model format." }
+    }
+
+    let scope = first(tx, r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
+          AND sc.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(), plan.run.clone(), plan.cwd.clone()], "")?
+    if scope == "" { fail DbError { code: 19 } }
+    let ordinal = std.text.parse_i64(scalar(tx, "SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message' AND payload_json->>'inputIntent'='turn_start'", plan.run, "")?) ?? 0i64
+    if ordinal < 1 { fail DbError { code: 19 } }
+    let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+
+    let is_delegated = !direct && scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1"
+    let has_tot_tools = main || project_lead || is_delegated
+    let read_only_worker = (!direct && mode == "approval-required") || (main && !human)
+
+    let ext_url = spec.server_url.trim()
+    if ext_url != "" {
+        let .Ok(parsed_url) = parse_opencode_url(ext_url) else {
+            fail CodexError { reason: "Invalid OpenCode server URL." }
+        }
+        let auth_header = opencode_basic_auth(spec.server_password)
+        let .Ok(probed) = opencode_probe_http_server(parsed_url, auth_header, std.sys.Clock.now() + 10_000_000_000) else {
+            fail CodexError { reason: "Cannot connect to configured OpenCode server." }
+        }
+        if probed.generation == "v1" && compare_semver_versions(probed.version, OPENCODE_MIN_V1_VERSION) < 0 {
+            fail CodexError { reason: "OpenCode server version is too old." }
+        }
+        let handle = OpenCodeServerHandle {
+            url: parsed_url,
+            base_url: ext_url,
+            auth_header,
+            generation: probed.generation,
+            version: probed.version,
+            external: true
+        }
+        opencode_run_session(db, claim, plan, handle, direct, main, project_lead, mode, read_only_worker, has_tot_tools, files)?
+        return
+    }
+
+    // Local spawned server: check binary generation first, then isolate coordinator config.
+    let ver_env = opencode_build_env(spec.home_path, spec.env_json, host_home, base_env, "", false, "")?
+    let ver_res = run_opencode_version(spec.binary, plan.cwd, ver_env, std.sys.Clock.now() + 5_000_000_000)
+    let is_v2 = match ver_res {
+        .Ok(pair) if pair.0 == 0 => {
+            let v = parse_opencode_version(pair.1)
+            match classify_opencode_version(v) {
+                .Some(p) => {
+                    if p.generation == "v1" && compare_semver_versions(p.version, OPENCODE_MIN_V1_VERSION) < 0 {
+                        fail CodexError { reason: "OpenCode CLI version is too old." }
+                    }
+                    p.generation == "v2"
+                },
+                .None => fail CodexError { reason: "Could not determine OpenCode CLI version." }
+            }
+        },
+        _ => fail CodexError { reason: "Could not run OpenCode CLI version probe." }
+    }
+
+    let isolate_dir = if direct {
+        let base = std.sys.Fs.resolve("tot-dev.execution")?
+        let dir = "$base/opencode-coordinator"
+        private_dir(dir)?
+        dir
+    } else { "" }
+
+    let pair = opencode_spawn_local_server(spec, plan.cwd, host_home, base_env, is_v2, isolate_dir, std.sys.Clock.now() + 30_000_000_000)?
+    let child = pair.0
+    let handle = pair.1
+    defer std.sys.IoChild.abort(move child)
+    opencode_run_session(db, claim, plan, handle, direct, main, project_lead, mode, read_only_worker, has_tot_tools, files)?
+}

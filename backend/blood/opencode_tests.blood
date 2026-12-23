@@ -1,0 +1,353 @@
+namespace tot
+
+test "opencode version parsing, url validation, basic auth and slug helpers" {
+    assert parse_opencode_version("1.18.32") == "1.18.32"
+    assert parse_opencode_version("opencode v2.0.18-beta.1") == "2.0.18"
+    assert parse_opencode_version("no version") == ""
+
+    let .Some(v1) = classify_opencode_version("1.18.32") else { assert false; return }
+    assert v1.generation == "v1" && v1.version == "1.18.32"
+    let .Some(v2) = classify_opencode_version("2.0.18") else { assert false; return }
+    assert v2.generation == "v2" && v2.version == "2.0.18"
+    assert classify_opencode_version("0.9.1").is_none()
+    assert classify_opencode_version("bad").is_none()
+
+    // UTF-8 Basic auth matches Buffer.from("opencode:<pw>", "utf8").toString("base64")
+    assert opencode_basic_auth("") == ""
+    assert opencode_basic_auth("secret") == "Basic b3BlbmNvZGU6c2VjcmV0"
+    assert opencode_basic_auth("pässwörd") == "Basic b3BlbmNvZGU6cMOkc3N3w7ZyZA=="
+    assert opencode_basic_auth("pass€word") == "Basic b3BlbmNvZGU6cGFzc+KCrHdvcmQ="
+
+    let .Ok(u1) = parse_opencode_url("http://127.0.0.1:4096") else { assert false; return }
+    assert u1.host == "127.0.0.1" && u1.port == 4096 && u1.base_path == ""
+    let .Ok(u2) = parse_opencode_url("http://localhost:8080/prefix/") else { assert false; return }
+    assert u2.host == "localhost" && u2.port == 8080 && u2.base_path == "/prefix"
+    let .Ok(u3) = parse_opencode_url("http://[::1]:4097") else { assert false; return }
+    assert u3.host == "[::1]" && u3.port == 4097
+    assert parse_opencode_url("https://127.0.0.1:4096").is_err()
+    assert parse_opencode_url("http://user:pass@127.0.0.1:4096").is_err()
+    assert parse_opencode_url("http://127.0.0.1:0").is_err()
+    assert parse_opencode_url("http://127.0.0.1:4096?a=1").is_err()
+    assert parse_opencode_url("ftp://127.0.0.1:4096").is_err()
+
+    assert parse_opencode_server_url_from_output("booting...\nopencode server listening on http://127.0.0.1:41234\n") == "http://127.0.0.1:41234"
+    assert parse_opencode_server_url_from_output("nothing here") == ""
+
+    let .Some(s1) = parse_opencode_model_slug("anthropic/claude-sonnet-4-6") else { assert false; return }
+    assert s1.0 == "anthropic" && s1.1 == "claude-sonnet-4-6"
+    let .Some(s2) = parse_opencode_model_slug("openrouter/openai/gpt-5") else { assert false; return }
+    assert s2.0 == "openrouter" && s2.1 == "openai/gpt-5"
+    assert parse_opencode_model_slug("no-slash").is_none()
+    assert parse_opencode_model_slug("/missing-provider").is_none()
+    assert parse_opencode_model_slug("missing-model/").is_none()
+
+    assert opencode_title_case_slug("xhigh") == "Xhigh"
+    assert opencode_title_case_slug("extra-high") == "Extra High"
+    assert opencode_infer_default_variant("anthropic", ["low", "medium", "high"]) == "high"
+    assert opencode_infer_default_variant("openai", ["low", "medium", "high"]) == "medium"
+    assert opencode_infer_default_variant("custom", ["only"]) == "only"
+
+    let short_mcp = opencode_mcp_server_name("tot-chat:abc-123")
+    assert short_mcp == "t3-code-tot-chat_abc-123"
+    let long_mcp = opencode_mcp_server_name("tot-chat:this-is-a-very-long-thread-identifier-that-exceeds-sixty-four-characters-easily")
+    assert long_mcp.starts_with("t3-code-") && long_mcp.len() <= 64
+}
+
+test "opencode v1 and v2 model catalog flattening" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let v1_prov = r#"{
+            "connected": ["anthropic", "opencode"],
+            "all": [
+                {
+                    "id": "anthropic",
+                    "name": "Anthropic",
+                    "models": {
+                        "claude-sonnet-4-6": {
+                            "id": "claude-sonnet-4-6",
+                            "name": "Claude Sonnet 4.6",
+                            "limit": {"context": 200000, "input": 180000},
+                            "variants": {"low": {}, "high": {}, "max": {}}
+                        }
+                    }
+                },
+                {
+                    "id": "opencode",
+                    "name": "OpenCode",
+                    "models": {
+                        "zen-fast": {
+                            "id": "zen-fast",
+                            "name": "Zen Fast",
+                            "limit": {"context": 128000}
+                        }
+                    }
+                },
+                {
+                    "id": "disconnected",
+                    "name": "Offline",
+                    "models": {
+                        "hidden-1": {"id": "hidden-1", "name": "Hidden"}
+                    }
+                }
+            ]
+        }"#
+        let v1_agents = r#"[
+            {"name": "build", "mode": "primary", "hidden": false},
+            {"name": "plan", "mode": "all", "hidden": false},
+            {"name": "compaction", "mode": "primary", "hidden": true},
+            {"name": "sub", "mode": "subagent", "hidden": false}
+        ]"#
+        let v1_res = opencode_v1_flatten_models(tx, v1_prov, v1_agents)?
+        assert v1_res.1 == 2
+        assert scalar(tx, "SELECT json_array_length(?)", v1_res.0, "")? == "2"
+        assert scalar(tx, "SELECT ?->>'$[0].slug'", v1_res.0, "")? == "anthropic/claude-sonnet-4-6"
+        assert scalar(tx, "SELECT ?->>'$[0].subProvider'", v1_res.0, "")? == "Anthropic"
+        assert scalar(tx, "SELECT ?->>'$[0].contextWindowTokens'", v1_res.0, "")? == "180000"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].id'", v1_res.0, "")? == "variant"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].currentValue'", v1_res.0, "")? == "high"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[1].id'", v1_res.0, "")? == "agent"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[1].currentValue'", v1_res.0, "")? == "build"
+        assert scalar(tx, "SELECT json_array_length(?,'$[0].capabilities.optionDescriptors[1].options')", v1_res.0, "")? == "2"
+        // OpenCode subProvider omitted when identical to OpenCode display name
+        assert scalar(tx, "SELECT ?->>'$[1].slug'", v1_res.0, "")? == "opencode/zen-fast"
+        assert scalar(tx, "SELECT coalesce(json_type(?,'$[1].subProvider'),'null')", v1_res.0, "")? == "null"
+
+        let v2_models = r#"{"data":[
+            {"providerID":"zen","id":"step-5","name":"Step 5 Preview","limit":{"context":256000},"variants":[{"id":"medium"},{"id":"high"}]},
+            {"providerID":"opencode","id":"bare","name":"Alpha Bare","limit":{"input":100000},"variants":[]}
+        ]}"#
+        let v2_provs = r#"{"data":[{"id":"zen","name":"OpenCode Zen"},{"id":"opencode","name":"OpenCode"}]}"#
+        let v2_res = opencode_v2_flatten_models(tx, v2_models, v2_provs)?
+        assert v2_res.1 == 2
+        assert scalar(tx, "SELECT ?->>'$[0].slug'", v2_res.0, "")? == "opencode/bare"
+        assert scalar(tx, "SELECT coalesce(json_type(?,'$[0].subProvider'),'null')", v2_res.0, "")? == "null"
+        assert scalar(tx, "SELECT json_array_length(?,'$[0].capabilities.optionDescriptors')", v2_res.0, "")? == "0"
+        assert scalar(tx, "SELECT ?->>'$[1].slug'", v2_res.0, "")? == "zen/step-5"
+        assert scalar(tx, "SELECT ?->>'$[1].subProvider'", v2_res.0, "")? == "OpenCode Zen"
+        assert scalar(tx, "SELECT ?->>'$[1].contextWindowTokens'", v2_res.0, "")? == "256000"
+    }
+}
+
+test "opencode env isolation, launch flag sanitization and permission rules" {
+    let base: Vec<(str, str)> = [
+        ("HOME", "/home/alice"),
+        ("OPENCODE_SERVER_PASSWORD", "inherited-v1-pw"),
+        ("KEEP", "1")
+    ]
+    let custom = r#"[{"name":"EXTRA","value":"ok","sensitive":false},{"name":"SECRET","value":"","sensitive":true,"valueRedacted":true}]"#
+    let env_v2 = opencode_build_env("", custom, "/home/alice", base.view_of(), "fresh-v2-pw", true, "/tmp/iso")?
+    assert env_v2.contains("HOME=/home/alice")
+    assert env_v2.contains("KEEP=1")
+    assert env_v2.contains("EXTRA=ok")
+    assert !env_v2.contains("SECRET=")
+    assert !env_v2.contains("OPENCODE_SERVER_PASSWORD=inherited-v1-pw")
+    assert env_v2.contains("OPENCODE_PASSWORD=fresh-v2-pw")
+    assert env_v2.contains("OPENCODE_CONFIG_DIR=/tmp/iso")
+    assert env_v2.contains("XDG_CONFIG_HOME=/tmp/iso")
+    assert env_v2.contains("OPENCODE_DISABLE_PROJECT_CONFIG=1")
+    assert env_v2.contains("OPENCODE_DISABLE_CLAUDE_CODE=1")
+
+    let env_v1 = opencode_build_env("~/.oc-work", "[]", "/home/alice", base.view_of(), "", false, "")?
+    assert env_v1.contains("OPENCODE_CONFIG_DIR=/home/alice/.oc-work")
+    assert env_v1.contains("OPENCODE_CONFIG_CONTENT={}")
+
+    let cmd = opencode_serve_command("/usr/bin/opencode", "/tmp", 4567u16, "--port 9999 --hostname=0.0.0.0 --password secret --log-level debug", env_v1)
+    assert cmd.args.len() == 5
+    assert cmd.args[0] == "serve"
+    assert cmd.args[1] == "--hostname=127.0.0.1"
+    assert cmd.args[2] == "--port=4567"
+    assert cmd.args[3] == "--log-level"
+    assert cmd.args[4] == "debug"
+
+    let lead_v1 = opencode_v1_permission_rules("full-access", "default", true, false, "t3-code-proj")?
+    assert lead_v1.contains(r#""action":"deny""#) && lead_v1.contains(r#""permission":"t3-code-proj_*""#)
+    let ro_v1 = opencode_v1_permission_rules("approval-required", "default", false, true, "t3-code-w")?
+    assert ro_v1.contains(r#""permission":"bash","pattern":"*","action":"deny""#)
+    assert ro_v1.contains(r#""permission":"edit","pattern":"*","action":"deny""#)
+    let edit_v1 = opencode_v1_permission_rules("auto-accept-edits", "default", false, false, "")?
+    assert edit_v1.contains(r#""permission":"edit","pattern":"*","action":"allow""#)
+    assert edit_v1.contains(r#""permission":"bash","pattern":"*","action":"ask""#)
+    let full_v2 = opencode_v2_permission_rules("full-access", "default", false, false, "t3-code-main")?
+    assert full_v2.contains(r#""action":"*","resource":"*","effect":"allow""#)
+    assert full_v2.contains(r#""action":"t3-code-main_*","resource":"*","effect":"allow""#)
+}
+
+test "opencode token accounting and worker selection" {
+    provide { SQLite } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        let st = make_opencode_token_state()
+        let s1 = std.json.decode<std.json.Value>(r#"{"input":1000,"output":200,"reasoning":40,"cache":{"read":300,"write":100}}"#)?
+        let s2 = std.json.decode<std.json.Value>(r#"{"input":500,"output":150,"reasoning":10,"cache":{"read":200,"write":0}}"#)?
+        assert opencode_record_step_tokens(mut st, "step-1", s1)
+        // Duplicate step id ignored
+        assert !opencode_record_step_tokens(mut st, "step-1", s1)
+        assert opencode_record_step_tokens(mut st, "step-2", s2)
+        st.has_subagents = true
+
+        let live = opencode_live_token_usage_json(st, .Some(200000), "2026-12-23T00:00:00.000Z")
+        assert scalar(host, "SELECT ?->>'usedTokens'", live, "")? == "850"
+        assert scalar(host, "SELECT ?->>'maxTokens'", live, "")? == "200000"
+        assert scalar(host, "SELECT ?->>'inputTokens'", live, "")? == "700"
+        assert scalar(host, "SELECT ?->>'cachedInputTokens'", live, "")? == "200"
+        assert scalar(host, "SELECT ?->>'outputTokens'", live, "")? == "150"
+        assert scalar(host, "SELECT ?->>'reasoningOutputTokens'", live, "")? == "10"
+
+        let term = opencode_turn_token_usage_json(st, "completed")
+        assert scalar(host, "SELECT ?->>'usageStatus'", term, "")? == "complete"
+        assert scalar(host, "SELECT ?->>'inputTokens'", term, "")? == "2100"
+        assert scalar(host, "SELECT ?->>'cachedInputTokens'", term, "")? == "500"
+        assert scalar(host, "SELECT ?->>'cacheCreationTokens'", term, "")? == "100"
+        assert scalar(host, "SELECT ?->>'outputTokens'", term, "")? == "400"
+        assert scalar(host, "SELECT ?->>'reasoningTokens'", term, "")? == "50"
+        assert scalar(host, "SELECT ?->>'hasSubagents'", term, "")? == "1"
+
+        // Worker selection with ready OpenCode catalog
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env-oc"}"#)?
+        save_setting(host, "chat-catalog", r#"{
+            "environmentId": "env-oc",
+            "providers": [
+                {
+                    "instanceId": "codex",
+                    "driver": "codex",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [{"slug": "gpt-5.4", "name": "GPT-5.4", "isDefault": true, "capabilities": {"optionDescriptors": []}}]
+                },
+                {
+                    "instanceId": "opencode",
+                    "driver": "opencode",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [{
+                        "slug": "anthropic/claude-sonnet-4-6",
+                        "name": "Claude Sonnet 4.6",
+                        "isDefault": true,
+                        "capabilities": {
+                            "optionDescriptors": [
+                                {"id": "variant", "type": "select", "options": [{"id": "low"}, {"id": "high", "isDefault": true}]},
+                                {"id": "agent", "type": "select", "options": [{"id": "build", "isDefault": true}, {"id": "plan"}]}
+                            ]
+                        }
+                    }]
+                }
+            ]
+        }"#)?
+        let pick = worker_selection(host, "env-oc", "p1", "", "Use opencode to check this repo")?
+        assert scalar(host, "SELECT ?->>'instanceId'", pick, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'model'", pick, "")? == "anthropic/claude-sonnet-4-6"
+
+        let target_pick = worker_selection(host, "env-oc", "p1",
+            r#"{"providerInstanceId":"opencode","model":"anthropic/claude-sonnet-4-6","options":{"variant":"high","agent":"plan"}}"#,
+            "Check tests")?
+        assert scalar(host, "SELECT ?->>'instanceId'", target_pick, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'$.options[0].value'", target_pick, "")? == "high"
+        assert scalar(host, "SELECT ?->>'$.options[1].value'", target_pick, "")? == "plan"
+
+        // Unsupported drivers remain refused
+        assert worker_selection(host, "env-oc", "p1", "", "Use cursor to edit this")? == ""
+        assert worker_selection(host, "env-oc", "p1", "", "Use grok to check this")? == ""
+    }
+}
+
+test "opencode offline probe against local v1 and v2 fixture servers" {
+    provide { SQLite, std.sys.Host } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        let dir = std.r#test.TempDir.with_prefix("tot-opencode-probe-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+
+        let py = "$root/fake_oc_v2_srv.py"
+        std.sys.write_text(py, """
+import base64, http.server, json, sys
+pw = sys.argv[1]
+expected = "Basic " + base64.b64encode(("opencode:" + pw).encode("utf-8")).decode("ascii")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.headers.get("Authorization") != expected:
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"_tag":"UnauthorizedError"}')
+            return
+        path = self.path.split("?", 1)[0]
+        if path == "/api/info":
+            body = json.dumps({"version": "2.0.18", "pid": 4242}).encode()
+        elif path == "/api/model":
+            body = json.dumps({"data": [{"providerID": "zen", "id": "step-5", "name": "Step 5", "limit": {"context": 128000}, "variants": [{"id": "high"}]}]}).encode()
+        elif path == "/api/provider":
+            body = json.dumps({"data": [{"id": "zen", "name": "OpenCode Zen"}]}).encode()
+        else:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<!doctype html>")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(f"http://127.0.0.1:{srv.server_port}", flush=True)
+srv.serve_forever()
+""")?
+
+        let cmd = std.sys.command("/usr/bin/python3")
+        std.sys.arg(mut cmd, py)
+        std.sys.arg(mut cmd, "päss€word")
+        let opts = std.sys.SpawnOptions.piped()
+        opts.stderr = .Null
+        let child = std.sys.spawn_io(cmd, opts)?
+        defer std.sys.IoChild.abort(move child)
+        let out = std.bytes.Bytes.new()
+        let url_str = ""
+        let deadline = std.sys.Clock.now() + 5_000_000_000
+        while std.sys.Clock.now() < deadline {
+            let n = try { child.read_stdout_within(mut out, 250_000_000)? } catch { std.sys.IoError { .. } => 0u64 }
+            let s = (out.to_str() ?? "").trim()
+            if s.starts_with("http://127.0.0.1:") { url_str = s; break }
+            if n == 0 { std.sys.Clock.sleep(std.time.millis(20)) }
+        }
+        assert url_str.starts_with("http://127.0.0.1:")
+
+        // Wrong password returns 401 auth error and never leaks password
+        let bad_spec = ProviderLaunchSpec {
+            driver: "opencode", instance_id: "opencode-ext", display_name: "OpenCode Ext",
+            binary: "", home_path: "", launch_args: "", env_json: "[]", enabled: true,
+            configured_binary: "", server_url: url_str.clone(), server_password: "wrong-secret-password"
+        }
+        let bad_snap = probe_opencode_instance(host, bad_spec, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", bad_snap, "")? == "error"
+        assert !bad_snap.contains("wrong-secret-password")
+
+        // Correct UTF-8 password succeeds and flattens v2 catalog
+        let ok_spec = ProviderLaunchSpec {
+            driver: "opencode", instance_id: "opencode-ext", display_name: "OpenCode Ext",
+            binary: "", home_path: "", launch_args: "", env_json: "[]", enabled: true,
+            configured_binary: "", server_url: url_str.clone(), server_password: "päss€word"
+        }
+        let ok_snap = probe_opencode_instance(host, ok_spec, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", ok_snap, "")? == "ready"
+        assert scalar(host, "SELECT ?->>'version'", ok_snap, "")? == "2.0.18"
+        assert scalar(host, "SELECT ?->>'generation'", ok_snap, "")? == "v2"
+        assert scalar(host, "SELECT ?->>'auth'", ok_snap, "")? == "authenticated"
+        assert scalar(host, "SELECT ?->>'$.models[0].slug'", ok_snap, "")? == "zen/step-5"
+        assert scalar(host, "SELECT ?->>'$.models[0].subProvider'", ok_snap, "")? == "OpenCode Zen"
+        assert !ok_snap.contains("päss€word")
+    }
+}

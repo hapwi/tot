@@ -2,7 +2,7 @@ namespace tot
 
 // Check both when saving a preference and when accepting new work. Already
 // accepted runs keep their own selection across catalog and preference changes.
-// Supports both Codex and Claude Agent model option descriptors (select and boolean).
+// Supports Codex, Claude Agent, and OpenCode model option descriptors (select and boolean).
 fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } fails { DbError } {
     first(host,r#"WITH wanted AS (
         SELECT ?1->>'providerId' provider, ?1->>'modelId' model,
@@ -13,7 +13,7 @@ fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } f
                wanted.opts AS opts
         FROM wanted, settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
         WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?2
-          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
+          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE '' END) IN ('codex','claudeAgent','opencode')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
           AND p.value->>'instanceId'=wanted.provider AND m.value->>'slug'=wanted.model
           AND coalesce(json_type(?1,'$.options'),'object')='object'
@@ -92,19 +92,21 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
     let env = connected_environment(host)?
     let providers = scalar(host,r#"SELECT coalesce(json_group_array(json_object(
         'providerInstanceId',p.value->>'instanceId',
-        'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE 'codex' END),
+        'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE 'codex' END),
         'displayName',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
         'canRunChildTask',json('true'),'models',json(models_json))),'[]')
         FROM (
             SELECT p.key AS ord, p.value, (
-                SELECT json_group_array(json_object('id',m.value->>'slug','label',m.value->>'name',
+                SELECT json_group_array(json_patch(json_object('id',m.value->>'slug','label',m.value->>'name',
                     'supportsAudioInput',json(coalesce(m.value->'supportsAudioInput','false')),
-                    'options',json(coalesce(m.value->'$.capabilities.optionDescriptors','[]'))))
+                    'options',json(coalesce(m.value->'$.capabilities.optionDescriptors','[]'))),
+                    CASE WHEN length(coalesce(m.value->>'subProvider',''))>0
+                      THEN json_object('subProvider', m.value->>'subProvider') ELSE '{}' END))
                 FROM json_each(p.value,'$.models') m
             ) AS models_json
             FROM settings s, json_each(s.value,'$.providers') p
             WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?
-              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE '' END) IN ('codex','claudeAgent','opencode')
               AND coalesce(p.value->>'enabled',1)=1
               AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0
             ORDER BY ord

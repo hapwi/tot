@@ -2,7 +2,7 @@ namespace tot
 
 // Native Blood provider inventory, checks, and durable configuration.
 // Mirrors ProviderMaintenance (src/provider-maintenance.ts) and the V2
-// ProviderInstanceRegistry contracts for locally supported drivers (codex, claudeAgent).
+// ProviderInstanceRegistry contracts for locally supported drivers (codex, claudeAgent, opencode).
 // Unknown drivers preserved in stored config remain unavailable without data loss.
 
 const AUTOMATIC_PROVIDER_CHECK_MS: i64 = 21600000
@@ -10,7 +10,8 @@ const MANUAL_PROVIDER_CHECK_MS: i64 = 30000
 
 struct ProviderFallbacks {
     codex: str,
-    claude: str
+    claude: str,
+    opencode: str = ""
 }
 
 struct ProviderLaunchSpec {
@@ -22,11 +23,13 @@ struct ProviderLaunchSpec {
     launch_args: str,
     env_json: str,
     enabled: bool,
-    configured_binary: str
+    configured_binary: str,
+    server_url: str = "",
+    server_password: str = ""
 }
 
 fn provider_driver_supported(driver: str) -> bool {
-    driver == "codex" || driver == "claudeAgent"
+    driver == "codex" || driver == "claudeAgent" || driver == "opencode"
 }
 
 // Port of backend/packages/shared/src/cliArgs.ts tokenizeCliArgs.
@@ -250,9 +253,9 @@ fn codex_launch_command(binary: str, cwd: str, home_path: str, launch_args: str,
     codex_launch_command_with_env(binary, cwd, home_path, launch_args, env_json, host_home, base_vars.view_of())?
 }
 
-// Always guarantee built-in "codex" and "claudeAgent" are present in the logical
-// registry view while preserving any user-added instances, customModels, environment
-// entries, unknown config fields, and unknown-driver entries verbatim.
+// Always guarantee built-in "codex", "claudeAgent", and "opencode" are present
+// in the logical registry view while preserving any user-added instances,
+// customModels, environment entries, unknown config fields, and unknown-driver entries verbatim.
 fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
     let raw = setting(host, "provider-registry", "{}")?
     first(host, r#"WITH base AS (
@@ -265,17 +268,22 @@ fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
               THEN json_set(doc->'providerInstances', '$.codex', json('{"driver":"codex","enabled":true,"config":{}}'))
             ELSE '{"codex":{"driver":"codex","enabled":true,"config":{}}}'
         END AS insts FROM base
-    ), with_builtins AS (
+    ), with_claude AS (
         SELECT doc, CASE
             WHEN json_type(insts,'$.claudeAgent')='object' THEN insts
             ELSE json_set(insts, '$.claudeAgent', json('{"driver":"claudeAgent","enabled":true,"config":{}}'))
         END AS insts FROM with_codex
+    ), with_builtins AS (
+        SELECT doc, CASE
+            WHEN json_type(insts,'$.opencode')='object' THEN insts
+            ELSE json_set(insts, '$.opencode', json('{"driver":"opencode","enabled":true,"config":{}}'))
+        END AS insts FROM with_claude
     )
     SELECT json_object(
         'enableProviderUpdateChecks', json(CASE WHEN json_type(doc,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END),
         'revision', coalesce(CAST(doc->>'revision' AS INTEGER), 0),
         'providerInstances', json(insts)
-    ) FROM with_builtins"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}},"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{}}}}"#)?
+    ) FROM with_builtins"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}},"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{}},"opencode":{"driver":"opencode","enabled":true,"config":{}}}}"#)?
 }
 
 // Resolve the driver kind for a provider instance from host settings (provider-registry or chat-catalog).
@@ -289,6 +297,7 @@ fn host_provider_driver(host: Tx, instance_id: str) -> str needs { SQLite } fail
         WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 LIMIT 1"#, [instance_id.clone()], "")?
     if from_cat != "" { return from_cat }
     if instance_id == "claudeAgent" { return "claudeAgent" }
+    if instance_id == "opencode" { return "opencode" }
     "codex"
 }
 
@@ -303,6 +312,7 @@ fn execution_thread_driver(tx: Tx, thread_id: str, instance_id: str) -> str need
         WHERE thread_id=?1 AND owner_node_id IS NULL ORDER BY updated_at DESC LIMIT 1"#, [thread_id.clone()], "")?
     if from_any != "" { return from_any }
     if instance_id == "claudeAgent" { return "claudeAgent" }
+    if instance_id == "opencode" { return "opencode" }
     "codex"
 }
 
@@ -323,12 +333,14 @@ fn provider_launch_spec_with_fallbacks(host: Tx, instance_id: str, fallbacks: Pr
     if !provider_driver_supported(driver) { return .None }
     let enabled = instance_is_enabled(host, inst)?
     let display_name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
-        CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
+        CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
     let configured_binary = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END,'')", inst, "")?
     let home_path = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END,'')", inst, "")?
     let launch_args = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.launchArgs')='text' THEN ?1->>'$.config.launchArgs' END,'')", inst, "")?
+    let server_url = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverUrl')='text' THEN ?1->>'$.config.serverUrl' END,'')", inst, "")?
+    let server_password = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverPassword')='text' THEN ?1->>'$.config.serverPassword' END,'')", inst, "")?
     let env_json = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.environment')='array' THEN ?1->'environment' END,'[]')", inst, "[]")?
-    let fallback_exec = if driver == "claudeAgent" { fallbacks.claude } else { fallbacks.codex }
+    let fallback_exec = if driver == "claudeAgent" { fallbacks.claude } else if driver == "opencode" { fallbacks.opencode } else { fallbacks.codex }
     let binary = if enabled { resolve_codex_binary_with_path(configured_binary, fallback_exec, host_home, path_env) } else { "" }
     .Some(ProviderLaunchSpec {
         driver,
@@ -339,13 +351,15 @@ fn provider_launch_spec_with_fallbacks(host: Tx, instance_id: str, fallbacks: Pr
         launch_args,
         env_json,
         enabled,
-        configured_binary
+        configured_binary,
+        server_url,
+        server_password
     })
 }
 
 fn provider_launch_spec_with_path(host: Tx, instance_id: str, fallback_exec: str, host_home: str, path_env: str) -> Option<ProviderLaunchSpec>
     needs { SQLite, std.sys.Fs } fails { DbError } {
-    provider_launch_spec_with_fallbacks(host, instance_id, ProviderFallbacks { codex: fallback_exec.clone(), claude: "" }, host_home, path_env)?
+    provider_launch_spec_with_fallbacks(host, instance_id, ProviderFallbacks { codex: fallback_exec.clone(), claude: "", opencode: "" }, host_home, path_env)?
 }
 
 fn provider_launch_spec(host: Tx, instance_id: str, fallback_exec: str, host_home: str) -> Option<ProviderLaunchSpec>
@@ -355,15 +369,15 @@ fn provider_launch_spec(host: Tx, instance_id: str, fallback_exec: str, host_hom
 
 fn provider_has_configured_binary(host: Tx, fallbacks: ProviderFallbacks, host_home: str) -> bool
     needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
-    if executable_file(fallbacks.codex) != "" || executable_file(fallbacks.claude) != "" { return true }
+    if executable_file(fallbacks.codex) != "" || executable_file(fallbacks.claude) != "" || executable_file(fallbacks.opencode) != "" { return true }
     let registry = read_provider_registry(host)?
     let path_env = std.sys.Env.var("PATH") ?? ""
-    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver' IN ('codex','claudeAgent')"#, [registry])?
+    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver' IN ('codex','claudeAgent','opencode')"#, [registry])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let id = column(rows, 0)?
         if provider_launch_spec_with_fallbacks(host, id, fallbacks, host_home, path_env)? is .Some(spec) {
-            if spec.enabled && spec.binary != "" { return true }
+            if spec.enabled && (spec.binary != "" || (spec.driver == "opencode" && spec.server_url.trim() != "")) { return true }
         }
     }
     false
@@ -507,9 +521,12 @@ fn probe_codex_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, host
 }
 
 fn probe_provider_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> str
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError } {
     if spec.driver == "claudeAgent" {
         return probe_claude_instance(host, spec, workspace, host_home, now_iso, now_ms)?
+    }
+    if spec.driver == "opencode" {
+        return probe_opencode_instance(host, spec, workspace, host_home, now_iso, now_ms)?
     }
     probe_codex_instance(host, spec, workspace, host_home, now_iso, now_ms)?
 }
@@ -524,8 +541,8 @@ priv fn collect_probe_specs(host: Tx, fallbacks: ProviderFallbacks, host_home: s
         ids.push(target_id.clone())
     } else {
         let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances')
-            WHERE value->>'driver' IN ('codex','claudeAgent')
-            ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, key ASC"#, [registry])?
+            WHERE value->>'driver' IN ('codex','claudeAgent','opencode')
+            ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, key ASC"#, [registry])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? { ids.push(column(rows, 0)?) }
     }
@@ -560,13 +577,13 @@ fn sync_chat_catalog(host: Tx, execution: Tx, env: str, now_iso: str) -> str nee
             CASE WHEN instr(p.key,'"')=0 AND json_type(?2, '$."' || p.key || '"')='object'
               THEN json_extract(?2, '$."' || p.key || '"') END AS snap
         FROM json_each(?1,'$.providerInstances') p
-        WHERE p.value->>'driver' IN ('codex','claudeAgent')
-        ORDER BY (p.key='codex') DESC, (p.key='claudeAgent') DESC, p.key ASC
+        WHERE p.value->>'driver' IN ('codex','claudeAgent','opencode')
+        ORDER BY (p.key='codex') DESC, (p.key='claudeAgent') DESC, (p.key='opencode') DESC, p.key ASC
     ), built AS (
         SELECT instance_id, driver,
             CASE WHEN json_type(inst,'$.enabled')='false' OR json_type(inst,'$.config.enabled')='false' THEN 0 ELSE 1 END AS is_enabled,
             coalesce(nullif(trim(inst->>'displayName'),''),
-                CASE WHEN instance_id='codex' THEN 'Codex' WHEN instance_id='claudeAgent' THEN 'Claude' ELSE instance_id END) AS display_name,
+                CASE WHEN instance_id='codex' THEN 'Codex' WHEN instance_id='claudeAgent' THEN 'Claude' WHEN instance_id='opencode' THEN 'OpenCode' ELSE instance_id END) AS display_name,
             snap
         FROM ordered
     )
@@ -603,7 +620,7 @@ fn sync_chat_catalog(host: Tx, execution: Tx, env: str, now_iso: str) -> str nee
 
 // Probe all enabled supported instances (used by /api/chat/catalog, /api/chat/selection, /api/chat/setup).
 fn probe_catalog_snapshots(host: Tx, fallbacks: ProviderFallbacks, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> Vec<(str, str)>
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError } {
     let specs = collect_probe_specs(host, fallbacks, host_home, false, "")?
     let results: Vec<(str, str)> = Vec.new()
     for spec in specs {
@@ -633,7 +650,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
     let update_checks = scalar(host, "SELECT CASE WHEN json_type(?,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END", registry, "true")?
     let last_checked = scalar(host, "SELECT coalesce(?->>'checkedAt','')", setting(host, "provider-update-check", "null")?, "")?
     let rows_stmt = statement(host, r#"SELECT key, value FROM json_each(?1,'$.providerInstances')
-        ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, key ASC"#, [registry])?
+        ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, key ASC"#, [registry])?
     defer { let _ = SQLite.finish(rows_stmt) }
     let items: Vec<str> = Vec.new()
     while next_row(rows_stmt)? {
@@ -645,7 +662,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
         let snap = first(host, "SELECT CASE WHEN json_type(?1, '$.\"' || ?2 || '\"')='object' THEN json_extract(?1, '$.\"' || ?2 || '\"') ELSE 'null' END",
             [snapshots.clone(), id.clone()], "null")?
         let name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
-            CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
+            CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
         let config_json = first(host, r#"SELECT json_object(
             'binaryPath', coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END, ''),
             'homePath', coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END, ''),
@@ -657,7 +674,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
                 WHERE e.type='object' AND json_type(e.value,'$.name')='text' AND length(e.value->>'name')>0
             ), '[]'))
         )"#, [inst.clone()], "{}")?
-        let driver_label = if driver == "claudeAgent" { "Claude" } else { "Codex" }
+        let driver_label = if driver == "claudeAgent" { "Claude" } else if driver == "opencode" { "OpenCode" } else { "Codex" }
         let row = if !provider_driver_supported(driver) {
             let msg = if is_enabled {
                 "Driver '$driver' is not supported in this native Tot build."
@@ -732,7 +749,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
         'host', json_object('name', ?1, 'environmentId', ?2),
         'updateChecks', json(?3),
         'lastCheckedAt', nullif(?4,''),
-        'drivers', json_array('claudeAgent','codex'),
+        'drivers', json_array('claudeAgent','codex','opencode'),
         'providers', json(?5)
     )"#, [hostname.clone(), env.clone(), update_checks, last_checked, providers_arr], "")?
     if refresh_error != "" {
@@ -767,7 +784,7 @@ priv fn last_check_elapsed_ms(host: Tx, now_ms: i64) -> Option<i64> needs { SQLi
 }
 
 priv fn handle_providers_get(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, fallbacks: ProviderFallbacks, home: str, hostname: str) -> http.Response
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError, std.json.Bad } {
     let host = Tx { db }
     let exec_tx = Tx { db: execution }
     if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
@@ -804,7 +821,7 @@ priv fn handle_providers_get(db: u64, execution: u64, req: http.Request, endpoin
 }
 
 priv fn handle_providers_check(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, fallbacks: ProviderFallbacks, home: str, hostname: str) -> http.Response
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError, std.json.Bad } {
     let host = Tx { db }
     let exec_tx = Tx { db: execution }
     if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
@@ -881,7 +898,7 @@ priv fn handle_providers_update_checks(db: u64, execution: u64, req: http.Reques
 }
 
 priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, fallbacks: ProviderFallbacks, home: str, hostname: str) -> http.Response
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError, std.json.Bad } {
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
     let root = doc.root()
     if !root.is_object() { return denied(400, "Invalid JSON.") }
@@ -923,7 +940,24 @@ priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, en
         if !valid_single_line_text(s, 2000) { return denied(400, "Enter a single-line launchArgs up to 2000 characters.") }
         next_args = s.trim()
     }
-    let has_path = has_binary || has_home || has_args
+    let has_server_url = root.get("serverUrl").is_some()
+    let next_server_url = ""
+    if root.get("serverUrl") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line serverUrl up to 1000 characters.") }
+        if !valid_single_line_text(s, 1000) { return denied(400, "Enter a single-line serverUrl up to 1000 characters.") }
+        next_server_url = s.trim()
+        if next_server_url != "" {
+            if parse_opencode_url(next_server_url) is .Err(msg) { return denied(400, msg) }
+        }
+    }
+    let has_server_password = root.get("serverPassword").is_some()
+    let next_server_password = ""
+    if root.get("serverPassword") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line serverPassword up to 1000 characters.") }
+        if !valid_single_line_text(s, 1000) { return denied(400, "Enter a single-line serverPassword up to 1000 characters.") }
+        next_server_password = s.trim()
+    }
+    let has_path = has_binary || has_home || has_args || has_server_url || has_server_password
 
     let saved_rev = ""
     let env = ""
@@ -986,6 +1020,20 @@ priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, en
                     scalar(host, "SELECT json_remove(?1, '$.config.launchArgs')", updated, "")?
                 }
             }
+            if has_server_url {
+                updated = if next_server_url != "" {
+                    first(host, "SELECT json_set(?1, '$.config.serverUrl', ?2)", [updated, next_server_url.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.serverUrl')", updated, "")?
+                }
+            }
+            if has_server_password {
+                updated = if next_server_password != "" {
+                    first(host, "SELECT json_set(?1, '$.config.serverPassword', ?2)", [updated, next_server_password.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.serverPassword')", updated, "")?
+                }
+            }
         }
         let next_reg = first(host, r#"SELECT json_set(?1, '$.providerInstances."' || ?2 || '"', json(?3),
             '$.revision', coalesce(CAST(?1->>'revision' AS INTEGER),0)+1)"#,
@@ -1044,7 +1092,7 @@ priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, en
 }
 
 priv fn handle_providers_create(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, fallbacks: ProviderFallbacks, home: str, hostname: str) -> http.Response
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError, std.json.Bad } {
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
     let root = doc.root()
     if !root.is_object() { return denied(400, "Invalid JSON.") }
@@ -1199,7 +1247,7 @@ priv fn handle_providers_update(db: u64, execution: u64, req: http.Request, endp
 }
 
 fn providers_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, fallbacks: ProviderFallbacks, home: str, hostname: str) -> http.Response
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError, std.json.Bad } {
     match req.route_id() {
         114u32 => handle_providers_get(db, execution, req, endpoint, instance, now, fallbacks, home, hostname)?,
         115u32 => handle_providers_check(db, execution, req, endpoint, instance, now, fallbacks, home, hostname)?,

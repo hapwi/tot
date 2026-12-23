@@ -76,10 +76,10 @@ fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fa
             FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m,
                 json_each(m.value,'$.capabilities.optionDescriptors') d
             WHERE s.key='chat-catalog'
-              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE '' END) IN ('codex','claudeAgent','opencode')
               AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
               AND p.value->>'instanceId'=?1->>'providerId' AND m.value->>'slug'=?1->>'modelId'
-              AND d.value->>'id' IN ('reasoningEffort','effort')
+              AND d.value->>'id' IN ('reasoningEffort','effort','variant')
             LIMIT 1
         )
         SELECT CASE WHEN coalesce(?1->'options','{}')='{}' AND (SELECT val FROM effort) IS NOT NULL

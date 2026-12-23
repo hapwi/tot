@@ -88,7 +88,7 @@ fn close_codex_tools(tx: Tx, cmd: std.json.Value, run: str, provider: str, outco
               ON i.turn_item_id=o.item_id AND i.thread_id=o.thread_id AND i.run_id=o.run_id
             JOIN orchestration_v2_projection_nodes n ON n.node_id=i.node_id AND n.run_id=i.run_id AND n.thread_id=i.thread_id
             WHERE i.thread_id=?1 AND i.run_id=?2 AND i.status='running' AND n.kind='tool_call'
-              AND i.payload_json->>'$.nativeItemRef.driver' IN ('codex','claudeAgent')
+              AND i.payload_json->>'$.nativeItemRef.driver' IN ('codex','claudeAgent','opencode')
               AND (i.type='file_change' OR (i.type='command_execution' AND o.item_id IS NOT NULL))
             ORDER BY i.ordinal LIMIT 1"#,[attr(cmd,"threadId"),run.clone(),status.clone(),now.clone()],"")?
         if row == "" { break }

@@ -11,7 +11,7 @@ fn delegate_schema() -> str {
             "readOnly":{"type":"boolean","description":"Defaults to true. Request false only for user-authorized edits with worktree isolation. Requires an explicit edit grant."},
             "target":{"type":"object","additionalProperties":false,"required":["model"],
               "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
-                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thinking":{"type":"boolean"}}}}}}}}]"#
+                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thinking":{"type":"boolean"},"variant":{"type":"string"},"agent":{"type":"string"}}}}}}}}]"#
 }
 
 fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {

@@ -15,11 +15,15 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
 }
 
 priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbacks, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState)
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs }
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
     if plan.driver == "claudeAgent" {
         execute_claude(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        return
+    }
+    if plan.driver == "opencode" {
+        execute_opencode(db,claim,plan,fallbacks,host_home,path_env,base_env)?
         return
     }
     let tx = Tx { db }
@@ -174,7 +178,7 @@ priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs 
 }
 
 fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
-    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } {
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net } {
     try { worker_loop(fallbacks,environment,lane,host_home,path_env,base_env)? } catch {
         _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a storage or runtime failure.")
     }
@@ -193,7 +197,7 @@ priv fn sync_turn_after_work(db: u64, thread: str)
 }
 
 fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
-    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
