@@ -56,6 +56,9 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/worker-permission/answer", 55u32)?
         b.add(.Get, "/api/in-flight", 56u32)?
         b.add(.Post, "/api/in-flight", 57u32)?
+        b.add(.Get, "/api/work/{id}", 58u32, http.RoutePolicy { encoding: .Encoded })?
+        b.add(.Get, "/api/coordinator/activity", 59u32)?
+        b.add(.Post, "/api/agent/dismiss", 60u32)?
         b.add(.Post, "/api/persona-chat/read", 43u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
@@ -75,6 +78,21 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id()>=58 && req.route_id()<=60 {
+                let write = req.route_id()==60
+                let result = transaction(db,write,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    transaction(execution,write,|mut tx: Tx| -> http.Response {
+                        if write { return dismiss_worker(host,tx,req)? }
+                        if req.route_id()==59 { return coordinator_activity(host,tx,req)? }
+                        let id = ""
+                        if (try std.enc.push_percent_decode(mut id,req.param(0u64) ?? "")) is .Err ||
+                            id == "" || id.contains("\0") { return denied(400,"Invalid assignment.") }
+                        work_detail(host,tx,id)?
+                    })?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if req.route_id()>=51 && req.route_id()<=55 {
                 let answer = req.method()==.Post
                 let result = transaction(db,answer,|mut host: Tx| -> http.Response {

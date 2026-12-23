@@ -74,7 +74,10 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
         let node = first(tx,r#"SELECT json_set(payload_json,'$.status','running','$.startedAt',?1)
             FROM orchestration_v2_projection_nodes WHERE node_id=?2->>'rootNodeId' AND run_id=?2->>'id' AND status='pending'"#,
             [now.clone(),run.clone()],"")?
-        let _ = emit_thread(tx,cmd,"provider-session.updated",session,plan.instance,"codex",now)?
+        let attached = first(tx,r#"SELECT 1 FROM orchestration_v2_projection_provider_session_bindings
+            WHERE provider_session_id=?1->>'id' AND thread_id=?2"#,[session.clone(),plan.thread.clone()],"")? != ""
+        let event = if attached { "provider-session.updated" } else { "provider-session.attached" }
+        let _ = emit_thread(tx,cmd,event,session,plan.instance,"codex",now)?
         let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,plan.instance,"codex",now)?
         let _ = emit_thread(tx,cmd,"run.updated",run,plan.instance,"",now)?
         let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?

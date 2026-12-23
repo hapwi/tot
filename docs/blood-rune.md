@@ -34,6 +34,9 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Host worker | EffectWorker and provider process | A dedicated Blood task owns a separate SQLite connection. One start failed before delivery. The offline transport fixture exercised five delivered turns, including two live interruptions. HTTP stayed available during a held turn. |
 | Checkpoint capture | CheckpointCaptureService and GitVcsDriver | Blood settles a waiting turn after recording its checkpoint. Four completed turns and a cancelled queue entry in a temporary Git repo produced six ready checkpoint rows after replay, including the initial baseline and a baseline for the skipped ordinal. A non-Git directory produced two missing rows. |
 | Stop during startup | OrchestratorRunControl and provider start effects | The previous Blood path required a native turn ID. Two stops before delivery now produce zero prompts. Two stop requests during one delayed acknowledgement produce one interrupt after the ID arrives. |
+| GET /api/work/{id} | Rune opens the full assignment, worker references and execution state. | Five assignment responses matched TypeScript on a copied store, including an ID with a plus sign, a slash and a non-ASCII character. |
+| GET /api/coordinator/activity | Rune pages through coordinator events. | With 53 saved events, Blood matched the TypeScript recent, earlier and later pages of 50, 3 and 3 items. Native activity requires an exact local thread and run. |
+| POST /api/agent/dismiss | Rune deletes a finished project worker. | Blood rejected active work and repeated a successful dismissal without a second deletion event. Both shared and isolated offline workers retained their files. |
 | Active worker Stop | Rune posts to `/api/agent/stop` | Blood sends a scoped Codex interrupt and checks the run for up to one second. Two identical POSTs produced one provider interrupt. GET observed pending and confirmed states. |
 | GET /api/act-as | Rune requests its project channels and current worker activity here. Blood formerly had no route. | Four registered projects matched TypeScript IDs, names, folders, pins, millisecond timestamps and order. Direct project turns, queues and native worker relationships come from V2 projections. |
 | POST /api/persona-chat/read | Record a read receipt for the latest channel reply | A paired request cleared the project unread marker. A stale reply after replay and a different environment both returned false. |
@@ -180,6 +183,14 @@ The offline model fixture used one running turn, one queued model change and two
 The native channel catalog reads registered project roots and current run state in one execution snapshot. A disposable four-project comparison against the TypeScript projectBots and sortProjectChannels helpers returned Zebra (pinned), Gamma (recent), Alpine and Beta. The compiled project test checked the channel before dispatch, while running with a queued message, after completion, after replay and after changing the owner mapping. The worker projection fixture returned three live workers from nine synthetic threads. It included a nested child and a main-chat worker, kept a settled worker separate and excluded a mismatched project, a disconnected parent, a dismissed worker, a cycle and a private chat root.
 
 This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and full task history. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
+
+### Worker history and dismissal
+
+Assignment reads omit private prompts and credential IDs. Stored worker identities take priority. Local V2 runs can supply missing observations for verified main-chat deliveries. Fallback task titles and reasoning labels still use simpler rules than TypeScript. Activity pages use existing coordinator events or the local V2 projection. Remote sessions without saved history remain unavailable.
+
+Dismissal requires a local delegation, the current chat generation and a verified project. The host and execution databases stay locked through the idle check and deletion. If the execution commit succeeds first, repeating the request can rebuild host receipts from the deletion timestamp. Reports, paused workers and pending inputs are retired only for the matching environment and thread. A separate cleanup record retains the branch and worktree path. Automated worktree cleanup, terminal and preview disposal, remote provider detachment and live notifications remain open.
+
+An isolated migration restored two live thread bindings to one shared Codex session and skipped a deleted worker. A second initialization kept an explicitly detached binding absent. Event replay after dismissal left the main chat attached. The compiled test used the offline provider fixture and temporary Git repositories.
 
 ### In flight
 

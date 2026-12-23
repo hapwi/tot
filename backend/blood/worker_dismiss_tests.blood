@@ -1,0 +1,100 @@
+namespace tot
+
+priv fn dismiss_call(tx: Tx, body: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, http.Rejected, std.os.Errno } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len()}\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+    rx.push_str(body)
+    dismiss_worker(tx,tx,http.Request { head, body_span: span, rx: move rx })?
+}
+
+test "worker dismissal commits one V2 event and retires only the matching local attention" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        permission_owner_fixture(tx)?
+        let body = r#"{"threadId":"worker"}"#
+        assert dismiss_call(tx,r#"{"threadId":"tot-chat:s"}"#)?.status == 403
+        assert dismiss_call(tx,r#"{"threadId":"worker","environmentId":"remote"}"#)?.status == 403
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,
+            '$.id',thread_id,'$.title',title,'$.projectId',project_id,'$.providerInstanceId',provider_instance_id,
+            '$.runtimeMode',runtime_mode,'$.interactionMode',interaction_mode,'$.createdAt',created_at,'$.updatedAt',updated_at,
+            '$.activeProviderThreadId',active_provider_thread_id,'$.titleRegeneration',json('{}')) WHERE thread_id='worker'"#,[])?
+        let cmd = std.json.decode<std.json.Value>(r#"{"commandId":"create","threadId":"worker"}"#)?
+        let _ = emit_thread(tx,cmd,"thread.created",thread_record(tx,"worker")?,"codex","","now")?
+        let session = r#"{"id":"provider-session:provider-instance:codex:shared","providerInstanceId":"codex","driver":"codex","status":"ready","updatedAt":"now"}"#
+        let _ = emit_thread(tx,cmd,"provider-session.attached",session,"codex","codex","now")?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_session_bindings VALUES('provider-session:provider-instance:codex:shared','tot-chat:s')",[])?
+        assert dismiss_call(tx,body)?.status == 409
+        assert !marked(tx,"dismissed-worker:env:worker")?
+        for table in ["runs","run_attempts","provider_turns"] {
+            run_sql(tx,"UPDATE orchestration_v2_projection_$table SET status='completed' WHERE thread_id='worker'",[])?
+        }
+        run_sql(tx,"DELETE FROM tot_codex_starts WHERE thread_id='worker'",[])?
+        run_sql(tx,"UPDATE tot_worker_results SET epoch='old'",[])?
+        assert dismiss_call(tx,body)?.status == 403
+        run_sql(tx,"UPDATE tot_worker_results SET epoch='epoch'",[])?
+        let inputs = r#"[{"environmentId":"env","threadId":"worker","status":"unverified"},
+            {"environmentId":"remote","threadId":"worker","status":"pending"}]"#
+        save_setting(tx,"pending-input-records",inputs)?
+        save_setting(tx,"paused-agents",inputs)?
+        for env in ["env","remote"] {
+            save_setting(tx,"worker-report:$env",scalar(tx,"SELECT json_object('event',json_object('threadId','worker','environmentId',?),'phase','pending')",env,"")?)?
+            run_sql(tx,"INSERT INTO worker_wakes(key,value) VALUES(?,json_object('environmentId',?))",["worker-wake:report-$env",env.clone()])?
+        }
+        let response = dismiss_call(tx,body)?
+        assert response.status == 200
+        assert response.body == .Text(r#"{"ok":true,"threadId":"worker","projectId":"p","title":"Task","worktreeCleaned":false}"#)
+        assert dismiss_call(tx,body)?.body == response.body
+        assert first(tx,"SELECT count(*) FROM orchestration_events WHERE event_type='thread.deleted' AND stream_id='worker'",[],"")? == "1"
+        assert first(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE command_type='thread.delete'",[],"")? == "1"
+        assert first(tx,"SELECT count(*) FROM worker_wakes WHERE environment_id='remote'",[],"")? == "1"
+        assert first(tx,"SELECT count(*) FROM worker_wakes WHERE environment_id='env'",[],"")? == "0"
+        assert attr(stored_json(tx,"worker-report:env")?,"phase") == "dismissed"
+        assert attr(stored_json(tx,"worker-report:remote")?,"phase") == "pending"
+        assert attr(stored_json(tx,"managed-worker-delete:env:worker")?,"path") == "/p-tot-worker"
+        assert scalar(tx,"SELECT ?->>'$[0].environmentId'",setting(tx,"paused-agents","")?,"")? == "remote"
+        assert scalar(tx,"SELECT ?1->>'$[0].status' || ',' || (?1->>'$[1].status')",setting(tx,"pending-input-records","")?,"")? == "dismissed,pending"
+        let tombstone = setting(tx,"dismissed-worker:env:worker","")?
+        run_sql(tx,"DELETE FROM settings WHERE key='dismissed-worker:env:worker'",[])?
+        assert dismiss_call(tx,body)?.status == 200
+        assert setting(tx,"dismissed-worker:env:worker","")? == tombstone
+        let before = thread_record(tx,"worker")?
+        replay_thread(db,"worker")?
+        assert thread_record(tx,"worker")? == before
+        init_execution(db)?
+        assert first(tx,"SELECT group_concat(thread_id) FROM orchestration_v2_projection_provider_session_bindings",[],"")? == "tot-chat:s"
+        assert first(tx,"SELECT status FROM orchestration_v2_projection_provider_sessions",[],"")? == "ready"
+    }
+}
+
+test "shared session migration restores live bindings once without reviving deleted workers" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,"DROP TABLE orchestration_v2_projection_provider_session_bindings",[])?
+        let session = "provider-session:provider-instance:codex:shared"
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_sessions VALUES(?,'last','codex','codex','codex','ready',NULL,'now','{}')",[session.clone()])?
+        for thread in ["first","last","gone"] {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?1,'p','Task','codex','approval-required',
+                'default',?1,'now','now',NULL,CASE WHEN ?1='gone' THEN 'now' END,'{}','codex')"#,[thread.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?1,NULL,'codex',?2,
+                'active',1,1,'now','{}','codex','codex')"#,[thread.clone(),session.clone()])?
+        }
+        init_execution(db)?
+        let ids = "SELECT group_concat(thread_id ORDER BY thread_id) FROM orchestration_v2_projection_provider_session_bindings"
+        assert first(tx,ids,[],"")? == "first,last"
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id='last'",[])?
+        init_execution(db)?
+        assert first(tx,ids,[],"")? == "first"
+    }
+}

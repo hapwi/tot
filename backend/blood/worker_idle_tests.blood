@@ -1,0 +1,61 @@
+namespace tot
+
+test "idle deletion inspects all runs and waits for steering, decisions and child work" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        for state in ["completed","failed","interrupted","cancelled","rolled_back","running","queued"] {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs
+                SELECT ?1,'worker',count(*)+1,'codex','codex',NULL,?1,'now',NULL,'{}' FROM orchestration_v2_projection_runs"#,
+                [state.clone()])?
+        }
+        assert worker_delete_block(tx,"other")? == ""
+        assert worker_delete_block(tx,"worker")?.contains("queued messages")
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET payload_json='{"queueHeld":true}' WHERE status='queued'"#,[])?
+        assert worker_delete_block(tx,"worker")?.contains("held messages")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='cancelled' WHERE status='queued'",[])?
+        assert worker_delete_block(tx,"worker")?.contains("still active")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE status='running'",[])?
+        assert worker_delete_block(tx,"worker")? == ""
+        enqueue_effect(tx,"steer","send","worker",r#"{"type":"provider-turn.steer"}"#,"now","now")?
+        for state in ["pending","running"] {
+            run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status=?",[state.clone()])?
+            assert worker_delete_block(tx,"worker")?.contains("still active")
+        }
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded'",[])?
+        run_sql(tx,"INSERT INTO tot_local_captures VALUES('capture','worker','completed')",[])?
+        assert worker_delete_block(tx,"worker")?.contains("still active")
+        run_sql(tx,"DELETE FROM tot_local_captures",[])?
+        run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
+            VALUES('choice','env','worker','completed','req','hash','[]','Decision','now','pending')"#,[])?
+        run_sql(tx,"INSERT INTO tot_optional_inputs VALUES('choice')",[])?
+        for state in ["pending","answering","sent"] {
+            run_sql(tx,"UPDATE tot_pending_inputs SET status=?",[state.clone()])?
+            assert worker_delete_block(tx,"worker")?.contains("pending decision")
+        }
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='answered'",[])?
+        assert worker_delete_block(tx,"worker")? == ""
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('child','p','title','codex','approval-required','default',
+            NULL,'now','now',NULL,NULL,'{"lineage":{"parentThreadId":"worker","relationshipToParent":"subagent"}}','codex')"#,[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('child-run','child',1,'codex','codex',NULL,'waiting','now',NULL,'{}')",[])?
+        assert worker_delete_block(tx,"worker")?.contains("unfinished child")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='failed' WHERE thread_id='child'",[])?
+        assert worker_delete_block(tx,"worker")? == ""
+        run_sql(tx,"CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id TEXT,status TEXT)",[])?
+        run_sql(tx,"CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,status TEXT)",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runtime_requests VALUES('worker','pending')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_subagents VALUES('worker','running')",[])?
+        assert worker_delete_block(tx,"worker")?.contains("pending decision")
+        run_sql(tx,"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved'",[])?
+        assert worker_delete_block(tx,"worker")?.contains("unfinished child")
+        run_sql(tx,"UPDATE orchestration_v2_projection_subagents SET status='rolled_back'",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_session_bindings VALUES('external','worker')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_sessions VALUES('external','worker','other','other','other','running',NULL,'now','{}')",[])?
+        assert worker_delete_block(tx,"worker")?.contains("connected provider session")
+        run_sql(tx,"UPDATE orchestration_v2_projection_provider_sessions SET status='stopped'",[])?
+        assert worker_delete_block(tx,"worker")? == ""
+    }
+}

@@ -1,0 +1,80 @@
+namespace tot
+
+test "work detail keeps complete public rows and exact external identities without prompts or credentials" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        assert work_detail(tx,tx,"missing")?.status==404
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,credential_id,
+            result,activity,created_at,updated_at) VALUES('w','project','lead','Fix '||hex(zeroblob(600)),'private-prompt',
+            'running','thread','run','private-credential',hex(zeroblob(1200)),'[{"title":"Checked"}]','now','now')"#,[])?
+        // A chat can have an environment but no source, goal or assigned workers.
+        save_setting(tx,"connection",r#"{"environmentId":"outside"}"#)?
+        save_setting(tx,"work-environment:w",std.json.encode("outside"))?
+        let .Text(ordinary) = work_detail(tx,tx,"w")?.body else { assert false; return }
+        assert scalar(tx,"SELECT json_type(?,'$.goal')",ordinary,"")? == "null"
+        save_setting(tx,"connection",r#"{"environmentId":"other"}"#)?
+        save_setting(tx,"work-environment:w",std.json.encode("outside"))?
+        save_setting(tx,"work-worker-environment:w","null")?
+        save_setting(tx,"work-source:w",r#"{"backend":"tot-t3","environmentId":"outside","threadId":"thread"}"#)?
+        save_setting(tx,"run-state:w",r#"{"runId":"mismatch","status":"running"}"#)?
+        save_setting(tx,"workers:w",r#"[{"title":"Test","environmentId":"outside","threadId":"child","runId":"external",
+            "status":"completed","projectId":"project","modelSelection":{"instanceId":"other","model":"code",
+            "options":[{"id":"reasoningEffort","value":"high"}]}}]"#)?
+        save_setting(tx,"discovery",r#"{"providers":[{"providerInstanceId":"other","displayName":"External","driverKind":"codex",
+            "models":[{"id":"code","label":"Code model"}]}]}"#)?
+        let .Text(raw) = work_detail(tx,tx,"w")?.body else { assert false; return }
+        assert !raw.contains("private-") && !raw.contains("credential_id") && !raw.contains("prompt")
+        assert scalar(tx,r#"SELECT 1 WHERE length(?1->>'request')=1204 AND length(?1->>'result')=2400
+          AND ?1->>'workerEnvironmentId'='outside' AND ?1->>'$.workers[0].runId'='external'
+          AND ?1->>'$.workers[0].model'='Code model' AND ?1->>'$.workers[0].reasoning.effort'='high'
+          AND ?1->>'$.execution.phase'='unknown' AND ?1->>'$.threadActivity[0].title'='Checked'
+          AND ?1->>'goal' IS NULL AND ?1->>'kind'='assignment'"#,raw,"")?=="1"
+        save_setting(tx,"connection",r#"{"environmentId":"outside"}"#)?
+        save_setting(tx,"run-state:w",r#"{"runId":"run","status":"running","purpose":"report"}"#)?
+        let .Text(report) = work_detail(tx,tx,"w")?.body else { assert false; return }
+        assert scalar(tx,"SELECT 1 WHERE ?1->>'$.execution.phase'='reporting' AND ?1->>'$.goal.stage'='running'",report,"")?=="1"
+        save_setting(tx,"work-kind:w",std.json.encode("provider-control"))?
+        assert work_detail(tx,tx,"w")?.status==404
+    }
+}
+
+test "work detail only attaches native workers to their original main delivery" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+            VALUES('w','__workspace__','tot-t3:s','Investigate','','completed','tot-chat:s','lead','w','now','now')"#,[])?
+        save_setting(tx,"work-source:w",r#"{"backend":"tot-t3","environmentId":"env","threadId":"tot-chat:s","sessionId":"s","epoch":"epoch"}"#)?
+        save_setting(tx,"work-environment:w",std.json.encode("env"))?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','s','epoch','tot-chat:s','{}','now')",[])?
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('w','tot-chat:s','lead','hash','')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('w','tot-chat:s','lead','node','user',0,
+            'now','now','{"text":"Investigate","createdBy":"user","creationSource":"web"}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+            ('lead','tot-chat:s',1,'codex','codex',NULL,'completed','now','now','{"userMessageId":"w"}'),
+            ('run','worker',1,'codex','codex',NULL,'running','now',NULL,'{"modelSelection":{"instanceId":"codex","model":"local"}}')"#,[])?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('app','App','/app','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','app','Check tests','codex','approval-required','default',
+            NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env','tot-chat:s','lead','task','hash','worker','run',
+            '{"originId":"w","threadId":"worker","runId":"run","parentThreadId":"tot-chat:s","parentRunId":"lead",
+            "projectId":"app","environmentId":"env","dispatch":"worker_t3_thread_launch"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('run','tot-chat:s','epoch',NULL)",[])?
+        let .Text(raw) = work_detail(tx,tx,"w")?.body else { assert false; return }
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.workers[0].title'='Check tests'
+            AND ?1->>'$.execution.phase'='running' AND ?1->>'$.execution.coordinator.status'='completed'"#,raw,"")?=="1"
+        run_sql(tx,"UPDATE tot_chat_origin SET epoch='new'",[])?
+        let .Text(stale) = work_detail(tx,tx,"w")?.body else { assert false; return }
+        assert scalar(tx,"SELECT 1 WHERE ?1->'workers'='[]' AND ?1->>'$.execution.coordinator' IS NULL",stale,"")?=="1"
+    }
+}

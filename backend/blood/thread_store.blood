@@ -11,6 +11,11 @@ CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads (
 );
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_project_updated_idx
   ON orchestration_v2_projection_threads(project_id,updated_at);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_session_bindings (
+  provider_session_id TEXT NOT NULL, thread_id TEXT NOT NULL, PRIMARY KEY(provider_session_id,thread_id)
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_session_bindings_thread_idx
+  ON orchestration_v2_projection_provider_session_bindings(thread_id);
 CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_threads (
   provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, owner_node_id TEXT, provider TEXT NOT NULL,
   provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER,
@@ -76,7 +81,14 @@ fn project_provider_thread(tx: Tx, stream: str, data: str) needs { SQLite } fail
 fn apply_thread(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
     if event.kind != "thread" { fail DbError { code: 20 } }
     let data = std.json.encode(event.payload)
-    if event.event_type == "provider-session.updated" {
+    if event.event_type == "provider-session.detached" {
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE provider_session_id=? AND thread_id=?",
+            [attr(event.payload,"providerSessionId"),event.stream.clone()])?
+    } else if event.event_type == "provider-session.attached" {
+        project_session(tx,event.stream,data)?
+        run_sql(tx,"INSERT OR IGNORE INTO orchestration_v2_projection_provider_session_bindings VALUES(?,?)",
+            [attr(event.payload,"id"),event.stream.clone()])?
+    } else if event.event_type == "provider-session.updated" {
         project_session(tx,event.stream,data)?
     } else if event.event_type == "provider-turn.updated" {
         project_turn(tx,event.stream,data)?
@@ -120,7 +132,7 @@ fn apply_thread_snapshot(tx: Tx, event: Event, data: str) needs { SQLite } fails
 fn replay_thread(db: u64, id: str) needs { SQLite } fails { DbError, std.json.Bad } {
     if id == "" { fail DbError { code: 20 } }
     transaction(db,true,|mut tx: Tx| -> () {
-        for table in ["provider_turns","turn_items","checkpoints","checkpoint_scopes","messages","nodes","run_attempts","runs","provider_threads"] {
+        for table in ["provider_session_bindings","provider_turns","turn_items","checkpoints","checkpoint_scopes","messages","nodes","run_attempts","runs","provider_threads"] {
             run_sql(tx,"DELETE FROM orchestration_v2_projection_$table WHERE thread_id=?",[id.clone()])?
         }
         run_sql(tx,"DELETE FROM orchestration_v2_projection_threads WHERE thread_id=?",[id.clone()])?

@@ -5,11 +5,25 @@ namespace tot
 fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     init_events(db)?
     check_db(SQLite.exec(db,c"CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)"))?
-    provide { std.mem.Arena } {
-        check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?
-        check_db(SQLite.exec(db, std.ffi.CStr.from_str(RUN_SCHEMA)?))?
-        check_db(SQLite.exec(db, std.ffi.CStr.from_str(EFFECT_SCHEMA)?))?
-    }
+    transaction(db,true,|mut tx: Tx| -> () {
+        let migrate = first(tx,"SELECT 1 FROM sqlite_schema WHERE name='orchestration_v2_projection_provider_session_bindings'",[],"")? == ""
+        provide { std.mem.Arena } {
+            check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?
+            check_db(SQLite.exec(db, std.ffi.CStr.from_str(RUN_SCHEMA)?))?
+            check_db(SQLite.exec(db, std.ffi.CStr.from_str(EFFECT_SCHEMA)?))?
+        }
+        if migrate {
+            // Earlier Blood builds only persisted the last thread on shared sessions.
+            run_sql(tx,r#"INSERT OR IGNORE INTO orchestration_v2_projection_provider_session_bindings
+                SELECT provider_session_id,thread_id FROM orchestration_v2_projection_provider_sessions WHERE thread_id IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+                    WHERE t.thread_id=orchestration_v2_projection_provider_sessions.thread_id AND t.deleted_at IS NOT NULL)
+                UNION SELECT p.provider_session_id,p.thread_id FROM orchestration_v2_projection_provider_threads p
+                JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
+                JOIN orchestration_v2_projection_threads t ON t.thread_id=p.thread_id
+                WHERE p.provider_session_id='provider-session:provider-instance:codex:shared' AND t.deleted_at IS NULL"#,[])?
+        }
+    })?
     run_sql(Tx { db }, r#"CREATE TABLE IF NOT EXISTS projection_projects (
         project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
         default_model_selection_json TEXT, default_thread_env_mode TEXT, auto_pull INTEGER NOT NULL DEFAULT 0,

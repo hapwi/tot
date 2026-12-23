@@ -1736,6 +1736,20 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 assert scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?==access
                 assert first(tx,"SELECT count(*) FROM tot_delegations",[],"")? == "1"
                 assert std.sys.Fs.read_text("$workspace/deliveries")? == "direct-launch\nworker-report\n"
+                if mode=="shared" || mode=="worktree" {
+                    let details = activity_fixture(origin,"work/request-00000001","","")?
+                    assert scalar(tx,"SELECT ?->>'$.workers[0].threadId'",details,"")? == thread
+                    let page = activity_fixture(origin,"coordinator/activity?workId=request-00000001","","")?
+                    assert scalar(tx,"SELECT json_type(?,'$.items')",page,"")? == "array"
+                    let target = scalar(tx,"SELECT json_object('threadId',?)",thread,"")?
+                    let dismissal = post_fixture(origin,"agent/dismiss",target,"","")?
+                    assert dismissal.ends_with("200")
+                    assert post_fixture(origin,"agent/dismiss",target,"","")? == dismissal
+                    assert marked(local,"dismissed-worker:$env:$thread")?
+                    assert scalar(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id=?",thread,"")? == "0"
+                    assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id GLOB 'tot-chat:*'",[],"")? == "1"
+                    assert std.sys.Fs.read_text("$checkout/marker")? == "baseline"
+                }
             })?
         }
     }
