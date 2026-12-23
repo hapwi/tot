@@ -54,7 +54,7 @@ test "Codex launch checks the current grant, exact human receipt and read-only r
             if scenario=="auto" { assert policy.contains("auto_review") && policy.contains("workspaceWrite") }
             if scenario=="auto-accept-edits" { assert policy.contains("on-request") && policy.contains("workspaceWrite") }
             if scenario!="full-access" {
-                commit_main_codex(db,execution,job,plan,actual,"native")?
+                commit_direct_codex(db,execution,job,plan,actual,"native")?
                 assert first(tx,"SELECT status FROM orchestration_v2_projection_runs",[],"")?=="running"
                 continue
             }
@@ -92,7 +92,7 @@ test "Codex launch checks the current grant, exact human receipt and read-only r
             assert select_chat(host,execution,next,catalog,"/chat","env")?.status==200
             assert checked_codex_mode(host,execution,job,plan)?=="full-access"
             save_setting(host,"stop:msg","true")?
-            let stale: Option<()> = try commit_main_codex(db,execution,job,plan,actual,"native")
+            let stale: Option<()> = try commit_direct_codex(db,execution,job,plan,actual,"native")
             assert stale.is_none()
             assert first(tx,"SELECT status FROM orchestration_v2_projection_runs",[],"")?=="starting"
         }

@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS tot_chat_delivery (
     run_id TEXT UNIQUE NOT NULL, identity_hash TEXT NOT NULL, device_id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tot_chat_delivery_thread ON tot_chat_delivery(thread_id);
+CREATE TABLE IF NOT EXISTS tot_project_grants (
+    thread_id TEXT NOT NULL, message_id TEXT PRIMARY KEY, mode TEXT NOT NULL,
+    session_id TEXT NOT NULL, epoch TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_project_models (
     thread_id TEXT NOT NULL, message_id TEXT PRIMARY KEY, selection_json TEXT NOT NULL
 );

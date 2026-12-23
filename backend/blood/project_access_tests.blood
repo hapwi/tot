@@ -1,0 +1,75 @@
+namespace tot
+
+test "direct project access follows the exact accepted input, registration and active grant" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-access", |dir: str| -> () {
+            let cwd = std.sys.Fs.resolve(dir)?
+            for mode in ["approval-required","full-access"] {
+                let db = SQLite.open(c":memory:")
+                let execution = SQLite.open(c":memory:")
+                assert db!=0 && execution!=0
+                defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
+                initialize(db)?
+                init_execution(execution)?
+                let host = Tx { db }
+                let tx = Tx { db: execution }
+                run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+                save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+                save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+                let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready",
+                    "models":[{"slug":"first","name":"First"}]}]}"#
+                save_setting(host,"chat-catalog",catalog)?
+                let selection = scalar(host,"SELECT json_object('providerId','codex','modelId','first','runtimeMode',?)",mode,"")?
+                assert select_chat(host,execution,selection,catalog,"/chat","env")?.status==200
+                run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[cwd.clone()])?
+                save_setting(host,"discovery",scalar(host,r#"SELECT json_object('environmentId','env','projects',
+                    json_array(json_object('id','p','title','App','workspaceRoot',?)))"#,cwd,"")?)?
+                let bot = bot_id(host,"env","p")?
+                let body = scalar(host,"SELECT json_object('id',?,'messageId','request-00000001','text','check project')",bot,"")?
+                let rx = std.bytes.Bytes.new()
+                rx.push_str("POST /api/project-chat/message HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len()}\r\n\r\n")
+                let head = http.parse_head(rx.view_of(),rx.len())?
+                let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+                rx.push_str(body)
+                assert project_message(host,execution,http.Request { head, body_span: span, rx: move rx },true)?.status==200
+                let .Some(job) = claim_effect(execution,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+                let plan = load_codex_start(tx,job)?
+                assert plan.mode==mode
+                assert project_launch_mode(host,tx,plan)?==mode
+                for change in [
+                    "UPDATE settings SET value=json_quote('auto') WHERE key='chat-access-ceiling'",
+                    "DELETE FROM settings WHERE key='project-bot-input:request-00000001'",
+                    "DELETE FROM settings WHERE key LIKE 'acting-for:%'",
+                    "DELETE FROM settings WHERE key='discovery'",
+                    "INSERT INTO settings(key,value) VALUES('stop:request-00000001','true')"
+                ] {
+                    run_sql(host,"SAVEPOINT fixture",[])?
+                    run_sql(host,change,[])?
+                    assert project_launch_mode(host,tx,plan)?==""
+                    run_sql(host,"ROLLBACK TO fixture",[])?
+                    run_sql(host,"RELEASE fixture",[])?
+                }
+                for change in [
+                    "UPDATE tot_project_grants SET epoch='other'",
+                    "UPDATE tot_project_grants SET mode='auto'",
+                    "UPDATE orchestration_v2_projection_checkpoint_scopes SET payload_json='{}'",
+                    "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text','changed')",
+                    "UPDATE orchestration_v2_projection_runs SET status='completed'"
+                ] {
+                    run_sql(tx,"SAVEPOINT fixture",[])?
+                    run_sql(tx,change,[])?
+                    assert !project_turn_authorized(host,tx,plan.thread,plan.run)?
+                    run_sql(tx,"ROLLBACK TO fixture",[])?
+                    run_sql(tx,"RELEASE fixture",[])?
+                }
+                for status in ["running","waiting"] {
+                    run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=?",[status.clone()])?
+                    assert project_turn_authorized(host,tx,plan.thread,plan.run)?
+                    assert project_launch_mode(host,tx,plan)?==""
+                }
+                run_sql(tx,"DELETE FROM tot_project_grants",[])?
+                assert project_turn_authorized(host,tx,plan.thread,plan.run)?==(mode=="approval-required")
+            }
+        })?
+    }
+}

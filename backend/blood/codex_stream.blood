@@ -28,7 +28,9 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
             }
             if interrupt_id=="" && steer_id == "" {
                 let id = "tot-${wire.serial + 1}"
-                let data = claim_steer(tx,plan,started,id)?
+                let data = if plan.thread.starts_with("tot-project-bot:") {
+                    claim_project_steer(tx,plan,started,id)?
+                } else { claim_steer(tx,plan,started,id)? }
                 if data != "" {
                     wire.serial += 1
                     steer_id = id.clone()

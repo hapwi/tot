@@ -47,8 +47,7 @@ fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> 
           AND t.runtime_mode='auto-accept-edits' AND t.interaction_mode='default'
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'settledAt' IS NULL
           AND t.payload_json->>'settledOverride' IS NOT 'settled'
-          AND lead.runtime_mode=CASE WHEN lead.thread_id=w.chat_thread THEN ?5->>'$.selection.runtimeMode'
-              ELSE 'approval-required' END AND lead.interaction_mode='default'
+          AND lead.runtime_mode=?5->>'$.selection.runtimeMode' AND lead.interaction_mode='default'
           AND lead.archived_at IS NULL AND lead.deleted_at IS NULL AND pr.status IN ('running','completed')
           AND d.binding->>'runtimeMode'=t.runtime_mode AND d.binding->>'projectId'=t.project_id
           AND d.binding->>'threadId'=d.thread_id AND d.binding->>'environmentId'=d.environment_id
@@ -65,7 +64,10 @@ fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> 
               AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
               AND EXISTS(SELECT 1 FROM tot_project_chat b WHERE b.thread_id=d.parent_thread AND b.run_id=d.parent_run
                 AND b.project_id=t.project_id AND b.environment_id=?1 AND b.source_id=d.binding->>'originId'
-                AND b.message_id=pr.payload_json->>'userMessageId' AND b.bot_id=?10)))"#,
+                AND b.message_id=pr.payload_json->>'userMessageId' AND b.bot_id=?10
+                AND EXISTS(SELECT 1 FROM tot_project_grants g WHERE g.thread_id=b.thread_id
+                  AND g.message_id=b.message_id AND g.mode=lead.runtime_mode
+                  AND g.session_id=?5->>'id' AND g.epoch=CAST(?5->>'epoch' AS TEXT)))))"#,
         [env.clone(),thread.clone(),run.clone(),initial,session,root,repo.path,repo.branch,selected,bot_id(host,env,project)?],"")?
     if status == "interrupted" {
         let stop = stored_json(host,"stopped-run:$run")?

@@ -19,7 +19,7 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
     let tx = Tx { db }
-    if plan.thread.starts_with("tot-chat:") { let _ = authorized_codex_mode(db,claim,plan)? }
+    if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") { let _ = authorized_codex_mode(db,claim,plan)? }
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
     let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",
         [plan.thread.clone(),plan.run.clone()],"")?
@@ -157,6 +157,7 @@ fn worker_loop(executable: str, environment: str, lane: str)
     if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
     let owner = std.Uuid.v4()?.text()
     let check_results = 0u64
+    let restore_report = ""
     while !std.tasks.scope_cancelled() {
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_provider_job(db,owner,lane,"checkpoint.capture")? is .Some(capture) {
@@ -165,13 +166,26 @@ fn worker_loop(executable: str, environment: str, lane: str)
                 continue
             }
         }
+        // A failed host commit can leave an accepted execution notification
+        // without its host receipt. Repair that mirror before claiming it.
+        if restore_report!="" {
+            try {
+                sync_main_turn(db,restore_report)?
+                restore_report = ""
+            } catch {
+                DbError { .. } => { std.sys.Clock.sleep(std.time.millis(200)); continue },
+                other => fail other
+            }
+        }
         let .Some(job) = claim_provider_job(db,owner,lane,"provider-turn.start")? else {
             if lane=="chat" && std.sys.Clock.now() >= check_results {
-                // The execution commit can survive a host commit failure. Keep
-                // servicing accepted starts and let sync_chat restore the mirror.
                 let sent = try { deliver_worker_results(db)? } catch {
                     DbError { code } => {
                         std.sys.Stdio.eprintln("Tot could not synchronize worker results (SQLite $code).")
+                        restore_report = first(tx,r#"SELECT j.thread_id FROM tot_provider_jobs j
+                            JOIN tot_chat_delivery d USING(thread_id,run_id)
+                            JOIN tot_worker_results w ON w.message_id=d.message_id AND w.chat_thread=d.thread_id
+                            WHERE j.lane='chat' AND j.status='pending' AND j.effect_type='provider-turn.start' LIMIT 1"#,[],"")?
                         check_results = std.sys.Clock.now() + 5_000_000_000
                         false
                     },

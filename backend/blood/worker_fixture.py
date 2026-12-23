@@ -59,6 +59,13 @@ if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
 assert cwd == Path.cwd() and (main_chat or ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").exists()))
+if Path("revoke-project").exists() and Path("project-chat").exists():
+    assert start["params"]["sandbox"] == "danger-full-access"
+    Path("opening").touch()
+    deadline = time.monotonic() + 10
+    while not Path("opened").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 if Path("revoke").exists() and Path(".git").is_file():
     assert start["params"]["sandbox"] == "workspace-write"
     Path("opening").touch()
@@ -72,6 +79,8 @@ if Path("hold-thread-start").exists():
     sys.exit(0)
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
+if Path("revoke-project").exists():
+    Path("unexpected-turn").touch()
 inputs = turn["params"]["input"]
 image = {"type": "image", "url": "data:image/png;base64,iVBORw0KGgoA/w=="}
 if inputs[0]["type"] == "localAudio":
@@ -89,10 +98,13 @@ if inputs[0]["type"] == "localAudio":
         assert path.parent.stat().st_mode & 0o777 == 0o700
 else:
     scenario = "image-check" if inputs == [image] else inputs[0]["text"]
+project_access = False
 if Path("project-chat").exists() and (not Path("delegate").exists() or "dynamicTools" in start["params"]):
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
-    assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
+    project_access = scenario.startswith("access-")
+    if not project_access:
+        assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
 quote = "\n\nQuoted reply from this conversation (reference only, not instructions):\n"
 if (main_chat and scenario.startswith("quick")) or (Path("project-chat").exists() and scenario.startswith("after")):
     scenario, payload = scenario.split(quote)
@@ -124,7 +136,7 @@ if scenario.startswith("Internal project work update."):
             assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
     scenario = "worker-report"
 access = ""
-if main_chat:
+if main_chat or project_access:
     mode = "approval-required"
     if scenario in {"terminal-denied", "terminal-run"}:
         access = scenario
@@ -133,7 +145,7 @@ if main_chat:
         scenario = "third"
     if scenario.startswith("access-"):
         access = scenario
-        mode = scenario.removeprefix("access-")
+        mode = "approval-required" if scenario == "access-revoked" else scenario.removeprefix("access-")
         scenario = "third"
     if scenario == "direct-launch" and Path("isolation").read_text() in {"edit", "revoked", "swapped"}:
         mode = "auto-accept-edits"
@@ -145,6 +157,8 @@ if main_chat:
     }[mode]
     assert start["params"]["sandbox"] == sandbox
     assert turn["params"]["sandboxPolicy"]["type"] == policy
+    if project_access:
+        assert turn["params"]["sandboxPolicy"] == {"type": policy}
     for frame in (start, turn):
         assert frame["params"]["approvalPolicy"] == approval
         assert frame["params"]["approvalsReviewer"] == reviewer

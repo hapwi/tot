@@ -47,7 +47,8 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let edit = scalar(tx,"SELECT coalesce(json_type(?,'$.readOnly'),'true')",std.json.encode(args),"")? == "false"
     if edit && (attr(args,"isolation")!="worktree" || !worker_edits_enabled(host)?) { return "" }
     let access = if edit { "auto-accept-edits" } else { "approval-required" }
-    if env == "" || session == "" || (!direct && plan.mode!="approval-required") { return "" }
+    if env == "" || session == "" || (!direct && (plan.mode!=chat_access_mode(host)? ||
+        !project_turn_authorized(host,tx,plan.thread,plan.run)?)) { return "" }
     let _ = active_codex_run(tx,plan,started)?
     let project = attr(args,"projectId")
     let origin = plan.message.clone()
@@ -63,9 +64,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
             JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
             JOIN projection_projects p USING(project_id)
             WHERE b.thread_id=?1 AND b.run_id=?2 AND b.message_id=?3 AND b.environment_id=?4 AND p.workspace_root=?5
-              AND p.deleted_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.runtime_mode='approval-required'
+              AND p.deleted_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.runtime_mode=?6
               AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
-                AND type='run_interrupt_request')"#,[plan.thread.clone(),plan.run.clone(),plan.message.clone(),env.clone(),plan.cwd.clone()],"")?
+                AND type='run_interrupt_request')"#,[plan.thread.clone(),plan.run.clone(),plan.message.clone(),env.clone(),plan.cwd.clone(),plan.mode.clone()],"")?
         if source == "" { return "" }
         let parent = std.json.decode<std.json.Value>(source)?
         project = attr(parent,"project")

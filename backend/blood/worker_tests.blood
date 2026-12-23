@@ -1566,10 +1566,12 @@ test "compiled delegation binds a live project turn to idempotent model-specific
             run_sql(local,"CREATE TABLE missing_owner(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
             run_sql(local,"CREATE TRIGGER reject_report AFTER INSERT ON work WHEN NEW.id GLOB 'worker:*' BEGIN INSERT INTO missing_owner VALUES('missing'); END",[])?
             std.sys.write_text("$workspace/release-model-held","ok")?
-            wait_fixture_file("$workspace/report-arrived")?
+            wait_record(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id GLOB ?","worker:*","3")?
             assert first(local,"SELECT count(*) FROM work WHERE id GLOB 'worker:*'",[],"")? == "0"
-            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NOT NULL",[],"")? == "3"
+            assert !std.sys.Fs.exists("$workspace/report-arrived")?
             run_sql(local,"DROP TRIGGER reject_report",[])?
+            wait_fixture_file("$workspace/report-arrived")?
+            assert first(local,"SELECT count(*) FROM work WHERE id GLOB 'worker:*'",[],"")? == "1"
             std.sys.write_text("$workspace/release-worker-report","ok")?
             wait_record(local,"SELECT status FROM work WHERE id GLOB ?","worker:*","completed")?
             let page = activity_fixture(origin,"messages","","")?

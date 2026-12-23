@@ -296,7 +296,7 @@ fn sync_main_turn(db: u64, thread: str) needs { SQLite, std.sys.Random } fails {
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
     transaction(settings,true,|mut host: Tx| -> () {
         transaction(db,true,|mut tx: Tx| -> () {
             apply_chat_model(host,tx)?

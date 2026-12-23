@@ -72,7 +72,9 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
           AND ?3->>'createdBy'='user' AND json_array_length(?3,'$.attachments')=0
           AND ((?1 GLOB 'tot-chat:*' AND ?3->>'commandId'='tot-chat:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_chat_delivery d WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=u.message_id))
-            OR (?1 GLOB 'tot-project-bot:*' AND t.runtime_mode='approval-required' AND ?3->>'commandId'='act-as:'||(?3->>'messageId')
+            OR (?1 GLOB 'tot-project-bot:*' AND EXISTS(
+                SELECT 1 FROM tot_project_grants g WHERE g.thread_id=?1 AND g.message_id=?3->>'messageId' AND g.mode=t.runtime_mode)
+              AND ?3->>'commandId'='act-as:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_project_chat b WHERE b.thread_id=?1 AND b.run_id=?2 AND b.message_id=u.message_id
                 AND b.project_id=t.project_id AND b.environment_id=(SELECT id FROM tot_environment))))
           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued')
@@ -218,4 +220,38 @@ priv fn steering_notice(tx: Tx, thread: str, run: str, effect: str, now: str)
     let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "steering.delivery-unconfirmed",
         accepted: now.clone(), sequence, status: "accepted", error: .None }
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+}
+
+// The steering message has its own receipt and may have been accepted
+// after a session change. Check both grants before writing to the peer.
+fn claim_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if scalar(execution,r#"SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?
+        AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")?=="" { return "" }
+    let settings = launch_settings()?
+    defer { let _ = SQLite.close(settings) }
+    transaction(settings,true,|mut host: Tx| -> str {
+        transaction(execution.db,true,|mut tx: Tx| -> str {
+            let request = claim_steer(tx,plan,started,id)?
+            if request=="" { return "" }
+            let effect = scalar(tx,"SELECT ?->>'effect'",request,"")?
+            let session = chat_owner(host,tx)?
+            if session!="" && plan.mode==chat_access_mode(host)? && project_turn_authorized(host,tx,plan.thread,plan.run)? {
+                let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
+                    'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
+                    FROM orchestration_v2_effect_outbox e JOIN tot_project_inputs b
+                      ON b.thread_id=e.thread_id AND b.message_id=e.payload_json->>'messageId'
+                    JOIN tot_project_grants g ON g.thread_id=b.thread_id AND g.message_id=b.message_id
+                    JOIN orchestration_v2_projection_messages m ON m.thread_id=b.thread_id AND m.message_id=b.message_id
+                    JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id AND t.project_id=b.project_id
+                    WHERE e.effect_id=?1 AND m.run_id=?2 AND b.environment_id=?3->>'environmentId'
+                      AND g.mode=?4 AND g.session_id=?3->>'id' AND g.epoch=CAST(?3->>'epoch' AS TEXT)"#,
+                    [effect.clone(),plan.run.clone(),session.clone(),plan.mode.clone()],"")?
+                if record!="" && project_input_authorized(host,session,record,plan.thread,connected_environment(host)?,
+                    scalar(tx,"SELECT ?->>'project'",record,"")?)? { return request }
+            }
+            finish_steers(tx,plan.thread,plan.run,effect,"failed",worker_now(tx)?)?
+            ""
+        })?
+    })?
 }

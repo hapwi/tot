@@ -71,19 +71,21 @@ priv fn launch_settings() -> u64 needs { SQLite } fails { DbError } {
 }
 
 priv fn checked_codex_mode(host: Tx, db: u64, claim: EffectClaim, plan: CodexStart) -> str
-    needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
     transaction(db,false,|mut tx: Tx| -> str {
         if std.json.encode(load_codex_start(tx,claim)?)!=std.json.encode(plan) {
             fail CodexError { reason: "Chat start changed." }
         }
-        let mode = main_launch_mode(host,tx,plan)?
+        let mode = if plan.thread.starts_with("tot-project-bot:") {
+            project_launch_mode(host,tx,plan)?
+        } else { main_launch_mode(host,tx,plan)? }
         if mode=="" { fail CodexError { reason: "Chat delivery or access changed." } }
         mode
     })?
 }
 
 fn authorized_codex_mode(db: u64, claim: EffectClaim, plan: CodexStart) -> str
-    needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
     let settings = launch_settings()?
     defer { let _ = SQLite.close(settings) }
     transaction(settings,true,|mut host: Tx| -> str {
@@ -93,8 +95,8 @@ fn authorized_codex_mode(db: u64, claim: EffectClaim, plan: CodexStart) -> str
 
 // Keep the host grant stable through the execution commit. No provider
 // request or response is awaited under either database lock.
-priv fn commit_main_codex(settings: u64, db: u64, claim: EffectClaim, plan: CodexStart, mode: str, native: str)
-    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, CodexError, std.os.Errno } {
+priv fn commit_direct_codex(settings: u64, db: u64, claim: EffectClaim, plan: CodexStart, mode: str, native: str)
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError, std.os.Errno } {
     transaction(settings,true,|mut host: Tx| -> () {
         if checked_codex_mode(host,db,claim,plan)?!=mode {
             fail CodexError { reason: "Chat access changed before turn start." }

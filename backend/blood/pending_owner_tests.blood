@@ -54,31 +54,7 @@ test "pending question ownership follows a live local turn and exact parent" {
             run_sql(tx,"ROLLBACK TO change",[])?
             run_sql(tx,"RELEASE change",[])?
         }
-        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
-        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
-        let bot = bot_id(tx,"env","p")?
-        save_setting(tx,"act-as-thread:$bot",std.json.encode("tot-project-bot:p"))?
-        save_setting(tx,"project-bot-thread:tot-project-bot:p",std.json.encode(bot))?
-        save_setting(tx,"act-as-thread-project:tot-project-bot:p",std.json.encode("p"))?
-        run_sql(tx,"INSERT INTO tot_project_chat VALUES('source','hash','env',?,'p','tot-project-bot:p','input','lead','now')",[bot])?
-        for thread in ["tot-project-bot:p","worker"] {
-            let lead = thread == "tot-project-bot:p"
-            let run = if lead { "lead" } else { "child" }
-            let payload = if lead { "{}" } else { r#"{"lineage":{"parentThreadId":"tot-project-bot:p","relationshipToParent":"subagent"}}"# }
-            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?1,'p','Task','codex',
-                'approval-required','default',?1,'now','now',NULL,NULL,?2,'codex')"#,[thread.clone(),payload])?
-            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES(?2,?1,1,'codex','codex',?1,'running','now',NULL,
-                json_object('rootNodeId',?1,'activeAttemptId',?1,'userMessageId',?3))"#,
-                [thread.clone(),run.clone(),if lead { "input" } else { "task" }])?
-            run_sql(tx,"INSERT INTO tot_codex_starts VALUES(?1,?1,?2,?1)",[thread.clone(),run.clone()])?
-            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_run_attempts VALUES(?1,?1,?2,1,
-                ?1,'codex','codex',?1,?1,'running','{}')"#,[thread.clone(),run.clone()])?
-            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?1,NULL,
-                'codex',?1,'running',1,1,'now','{}','codex','codex')"#,[thread.clone()])?
-            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_turns VALUES(?1,?1,?1,
-                ?1,?1,1,'running','now',NULL,'{}')"#,[thread.clone()])?
-            assert pending_visible(tx,tx,thread,run)? == lead
-        }
+        let _ = pending_project_fixture(tx)?
         let binding = r#"{"originId":"source","environmentId":"env","projectId":"p","route":"child","threadId":"worker","runId":"child","messageId":"task","parentThreadId":"tot-project-bot:p","parentRunId":"lead"}"#
         run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child',?)",[binding.clone()])?
         run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
@@ -93,4 +69,44 @@ test "pending question ownership follows a live local turn and exact parent" {
         assert !pending_visible(tx,tx,"worker","child")?
         assert !pending_visible(tx,tx,"tot-project-bot:p","lead")?
     }
+}
+
+fn pending_project_fixture(tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+    run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+    let bot = bot_id(tx,"env","p")?
+    let identity = scalar(tx,"SELECT json_array('s','epoch','env',null,?,'request',null,json_array(),json_array(),null,'project-chat')",bot,"")?
+    let message = "persona:${digest(scalar(tx,"SELECT json_array(?,'source')",bot,"")?)}"
+    run_sql(tx,"INSERT INTO tot_project_chat VALUES('source',?,'env',?,'p','tot-project-bot:p',?,'lead','now')",
+        [digest(identity),bot.clone(),message.clone()])?
+    run_sql(tx,"INSERT INTO tot_project_grants VALUES('tot-project-bot:p',?,'approval-required','s','epoch')",[message.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES(?,'tot-project-bot:p','lead','tot-project-bot:p','user',
+        0,'now','now','{"text":"request","createdBy":"user","creationSource":"server","context":{"totDirectChat":true,"totProjectContext":"project"}}')"#,[message.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('scope','tot-project-bot:p','lead',
+        'tot-project-bot:p',NULL,'tot-project-bot:p','root',1,1,'now','{"cwd":"/p"}')"#,[])?
+    for thread in ["tot-project-bot:p","worker"] {
+        let lead = thread == "tot-project-bot:p"
+        let run = if lead { "lead" } else { "child" }
+        let payload = if lead { r#"{"runtimeMode":"approval-required"}"# } else { r#"{"lineage":{"parentThreadId":"tot-project-bot:p","relationshipToParent":"subagent"}}"# }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?1,'p','Task','codex',
+            'approval-required','default',?1,'now','now',NULL,NULL,?2,'codex')"#,[thread.clone(),payload])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES(?2,?1,1,'codex','codex',?1,'running','now',NULL,
+            json_object('rootNodeId',?1,'activeAttemptId',?1,'userMessageId',?3))"#,
+            [thread.clone(),run.clone(),if lead { message.clone() } else { "task" }])?
+        run_sql(tx,"INSERT INTO tot_codex_starts VALUES(?1,?1,?2,?1)",[thread.clone(),run.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_run_attempts VALUES(?1,?1,?2,1,
+            ?1,'codex','codex',?1,?1,'running','{}')"#,[thread.clone(),run.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?1,NULL,
+            'codex',?1,'running',1,1,'now','{"nativeThreadRef":{"nativeId":"project-native"}}','codex','codex')"#,[thread.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_turns VALUES(?1,?1,?1,
+            ?1,?1,1,'running','now',NULL,'{"nativeTurnRef":{"nativeId":"project-turn"}}')"#,[thread.clone()])?
+        if lead {
+            let send = ProjectSend { env:"env",bot:bot.clone(),project:"p",title:"Project",root:"/p",
+                source:"source",message:message.clone(),raw:"{}",ids:"[]",device:"",text:"request",
+                identity:identity.clone(),session:"{}",after:"",reply:"" }
+            assert project_receipt(tx,tx,send,thread,false)?.status==200
+        }
+        assert pending_visible(tx,tx,thread,run)? == lead
+    }
+    message
 }

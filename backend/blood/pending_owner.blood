@@ -5,6 +5,9 @@ namespace tot
 fn pending_visible(host: Tx, tx: Tx, thread: str, run: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     if thread == "" || run == "" || active_turn_binding(tx,thread,run)? == "" ||
        marked(host,"stopped-run:$run")? { return false }
+    if thread.starts_with("tot-project-bot:") {
+        return project_turn_authorized(host,tx,thread,run)?
+    }
     let raw = chat_owner(host,tx)?
     if raw == "" { return false }
     let session = std.json.decode<std.json.Value>(raw)?
@@ -24,9 +27,6 @@ fn pending_visible(host: Tx, tx: Tx, thread: str, run: str) -> bool needs { SQLi
         return input != "" && !held(host,input)?
     }
     if main_project_root(host,tx,project)? == "" { return false }
-    if thread.starts_with("tot-project-bot:") {
-        return pending_project_input(host,tx,env,project,thread,run)? != ""
-    }
     let key = "acting-for:$env:$thread"
     let binding = setting(host,"$key:run:$run","")?
     if binding == "" { return false }

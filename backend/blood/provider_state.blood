@@ -66,7 +66,7 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
            scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
             capabilities = scalar(tx,"SELECT json_set(?,'$.planning.supportsStructuredQuestions',json('true'))",capabilities,"")?
         }
-        if interactive || (!main && plan.mode=="auto-accept-edits") {
+        if interactive || plan.thread.starts_with("tot-project-bot:") || (!main && plan.mode=="auto-accept-edits") {
             capabilities = scalar(tx,r#"SELECT json_set(?,'$.approvals.supportsCommandApproval',json('true'),
                 '$.approvals.supportsFileChangeApproval',json('true'),'$.approvals.approvalsHaveNativeRequestIds',json('true'),
                 '$.approvals.approvalCallbacksAreLiveOnly',json('true'))"#,capabilities,"")?

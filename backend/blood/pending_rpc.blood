@@ -32,7 +32,7 @@ priv fn worker_patch_paths(tx: Tx, cwd: str, changes: str) -> bool
     found
 }
 
-// For a delegated worker, show the actual in-progress item recorded by V2.
+// For project leads and delegated workers, show the actual in-progress item recorded by V2.
 // A provider's free-form reason cannot replace an absent file patch.
 priv fn permission_summary(tx: Tx, plan: CodexStart, started: CodexStarted, method: str, p: std.json.Value) -> str
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
@@ -71,9 +71,26 @@ priv fn permission_summary(tx: Tx, plan: CodexStart, started: CodexStarted, meth
     summary
 }
 
-priv fn pending_runtime(host: Tx, tx: Tx, plan: CodexStart) -> bool needs { SQLite } fails { DbError } {
-    !plan.thread.starts_with("tot-chat:") || (plan.mode!="" && chat_access_mode(host)?==plan.mode &&
-        main_continue_mode(tx,plan.thread,plan.run)?==plan.mode)
+// Visibility already binds a project lead to the current direct input,
+// checkout and grant. Match the in-memory process to that same turn too.
+priv fn decision_authorized(host: Tx, tx: Tx, plan: CodexStart) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if !pending_visible(host,tx,plan.thread,plan.run)? { return false }
+    if plan.thread.starts_with("tot-project-bot:") {
+        return plan.mode!="" && chat_access_mode(host)?==plan.mode && plan.interaction=="default" &&
+            first(tx,r#"SELECT 1 FROM tot_project_chat b JOIN projection_projects p USING(project_id)
+                WHERE b.thread_id=? AND b.run_id=? AND b.message_id=? AND p.workspace_root=?
+                  AND NOT EXISTS (SELECT 1 FROM tot_delegations WHERE thread_id=b.thread_id)"#,
+                [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.cwd.clone()],"")?=="1"
+    }
+    if plan.thread.starts_with("tot-chat:") {
+        return plan.mode!="" && chat_access_mode(host)?==plan.mode && main_continue_mode(tx,plan.thread,plan.run)?==plan.mode
+    }
+    true
+}
+
+priv fn delegated_permission(plan: CodexStart, permission: bool) -> bool {
+    permission && !plan.thread.starts_with("tot-chat:") && !plan.thread.starts_with("tot-project-bot:")
 }
 
 fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
@@ -84,11 +101,10 @@ fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std
     check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     transaction(settings,false,|mut host: Tx| -> bool {
         transaction(db,true,|mut tx: Tx| -> bool {
-            if !pending_visible(host,tx,plan.thread,plan.run)? || !pending_runtime(host,tx,plan)? { return false }
-            if attr(frame,"method")!="item/tool/requestUserInput" && !plan.thread.starts_with("tot-chat:") {
-                if plan.mode!="auto-accept-edits" || !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
-                    return false
-                }
+            if !decision_authorized(host,tx,plan)? { return false }
+            if delegated_permission(plan,attr(frame,"method")!="item/tool/requestUserInput") &&
+               (plan.mode!="auto-accept-edits" || !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)?) {
+                return false
             }
             let ok = register_decision(tx,plan,started,frame)?
             // An invalid reuse of a request ID must not leave the earlier card live.
@@ -160,9 +176,8 @@ fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
     needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
     let key = scalar(Tx { db },"SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1",plan.run,"")?
     if key=="" { return "" }
-    let worker = !plan.thread.starts_with("tot-chat:") &&
-        scalar(Tx { db },"SELECT kind FROM tot_pending_inputs WHERE key=?",key,"")?=="permission"
-    if worker && (plan.mode!="auto-accept-edits" || !verify_delegation(Tx { db },plan)?) {
+    let permission = scalar(Tx { db },"SELECT kind FROM tot_pending_inputs WHERE key=?",key,"")?=="permission"
+    if delegated_permission(plan,permission) && (plan.mode!="auto-accept-edits" || !verify_delegation(Tx { db },plan)?) {
         fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
     }
     let settings = SQLite.open(c"tot-dev.sqlite")
@@ -171,27 +186,41 @@ fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
     check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     transaction(settings,false,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
-            let _ = active_codex_run(tx,plan,started)?
-            if !pending_visible(host,tx,plan.thread,plan.run)? || !pending_runtime(host,tx,plan)? { return "" }
-            if worker && !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
-                fail DbError { code: 19 }
-            }
-            let response = scalar(tx,"SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering'",key,"")?
-            if response=="" { return "" }
-            if worker && scalar(tx,"SELECT ?->>'decision'",response,"")?=="accept" {
-                let item = scalar(tx,"SELECT item FROM tot_pending_inputs WHERE key=?",key,"")?
-                let native = "turn-item:provider:codex:native-item:${provider_component(item)}"
-                let data = first(tx,r#"SELECT coalesce(payload_json->'changes','[]') FROM orchestration_v2_projection_turn_items
-                    WHERE turn_item_id=? AND thread_id=? AND run_id=? AND status='running'"#,
-                    [native,plan.thread.clone(),plan.run.clone()],"")?
-                if data=="" || (data!="[]" && !worker_patch_paths(tx,plan.cwd,data)?) { fail DbError { code: 19 } }
-            }
-            first(tx,r#"UPDATE tot_pending_inputs SET status='sent',response=?1 WHERE key=?2 AND status='answering'
-                AND thread_id=?3 AND run_id=?4 AND native_thread=?5 AND native_turn=?6
-                AND environment_id=(SELECT id FROM tot_environment)
-                RETURNING json_object('id',json(rpc_id),'result',json(?7))"#,
-                [digest(response),key.clone(),plan.thread.clone(),plan.run.clone(),started.native_thread.clone(),
-                 started.native_turn.clone(),response],"")?
+            pending_reply(host,tx,plan,started,key,permission)?
         })?
     })?
+}
+
+priv fn pending_reply(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, key: str, permission: bool) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let _ = active_codex_run(tx,plan,started)?
+    if !decision_authorized(host,tx,plan)? { return "" }
+    if delegated_permission(plan,permission) &&
+       !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
+        fail DbError { code: 19 }
+    }
+    let response = first(tx,"SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+        [key.clone(),if permission { "permission" } else { "question" }],"")?
+    if response=="" { return "" }
+    if permission && !plan.thread.starts_with("tot-chat:") && scalar(tx,"SELECT ?->>'decision'",response,"")?=="accept" {
+        let item = scalar(tx,"SELECT item FROM tot_pending_inputs WHERE key=?",key,"")?
+        let native = "turn-item:provider:codex:native-item:${provider_component(item)}"
+        // The approved command or patch must still match the displayed item.
+        let turn = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+        let data = first(tx,r#"SELECT CASE WHEN i.type='file_change' THEN i.payload_json->'changes' ELSE '[]' END
+            FROM orchestration_v2_projection_turn_items i JOIN tot_pending_inputs q USING(thread_id,run_id)
+            WHERE i.turn_item_id=? AND i.thread_id=? AND i.run_id=? AND i.provider_turn_id=?
+              AND i.status='running' AND q.key=? AND q.title=CASE i.type
+                WHEN 'command_execution' THEN 'Run once in '||?6||char(10)||(i.payload_json->>'input')
+                WHEN 'file_change' THEN 'Allow a file change in '||?6||char(10)||(i.payload_json->'changes')||
+                  char(10)||(i.payload_json->>'diffStr') END"#,
+            [native,plan.thread.clone(),plan.run.clone(),turn,key.clone(),plan.cwd.clone()],"")?
+        if data=="" || (data!="[]" && !worker_patch_paths(tx,plan.cwd,data)?) { fail DbError { code: 19 } }
+    }
+    first(tx,r#"UPDATE tot_pending_inputs SET status='sent',response=?1 WHERE key=?2 AND status='answering'
+        AND thread_id=?3 AND run_id=?4 AND native_thread=?5 AND native_turn=?6
+        AND environment_id=(SELECT id FROM tot_environment)
+        RETURNING json_object('id',json(rpc_id),'result',json(?7))"#,
+        [digest(response),key.clone(),plan.thread.clone(),plan.run.clone(),started.native_thread.clone(),
+         started.native_turn.clone(),response],"")?
 }

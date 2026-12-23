@@ -93,7 +93,10 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
             WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
           AND ((m.payload_json->>'context' IS NULL AND t.thread_id NOT GLOB 'tot-project-bot:*')
             OR (b.message_id IS NOT NULL AND t.thread_id GLOB 'tot-project-bot:*'
-              AND t.runtime_mode='approval-required' AND e.command_id IN ('act-as:'||b.message_id,'command:system:start-queued:'||b.run_id)
+              AND t.interaction_mode='default' AND t.runtime_mode IN ('approval-required','auto-accept-edits','auto','full-access')
+              AND t.runtime_mode=coalesce((SELECT g.mode FROM tot_project_grants g
+                WHERE g.thread_id=b.thread_id AND g.message_id=b.message_id),'approval-required')
+              AND e.command_id IN ('act-as:'||b.message_id,'command:system:start-queued:'||b.run_id)
               AND m.payload_json->>'$.context.totDirectChat'=1 AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL))
           AND (m.payload_json->>'notification' IS NULL OR (
             m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
@@ -140,11 +143,12 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         fail CodexError { reason: "Tot gateway required" }
     }
     let main = plan.thread.starts_with("tot-chat:")
+    let direct = main || plan.thread.starts_with("tot-project-bot:")
     let mode = if main && main_human_input(tx,plan.thread,plan.run)?!=plan.message {
         "approval-required"
     } else { plan.mode.clone() }
     let policy = codex_policy(mode)?
-    if !main && plan.mode=="auto-accept-edits" {
+    if !direct && plan.mode=="auto-accept-edits" {
         if !verify_delegation(tx,plan)? { fail CodexError { reason: "Worker edit access changed." } }
         policy = first(tx,r#"SELECT json_set(?1,'$.sandboxPolicy.writableRoots',json_array(?2),
           '$.sandboxPolicy.networkAccess',json('false'),'$.sandboxPolicy.excludeTmpdirEnvVar',json('true'),
@@ -176,7 +180,7 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         request = first(tx,"SELECT json_set(?,'$.threadId',?)",[request,plan.native.clone()],"")?
     }
     let params = std.json.decode<std.json.Value>(request)?
-    if main && authorized_codex_mode(db,claim,plan)?!=mode { fail CodexError { reason: "Chat access changed before thread open." } }
+    if direct && authorized_codex_mode(db,claim,plan)?!=mode { fail CodexError { reason: "Chat access changed before thread open." } }
     let opened = codex_call(mut child,mut wire,method,params,deadline)?
     let native = attr(opened.get("thread") ?? std.json.Value.Null,"id")
     if native == "" || (plan.native != "" && native != plan.native) {
@@ -197,10 +201,10 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
             json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?
     } else if plan.interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
     let payload = std.json.decode<std.json.Value>(turn)?
-    if main {
+    if direct {
         let settings = launch_settings()?
         defer { let _ = SQLite.close(settings) }
-        commit_main_codex(settings,db,claim,plan,mode,native)?
+        commit_direct_codex(settings,db,claim,plan,mode,native)?
     } else {
         if plan.mode=="auto-accept-edits" && !verify_delegation(tx,plan)? {
             fail CodexError { reason: "Worker edit access changed before turn start." }
