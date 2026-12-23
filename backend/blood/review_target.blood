@@ -12,7 +12,8 @@ fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
     let session = chat_owner(host,tx)?
     if session=="" { return "" }
     let rows = statement(tx,r#"SELECT json_object('threadId',t.thread_id,'runId',r.run_id,'projectId',t.project_id,
-            'environmentId',d.environment_id,'taskId',q.task_id,'plan',json(q.plan),'revision',q.revision),
+            'environmentId',d.environment_id,'taskId',q.task_id,'plan',json(q.plan),'revision',
+            coalesce((SELECT max(revision) FROM tot_review_revisions WHERE task_id=q.task_id),q.revision)),
             d.binding,coalesce(c.binding,d.binding),d.run_id
         FROM tot_review_tasks q JOIN tot_delegations d ON d.run_id=q.worker_run
         JOIN tot_worker_results w ON w.worker_run=q.worker_run

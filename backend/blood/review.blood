@@ -2,9 +2,9 @@ namespace tot
 
 const REVIEW_TOOL: str = r#"{
     "name":"tot_project_review",
-    "description":"Inspect a completed task. Accept with its runId, a finding per criterion and evidenceIds. Cite latest-read for a fresh file or terminal read. Blocked requires a reason. Decisions grant no authority.",
+    "description":"Inspect a completed task. Accept with its runId, a finding per criterion and evidenceIds. Cite latest-read for a fresh file or terminal read. Revise sends a correction to the same worker, at most twice. Revise and blocked require a reason. Decisions grant no authority.",
     "inputSchema":{"type":"object","additionalProperties":false,"required":["action","taskId"],
-      "properties":{"action":{"enum":["inspect","accept","blocked"]},"taskId":{"type":"string"},"runId":{"type":"string"},
+      "properties":{"action":{"enum":["inspect","accept","revise","blocked"]},"taskId":{"type":"string"},"runId":{"type":"string"},
         "findings":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":400,"minLength":1}},
         "evidenceIds":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string"}},
         "reason":{"type":"string","maxLength":400,"minLength":1}}}
@@ -110,12 +110,20 @@ priv fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, ar
 }
 
 fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
-    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let args = params.get("arguments") ?? std.json.Value.Null
     let tool = attr(params,"tool")
     let lead = plan.run
     let task = if tool=="tot_project_review" { attr(args,"taskId") } else {
         stored_json(host,"review-current:$lead")?.as_str() ?? ""
+    }
+    if tool=="tot_project_review" && attr(args,"action")=="revise" {
+        if !review_line(attr(args,"reason")) || !valid_id(task) || !valid_id(attr(args,"runId")) ||
+           scalar(tx,"SELECT 1 FROM json_each(?) WHERE key NOT IN ('action','taskId','runId','reason') OR type!='text' LIMIT 1",
+               std.json.encode(args),"")?!="" { return "" }
+        if scalar(tx,"SELECT 1 FROM tot_review_revisions WHERE source_run=?",attr(args,"runId"),"")?=="1" {
+            return revision_retry(host,tx,plan,args)?
+        }
     }
     let target = review_target(host,tx,plan,task)?
     if target=="" { return "" }
@@ -125,6 +133,7 @@ fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) ->
     let prior = setting(host,key,"null")?
     if tool=="tot_project_review" {
         if attr(args,"action")=="inspect" { return review_inspect(host,tx,target,key,prior,lead)? }
+        if attr(args,"action")=="revise" { return revise_result(host,tx,target,key,prior,plan,args)? }
         return review_decide(host,target,key,prior,lead,args)?
     }
     if first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect' AND ?1->>'leadRun'=?2 AND ?1->>'runId'=?3->>'runId'"#,

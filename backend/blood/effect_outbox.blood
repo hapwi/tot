@@ -110,6 +110,13 @@ CREATE TABLE IF NOT EXISTS tot_worker_continuations (
     worker_run TEXT PRIMARY KEY REFERENCES tot_delegations(run_id),
     run_id TEXT UNIQUE NOT NULL REFERENCES tot_codex_resumes(run_id), binding TEXT NOT NULL
 );
+-- Retain every correction even after a later run supersedes the worker pointer.
+CREATE TABLE IF NOT EXISTS tot_review_revisions (
+    task_id TEXT NOT NULL REFERENCES tot_review_tasks(task_id),
+    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 2),
+    source_run TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL REFERENCES tot_codex_resumes(run_id),
+    decision TEXT NOT NULL, prompt TEXT NOT NULL, PRIMARY KEY(task_id,revision)
+);
 CREATE TABLE IF NOT EXISTS tot_codex_queue (
     run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, message_id TEXT UNIQUE NOT NULL,
     runtime_mode TEXT NOT NULL, interaction_mode TEXT NOT NULL

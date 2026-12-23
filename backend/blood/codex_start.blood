@@ -59,7 +59,21 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
                 WHERE x.thread_id=t.thread_id AND x.run_id!=r.run_id AND x.status!='queued'
                   AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
                 ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
-              AND (prev.status='completed' OR (prev.status='interrupted' AND (
+              AND ((prev.status='completed' AND (child.thread_id IS NULL OR EXISTS (
+                  SELECT 1 FROM tot_review_revisions v
+                  JOIN tot_codex_resumes l ON l.run_id=v.run_id AND l.source_run_id=v.source_run
+                  JOIN tot_review_tasks q ON q.task_id=v.task_id AND q.worker_run=child.run_id
+                  JOIN tot_worker_continuations c ON c.worker_run=q.worker_run AND c.run_id=v.run_id
+                  WHERE v.source_run=prev.run_id AND v.run_id=r.run_id AND l.thread_id=r.thread_id
+                    AND l.environment_id=child.environment_id AND l.command_id=m.message_id AND l.command_id=e.command_id
+                    AND v.task_id=child.binding->>'messageId' AND v.decision->>'action'='revise'
+                    AND v.decision->>'runId'=prev.run_id AND v.decision->>'leadRun'=child.parent_run
+                    AND v.decision->>'reason'=m.payload_json->>'text'
+                    AND m.payload_json->>'senderThreadId'=child.parent_thread AND m.payload_json->>'createdBy'='agent'
+                    AND m.payload_json->>'creationSource'='mcp' AND m.payload_json->'attachments'='[]'
+                    AND c.binding=json_set(child.binding,'$.runId',r.run_id,'$.dispatch',m.message_id,'$.boundAt',c.binding->>'boundAt')
+                    AND v.revision=(SELECT max(revision) FROM tot_review_revisions WHERE task_id=q.task_id)
+              ))) OR (prev.status='interrupted' AND (
                   (d.message_id IS NOT NULL AND e.command_id='tot-chat:'||d.message_id)
                   OR (b.message_id IS NOT NULL AND e.command_id='act-as:'||b.message_id)
                   OR EXISTS (
@@ -184,6 +198,9 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
     }
     let params = std.json.decode<std.json.Value>(request)?
     if direct && authorized_codex_mode(db,claim,plan)?!=mode { fail CodexError { reason: "Chat access changed before thread open." } }
+    if !direct && plan.native!="" && !verify_delegation(tx,plan)? {
+        fail CodexError { reason: "Worker continuation access changed before thread resume." }
+    }
     let opened = codex_call(mut child,mut wire,method,params,deadline)?
     let native = attr(opened.get("thread") ?? std.json.Value.Null,"id")
     if native == "" || (plan.native != "" && native != plan.native) {
@@ -209,8 +226,8 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         defer { let _ = SQLite.close(settings) }
         commit_direct_codex(settings,db,claim,plan,mode,native)?
     } else {
-        if plan.mode=="auto-accept-edits" && !verify_delegation(tx,plan)? {
-            fail CodexError { reason: "Worker edit access changed before turn start." }
+        if (plan.mode=="auto-accept-edits" || plan.native!="") && !verify_delegation(tx,plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
         }
         commit_codex_running(db,claim,plan,native)?
     }

@@ -308,7 +308,7 @@ fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.P
         if initial == plan.run { return !edit || worker_edit_authorized(host,tx,env,thread,plan.run)? }
         let resumed = first(tx,"SELECT binding FROM tot_worker_continuations WHERE worker_run=? AND run_id=?",
             [initial,plan.run.clone()],"")?
-        if resumed == "" { return false }
+        if resumed == "" || !revision_authorized(host,tx,plan,entry)? { return false }
         let run = plan.run.clone()
         let stored = setting(host,"acting-for:$env:$thread:run:$run","")?
         if stored == "" { save_run_owner(host,env,thread,run,resumed)? }

@@ -120,7 +120,11 @@ The lead can inspect a completed worker during the original active lead turn. Th
 
 Run `python project_review_fixture.py /absolute/path/to/host` from `backend/blood`. The compiled host and offline provider used a real isolated Git worktree. The lead could not read the primary checkout before inspection. An early acceptance attempt created zero review receipts. After reading a primary-only file, the lead accepted with one finding and one evidence ID. The same decision succeeded on retry, a changed finding failed and one receipt remained.
 
-This covers inspection, acceptance and recording a blocker. Correction dispatch, automatic project lead wake after a later completion, integration and settlement gates, and reads at a Git revision remain open. Main chat continues to receive worker notifications. Existing provider sessions may lack the new tools until their next thread creation.
+The previous Blood host could accept or block a result but could not send a correction. The same fixture now exercises two corrections on one worker. It recorded three completed runs on the same provider thread in the same checkout and exactly one main-chat notification for the final run. Each correction used the TypeScript request ID format, preserved the original criteria on the parent and sent only the correction text to the worker. The lead had to inspect each new result before accepting it. Exact retries returned the existing receipt. Changed retries and a third correction were refused.
+
+The fixture also removed the host ownership record and restored the prior inspection state in a disposable store to simulate a missing host commit. Retrying restored the accepted records without a fourth run. In a separate scenario a stop during provider resume prevented the correction from reaching the worker. These checks used an offline read-only Codex peer. Editable corrections still need an end-to-end check.
+
+Automatic project lead wake after a later completion, integration and settlement gates, and reads at a Git revision remain open. Main chat continues to receive worker notifications. Existing provider sessions may lack the new tools until their next thread creation.
 
 ### Main chat access
 

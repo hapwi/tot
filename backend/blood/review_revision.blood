@@ -1,0 +1,124 @@
+namespace tot
+
+// One command per reviewed run, independent of the provider call ID.
+// A different correction cannot reuse the same accepted dispatch.
+fn revision_command(tx: Tx, env: str, task: str, source: str) -> str needs { SQLite } fails { DbError } {
+    let raw = first(tx,"SELECT json_array('outcome',?,?,?)",[env.clone(),task.clone(),source.clone()],"")?
+    scalar(tx,"SELECT substr(?,1,40)",digest(raw),"")?
+}
+
+priv fn revision_key(tx: Tx, env: str, parent: str, worker: str, task: str) -> str needs { SQLite } fails { DbError } {
+    let path = first(tx,"SELECT json_array(?,?,?,?)",[env.clone(),parent.clone(),worker.clone(),task.clone()],"")?
+    "outcome-review:$path"
+}
+
+fn revise_result(host: Tx, tx: Tx, target: str, key: str, prior: str, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let item = std.json.decode<std.json.Value>(target)?
+    let env = attr(item,"environmentId")
+    let thread = attr(item,"threadId")
+    let project = attr(item,"projectId")
+    let source = attr(item,"runId")
+    let task = attr(item,"taskId")
+    let reason = attr(args,"reason")
+    if attr(args,"runId")!=source || first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect'
+        AND ?1->>'runId'=?2 AND ?1->>'leadRun'=?3 AND ?4->>'revision' BETWEEN 0 AND 1"#,
+        [prior.clone(),source.clone(),plan.run.clone(),target.clone()],"")?=="" { return "" }
+    let owner = stored_json(host,"acting-for:$env:$thread:run:$source")?
+    let origin = attr(owner,"originId")
+    if marked(host,"report-only:$origin")? || !worker_continuation_allowed(host,owner)? { return "" }
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" { return "" }
+    let cwd = scalar(host,"SELECT ?->>'root'",workspace,"")?
+    let worker = WorkerTarget { env: env.clone(), project, thread: thread.clone(), run: source.clone(), latest: source.clone() }
+    if checkout_busy(tx,worker,cwd)? { return "" }
+    let next = if scalar(tx,"SELECT ?->>'revision'",target,"")?=="0" { 1i64 } else { 2i64 }
+    let command = revision_command(tx,env,task,source)?
+    let decision = first(host,"SELECT json_set(?,'$.action','revise','$.reason',?)",[prior.clone(),reason.clone()],"")?
+    let prompt = outcome_prompt(tx,scalar(tx,"SELECT ?->'plan'",target,"")?,reason,next)?
+    let result = revision_start(host,tx,target,command,reason)?
+    if result=="" { return "" }
+    let run = scalar(tx,"SELECT ?->>'runId'",result,"")?
+    run_sql(tx,r#"INSERT INTO tot_review_revisions(task_id,revision,source_run,run_id,decision,prompt)
+        VALUES(?,CAST(? AS INTEGER),?,?,?,?)"#,[task,"$next",source,run.clone(),decision.clone(),prompt])?
+    if attr(owner,"runtimeMode")=="auto-accept-edits" && !worker_edit_authorized(host,tx,env,thread,run)? {
+        fail DbError { code: 19 }
+    }
+    save_setting(host,key,decision)?
+    result
+}
+
+// Execution commits first. Restore missing host records from the exact
+// accepted transition without issuing another message or changing a decision.
+fn revision_retry(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let task = attr(args,"taskId")
+    let source = attr(args,"runId")
+    let env = connected_environment(host)?
+    if !project_turn_authorized(host,tx,plan.thread,plan.run)? || held(host,task)? ||
+       marked(host,"stopped-run:$source")? { return "" }
+    let rows = statement(tx,r#"SELECT l.accepted_json,c.binding,d.binding,v.decision
+        FROM tot_review_revisions v JOIN tot_review_tasks q USING(task_id)
+        JOIN tot_delegations d ON d.run_id=q.worker_run
+        JOIN tot_worker_continuations c ON c.worker_run=d.run_id AND c.run_id=v.run_id
+        JOIN tot_codex_resumes l ON l.run_id=v.run_id AND l.source_run_id=v.source_run
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        WHERE v.task_id=?1 AND v.source_run=?2 AND v.decision->>'reason'=?3 AND v.decision->>'action'='revise'
+          AND v.decision->>'leadRun'=?4 AND d.parent_run=?4 AND d.parent_thread=?5
+          AND d.environment_id=?6 AND l.environment_id=?6 AND l.thread_id=t.thread_id AND l.command_id=?7
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND l.accepted_json->>'taskId'=?1
+          AND l.accepted_json->>'runId'=v.run_id AND l.accepted_json->>'threadId'=d.thread_id
+          AND c.binding=json_set(d.binding,'$.runId',v.run_id,'$.dispatch',?7,'$.boundAt',c.binding->>'boundAt')"#,
+        [task.clone(),source.clone(),attr(args,"reason"),plan.run.clone(),plan.thread.clone(),env.clone(),
+            revision_command(tx,env,task,source)?])?
+    defer { let _ = SQLite.finish(rows) }
+    if !next_row(rows)? { return "" }
+    let result = column(rows,0)?
+    let thread = scalar(tx,"SELECT ?->>'threadId'",result,"")?
+    let run = scalar(tx,"SELECT ?->>'runId'",result,"")?
+    let binding = column(rows,1)?
+    let current = setting(host,"acting-for:$env:$thread:run:$run","")?
+    if setting(host,"acting-for:$env:$thread:thread","")?!=column(rows,2)? ||
+       (current!="" && current!=binding) || marked(host,"closed-worker:$env:$thread")? ||
+       marked(host,"stopped-run:$run")? { return "" }
+    let key = revision_key(host,env,plan.thread,thread,task)?
+    let prior = setting(host,key,"null")?
+    if first(host,"SELECT 1 WHERE ?1->>'runId'=?2 AND ?1->>'action'='inspect' AND ?1->>'leadRun'=?3",
+        [prior,source,plan.run.clone()],"")?=="1" { save_setting(host,key,column(rows,3)?)? }
+    if current=="" { save_run_owner(host,env,thread,run,binding)? }
+    result
+}
+
+// A lead can finish before its worker starts. Recheck the original grant,
+// the exact accepted correction and the still-pending report destination.
+fn revision_authorized(host: Tx, tx: Tx, plan: CodexStart, owner: std.json.Value) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = scalar(tx,r#"SELECT json_object('source',source_run,'task',task_id,'decision',json(decision))
+        FROM tot_review_revisions WHERE run_id=?"#,plan.run,"")?
+    if raw=="" { return true }
+    let item = std.json.decode<std.json.Value>(raw)?
+    let env = attr(owner,"environmentId")
+    let task = attr(item,"task")
+    let source = attr(item,"source")
+    let parent = attr(owner,"parentThreadId")
+    let lead = attr(owner,"parentRunId")
+    let origin = attr(owner,"originId")
+    if task!=attr(owner,"messageId") || revision_command(tx,env,task,source)?!=plan.message ||
+       held(host,task)? || marked(host,"report-only:$origin")? || marked(host,"stopped-run:$source")? ||
+       marked(host,"stopped-run:${plan.run}")? || !worker_continuation_allowed(host,owner)? ||
+       !project_grant_matches(host,tx,parent,lead,true)? { return false }
+    let session = chat_owner(host,tx)?
+    if session=="" || first(tx,r#"SELECT 1 FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        WHERE w.worker_run=?1 AND w.chat_thread=?2->>'threadId' AND w.epoch=?2->>'epoch' AND w.message_id IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'"#,
+        [attr(owner,"runId"),session],"")?=="" { return false }
+    let key = revision_key(host,env,parent,plan.thread,task)?
+    let decision = scalar(tx,"SELECT ?->'decision'",raw,"")?
+    let prior = setting(host,key,"null")?
+    if prior==decision { return true }
+    if first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect' AND
+        json_set(?1,'$.action','revise','$.reason',?2->>'reason')=?2"#,[prior,decision.clone()],"")?=="" { return false }
+    save_setting(host,key,decision)?
+    true
+}

@@ -34,7 +34,7 @@ fn project_terminal_owner(host: Tx, tx: Tx, thread: str) -> bool
     run!="" && chat_access_mode(host)?=="full-access" && project_grant_matches(host,tx,thread,run,true)?
 }
 
-priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, terminal: bool) -> bool
+priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_completed: bool) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
     let mode = chat_access_mode(host)?
     if !thread.starts_with("tot-project-bot:") || run=="" || mode=="" || marked(host,"stopped-run:$run")? { return false }
@@ -74,7 +74,7 @@ priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, terminal:
           AND m.payload_json->>'scheduledTaskId' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
             WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')"#,
-        [thread.clone(),run.clone(),cwd,env.clone(),session.clone(),mode.clone(),project.clone(),"$terminal"],"")?
+        [thread.clone(),run.clone(),cwd,env.clone(),session.clone(),mode.clone(),project.clone(),"$allow_completed"],"")?
     if record=="" || !project_conversation(host,tx,env,project,thread)? { return false }
     project_input_authorized(host,session,record,thread,env,project)?
 }

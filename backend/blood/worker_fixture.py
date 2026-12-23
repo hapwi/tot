@@ -59,6 +59,12 @@ if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
 assert cwd == Path.cwd() and (main_chat or ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").exists()))
+if resume and Path(".git").is_file() and Path("revision-barrier").exists():
+    Path("revision-opening").touch()
+    deadline = time.monotonic() + 10
+    while not Path("revision-opened").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 if Path("revoke-project").exists() and Path("project-chat").exists():
     assert start["params"]["sandbox"] == "danger-full-access"
     Path("opening").touch()
@@ -123,11 +129,14 @@ if Path("project-chat").exists() and scenario == "/third":
 if scenario == "/third":
     scenario = "third"
 if scenario.startswith("Internal project work update."):
-    assert main_chat and resume
+    review_report = Path("expect-review-report").exists()
+    assert main_chat and (resume or review_report)
     events = json.loads(scenario.split("Worker events: ", 1)[1])
-    expected_count = 1 if Path("direct-receipt").exists() else 3
+    expected_count = 1 if review_report or Path("direct-receipt").exists() else 3
     assert len(events) == len({e["threadId"] for e in events}) == expected_count
     assert len({e["parentRunId"] for e in events}) == 1
+    if review_report:
+        Path("reported-run").write_text(events[0]["runId"])
     for event in events:
         assert event["workId"] == "request-00000001"
         assert event["runId"].startswith("run:thread:" + event["threadId"] + ":")
@@ -178,7 +187,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-worker", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-worker", "review-revision-one", "review-revision-two", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(access or scenario, file=log)
 if scenario == "lost-ack":
@@ -418,24 +427,58 @@ elif scenario == "review-project":
     while not Path("allow-inspect").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
+    corrections = ["review-revision-one", "review-revision-two"] if Path("resume-worker").exists() else []
+    runs = [worker["runId"]]
     attempt = 100
-    while True:
-        inspected = review_call(attempt, review, inspect, None)
-        if inspected is not None:
+    for revision in range(len(corrections) + 1):
+        deadline = time.monotonic() + 10
+        while True:
+            attempt += 1
+            inspected = review_call(attempt, review, inspect, None)
+            if inspected is not None:
+                break
+            assert time.monotonic() < deadline, (revision, runs)
+            time.sleep(0.08)
+        assert all(inspected[k] == worker[k] for k in ("taskId", "threadId")), inspected
+        assert inspected["runId"] == runs[-1] and inspected["revision"] == revision, inspected
+        assert inspected["remaining"] == 2 - revision
+        assert inspected["evidence"] == [] and inspected["plan"]["proof"] == "direct"
+        # A direct read made before the correction cannot prove the new result.
+        accept["runId"] = runs[-1]
+        number = 10 * revision
+        review_call(number + 4, review, accept, False)
+        page = review_call(number + 5, "tot_project_files", read)
+        assert page["path"] == read["path"] and page["text"] == "primary-only-marker", page
+        if not corrections:
             break
-        assert time.monotonic() < deadline
-        attempt += 1
-        time.sleep(0.08)
-    assert all(inspected[k] == worker[k] for k in ("taskId", "threadId", "runId")), inspected
-    assert inspected["evidence"] == [] and inspected["plan"]["proof"] == "direct"
-    review_call(4, review, accept, False)
-    page = review_call(5, "tot_project_files", read)
-    assert page["path"] == read["path"] and page["text"] == "primary-only-marker", page
-    decision = review_call(6, review, accept)
-    assert decision == {"action": "accept", "taskId": worker["taskId"], "runId": worker["runId"]}, decision
-    assert review_call(7, review, accept) == decision
-    review_call(8, review, {**accept, "findings": ["Changed finding"]}, False)
-    Path("review-accepted").write_text(json.dumps(decision))
+        revise = {**inspect, "action": "revise", "runId": runs[-1]}
+        if revision == len(corrections):
+            review_call(number + 6, review, {**revise, "reason": "review-revision-three"}, False)
+            break
+        revise["reason"] = corrections[revision]
+        changed = review_call(number + 6, review, revise)
+        assert all(changed[k] == worker[k] for k in ("taskId", "threadId")), changed
+        assert changed["runId"] and changed["runId"] not in runs, changed
+        if revision == 0:
+            Path("revision-accepted").touch()
+            while not Path("retry-revision").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+        assert review_call(number + 7, review, revise) == changed
+        if revision == 0:
+            Path("revision-retried").touch()
+        review_call(number + 8, review, {**revise, "reason": "different correction"}, False)
+        runs.append(changed["runId"])
+        if Path("revoke-revision").exists():
+            break
+    if Path("revoke-revision").exists():
+        Path("lead-finished").touch()
+    else:
+        decision = review_call(41, review, accept)
+        assert decision == {"action": "accept", "taskId": worker["taskId"], "runId": runs[-1]}, decision
+        assert review_call(42, review, accept) == decision
+        review_call(43, review, {**accept, "findings": ["Changed finding"]}, False)
+        Path("review-accepted").write_text(json.dumps({**decision, "runs": runs}))
 elif scenario == "delegate":
     assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files"]
     args = {"clientRequestId": "job-1", "isolation": "worktree", "title": "Inspect project",
@@ -472,6 +515,11 @@ elif scenario == "delegate":
     while not Path("release-delegate").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
+elif scenario in {"review-revision-one", "review-revision-two"}:
+    assert resume and not tools and Path(".git").is_file() and Path("isolated-active").exists()
+    assert start["params"]["sandbox"] == "read-only" and turn["params"]["sandboxPolicy"]["type"] == "readOnly"
+    assert len(inputs) == 1 and inputs[0]["type"] == "text"
+    assert (cwd / "marker").read_text() == "baseline"
 elif Path(".git").is_file():
     assert tools == ["tot_terminal"] and scenario in {"model-next", "review-worker"}
     assert terminal(901, "list") == []
@@ -605,7 +653,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-worker", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-worker", "review-revision-one", "review-revision-two", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

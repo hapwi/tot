@@ -1,0 +1,77 @@
+namespace tot
+
+test "revision start reuses the exact completed worker and rolls back failed links" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let now = worker_now(tx)?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App','/p','[]','now','now')",[])?
+        let create = r#"{"type":"thread.create","commandId":"create","threadId":"worker","projectId":"p",
+            "title":"Task","createdBy":"agent","creationSource":"mcp","runtimeMode":"approval-required",
+            "interactionMode":"default","modelSelection":{"instanceId":"codex","model":"offline"},"branch":null,"worktreePath":null}"#
+        let _ = create_thread(tx,std.json.decode<std.json.Value>(create.replace("worker","parent"))?,now)?
+        let _ = create_thread_with_parent(tx,std.json.decode<std.json.Value>(create)?,now,"parent")?
+        let cmd = r#"{"type":"message.dispatch","commandId":"delegate:task","threadId":"worker","messageId":"task",
+            "createdBy":"agent","creationSource":"mcp","text":"original","attachments":[],"senderThreadId":"parent",
+            "dispatchMode":{"type":"start_immediately"}}"#
+        let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(cmd)?,
+            AdapterTarget { driver:"codex",instance:"codex",shared_session:true },now)?
+        let source = first(tx,"SELECT run_id FROM orchestration_v2_projection_runs",[],"")?
+        let target = scalar(tx,r#"SELECT json_object('threadId','worker','runId',?,'environmentId','env','projectId','p','taskId','task')"#,source,"")?
+        let owner = scalar(tx,r#"SELECT json_object('originId','input','environmentId','env','projectId','p','route','child',
+            'threadId','worker','runId',?,'messageId','task','parentThreadId','parent','parentRunId','lead',
+            'dispatch','delegate_task','runtimeMode','approval-required','boundAt','now')"#,source,"")?
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','parent','lead','job','hash','worker',?,?)",[source.clone(),owner.clone()])?
+        run_sql(tx,"INSERT INTO tot_review_tasks VALUES('task',?,'{}',0,'prompt')",[source.clone()])?
+        save_setting(tx,"acting-for:env:worker:thread",owner)?
+        save_run_owner(tx,"env","worker",source,owner)?
+        let reason = "Check only the reported issue."
+        assert revision_start(tx,tx,target,"correct",reason)?==""
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded'",[])?
+        run_sql(tx,"DELETE FROM tot_codex_starts",[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
+            payload_json=json_set(payload_json,'$.status','idle','$.nativeThreadRef',
+                json_object('driver','codex','strength','strong','nativeId','native'))"#,[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status='completed',
+            payload_json=json_set(payload_json,'$.nativeThreadId','native','$.status','completed')"#,[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at='now',
+            payload_json=json_set(payload_json,'$.status','completed','$.checkpointId','checkpoint')"#,[])?
+        assert revision_start(tx,tx,target,"correct",reason)?==""
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints SELECT 'checkpoint',thread_id,scope_id,
+            run_id,node_id,NULL,1,1,'captured','now','{}' FROM orchestration_v2_projection_checkpoint_scopes"#,[])?
+        assert revision_start(tx,tx,target,"delegate:task",reason)?==""
+        assert revision_start(tx,tx,target.replace("worker","other"),"correct",reason)?==""
+        run_sql(tx,"CREATE TRIGGER reject_link BEFORE INSERT ON tot_codex_resumes BEGIN SELECT RAISE(ABORT,'test'); END",[])?
+        let failed: Option<str> = try transaction(db,true,|mut inner: Tx| -> str {
+            revision_start(inner,inner,target,"correct",reason)?
+        })
+        assert failed.is_none()
+        assert read_receipt(tx,"correct")?.is_none()
+        assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="1"
+        run_sql(tx,"DROP TRIGGER reject_link",[])?
+        let result = revision_start(tx,tx,target,"correct",reason)?
+        assert result!=""
+        let run = scalar(tx,r#"SELECT ?1->>'runId' WHERE ?1->>'threadId'='worker' AND ?1->>'taskId'='task'
+            AND ?1->>'messageId'='correct' AND ?1->>'status'='accepted'"#,result,"")?
+        assert run!="" && run!=source
+        assert first(tx,r#"SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id='correct' AND run_id=?
+            AND payload_json->>'text'=? AND payload_json->>'senderThreadId'='parent'
+            AND payload_json->>'createdBy'='agent' AND payload_json->>'creationSource'='mcp'"#,[run.clone(),reason.clone()],"")?=="1"
+        assert first(tx,r#"SELECT 1 FROM tot_worker_continuations c JOIN tot_codex_resumes l USING(run_id)
+            WHERE c.worker_run=? AND c.run_id=? AND c.binding=? AND l.accepted_json=? AND l.source_run_id=c.worker_run"#,
+            [source.clone(),run.clone(),setting(tx,"acting-for:env:worker:run:$run","")?,result],"")?=="1"
+        assert revision_start(tx,tx,target,"correct","again")?==""
+        let .Some(job) = claim_effect(db,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+        let missing: Option<CodexStart> = try load_codex_start(tx,job)
+        assert missing.is_none()
+        run_sql(tx,r#"INSERT INTO tot_review_revisions VALUES('task',1,?1,?2,
+            json_object('runId',?1,'leadRun','lead','action','revise','reason',?3),'prompt')"#,[source,run.clone(),reason])?
+        let next = load_codex_start(tx,job)?
+        assert next.native=="native" && next.message=="correct" && next.run==run
+    }
+}
