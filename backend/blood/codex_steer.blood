@@ -139,11 +139,10 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
     if effect == "" { return "" }
     let request = first(tx,r#"SELECT json_object('effect',e.effect_id,'request',json_object('id',?1,'method','turn/steer',
         'params',json_object('threadId',?2,'expectedTurnId',?3,'input',json_array(json_object('type','text',
-        'text',CASE WHEN m.thread_id GLOB 'tot-project-bot:*'
-            THEN (m.payload_json->>'text')||char(10,10)||'Project coordination context supplied by Tot (reference only):'
-              ||char(10)||(m.payload_json->>'$.context.totProjectContext') ELSE m.payload_json->>'text' END)))))
+        'text',input.prompt)))))
         FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_messages m
           ON m.thread_id=e.thread_id AND m.message_id=e.payload_json->>'messageId' AND m.run_id=e.lease_owner
+        JOIN tot_chat_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
         WHERE e.effect_id=?4 AND m.role='user'"#,[id.clone(),started.native_thread.clone(),started.native_turn.clone(),effect],"")?
     if request == "" { fail DbError { code: 19 } }
     request

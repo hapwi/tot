@@ -44,18 +44,28 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         let text = field(input,"text").trim()
         let after = field(input,"afterMessageId")
         let raw = std.json.encode(input.to_value())
-        if !intake_id(id) || text == "" || units(text)>20000 ||
+        let reply = field(input,"replyTo")
+        let alias = field(input,"replyToMessageId")
+        if reply == "" { reply = alias.clone() }
+        if !intake_id(id) || text == "" || units(text)>20000 || units(reply)>300 ||
+           (alias != "" && alias != reply) ||
            (input.get("afterMessageId").is_some() && (!intake_id(after) || after == id ||
              scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) ||
            scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','text','orderedDelivery',
-               'afterMessageId','clientBrowser','photos') OR (key='clientBrowser' AND value IS NOT 'none')
+               'afterMessageId','clientBrowser','photos','replyTo','replyToMessageId')
+               OR (key IN ('replyTo','replyToMessageId') AND type!='null' AND (type!='text' OR value=''))
+               OR (key='clientBrowser' AND value IS NOT 'none')
                OR (key='photos' AND (type!='array' OR json_array_length(?1,'$.photos')>0))
                OR (key='orderedDelivery' AND type NOT IN ('true','false')) LIMIT 1"#,raw,"")? != "" {
             return denied(400,"Choose a valid plain text message without attachments or window access.")
         }
         let device = chat_device(host,req)?
-        let identity = digest(first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
-            [session,device.clone(),id.clone(),text.clone(),after.clone()],"")?)
+        let base = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
+            [session,device.clone(),id.clone(),text.clone(),after.clone()],"")?
+        // Keep the existing digest for retries of messages without a reply.
+        let identity = if reply == "" { digest(base) } else {
+            digest(first(host,"SELECT json_insert(?,'$[#]',?)",[base,reply.clone()],"")?)
+        }
         let prior = scalar(tx,"SELECT identity_hash FROM tot_chat_inputs WHERE message_id=?",id,"")?
         if prior != "" && prior != identity { return denied(409,"This ID belongs to another saved input.") }
         if prior == "" {
@@ -68,6 +78,10 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             if after != "" && first(tx,"SELECT 1 FROM tot_chat_inputs WHERE thread_id=? AND message_id=? AND device_id=?",
                 [thread.clone(),after,device.clone()],"")? != "1" {
                 return denied(409,"The previous message has not been accepted here yet.")
+            }
+            let reference = main_reference(host,tx,record,reply)?
+            if reply != "" && reference == "" {
+                return denied(409,"Choose a completed response in this conversation.")
             }
             let active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
                 AND status IN ('starting','running','preparing') LIMIT 1"#,thread,"")?
@@ -96,6 +110,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             let table = if steered { "tot_chat_steers" } else { "tot_chat_delivery" }
             if first(tx,"INSERT INTO $table SELECT message_id,thread_id,run_id,?1,?2 FROM orchestration_v2_projection_messages WHERE thread_id=?3 AND message_id=?4 RETURNING run_id",
                 [identity,device,thread.clone(),id.clone()],"")? == "" { fail DbError { code: 19 } }
+            save_reference(tx,thread,id,reference)?
         }
         sync_chat(host,tx,record)?
         let work = first(host,r#"SELECT json_object('id',id,'project_id',project_id,'coordinator_id',coordinator_id,
@@ -121,9 +136,10 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
     let pending: Vec<str> = Vec.new()
     let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,m.created_at,
         m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,m.created_at),r.payload_json,coalesce(r.payload_json->>'queueHeld',0),
-        d.message_id!=r.payload_json->>'userMessageId',coalesce(e.status,'')
+        d.message_id!=r.payload_json->>'userMessageId',coalesce(e.status,''),coalesce(q.target_id,'')
         FROM orchestration_v2_projection_runs r JOIN tot_chat_inputs d USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        LEFT JOIN tot_chat_replies q ON q.message_id=m.message_id AND q.thread_id=m.thread_id
         LEFT JOIN orchestration_v2_effect_outbox e ON e.thread_id=r.thread_id AND e.command_id='tot-chat:'||d.message_id
           AND e.effect_type='provider-turn.steer' AND e.payload_json->>'messageId'=d.message_id
         WHERE r.thread_id=?1 AND (r.ordinal>CAST(?2 AS INTEGER) OR r.run_id IN (SELECT value FROM json_each(?3)))
@@ -175,6 +191,11 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             VALUES(?1,'__workspace__','user',?2,?1,?3) ON CONFLICT(id) DO UPDATE SET text=excluded.text
             WHERE messages.work_id=?1 AND messages.text=?2 AND messages.role='user' RETURNING id"#,
             [id.clone(),text,created.clone()],"")? == "" { fail DbError { code: 19 } }
+        let target = column(rows,11)?
+        if target != "" {
+            save_setting(host,"message-reply:$id",std.json.encode(target))?
+            save_setting(host,"message-reply-target:$id",scalar(host,"SELECT json_object('kind','message','messageId',?)",target,"")?)?
+        }
         save_setting(host,"work-source:$id",first(host,r#"SELECT json_object('backend','tot-t3','sessionId',?1,
             'epoch',?2,'environmentId',?3,'threadId',?4)"#,[sid.clone(),attr(session,"epoch"),env.clone(),thread.clone()],"")?)?
         save_setting(host,"work-environment:$id",std.json.encode(env))?

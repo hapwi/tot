@@ -84,7 +84,8 @@ fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { 
           'status',status,'runId',run_id,'sourceThreadId',?1,'messageId',j->>'messageId',
           'text',j->>'text','phase',j->>'phase','streaming',json(coalesce(j->'streaming','false')),
           'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt'),
-          json_object('clientRequestId',client,'queueStatus',queue,'delivery',json(delivery),'createdBy',j->>'createdBy'))) FROM page)),
+          json_object('clientRequestId',client,'replyTo',(SELECT target_id FROM tot_chat_replies q
+              WHERE q.thread_id=?1 AND q.message_id=j->>'messageId'),'queueStatus',queue,'delivery',json(delivery),'createdBy',j->>'createdBy'))) FROM page)),
         'historyBefore',CASE WHEN lo>0 AND lo<total THEN lo END,
         'nextPosition',(SELECT max(pos) FROM page),
         'hasMore',json(CASE WHEN (CASE WHEN ?2='true' OR ?3<>'' THEN lo>0 ELSE lo+50<total END)

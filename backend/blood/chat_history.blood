@@ -22,7 +22,8 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
     }
     let count = limit+1
     let page = first(host,r#"WITH window AS (
-        SELECT m.rowid AS pos,m.*,s.value AS source FROM messages m
+        SELECT m.rowid AS pos,m.*,s.value AS source,reply.value AS reply_target FROM messages m
+        LEFT JOIN settings reply ON reply.key='message-reply-target:'||m.id AND m.role='user'
         LEFT JOIN settings s ON s.key='message-source:'||m.id
         WHERE (?1='null' OR (m.created_at,m.rowid)<(?1->>0,?1->>1))
         AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
@@ -31,6 +32,7 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
         ORDER BY m.created_at DESC,m.rowid DESC LIMIT CAST(?2 AS INTEGER)
     ), shown AS (SELECT * FROM window ORDER BY created_at DESC,pos DESC LIMIT CAST(?3 AS INTEGER))
     SELECT json_object('messages',json_group_array(json_object('id',id,'role',role,'text',text,
+        'reply_to_message_id',reply_target->>'messageId','reply_to',json(reply_target),
         'project_id',project_id,'work_id',work_id,'created_at',created_at,'position',pos,
         'streaming',json(coalesce(source->'streaming','false')),'run_id',source->>'runId',
         'delivery',CASE WHEN role='user' AND EXISTS (SELECT 1 FROM settings input

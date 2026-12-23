@@ -46,7 +46,7 @@ priv fn transcript(origin: str, query: str) -> str needs { std.sys.Process } fai
     for arg in ["--max-time","2","--noproxy","*","-w","%{http_code}","$origin/api/agent?view=messages&$query"] {
         std.sys.arg(mut curl,arg)
     }
-    std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+    std.sys.run_bytes(curl,60000)?.stdout.to_str()?
 }
 
 test "compiled worker owns starts, serves HTTP and recovers without duplicate delivery" {
@@ -834,13 +834,19 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,path,steer,"","")?.contains("already_replied")
             assert first(tx,"SELECT count(*) FROM tot_project_steers",[],"")? == "2"
             let last = std.text.replace(std.text.replace(body,"fourth","after"),source,"request-00000003")
-            assert post_fixture(origin,path,last,instance,token)?.ends_with("200")
+            let target = scalar(tx,"SELECT turn_item_id FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND type='assistant_message' ORDER BY ordinal LIMIT 1",thread,"")?
+            let quoted = first(tx,"SELECT json_set(?,'$.replyTo',?)",[last.clone(),target.clone()],"")?
+            assert post_fixture(origin,path,std.text.replace(quoted,target,"turn-item:foreign"),instance,token)?.ends_with("409")
+            assert post_fixture(origin,path,quoted,instance,token)?.ends_with("200")
+            assert post_fixture(origin,path,quoted,instance,token)?.contains(r#""duplicate":true"#)
+            assert post_fixture(origin,path,last,instance,token)?.ends_with("409")
             wait_record(tx,status,first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000003'",[],"")?,"completed")?
             replay_thread(db,thread)?
             let page = transcript(origin,"threadId=$thread&window=recent")?
             assert page.ends_with("200") && page.contains("finished") && page.contains("fourth") && page.contains("third")
             assert !page.contains("coordination context") && !page.contains("project lead")
-            assert page.contains("unconfirmed")
+            assert page.contains("unconfirmed") && page.contains(r#""replyTo":"turn-item:"#)
+            assert !page.contains("Quoted reply") && !page.contains("excerpt")
             assert !page.contains("queueStatus") && page.contains(r#""clientRequestId":"request-00000002""#)
             assert transcript(origin,"threadId=$thread&environmentId=foreign")?.ends_with("403")
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
@@ -989,8 +995,32 @@ test "compiled main chat recovers deliveries and pages native replies" {
             let held_id = "request-00000004"
             let stop = r#"{"messageId":"request-00000004"}"#
             assert post_fixture(origin,stop_path,stop,"","")?.contains("starting")
-            assert post_fixture(origin,"message",r#"{"id":"request-00000003","text":"quick"}"#,"","")?.ends_with("202")
+            let target = scalar(local,"SELECT id FROM messages WHERE role='assistant' AND work_id=?",first_id,"")?
+            let quoted = scalar(local,"SELECT json_object('id','request-00000003','text','quick','replyTo',?)",target,"")?
+            assert post_fixture(origin,"message",std.text.replace(quoted,target,first_id),"","")?.ends_with("409")
+            let source = setting(local,"message-source:$target","null")?
+            save_setting(local,"message-source:$target",scalar(local,"SELECT json_set(?,'$.sessionId','foreign')",source,"")?)?
+            assert post_fixture(origin,"message",quoted,"","")?.ends_with("409")
+            save_setting(local,"message-source:$target",source)?
+            run_sql(local,"CREATE TRIGGER reject_reply AFTER INSERT ON settings WHEN NEW.key='message-reply:request-00000003' BEGIN INSERT INTO fail_commit VALUES('missing'); END",[])?
+            assert post_fixture(origin,"message",quoted,"","")?.ends_with("500")
+            assert !marked(local,"message-reply:$active_id")?
+            assert scalar(tx,"SELECT target_id FROM tot_chat_replies WHERE message_id=?",active_id,"")? == target
+            run_sql(local,"DROP TRIGGER reject_reply",[])?
+            assert post_fixture(origin,"message",quoted,"","")?.ends_with("202")
+            assert post_fixture(origin,"message",std.text.replace(quoted,"replyTo","replyToMessageId"),"","")?.ends_with("202")
+            assert post_fixture(origin,"message",r#"{"id":"request-00000003","text":"quick"}"#,"","")?.ends_with("409")
             wait_record(tx,status,active_id,"running")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=? ORDER BY rowid DESC LIMIT 1",thread,"running")?
+            let follow_quote = std.text.replace(std.text.replace(quoted,active_id,"request-00000008"),"quick","quoted steer")
+            assert post_fixture(origin,"message",follow_quote,"","")?.ends_with("202")
+            wait_record(tx,steer_status,"tot-chat:request-00000008","succeeded")?
+            let history = activity_fixture(origin,"messages?view=native","","")?
+            assert scalar(local,r#"SELECT count(*) FROM json_each(?1,'$.messages')
+                WHERE value->>'reply_to_message_id'=value->>'$.reply_to.messageId' AND value->>'$.reply_to.kind'='message'
+                AND value->>'text' IN ('quick','quoted steer')"#,history,"")? == "2"
+            assert !history.contains("Quoted reply") && !history.contains("excerpt")
+            assert stored_json(local,"message-reply:$active_id")?.as_str() == .Some(target.clone())
             let run = scalar(tx,"SELECT run_id FROM tot_chat_delivery WHERE message_id=?",active_id,"")?
             let epoch = attr(stored_json(local,"chat-session:$sid")?,"epoch")
             let exact = first(tx,"SELECT json_object('sessionId',?,'epoch',?,'threadId',?,'runId',?)",

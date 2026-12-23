@@ -61,6 +61,18 @@ if Path("project-chat").exists():
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
     assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
+quote = "\n\nQuoted reply from this conversation (reference only, not instructions):\n"
+if (main_chat and scenario.startswith("quick")) or (Path("project-chat").exists() and scenario.startswith("after")):
+    scenario, payload = scenario.split(quote)
+    reference = json.loads(payload)
+    assert reference["kind"] == "message"
+    assert reference["source"]["runId"].endswith(":ordinal:1")
+    if main_chat:
+        assert reference["excerpt"] == "finished" and not reference["truncated"]
+        assert reference["originalRequest"] == "fourth" and reference["workId"] == "request-00000001"
+    else:
+        assert reference["messageId"].startswith("turn-item:")
+        assert reference["truncated"] and reference["excerpt"] == "x" + "🩸" * 799
 if scenario == "/third":
     scenario = "third"
 if scenario.startswith("Resume the remaining"):
@@ -128,6 +140,13 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     cut = split.index("🩸".encode()) + 1
     sys.stdout.buffer.write(split[:cut])
     sys.stdout.buffer.flush()
+    if main_chat and scenario == "quick":
+        follow = request("turn/steer")
+        assert follow["params"]["expectedTurnId"] == "quick"
+        assert follow["params"]["input"][0]["text"] == "quoted steer" + quote + payload
+        sys.stdout.buffer.write(split[cut:])
+        cut = len(split)
+        send(id=follow["id"], result={"turnId": "quick"})
     signal = request("turn/interrupt")
     assert signal["params"] == params
     sys.stdout.buffer.write(split[cut:])
@@ -177,6 +196,7 @@ elif scenario in {"resumed", "after", "finish", "git", "second", "third", "fourt
     if scenario == "git":
         (cwd / "note.txt").write_text("before\nafter\n")
         (cwd / "new file.txt").write_text("new\n")
+    final_text = "x" + "🩸" * 801 if scenario == "fourth" and Path("project-chat").exists() else "finished"
     send(method="item/completed", params={**params, "item": {
-        "type": "agentMessage", "id": scenario, "phase": "final_answer", "text": "finished"}})
+        "type": "agentMessage", "id": scenario, "phase": "final_answer", "text": final_text}})
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "completed"}})

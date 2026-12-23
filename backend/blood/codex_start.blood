@@ -22,15 +22,14 @@ fn codex_command(executable: str, cwd: str) -> std.sys.Command {
 fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
     let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
-        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',CASE WHEN b.message_id IS NULL THEN m.payload_json->>'text'
-            ELSE (m.payload_json->>'text')||char(10,10)||'Project coordination context supplied by Tot (reference only):'
-              ||char(10)||(m.payload_json->>'$.context.totProjectContext') END,
+        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',input.prompt,
         'instance',p.provider_instance_id)
         FROM orchestration_v2_effect_outbox e
         JOIN orchestration_v2_projection_threads t ON t.thread_id=e.thread_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=e.payload_json->>'runId'
         JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=t.thread_id AND p.provider_thread_id=r.provider_thread_id
         JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=r.run_id AND m.message_id=r.payload_json->>'userMessageId'
+        JOIN tot_chat_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=t.thread_id AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
         JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
         LEFT JOIN tot_project_chat b ON b.thread_id=t.thread_id AND b.project_id=t.project_id AND b.run_id=r.run_id

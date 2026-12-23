@@ -2,7 +2,7 @@ namespace tot
 
 struct ProjectSend {
     env: str, bot: str, project: str, title: str, root: str, source: str, message: str,
-    text: str, identity: str, session: str, after: str
+    text: str, identity: str, session: str, after: str, reply: str
 }
 
 fn intake_id(id: str) -> bool {
@@ -35,14 +35,15 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     let source = field(input,"messageId")
     let text = field(input,"text").trim()
     let after = field(input,"afterMessageId")
+    let reply = field(input,"replyTo")
     let raw = std.json.encode(input.to_value())
-    if !intake_id(source) || text == "" || units(text)>20000 || !bot.starts_with("project-bot-") ||
+    if (input.get("replyTo").is_some() && (reply == "" || units(reply)>512)) || !intake_id(source) || text == "" || units(text)>20000 || !bot.starts_with("project-bot-") ||
        (input.get("afterMessageId").is_some() && (!intake_id(after) || after == source ||
         scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) {
         return denied(400,"Choose a project and a valid message.")
     }
     if scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','messageId','text','orderedDelivery',
-        'afterMessageId','clientBrowser','participants','attachments') OR (key='clientBrowser' AND value IS NOT 'none')
+        'afterMessageId','clientBrowser','participants','attachments','replyTo') OR (key='clientBrowser' AND value IS NOT 'none')
         OR (key IN ('participants','attachments') AND (type!='array' OR json_array_length(?1,'$.'||key)>0))
         OR (key='orderedDelivery' AND type NOT IN ('true','false')) LIMIT 1"#,raw,"")? != "" {
         return denied(400,"This host accepts plain project messages without attachments or window access.")
@@ -68,7 +69,7 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     }
     let device = chat_device(host,req)?
     let identity = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',nullif(?2,''),
-        ?3,?4,NULL,json_array(),json_array(),NULL,'project-chat')"#,[session.clone(),device,bot.clone(),text.clone()],"")?
+        ?3,?4,nullif(?5,''),json_array(),json_array(),NULL,'project-chat')"#,[session.clone(),device,bot.clone(),text.clone(),reply.clone()],"")?
     let prior = stored_json(host,"project-bot-input:$source")?
     if (!prior.is_null() && prior.as_str() != .Some(identity.clone())) ||
        (prior.is_null() && marked(host,"act-as-delivered:$source")?) {
@@ -76,7 +77,7 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     }
     let message = "persona:${digest(first(host,"SELECT json_array(?,?)",[bot.clone(),source.clone()],"")?)}"
     let send = ProjectSend { env, bot, project: id, title: attr(record,"title"), root, source, message,
-        text, identity, session, after }
+        text, identity, session, after, reply }
     transaction(execution,true,|mut tx: Tx| -> http.Response { accept_project_message(host,tx,send,enabled)? })?
 }
 
@@ -134,6 +135,10 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
               [send.after.clone(),target.clone(),digest(previous)],"")? != "1" {
             return denied(409,"The previous project message has not been accepted here yet.")
         }
+    }
+    let reference = project_reference(tx,target,bot,send.reply)?
+    if send.reply != "" && reference == "" {
+        return denied(409,"Choose a completed response in this project conversation.")
     }
     let saved = setting(host,"project-bot-model:$bot","null")?
     let selection = first(host,r#"SELECT coalesce(?1->>'selection',?2->>'projectBotModel',?3->>'selection','{}')"#,
@@ -213,6 +218,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     let accepted = first(tx,"INSERT INTO $table SELECT ?1,?2,?3,?4,?5,thread_id,message_id,run_id,?6 FROM orchestration_v2_projection_messages WHERE thread_id=?7 AND message_id=?8 AND payload_json->>'text'=?9 RETURNING run_id",
         [source.clone(),digest(send.identity),send.env.clone(),bot.clone(),send.project.clone(),now,thread.clone(),message.clone(),send.text.clone()],"")?
     if accepted == "" { fail DbError { code: 19 } }
+    save_reference(tx,thread,message,reference)?
     project_receipt(host,tx,send,thread,false)?
 }
 
