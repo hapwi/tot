@@ -4,8 +4,7 @@ fn terminal_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
     needs { SQLite } fails { DbError, std.json.Bad } {
     let env = channel_environment(host,tx)?
     if env=="" || query_arg(req,"environmentId",env)!=env { return denied(403,"Choose the local environment.") }
-    let token = req.header("Authorization") ?? ""
-    let control = terminal_control(host,if token=="" { "" } else { digest(std.text.strip_prefix(token,"Bearer ") ?? "") })?
+    let control = terminal_control(host,request_hash(req))?
     if req.route_id()==78 {
         if !control { return denied(403,"Stopping a terminal requires full control access.") }
         let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Choose a terminal.") }

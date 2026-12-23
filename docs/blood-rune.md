@@ -78,7 +78,13 @@ Rune reads three views together. Previously the complete machine request returne
 
 The local owner and full-control devices can change launch eligibility through `POST /api/environments/local` and `POST /api/environments/enable`. Disabling local work blocks fresh project messages, delegations and resumes. Accepted requests retain their receipts. Historical slots cannot be enabled for new assignments. A remote flag does not transfer existing runs or select a different execution server.
 
-Run `python3 backend/blood/host_connections_fixture.py /absolute/path/to/tot-host` with a compiled host for the disposable pairing and retained-work checks. The fixture tests wrong-instance and revoked grants. Private networking, browser pairing, remote stream refresh and host-link connection or removal still need implementation. No remote availability probe runs in these views.
+Run `python3 backend/blood/host_connections_fixture.py /absolute/path/to/tot-host` with a compiled host for the disposable pairing and retained-work checks. The fixture tests wrong-instance and revoked grants. Private network provisioning and host-link connection or removal still need implementation. No remote availability probe runs in these views.
+
+### Browser sessions
+
+The development listener stays on loopback. With an explicit `TOT_PUBLIC_ORIGIN` such as `https://tot.fixture.ts.net`, the host accepts the private proxy’s matching Host, forwarded host, HTTPS protocol and forwarded client address. Forwarded requests require pairing. Previously the listener rejected all forwarded requests. Browser exchange now sets a Secure, HttpOnly, SameSite=Strict device cookie. The host checks device scope, instance, origin, expiry and revocation on subsequent requests and rechecks active streams. Supplying bearer or instance headers disables cookie fallback.
+
+Run `python3 backend/blood/browser_fixture.py /absolute/path/to/tot-host` to exercise the HTTP handoff with disposable credentials. It covers malformed origins, forwarded headers, one-time exchange, read and control scopes, cookie renewal, expiry and a live stream closing on revocation. This simulates the proxy headers on loopback. It does not start a TLS proxy, connect a physical device or enable private networking in the desktop package.
 
 ### Local desktop package
 
@@ -399,7 +405,7 @@ The offline comparison uses the TypeScript upload function and Store backup, exe
 
 ## Remaining migration
 
-1. Complete remote device pairing, browser cookies, private networking and authenticated transports before connecting clients. [Blood's maintainers](https://github.com/anomalyco/blood#readme) warn against production use of its pre-alpha TLS and cryptography.
+1. Provision private networking and verify remote pairing, browser sessions and authenticated streams through the actual transport before connecting clients. [Blood's maintainers](https://github.com/anomalyco/blood#readme) warn against production use of its pre-alpha TLS and cryptography.
 2. Port the remaining database schema and migrations, event streams, history, attachments and recovery. Exercise upgrades and rollback on disposable copies. Test non-ASCII tie ordering because Blood compares bytes where TypeScript uses localeCompare. The revision query currently expects canonical decimal text.
 3. Port chat, providers, project execution, Orchestrator V2, worktrees, terminals, background jobs and host integrations. Preserve exact external environment, thread and run references. Verify cancellation and recovery across a host restart.
 4. Compare the complete API with the Rune and mobile clients, including Host mode after window close. Measure startup, resident memory and latency under identical workloads before changing packaging or removing Node.

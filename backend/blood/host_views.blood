@@ -130,12 +130,11 @@ fn identity(tx: Tx, req: http.Request, release: str, endpoint: str, hostname: st
         let current = chat_device(tx,req)?
         let control = true
         if current!="" {
-            let auth = req.header("Authorization") ?? ""
-            control = terminal_control(tx,digest(std.text.strip_prefix(auth,"Bearer ") ?? ""))?
+            control = terminal_control(tx,request_hash(req))?
         }
         let platform = if std.os.target() is .Linux { "linux" } else { "darwin" }
         let details = first(tx,r#"SELECT json_set(?1,'$.name',?2,'$.platform',?3,'$.endpoint',?4,
-            '$.networkManaged',json('false'),'$.builtinNetwork',NULL,'$.network',NULL,
+            '$.networkManaged',json(CASE WHEN ?4 LIKE 'https://%' THEN 'true' ELSE 'false' END),'$.builtinNetwork',NULL,'$.network',NULL,
             '$.execution','host','$.canManageHost',json(?5),'$.canManageDevices',json(?5),
             '$.currentDeviceId',nullif(?6,''))"#,
             [release.clone(),hostname.clone(),platform,endpoint.clone(),std.json.encode(control),current],"")?

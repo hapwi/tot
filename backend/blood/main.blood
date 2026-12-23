@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move release: str, move hostname: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -91,29 +91,36 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
-        if req.header("Host") != .Some("127.0.0.1:$port") { return http.Response.status(403) }
+        let endpoint = transport_endpoint(req,"http://127.0.0.1:$port",public_origin)
+        if endpoint=="" { return http.Response.status(403) }
+        let advertised = if public_origin=="" { endpoint.clone() } else { public_origin.clone() }
         if req.route_id() != 38 && req.body_bytes().len > 25165824 { return http.Response.status(413) }
         if req.route_id() == 19 {
             return try { recovery(db, req, gateway_key)? } catch { _ => http.Response.status(503) }
         }
-        let endpoint = "http://127.0.0.1:$port"
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id()==6 {
+                let remote = endpoint.starts_with("https://")
+                if req.header("Origin") is .Some(origin) && origin!=endpoint { return http.Response.status(403) }
+                let paired = remote && browser_session(Tx { db },req,endpoint,instance,now)?!=""
+                return http.Response.json(200,Access { requires_pairing: remote,paired }).with_header("Cache-Control","private, no-store")
+            }
             if req.route_id()==5 || (req.route_id()>=80 && req.route_id()<=83) {
                 let result = transaction(db,req.method()==.Post,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                     if req.route_id()==82 || req.route_id()==83 { return environment_toggle(host,req)? }
                     if req.route_id()==80 { return environments_view(host,release,now)? }
-                    if req.route_id()==81 { return host_links_view(host,endpoint,now)? }
-                    identity(host,req,release,endpoint,hostname)?
+                    if req.route_id()==81 { return host_links_view(host,advertised,now)? }
+                    identity(host,req,release,advertised,hostname)?
                 })?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()==77 || req.route_id()==78 {
                 let result = transaction(db,false,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-                    if req.header("Origin")!=.Some(endpoint.clone()) { return http.Response.status(403) }
+                    if !verified_origin(req,endpoint) { return http.Response.status(403) }
                     transaction(execution,req.route_id()==78,|mut tx: Tx| -> http.Response {
                         terminal_http(host,tx,req)?
                     })?
@@ -129,7 +136,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
             if req.route_id()>=67 && req.route_id()<=76 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-                if req.header("Origin")!=.Some(endpoint.clone()) { return http.Response.status(403) }
+                if !verified_origin(req,endpoint) { return http.Response.status(403) }
                 let result = bench_http(host,Tx { db: execution },req,instance)?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
@@ -273,8 +280,8 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 1u32 | 2u32 => stash(db, req)?,
                 3u32 => transaction(db, false, |mut tx: Tx| -> http.Response { history(tx)? })?,
                 4u32 => transaction(db, false, |mut tx: Tx| -> http.Response { boundary(tx)? })?,
-                6u32 => http.Response.json(200, Access { requires_pairing: false, paired: false }),
                 7u32 | 8u32 | 9u32 => transaction(db, true, |mut tx: Tx| -> http.Response {
+                    if req.route_id()==7 { return manage(tx,req,advertised,instance,now)? }
                     manage(tx, req, endpoint, instance, now)?
                 })?,
                 11u32 | 12u32 | 13u32 | 14u32 | 15u32 | 16u32 | 17u32 | 18u32 => transaction(db, req.method() == .Post, |mut tx: Tx| -> http.Response {
@@ -300,6 +307,11 @@ pub fn main() -> u8 {
         try {
             let .Some(release) = host_release() else {
                 std.sys.Stdio.eprintln("Invalid Tot host release metadata.")
+                return 1u8
+            }
+            let public_origin = std.sys.Env.var("TOT_PUBLIC_ORIGIN") ?? ""
+            if public_origin!="" && public_authority(public_origin)=="" {
+                std.sys.Stdio.eprintln("Invalid private HTTPS origin.")
                 return 1u8
             }
             let packaged = std.sys.Env.var("TOT_HOST_RELEASE")==.Some("1")
@@ -377,10 +389,10 @@ pub fn main() -> u8 {
                 })?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release, std.sys.Env.hostname() ?? "Tot") } {
+                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
-                        serve_live(listener,options,db,execution,port,instance,leased,controlled)?
+                        serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
                     } else {
                         let home = std.sys.Env.var("HOME") ?? ""
                         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
@@ -403,7 +415,7 @@ pub fn main() -> u8 {
                                 defer std.tasks.Task.cancel(move isolated)
                                 let second = fork { serve_provider_jobs(executable,environment,"isolated") }
                                 defer std.tasks.Task.cancel(move second)
-                                serve_live(listener,options,db,execution,port,instance,leased,controlled)?
+                                serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
                             }
                         }
                     }

@@ -87,8 +87,8 @@ fn scopes(control: bool) -> Vec<str> {
 fn invite(tx: Tx, input: std.json.DocNode, endpoint: str, instance: str, now: i64) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
     let origin = field(input, "origin")
-    // The development server never accepts traffic for a different origin.
-    if origin != endpoint { return denied(400, "Use the local Tot origin.") }
+    // Only this host’s configured origin may receive the grant.
+    if origin != endpoint { return denied(400, "Use the configured Tot origin.") }
     let label = if input.get("label").is_none() { "My machine" } else { field(input, "label") }
     let access = if input.get("access").is_none() { "read" } else { field(input, "access") }
     if (access != "control" && access != "read") || std.text.trim(label) == "" || units(label) > 64 {
@@ -141,6 +141,9 @@ fn exchange(tx: Tx, input: std.json.DocNode, endpoint: str, instance: str, now: 
     list.push(Credential { device: stored, hash: digest(token) })
     save_setting(tx, "pairing:devices", std.json.encode(list))?
     run_sql(tx, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
+    if endpoint.starts_with("https://") {
+        return response.with_header("Set-Cookie",device_cookie(token,.None,now))
+    }
     response
 }
 
@@ -179,7 +182,9 @@ fn manage(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> 
     }
 }
 
-fn safe_headers(req: http.Request) -> bool {
+fn safe_headers(req: http.Request) -> bool { checked_headers(req,false) }
+
+fn checked_headers(req: http.Request, forwarded: bool) -> bool {
     let span = req.head.headers
     let start = span.off.to_u64()
     let raw = req.rx.view_range(start, start + span.len.to_u64())
@@ -190,10 +195,14 @@ fn safe_headers(req: http.Request) -> bool {
         let parts = std.text.splitn(line, ":", 2)
         if parts.len() != 2 { return false }
         let key = std.text.lower(parts[0])
+        if forwarded && (key=="x-forwarded-host" || key=="x-forwarded-proto" || key=="x-forwarded-for") {
+            if !seen.insert(key.clone()) { return false }
+            continue
+        }
         if key.starts_with("tailscale-") || key == "forwarded" || key.starts_with("x-forwarded-") {
             return false
         }
-        if key == "x-tot-client" || key == "origin" || key == "host" || key == "authorization" || key == "x-tot-instance" ||
+        if key == "cookie" || key == "x-tot-client" || key == "origin" || key == "host" || key == "authorization" || key == "x-tot-instance" ||
            key == "x-tot-request" || key == "sec-fetch-site" || key == "content-type" {
             if !seen.insert(key.clone()) { return false }
         }
@@ -213,26 +222,26 @@ fn credential_query(req: http.Request) -> bool {
 fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> Option<http.Response>
     needs { SQLite } fails { DbError, std.json.Bad } {
     let local = req.header("Origin") == .Some(endpoint.clone())
-    if !safe_headers(req) || (req.header("Origin").is_some() && !local) { return .Some(http.Response.status(403)) }
+    let remote = endpoint.starts_with("https://")
+    if !checked_headers(req,remote) || (req.header("Origin").is_some() && !local) { return .Some(http.Response.status(403)) }
     if req.method() == .Post && (!local || (req.route_id() != 9 && req.route_id() != 10 && req.header("X-Tot-Request") != .Some("1"))) {
         return .Some(http.Response.status(403))
     }
     let auth = req.header("Authorization")
     let target = req.header("X-Tot-Instance")
-    if auth.is_none() && target.is_none() && req.route_id() != 9 && req.route_id() != 10 { return .None }
-    if !local { return .Some(http.Response.status(403)) }
-    if target != .Some(instance.clone()) { return .Some(denied(401, "Wrong Tot instance.")) }
+    if !remote && auth.is_none() && target.is_none() && req.route_id() != 9 && req.route_id() != 10 { return .None }
+    let browser = remote && browser_request(req)
+    if !local && !browser { return .Some(http.Response.status(403)) }
+    if !browser && target != .Some(instance.clone()) { return .Some(denied(401, "Wrong Tot instance.")) }
     if credential_query(req) { return .Some(denied(400, "Credentials must not appear in URLs.")) }
     if req.route_id() == 9 && auth.is_none() { return .None }
-    let token = std.text.strip_prefix(auth ?? "", "Bearer ") ?? ""
+    let token = request_token(req)
     if valid_token(token) {
         let hash = digest(token)
         let list = devices(tx)?
         for record in list {
             let d = record.device
-            if record.hash != hash || d.revoked.is_some() || d.instance_id != instance ||
-               d.endpoint != endpoint || d.origin != endpoint { continue }
-            if d.expires is .Some(until) && until <= now { continue }
+            if record.hash != hash || !active_device(d,endpoint,instance,now) { continue }
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
                 1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 | 63 | 66 |

@@ -320,8 +320,8 @@ fn project_conversation(host: Tx, tx: Tx, env: str, project: str, thread: str) -
 fn chat_device(host: Tx, req: http.Request) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     // guard already verified expiry, scope and origin in this host transaction.
     let device = ""
-    if req.header("Authorization") is .Some(auth) {
-        let hash = digest(std.text.strip_prefix(auth,"Bearer ") ?? "")
+    let hash = request_hash(req)
+    if hash!="" {
         for entry in devices(host)? {
             if entry.hash == hash { device = entry.device.device_id.clone(); break }
         }

@@ -1,7 +1,7 @@
 namespace tot
 
 priv struct Reader {
-    id: http.ConnId, token_hash: str, thread: str, project: str, env: str, view: str,
+    id: http.ConnId, token_hash: str, endpoint: str, thread: str, project: str, env: str, view: str,
     terminal_hash: str, messages_only: bool, live: bool, chat: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
 }
 
@@ -71,7 +71,7 @@ priv fn send_terminals(host: Tx, tx: Tx, mut out: std.bytes.Bytes, mut reader: R
 priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint: str, instance: str,
     state: std.sync.Shared<std.sync.Mutex<Subscribers>>, mut out: std.bytes.Bytes, date: [u8]) -> Option<http.Response>
     needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
-    if req.header("Host") != .Some(endpoint.replace("http://","")) { return .Some(http.Response.status(403)) }
+    if endpoint=="" { return .Some(http.Response.status(403)) }
     if credential_query(req) { return .Some(denied(400,"Credentials must not appear in URLs.")) }
     if guard(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)? is .Some(error) { return .Some(error) }
     if std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.clients.len() }) >= 128 {
@@ -84,15 +84,16 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     }
     let env = if scoped { query_arg(req,"environmentId",connected_environment(host)?) } else { "" }
     let project = if scoped { scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? } else { "" }
-    let auth = req.header("Authorization") ?? ""
-    let token_hash = if auth == "" { "" } else { digest(std.text.strip_prefix(auth,"Bearer ") ?? "") }
+    let token_hash = request_hash(req)
     let chat = !scoped && query_arg(req,"chatUpdates","")=="1"
-    let reader = Reader { id,terminal_hash: "",token_hash,thread,project,env,chat,live: !scoped && (!chat || query_arg(req,"live","")=="1"),
+    let reader = Reader { id,endpoint: endpoint.clone(),terminal_hash: "",token_hash,thread,project,env,chat,live: !scoped && (!chat || query_arg(req,"live","")=="1"),
         view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
         messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(host,tx)? }
     let content = live_content(host,tx,reader)?
     if scoped && content=="" { return .Some(denied(403,"This conversation is unavailable.")) }
+    let cookie = browser_session(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)?
     let response = http.begin_response(mut out,200,date)
+    if cookie!="" { let _ = response.header(mut out,"Set-Cookie",cookie) }
     let _ = response.header(mut out,"Content-Type","text/event-stream")
     let _ = response.header(mut out,"X-Tot-Instance",instance)
     let _ = response.header(mut out,"Cache-Control","private, no-store")
@@ -110,7 +111,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     .None
 }
 
-priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move instance: str,
+priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move public_origin: str, move instance: str,
     state: std.sync.Shared<std.sync.Mutex<Subscribers>>): http.StreamApp needs { http.App, SQLite, std.sys.Clock, std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
@@ -124,7 +125,7 @@ priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move instance: 
             let error = try {
                 transaction(db,false,|mut host: Tx| -> Option<http.Response> {
                     transaction(execution,false,|mut work: Tx| -> Option<http.Response> {
-                        subscribe(host,work,req,id,endpoint,instance,state,mut tx,date)?
+                        subscribe(host,work,req,id,transport_endpoint(req,endpoint,public_origin),instance,state,mut tx,date)?
                     })?
                 })?
             } catch {
@@ -138,21 +139,30 @@ priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move instance: 
             }
             return .StartSse { config: http.SseConfig { heartbeat_ms: 15000, max_queue_bytes: 1048576 } }
         }
-        http.write_response(mut tx,http.App.handle(mut req),date,close,mode)
+        let cookie = ""
+        if public_origin!="" && browser_request(req) && req.route_id()!=6 &&
+           transport_endpoint(req,endpoint,public_origin)==public_origin {
+            let session: Option<str> = try browser_session(Tx { db },req,public_origin,instance,std.sys.Clock.wall().ns / 1000000)
+            cookie = session ?? ""
+        }
+        let reply = http.App.handle(mut req)
+        if cookie!="" && reply.status>=200 && reply.status<300 {
+            reply = reply.with_header("Set-Cookie",cookie)
+        }
+        http.write_response(mut tx,move reply,date,close,mode)
         .Respond
     }
     fn on_stream_close(_id: http.ConnId, _reason: http.StreamCloseReason) { () }
     fn on_upgrade_detach(move detached: http.DetachedConn) { detached.close() }
 }
 
-priv fn valid_reader(host: Tx, reader: Reader, endpoint: str, instance: str, now: i64) -> bool
+priv fn valid_reader(host: Tx, reader: Reader, instance: str, now: i64) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
     if reader.token_hash == "" { return true }
     for record in devices(host)? {
         if record.hash != reader.token_hash { continue }
         let d = record.device
-        return d.revoked.is_none() && (d.expires ?? 9223372036854775807i64)>now &&
-            d.instance_id==instance && d.origin==endpoint && d.endpoint==endpoint && d.scopes.contains("read")
+        return active_device(d,reader.endpoint,instance,now) && d.scopes.contains("read")
     }
     false
 }
@@ -181,7 +191,7 @@ priv fn updates(tx: Tx, mut reader: Reader, mut frames: std.bytes.Bytes, topics:
 }
 
 priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport, mut subs: Subscribers,
-    host: Tx, tx: Tx, endpoint: str, instance: str, now: u64, seen: Option<LiveChanges>)
+    host: Tx, tx: Tx, instance: str, now: u64, seen: Option<LiveChanges>)
     needs { SQLite, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let next_revision = subs.revision + 1
     let wall = std.sys.Clock.wall().ns / 1000000
@@ -201,7 +211,7 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
         let frames = std.bytes.Bytes.new()
         let valid = try {
             transaction(host.db,false,|mut h: Tx| -> bool {
-                if !valid_reader(h,reader,endpoint,instance,wall)? { return false }
+                if !valid_reader(h,reader,instance,wall)? { return false }
                 if !changed && !terminals { return true }
                 transaction(tx.db,false,|mut t: Tx| -> bool {
                     if changed {
@@ -224,7 +234,7 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
     subs.clients = keep
 }
 
-fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, execution: u64, port: u16, instance: str, leased: bool, controlled: bool)
+fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, execution: u64, port: u16, instance: str, leased: bool, controlled: bool, public_origin: str)
     needs { http.App, SQLite, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, DbError } {
     let endpoint = "http://127.0.0.1:$port"
     let state = std.sync.Shared.new_mutex(Subscribers { clients: Vec.new(), revision: 0 })
@@ -232,7 +242,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, executio
     let host = Tx { db }
     let tx = Tx { db: execution }
     let _ = live_changes(host,tx)?
-    provide { LiveHost(db,execution,endpoint.clone(),instance.clone(),state) } {
+    provide { LiveHost(db,execution,endpoint.clone(),public_origin.clone(),instance.clone(),state) } {
         let router = http.compile_stream_app()?
         std.sys.Net.set_nonblocking(listener,true)?
         let fd = listener.borrow().raw_fd()
@@ -281,7 +291,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, executio
             next = now.ms+120
             let seen: Option<LiveChanges> = try live_changes(host,tx)
             std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
-                refresh_readers(mut reactor,sockets,mut subs,host,tx,endpoint,instance,now.ms,seen)
+                refresh_readers(mut reactor,sockets,mut subs,host,tx,instance,now.ms,seen)
             })
         }
     }
