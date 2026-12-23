@@ -33,6 +33,18 @@ struct Spec {
     restart: String,
     restart_sec: f64,
 }
+impl Spec {
+    fn native_host(&self, unit: &str) -> bool {
+        unit == "tot-local.service"
+            && self.args.len() == 1
+            && Path::new(&self.args[0]) == Path::new(&self.cwd).join("bin/tot-host")
+            && self
+                .environment
+                .get("TOT_HOST_RELEASE")
+                .is_some_and(|v| v == "1")
+    }
+}
+
 fn spec(directory: &Path, unit: &str) -> Result<Spec, String> {
     let text = fs::read_to_string(directory.join(format!("{unit}.json")))
         .map_err(|_| format!("The Tot service {unit} is not installed."))?;
@@ -128,7 +140,8 @@ struct Entry {
     pid: u32,
     stopping: Option<Instant>,
     started: Instant,
-    _lease: ChildStdin,
+    lease: Option<ChildStdin>,
+    native_host: bool,
 }
 #[derive(Default)]
 struct State {
@@ -367,7 +380,8 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
             pid,
             stopping: None,
             started: Instant::now(),
-            _lease: child.stdin.take().expect("piped service stdin"),
+            lease: child.stdin.take(),
+            native_host: spec.native_host(unit),
         },
     );
     drop(state);
@@ -435,7 +449,13 @@ fn stop(inner: &Arc<Inner>, unit: &str) {
     let first = entry.stopping.is_none();
     let deadline = *entry.stopping.get_or_insert(now + GRACE);
     if first {
-        signal(pid, "TERM");
+        // Blood drains its reactor on EOF. Keep the existing deadline and
+        // process-group fallback if a child cannot finish shutdown.
+        if entry.native_host {
+            drop(entry.lease.take());
+        } else {
+            signal(pid, "TERM");
+        }
     }
     let limit = deadline + Duration::from_secs(5);
     while state
@@ -486,6 +506,12 @@ fn stop_stale(directory: &Path, unit: &str, spec: &Spec) {
     else {
         return;
     };
+    // An orphaned native host loses its stdin lease automatically. Its
+    // executable path alone cannot distinguish separate data directories.
+    // Let the native state lock arbitrate ownership, never signal by path.
+    if spec.native_host(unit) {
+        return;
+    }
     // A launcher may exec into another program, so match the arguments it passes on.
     let identity = if spec.args.len() > 1 {
         &spec.args[1..]
@@ -529,6 +555,98 @@ mod tests {
             "restartSec": 0.05,
         });
         fs::write(dir.join(format!("{unit}.json")), spec.to_string()).unwrap();
+    }
+
+    fn native_spec(dir: &Path, bundle: &Path, port: u16) {
+        let spec = json!({
+            "args": [bundle.join("bin/tot-host")],
+            "cwd": bundle,
+            "environment": {
+                "HOME": dir, "PATH": "/usr/bin:/bin", "TOT_HOST_RELEASE": "1",
+                "TOT_PORT": port.to_string(), "TOT_DATA_DIR": dir.join("state"),
+                "TOT_BLOOD_CODEX": "/bin/sh",
+            },
+            "restart": "no",
+            "restartSec": 2,
+        });
+        fs::write(dir.join("tot-local.service.json"), spec.to_string()).unwrap();
+    }
+
+    #[test]
+    fn native_host_stops_by_eof() {
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        let binary = dir.join("bin/tot-host");
+        fs::create_dir(dir.join("bin")).unwrap();
+        fs::write(&binary, "#!/bin/sh\ntrap 'exit 1' TERM\necho ready > ready\nread -r line || echo drained > stopped\n").unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o700)).unwrap();
+        native_spec(&dir, &dir, 12345);
+        supervisor.start("tot-local.service").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.join("ready").exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        supervisor.close(&["tot-local.service"]);
+        assert_eq!(
+            fs::read_to_string(dir.join("stopped")).unwrap(),
+            "drained\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires TOT_TEST_BLOOD_BUNDLE pointing to a staged release"]
+    fn native_host_reopens_under_rune() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+
+        let bundle = PathBuf::from(std::env::var_os("TOT_TEST_BLOOD_BUNDLE").unwrap());
+        let release: Value =
+            serde_json::from_slice(&fs::read(bundle.join("tot-host-release.json")).unwrap())
+                .unwrap();
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        native_spec(&dir, &bundle, addr.port());
+        let unit = "tot-local.service";
+        let mut previous = None;
+        for _ in 0..2 {
+            request(&dir, "start", unit).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                if let Ok(stream) = TcpStream::connect(addr) {
+                    break stream;
+                }
+                assert!(Instant::now() < deadline, "Blood host did not start");
+                thread::sleep(Duration::from_millis(20));
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(stream, "GET /api/machines?identity=1 HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            request(&dir, "stop", unit).unwrap();
+            assert!(!dir.join("tot-local.service.pid").exists());
+            assert!(response.starts_with("HTTP/1.1 200 "));
+            let (_, body) = response.split_once("\r\n\r\n").unwrap();
+            let identity: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(identity["host"]["sourceCommit"], release["sourceCommit"]);
+            assert!(
+                identity["instanceId"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+            if let Some(saved) = previous {
+                assert_eq!(identity, saved);
+            }
+            previous = Some(identity);
+        }
+        supervisor.close(&[unit]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
