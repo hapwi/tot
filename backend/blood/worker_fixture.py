@@ -139,7 +139,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"conflict", "overlap", "worker-report", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -154,6 +154,45 @@ if scenario == "delayed":
 turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else scenario
 send(id=turn["id"], result={"turn": {"id": turn_id}})
 params = {"threadId": "fixture-thread", "turnId": turn_id}
+if scenario in {"decision-stop", "decision-restart"}:
+    send(id=91, method="item/tool/requestUserInput", params={**params, "itemId": "q-stop",
+         "isBlocking": True, "questions": [{"id": "q", "header": "Choice", "question": "Next?"}]})
+    if scenario == "decision-restart":
+        assert not sys.stdin.readline()
+    else:
+        signal = request("turn/interrupt")
+        assert signal["params"] == params
+        send(id=signal["id"], result={})
+        send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
+    sys.exit(0)
+if scenario == "decisions":
+    assert main_chat
+    question = {**params, "itemId": "q1", "isBlocking": True, "questions": [{
+        "header": "Branch", "id": "branch", "question": "Which branch?", "isOther": False,
+        "options": [{"label": "Main", "description": "Default branch"}]}]}
+    permission = {**params, "kind": "command", "itemId": "cmd1", "cwd": str(cwd), "command": "git status --short"}
+    for number, data in [(71, {**permission, "turnId": "wrong"}), (72, {**permission, "command": "echo token=private"})]:
+        send(id=number, method="item/commandExecution/requestApproval", params=data)
+        rejected = json.loads(sys.stdin.readline())
+        assert rejected["id"] == number and "error" in rejected
+    send(id=7, method="item/tool/requestUserInput", params=question)
+    send(id="7", method="item/commandExecution/requestApproval", params=permission)
+    decision = json.loads(sys.stdin.readline())
+    assert decision == {"id": "7", "result": {"decision": "decline"}}, decision
+    send(method="serverRequest/resolved", params={"threadId": "wrong", "requestId": "7"})
+    Path("decision-delivered").touch()
+    answer = json.loads(sys.stdin.readline())
+    assert answer == {"id": 7, "result": {"answers": {"branch": {"answers": ["Main"]}}}}, answer
+    for rpc in [7, "7"]:
+        send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": rpc})
+    send(id="file", method="item/fileChange/requestApproval",
+         params={**params, "itemId": "file1", "reason": "Update note.txt"})
+    assert json.loads(sys.stdin.readline()) == {"id": "file", "result": {"decision": "cancel"}}
+    send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": "file"})
+    send(id="once", method="item/commandExecution/requestApproval", params={**permission, "itemId": "cmd2"})
+    assert json.loads(sys.stdin.readline()) == {"id": "once", "result": {"decision": "accept"}}
+    send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": "once"})
+    send(id="abandoned", method="item/tool/requestUserInput", params={**question, "itemId": "q2"})
 if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-receipt").exists()):
     def main_tool(number, tool, arguments, success=False):
         call = {**params, "tool": tool, "callId": f"call-{number}", "arguments": arguments}
@@ -318,7 +357,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"overlap", "worker-report", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"overlap", "worker-report", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

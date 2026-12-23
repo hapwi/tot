@@ -1,0 +1,109 @@
+namespace tot
+
+fn decision_method(method: str) -> bool {
+    method=="item/tool/requestUserInput" || method=="item/commandExecution/requestApproval" ||
+        method=="item/fileChange/requestApproval"
+}
+
+// Rune's coordinator permission card represents a single decision. Never
+// translate permission amendments or a session-wide grant into accept-once.
+priv fn permission_summary(tx: Tx, plan: CodexStart, method: str, p: std.json.Value) -> str
+    needs { SQLite } fails { DbError } {
+    if !plan.thread.starts_with("tot-chat:") { return "" }
+    let raw = std.json.encode(p)
+    if scalar(tx,r#"SELECT 1 WHERE ?1->>'networkApprovalContext' IS NULL
+        AND ?1->>'additionalPermissions' IS NULL AND ?1->>'grantRoot' IS NULL
+        AND ?1->>'environmentId' IS NULL AND (?1->>'availableDecisions' IS NULL OR
+            (SELECT count(DISTINCT value) FROM json_each(?1,'$.availableDecisions')
+              WHERE value IN ('accept','decline','cancel'))=3)"#,raw,"")?=="" { return "" }
+    let reason = attr(p,"reason")
+    let command = attr(p,"command")
+    let summary = ""
+    if method=="item/commandExecution/requestApproval" {
+        if (attr(p,"kind")!="" && attr(p,"kind")!="command") || command.trim()=="" || attr(p,"cwd")!=plan.cwd { return "" }
+        summary = "Run once in ${plan.cwd}\n$command"
+    } else {
+        if reason.trim()=="" { return "" }
+        summary = "Allow a file change in ${plan.cwd}\n$reason"
+    }
+    if units(summary)>2000 || regex.is_match(activity_filter()?,summary) { return "" }
+    summary
+}
+
+fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    transaction(settings,false,|mut host: Tx| -> bool {
+        transaction(db,true,|mut tx: Tx| -> bool {
+            if !pending_visible(host,tx,plan.thread,plan.run)? { return false }
+            register_decision(tx,plan,started,frame)?
+        })?
+    })?
+}
+
+priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let p = frame.get("params") ?? std.json.Value.Null
+    let method = attr(frame,"method")
+    let item = attr(p,"itemId")
+    if attr(p,"threadId")!=started.native_thread || attr(p,"turnId")!=started.native_turn || !valid_id(item) { return false }
+    let rpc = std.json.encode(frame.get("id") ?? std.json.Value.Null)
+    if rpc.len()>1024 || scalar(tx,"SELECT 1 WHERE json_type(?1) IN ('integer','text') AND length(?1->>'$')>0",rpc,"")?=="" { return false }
+    let _ = active_codex_run(tx,plan,started)?
+    let question = method=="item/tool/requestUserInput"
+    let questions = "[]"
+    let title = "Question"
+    if question {
+        if scalar(tx,"SELECT coalesce(json_type(?,'$.isBlocking'),'true')",std.json.encode(p),"")? !="true" { return false }
+        questions = pending_questions(tx,p)?
+        if questions=="" || questions=="[]" || questions.len()>131072 { return false }
+        title = scalar(tx,"SELECT ?->>'$[0].header'",questions,"")?
+    } else {
+        title = permission_summary(tx,plan,method,p)?
+        if title=="" { return false }
+    }
+    let key = digest(first(tx,"SELECT json_array(?,?,?,?)",[plan.thread.clone(),plan.run.clone(),started.native_turn.clone(),rpc.clone()],"")?)
+    let hash = digest(questions)
+    let kind = if question { "question" } else { "permission" }
+    let existing = scalar(tx,"SELECT status FROM tot_pending_inputs WHERE key=?",key,"")?
+    if existing!="" {
+        return first(tx,r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
+            AND status IN ('pending','answering','sent')"#,[key,item,hash,kind,title],"")?=="1"
+    }
+    first(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+        schema_hash,questions,title,created_at,status,native_thread,native_turn)
+        SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
+        WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+          AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+        [key.clone(),plan.thread.clone(),plan.run.clone(),rpc,kind,item,hash,questions,title,worker_now(tx)?,
+         started.native_thread.clone(),started.native_turn.clone()],"")?==key
+}
+
+// Only the process owning this native turn can consume a response. Never
+// resend after an uncertain pipe write. An acknowledgement closes the card.
+fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let key = scalar(Tx { db },"SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1",plan.run,"")?
+    if key=="" { return "" }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    transaction(settings,false,|mut host: Tx| -> str {
+        transaction(db,true,|mut tx: Tx| -> str {
+            let _ = active_codex_run(tx,plan,started)?
+            if !pending_visible(host,tx,plan.thread,plan.run)? { return "" }
+            let response = scalar(tx,"SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering'",key,"")?
+            if response=="" { return "" }
+            first(tx,r#"UPDATE tot_pending_inputs SET status='sent',response=?1 WHERE key=?2 AND status='answering'
+                AND thread_id=?3 AND run_id=?4 AND native_thread=?5 AND native_turn=?6
+                AND environment_id=(SELECT id FROM tot_environment)
+                RETURNING json_object('id',json(rpc_id),'result',json(?7))"#,
+                [digest(response),key.clone(),plan.thread.clone(),plan.run.clone(),started.native_thread.clone(),
+                 started.native_turn.clone(),response],"")?
+        })?
+    })?
+}

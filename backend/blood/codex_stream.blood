@@ -22,7 +22,11 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
                     'params',json_object('threadId',?,'turnId',?))"#,
                     [interrupt_id.clone(),started.native_thread.clone(),started.native_turn.clone()],"")?
                 codex_send(mut child,request,deadline)?
-            } else if steer_id == "" {
+            } else {
+                let response = take_decision(db,plan,started)?
+                if response!="" { codex_send(mut child,response,deadline)? }
+            }
+            if interrupt_id=="" && steer_id == "" {
                 let id = "tot-${wire.serial + 1}"
                 let data = claim_steer(tx,plan,started,id)?
                 if data != "" {
@@ -43,6 +47,15 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         if frame.is_null() { continue }
         let method = attr(frame,"method")
+        if decision_method(method) && frame.get_view("id").is_some() {
+            let accepted = receive_decision(db,plan,started,frame)?
+            if !accepted {
+                let response = scalar(tx,r#"SELECT json_object('id',json(?->'id'),'error',
+                    json_object('code',-32602,'message','Unavailable or invalid request'))"#,std.json.encode(frame),"")?
+                codex_send(mut child,response,deadline)?
+            }
+            continue
+        }
         if method == "item/tool/call" && frame.get_view("id").is_some() {
             let response = tool_response(db,plan,started,frame)?
             codex_send(mut child,response,deadline)?
@@ -64,6 +77,14 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         }
         let params = frame.get("params") ?? std.json.Value.Null
         if attr(params,"threadId") != started.native_thread { continue }
+        if method=="serverRequest/resolved" {
+            run_sql(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='sent' THEN 'answered' ELSE 'cancelled' END,
+                response=CASE WHEN status='sent' THEN response ELSE '' END WHERE thread_id=? AND run_id=?
+                  AND native_thread=? AND native_turn=? AND rpc_id=? AND status IN ('pending','answering','sent')"#,
+                [plan.thread.clone(),plan.run.clone(),started.native_thread.clone(),started.native_turn.clone(),
+                 std.json.encode(params.get("requestId") ?? std.json.Value.Null)])?
+            continue
+        }
         if method == "turn/completed" {
             let turn = params.get("turn") ?? std.json.Value.Null
             if attr(turn,"id") != started.native_turn { continue }

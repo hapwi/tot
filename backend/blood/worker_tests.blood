@@ -1680,3 +1680,105 @@ test "compiled main chat launches one ordinary project worker and reports after 
         }
     }
 }
+
+test "compiled decisions separate permissions, question answers and provider acknowledgements" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-decisions", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let _ = worker_environment(local,tx)?
+            let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+            let token = secret()?
+            let instance = stored_json(local,"pairing:instanceId")?.as_str() ?? ""
+            let device = first(tx,r#"SELECT json_array(json_object('instanceId',?1,'deviceId','client',
+                'endpoint',?2,'origin',?2,'label','test','deviceLabel','test','createdAt',1,'revokedAt',NULL,
+                'expiresAt',NULL,'invitationId',NULL,'tokenHash',?3,'scopes',json_array('read')))"#,
+                [instance.clone(),origin.clone(),digest(token)],"")?
+            save_setting(local,"pairing:devices",device)?
+            assert post_fixture(origin,"message",r#"{"id":"request-00000001","text":"decisions"}"#,"","")?.ends_with("202")
+            wait_record(tx,"SELECT count(*) FROM tot_pending_inputs WHERE status=?","pending","2")?
+            let status = activity_fixture(origin,"coordinator/status","","")?
+            assert status.contains("git status --short") && !status.contains("Which branch") && !status.contains("private")
+            let questions = activity_fixture(origin,"pending-input","","")?
+            assert questions.contains("Which branch") && !questions.contains("git status")
+            let answer = scalar(tx,r#"SELECT json_object('key',?1->>'$.requests[0].key','schemaHash',?1->>'$.requests[0].schemaHash',
+                'answers',json_object('branch','Main'))"#,questions,"")?
+            let decision = scalar(tx,"SELECT json_object('key',?->>'$.pending[0].key','decision','decline')",status,"")?
+            let question_path = "pending-input/answer"
+            let permission_path = "coordinator/answer"
+            assert post_fixture(origin,question_path,answer,instance,token)?.ends_with("403")
+            assert post_fixture(origin,permission_path,decision,instance,token)?.ends_with("403")
+            assert post_fixture(origin,permission_path,std.text.replace(decision,"decline","acceptForSession"),"","")?.ends_with("400")
+            assert post_fixture(origin,question_path,scalar(tx,"SELECT json_set(?,'$.schemaHash','old')",answer,"")?,"","")?.ends_with("409")
+            assert post_fixture(origin,permission_path,decision,"","")?.contains("awaiting-provider-ack")
+            wait_fixture_file("$dir/tot-dev.execution/workspace/decision-delivered")?
+            assert post_fixture(origin,permission_path,decision,"","")?.ends_with("200")
+            assert post_fixture(origin,permission_path,std.text.replace(decision,"decline","accept"),"","")?.ends_with("409")
+            assert post_fixture(origin,question_path,answer,"","")?.contains("resolved")
+            wait_record(tx,"SELECT status FROM tot_pending_inputs WHERE request_id=?","file","pending")?
+            let file = activity_fixture(origin,"coordinator/status","","")?
+            assert file.contains("Update note.txt")
+            let cancel = scalar(tx,"SELECT json_object('key',?->>'$.pending[0].key','decision','cancel')",file,"")?
+            assert post_fixture(origin,permission_path,cancel,"","")?.ends_with("200")
+            wait_record(tx,"SELECT status FROM tot_pending_inputs WHERE request_id=?","once","pending")?
+            let once = activity_fixture(origin,"coordinator/status","","")?
+            let accept = scalar(tx,"SELECT json_object('key',?->>'$.pending[0].key','decision','accept')",once,"")?
+            assert post_fixture(origin,permission_path,accept,instance,token)?.ends_with("403")
+            save_setting(local,"pairing:devices",scalar(local,"SELECT json_insert(?,'$[0].scopes[#]','approvals:answer')",device,"")?)?
+            assert post_fixture(origin,permission_path,accept,instance,token)?.contains("awaiting-provider-ack")
+            wait_record(tx,"SELECT status FROM tot_pending_inputs WHERE request_id=?","abandoned","cancelled")?
+            assert first(tx,"SELECT count(*) FROM tot_pending_inputs WHERE status='answered' AND length(response)=64",[],"")?=="4"
+            wait_record(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status=?","completed","1")?
+            assert post_fixture(origin,permission_path,decision,"","")?.ends_with("409")
+            assert post_fixture(origin,question_path,answer,"","")?.ends_with("409")
+        })?
+    }
+}
+
+test "compiled decisions expire on interruption and isolated host recovery" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        for scenario in ["decision-stop","decision-restart"] {
+            std.r#test.with_temp_dir("tot-decisions", |dir: str| -> () {
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db!=0
+                defer { let _ = SQLite.close(db) }
+                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let status = "SELECT status FROM tot_pending_inputs WHERE request_id=?"
+                {
+                    let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                    defer std.sys.IoChild.abort(move host)
+                    let origin = read_origin(mut host)?
+                    let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+                    assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+                    let message = scalar(tx,"SELECT json_object('id','request-00000001','text',?)",scenario,"")?
+                    assert post_fixture(origin,"message",message,"","")?.ends_with("202")
+                    wait_record(tx,status,"91","pending")?
+                    assert activity_fixture(origin,"pending-input","","")?.contains("Next?")
+                    if scenario=="decision-stop" {
+                        assert post_fixture(origin,"chat/interrupt",r#"{"messageId":"request-00000001"}"#,"","")?.ends_with("200")
+                        wait_record(tx,status,"91","cancelled")?
+                    }
+                }
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                wait_record(tx,status,"91","cancelled")?
+                assert !activity_fixture(origin,"pending-input","","")?.contains("Next?")
+                assert first(tx,"SELECT count(*) FROM tot_pending_inputs WHERE questions='[]' AND response=''",[],"")?=="1"
+                assert std.sys.Fs.read_text("$dir/tot-dev.execution/workspace/deliveries")?=="$scenario\n"
+            })?
+        }
+    }
+}

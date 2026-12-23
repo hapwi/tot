@@ -92,7 +92,7 @@ fn codex_receive(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
     loop {
         let frame = codex_read(mut child,mut wire,deadline)?
         if frame.get_view("method").is_none() || frame.get_view("id").is_none() { return frame }
-        if attr(frame,"method")=="item/tool/call" && wire.poll { return frame }
+        if (attr(frame,"method")=="item/tool/call" || decision_method(attr(frame,"method"))) && wire.poll { return frame }
         // No implicit approval. Until a request handler is registered, return
         // method-not-found with the caller's original string or numeric id.
         let id = std.json.encode(frame.get("id") ?? std.json.Value.Null)

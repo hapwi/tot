@@ -47,10 +47,20 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
         if std.json.encode(load_codex_start(tx,claim)?) != std.json.encode(plan) { fail CodexError { reason: "start changed" } }
         let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
         let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+        let capabilities = CODEX_CAPABILITIES
+        if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") ||
+           scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
+            capabilities = scalar(tx,"SELECT json_set(?,'$.planning.supportsStructuredQuestions',json('true'))",capabilities,"")?
+        }
+        if plan.thread.starts_with("tot-chat:") {
+            capabilities = scalar(tx,r#"SELECT json_set(?,'$.approvals.supportsCommandApproval',json('true'),
+                '$.approvals.supportsFileChangeApproval',json('true'),'$.approvals.approvalsHaveNativeRequestIds',json('true'),
+                '$.approvals.approvalCallbacksAreLiveOnly',json('true'))"#,capabilities,"")?
+        }
         let session = first(tx,r#"SELECT json_object('id',provider_session_id,'driver',driver,'providerInstanceId',provider_instance_id,
             'status','ready','cwd',?1,'model',?2,'capabilities',json(?3),'createdAt',?4,'updatedAt',?4,'lastError',NULL)
             FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?5 AND provider_session_id IS NOT NULL"#,
-            [plan.cwd.clone(),plan.model.clone(),CODEX_CAPABILITIES,now.clone(),plan.binding.clone()],"")?
+            [plan.cwd.clone(),plan.model.clone(),capabilities,now.clone(),plan.binding.clone()],"")?
         let binding = first(tx,r#"SELECT json_set(payload_json,'$.nativeThreadRef',
             json_object('driver','codex','strength','strong','nativeId',?1),'$.status','active','$.updatedAt',?2,
             '$.firstRunOrdinal',coalesce(first_run_ordinal,last_run_ordinal))

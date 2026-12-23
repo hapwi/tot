@@ -1,0 +1,72 @@
+namespace tot
+
+// The card itself conveys no authority. Re-resolve its running provider turn
+// and the original local delivery under the list or answer transaction.
+fn pending_visible(host: Tx, tx: Tx, thread: str, run: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if thread == "" || run == "" || active_turn_binding(tx,thread,run)? == "" ||
+       marked(host,"stopped-run:$run")? { return false }
+    let raw = chat_owner(host,tx)?
+    if raw == "" { return false }
+    let session = std.json.decode<std.json.Value>(raw)?
+    let env = attr(session,"environmentId")
+    let main = attr(session,"threadId")
+    if marked(host,"closed-worker:$env:$thread")? { return false }
+    let project = first(tx,r#"SELECT t.project_id FROM orchestration_v2_projection_runs r
+        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE r.thread_id=?1 AND r.run_id=?2 AND t.active_provider_thread_id=r.provider_thread_id
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+          AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items
+              WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')"#,[thread.clone(),run.clone()],"")?
+    if project == "" { return false }
+    if thread == main {
+        let input = main_human_input(tx,thread,run)?
+        return input != "" && !held(host,input)?
+    }
+    if main_project_root(host,tx,project)? == "" { return false }
+    if thread.starts_with("tot-project-bot:") {
+        return pending_project_input(host,tx,env,project,thread,run)? != ""
+    }
+    let key = "acting-for:$env:$thread"
+    let binding = setting(host,"$key:run:$run","")?
+    if binding == "" { return false }
+    let entry = std.json.decode<std.json.Value>(binding)?
+    let parent = attr(entry,"parentThreadId")
+    let parent_run = attr(entry,"parentRunId")
+    let origin = attr(entry,"originId")
+    if origin == "" || held(host,origin)? || marked(host,"stopped-run:$parent_run")? ||
+       marked(host,"closed-worker:$env:$parent")? { return false }
+    let verified = first(tx,r#"SELECT 1 FROM tot_delegations d
+        JOIN tot_worker_results w ON w.worker_run=d.run_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE d.environment_id=?1 AND d.thread_id=?2 AND r.run_id=?3 AND d.binding=?4 AND coalesce(c.binding,d.binding)=?5
+          AND d.binding->>'projectId'=t.project_id AND d.binding->>'originId'=?5->>'originId'
+          AND ?5->>'threadId'=d.thread_id AND ?5->>'environmentId'=d.environment_id AND ?5->>'runId'=r.run_id
+          AND ?5->>'projectId'=t.project_id AND ?5->>'parentThreadId'=d.parent_thread AND ?5->>'parentRunId'=d.parent_run
+          AND w.chat_thread=?6 AND w.epoch=?7 AND w.message_id IS NULL
+          AND ((c.run_id IS NULL AND r.payload_json->>'userMessageId'=d.binding->>'messageId')
+            OR EXISTS(SELECT 1 FROM tot_codex_resumes l WHERE l.environment_id=?1 AND l.thread_id=?2 AND l.run_id=c.run_id
+              AND l.command_id=r.payload_json->>'userMessageId' AND l.command_id=c.binding->>'dispatch'))
+          AND ((d.parent_thread=?6 AND ?5->>'route'='worker' AND t.payload_json->>'$.lineage.parentThreadId' IS NULL)
+            OR (?5->>'route'='child' AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
+              AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'))"#,
+        [env.clone(),thread.clone(),run.clone(),setting(host,"$key:thread","")?,binding,main.clone(),attr(session,"epoch")],"")?
+    if verified == "" { return false }
+    if parent == main { return main_human_input(tx,parent,parent_run)? == origin }
+    pending_project_input(host,tx,env,project,parent,parent_run)? == origin
+}
+
+priv fn pending_project_input(host: Tx, tx: Tx, env: str, project: str, thread: str, run: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if !project_conversation(host,tx,env,project,thread)? { return "" }
+    let source = first(tx,r#"SELECT b.source_id FROM tot_project_chat b
+        JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE b.environment_id=?1 AND b.project_id=?2 AND b.thread_id=?3 AND b.run_id=?4 AND b.bot_id=?5
+          AND b.message_id=r.payload_json->>'userMessageId' AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,
+        [env.clone(),project.clone(),thread.clone(),run.clone(),bot_id(host,env,project)?],"")?
+    if source == "" || held(host,source)? { return "" }
+    source
+}

@@ -108,6 +108,18 @@ CREATE TABLE IF NOT EXISTS tot_codex_queue (
 );
 CREATE TABLE IF NOT EXISTS tot_local_captures (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tot_pending_inputs (
+    key TEXT PRIMARY KEY,environment_id TEXT NOT NULL,thread_id TEXT NOT NULL,run_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,schema_hash TEXT NOT NULL,questions TEXT NOT NULL,title TEXT NOT NULL,
+    created_at TEXT NOT NULL,status TEXT NOT NULL,response TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'question',rpc_id TEXT NOT NULL DEFAULT 'null',
+    native_thread TEXT NOT NULL DEFAULT '',native_turn TEXT NOT NULL DEFAULT '',item TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tot_pending_run ON tot_pending_inputs(run_id,status);
+CREATE TRIGGER IF NOT EXISTS tot_cancel_inputs AFTER DELETE ON tot_codex_starts BEGIN
+    UPDATE tot_pending_inputs SET status='cancelled',response='',questions='[]',title=''
+        WHERE run_id=OLD.run_id AND status IN ('pending','answering','sent');
+END;
 -- A successful start receipt can precede the end of the actual provider
 -- turn. Keep the checkout occupied until the local capture has finished.
 CREATE VIEW IF NOT EXISTS tot_provider_jobs AS

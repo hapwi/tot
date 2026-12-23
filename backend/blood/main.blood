@@ -49,6 +49,10 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/projects/browse", 48u32)?
         b.add(.Post, "/api/projects/inspect", 49u32)?
         b.add(.Get, "/api/agents", 50u32)?
+        b.add(.Get, "/api/pending-input", 51u32)?
+        b.add(.Post, "/api/pending-input/answer", 52u32)?
+        b.add(.Get, "/api/coordinator/status", 53u32)?
+        b.add(.Post, "/api/coordinator/answer", 54u32)?
         b.add(.Post, "/api/persona-chat/read", 43u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
@@ -68,6 +72,18 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id()>=51 && req.route_id()<=54 {
+                let answer = req.method()==.Post
+                let result = transaction(db,answer,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    return transaction(execution,answer,|mut tx: Tx| -> http.Response {
+                        if req.route_id()>=53 { return coordinator_decisions(host,tx,req,answer)? }
+                        pending_http(host,tx,req,answer)?
+                    })?
+                })?
+                if result.status==202 { result = await_question(Tx { db: execution },req)? }
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if (req.route_id() >= 35 && req.route_id() <= 40) || req.route_id() == 45 {
                 let result = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
