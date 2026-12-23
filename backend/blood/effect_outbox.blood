@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS tot_delegations (
     identity_hash TEXT NOT NULL, thread_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL,
     binding TEXT NOT NULL, PRIMARY KEY(parent_thread,parent_run,request_id)
 );
+-- Capture the destination at acceptance. Never infer it from a later session.
+CREATE TABLE IF NOT EXISTS tot_worker_results (
+    worker_run TEXT PRIMARY KEY REFERENCES tot_delegations(run_id),
+    chat_thread TEXT NOT NULL REFERENCES tot_chat_origin(thread_id), epoch TEXT NOT NULL,
+    message_id TEXT REFERENCES tot_chat_delivery(message_id)
+);
+CREATE INDEX IF NOT EXISTS tot_worker_pending ON tot_worker_results(chat_thread) WHERE message_id IS NULL;
+CREATE INDEX IF NOT EXISTS tot_worker_report ON tot_worker_results(message_id) WHERE message_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS tot_project_chat (
     source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,

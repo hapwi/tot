@@ -22,7 +22,8 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
        std.text.trim(task)=="" || units(task)>60000 || scalar(tx,r#"SELECT 1 FROM json_each(?)
           WHERE key NOT IN ('task','title','clientRequestId','target') LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
     let env = connected_environment(host)?
-    if env == "" || chat_owner(host,tx)? == "" || plan.mode!="approval-required" { return "" }
+    let session = chat_owner(host,tx)?
+    if env == "" || session == "" || plan.mode!="approval-required" { return "" }
     let _ = active_codex_run(tx,plan,started)?
     let source = first(tx,r#"SELECT json_object('id',b.source_id,'project',b.project_id,'bot',b.bot_id)
         FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
@@ -71,7 +72,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch','delegate_task')"#,
         [origin,env.clone(),project,thread.clone(),run.clone(),message,plan.thread.clone(),plan.run.clone(),now],"")?
     run_sql(tx,r#"INSERT INTO tot_delegations(environment_id,parent_thread,parent_run,request_id,identity_hash,thread_id,run_id,binding)
-        VALUES(?,?,?,?,?,?,?,?)"#,[env,plan.thread.clone(),plan.run.clone(),request,identity,thread,run,binding.clone()])?
+        VALUES(?,?,?,?,?,?,?,?)"#,[env,plan.thread.clone(),plan.run.clone(),request,identity,thread,run.clone(),binding.clone()])?
+    run_sql(tx,r#"INSERT INTO tot_worker_results(worker_run,chat_thread,epoch)
+        VALUES(?1,?2->>'threadId',?2->>'epoch')"#,[run,session])?
     binding
 }
 

@@ -58,6 +58,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
           AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
           AND t.provider_instance_id='codex' AND r.payload_json->'modelSelection'=coalesce(?3->'modelSelection',t.payload_json->'modelSelection')
           AND trim(u.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
+          AND u.payload_json->>'notification' IS NULL
           AND ?3->>'createdBy'='user' AND json_array_length(?3,'$.attachments')=0
           AND ((?1 GLOB 'tot-chat:*' AND ?3->>'commandId'='tot-chat:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_chat_delivery d WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=u.message_id))

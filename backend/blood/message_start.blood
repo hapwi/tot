@@ -11,6 +11,13 @@ fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) ->
 
 fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if (try cmd.get("notification")).is_ok() { fail DbError { code: 20 } }
+    start_native_turn(tx,cmd,adapter,now)?
+}
+
+// Internal notifications are dispatched only by the verified result queue.
+fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let thread = attr(cmd,"threadId")
     let key = attr(cmd,"commandId")
     let message = attr(cmd,"messageId")
@@ -46,7 +53,7 @@ fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) 
                 [thread.clone(),message.clone()],"")? != std.json.encode(selection)) { fail DbError { code: 20 } }
     }
     for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
-        "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","notification","delegatedCompletion"] {
+        "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","delegatedCompletion"] {
         if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
     }
     let active = attr(snapshot,"activeProviderThreadId")

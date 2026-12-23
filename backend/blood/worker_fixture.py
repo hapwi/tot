@@ -103,6 +103,16 @@ if Path("project-chat").exists() and scenario == "/third":
     assert inputs[1:] == [image]
 if scenario == "/third":
     scenario = "third"
+if scenario.startswith("Internal project work update."):
+    assert main_chat and resume
+    events = json.loads(scenario.split("Worker events: ", 1)[1])
+    assert len(events) == 2 and len({e["threadId"] for e in events}) == 2
+    assert len({e["parentRunId"] for e in events}) == 1
+    for event in events:
+        assert event["workId"] == "request-00000001"
+        assert event["runId"].startswith("run:thread:" + event["threadId"] + ":")
+        assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
+    scenario = "worker-report"
 if scenario.startswith("preferences-check"):
     assert main_chat
     _, saved = scenario.split("\n\nSaved user preferences (no additional permissions):\n")
@@ -118,7 +128,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"worker-report", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -228,7 +238,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"worker-report", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")
@@ -256,7 +266,9 @@ elif scenario in {"delegate", "model-held", "model-queued", "model-next", "model
         }
         # End this turn without acknowledging the request.
         Path("steer-received").touch()
-    if scenario in {"model-held", "second", "fourth", "resumed"}:
+    if scenario == "worker-report":
+        Path("report-arrived").touch()
+    if scenario in {"worker-report", "model-held", "second", "fourth", "resumed"}:
         deadline = time.monotonic() + 8
         while not Path("release-" + scenario).exists():
             assert time.monotonic() < deadline
@@ -267,6 +279,8 @@ elif scenario in {"delegate", "model-held", "model-queued", "model-next", "model
         (cwd / "note.txt").write_text("before\nafter\n")
         (cwd / "new file.txt").write_text("new\n")
     final_text = "x" + "🩸" * 801 if scenario == "fourth" and Path("project-chat").exists() else "finished"
+    if scenario == "worker-report":
+        final_text = "Both workers finished."
     send(method="item/completed", params={**params, "item": {
         "type": "agentMessage", "id": scenario, "phase": "final_answer", "text": final_text}})
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "completed"}})

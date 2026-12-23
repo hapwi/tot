@@ -1066,10 +1066,17 @@ test "compiled main chat recovers deliveries and pages native replies" {
             wait_record(tx,status,active_id,"interrupted")?
             wait_record(local,"SELECT status FROM work WHERE id=?",active_id,"interrupted")?
             assert scalar(tx,status,held_id,"")? == "queued"
+            let gate = "SELECT value->>'paused' FROM settings WHERE key=?"
+            assert scalar(local,gate,"chat-automation:$sid","")? == "1"
+            let stopped = attr(stored_json(local,"chat-automation:$sid")?,"at")
+            observe_automation(local,sid,stopped,false)?
+            assert scalar(local,gate,"chat-automation:$sid","")? == "1"
             let fresh = r#"{"id":"request-00000005","text":"finish"}"#
             assert post_fixture(origin,"message",fresh,"","")?.ends_with("202")
             wait_record(tx,status,"request-00000005","completed")?
             wait_record(local,"SELECT status FROM work WHERE id=?","request-00000005","completed")?
+            observe_automation(local,sid,stopped,true)?
+            assert scalar(local,gate,"chat-automation:$sid","")? == "0"
             let held_run = scalar(tx,"SELECT run_id FROM tot_chat_delivery WHERE message_id=?",held_id,"")?
             assert setting(local,"chat-projected:$sid","")? == "5"
             assert setting(local,"chat-unfinished:$sid","")? == scalar(local,"SELECT json_array(?)",held_run,"")?
@@ -1409,6 +1416,69 @@ test "compiled preferences preserve partial updates and user guidance across res
 test "compiled delegation binds a live project turn to idempotent model-specific workers" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-delegate", |dir: str| -> () {
+            {
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let local = Tx { db: settings }
+                let env = worker_environment(local,tx)?
+                let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",dir,"")?
+                let created = post_fixture(origin,"projects/add",registration,"","")?
+                assert created.ends_with("200")
+                let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
+                let bot = bot_id(local,env,project)?
+                let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+                assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+                let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+                observe_automation(local,sid,"2020-01-01T00:00:00.000Z",true)?
+                let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
+                assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
+                std.sys.write_text("$dir/project-chat","on")?
+                std.sys.write_text("$dir/delegate","on")?
+                let initial = scalar(tx,"SELECT json_object('id',?,'messageId','request-00000001','text','delegate')",bot,"")?
+                assert post_fixture(origin,"project-chat/message",initial,"","")?.ends_with("200")
+                wait_fixture_file("$dir/accepted")?
+                let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-1'",[],"")?
+                assert activity_fixture(origin,"act-as","","")?.contains(thread)
+                // Simulate a lost host commit before the execution worker claims the start.
+                run_sql(local,"DELETE FROM settings WHERE key GLOB ?",["acting-for:$env:$thread:*"])?
+                let owners = "request-owners:request-00000001"
+                save_setting(local,owners,first(local,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'threadId'!=?",
+                    [setting(local,owners,"[]")?,thread.clone()],"")?)?
+                let fact = "INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference',?,'fixture','now','now')"
+                run_sql(local,fact,[WORKSPACE,"Use the alternate model"])?
+                assert post_fixture(origin,"preferences",r#"{"workerModel":null}"#,"","")?.ends_with("200")
+                assert worker_selection(local,env,project,"")?.contains("offline")
+                run_sql(local,fact,[project.clone(),"Use the Alternate model"])?
+                assert worker_selection(local,env,project,"")?.contains("alternate")
+                run_sql(local,"UPDATE memory_facts SET value='retired' WHERE scope=?",[project.clone()])?
+                assert worker_selection(local,env,project,"")? == ""
+                std.sys.write_text("$dir/release-delegate","ok")?
+                wait_record(tx,r#"SELECT count(*) FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+                    WHERE environment_id=? AND status='completed'"#,env,"2")?
+                let run = scalar(tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
+                assert scalar(local,"SELECT count(*) FROM json_each(?) WHERE value->>'route'='child'",setting(local,owners,"[]")?,"")?=="2"
+                let parent = first(tx,"SELECT thread_id FROM tot_project_chat",[],"")?
+                replay_thread(db,thread)?
+                assert scalar(tx,"SELECT payload_json->>'$.lineage.parentThreadId' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? == parent
+                let query = first(tx,"SELECT json_object('action','read','threadId',?,'runId',?,'environmentId',?)",
+                    [thread.clone(),run.clone(),env.clone()],"")?
+                let detail = control_fixture(origin,query)?
+                assert detail.ends_with("200") && detail.contains("alternate") && detail.contains("high")
+                assert control_fixture(origin,std.text.replace(query,env,"foreign"))?.ends_with("403")
+                let log = std.sys.Fs.read_text("$dir/deliveries")?
+                assert log=="delegate\nmodel-next\nmodel-follow\n" || log=="delegate\nmodel-follow\nmodel-next\n"
+                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
+                assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "0"
+            }
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
@@ -1421,51 +1491,32 @@ test "compiled delegation binds a live project turn to idempotent model-specific
             check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
-            let env = worker_environment(local,tx)?
-            let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",dir,"")?
-            let created = post_fixture(origin,"projects/add",registration,"","")?
-            assert created.ends_with("200")
-            let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
-            let bot = bot_id(local,env,project)?
-            let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
-            assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
-            let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
-            assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
-            std.sys.write_text("$dir/project-chat","on")?
-            std.sys.write_text("$dir/delegate","on")?
-            let initial = scalar(tx,"SELECT json_object('id',?,'messageId','request-00000001','text','delegate')",bot,"")?
-            assert post_fixture(origin,"project-chat/message",initial,"","")?.ends_with("200")
-            wait_fixture_file("$dir/accepted")?
-            let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-1'",[],"")?
-            assert activity_fixture(origin,"act-as","","")?.contains(thread)
-            // Simulate a lost host commit before the execution worker claims the start.
-            run_sql(local,"DELETE FROM settings WHERE key GLOB ?",["acting-for:$env:$thread:*"])?
-            let owners = "request-owners:request-00000001"
-            save_setting(local,owners,first(local,"SELECT json_group_array(json(value)) FROM json_each(?) WHERE value->>'threadId'!=?",
-                [setting(local,owners,"[]")?,thread.clone()],"")?)?
-            let fact = "INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference',?,'fixture','now','now')"
-            run_sql(local,fact,[WORKSPACE,"Use the alternate model"])?
-            assert post_fixture(origin,"preferences",r#"{"workerModel":null}"#,"","")?.ends_with("200")
-            assert worker_selection(local,env,project,"")?.contains("offline")
-            run_sql(local,fact,[project.clone(),"Use the Alternate model"])?
-            assert worker_selection(local,env,project,"")?.contains("alternate")
-            run_sql(local,"UPDATE memory_facts SET value='retired' WHERE scope=?",[project.clone()])?
-            assert worker_selection(local,env,project,"")? == ""
-            std.sys.write_text("$dir/release-delegate","ok")?
-            wait_record(tx,r#"SELECT count(*) FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
-                WHERE environment_id=? AND status='completed'"#,env,"2")?
-            let run = scalar(tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
-            assert scalar(local,"SELECT count(*) FROM json_each(?) WHERE value->>'route'='child'",setting(local,owners,"[]")?,"")?=="2"
-            let parent = first(tx,"SELECT thread_id FROM tot_project_chat",[],"")?
+            let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+            let thread = "tot-chat:$sid"
+            let workspace = "$dir/tot-dev.execution/workspace"
+            assert post_fixture(origin,"message",r#"{"id":"request-00000002","text":"model-held"}"#,"","")?.ends_with("202")
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
+            assert scalar(local,"SELECT value->>'paused' FROM settings WHERE key=?","chat-automation:$sid","")? == "0"
+            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
+            // Fail the host COMMIT after the report and both receipt links commit in execution.
+            run_sql(local,"CREATE TABLE missing_owner(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
+            run_sql(local,"CREATE TRIGGER reject_report AFTER INSERT ON work WHEN NEW.id GLOB 'worker:*' BEGIN INSERT INTO missing_owner VALUES('missing'); END",[])?
+            std.sys.write_text("$workspace/release-model-held","ok")?
+            wait_fixture_file("$workspace/report-arrived")?
+            assert first(local,"SELECT count(*) FROM work WHERE id GLOB 'worker:*'",[],"")? == "0"
+            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NOT NULL",[],"")? == "2"
+            run_sql(local,"DROP TRIGGER reject_report",[])?
+            std.sys.write_text("$workspace/release-worker-report","ok")?
+            wait_record(local,"SELECT status FROM work WHERE id GLOB ?","worker:*","completed")?
+            let page = activity_fixture(origin,"messages","","")?
+            assert page.contains("Both workers finished.") && !page.contains("Worker events")
+            assert scalar(local,"SELECT json_array_length(?1,'$.messages')",page,"")? == "3"
+            assert first(local,"SELECT count(*) FROM messages WHERE role='user'",[],"")? == "1"
+            assert first(local,"SELECT count(*) FROM settings WHERE key GLOB 'provider-input:worker:*' AND value->>'kind'='tool-result'",[],"")? == "1"
             replay_thread(db,thread)?
-            assert scalar(tx,"SELECT payload_json->>'$.lineage.parentThreadId' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? == parent
-            let query = first(tx,"SELECT json_object('action','read','threadId',?,'runId',?,'environmentId',?)",
-                [thread.clone(),run.clone(),env.clone()],"")?
-            let detail = control_fixture(origin,query)?
-            assert detail.ends_with("200") && detail.contains("alternate") && detail.contains("high")
-            assert control_fixture(origin,std.text.replace(query,env,"foreign"))?.ends_with("403")
-            let log = std.sys.Fs.read_text("$dir/deliveries")?
-            assert log=="delegate\nmodel-next\nmodel-follow\n" || log=="delegate\nmodel-follow\nmodel-next\n"
+            assert first(tx,"SELECT count(DISTINCT message_id) FROM tot_worker_results",[],"")? == "1"
+            assert scalar(tx,"SELECT count(*) FROM orchestration_v2_projection_messages WHERE thread_id=? AND payload_json->>'$.notification.source.kind'='background_task'",thread,"")? == "1"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "model-held\nworker-report\n"
         })?
     }
 }

@@ -107,7 +107,7 @@ fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbErro
 }
 
 fn worker_loop(executable: str, environment: str)
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
@@ -115,6 +115,7 @@ fn worker_loop(executable: str, environment: str)
     let tx = Tx { db }
     if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
     let owner = std.Uuid.v4()?.text()
+    let check_results = 0u64
     while !std.tasks.scope_cancelled() {
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_next(db,owner,"checkpoint.capture",worker_now(tx)?,120000,false,true)? is .Some(capture) {
@@ -124,6 +125,19 @@ fn worker_loop(executable: str, environment: str)
             }
         }
         if first(tx,"SELECT 1 FROM tot_codex_starts LIMIT 1",[],"")? == "" {
+            if std.sys.Clock.now() >= check_results {
+                // The execution commit can survive a host commit failure. Keep
+                // servicing accepted starts and let sync_chat restore the mirror.
+                let sent = try { deliver_worker_results(db)? } catch {
+                    DbError { code } => {
+                        std.sys.Stdio.eprintln("Tot could not synchronize worker results (SQLite $code).")
+                        check_results = std.sys.Clock.now() + 5_000_000_000
+                        false
+                    },
+                    other => fail other
+                }
+                if sent { continue }
+            }
             std.sys.Clock.sleep(std.time.millis(200))
             continue
         }
