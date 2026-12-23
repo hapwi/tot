@@ -1,0 +1,39 @@
+namespace tot
+
+test "pending decisions and steering require an exact human chat runtime" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let thread = "tot-chat:s"
+        assert scalar(tx,"SELECT ?->>'$.sessions.supportsRuntimeModeSwitchInSession'",CODEX_CAPABILITIES,"")?=="1"
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.modelSelection',json_object('model','offline'))",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_turn_item_positions VALUES('tot-chat:s','original',1000000)",[])?
+        let raw = r#"{"type":"message.dispatch","threadId":"tot-chat:s","messageId":"follow","commandId":"tot-chat:follow",
+            "text":"follow up","createdBy":"user","creationSource":"web","attachments":[],"dispatchMode":{"type":"queue_after_active"}}"#
+        let cmd = std.json.decode<std.json.Value>(raw)?
+        for mode in ["approval-required","auto-accept-edits","auto","full-access"] {
+            run_sql(tx,"UPDATE tot_chat_origin SET selection_json=json_set(selection_json,'$.runtimeMode',?)",[mode.clone()])?
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode=?",[mode.clone()])?
+            assert main_continue_mode(tx,thread,"run")?==mode
+        }
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='approval-required'",[])?
+        assert !steer_chat(tx,cmd,"run","now")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='full-access'",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent')",[])?
+        assert !steer_chat(tx,cmd,"run","now")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','user')",[])?
+        assert steer_chat(tx,cmd,"run","now")?
+        run_sql(tx,"INSERT INTO tot_chat_steers VALUES('follow','tot-chat:s','run','hash','')",[])?
+        let plan = CodexStart { thread: thread.clone(), run: "run", binding: "binding", native: "native", model: "offline",
+            cwd: "/chat", message: "msg", effort: "", mode: "auto", interaction: "default", text: "", instance: "codex" }
+        let started = CodexStarted { native_thread: "native", native_turn: "native-turn" }
+        assert claim_steer(tx,plan,started,"rpc")?==""
+        plan.mode = "full-access"
+        assert claim_steer(tx,plan,started,"rpc")?.contains("turn/steer")
+    }
+}

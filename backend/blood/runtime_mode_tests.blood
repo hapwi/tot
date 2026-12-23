@@ -1,0 +1,67 @@
+namespace tot
+
+test "runtime mode dispatch binds exact receipts, retains supported sessions and replays idle transitions" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        let now = "2026-01-01T00:00:00.000Z"
+        let later = "2026-01-01T01:00:00.000Z"
+        let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/project","title":"Project"}"#)?
+        let _ = dispatch_project(db,project,"project",now)?
+        let raw = r#"{"type":"thread.create","commandId":"create","threadId":"t","projectId":"p",
+            "createdBy":"user","creationSource":"server","title":"Conversation","branch":null,"worktreePath":null,
+            "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"codex","model":"test"}}"#
+        let _ = dispatch_thread(db,std.json.decode<std.json.Value>(raw)?,now)?
+        let cmd = std.json.decode<std.json.Value>(r#"{"commandId":"attach","threadId":"t"}"#)?
+        for id in ["native","provider-session:provider-instance:codex:shared","stopped"] {
+            let data = first(tx,r#"SELECT json_object('id',?1,'driver','codex','providerInstanceId','codex',
+                'updatedAt',?2,'status',CASE ?1 WHEN 'stopped' THEN 'stopped' ELSE 'ready' END,
+                'capabilities',json_object('sessions',json_object('supportsRuntimeModeSwitchInSession',
+                json(CASE ?1 WHEN 'native' THEN 'true' ELSE 'false' END))))"#,[id.clone(),now.clone()],"")?
+            let _ = emit_thread(tx,cmd,"provider-session.attached",data,"codex","codex",now)?
+        }
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_session_bindings VALUES('provider-session:provider-instance:codex:shared','other')",[])?
+        assert !set_runtime_mode(tx,"t","bad","invalid",now)?
+        assert !set_runtime_mode(tx,"missing","missing","auto",now)?
+        assert !set_runtime_mode(tx,"t","create","auto",now)?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('r','t',1,'codex','codex',NULL,'running','now',NULL,'{}')",[])?
+        assert !set_runtime_mode(tx,"t","switch","auto",now)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='queued'",[])?
+        assert !set_runtime_mode(tx,"t","switch","auto",now)?
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_runs",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET deleted_at='now'",[])?
+        assert !set_runtime_mode(tx,"t","switch","auto",now)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET deleted_at=NULL",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_session_bindings VALUES('external','t')",[])?
+        assert !set_runtime_mode(tx,"t","switch","auto",now)?
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE provider_session_id='external'",[])?
+        assert read_receipt(tx,"switch")?.is_none()
+        assert transaction(db,true,|mut current: Tx| -> bool {
+            set_runtime_mode(current,"t","switch","auto-accept-edits",later)?
+        })?
+        let events = read_events(tx,EventFilter { command: "switch" })?
+        assert events.len()==2 && events[0].event.event_type=="thread.runtime-mode-updated"
+        assert events[1].event.event_type=="provider-session.detached" && attr(events[1].event.payload,"providerSessionId")=="provider-session:provider-instance:codex:shared"
+        let receipt = read_receipt(tx,"switch")?
+        assert receipt.is_some()
+        if receipt is .Some(r) { assert r.sequence==events[1].sequence && r.command_type=="thread.runtime-mode.set" }
+        let snapshot = thread_record(tx,"t")?
+        assert scalar(tx,r#"SELECT ?1->>'runtimeMode'='auto-accept-edits' AND ?1->>'$.modelSelection.model'='test'"#,snapshot,"")?=="1"
+        assert set_runtime_mode(tx,"t","switch","auto-accept-edits",now)?
+        assert !set_runtime_mode(tx,"t","switch","full-access",later)?
+        assert !set_runtime_mode(tx,"other","switch","auto-accept-edits",later)?
+        assert read_events(tx,EventFilter { command: "switch" })?.len()==2
+        replay_thread(db,"t")?
+        assert thread_record(tx,"t")?==snapshot
+        assert first(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id='t'",[],"")?=="auto-accept-edits"
+        assert first(tx,r#"SELECT group_concat(provider_session_id ORDER BY provider_session_id)
+            FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id='t'"#,[],"")?=="native,stopped"
+        assert first(tx,"SELECT 1 FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id='other'",[],"")?=="1"
+        for mode in ["auto","full-access","approval-required"] {
+            assert set_runtime_mode(tx,"t","switch-$mode",mode,later)?
+        }
+    }
+}

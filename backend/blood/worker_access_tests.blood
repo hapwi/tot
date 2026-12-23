@@ -23,7 +23,7 @@ test "editable worker access follows the exact checkout, grant and current run" 
         run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','s','epoch','tot-chat:s',?,'now')",[selection.clone()])?
         run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('tot-chat-project:env','Tot','/chat','[]','now','now')",[])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('tot-chat:s','tot-chat-project:env',
-            'Tot','codex','approval-required','default','binding','now','now',NULL,NULL,'{"modelSelection":{"model":"offline"}}','codex')"#,[])?
+            'Tot','codex','auto-accept-edits','default','binding','now','now',NULL,NULL,'{"modelSelection":{"model":"offline"}}','codex')"#,[])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('run','tot-chat:s',1,'codex','codex',
             'binding','running','now',NULL,'{"rootNodeId":"root","userMessageId":"msg"}')"#,[])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('msg','tot-chat:s','run','root','user',

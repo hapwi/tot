@@ -1,0 +1,104 @@
+namespace tot
+
+// A launch needs both the native receipt and the current host's accepted
+// input. A worker report has a user-role message too, but no human authority.
+priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if !plan.thread.starts_with("tot-chat:") || plan.mode=="" || plan.instance!="codex" ||
+       plan.interaction!="default" || plan.message=="" || plan.run=="" || plan.cwd=="" ||
+       chat_access_mode(host)?!=plan.mode || held(host,plan.message)? || marked(host,"stopped-run:${plan.run}")? {
+        return ""
+    }
+    // chat_owner checks the active generation, registered workspace and full
+    // selection, including a pending model-only switch for this same session.
+    let session = chat_owner(host,tx)?
+    if session=="" { return "" }
+    let human = main_human_input(tx,plan.thread,plan.run)?==plan.message
+    let body = first(tx,r#"SELECT json_object('text',m.payload_json->>'text') FROM tot_chat_origin o
+        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN projection_projects p USING(project_id)
+        JOIN tot_chat_delivery d USING(thread_id)
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
+          AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        WHERE o.thread_id=?1 AND d.run_id=?2 AND d.message_id=?3 AND r.payload_json->>'userMessageId'=?3
+          AND o.selection_json->>'providerId'='codex' AND o.selection_json->>'environmentId'=o.environment_id
+          AND o.selection_json->>'runtimeMode'=?4 AND t.runtime_mode=?4 AND t.payload_json->>'runtimeMode'=?4
+          AND ?4 IN ('approval-required','auto-accept-edits','auto','full-access')
+          AND p.workspace_root=?5 AND s.payload_json->>'cwd'=?5 AND r.status='starting'
+          AND t.active_provider_thread_id=?6 AND r.provider_thread_id=?6
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')
+          AND (?7='user' OR (m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
+            AND m.payload_json->>'$.notification.source.kind'='background_task'
+            AND EXISTS (SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id
+              AND w.chat_thread=o.thread_id AND w.epoch=o.epoch)))"#,
+        [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.mode.clone(),plan.cwd.clone(),plan.binding.clone(),
+            if human { "user" } else { "tool-result" }],"")?
+    if body=="" { return "" }
+    first(host,r#"SELECT CASE WHEN ?6='user' THEN ?7 ELSE 'approval-required' END
+        FROM work w JOIN settings s ON s.key='work-source:'||w.id
+        JOIN settings choice ON choice.key='chat-selection'
+        JOIN settings i ON i.key='provider-input:'||w.id
+        LEFT JOIN settings k ON k.key='work-kind:'||w.id
+        WHERE ?1->>'backend'='tot-t3' AND ?1->>'state'='running' AND ?1->>'threadId'=?2
+          AND choice.value->>'providerId'='codex' AND choice.value->>'environmentId'=?1->>'environmentId'
+          AND ?1->>'activeRunId'=?3 AND ?1->>'activeInputId'=?4
+          AND w.thread_id=?2 AND w.run_id=?3 AND w.id=?4 AND w.message_id=w.id
+          AND w.coordinator_id='tot-t3:'||(?1->>'id') AND w.project_id='__workspace__'
+          AND w.status IN ('sending','running')
+          AND s.value->>'backend'='tot-t3' AND s.value->>'sessionId'=?1->>'id' AND s.value->>'epoch'=?1->>'epoch'
+          AND s.value->>'environmentId'=?1->>'environmentId' AND s.value->>'threadId'=?2
+          AND i.value->>'backend'='tot-t3' AND i.value->>'sessionId'=?1->>'id' AND i.value->>'runId'=?3
+          AND i.value->>'id'=?4 AND i.value->>'workId'=?4 AND i.value->>'messageId'=?4
+          AND i.value->>'commandId'='tot-chat:'||?4 AND i.value->>'kind'=?6
+          AND i.value->>'phase'='accepted' AND i.value->>'delivery'='start'
+          AND ((?6='tool-result' AND k.value->>'$'='provider-control' AND w.request='')
+            OR (?6='user' AND k.value->>'$' IS NOT 'provider-control' AND w.request=?5->>'text'
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=w.id AND m.work_id=w.id
+                AND m.project_id=w.project_id AND m.role='user' AND m.text=w.request)))"#,
+        [session,plan.thread.clone(),plan.run.clone(),plan.message.clone(),body,
+            if human { "user" } else { "tool-result" },plan.mode.clone()],"")?
+}
+
+priv fn launch_settings() -> u64 needs { SQLite } fails { DbError } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings==0 { fail DbError { code: 14 } }
+    errdefer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    settings
+}
+
+priv fn checked_codex_mode(host: Tx, db: u64, claim: EffectClaim, plan: CodexStart) -> str
+    needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
+    transaction(db,false,|mut tx: Tx| -> str {
+        if std.json.encode(load_codex_start(tx,claim)?)!=std.json.encode(plan) {
+            fail CodexError { reason: "Chat start changed." }
+        }
+        let mode = main_launch_mode(host,tx,plan)?
+        if mode=="" { fail CodexError { reason: "Chat delivery or access changed." } }
+        mode
+    })?
+}
+
+fn authorized_codex_mode(db: u64, claim: EffectClaim, plan: CodexStart) -> str
+    needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
+    let settings = launch_settings()?
+    defer { let _ = SQLite.close(settings) }
+    transaction(settings,true,|mut host: Tx| -> str {
+        checked_codex_mode(host,db,claim,plan)?
+    })?
+}
+
+// Keep the host grant stable through the execution commit. No provider
+// request or response is awaited under either database lock.
+priv fn commit_main_codex(settings: u64, db: u64, claim: EffectClaim, plan: CodexStart, mode: str, native: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, CodexError, std.os.Errno } {
+    transaction(settings,true,|mut host: Tx| -> () {
+        if checked_codex_mode(host,db,claim,plan)?!=mode {
+            fail CodexError { reason: "Chat access changed before turn start." }
+        }
+        commit_codex_running(db,claim,plan,native)?
+    })?
+}

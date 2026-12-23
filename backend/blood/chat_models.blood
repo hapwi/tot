@@ -1,13 +1,13 @@
 namespace tot
 
-// The coordinator always runs with approval required. Workers can use a grant
-// only after the current session and saved choice agree with the ceiling.
+// A model-only change can wait behind queued turns. An access change must
+// match the current session, the user's saved choice and the ceiling.
 fn chat_access_mode(host: Tx) -> str needs { SQLite } fails { DbError } {
     first(host,r#"SELECT c.value->>'$' FROM settings c
         JOIN settings current ON current.key='chat-current-session'
         JOIN settings session ON session.key='chat-session:'||(current.value->>'$')
         JOIN settings choice ON choice.key='chat-selection'
-        WHERE c.key='chat-access-ceiling' AND c.value->>'$' IN ('approval-required','auto-accept-edits')
+        WHERE c.key='chat-access-ceiling' AND c.value->>'$' IN ('approval-required','auto-accept-edits','auto','full-access')
           AND session.value->>'id'=current.value->>'$'
           AND session.value->>'$.selection.runtimeMode'=c.value->>'$'
           AND choice.value->>'runtimeMode'=c.value->>'$'"#,[],"")?
@@ -24,24 +24,26 @@ priv fn access_idle(tx: Tx, session: str) -> bool needs { SQLite } fails { DbErr
 
 // Keep the selected model distinct from the applied session model until
 // the existing turn and its queue reach an idle boundary.
-fn choose_chat_model(host: Tx, tx: Tx, id: str, selection: str, model: str) -> http.Response
+fn choose_chat_model(host: Tx, tx: Tx, id: str, selection: str, model: str, explicit: bool) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let session = chat_owner(host,tx)?
+    let legacy = session=="" && explicit
+    if legacy { session=selected_owner(host,tx,true)? }
     let access = chat_access_mode(host)?
     if session == "" || access == "" ||
         scalar(host,"SELECT 1 WHERE ?->>'state' IN ('idle','running','waiting')",session,"")? == "" {
         return denied(409,"Recover the active conversation before changing its model.")
     }
     let mode = scalar(host,"SELECT ?->>'runtimeMode'",selection,"")?
-    if mode!=access && !access_idle(tx,session)? {
+    if (legacy || mode!=access) && !access_idle(tx,session)? {
         return denied(409,"Wait for the conversation and project workers to finish before changing access.")
     }
     let key = "chat-pending-selection:$id"
-    if setting(host,"chat-selection","")? != selection {
-        let pending = first(host,r#"SELECT CASE WHEN ?1->'selection'=?2 THEN 'null' ELSE json_object(
+    if legacy || setting(host,"chat-selection","")? != selection {
+        let pending = first(host,r#"SELECT CASE WHEN ?1->'selection'=?2 AND ?5='false' THEN 'null' ELSE json_object(
             'sessionId',?1->>'id','epoch',?1->>'epoch','threadId',?1->>'threadId',
-            'commandId',?3,'selection',json(?2),'modelSelection',json(?4)) END"#,
-            [session,selection.clone(),std.Uuid.v4()?.text(),model.clone()],"")?
+            'reselect',json(?5),'commandId',?3,'selection',json(?2),'modelSelection',json(?4)) END"#,
+            [session,selection.clone(),std.Uuid.v4()?.text(),model.clone(),std.json.encode(legacy)],"")?
         save_setting(host,key,pending)?
         save_setting(host,"chat-selection",selection)?
         if mode!=access { save_setting(host,"chat-access-ceiling",std.json.encode(mode))? }
@@ -63,23 +65,24 @@ fn apply_chat_model(host: Tx, tx: Tx)
     let command = first(host,r#"SELECT json_object('type','thread.model-selection.set','threadId',?1->>'threadId',
         'commandId',?1->>'commandId','modelSelection',json(?1->'modelSelection'))
         WHERE ?1->>'sessionId'=?2->>'id' AND ?1->>'epoch'=?2->>'epoch' AND ?1->>'threadId'=?2->>'threadId'
-          AND ?1->'selection'=?3 AND ?3->>'runtimeMode' IN ('approval-required','auto-accept-edits') AND ?3->'runtimeMode'=?4 AND ?3->>'providerId'='codex'
+          AND ?1->'selection'=?3 AND ?3->>'runtimeMode' IN ('approval-required','auto-accept-edits','auto','full-access') AND ?3->'runtimeMode'=?4 AND ?3->>'providerId'='codex'
           AND ?3->>'environmentId'=?2->>'environmentId' AND ?1->>'$.modelSelection.instanceId'='codex'
           AND ?1->>'$.modelSelection.model'=?3->>'modelId'
           AND ?1->>'$.modelSelection.options[0].value' IS ?3->>'$.options.reasoningEffort'
           AND length(?1->>'commandId')=36"#,
-        [pending,session.clone(),selection.clone(),setting(host,"chat-access-ceiling","null")?],"")?
+        [pending.clone(),session.clone(),selection.clone(),setting(host,"chat-access-ceiling","null")?],"")?
     if command == "" { return }
     let cmd = std.json.decode<std.json.Value>(command)?
     let thread = attr(cmd,"threadId")
     let cid = attr(cmd,"commandId")
+    let reselect = scalar(host,"SELECT ?->>'reselect'",pending,"")?=="1"
     let now = worker_now(tx)?
     if read_receipt(tx,cid)? is .Some(old) {
         if old.kind != "thread" || old.target != thread || old.command_type != "thread.model-selection.set" ||
            old.status != "accepted" { fail DbError { code: 19 } }
     } else {
-        if chat_access_mode(host)?=="" && !access_idle(tx,session)? { return }
-        if chat_owner(host,tx)? == "" || scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs
+        if (reselect || chat_access_mode(host)?=="") && !access_idle(tx,session)? { return }
+        if selected_owner(host,tx,reselect)? == "" || scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs
             WHERE thread_id=? AND (status IN ('preparing','starting','running','waiting')
                 OR (status='queued' AND coalesce(payload_json->>'queueHeld',0)=0)) LIMIT 1"#,thread,"")? != "" { return }
         // Preserve the last binding for continuation checks across model changes.
@@ -92,11 +95,17 @@ fn apply_chat_model(host: Tx, tx: Tx)
         let data = first(tx,r#"SELECT json_set(payload_json,'$.modelSelection',json(?2->'modelSelection'),'$.updatedAt',?3)
             FROM orchestration_v2_projection_threads WHERE thread_id=?1"#,[thread.clone(),command,now.clone()],"")?
         let seq = emit_thread(tx,cmd,"thread.model-selection-updated",data,"codex","",now)?
-        let receipt = Receipt { command: cid, kind: "thread", target: thread.clone(), command_type: "thread.model-selection.set",
+        let receipt = Receipt { command: cid.clone(), kind: "thread", target: thread.clone(), command_type: "thread.model-selection.set",
             accepted: now.clone(), sequence: seq, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
         run_sql(tx,"UPDATE tot_chat_origin SET selection_json=? WHERE thread_id=? AND session_id=?",
             [selection.clone(),thread.clone(),id.clone()])?
+    }
+    // Replay the same access receipt after a lost host commit. The model and
+    // mode events share the execution transaction, with distinct command IDs.
+    let mode = scalar(host,"SELECT ?->>'runtimeMode'",selection,"")?
+    if reselect || mode!=scalar(host,"SELECT ?->>'$.selection.runtimeMode'",session,"")? {
+        if !set_runtime_mode(tx,thread,"$cid:access",mode,now)? { fail DbError { code: 19 } }
     }
     save_setting(host,"chat-session:$id",first(host,"SELECT json_set(?,'$.selection',json(?),'$.updatedAt',?)",
         [session,selection.clone(),now],"")?)?

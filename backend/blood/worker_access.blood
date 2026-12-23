@@ -1,10 +1,17 @@
 namespace tot
 
+// Delegation is capped at isolated workspace writes even when the main
+// conversation has a broader grant.
+fn worker_edits_enabled(host: Tx) -> bool needs { SQLite } fails { DbError } {
+    let mode = chat_access_mode(host)?
+    mode=="auto-accept-edits" || mode=="auto" || mode=="full-access"
+}
+
 // Recheck the execution reservation and the current host grant at delivery
 // and manual resume. The provider also verifies the Git link on disk.
 fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
-    if env == "" || chat_access_mode(host)? != "auto-accept-edits" ||
+    if env == "" || !worker_edits_enabled(host)? ||
        marked(host,"closed-worker:$env:$thread")? { return false }
     let session = chat_owner(host,tx)?
     // chat_owner validates any pending model change against the same chat.
@@ -40,7 +47,8 @@ fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> 
           AND t.runtime_mode='auto-accept-edits' AND t.interaction_mode='default'
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'settledAt' IS NULL
           AND t.payload_json->>'settledOverride' IS NOT 'settled'
-          AND lead.runtime_mode='approval-required' AND lead.interaction_mode='default'
+          AND lead.runtime_mode=CASE WHEN lead.thread_id=w.chat_thread THEN ?5->>'$.selection.runtimeMode'
+              ELSE 'approval-required' END AND lead.interaction_mode='default'
           AND lead.archived_at IS NULL AND lead.deleted_at IS NULL AND pr.status IN ('running','completed')
           AND d.binding->>'runtimeMode'=t.runtime_mode AND d.binding->>'projectId'=t.project_id
           AND d.binding->>'threadId'=d.thread_id AND d.binding->>'environmentId'=d.environment_id

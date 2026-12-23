@@ -55,7 +55,6 @@ resume = (main_chat or (Path(".git").is_dir() and not Path("delegate").exists())
 assert start["method"] == ("thread/resume" if resume else "thread/start")
 if main_chat:
     assert "You are Tot" in start["params"]["developerInstructions"]
-    assert start["params"]["sandbox"] == "read-only"
 if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
@@ -124,6 +123,26 @@ if scenario.startswith("Internal project work update."):
         else:
             assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
     scenario = "worker-report"
+access = ""
+if main_chat:
+    mode = "approval-required"
+    if scenario.startswith("access-"):
+        access = scenario
+        mode = scenario.removeprefix("access-")
+        scenario = "third"
+    if scenario == "direct-launch" and Path("isolation").read_text() in {"edit", "revoked", "swapped"}:
+        mode = "auto-accept-edits"
+    sandbox, policy, approval, reviewer = {
+        "approval-required": ("read-only", "readOnly", "untrusted", "user"),
+        "auto-accept-edits": ("workspace-write", "workspaceWrite", "on-request", "user"),
+        "auto": ("workspace-write", "workspaceWrite", "on-request", "auto_review"),
+        "full-access": ("danger-full-access", "dangerFullAccess", "never", "user"),
+    }[mode]
+    assert start["params"]["sandbox"] == sandbox
+    assert turn["params"]["sandboxPolicy"]["type"] == policy
+    for frame in (start, turn):
+        assert frame["params"]["approvalPolicy"] == approval
+        assert frame["params"]["approvalsReviewer"] == reviewer
 if scenario.startswith("preferences-check"):
     assert main_chat
     _, saved = scenario.split("\n\nSaved user preferences (no additional permissions):\n")
@@ -141,7 +160,7 @@ if scenario.startswith("Resume the remaining"):
     scenario = "resumed"
 assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
-    print(scenario, file=log)
+    print(access or scenario, file=log)
 if scenario == "lost-ack":
     Path("awaiting-ack").touch()
     assert not sys.stdin.readline()
@@ -151,7 +170,7 @@ if scenario == "delayed":
     while not Path("return-turn-id").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
-turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else scenario
+turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else (access or scenario)
 send(id=turn["id"], result={"turn": {"id": turn_id}})
 params = {"threadId": "fixture-thread", "turnId": turn_id}
 if scenario in {"decision-stop", "decision-restart"}:
@@ -357,8 +376,8 @@ elif Path(".git").is_file():
         assert time.monotonic() < deadline
         time.sleep(0.02)
 elif Path("delegate").exists():
-    assert "dynamicTools" not in start["params"]
     assert start["params"]["sandbox"] == "read-only"
+    assert "dynamicTools" not in start["params"]
 if scenario in {"finish", "disconnect", "stop", "interrupt"}:
     command = {"type": "commandExecution", "id": "cmd-" + scenario,
                "command": "git status --short", "status": "inProgress"}

@@ -2,7 +2,7 @@ namespace tot
 
 // Only advertise capabilities enabled in this transport.
 const CODEX_CAPABILITIES: str = r#"{
-    "sessions":{"supportsMultipleProviderThreadsPerSession":true,"supportsModelSwitchInSession":false,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":false,"pendingRequestsSurviveRestart":false},
+    "sessions":{"supportsMultipleProviderThreadsPerSession":true,"supportsModelSwitchInSession":false,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
     "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
     "turns":{"exposesNativeTurnId":true,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":false,"supportsActiveSteering":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":false,"terminalStatusQuality":"strong"},
     "streaming":{"streamsAssistantText":true,"streamsReasoning":false,"streamsToolOutput":false,"streamsPlanText":false,"emitsMessageCompleted":true},
@@ -41,6 +41,18 @@ fn project_turn(tx: Tx, thread: str, data: str) needs { SQLite } fails { DbError
     if written != thread { fail DbError { code: 19 } }
 }
 
+// A notification shares the main thread's selection but runs under a
+// restricted policy. Only a human turn may accept follow-ups or approvals.
+fn main_continue_mode(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+    if main_human_input(tx,thread,run)? == "" { return "" }
+    first(tx,r#"SELECT t.runtime_mode FROM orchestration_v2_projection_threads t
+        JOIN tot_chat_origin o USING(thread_id) JOIN tot_environment e ON e.id=o.environment_id
+        WHERE t.thread_id=? AND t.thread_id='tot-chat:'||o.session_id
+          AND t.project_id='tot-chat-project:'||e.id AND t.interaction_mode='default'
+          AND t.runtime_mode=o.selection_json->>'runtimeMode'
+          AND t.runtime_mode IN ('approval-required','auto-accept-edits','auto','full-access')"#,[thread.clone()],"")?
+}
+
 fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: str)
     needs { SQLite, std.sys.Random } fails { DbError, CodexError, std.json.Bad, std.os.Errno } {
     transaction(db,true,|mut tx: Tx| -> () {
@@ -48,11 +60,13 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
         let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
         let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
         let capabilities = CODEX_CAPABILITIES
-        if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") ||
+        let main = plan.thread.starts_with("tot-chat:")
+        let interactive = main && plan.mode!="" && main_continue_mode(tx,plan.thread,plan.run)?==plan.mode
+        if interactive || plan.thread.starts_with("tot-project-bot:") ||
            scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
             capabilities = scalar(tx,"SELECT json_set(?,'$.planning.supportsStructuredQuestions',json('true'))",capabilities,"")?
         }
-        if plan.thread.starts_with("tot-chat:") || plan.mode=="auto-accept-edits" {
+        if interactive || (!main && plan.mode=="auto-accept-edits") {
             capabilities = scalar(tx,r#"SELECT json_set(?,'$.approvals.supportsCommandApproval',json('true'),
                 '$.approvals.supportsFileChangeApproval',json('true'),'$.approvals.approvalsHaveNativeRequestIds',json('true'),
                 '$.approvals.approvalCallbacksAreLiveOnly',json('true'))"#,capabilities,"")?

@@ -753,7 +753,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert !marked(local,"chat-current-session")?
             std.sys.write_text(signed_out,"no")?
             assert post_fixture(origin,select_path,std.text.replace(choice,"offline","hidden"),"","")?.ends_with("400")
-            assert post_fixture(origin,select_path,std.text.replace(choice,"approval-required","full-access"),"","")?.ends_with("400")
+            assert post_fixture(origin,select_path,std.text.replace(choice,"approval-required","unknown"),"","")?.ends_with("400")
             save_setting(local,"provider-current-session",std.json.encode("retained"))?
             assert post_fixture(origin,select_path,choice,"","")?.ends_with("409")
             save_setting(local,"provider-current-session","null")?
@@ -1316,7 +1316,7 @@ test "compiled main models defer switches through queues and recover a lost mirr
                 assert post_fixture(origin,"message",r#"{"id":"request-00000001","text":"model-held"}"#,"","")?.ends_with("202")
                 wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
                 assert post_fixture(origin,"chat/selection",std.text.replace(choose,"high","invalid"),"","")?.ends_with("400")
-                assert post_fixture(origin,"chat/selection",std.text.replace(choice,"approval-required","full-access"),"","")?.ends_with("400")
+                assert post_fixture(origin,"chat/selection",std.text.replace(choice,"approval-required","full-access"),"","")?.ends_with("409")
                 assert post_fixture(origin,"chat/selection",choose,"","")?.ends_with("200")
                 let state = activity_fixture(origin,"state?native=1&messages=1","","")?
                 assert scalar(local,"SELECT ?1->>'$.selection.modelId'",state,"")? == "alternate"
@@ -1933,6 +1933,44 @@ test "compiled optional questions allow progress and queue follow-ups until prov
             wait_record(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status=?","completed","2")?
             assert first(tx,"SELECT count(*) FROM tot_pending_inputs WHERE status='cancelled' AND response='' AND questions='[]'",[],"")?=="1"
             assert std.sys.Fs.read_text("$workspace/deliveries")?=="decision-optional\nafter\n"
+        })?
+    }
+}
+
+test "compiled main runtime changes preserve the native thread and restrict each delivery" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-runtime", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings!=0
+            defer { let _ = SQLite.close(settings) }
+            let local = Tx { db: settings }
+            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let thread = ""
+            for mode in ["auto-accept-edits","auto","full-access","approval-required"] {
+                let choice = scalar(tx,"SELECT json_object('providerId','codex','modelId','offline','runtimeMode',?)",mode,"")?
+                assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+                assert chat_access_mode(local)?==mode
+                let current = attr(std.json.decode<std.json.Value>(chat_owner(local,tx)?)?,"threadId")
+                if thread=="" { thread=current.clone() }
+                assert current==thread
+                let id = "runtime-message-$mode"
+                let body = first(tx,"SELECT json_object('id',?,'text',?)",[id.clone(),"access-$mode"],"")?
+                assert post_fixture(origin,"message",body,"","")?.ends_with("202")
+                wait_record(local,"SELECT status FROM work WHERE id=?",id,"completed")?
+            }
+            assert scalar(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE aggregate_id=? AND command_type='thread.runtime-mode.set'",thread,"")?=="3"
+            assert std.sys.Fs.read_text("$dir/tot-dev.execution/workspace/deliveries")?==
+                "access-auto-accept-edits\naccess-auto\naccess-full-access\naccess-approval-required\n"
+            replay_thread(db,thread)?
+            assert chat_owner(local,tx)?!=""
         })?
     }
 }

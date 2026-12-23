@@ -12,6 +12,7 @@ priv fn waiting_for_decision(tx: Tx, thread: str, run: str) -> bool needs { SQLi
 // A hold anywhere in the queue blocks steering, including later messages.
 fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fails { DbError } {
     if active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return "[]" }
+    if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return "[]" }
     first(tx,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
@@ -56,6 +57,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     let key = attr(cmd,"commandId")
     let id = attr(cmd,"messageId")
     if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return false }
+    if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return false }
     let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId','$.modelSelection'),
         '$.id',?3->>'messageId','$.runId',r.run_id,'$.nodeId',r.payload_json->>'rootNodeId',
         '$.role','user','$.streaming',json('false'),'$.createdAt',?4,'$.updatedAt',?4)
@@ -63,14 +65,14 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
         JOIN orchestration_v2_projection_messages u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
             AND u.message_id=r.payload_json->>'userMessageId'
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.provider_thread_id=t.active_provider_thread_id
-          AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
+          AND t.interaction_mode='default'
           AND t.provider_instance_id='codex' AND r.payload_json->'modelSelection'=coalesce(?3->'modelSelection',t.payload_json->'modelSelection')
           AND trim(u.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
           AND u.payload_json->>'notification' IS NULL
           AND ?3->>'createdBy'='user' AND json_array_length(?3,'$.attachments')=0
           AND ((?1 GLOB 'tot-chat:*' AND ?3->>'commandId'='tot-chat:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_chat_delivery d WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=u.message_id))
-            OR (?1 GLOB 'tot-project-bot:*' AND ?3->>'commandId'='act-as:'||(?3->>'messageId')
+            OR (?1 GLOB 'tot-project-bot:*' AND t.runtime_mode='approval-required' AND ?3->>'commandId'='act-as:'||(?3->>'messageId')
               AND EXISTS(SELECT 1 FROM tot_project_chat b WHERE b.thread_id=?1 AND b.run_id=?2 AND b.message_id=u.message_id
                 AND b.project_id=t.project_id AND b.environment_id=(SELECT id FROM tot_environment))))
           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued')
@@ -118,6 +120,7 @@ priv fn append_steer(tx: Tx, cmd: std.json.Value, message: str, active: str, pro
 fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str needs { SQLite } fails { DbError } {
     if scalar(tx,r#"SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?
         AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")? == "" { return "" }
+    if plan.thread.starts_with("tot-chat:") && (plan.mode=="" || main_continue_mode(tx,plan.thread,plan.run)?!=plan.mode) { return "" }
     let effect = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',attempt_count=attempt_count+1,
         lease_owner=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
         WHERE effect_id=(SELECT e.effect_id FROM orchestration_v2_effect_outbox e

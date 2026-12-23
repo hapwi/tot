@@ -71,6 +71,11 @@ priv fn permission_summary(tx: Tx, plan: CodexStart, started: CodexStarted, meth
     summary
 }
 
+priv fn pending_runtime(host: Tx, tx: Tx, plan: CodexStart) -> bool needs { SQLite } fails { DbError } {
+    !plan.thread.starts_with("tot-chat:") || (plan.mode!="" && chat_access_mode(host)?==plan.mode &&
+        main_continue_mode(tx,plan.thread,plan.run)?==plan.mode)
+}
+
 fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     let settings = SQLite.open(c"tot-dev.sqlite")
@@ -79,7 +84,7 @@ fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std
     check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     transaction(settings,false,|mut host: Tx| -> bool {
         transaction(db,true,|mut tx: Tx| -> bool {
-            if !pending_visible(host,tx,plan.thread,plan.run)? { return false }
+            if !pending_visible(host,tx,plan.thread,plan.run)? || !pending_runtime(host,tx,plan)? { return false }
             if attr(frame,"method")!="item/tool/requestUserInput" && !plan.thread.starts_with("tot-chat:") {
                 if plan.mode!="auto-accept-edits" || !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
                     return false
@@ -167,7 +172,7 @@ fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
     transaction(settings,false,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
             let _ = active_codex_run(tx,plan,started)?
-            if !pending_visible(host,tx,plan.thread,plan.run)? { return "" }
+            if !pending_visible(host,tx,plan.thread,plan.run)? || !pending_runtime(host,tx,plan)? { return "" }
             if worker && !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
                 fail DbError { code: 19 }
             }

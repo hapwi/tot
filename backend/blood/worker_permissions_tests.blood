@@ -15,6 +15,7 @@ fn permission_owner_fixture(tx: Tx) needs { SQLite } fails { DbError, std.json.B
     save_setting(tx,"chat-access-ceiling",std.json.encode("auto-accept-edits"))?
     run_sql(tx,"UPDATE settings SET value=json_set(value,'$.runtimeMode','auto-accept-edits') WHERE key='chat-selection'",[])?
     run_sql(tx,"UPDATE settings SET value=json_set(value,'$.selection.runtimeMode','auto-accept-edits') WHERE key='chat-session:s'",[])?
+    run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='auto-accept-edits' WHERE thread_id='tot-chat:s'",[])?
     run_sql(tx,"UPDATE tot_chat_origin SET selection_json=json_set(selection_json,'$.runtimeMode','auto-accept-edits')",[])?
     save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
     run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?

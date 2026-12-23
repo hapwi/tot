@@ -45,9 +45,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let env = connected_environment(host)?
     let session = chat_owner(host,tx)?
     let edit = scalar(tx,"SELECT coalesce(json_type(?,'$.readOnly'),'true')",std.json.encode(args),"")? == "false"
-    if edit && (attr(args,"isolation")!="worktree" || chat_access_mode(host)?!="auto-accept-edits") { return "" }
+    if edit && (attr(args,"isolation")!="worktree" || !worker_edits_enabled(host)?) { return "" }
     let access = if edit { "auto-accept-edits" } else { "approval-required" }
-    if env == "" || session == "" || plan.mode!="approval-required" { return "" }
+    if env == "" || session == "" || (!direct && plan.mode!="approval-required") { return "" }
     let _ = active_codex_run(tx,plan,started)?
     let project = attr(args,"projectId")
     let origin = plan.message.clone()

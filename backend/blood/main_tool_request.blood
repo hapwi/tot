@@ -19,11 +19,11 @@ fn main_human_input(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails
 // Read the original text, not the provider prompt with quotations and guidance.
 fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     if plan.message=="" || plan.run=="" || plan.cwd=="" || plan.instance!="codex" ||
-       plan.mode!="approval-required" || plan.interaction!="default" || !plan.thread.starts_with("tot-chat:") {
+       plan.mode=="" || plan.interaction!="default" || !plan.thread.starts_with("tot-chat:") {
         return ""
     }
     let session = chat_owner(host,tx)?
-    if session=="" || chat_access_mode(host)?=="" ||
+    if session=="" || chat_access_mode(host)?!=plan.mode ||
        marked(host,"stopped-run:${plan.run}")? || held(host,plan.message)? ||
        main_human_input(tx,plan.thread,plan.run)?!=plan.message { return "" }
     let request = first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_runs r

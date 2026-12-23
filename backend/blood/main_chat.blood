@@ -3,6 +3,13 @@ namespace tot
 // Only sessions allocated by this execution database may dispatch to its
 // provider. Imported host settings alone confer no conversation ownership.
 fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    selected_owner(host,tx,false)?
+}
+
+// Older development hosts applied auto-accept-edits to workers only.
+// Permit an exact idle session to be reselected, never to dispatch under
+// a broader grant than the execution projection has recorded.
+fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
     if id == "" || stored_json(host,"coordinator-backend")?.as_str() != .Some("tot-t3") { return "" }
     let env = connected_environment(host)?
@@ -16,14 +23,18 @@ fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.jso
           AND o.selection_json=?1->'selection' AND (o.selection_json=?4 OR (?7->'selection'=?4
             AND ?7->>'sessionId'=o.session_id AND ?7->>'epoch'=o.epoch AND ?7->>'threadId'=o.thread_id))
           AND t.provider_instance_id='codex'
-          AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
+          AND (t.runtime_mode=o.selection_json->>'runtimeMode' OR
+            (?8='yes' AND t.runtime_mode='approval-required' AND o.selection_json->>'runtimeMode'='auto-accept-edits'
+             AND ?1->>'state'='idle' AND NOT EXISTS (SELECT 1 FROM orchestration_events e
+               WHERE e.stream_id=t.thread_id AND e.event_type='thread.runtime-mode-updated')))
+          AND t.interaction_mode='default'
           AND t.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
           AND t.payload_json->>'$.modelSelection.options[0].value' IS o.selection_json->>'$.options.reasoningEffort'
           AND t.payload_json->>'worktreePath' IS NULL AND p.workspace_root=?5
           AND t.project_id='tot-chat-project:'||?3 AND t.thread_id='tot-chat:'||?2
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
           AND ?6->>'phase'='active' AND ?6->>'epoch'=o.epoch AND ?6->>'$.to.threadId'=o.thread_id"#,
-        [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?],"")?
+        [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?,if reselect { "yes" } else { "no" }],"")?
 }
 
 fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response

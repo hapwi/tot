@@ -1,6 +1,6 @@
 namespace tot
 
-test "chat worker access requires explicit idle changes without raising coordinator access" {
+test "chat access changes are explicit and idle and survive execution replay" {
     provide { SQLite, std.sys.Host } {
         let db = SQLite.open(c":memory:")
         assert db!=0
@@ -22,11 +22,34 @@ test "chat worker access requires explicit idle changes without raising coordina
         let edit = base.replace("approval-required","auto-accept-edits")
         let next = r#"{"providerId":"codex","modelId":"next"}"#
         assert select_chat(host,execution,next,catalog,"/chat","env")?.status==400
-        assert select_chat(host,execution,base.replace("approval-required","full-access"),catalog,"/chat","env")?.status==400
+        assert select_chat(host,execution,base.replace("approval-required","unknown"),catalog,"/chat","env")?.status==400
         assert select_chat(host,execution,base,catalog,"/chat","env")?.status==200
         assert chat_access_mode(host)?=="approval-required"
         let sid = stored_json(host,"chat-current-session")?.as_str() ?? ""
         let thread = "tot-chat:$sid"
+        // Reproduce a pre-mode-switch development store. A worker-only
+        // grant must never become a chat grant through a model-only change.
+        run_sql(host,"SAVEPOINT older",[])?
+        run_sql(tx,"SAVEPOINT older",[])?
+        let prior = scalar(host,"SELECT json_set(?,'$.runtimeMode','auto-accept-edits')",setting(host,"chat-selection","")?,"")?
+        save_setting(host,"chat-selection",prior)?
+        save_setting(host,"chat-access-ceiling",std.json.encode("auto-accept-edits"))?
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.selection',json(?)) WHERE key=?",[prior.clone(),"chat-session:$sid"])?
+        run_sql(tx,"UPDATE tot_chat_origin SET selection_json=?",[prior])?
+        assert chat_owner(host,tx)?==""
+        assert select_chat(host,execution,next,catalog,"/chat","env")?.status==409
+        assert select_chat(host,execution,edit,catalog,"/chat","env")?.status==200
+        run_sql(host,"SAVEPOINT mirror",[])?
+        apply_chat_model(host,tx)?
+        assert chat_owner(host,tx)?!=""
+        run_sql(host,"ROLLBACK TO mirror",[])?
+        apply_chat_model(host,tx)?
+        assert chat_owner(host,tx)?!=""
+        assert first(tx,"SELECT count(*) FROM orchestration_events WHERE event_type='thread.runtime-mode-updated'",[],"")?=="1"
+        for store in [host.clone(),tx.clone()] {
+            run_sql(store,"ROLLBACK TO older",[])?
+            run_sql(store,"RELEASE older",[])?
+        }
         run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env',?,'parent','request','hash','worker','start','{}')"#,[thread.clone()])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('resume','worker',2,'codex','codex',
             NULL,'running','now',NULL,'{}')"#,[])?
@@ -37,7 +60,7 @@ test "chat worker access requires explicit idle changes without raising coordina
         assert chat_access_mode(host)?==""
         apply_chat_model(host,tx)?
         assert chat_access_mode(host)?=="auto-accept-edits"
-        assert scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?=="approval-required"
+        assert scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?=="auto-accept-edits"
         assert select_chat(host,execution,next,catalog,"/chat","env")?.status==200
         assert chat_access_mode(host)?=="auto-accept-edits"
         apply_chat_model(host,tx)?

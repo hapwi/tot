@@ -19,7 +19,7 @@ fn chat_catalog(host: Tx, executable: str, workspace: str, env: str) -> str
         'enabled',json('true'),'installed',json('true'),'version',NULL,'checkedAt',?2,
         'status',CASE WHEN ?4='unauthenticated' THEN 'error' ELSE 'ready' END,
         'auth',json_object('status',?4),'slashCommands',json_array(),'skills',json_array(),
-        'supportedRuntimeModes',json_array('approval-required','auto-accept-edits'),'models',json(?3))))"#,
+        'supportedRuntimeModes',json_array('approval-required','auto-accept-edits','auto','full-access'),'models',json(?3))))"#,
         [env.clone(),worker_now(host)?,models,auth],"")?
 }
 
@@ -83,7 +83,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
         FROM json_each(?1,'$.providers[0].models') m
         WHERE ?2->>'providerId'='codex' AND ?2->>'modelId'=value->>'slug'
           AND (json_type(?2,'$.runtimeMode') IS NULL OR json_type(?2,'$.runtimeMode')='text')
-          AND coalesce(?2->>'runtimeMode',?4->>'runtimeMode') IN ('approval-required','auto-accept-edits')
+          AND coalesce(?2->>'runtimeMode',?4->>'runtimeMode') IN ('approval-required','auto-accept-edits','auto','full-access')
           AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE key NOT IN ('providerId','modelId','runtimeMode','options'))"#,
         [catalog.clone(),raw.clone(),env.clone(),if current=="" { "null" } else { setting(host,"chat-selection","null")? }],"")?
     if selection == "" { return denied(400,"Choose a listed Codex model and a supported access mode.") }
@@ -96,7 +96,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
         if marked(host,"chat-pending-selection:$current")? && (chat_owner(host,tx)? == "" || chat_access_mode(host)? == "") {
             transaction(execution,true,|mut owned: Tx| -> () { apply_chat_model(host,owned)? })?
         }
-        return choose_chat_model(host,tx,current,selection,model)?
+        return choose_chat_model(host,tx,current,selection,model,scalar(host,"SELECT coalesce(json_type(?,'$.runtimeMode'),'')",raw,"")?=="text")?
     }
     if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM work) OR EXISTS(
         SELECT 1 FROM settings WHERE (key IN ('coordinator-backend','chat-handoff','chat-selection',
@@ -126,8 +126,8 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
             let create = first(local,r#"SELECT json_object('type','thread.create','commandId',?1,'threadId',?2,
                 'projectId',?3,'title','Tot, your Tot Bot','createdBy','user','creationSource','web',
                 'modelSelection',json(?4),'interactionMode','default',
-                'runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
-                [key.clone(),thread.clone(),project.clone(),model.clone()],"")?
+                'runtimeMode',?5->>'runtimeMode','branch',NULL,'worktreePath',NULL)"#,
+                [key.clone(),thread.clone(),project.clone(),model.clone(),selection.clone()],"")?
             let sequence = create_thread(local,std.json.decode<std.json.Value>(create)?,now)?
             let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.create",
                 accepted: now.clone(), sequence, status: "accepted", error: .None }
@@ -142,7 +142,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
             'createdAt',o.created_at,'updatedAt',o.created_at)
             FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
             WHERE o.session_id=?1 AND o.environment_id=?2 AND o.selection_json=?3 AND t.project_id=?4
-              AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.runtime_mode='approval-required'
+              AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.runtime_mode=o.selection_json->>'runtimeMode'
               AND t.payload_json->>'$.modelSelection.model'=?3->>'modelId' AND t.provider_instance_id='codex'
               AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id)"#,
             [id.clone(),env.clone(),selection.clone(),project.clone()],"")?
