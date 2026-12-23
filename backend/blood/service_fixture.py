@@ -24,7 +24,7 @@ def launch(data, cwd=stage, reject=False):
     origin = f"http://127.0.0.1:{port}"
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), TOT_HOST_RELEASE="1",
                TOT_APP_SERVICE_LEASE="1", TOT_DATA_DIR=str(data), TOT_PORT=str(port),
-               TOT_BLOOD_CODEX=str(provider))
+               TOT_BLOOD_CODEX=str(root / "codex"))
     with subprocess.Popen([stage / "bin/tot-host"], cwd=cwd, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
@@ -55,6 +55,7 @@ def launch(data, cwd=stage, reject=False):
 
 with tempfile.TemporaryDirectory(prefix="tot-native-") as folder:
     root = Path(folder)
+    (root / "codex").symlink_to(provider)
     data = root / "state"
     (root / "tot-host-release.json").write_text("{}")
     with launch(data, cwd=root, reject=True):

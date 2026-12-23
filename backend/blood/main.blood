@@ -298,6 +298,7 @@ pub fn main() -> u8 {
                     std.sys.Stdio.eprintln("A packaged Tot host requires a fixed port and absolute Codex executable.")
                     return 1u8
                 }
+                executable = std.sys.Fs.resolve(executable)?
                 let provider = std.sys.Fs.stat(executable)?
                 if provider.kind!=.File || (provider.mode & 73u16)==0 ||
                    !enter_host_state(std.sys.Env.var("TOT_DATA_DIR") ?? "")? {
