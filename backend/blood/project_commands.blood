@@ -3,34 +3,7 @@ namespace tot
 // Execution database only. Workspace normalization and child-thread deletion
 // belong to the calling service, before dispatching a ProjectCommand.
 fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
-    init_events(db)?
-    check_db(SQLite.exec(db,c"CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)"))?
-    transaction(db,true,|mut tx: Tx| -> () {
-        run_sql(tx,"CREATE TABLE IF NOT EXISTS tot_quit_guard(stopping INTEGER PRIMARY KEY)",[])?
-        run_sql(tx,"DELETE FROM tot_quit_guard",[])?
-        let migrate = first(tx,"SELECT 1 FROM sqlite_schema WHERE name='orchestration_v2_projection_provider_session_bindings'",[],"")? == ""
-        provide { std.mem.Arena } {
-            check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?
-            check_db(SQLite.exec(db, std.ffi.CStr.from_str(RUN_SCHEMA)?))?
-            check_db(SQLite.exec(db, std.ffi.CStr.from_str(EFFECT_SCHEMA)?))?
-        }
-        if migrate {
-            // Earlier Blood builds only persisted the last thread on shared sessions.
-            run_sql(tx,r#"INSERT OR IGNORE INTO orchestration_v2_projection_provider_session_bindings
-                SELECT provider_session_id,thread_id FROM orchestration_v2_projection_provider_sessions WHERE thread_id IS NOT NULL
-                  AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
-                    WHERE t.thread_id=orchestration_v2_projection_provider_sessions.thread_id AND t.deleted_at IS NOT NULL)
-                UNION SELECT p.provider_session_id,p.thread_id FROM orchestration_v2_projection_provider_threads p
-                JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
-                JOIN orchestration_v2_projection_threads t ON t.thread_id=p.thread_id
-                WHERE p.provider_session_id='provider-session:provider-instance:codex:shared' AND t.deleted_at IS NULL"#,[])?
-        }
-    })?
-    run_sql(Tx { db }, r#"CREATE TABLE IF NOT EXISTS projection_projects (
-        project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
-        default_model_selection_json TEXT, default_thread_env_mode TEXT, auto_pull INTEGER NOT NULL DEFAULT 0,
-        favicon_path TEXT, project_icon_json TEXT, scripts_json TEXT NOT NULL,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT)"#, [])?
+    migrate_execution(db)?
 }
 
 fn apply_project(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
@@ -38,9 +11,16 @@ fn apply_project(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
     let data = std.json.encode(event.payload)
     if event.event_type == "project.created" {
         run_sql(tx, r#"INSERT INTO projection_projects(project_id,title,workspace_root,default_model_selection_json,
-            default_thread_env_mode,auto_pull,favicon_path,project_icon_json,scripts_json,created_at,updated_at)
+            default_thread_env_mode,auto_pull,favicon_path,project_icon_json,scripts_json,created_at,updated_at,deleted_at)
             VALUES(?1->>'projectId',?1->>'title',?1->>'workspaceRoot',?1->>'defaultModelSelection',
-            ?1->>'defaultThreadEnvMode',0,?1->>'faviconPath',?1->>'projectIcon',?1->>'scripts',?1->>'createdAt',?1->>'updatedAt')"#, [data])?
+            ?1->>'defaultThreadEnvMode',0,?1->>'faviconPath',?1->>'projectIcon',?1->>'scripts',?1->>'createdAt',?1->>'updatedAt',NULL)
+            ON CONFLICT(project_id) DO UPDATE SET
+            title=excluded.title, workspace_root=excluded.workspace_root,
+            default_model_selection_json=excluded.default_model_selection_json,
+            default_thread_env_mode=excluded.default_thread_env_mode,
+            auto_pull=excluded.auto_pull, favicon_path=excluded.favicon_path,
+            project_icon_json=excluded.project_icon_json, scripts_json=excluded.scripts_json,
+            created_at=excluded.created_at, updated_at=excluded.updated_at, deleted_at=NULL"#, [data])?
     } else if event.event_type == "project.deleted" {
         run_sql(tx, "UPDATE projection_projects SET deleted_at=?1,updated_at=?1 WHERE project_id=?2",
             [attr(event.payload, "deletedAt"), event.stream.clone()])?

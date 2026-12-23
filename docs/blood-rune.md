@@ -408,6 +408,14 @@ The importer checks both sides of the message claim and reads only canonical UUI
 
 The offline comparison uses the TypeScript upload function and Store backup, exercises recovery of a missing file and forces an insert failure after one row. It checks rollback, retry, a stale claim and a symlink. The restored external session produced zero provider effects and zero new runs. Unsent drafts, project and group history, assistant-generated media and provider session handoff still need their own migration paths.
 
+### Execution store upgrades
+
+Before this change, opening the legacy TypeScript version 54 fixture failed on the missing `application_event_version` column. The compiled Blood host now brings that fixture’s migration ledger to 72. The TypeScript manifest checker accepted the result. The check preserved the environment, project, event and receipt identities and a legacy turn. It did not run the full TypeScript server against the upgraded store.
+
+Run `blood test --release execution_migrations_tests.blood` from `backend/blood`. Four disposable tests exercise legacy upgrades, preview reconciliation, transactional rollback and compatibility with future versions. The job table test retained row ID 73 across the cancellation constraint upgrade. It refused a custom trigger and an extra data column before replacing the table. Pending jobs use row order to break ties.
+
+The migration runs inside the execution database only. TypeScript ledgers below 52 are refused. The desktop still refuses automatic cutover of legacy installations. Full rollback through the legacy runtime and upgrades of installed host data remain unverified.
+
 ## Remaining migration
 
 1. Provision private networking and verify remote pairing, browser sessions and authenticated streams through the actual transport before connecting clients. [Blood's maintainers](https://github.com/anomalyco/blood#readme) warn against production use of its pre-alpha TLS and cryptography.

@@ -1,0 +1,1177 @@
+namespace tot
+
+// Blood-owned execution-store schema version. Additive future schemas may keep
+// min_reader_version <= EXECUTION_SCHEMA_VERSION so rollback remains safe;
+// breaking schemas raise min_reader_version and are refused atomically.
+const EXECUTION_SCHEMA_VERSION: i64 = 1
+const EXECUTION_MIN_READER_VERSION: i64 = 1
+
+const TS_FIRST_V2_MIGRATION_ID: i64 = 55
+const TS_MIN_UPGRADE_LEDGER_ID: i64 = 52
+const TS_LATEST_KNOWN_MIGRATION_ID: i64 = 72
+
+@derive(Copy)
+priv struct BloodSchemaState {
+    schema_version: i64,
+    min_reader_version: i64,
+}
+
+@derive(Copy)
+priv struct TsLedgerState {
+    has_ledger: bool,
+    latest_id: i64,
+}
+
+priv fn exec_sql(tx: Tx, sql: str) needs { SQLite } fails { DbError, std.Malformed } {
+    provide { std.mem.Arena } {
+        check_db(SQLite.exec(tx.db, std.ffi.CStr.from_str(sql)?))?
+    }
+}
+
+priv fn table_exists(tx: Tx, name: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(tx, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", name, "")? == "1"
+}
+
+priv fn has_column(tx: Tx, table: str, col: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx, "SELECT 1 FROM pragma_table_info(?) WHERE name=?", [table.clone(), col.clone()], "")? == "1"
+}
+
+priv fn parse_positive_i64(raw: str) -> i64 fails { DbError } {
+    if raw == "" { fail DbError { code: 26 } }
+    let value = try { std.text.parse_i64(raw)? } catch { _ => fail DbError { code: 26 } }
+    if value < 1 { fail DbError { code: 26 } }
+    value
+}
+
+priv fn ts_v2_migration_name(id: i64) -> str {
+    match id {
+        55 => "OrchestrationV2",
+        56 => "RemoveRedundantProjectionIndexes",
+        57 => "ScheduledTaskWebhooks",
+        58 => "WebhookRelayDeliveries",
+        59 => "McpAppModelContext",
+        60 => "ThreadSnapshotWindowIndexes",
+        61 => "PullRequestReviewGuides",
+        62 => "ThreadFailureLookupIndex",
+        63 => "DropUnusedV1Projections",
+        64 => "TurnItemMessageOrdinalIndex",
+        65 => "NativeAttemptReceipts",
+        66 => "ConversationHistoryIndexes",
+        67 => "TotOutcomeReceipts",
+        68 => "PerformanceIndexes",
+        69 => "TurnItemsThreadTypeIndex",
+        70 => "RestartRecoveryIndexes",
+        71 => "TimelineReadIndexes",
+        72 => "MessageSearch",
+        _ => "",
+    }
+}
+
+priv fn check_blood_execution_version(tx: Tx) -> BloodSchemaState needs { SQLite } fails { DbError } {
+    if !table_exists(tx, "tot_execution_schema")? {
+        return BloodSchemaState { schema_version: 0, min_reader_version: 0 }
+    }
+    if !has_column(tx, "tot_execution_schema", "schema_version")? ||
+       !has_column(tx, "tot_execution_schema", "min_reader_version")? {
+        fail DbError { code: 26 }
+    }
+    let count = first(tx, "SELECT count(*) FROM tot_execution_schema", [], "")?
+    if count != "1" { fail DbError { code: 26 } }
+    let schema_raw = first(tx, "SELECT schema_version FROM tot_execution_schema WHERE singleton=1", [], "")?
+    let min_raw = first(tx, "SELECT min_reader_version FROM tot_execution_schema WHERE singleton=1", [], "")?
+    let schema_version = parse_positive_i64(schema_raw)?
+    let min_reader_version = parse_positive_i64(min_raw)?
+    if min_reader_version > schema_version || min_reader_version > EXECUTION_SCHEMA_VERSION {
+        fail DbError { code: 26 }
+    }
+    BloodSchemaState { schema_version, min_reader_version }
+}
+
+priv fn record_blood_execution_version(tx: Tx, existing: BloodSchemaState)
+    needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"CREATE TABLE IF NOT EXISTS tot_execution_schema (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        schema_version INTEGER NOT NULL,
+        min_reader_version INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    )"#, [])?
+    let next_version = if existing.schema_version > EXECUTION_SCHEMA_VERSION {
+        existing.schema_version
+    } else {
+        EXECUTION_SCHEMA_VERSION
+    }
+    let next_min = if existing.min_reader_version > EXECUTION_MIN_READER_VERSION {
+        existing.min_reader_version
+    } else {
+        EXECUTION_MIN_READER_VERSION
+    }
+    if existing.schema_version == 0 ||
+       next_version != existing.schema_version ||
+       next_min != existing.min_reader_version {
+        run_sql(tx, r#"INSERT INTO tot_execution_schema (singleton, schema_version, min_reader_version, updated_at)
+            VALUES (1, CAST(?1 AS INTEGER), CAST(?2 AS INTEGER), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            ON CONFLICT(singleton) DO UPDATE SET
+              schema_version = excluded.schema_version,
+              min_reader_version = excluded.min_reader_version,
+              updated_at = excluded.updated_at"#,
+            ["$next_version", "$next_min"])?
+    }
+}
+
+// Reconcile published V2 previews that recorded OrchestrationV2 at 53 or 54,
+// matching backend/apps/server/src/persistence/reconcileV2PreviewMigration.ts.
+priv fn reconcile_v2_preview(tx: Tx) needs { SQLite } fails { DbError } {
+    let legacy_raw = first(tx, r#"SELECT migration_id FROM effect_sql_migrations
+        WHERE name = 'OrchestrationV2' AND migration_id IN (53, 54)
+        ORDER BY migration_id ASC LIMIT 1"#, [], "")?
+    if legacy_raw == "" { return }
+    let legacy = parse_positive_i64(legacy_raw)?
+    let unexpected = if legacy == 53 {
+        first(tx, r#"SELECT 1 FROM effect_sql_migrations
+            WHERE migration_id >= 53
+              AND NOT (migration_id = 53 AND name = 'OrchestrationV2')
+            LIMIT 1"#, [], "")?
+    } else {
+        first(tx, r#"SELECT 1 FROM effect_sql_migrations
+            WHERE migration_id >= 53
+              AND NOT (
+                (migration_id = 54 AND name = 'OrchestrationV2')
+                OR (migration_id = 53 AND name = 'PullRequestFilesViewed')
+                OR (migration_id = 55 AND name = 'RemoveRedundantProjectionIndexes')
+              )
+            LIMIT 1"#, [], "")?
+    }
+    if unexpected != "" { fail DbError { code: 26 } }
+    if legacy == 54 &&
+       first(tx, "SELECT 1 FROM effect_sql_migrations WHERE migration_id = 53 AND name = 'PullRequestFilesViewed'", [], "")? == "" {
+        fail DbError { code: 26 }
+    }
+    if legacy == 53 {
+        apply_ts_053(tx)?
+    }
+    apply_ts_054(tx)?
+    run_sql(tx, r#"UPDATE effect_sql_migrations SET migration_id = 56
+        WHERE migration_id = 55 AND name = 'RemoveRedundantProjectionIndexes'"#, [])?
+    run_sql(tx, r#"UPDATE effect_sql_migrations SET migration_id = 55
+        WHERE migration_id = CAST(?1 AS INTEGER) AND name = 'OrchestrationV2'"#, ["$legacy"])?
+    if legacy == 53 {
+        run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (53, 'PullRequestFilesViewed')", [])?
+    }
+    run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (54, 'ProjectionThreadsAutoSettleDisabledAt')", [])?
+}
+
+// Refuse any database whose TS migration ledger took a V2 id for another
+// migration or jumped past V2 ids, matching assertV2MigrationsCanRun in Migrations.ts.
+priv fn check_and_reconcile_ts_ledger(tx: Tx) -> TsLedgerState needs { SQLite } fails { DbError } {
+    if !table_exists(tx, "effect_sql_migrations")? {
+        return TsLedgerState { has_ledger: false, latest_id: 0 }
+    }
+    if !has_column(tx, "effect_sql_migrations", "migration_id")? ||
+       !has_column(tx, "effect_sql_migrations", "name")? {
+        fail DbError { code: 26 }
+    }
+    let bad = first(tx, r#"SELECT 1 FROM effect_sql_migrations
+        WHERE typeof(migration_id) != 'integer' OR migration_id < 1
+           OR typeof(name) != 'text' OR name = ''
+        LIMIT 1"#, [], "")?
+    if bad != "" { fail DbError { code: 26 } }
+    reconcile_v2_preview(tx)?
+    let latest_raw = first(tx, "SELECT coalesce(max(migration_id), 0) FROM effect_sql_migrations", [], "0")?
+    let latest_id = try { std.text.parse_i64(latest_raw)? } catch { _ => fail DbError { code: 26 } }
+    if latest_id < TS_MIN_UPGRADE_LEDGER_ID {
+        fail DbError { code: 26 }
+    }
+    let id: i64 = TS_FIRST_V2_MIGRATION_ID
+    while id <= TS_LATEST_KNOWN_MIGRATION_ID {
+        if id <= latest_id {
+            let expected = ts_v2_migration_name(id)
+            let recorded = first(tx, "SELECT name FROM effect_sql_migrations WHERE migration_id = CAST(?1 AS INTEGER)", ["$id"], "")?
+            if recorded != expected {
+                fail DbError { code: 26 }
+            }
+        }
+        id += 1
+    }
+    TsLedgerState { has_ledger: true, latest_id }
+}
+
+priv fn upgrade_legacy_event_tables(tx: Tx) -> bool needs { SQLite } fails { DbError, std.Malformed } {
+    let added_event_version = false
+    if table_exists(tx, "orchestration_events")? &&
+       !has_column(tx, "orchestration_events", "application_event_version")? {
+        run_sql(tx, "ALTER TABLE orchestration_events ADD COLUMN application_event_version INTEGER NOT NULL DEFAULT 1", [])?
+        added_event_version = true
+    }
+    if table_exists(tx, "orchestration_command_receipts")? &&
+       !has_column(tx, "orchestration_command_receipts", "command_type")? {
+        run_sql(tx, "ALTER TABLE orchestration_command_receipts ADD COLUMN command_type TEXT NOT NULL DEFAULT 'legacy'", [])?
+    }
+    exec_sql(tx, EVENT_SCHEMA)?
+    run_sql(tx, "CREATE INDEX IF NOT EXISTS idx_orch_command_receipts_sequence ON orchestration_command_receipts(result_sequence)", [])?
+    run_sql(tx, r#"CREATE INDEX IF NOT EXISTS idx_orchestration_events_application_high_water
+        ON orchestration_events(sequence)
+        WHERE aggregate_kind = 'project'
+           OR (application_event_version = 2 AND aggregate_kind = 'thread')"#, [])?
+    run_sql(tx, r#"CREATE INDEX IF NOT EXISTS idx_orchestration_events_agent_stream_sequence
+        ON orchestration_events(stream_id, sequence)
+        WHERE application_event_version = 2 AND aggregate_kind = 'thread'"#, [])?
+    run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_events_v2_created_threads_idx
+        ON orchestration_events(stream_id)
+        WHERE application_event_version = 2
+          AND aggregate_kind = 'thread'
+          AND event_type = 'thread.created'"#, [])?
+    added_event_version
+}
+
+priv fn upgrade_legacy_projects_table(tx: Tx) needs { SQLite } fails { DbError } {
+    if table_exists(tx, "projection_projects")? {
+        let added_model_selection = false
+        if !has_column(tx, "projection_projects", "default_model_selection_json")? {
+            run_sql(tx, "ALTER TABLE projection_projects ADD COLUMN default_model_selection_json TEXT", [])?
+            added_model_selection = true
+        }
+        if has_column(tx, "projection_projects", "default_model")? {
+            run_sql(tx, r#"UPDATE projection_projects
+                SET default_model_selection_json = CASE
+                    WHEN default_model IS NULL THEN NULL
+                    ELSE json_object(
+                        'provider',
+                        CASE WHEN lower(default_model) LIKE '%claude%' THEN 'claudeAgent' ELSE 'codex' END,
+                        'model',
+                        default_model
+                    )
+                END
+                WHERE default_model_selection_json IS NULL AND default_model IS NOT NULL"#, [])?
+        }
+        if added_model_selection {
+            // Canonicalize pre-016 project event payloads without dropping legacy columns.
+            run_sql(tx, r#"UPDATE orchestration_events
+                SET payload_json = CASE
+                    WHEN json_type(payload_json, '$.defaultModel') = 'null' THEN json_remove(
+                        json_set(payload_json, '$.defaultModelSelection', json('null')),
+                        '$.defaultProvider', '$.defaultModel', '$.defaultModelOptions'
+                    )
+                    ELSE json_remove(
+                        json_set(
+                            payload_json,
+                            '$.defaultModelSelection',
+                            json_object(
+                                'provider',
+                                CASE
+                                    WHEN json_extract(payload_json, '$.defaultProvider') IS NOT NULL
+                                    THEN json_extract(payload_json, '$.defaultProvider')
+                                    WHEN lower(json_extract(payload_json, '$.defaultModel')) LIKE '%claude%'
+                                    THEN 'claudeAgent'
+                                    ELSE 'codex'
+                                END,
+                                'model',
+                                json_extract(payload_json, '$.defaultModel')
+                            )
+                        ),
+                        '$.defaultProvider', '$.defaultModel', '$.defaultModelOptions'
+                    )
+                END
+                WHERE event_type IN ('project.created', 'project.meta-updated')
+                  AND json_type(payload_json, '$.defaultModelSelection') IS NULL
+                  AND json_type(payload_json, '$.defaultModel') IS NOT NULL"#, [])?
+        }
+        // Canonicalize legacy object-shaped options (migration 026) when present.
+        run_sql(tx, r#"UPDATE projection_projects
+            SET default_model_selection_json = json_set(
+                default_model_selection_json,
+                '$.options',
+                json((
+                    SELECT json_group_array(
+                        json_object(
+                            'id', key,
+                            'value',
+                            CASE type
+                                WHEN 'true' THEN json('true')
+                                WHEN 'false' THEN json('false')
+                                ELSE atom
+                            END
+                        )
+                    )
+                    FROM json_each(json_extract(default_model_selection_json, '$.options'))
+                    WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
+                       OR type IN ('true', 'false')
+                ))
+            )
+            WHERE default_model_selection_json IS NOT NULL
+              AND json_type(default_model_selection_json, '$.options') = 'object'"#, [])?
+        if !has_column(tx, "projection_projects", "default_thread_env_mode")? {
+            run_sql(tx, "ALTER TABLE projection_projects ADD COLUMN default_thread_env_mode TEXT", [])?
+        }
+        if !has_column(tx, "projection_projects", "auto_pull")? {
+            run_sql(tx, "ALTER TABLE projection_projects ADD COLUMN auto_pull INTEGER NOT NULL DEFAULT 0", [])?
+        }
+        if !has_column(tx, "projection_projects", "favicon_path")? {
+            run_sql(tx, "ALTER TABLE projection_projects ADD COLUMN favicon_path TEXT", [])?
+        }
+        if !has_column(tx, "projection_projects", "project_icon_json")? {
+            run_sql(tx, "ALTER TABLE projection_projects ADD COLUMN project_icon_json TEXT", [])?
+        }
+    }
+    run_sql(tx, r#"CREATE TABLE IF NOT EXISTS projection_projects (
+        project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
+        default_model_selection_json TEXT, default_thread_env_mode TEXT, auto_pull INTEGER NOT NULL DEFAULT 0,
+        favicon_path TEXT, project_icon_json TEXT, scripts_json TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT)"#, [])?
+    run_sql(tx, "CREATE INDEX IF NOT EXISTS idx_projection_projects_updated_at ON projection_projects(updated_at)", [])?
+}
+
+priv fn upgrade_pre_foundation_v2_tables(tx: Tx) needs { SQLite } fails { DbError } {
+    if table_exists(tx, "orchestration_v2_events")? {
+        if !has_column(tx, "orchestration_v2_events", "driver")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_events ADD COLUMN driver TEXT", [])?
+        }
+        if !has_column(tx, "orchestration_v2_events", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_events ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_events
+            SET driver = coalesce(driver, json_extract(payload_json, '$.driver'), provider),
+                provider_instance_id = coalesce(provider_instance_id, json_extract(payload_json, '$.providerInstanceId'), provider)
+            WHERE (driver IS NULL AND (json_extract(payload_json, '$.driver') IS NOT NULL OR provider IS NOT NULL))
+               OR (provider_instance_id IS NULL AND (json_extract(payload_json, '$.providerInstanceId') IS NOT NULL OR provider IS NOT NULL))"#, [])?
+        run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_events_instance_sequence_idx ON orchestration_v2_events(provider_instance_id, sequence)", [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_threads")? {
+        if !has_column(tx, "orchestration_v2_projection_threads", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_threads ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_threads
+            SET provider_instance_id = coalesce(json_extract(payload_json, '$.providerInstanceId'), default_provider)
+            WHERE provider_instance_id IS NULL"#, [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_runs")? {
+        if !has_column(tx, "orchestration_v2_projection_runs", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_runs ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_runs
+            SET provider_instance_id = coalesce(json_extract(payload_json, '$.providerInstanceId'), provider)
+            WHERE provider_instance_id IS NULL"#, [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_run_attempts")? {
+        if !has_column(tx, "orchestration_v2_projection_run_attempts", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_run_attempts ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_run_attempts
+            SET provider_instance_id = coalesce(json_extract(payload_json, '$.providerInstanceId'), provider)
+            WHERE provider_instance_id IS NULL"#, [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_provider_sessions")? {
+        if !has_column(tx, "orchestration_v2_projection_provider_sessions", "driver")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_provider_sessions ADD COLUMN driver TEXT", [])?
+        }
+        if !has_column(tx, "orchestration_v2_projection_provider_sessions", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_provider_sessions ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_provider_sessions
+            SET driver = coalesce(driver, json_extract(payload_json, '$.driver'), provider),
+                provider_instance_id = coalesce(provider_instance_id, json_extract(payload_json, '$.providerInstanceId'), provider)
+            WHERE driver IS NULL OR provider_instance_id IS NULL"#, [])?
+        run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_sessions_instance_status_idx ON orchestration_v2_projection_provider_sessions(provider_instance_id, status)", [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_provider_threads")? {
+        if !has_column(tx, "orchestration_v2_projection_provider_threads", "driver")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN driver TEXT", [])?
+        }
+        if !has_column(tx, "orchestration_v2_projection_provider_threads", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_provider_threads
+            SET driver = coalesce(driver, json_extract(payload_json, '$.driver'), provider),
+                provider_instance_id = coalesce(provider_instance_id, json_extract(payload_json, '$.providerInstanceId'), provider)
+            WHERE driver IS NULL OR provider_instance_id IS NULL"#, [])?
+        run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_instance_status_idx ON orchestration_v2_projection_provider_threads(provider_instance_id, status)", [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_subagents")? &&
+       has_column(tx, "orchestration_v2_projection_subagents", "provider")? {
+        if !has_column(tx, "orchestration_v2_projection_subagents", "driver")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_subagents ADD COLUMN driver TEXT", [])?
+        }
+        if !has_column(tx, "orchestration_v2_projection_subagents", "provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_subagents ADD COLUMN provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_subagents
+            SET driver = coalesce(driver, json_extract(payload_json, '$.driver')),
+                provider_instance_id = coalesce(provider_instance_id, json_extract(payload_json, '$.providerInstanceId'), provider)
+            WHERE provider_instance_id IS NULL
+               OR (driver IS NULL AND json_extract(payload_json, '$.driver') IS NOT NULL)"#, [])?
+    }
+    if table_exists(tx, "orchestration_v2_projection_context_transfers")? {
+        if !has_column(tx, "orchestration_v2_projection_context_transfers", "source_provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_context_transfers ADD COLUMN source_provider_instance_id TEXT", [])?
+        }
+        if !has_column(tx, "orchestration_v2_projection_context_transfers", "target_provider_instance_id")? {
+            run_sql(tx, "ALTER TABLE orchestration_v2_projection_context_transfers ADD COLUMN target_provider_instance_id TEXT", [])?
+        }
+        run_sql(tx, r#"UPDATE orchestration_v2_projection_context_transfers
+            SET source_provider_instance_id = coalesce(source_provider_instance_id, json_extract(payload_json, '$.sourceProviderInstanceId'), source_provider),
+                target_provider_instance_id = coalesce(target_provider_instance_id, json_extract(payload_json, '$.targetProviderInstanceId'), target_provider)
+            WHERE (source_provider_instance_id IS NULL AND (json_extract(payload_json, '$.sourceProviderInstanceId') IS NOT NULL OR source_provider IS NOT NULL))
+               OR (target_provider_instance_id IS NULL AND (json_extract(payload_json, '$.targetProviderInstanceId') IS NOT NULL OR target_provider IS NOT NULL))"#, [])?
+    }
+}
+
+// Upgrade pre-EffectCancellation outbox tables whose CHECK constraint excludes 'cancelled'.
+priv fn upgrade_effect_outbox_constraint(tx: Tx) needs { SQLite } fails { DbError } {
+    let ddl = first(tx, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='orchestration_v2_effect_outbox'", [], "")?
+    if ddl == "" || ddl.contains("'cancelled'") { return }
+    // Rebuilding a customized outbox could discard extension data or
+    // cascade into another table. Only replace the known legacy layout.
+    if first(tx, r#"SELECT 1 WHERE
+        (SELECT count(*) FROM pragma_table_xinfo('orchestration_v2_effect_outbox')) != 14
+        OR EXISTS (SELECT 1 FROM sqlite_schema WHERE tbl_name='orchestration_v2_effect_outbox'
+          AND (type='trigger' OR (type='index' AND sql IS NOT NULL AND name NOT IN (
+            'orchestration_v2_effect_outbox_claim_idx','orchestration_v2_effect_outbox_command_idx',
+            'orchestration_v2_effect_outbox_thread_status_idx'))))
+        OR EXISTS (SELECT 1 FROM pragma_index_list('orchestration_v2_effect_outbox') WHERE origin='u')
+        OR EXISTS (SELECT 1 FROM pragma_foreign_key_list('orchestration_v2_effect_outbox'))
+        OR EXISTS (SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) fk
+          WHERE s.type='table' AND fk."table"='orchestration_v2_effect_outbox' COLLATE NOCASE)"#, [], "")? != "" {
+        fail DbError { code: 26 }
+    }
+    // Drop dependent view before renaming; EFFECT_SCHEMA recreates it in the same transaction.
+    run_sql(tx, "DROP VIEW IF EXISTS tot_provider_jobs", [])?
+    run_sql(tx, r#"CREATE TABLE orchestration_v2_effect_outbox_next (
+        effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+        effect_type TEXT NOT NULL, payload_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed','cancelled')),
+        attempt_count INTEGER NOT NULL DEFAULT 0, available_at TEXT NOT NULL, lease_owner TEXT,
+        lease_expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT, last_error TEXT
+    )"#, [])?
+    run_sql(tx, r#"INSERT INTO orchestration_v2_effect_outbox_next (
+        rowid, effect_id, command_id, thread_id, effect_type, payload_json, status,
+        attempt_count, available_at, lease_owner, lease_expires_at,
+        created_at, updated_at, completed_at, last_error
+    )
+    SELECT rowid, effect_id, command_id, thread_id, effect_type, payload_json, status,
+        attempt_count, available_at, lease_owner, lease_expires_at,
+        created_at, updated_at, completed_at, last_error
+    FROM orchestration_v2_effect_outbox"#, [])?
+    run_sql(tx, "DROP TABLE orchestration_v2_effect_outbox", [])?
+    run_sql(tx, "ALTER TABLE orchestration_v2_effect_outbox_next RENAME TO orchestration_v2_effect_outbox", [])?
+    run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_claim_idx ON orchestration_v2_effect_outbox(status,available_at,lease_expires_at,created_at)", [])?
+    run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_command_idx ON orchestration_v2_effect_outbox(command_id,effect_id)", [])?
+    run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_thread_status_idx ON orchestration_v2_effect_outbox(thread_id,status,effect_type)", [])?
+}
+
+priv fn upgrade_legacy_blood_tables(tx: Tx) needs { SQLite } fails { DbError } {
+    if table_exists(tx, "tot_worker_checkouts")? && !has_column(tx, "tot_worker_checkouts", "verified")? {
+        run_sql(tx, "ALTER TABLE tot_worker_checkouts ADD COLUMN verified INTEGER NOT NULL DEFAULT 0", [])?
+    }
+    if table_exists(tx, "tot_codex_output")? && !has_column(tx, "tot_codex_output", "omitted")? {
+        run_sql(tx, "ALTER TABLE tot_codex_output ADD COLUMN omitted INTEGER NOT NULL DEFAULT 0", [])?
+    }
+    if table_exists(tx, "tot_pending_inputs")? {
+        if !has_column(tx, "tot_pending_inputs", "response")? {
+            run_sql(tx, "ALTER TABLE tot_pending_inputs ADD COLUMN response TEXT NOT NULL DEFAULT ''", [])?
+        }
+        if !has_column(tx, "tot_pending_inputs", "kind")? {
+            run_sql(tx, "ALTER TABLE tot_pending_inputs ADD COLUMN kind TEXT NOT NULL DEFAULT 'question'", [])?
+        }
+        if !has_column(tx, "tot_pending_inputs", "rpc_id")? {
+            run_sql(tx, "ALTER TABLE tot_pending_inputs ADD COLUMN rpc_id TEXT NOT NULL DEFAULT 'null'", [])?
+        }
+        if !has_column(tx, "tot_pending_inputs", "native_thread")? {
+            run_sql(tx, "ALTER TABLE tot_pending_inputs ADD COLUMN native_thread TEXT NOT NULL DEFAULT ''", [])?
+        }
+        if !has_column(tx, "tot_pending_inputs", "native_turn")? {
+            run_sql(tx, "ALTER TABLE tot_pending_inputs ADD COLUMN native_turn TEXT NOT NULL DEFAULT ''", [])?
+        }
+        if !has_column(tx, "tot_pending_inputs", "item")? {
+            run_sql(tx, "ALTER TABLE tot_pending_inputs ADD COLUMN item TEXT NOT NULL DEFAULT ''", [])?
+        }
+    }
+}
+
+priv fn migrate_legacy_v2_events_and_receipts(tx: Tx) needs { SQLite } fails { DbError } {
+    if table_exists(tx, "orchestration_v2_events")? {
+        let rows = prepare(tx, r#"SELECT
+            event_id,
+            coalesce(command_id, ''),
+            CASE WHEN command_id IS NULL THEN '0' ELSE '1' END,
+            thread_id,
+            event_type,
+            occurred_at,
+            CASE WHEN raw_event_id IS NULL THEN 'server' ELSE 'provider' END,
+            payload_json,
+            json_patch(
+                json_object('applicationEventVersion', 2),
+                json_patch(
+                    CASE WHEN run_id IS NULL THEN '{}' ELSE json_object('runId', run_id) END,
+                    json_patch(
+                        CASE WHEN node_id IS NULL THEN '{}' ELSE json_object('nodeId', node_id) END,
+                        json_patch(
+                            CASE WHEN driver IS NULL THEN '{}' ELSE json_object('driver', driver) END,
+                            json_patch(
+                                CASE WHEN provider_instance_id IS NULL THEN '{}' ELSE json_object('providerInstanceId', provider_instance_id) END,
+                                CASE WHEN raw_event_id IS NULL THEN '{}' ELSE json_object('rawEventId', raw_event_id) END
+                            )
+                        )
+                    )
+                )
+            )
+            FROM orchestration_v2_events
+            WHERE NOT EXISTS (SELECT 1 FROM orchestration_events o WHERE o.event_id = orchestration_v2_events.event_id)
+            ORDER BY sequence ASC"#)?
+        let pending: Vec<Vec<str>> = Vec.new()
+        {
+            defer { let _ = SQLite.finish(rows) }
+            while next_row(rows)? {
+                let row: Vec<str> = Vec.new()
+                for c in 0..9 {
+                    row.push(column(rows, c.to_i32())?)
+                }
+                pending.push(move row)
+            }
+        }
+        for row in pending {
+            run_sql(tx, r#"INSERT INTO orchestration_events (
+                event_id, aggregate_kind, stream_id, stream_version,
+                event_type, occurred_at, command_id, causation_event_id,
+                correlation_id, actor_kind, payload_json, metadata_json,
+                application_event_version
+            )
+            SELECT
+                ?1, 'thread', ?4,
+                coalesce((SELECT max(stream_version) + 1 FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = ?4), 0),
+                ?5, ?6,
+                CASE WHEN ?3 = '1' THEN ?2 ELSE NULL END,
+                NULL,
+                CASE WHEN ?3 = '1' THEN ?2 ELSE NULL END,
+                ?7, ?8, ?9, 2
+            WHERE NOT EXISTS (SELECT 1 FROM orchestration_events WHERE event_id = ?1)"#,
+                [row[0].clone(), row[1].clone(), row[2].clone(), row[3].clone(),
+                 row[4].clone(), row[5].clone(), row[6].clone(), row[7].clone(), row[8].clone()])?
+        }
+    }
+    if table_exists(tx, "orchestration_v2_command_receipts")? {
+        run_sql(tx, r#"INSERT INTO orchestration_command_receipts (
+            command_id, aggregate_kind, aggregate_id, accepted_at,
+            result_sequence, status, error, command_type
+        )
+        SELECT
+            command_id,
+            'thread',
+            thread_id,
+            accepted_at,
+            coalesce((
+                SELECT max(events.sequence)
+                FROM orchestration_events events
+                WHERE events.application_event_version = 2
+                  AND events.command_id = receipts.command_id
+            ), 0),
+            status,
+            error,
+            command_type
+        FROM orchestration_v2_command_receipts receipts
+        WHERE TRUE
+        ON CONFLICT(command_id) DO NOTHING"#, [])?
+    }
+}
+
+priv fn baseline_legacy_projects(tx: Tx) needs { SQLite } fails { DbError } {
+    let rows = prepare(tx, r#"SELECT
+        project_id,
+        updated_at,
+        coalesce(deleted_at, ''),
+        auto_pull,
+        json_object(
+            'projectId', project_id,
+            'title', title,
+            'workspaceRoot', workspace_root,
+            'defaultModelSelection', CASE WHEN default_model_selection_json IS NULL THEN NULL ELSE json(default_model_selection_json) END,
+            'defaultThreadEnvMode', default_thread_env_mode,
+            'faviconPath', favicon_path,
+            'projectIcon', CASE WHEN project_icon_json IS NULL THEN NULL ELSE json(project_icon_json) END,
+            'scripts', json(scripts_json),
+            'createdAt', created_at,
+            'updatedAt', updated_at
+        )
+        FROM projection_projects
+        ORDER BY created_at ASC, project_id ASC"#)?
+    let projects: Vec<Vec<str>> = Vec.new()
+    {
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let row: Vec<str> = Vec.new()
+            for c in 0..5 {
+                row.push(column(rows, c.to_i32())?)
+            }
+            projects.push(move row)
+        }
+    }
+    let meta = r#"{"applicationEventVersion":2,"migration":39}"#
+    for p in projects {
+        let project_id = p[0].clone()
+        let updated_at = p[1].clone()
+        let deleted_at = p[2].clone()
+        let auto_pull = p[3].clone()
+        let payload = p[4].clone()
+        let baseline_id = "migration:39:project:$project_id:baseline"
+        if scalar(tx, "SELECT 1 FROM orchestration_events WHERE event_id = ?", baseline_id, "")? == "" {
+            run_sql(tx, r#"INSERT INTO orchestration_events (
+                event_id, aggregate_kind, stream_id, stream_version,
+                event_type, occurred_at, command_id, causation_event_id,
+                correlation_id, actor_kind, payload_json, metadata_json,
+                application_event_version
+            ) VALUES (
+                ?1, 'project', ?2,
+                coalesce((SELECT max(stream_version) + 1 FROM orchestration_events WHERE aggregate_kind = 'project' AND stream_id = ?2), 0),
+                'project.created', ?3, NULL, NULL, NULL, 'server', ?4, ?5, 2
+            )"#, [baseline_id.clone(), project_id.clone(), updated_at.clone(), payload, meta.clone()])?
+        }
+        if auto_pull == "1" {
+            let auto_pull_id = "migration:39:project:$project_id:auto-pull"
+            if scalar(tx, "SELECT 1 FROM orchestration_events WHERE event_id = ?", auto_pull_id, "")? == "" {
+                run_sql(tx, r#"INSERT INTO orchestration_events (
+                    event_id, aggregate_kind, stream_id, stream_version,
+                    event_type, occurred_at, command_id, causation_event_id,
+                    correlation_id, actor_kind, payload_json, metadata_json,
+                    application_event_version
+                ) VALUES (
+                    ?1, 'project', ?2,
+                    coalesce((SELECT max(stream_version) + 1 FROM orchestration_events WHERE aggregate_kind = 'project' AND stream_id = ?2), 0),
+                    'project.meta-updated', ?3, NULL, ?4, NULL, 'server',
+                    json_object('projectId', ?2, 'autoPull', json('true'), 'updatedAt', ?3),
+                    ?5, 2
+                )"#, [auto_pull_id, project_id.clone(), updated_at.clone(), baseline_id.clone(), meta.clone()])?
+            }
+        }
+        if deleted_at != "" {
+            let deleted_id = "migration:39:project:$project_id:deleted"
+            if scalar(tx, "SELECT 1 FROM orchestration_events WHERE event_id = ?", deleted_id, "")? == "" {
+                run_sql(tx, r#"INSERT INTO orchestration_events (
+                    event_id, aggregate_kind, stream_id, stream_version,
+                    event_type, occurred_at, command_id, causation_event_id,
+                    correlation_id, actor_kind, payload_json, metadata_json,
+                    application_event_version
+                ) VALUES (
+                    ?1, 'project', ?2,
+                    coalesce((SELECT max(stream_version) + 1 FROM orchestration_events WHERE aggregate_kind = 'project' AND stream_id = ?2), 0),
+                    'project.deleted', ?3, NULL, ?4, NULL, 'server',
+                    json_object('projectId', ?2, 'deletedAt', ?3),
+                    ?5, 2
+                )"#, [deleted_id, project_id, deleted_at, baseline_id, meta.clone()])?
+            }
+        }
+    }
+}
+
+priv fn apply_ts_053(tx: Tx) needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"CREATE TABLE IF NOT EXISTS pull_request_files_viewed (
+        provider TEXT NOT NULL,
+        host TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        viewer TEXT NOT NULL,
+        path TEXT NOT NULL,
+        revision TEXT,
+        viewed_at TEXT NOT NULL,
+        PRIMARY KEY (provider, host, repository, number, viewer, path)
+    ) WITHOUT ROWID"#, [])?
+}
+
+priv fn apply_ts_054(tx: Tx) needs { SQLite } fails { DbError } {
+    if table_exists(tx, "projection_threads")? &&
+       !has_column(tx, "projection_threads", "auto_settle_disabled_at")? {
+        run_sql(tx, "ALTER TABLE projection_threads ADD COLUMN auto_settle_disabled_at TEXT", [])?
+    }
+}
+
+const TS_055_COMPANION_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS orchestration_v2_events (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  command_id TEXT,
+  thread_id TEXT NOT NULL,
+  run_id TEXT,
+  node_id TEXT,
+  provider TEXT,
+  raw_event_id TEXT,
+  event_type TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  driver TEXT,
+  provider_instance_id TEXT
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_command_idx ON orchestration_v2_events(command_id, sequence);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_thread_sequence_idx ON orchestration_v2_events(thread_id, sequence);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_thread_type_sequence_idx ON orchestration_v2_events(thread_id, event_type, sequence);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_run_sequence_idx ON orchestration_v2_events(run_id, sequence);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_node_sequence_idx ON orchestration_v2_events(node_id, sequence);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_raw_event_idx ON orchestration_v2_events(raw_event_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_events_instance_sequence_idx ON orchestration_v2_events(provider_instance_id, sequence);
+CREATE TABLE IF NOT EXISTS orchestration_v2_command_receipts (
+  command_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  command_type TEXT NOT NULL,
+  accepted_at TEXT NOT NULL,
+  result_sequence INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_command_receipts_thread_sequence_idx ON orchestration_v2_command_receipts(thread_id, result_sequence);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests (
+  runtime_request_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  provider_turn_id TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runtime_requests_thread_status_idx ON orchestration_v2_projection_runtime_requests(thread_id, status);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runtime_requests_provider_turn_idx ON orchestration_v2_projection_runtime_requests(provider_turn_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_plans (
+  plan_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  run_id TEXT,
+  node_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_plans_thread_idx ON orchestration_v2_projection_plans(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_plans_run_idx ON orchestration_v2_projection_plans(run_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_handoffs (
+  context_handoff_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  target_run_id TEXT NOT NULL,
+  to_provider_thread_id TEXT NOT NULL,
+  strategy TEXT NOT NULL,
+  status TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_handoffs_thread_idx ON orchestration_v2_projection_context_handoffs(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_handoffs_target_run_idx ON orchestration_v2_projection_context_handoffs(target_run_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers (
+  context_transfer_id TEXT PRIMARY KEY,
+  source_thread_id TEXT NOT NULL,
+  target_thread_id TEXT NOT NULL,
+  target_run_id TEXT,
+  type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  source_provider TEXT,
+  target_provider TEXT,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  source_provider_instance_id TEXT,
+  target_provider_instance_id TEXT
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_source_thread_idx ON orchestration_v2_projection_context_transfers(source_thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_target_thread_idx ON orchestration_v2_projection_context_transfers(target_thread_id, status);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_target_run_idx ON orchestration_v2_projection_context_transfers(target_run_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents (
+  subagent_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  run_id TEXT,
+  parent_node_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  provider_thread_id TEXT,
+  child_thread_id TEXT,
+  origin TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_at TEXT,
+  completed_at TEXT,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  driver TEXT,
+  provider_instance_id TEXT
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_thread_idx ON orchestration_v2_projection_subagents(thread_id, started_at, subagent_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_parent_node_idx ON orchestration_v2_projection_subagents(parent_node_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_provider_thread_idx ON orchestration_v2_projection_subagents(provider_thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_child_thread_idx ON orchestration_v2_projection_subagents(child_thread_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_metadata (
+  projection_name TEXT PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  last_sequence INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orchestration_v2_legacy_imports (
+  thread_id TEXT PRIMARY KEY,
+  source_updated_at TEXT NOT NULL,
+  shell_imported_at TEXT NOT NULL,
+  transcript_imported_at TEXT,
+  imported_message_count INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_legacy_imports_pending_transcript_idx
+  ON orchestration_v2_legacy_imports(transcript_imported_at, shell_imported_at, thread_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_thread_launch_workflows (
+  command_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  title TEXT NOT NULL,
+  worktree_path TEXT,
+  branch TEXT,
+  setup_committed INTEGER NOT NULL DEFAULT 0,
+  thread_committed INTEGER NOT NULL DEFAULT 0,
+  message_committed INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+  task_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  enabled INTEGER NOT NULL,
+  schedule_json TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  thread_id TEXT,
+  workspace_strategy_json TEXT NOT NULL,
+  model_selection_json TEXT NOT NULL,
+  runtime_mode TEXT NOT NULL,
+  interaction_mode TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  creation_source TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  last_run_status TEXT NOT NULL,
+  last_run_error TEXT,
+  run_count INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
+  ON scheduled_tasks(enabled, next_run_at) WHERE enabled = 1 AND next_run_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
+  ON scheduled_tasks(project_id, updated_at);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_recovery_idx
+  ON orchestration_v2_projection_runs(status, thread_id)
+  WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting');
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_requests_recovery_idx
+  ON orchestration_v2_projection_runtime_requests(thread_id)
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_recovery_idx
+  ON orchestration_v2_projection_turn_items(thread_id)
+  WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
+    AND status IN ('pending', 'running', 'waiting');
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_thread_run_idx
+  ON orchestration_v2_projection_turn_items(thread_id, run_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_shell_pending_idx
+  ON orchestration_v2_projection_turn_items(thread_id, run_id)
+  WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
+    AND status NOT IN ('completed', 'interrupted', 'failed', 'cancelled');
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_latest_user_idx
+  ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC)
+  WHERE role = 'user';
+"#
+
+priv fn record_ts_migration(tx: Tx, id: i64, name: str) needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"INSERT OR IGNORE INTO effect_sql_migrations (migration_id, name)
+        VALUES (CAST(?1 AS INTEGER), ?2)"#, ["$id", name.clone()])?
+}
+
+// Complete TS migrations 53..72 non-destructively when upgrading a TS-ledger
+// execution database so rollback to TS and stableMigrationBlocker stay valid.
+priv fn complete_ts_migrations(tx: Tx, latest_id: i64) needs { SQLite } fails { DbError, std.Malformed } {
+    if latest_id < 53 {
+        apply_ts_053(tx)?
+        record_ts_migration(tx, 53, "PullRequestFilesViewed")?
+    }
+    if latest_id < 54 {
+        apply_ts_054(tx)?
+        record_ts_migration(tx, 54, "ProjectionThreadsAutoSettleDisabledAt")?
+    }
+    if latest_id < 55 {
+        exec_sql(tx, TS_055_COMPANION_SCHEMA)?
+        run_sql(tx, r#"INSERT OR IGNORE INTO orchestration_v2_projection_metadata (
+            projection_name, schema_version, last_sequence, updated_at
+        ) VALUES (
+            'thread-projections',
+            1,
+            coalesce((SELECT max(sequence) FROM orchestration_v2_events), 0),
+            strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        )"#, [])?
+        record_ts_migration(tx, 55, "OrchestrationV2")?
+    }
+    if latest_id < 56 {
+        // Non-destructive: retain legacy V1 indexes for rollback safety.
+        record_ts_migration(tx, 56, "RemoveRedundantProjectionIndexes")?
+    }
+    if latest_id < 57 {
+        if table_exists(tx, "scheduled_tasks")? {
+            if !has_column(tx, "scheduled_tasks", "webhook_token")? {
+                run_sql(tx, "ALTER TABLE scheduled_tasks ADD COLUMN webhook_token TEXT", [])?
+            }
+            if !has_column(tx, "scheduled_tasks", "webhook_secret")? {
+                run_sql(tx, "ALTER TABLE scheduled_tasks ADD COLUMN webhook_secret TEXT", [])?
+            }
+        }
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS scheduled_task_webhook_deliveries (
+            delivery_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, received_at TEXT NOT NULL,
+            method TEXT NOT NULL, query TEXT NOT NULL, headers_json TEXT NOT NULL,
+            body TEXT NOT NULL, body_bytes INTEGER NOT NULL, body_truncated INTEGER NOT NULL,
+            outcome TEXT NOT NULL, signature_verified INTEGER NOT NULL,
+            missing_fields_json TEXT NOT NULL, rendered_prompt TEXT, error TEXT
+        )"#, [])?
+        run_sql(tx, "CREATE INDEX IF NOT EXISTS idx_scheduled_task_webhook_deliveries_task ON scheduled_task_webhook_deliveries(task_id, received_at)", [])?
+        record_ts_migration(tx, 57, "ScheduledTaskWebhooks")?
+    }
+    if latest_id < 58 {
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS scheduled_task_webhook_relay_deliveries (
+            relay_delivery_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, seen_at TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, "CREATE INDEX IF NOT EXISTS idx_scheduled_task_webhook_relay_deliveries_seen ON scheduled_task_webhook_relay_deliveries(seen_at)", [])?
+        record_ts_migration(tx, 58, "WebhookRelayDeliveries")?
+    }
+    if latest_id < 59 {
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS mcp_app_model_context (
+            thread_id TEXT NOT NULL, item_id TEXT NOT NULL, server TEXT NOT NULL,
+            tool TEXT NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL,
+            PRIMARY KEY (thread_id, item_id)
+        )"#, [])?
+        record_ts_migration(tx, 59, "McpAppModelContext")?
+    }
+    if latest_id < 60 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_user_message_idx
+            ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
+            WHERE type = 'user_message'"#, [])?
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_nodes_live_idx
+            ON orchestration_v2_projection_nodes(thread_id)
+            WHERE status IN ('pending', 'starting', 'running', 'waiting')"#, [])?
+        record_ts_migration(tx, 60, "ThreadSnapshotWindowIndexes")?
+    }
+    if latest_id < 61 {
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS pull_request_review_guides (
+            host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL,
+            guide_json TEXT NOT NULL, PRIMARY KEY (host, repository, number)
+        ) WITHOUT ROWID"#, [])?
+        record_ts_migration(tx, 61, "PullRequestReviewGuides")?
+    }
+    if latest_id < 62 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_failed_error_idx
+            ON orchestration_v2_projection_turn_items(
+                thread_id, run_id, node_id, updated_at DESC, ordinal DESC, turn_item_id DESC
+            ) WHERE type = 'error' AND status = 'failed'"#, [])?
+        record_ts_migration(tx, 62, "ThreadFailureLookupIndex")?
+    }
+    if latest_id < 63 {
+        // Non-destructive: retain V1 projection tables for rollback safety.
+        record_ts_migration(tx, 63, "DropUnusedV1Projections")?
+    }
+    if latest_id < 64 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_message_ordinal_idx
+            ON orchestration_v2_projection_turn_items(
+                thread_id, json_extract(payload_json, '$.messageId'), ordinal
+            ) WHERE type IN ('user_message', 'assistant_message') AND json_valid(payload_json)"#, [])?
+        record_ts_migration(tx, 64, "TurnItemMessageOrdinalIndex")?
+    }
+    if latest_id < 65 {
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS orchestration_v2_native_attempt_receipts (
+            thread_id TEXT NOT NULL, run_id TEXT NOT NULL, item_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL, source TEXT NOT NULL, action TEXT NOT NULL,
+            tool TEXT, observed_at TEXT NOT NULL, exit_code INTEGER,
+            PRIMARY KEY (thread_id, run_id, item_id)
+        ) WITHOUT ROWID"#, [])?
+        record_ts_migration(tx, 65, "NativeAttemptReceipts")?
+    }
+    if latest_id < 66 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_runless_idx
+            ON orchestration_v2_projection_messages(thread_id, message_id)
+            WHERE run_id IS NULL AND streaming = 0"#, [])?
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_transcript_idx
+            ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
+            WHERE type IN ('user_message', 'assistant_message', 'notification') AND json_valid(payload_json)
+              AND (type <> 'notification' OR (
+                json_extract(payload_json, '$.outcome') = 'completed'
+                AND json_extract(payload_json, '$.source.kind') IN ('delegated_task', 'monitor')
+              ))"#, [])?
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_partial_reply_idx
+            ON orchestration_v2_projection_turn_items(thread_id)
+            WHERE type = 'assistant_message' AND json_valid(payload_json)
+              AND (json_extract(payload_json, '$.streaming') = 1
+                OR status IN ('failed', 'interrupted', 'cancelled'))
+              AND length(trim(json_extract(payload_json, '$.text'))) > 0"#, [])?
+        record_ts_migration(tx, 66, "ConversationHistoryIndexes")?
+    }
+    if latest_id < 67 {
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS orchestration_v2_tot_outcome_receipts (
+            thread_id TEXT NOT NULL, provider_thread_id TEXT NOT NULL,
+            native_thread_id TEXT NOT NULL, message_id TEXT NOT NULL,
+            PRIMARY KEY (thread_id, provider_thread_id, native_thread_id, message_id)
+        ) WITHOUT ROWID"#, [])?
+        record_ts_migration(tx, 67, "TotOutcomeReceipts")?
+    }
+    if latest_id < 68 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_executed_idx
+            ON orchestration_v2_projection_runs(
+                thread_id, (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+            ) WHERE status <> 'queued'"#, [])?
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_thread_status_ordinal_idx
+            ON orchestration_v2_projection_runs(thread_id, status, ordinal DESC)"#, [])?
+        record_ts_migration(tx, 68, "PerformanceIndexes")?
+    }
+    if latest_id < 69 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_control_type_idx
+            ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
+            WHERE type IN ('user_input_request','approval_request','secret_request','run_interrupt_request','error','subagent')"#, [])?
+        record_ts_migration(tx, 69, "TurnItemsThreadTypeIndex")?
+    }
+    if latest_id < 70 {
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_unfinished_idx
+            ON orchestration_v2_projection_turn_items(thread_id, run_id)
+            WHERE status IN ('pending', 'running', 'waiting')"#, [])?
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_streaming_idx
+            ON orchestration_v2_projection_messages(thread_id, run_id)
+            WHERE streaming = 1"#, [])?
+        run_sql(tx, r#"CREATE INDEX IF NOT EXISTS orchestration_v2_projection_nodes_unfinished_idx
+            ON orchestration_v2_projection_nodes(thread_id, run_id)
+            WHERE status IN ('pending', 'starting', 'running', 'waiting')"#, [])?
+        record_ts_migration(tx, 70, "RestartRecoveryIndexes")?
+    }
+    if latest_id < 71 {
+        let fresh_timeline = !table_exists(tx, "tot_timeline_counts")?
+        run_sql(tx, r#"CREATE TABLE IF NOT EXISTS tot_timeline_counts (
+            thread_id TEXT NOT NULL, bucket INTEGER NOT NULL, items INTEGER NOT NULL,
+            PRIMARY KEY (thread_id, bucket)
+        ) WITHOUT ROWID"#, [])?
+        if fresh_timeline {
+            run_sql(tx, r#"INSERT INTO tot_timeline_counts
+                SELECT thread_id, ordinal >> 10, count(*)
+                FROM orchestration_v2_projection_turn_items
+                GROUP BY thread_id, ordinal >> 10"#, [])?
+        }
+        exec_sql(tx, r#"
+            CREATE TRIGGER IF NOT EXISTS tot_timeline_insert AFTER INSERT ON orchestration_v2_projection_turn_items
+            BEGIN
+                INSERT INTO tot_timeline_counts VALUES (new.thread_id, new.ordinal >> 10, 1)
+                ON CONFLICT(thread_id, bucket) DO UPDATE SET items = items + 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS tot_timeline_delete AFTER DELETE ON orchestration_v2_projection_turn_items
+            BEGIN
+                UPDATE tot_timeline_counts SET items = items - 1
+                  WHERE thread_id = old.thread_id AND bucket = old.ordinal >> 10;
+                DELETE FROM tot_timeline_counts
+                  WHERE thread_id = old.thread_id AND bucket = old.ordinal >> 10 AND items = 0;
+            END;
+            CREATE TRIGGER IF NOT EXISTS tot_timeline_move AFTER UPDATE OF thread_id, ordinal
+            ON orchestration_v2_projection_turn_items
+            WHEN old.thread_id IS NOT new.thread_id OR old.ordinal IS NOT new.ordinal
+            BEGIN
+                UPDATE tot_timeline_counts SET items = items - 1
+                  WHERE thread_id = old.thread_id AND bucket = old.ordinal >> 10;
+                DELETE FROM tot_timeline_counts
+                  WHERE thread_id = old.thread_id AND bucket = old.ordinal >> 10 AND items = 0;
+                INSERT INTO tot_timeline_counts VALUES (new.thread_id, new.ordinal >> 10, 1)
+                ON CONFLICT(thread_id, bucket) DO UPDATE SET items = items + 1;
+            END;
+            CREATE INDEX IF NOT EXISTS tot_runs_with_restart_work ON orchestration_v2_projection_runs(thread_id, run_id)
+              WHERE json_array_length(payload_json, '$.restartCancelledBackgroundWork') > 0;
+            CREATE INDEX IF NOT EXISTS tot_restart_sources ON orchestration_v2_projection_runs(
+              thread_id, json_extract(payload_json, '$.restartContinuationOfRunId'))
+              WHERE json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS tot_provider_turn_attempt ON orchestration_v2_projection_provider_turns(run_attempt_id);
+        "#)?
+        if table_exists(tx, "orchestration_v2_projection_context_transfers")? {
+            run_sql(tx, r#"CREATE INDEX IF NOT EXISTS tot_result_source ON orchestration_v2_projection_context_transfers(
+                target_thread_id, source_thread_id) WHERE type = 'subagent_result'"#, [])?
+        }
+        record_ts_migration(tx, 71, "TimelineReadIndexes")?
+    }
+    if latest_id < 72 {
+        if first(tx, "SELECT sqlite_compileoption_used('ENABLE_FTS5')", [], "0")? == "1" {
+            let fresh_search = !table_exists(tx, "tot_search_keys")?
+            run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_search_keys(id INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE)", [])?
+            run_sql(tx, r#"CREATE VIRTUAL TABLE IF NOT EXISTS tot_message_search USING fts5(
+                text, tokenize='trigram', content='', contentless_delete=1, detail=none
+            )"#, [])?
+            if fresh_search {
+                run_sql(tx, r#"INSERT INTO tot_search_keys(message_id)
+                    SELECT message_id FROM orchestration_v2_projection_messages
+                    WHERE streaming = 0 AND role IN ('user','assistant') AND json_valid(payload_json)"#, [])?
+                run_sql(tx, r#"INSERT INTO tot_message_search(rowid, text)
+                    SELECT keys.id, json_extract(messages.payload_json, '$.text')
+                    FROM tot_search_keys AS keys
+                    JOIN orchestration_v2_projection_messages AS messages USING(message_id)"#, [])?
+            }
+            exec_sql(tx, r#"
+                CREATE TRIGGER IF NOT EXISTS tot_search_insert AFTER INSERT ON orchestration_v2_projection_messages
+                WHEN new.streaming = 0 BEGIN
+                    INSERT INTO tot_search_keys(message_id) SELECT new.message_id
+                      WHERE new.streaming = 0 AND new.role IN ('user','assistant') AND json_valid(new.payload_json);
+                    INSERT INTO tot_message_search(rowid, text)
+                      SELECT id, json_extract(new.payload_json, '$.text') FROM tot_search_keys WHERE message_id = new.message_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS tot_search_delete AFTER DELETE ON orchestration_v2_projection_messages
+                WHEN old.streaming = 0 BEGIN
+                    DELETE FROM tot_message_search WHERE rowid = (SELECT id FROM tot_search_keys WHERE message_id = old.message_id);
+                    DELETE FROM tot_search_keys WHERE message_id = old.message_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS tot_search_update AFTER UPDATE OF message_id, payload_json, streaming, role
+                ON orchestration_v2_projection_messages WHEN old.streaming = 0 OR new.streaming = 0 BEGIN
+                    DELETE FROM tot_message_search WHERE rowid = (SELECT id FROM tot_search_keys WHERE message_id = old.message_id);
+                    DELETE FROM tot_search_keys WHERE message_id = old.message_id;
+                    INSERT INTO tot_search_keys(message_id) SELECT new.message_id
+                      WHERE new.streaming = 0 AND new.role IN ('user','assistant') AND json_valid(new.payload_json);
+                    INSERT INTO tot_message_search(rowid, text)
+                      SELECT id, json_extract(new.payload_json, '$.text') FROM tot_search_keys WHERE message_id = new.message_id;
+                END;
+            "#)?
+        }
+        record_ts_migration(tx, 72, "MessageSearch")?
+    }
+}
+
+fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
+    check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000"))?
+    transaction(db, true, |mut tx: Tx| -> () {
+        let blood_state = check_blood_execution_version(tx)?
+        let ts_state = check_and_reconcile_ts_ledger(tx)?
+        let crossed_v1_events = upgrade_legacy_event_tables(tx)?
+        run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)", [])?
+        run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_quit_guard(stopping INTEGER PRIMARY KEY)", [])?
+        run_sql(tx, "DELETE FROM tot_quit_guard", [])?
+        upgrade_legacy_projects_table(tx)?
+        let migrate_bindings = !table_exists(tx, "orchestration_v2_projection_provider_session_bindings")?
+        let migrate_positions = !table_exists(tx, "orchestration_v2_turn_item_positions")?
+        upgrade_pre_foundation_v2_tables(tx)?
+        upgrade_effect_outbox_constraint(tx)?
+        exec_sql(tx, THREAD_SCHEMA)?
+        exec_sql(tx, RUN_SCHEMA)?
+        exec_sql(tx, EFFECT_SCHEMA)?
+        upgrade_legacy_blood_tables(tx)?
+        migrate_legacy_v2_events_and_receipts(tx)?
+        if crossed_v1_events || (ts_state.has_ledger && ts_state.latest_id < TS_FIRST_V2_MIGRATION_ID) {
+            baseline_legacy_projects(tx)?
+        }
+        if migrate_positions {
+            run_sql(tx, r#"INSERT OR IGNORE INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+                SELECT
+                    item.thread_id,
+                    item.turn_item_id,
+                    coalesce(run.ordinal, 0) * 1000000 + row_number() OVER (
+                        PARTITION BY item.thread_id, coalesce(run.ordinal, 0)
+                        ORDER BY item.ordinal, item.turn_item_id
+                    )
+                FROM orchestration_v2_projection_turn_items AS item
+                LEFT JOIN orchestration_v2_projection_runs AS run
+                  ON run.thread_id = item.thread_id
+                 AND run.run_id = item.run_id"#, [])?
+        }
+        if migrate_bindings {
+            // Earlier Blood builds only persisted the last thread on shared sessions.
+            run_sql(tx, r#"INSERT OR IGNORE INTO orchestration_v2_projection_provider_session_bindings
+                SELECT provider_session_id,thread_id FROM orchestration_v2_projection_provider_sessions WHERE thread_id IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+                    WHERE t.thread_id=orchestration_v2_projection_provider_sessions.thread_id AND t.deleted_at IS NOT NULL)
+                UNION SELECT p.provider_session_id,p.thread_id FROM orchestration_v2_projection_provider_threads p
+                JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
+                JOIN orchestration_v2_projection_threads t ON t.thread_id=p.thread_id
+                WHERE p.provider_session_id='provider-session:provider-instance:codex:shared' AND t.deleted_at IS NULL"#, [])?
+        }
+        if ts_state.has_ledger && ts_state.latest_id < TS_LATEST_KNOWN_MIGRATION_ID {
+            complete_ts_migrations(tx, ts_state.latest_id)?
+        }
+        record_blood_execution_version(tx, blood_state)?
+    })?
+}
