@@ -47,6 +47,10 @@ CREATE INDEX IF NOT EXISTS tot_chat_delivery_thread ON tot_chat_delivery(thread_
 CREATE TABLE IF NOT EXISTS tot_project_models (
     thread_id TEXT NOT NULL, message_id TEXT PRIMARY KEY, selection_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tot_worker_checkouts (
+    parent_run TEXT NOT NULL, request_id TEXT NOT NULL, identity_hash TEXT NOT NULL,
+    thread_id TEXT UNIQUE NOT NULL, workspace_root TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(parent_run,request_id)
+);
 CREATE TABLE IF NOT EXISTS tot_delegations (
     environment_id TEXT NOT NULL, parent_thread TEXT NOT NULL, parent_run TEXT NOT NULL, request_id TEXT NOT NULL,
     identity_hash TEXT NOT NULL, thread_id TEXT UNIQUE NOT NULL, run_id TEXT UNIQUE NOT NULL,
@@ -93,6 +97,10 @@ CREATE TABLE IF NOT EXISTS tot_codex_output (
 CREATE TABLE IF NOT EXISTS tot_codex_resumes (
     source_run_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL,
     run_id TEXT UNIQUE NOT NULL, command_id TEXT UNIQUE NOT NULL, accepted_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tot_worker_continuations (
+    worker_run TEXT PRIMARY KEY REFERENCES tot_delegations(run_id),
+    run_id TEXT UNIQUE NOT NULL REFERENCES tot_codex_resumes(run_id), binding TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tot_codex_queue (
     run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, message_id TEXT UNIQUE NOT NULL,

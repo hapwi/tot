@@ -1,0 +1,88 @@
+namespace tot
+
+struct WorkerCheckout { path: str, branch: str }
+
+priv fn checkout_git(cwd: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_TERMINAL_PROMPT=0","GIT_OPTIONAL_LOCKS=0","GIT_NO_LAZY_FETCH=1","GIT_ALLOW_PROTOCOL="])
+    for arg in ["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","-c","submodule.recurse=false"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    let .Ok(out) = try std.sys.run_bytes(cmd,65536) else { return .None }
+    if out.truncated || !(out.status is .Code { code: 0 }) { return .None }
+    let value: Option<str> = try out.stdout.to_str()
+    value
+}
+
+fn checkout_identity(root: str, thread: str) -> Option<WorkerCheckout> {
+    if !root.starts_with("/") || root.ends_with("/") || root.contains("\n") ||
+       thread == "" || thread.len() > 128 { return .None }
+    for c in thread.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return .None }
+    }
+    .Some(WorkerCheckout { path: "$root-tot-$thread", branch: "tot/$thread" })
+}
+
+priv fn canonical(path: str) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.resolve(path) ?? "") == path
+}
+
+priv fn checkout_repository(root: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if !canonical("$root/.git") || checkout_git(root,["rev-parse","--show-toplevel"]) != .Some("$root\n") {
+        return .None
+    }
+    let common = (checkout_git(root,["rev-parse","--path-format=absolute","--git-common-dir"]) ?? "").trim()
+    if !common.starts_with("/") || !canonical("$common/worktrees") || !canonical("$common/refs/heads/tot") {
+        return .None
+    }
+    .Some(common)
+}
+
+// A retry may follow edits or commits. Check the linked checkout's identity
+// in both directions without requiring it to still match the starting commit.
+fn verify_worker_checkout(root: str, thread: str, path: str, branch: str) -> bool
+    needs { std.sys.Process, std.sys.Fs } {
+    let .Some(expected) = checkout_identity(root,thread) else { return false }
+    if path != expected.path || branch != expected.branch || !canonical("$path/.git") { return false }
+    let .Some(common) = checkout_repository(root) else { return false }
+    let .Ok(entry) = try std.sys.Fs.lstat("$path/.git") else { return false }
+    if entry.kind != .File || checkout_repository(path) != .Some(common.clone()) { return false }
+    let admin = (checkout_git(path,["rev-parse","--absolute-git-dir"]) ?? "").trim()
+    admin.starts_with("$common/worktrees/") && canonical("$admin/gitdir") &&
+        (std.sys.Fs.read_text("$admin/gitdir") ?? "") == "$path/.git\n" &&
+        checkout_git(path,["symbolic-ref","HEAD"]) == .Some("refs/heads/$branch\n")
+}
+
+priv fn clean_head(root: str) -> str needs { std.sys.Process } {
+    let head = (checkout_git(root,["rev-parse","--verify","HEAD^{commit}"]) ?? "").trim()
+    if head == "" || checkout_git(root,["status","--porcelain=v1","--untracked-files=all","--ignore-submodules=none"]) != .Some("") {
+        return ""
+    }
+    head
+}
+
+fn allocate_worker_checkout(root: str, thread: str) -> Option<WorkerCheckout>
+    needs { std.sys.Process, std.sys.Fs } {
+    let .Some(worker) = checkout_identity(root,thread) else { return .None }
+    let .Some(common) = checkout_repository(root) else { return .None }
+    if !canonical("$common/refs/heads/${worker.branch}") ||
+       checkout_git(root,["for-each-ref","--format=%(refname)","refs/heads/${worker.branch}"]) != .Some("") { return .None }
+    // Status and checkout can run configured clean/smudge programs even
+    // when hooks and network transports have been disabled.
+    let .Some(keys) = checkout_git(root,["config","--name-only","--null","--list"]) else { return .None }
+    for key in keys.split("\0") {
+        if key.starts_with("filter.") { return .None }
+    }
+    let head = clean_head(root)
+    // Reserve even an empty directory exclusively. Never reset or delete a
+    // branch or checkout when Git fails or ownership is uncertain.
+    if head == "" || (try std.sys.Fs.create_dir_mode(worker.path,448u32)).is_err() { return .None }
+    if !canonical(worker.path) || checkout_git(root,["worktree","add","--no-track","-b",worker.branch.clone(),
+        worker.path.clone(),head.clone()]).is_none() { return .None }
+    if !verify_worker_checkout(root,thread,worker.path,worker.branch) ||
+       clean_head(worker.path) != head || clean_head(root) != head { return .None }
+    .Some(move worker)
+}

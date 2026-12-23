@@ -4,7 +4,7 @@ namespace tot
 // Drain those in order before touching the pipe again.
 fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std.sys.IoChild,
     mut wire: CodexWire, deadline: u64) -> str
-    needs { SQLite, std.sys.Clock, std.sys.Random } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     wire.poll = true
     let next_poll = 0u64
     let interrupt_id = ""

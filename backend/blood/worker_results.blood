@@ -4,7 +4,9 @@ namespace tot
 // message that arrived between the poll and dispatch always wins.
 fn deliver_worker_results(db: u64) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    if first(Tx { db },r#"SELECT 1 FROM tot_worker_results w JOIN orchestration_v2_projection_runs r ON r.run_id=w.worker_run
+    if first(Tx { db },r#"SELECT 1 FROM tot_worker_results w
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=w.worker_run
+        JOIN orchestration_v2_projection_runs r ON r.run_id=coalesce(c.run_id,w.worker_run)
         WHERE w.message_id IS NULL AND r.status IN ('completed','failed') LIMIT 1"#,[],"")? == "" { return false }
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings == 0 { fail DbError { code: 14 } }
@@ -42,7 +44,8 @@ fn deliver_worker_results(db: u64) -> bool
             run_sql(tx,"INSERT INTO tot_chat_delivery(message_id,thread_id,run_id,identity_hash,device_id) VALUES(?,?,?,?,'')",
                 [id.clone(),thread.clone(),run,digest(command)])?
             run_sql(tx,r#"UPDATE tot_worker_results SET message_id=?1 WHERE chat_thread=?2 AND message_id IS NULL
-                AND worker_run IN (SELECT value->>'runId' FROM json_each(?3))"#,[id.clone(),thread,events])?
+                AND coalesce((SELECT c.run_id FROM tot_worker_continuations c
+                    WHERE c.worker_run=tot_worker_results.worker_run),worker_run) IN (SELECT value->>'runId' FROM json_each(?3))"#,[id.clone(),thread,events])?
             bind_chat_guidance(host,tx,id)?
             sync_chat(host,tx,session)?
             true
@@ -52,22 +55,26 @@ fn deliver_worker_results(db: u64) -> bool
 
 // Match the local delegation, parent, owner and original chat generation.
 // Commentary and partial output cannot stand in for a worker's final answer.
-priv fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let env = attr(session,"environmentId")
-    let rows = statement(tx,r#"SELECT d.binding,r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
+    let rows = statement(tx,r#"SELECT coalesce(c.binding,d.binding),r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
         t.title,coalesce((SELECT substr(i.payload_json->>'text',1,8001)
           FROM orchestration_v2_projection_turn_items i WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id
             AND i.type='assistant_message' AND i.payload_json->>'status'='completed'
             AND coalesce(i.payload_json->>'phase','final_answer')='final_answer'
           ORDER BY i.ordinal DESC LIMIT 1),'')
         FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run
-        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=d.run_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         JOIN projection_projects p ON p.project_id=t.project_id
         JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run AND b.project_id=t.project_id
         WHERE w.chat_thread=?1 AND w.epoch=?2 AND w.message_id IS NULL AND d.environment_id=?3 AND b.environment_id=?3
-          AND d.binding->>'threadId'=t.thread_id AND d.binding->>'runId'=r.run_id AND d.binding->>'environmentId'=?3
+          AND d.binding->>'threadId'=t.thread_id AND d.binding->>'runId'=d.run_id AND d.binding->>'environmentId'=?3
           AND d.binding->>'originId'=b.source_id AND d.binding->>'projectId'=t.project_id
+          AND (c.worker_run IS NULL OR (c.binding->>'runId'=r.run_id AND c.binding->>'threadId'=t.thread_id
+            AND c.binding->>'environmentId'=?3 AND c.binding->>'originId'=b.source_id AND c.binding->>'projectId'=t.project_id
+            AND c.binding->>'parentThreadId'=d.parent_thread AND c.binding->>'parentRunId'=d.parent_run))
           AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
           AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL

@@ -1,0 +1,55 @@
+namespace tot
+
+test "delegated resume reports only the latest exact continuation to the original chat" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+        save_setting(tx,"discovery",r#"{"projects":[{"id":"p"}]}"#)?
+        let bot = bot_id(tx,"env","p")?
+        save_setting(tx,"act-as-thread:$bot",std.json.encode("parent"))?
+        save_setting(tx,"project-bot-thread:parent",std.json.encode(bot))?
+        save_setting(tx,"act-as-thread-project:parent",std.json.encode("p"))?
+        run_sql(tx,"INSERT INTO tot_project_chat VALUES('work','hash','env',?,'p','parent','msg','parent-run','now')",[bot])?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','p','/','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('child','p','task','codex','approval-required','default',
+            NULL,'now','now',NULL,NULL,'{"lineage":{"parentThreadId":"parent","relationshipToParent":"subagent"}}','codex')"#,[])?
+        run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','session','epoch','main','{}','now')",[])?
+        let binding = r#"{"originId":"work","projectId":"p","environmentId":"env","threadId":"child","runId":"one","parentThreadId":"parent","parentRunId":"parent-run","route":"child"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','parent','parent-run','job','hash','child','one',?)",[binding.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('one','main','epoch',NULL)",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+            ('one','child',1,'codex','codex',NULL,'interrupted','now','now','{}'),
+            ('two','child',2,'codex','codex',NULL,'interrupted','now','now','{}'),
+            ('three','child',3,'codex','codex',NULL,'completed','now','now','{}')"#,[])?
+        let chat = std.json.decode<std.json.Value>(r#"{"environmentId":"env","threadId":"main","epoch":"epoch"}"#)?
+        let source = "one"
+        save_run_owner(tx,"env","child",source,binding)?
+        for next in ["two","three"] {
+            assert worker_events(tx,tx,chat)? == "[]"
+            save_setting(tx,"stopped-run:$source","true")?
+            let target = WorkerTarget { env: "env", project: "p", thread: "child", run: source.clone(), latest: next.clone() }
+            let result = scalar(tx,"SELECT json_object('threadId','child','runId',?1,'messageId',?1)",next,"")?
+            run_sql(tx,"INSERT INTO tot_codex_resumes VALUES(?1,'env','child',?2,?2,?3)",[source.clone(),next.clone(),result.clone()])?
+            let owner = std.json.decode<std.json.Value>(binding)?
+            save_setting(tx,"acting-for:env:child:run:$source","{}")?
+            assert (try resume_binding(tx,tx,target,owner,result,next,"now")).is_err()
+            save_run_owner(tx,"env","child",source,binding)?
+            binding = resume_binding(tx,tx,target,owner,result,next,"now")?
+            assert resume_binding(tx,tx,target,owner,result,next,"later")? == binding
+            save_run_owner(tx,"env","child",next,binding)?
+            source = next.clone()
+        }
+        let events = worker_events(tx,tx,chat)?
+        assert scalar(tx,"SELECT json_array_length(?)",events,"")? == "1"
+        assert scalar(tx,"SELECT ?->>'$[0].runId'",events,"")? == "three"
+        run_sql(tx,"UPDATE tot_worker_results SET epoch='other'",[])?
+        assert worker_events(tx,tx,chat)? == "[]"
+        run_sql(tx,"UPDATE tot_worker_results SET epoch='epoch'",[])?
+        save_setting(tx,"acting-for:env:child:run:three","{}")?
+        assert worker_events(tx,tx,chat)? == "[]"
+    }
+}

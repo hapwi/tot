@@ -1430,7 +1430,16 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 let env = worker_environment(local,tx)?
-                let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",dir,"")?
+                let root = "$dir/project"
+                std.sys.Fs.create_dir_mode(root,448u32)?
+                let _ = fixture_git(root,["init","-q","-b","main"])?
+                std.sys.write_text("$root/.gitignore","deliveries\naccepted\nrelease-delegate\n")?
+                std.sys.write_text("$root/marker","baseline")?
+                std.sys.write_text("$root/project-chat","on")?
+                std.sys.write_text("$root/delegate","on")?
+                let _ = fixture_git(root,["add","."])?
+                let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"])?
+                let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",root,"")?
                 let created = post_fixture(origin,"projects/add",registration,"","")?
                 assert created.ends_with("200")
                 let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
@@ -1441,12 +1450,17 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 observe_automation(local,sid,"2020-01-01T00:00:00.000Z",true)?
                 let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
                 assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
-                std.sys.write_text("$dir/project-chat","on")?
-                std.sys.write_text("$dir/delegate","on")?
                 let initial = scalar(tx,"SELECT json_object('id',?,'messageId','request-00000001','text','delegate')",bot,"")?
+                run_sql(tx,"CREATE TRIGGER reject_dispatch BEFORE INSERT ON tot_delegations BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
                 assert post_fixture(origin,"project-chat/message",initial,"","")?.ends_with("200")
-                wait_fixture_file("$dir/accepted")?
+                wait_fixture_file("$root/checkout-ready")?
+                let reserved = first(tx,"SELECT thread_id FROM tot_worker_checkouts WHERE verified=1",[],"")?
+                assert reserved != "" && thread_record(tx,reserved)? == ""
+                run_sql(tx,"DROP TRIGGER reject_dispatch",[])?
+                std.sys.write_text("$root/retry-checkout","ok")?
+                wait_fixture_file("$root/accepted")?
                 let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='job-1'",[],"")?
+                assert thread == reserved
                 assert activity_fixture(origin,"act-as","","")?.contains(thread)
                 // Simulate a lost host commit before the execution worker claims the start.
                 run_sql(local,"DELETE FROM settings WHERE key GLOB ?",["acting-for:$env:$thread:*"])?
@@ -1456,12 +1470,12 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 let fact = "INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference',?,'fixture','now','now')"
                 run_sql(local,fact,[WORKSPACE,"Use the alternate model"])?
                 assert post_fixture(origin,"preferences",r#"{"workerModel":null}"#,"","")?.ends_with("200")
-                assert worker_selection(local,env,project,"")?.contains("offline")
+                assert worker_selection(local,env,project,"","")?.contains("offline")
                 run_sql(local,fact,[project.clone(),"Use the Alternate model"])?
-                assert worker_selection(local,env,project,"")?.contains("alternate")
+                assert worker_selection(local,env,project,"","")?.contains("alternate")
                 run_sql(local,"UPDATE memory_facts SET value='retired' WHERE scope=?",[project.clone()])?
-                assert worker_selection(local,env,project,"")? == ""
-                std.sys.write_text("$dir/release-delegate","ok")?
+                assert worker_selection(local,env,project,"","")? == ""
+                std.sys.write_text("$root/release-delegate","ok")?
                 wait_record(tx,r#"SELECT count(*) FROM tot_delegations d JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
                     WHERE environment_id=? AND status='completed'"#,env,"2")?
                 let run = scalar(tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
@@ -1474,8 +1488,12 @@ test "compiled delegation binds a live project turn to idempotent model-specific
                 let detail = control_fixture(origin,query)?
                 assert detail.ends_with("200") && detail.contains("alternate") && detail.contains("high")
                 assert control_fixture(origin,std.text.replace(query,env,"foreign"))?.ends_with("403")
-                let log = std.sys.Fs.read_text("$dir/deliveries")?
-                assert log=="delegate\nmodel-next\nmodel-follow\n" || log=="delegate\nmodel-follow\nmodel-next\n"
+                let checkout = "$root-tot-$thread"
+                assert verify_worker_checkout(root,thread,checkout,"tot/$thread")
+                assert scalar(tx,"SELECT payload_json->>'worktreePath' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? == checkout
+                assert std.sys.Fs.read_text("$checkout/deliveries")? == "model-next\n"
+                assert std.sys.Fs.read_text("$root/deliveries")? == "delegate\nmodel-follow\n"
+                assert fixture_git(root,["branch","--show-current"])? == "main\n"
                 assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "2"
                 assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "0"
             }

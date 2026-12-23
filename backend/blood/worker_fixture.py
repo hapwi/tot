@@ -51,7 +51,7 @@ if start["method"] == "model/list":
     if not frame:
         sys.exit(0)
     start = json.loads(frame)
-resume = (main_chat or Path(".git").is_dir() or Path("resume-worker").exists()) and Path("deliveries").exists()
+resume = (main_chat or (Path(".git").is_dir() and not Path("delegate").exists()) or Path("resume-worker").exists()) and Path("deliveries").exists()
 assert start["method"] == ("thread/resume" if resume else "thread/start")
 if main_chat:
     assert "You are Tot" in start["params"]["developerInstructions"]
@@ -59,7 +59,7 @@ if main_chat:
 if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
-assert cwd == Path.cwd() and (main_chat or ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").is_dir()))
+assert cwd == Path.cwd() and (main_chat or ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").exists()))
 if Path("hold-thread-start").exists():
     Path("thread-requested").touch()
     assert not sys.stdin.readline()
@@ -144,7 +144,7 @@ send(id=turn["id"], result={"turn": {"id": scenario}})
 params = {"threadId": "fixture-thread", "turnId": scenario}
 if scenario == "delegate":
     assert [t["name"] for t in start["params"]["dynamicTools"]] == ["delegate_task"]
-    args = {"clientRequestId": "job-1", "title": "Inspect project", "task": "model-next"}
+    args = {"clientRequestId": "job-1", "isolation": "worktree", "title": "Inspect project", "task": "model-next"}
 
     def delegate(number, arguments, current=params, success=False):
         call = {**current, "tool": "delegate_task", "callId": f"call-{number}", "arguments": arguments}
@@ -157,11 +157,17 @@ if scenario == "delegate":
     delegate(1, args, {**params, "turnId": "other"})
     delegate(2, {**args, "runtimeMode": "full-access"})
     delegate(3, {**args, "target": {"model": "hidden"}})
+    delegate("commit-fault", args)
+    Path("checkout-ready").touch()
+    deadline = time.monotonic() + 8
+    while not Path("retry-checkout").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
     worker = delegate(4, args, success=True)
     assert worker["status"] == "accepted"
     assert delegate("retry", args, success=True) == worker
     delegate(6, {**args, "task": "changed"})
-    other = delegate(7, {**args, "clientRequestId": "job-2", "task": "model-follow",
+    other = delegate(7, {**args, "clientRequestId": "job-2", "isolation": "shared", "task": "model-follow",
                          "target": {"model": "offline"}}, success=True)
     assert other["threadId"] != worker["threadId"]
     Path("accepted").touch()
@@ -169,6 +175,10 @@ if scenario == "delegate":
     while not Path("release-delegate").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
+elif Path(".git").is_file():
+    assert "dynamicTools" not in start["params"] and scenario == "model-next"
+    assert (cwd / "marker").read_text() == "baseline"
+    assert start["params"]["sandbox"] == "read-only"
 elif Path("delegate").exists():
     assert "dynamicTools" not in start["params"]
     assert start["params"]["sandbox"] == "read-only"

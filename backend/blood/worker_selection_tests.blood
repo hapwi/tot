@@ -1,0 +1,38 @@
+namespace tot
+
+test "worker model request overrides saved defaults and retains compatible inherited options" {
+    provide { SQLite, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(host,"chat-catalog",r#"{"environmentId":"env","providers":[{
+            "instanceId":"codex","enabled":true,"status":"ready","models":[
+                {"slug":"base","name":"Basic"},
+                {"slug":"gpt-6.2-sol","name":"Solar","isDefault":true,"capabilities":{"optionDescriptors":[
+                    {"id":"reasoningEffort","options":[{"id":"low"},{"id":"high"}]}]}}
+            ]}]}"#)?
+        save_setting(host,"preferences",r#"{"workerModel":{"providerId":"codex","modelId":"base"}}"#)?
+        for request in ["Don’t use base, use 6.2 sol on high","never ask Codex to use GPT-6.2-Sol",
+            "ask the ChatGPT team","OpenAI should help","via Codex","switch to GPT 6.2 Sol"] {
+            let result = worker_selection(host,"env","p","",request)?
+            assert result.contains("gpt-6.2-sol") && !result.contains("reasoningEffort")
+        }
+        for request in ["ask Codex to try Basic","the Codex API fails","dont use GPT-6.2-sol","use 6x2 sol","use 6.2 solver",
+            "use base or use 6.2 sol","compare how Claude and Codex would do it","do not ask openai to help"] {
+            assert worker_selection(host,"env","p","",request)?.contains("base")
+        }
+        assert worker_selection(host,"env","p",r#"{"model":"base"}"#,"use 6.2 sol")?.contains("base")
+        save_setting(host,"chat-selection",r#"{"providerId":"codex","modelId":"base","options":{"reasoningEffort":"low"}}"#)?
+        run_sql(host,"INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference','Use Solar','fixture','now','now')",["p"])?
+        assert worker_selection(host,"env","p","","")?.contains("low")
+        assert worker_selection(host,"env","p","","use base")?.contains("base")
+        save_setting(host,"preferences",r#"{"workerModel":null}"#)?
+        assert worker_selection(host,"env","other","","")? == r#"{"instanceId":"codex","model":"base"}"#
+        save_setting(host,"chat-selection","null")?
+        save_setting(host,"selection",r#"{"providerId":"codex","modelId":"gpt-6.2-sol","options":{"reasoningEffort":"low"}}"#)?
+        assert worker_selection(host,"env","other","","")?.contains("low")
+    }
+}
