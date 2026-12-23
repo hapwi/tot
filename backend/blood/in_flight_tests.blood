@@ -1,0 +1,72 @@
+namespace tot
+
+// TypeScript test/work-summary.test.ts "In flight dismisses exact idle
+// attention" fixture, reduced to the blocked task and the unrelated hold.
+test "in flight matches saved TypeScript revisions and never dispatches a retry" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,activity,created_at,updated_at)
+            VALUES('login','app','tot-t3:chat','Fix login','','completed','main','run-login','[]','2026-10-20T04:20:00Z','2026-10-20T04:20:00Z')"#,[])?
+        save_setting(tx,"task-identity:login",r#"{"id":"login","title":"Fix login","request":"Fix login","createdAt":"2026-10-20T04:20:00Z"}"#)?
+        save_setting(tx,"workers:login",r#"[{"environmentId":"regular","threadId":"login-thread","runId":"r2","projectId":"app","status":"completed","title":"Fix login"}]"#)?
+        save_setting(tx,"provider-outcome:login",r#"{"status":"blocked","evidence":"Resolve the integration conflict."}"#)?
+        save_setting(tx,"ordered-work",r#"{"version":1,"items":[{"id":"iphone","title":"Install Tot on iPhone","gate":"deferred","completion":"outcome"}]}"#)?
+        let routes = r#"[{"projectId":"tot","botId":"tot-bot","threadId":"tot-chat"},{"projectId":"app","botId":"app-bot","threadId":"app-chat"}]"#
+        let view = flight_snapshot(tx,tx,"regular",routes)?
+        let items = scalar(tx,"SELECT ?->'items'",view,"")?
+        let revision = "34a8ad6dc67472061e33f4209624d88048fb8470f5f8f791bb683ddf06d74964"
+        let held_revision = "e9c02a180f342d4e8b716b59aa3fd71fadebfa94867476f75bf2daaf8582c89a"
+        assert scalar(tx,"SELECT ?->'projectIds'",view,"")? == r#"["app","tot"]"#
+        assert scalar(tx,"SELECT ?->>'$[0].controls.revision'",items,"")? == revision
+        assert scalar(tx,"SELECT ?->>'$[1].controls.revision'",items,"")? == held_revision
+        assert flight_action(tx,items,"regular","dismiss","ordered:iphone",held_revision)?.status == 400
+        let moved = flight_items(tx,tx,"regular",routes.replace("app-chat","new-chat"),true)?
+        assert flight_action(tx,moved,"regular","prepare-retry","login",revision)?.status == 400
+        let retry = flight_action(tx,items,"regular","prepare-retry","login",revision)?
+        assert retry.status == 200
+        let .Text(draft) = retry.body else { assert false; return }
+        assert scalar(tx,"SELECT ?->>'threadId'",draft,"")? == "app-chat"
+        assert draft.contains("Recorded blocker: Resolve the integration conflict.")
+        assert first(tx,"SELECT count(*) FROM messages",[],"")? == "0"
+        assert flight_action(tx,items,"regular","dismiss","login",revision)?.status == 200
+        let remaining = flight_items(tx,tx,"regular",routes,true)?
+        assert scalar(tx,"SELECT ?->>'$[0].id'",remaining,"")? == "ordered:iphone"
+        assert flight_action(tx,remaining,"regular","dismiss","login",revision)?.status == 200
+        assert first(tx,"SELECT status FROM work WHERE id='login'",[],"")? == "completed"
+        run_sql(tx,"UPDATE settings SET value=json_set(value,'$[0].runId','r3') WHERE key='workers:login'",[])?
+        assert !task_dismissed(tx,"login")?
+        assert flight_action(tx,remaining,"regular","dismiss","login",revision)?.status == 400
+    }
+}
+
+test "in flight receipts bind child assignments and plan revisions but exclude control rows" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at)
+            VALUES('root','app','main','Fix','','completed','1','1'),
+            ('child','app','main','Again','','completed','2','2'),
+            ('control','app','main','Stop','','completed','3','3')"#,[])?
+        save_setting(tx,"request-owner:child",r#"{"ownerRequestId":"root"}"#)?
+        save_setting(tx,"work-goal:control",std.json.encode("root"))?
+        save_setting(tx,"work-kind:control",std.json.encode("provider-control"))?
+        save_setting(tx,"workers:child",r#"[{"environmentId":"env","threadId":"thread","runId":"run","status":"running"}]"#)?
+        save_setting(tx,"ordered-work",r#"{"items":[{"id":"plan","workId":"child","request":"Fix","finishCriteria":"Verify","completion":"outcome","revision":3}]}"#)?
+        let basis = "539f79edf4eeae8fde97a1d66322f2bf19bb141d8f968cc83b1e64c169770aea"
+        assert task_scope(tx,"root")? == basis
+        save_setting(tx,"task-user-acceptance:root",scalar(tx,"SELECT json_object('scopeBasis',?)",basis,"")?)?
+        assert !task_accepted(tx,"root")?
+        run_sql(tx,"UPDATE settings SET value=json_set(value,'$[0].status','completed') WHERE key='workers:child'",[])?
+        assert task_accepted(tx,"root")?
+        run_sql(tx,"UPDATE settings SET value=json_set(value,'$.items[0].revision',4) WHERE key='ordered-work'",[])?
+        assert !task_accepted(tx,"root")?
+    }
+}

@@ -54,6 +54,8 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Get, "/api/coordinator/status", 53u32)?
         b.add(.Post, "/api/coordinator/answer", 54u32)?
         b.add(.Post, "/api/worker-permission/answer", 55u32)?
+        b.add(.Get, "/api/in-flight", 56u32)?
+        b.add(.Post, "/api/in-flight", 57u32)?
         b.add(.Post, "/api/persona-chat/read", 43u32)?
         b.add(.Get, "/api/agent", 27u32)?
         b.add(.Get, "/api/worker-activity", 31u32)?
@@ -129,11 +131,12 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 }
                 return result.with_header("Cache-Control","no-store")
             }
-            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 || req.route_id() == 49 || req.route_id() == 50 {
-                let history = transaction(db,req.route_id()==43 || req.route_id()==44,|mut host: Tx| -> http.Response {
+            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 || req.route_id() == 49 || req.route_id() == 50 || req.route_id() == 56 || req.route_id() == 57 {
+                let history = transaction(db,req.route_id()==43 || req.route_id()==44 || req.route_id()==57,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                     transaction(execution,false,|mut tx: Tx| -> http.Response {
-                        if req.route_id() == 42 { return channel_catalog(host,tx,now)? }
+                        if req.route_id() == 42 { return channel_catalog(host,tx,now,query_arg(req,"inFlight","")=="1")? }
+                        if req.route_id() == 56 || req.route_id() == 57 { return flight_http(host,tx,req)? }
                         if req.route_id() == 43 { return mark_channel_read(host,tx,req)? }
                         if req.route_id() == 44 { return set_project_model(host,tx,req)? }
                         if req.route_id() == 49 { return inspect_project(host,tx,req)? }

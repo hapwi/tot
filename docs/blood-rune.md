@@ -179,7 +179,15 @@ The offline model fixture used one running turn, one queued model change and two
 
 The native channel catalog reads registered project roots and current run state in one execution snapshot. A disposable four-project comparison against the TypeScript projectBots and sortProjectChannels helpers returned Zebra (pinned), Gamma (recent), Alpine and Beta. The compiled project test checked the channel before dispatch, while running with a queued message, after completion, after replay and after changing the owner mapping. The worker projection fixture returned three live workers from nine synthetic threads. It included a nested child and a main-chat worker, kept a settled worker separate and excluded a mismatched project, a disconnected parent, a dismissed worker, a cycle and a private chat root.
 
-This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and the unfinished-work view. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
+This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and full task history. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
+
+### In flight
+
+Blood now serves GET and POST /api/in-flight and the optional unfinishedWork list on /api/act-as?inFlight=1. It rechecks current project ownership and the item revision before preparing a retry draft or recording a dismissal. A draft sends no message. Dismissal leaves work and worker history intact.
+
+A disposable TypeScript store contained four work rows, including a blocked login fix, and a separate deferred plan item. The compiled Blood host returned the same two items as TypeScript, including both revision hashes and the saved project chat. The catalog fallback returned both without controls. Preparing a retry and dismissing the blocked item twice left all four work rows unchanged. A replacement worker run invalidated the receipt in a separate in-memory test.
+
+This comparison covers a local execution environment. Broader task history still needs shipment and cleanup receipts, contributions across tasks, private research grouping and title handling. Unusual URLs and project IDs outside the Unicode basic multilingual plane can differ. Live change notifications remain open.
 
 Project chat currently requires an existing session and an explicitly enabled local Codex executable in approval-required mode. Provider launch checks the execution receipt against the native environment, project, thread, run, message and dispatch command. The sandbox is read-only. This path supplies project context without exposing gateway tools. Browser context and steering while a turn is still starting remain open. A missing predecessor returns 409 for retry.
 

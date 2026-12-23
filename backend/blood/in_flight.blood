@@ -1,0 +1,131 @@
+namespace tot
+
+// Channel entries already check the saved bot and thread in both directions
+// and require the execution store to confirm ownership.
+fn flight_routes(host: Tx, entries: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT json_group_array(json_object('projectId',value->>'projectId',
+        'botId',value->>'id','threadId',value->>'threadId')) FROM json_each(?)"#,entries,"[]")?
+}
+
+priv fn flight_pending(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = statement(tx,r#"SELECT thread_id,run_id,json_object('threadId',thread_id,
+        'environmentId',environment_id,'runId',run_id,'kind',kind,'status',status)
+        FROM tot_pending_inputs WHERE environment_id=? AND status IN ('pending','answering','sent')"#,[env.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let inputs: Vec<std.json.Value> = Vec.new()
+    while next_row(rows)? {
+        if pending_visible(host,tx,column(rows,0)?,column(rows,1)?)? {
+            inputs.push(std.json.decode<std.json.Value>(column(rows,2)?)?)
+        }
+    }
+    std.json.encode(inputs)
+}
+
+fn flight_items(host: Tx, tx: Tx, env: str, routes: str, controls: bool) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let pending = flight_pending(host,tx,env)?
+    let tasks = flight_tasks(host,pending)?
+    // Unbound plan entries have no worker. Only checks and deferred
+    // entries need attention. Stopped work stays in its original controls.
+    let rows = statement(host,r#"WITH tasks(item,title) AS (
+        SELECT value,NULL FROM json_each(?1)
+        UNION ALL
+        SELECT json_object('id','ordered:'||(i.value->>'id'),'title',t.value->>'title',
+            'projectId',i.value->>'$.projectIds[0]','state','held',
+            'label',CASE i.value->>'gate' WHEN 'check' THEN 'Asks before starting' ELSE 'On hold' END,
+            'next',CASE WHEN i.value->>'gate'='deferred' THEN 'Waiting for you to resume it' END,
+            'isWorking',json('false'),'blocked',json('false'),'workIds',json('[]'),'threads',json('[]')),
+            CASE WHEN t.value->>'title' IS NULL THEN coalesce(i.value->>'title','') END
+        FROM settings s JOIN json_each(s.value,'$.items') i
+        LEFT JOIN settings t ON t.key='task-title:ordered:'||(i.value->>'id')
+        WHERE s.key='ordered-work' AND coalesce(i.value->>'workId','')='' AND i.value->>'gate' IN ('check','deferred'))
+        SELECT item,coalesce(title,'') FROM tasks ORDER BY CASE item->>'state'
+            WHEN 'working' THEN 0 WHEN 'checking' THEN 1 WHEN 'needs-input' THEN 2 WHEN 'budget-wait' THEN 3
+            WHEN 'queued' THEN 4 WHEN 'blocked' THEN 5 WHEN 'failed' THEN 6 WHEN 'partial' THEN 7
+            WHEN 'ready-to-test' THEN 8 ELSE 9 END,item->>'updatedAt' DESC"#,[tasks])?
+    defer { let _ = SQLite.finish(rows) }
+    let items: Vec<std.json.Value> = Vec.new()
+    while next_row(rows)? {
+        let task = column(rows,0)?
+        let id = scalar(host,"SELECT ?->>'id'",task,"")?
+        if task_dismissed(host,id)? || task_accepted(host,id)? { continue }
+        let title = column(rows,1)?
+        if title != "" { task = first(host,"SELECT json_set(?,'$.title',?)",[task,flight_plain(title)?],"")? }
+        let item = flight_item(host,task,pending,env,routes,controls)?
+        if item != "" { items.push(std.json.decode<std.json.Value>(item)?) }
+    }
+    std.json.encode(items)
+}
+
+fn flight_snapshot(host: Tx, tx: Tx, env: str, routes: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let items = flight_items(host,tx,env,routes,true)?
+    first(host,r#"SELECT json_object('environmentId',nullif(?1,''),'projectIds',
+        json_group_array(DISTINCT value->>'projectId' ORDER BY value->>'projectId'),'items',json(?3))
+        FROM json_each(?2)"#,[env.clone(),routes.clone(),items],"")?
+}
+
+priv fn flight_revision(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for b in std.bytes.of_str(value) {
+        if (b < 48 || b > 57) && (b < 97 || b > 102) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Dismissed { kind: str, id: str }
+
+fn flight_action(host: Tx, items: str, env: str, action: str, id: str, revision: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let item = first(host,"SELECT value FROM json_each(?) WHERE value->>'id'=?",[items.clone(),id.clone()],"")?
+    let done = Dismissed { kind: "dismissed", id: id.clone() }
+    if item == "" && action == "dismiss" && task_dismissed(host,id)? {
+        let previous = stored_json(host,"task-dismissal:$id")?.get("attention") ?? std.json.Value.Null
+        if attr(previous,"environmentId") == env && attr(previous,"revision") == revision {
+            return http.Response.json(200,done)
+        }
+    }
+    if item == "" || scalar(host,"SELECT ?->>'$.controls.revision'",item,"")? != revision {
+        return denied(400,"This attention item changed. Review the current item in In flight.")
+    }
+    let data = std.json.decode<std.json.Value>(item)?
+    let controls = data.get("controls") ?? std.json.Value.Null
+    if action == "prepare-retry" {
+        let retry = controls.get("retry") ?? std.json.Value.Null
+        if attr(retry,"kind") != "project-chat" { return denied(400,attr(retry,"reason")) }
+        let title = attr(data,"title")
+        let reason = attr(data,"reason")
+        let draft = "Please review whether we can retry this In flight item: $title\n\nSaved item: $id\nRecorded blocker: $reason\n\nCheck the original request, current state and existing approvals first. Do not lift holds or stops, bypass approvals, or repeat completed work."
+        let result = first(host,"SELECT json_set(?,'$.draft',?)",[std.json.encode(retry),draft],"")?
+        return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+    }
+    let dismiss = controls.get("dismiss") ?? std.json.Value.Null
+    if action != "dismiss" || attr(dismiss,"kind") != "available" { return denied(400,attr(dismiss,"reason")) }
+    let receipt = first(host,r#"SELECT json_object('taskId',?1,'scopeBasis',?2,'sourceWorkId',NULL,'runId',NULL,
+        'evidence','Explicit user dismissal from In flight','reason','Removed from attention without changing work or history.',
+        'recordedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'attention',json_object('environmentId',?3,'revision',?4))"#,
+        [id.clone(),task_scope(host,id)?,env.clone(),revision.clone()],"")?
+    save_setting(host,"task-dismissal:$id",receipt)?
+    http.Response.json(200,done)
+}
+
+fn flight_http(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = channel_environment(host,tx)?
+    let routes = flight_routes(host,channel_entries(host,tx,env)?)?
+    if req.method() == .Get {
+        return http.Response.json(200,std.json.decode<std.json.Value>(flight_snapshot(host,tx,env,routes)?)?)
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let action = field(doc.root(),"action")
+    let id = field(doc.root(),"id")
+    let revision = field(doc.root(),"revision")
+    let requested = field(doc.root(),"environmentId")
+    if (action != "dismiss" && action != "prepare-retry") || id == "" || units(id)>512 ||
+       requested == "" || units(requested)>512 || !flight_revision(revision) {
+        return denied(400,"Choose a current In flight item and action.")
+    }
+    if env == "" || requested != env {
+        return denied(400,"The Tot workspace changed. Refresh In flight before trying again.")
+    }
+    flight_action(host,flight_items(host,tx,env,routes,true)?,env,action,id,revision)?
+}

@@ -1,0 +1,190 @@
+namespace tot
+
+// Match the short, human-readable reason in work-labels.ts before hashing it.
+priv fn flight_replace(text: str, pattern: str, replacement: str) -> str fails { DbError } {
+    let .Ok(matcher) = try regex.Matcher.compile(pattern,.{}) else { fail DbError { code: 20 } }
+    let spans = regex.find_all(matcher,text)
+    let out = ""
+    let pos = 0u64
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        out.push(text[pos..span.lo])
+        let token = text[span.lo..span.hi]
+        if replacement=="label" {
+            let end = token.find("]") ?? token.len()
+            out.push(token[1..end])
+        } else if replacement=="punctuation" { out.push(token.trim()) }
+        else { out.push(replacement) }
+        pos = span.hi
+    }
+    out.push(text[pos..text.len()])
+    out
+}
+
+fn flight_plain(text: str) -> str fails { DbError } {
+    let value = text.clone()
+    if value.contains("](") {
+        value = flight_replace(value,r#"!\[[^\]]*\]\([^)]*\)"#," ")?
+        value = flight_replace(value,r#"\[[^\]]*\]\([^)]*\)"#,"label")?
+    }
+    value = flight_replace(value,r#"[*_`>#]+"#,"")?
+    flight_replace(value,r#"\s+"#," ")?.trim()
+}
+
+priv fn flight_reason(title: str, raw: str) -> str fails { DbError } {
+    if raw=="" { return "" }
+    let reason = flight_plain(flight_replace(raw,r#"\[[^\]]*\]\((?:t3-thread|t3-context)://[^)]*\)"#," ")?)?
+    reason = flight_replace(reason,r#"(?i)\b(?:t3-thread|t3-context)://\S+|\b(?:mcp|run|turn-item|release|tot-event|tot-chat|worker|native-item|provider|msg)[:_][\w%.:/-]*[\w%/]|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b"#," ")?
+    reason = flight_replace(reason,r#"\s*\([^()]*\s\)|\(\s*\)"#,"")?
+    reason = flight_plain(flight_replace(reason,r#"\s+[,.;:]"#,"punctuation")?)?
+    for i in 1..reason.len() {
+        let prev = reason.byte(i-1)
+        if reason.byte(i)==32 && (prev==46 || prev==33 || prev==63) {
+            reason = reason[0..i].clone()
+            break
+        }
+    }
+    if units(reason)>240 {
+        reason = reply_excerpt(reason,240)
+        for i in 0..reason.len() {
+            let pos = reason.len()-1-i
+            if reason.byte(pos)==32 {
+                if units(reason[0..pos])>120 { reason = reason[0..pos].clone() }
+                break
+            }
+        }
+        reason = flight_replace(reason,r#"[\s,;:.-]+$"#,"")?
+        reason.push("…")
+    }
+    let key = flight_replace(std.text.lower(flight_plain(title)?),"[^a-z0-9]+","")?
+    if key==flight_replace(std.text.lower(reason),"[^a-z0-9]+","")? { return "" }
+    reason
+}
+
+// Only a unique, open, linked HTTPS destination may replace a worker link.
+priv fn flight_url(host: Tx, task: str, env: str, routes: str) -> str needs { SQLite } fails { DbError } {
+    if env=="" { return "" }
+    let rows = statement(host,r#"SELECT DISTINCT c.value->>'url' FROM settings s,json_each(s.value) c
+        WHERE s.key='pull-request-cards' AND c.value->>'state'='open' AND EXISTS (
+            SELECT 1 FROM json_each(coalesce(c.value->>'associations',json_array(json_object(
+                'workId',c.value->>'workId','threadId',c.value->>'linkedThreadId',
+                'environmentId',c.value->>'linkedEnvironmentId')))) l
+            WHERE l.value->>'workId' IN (SELECT value FROM json_each(?1,'$.workIds'))
+              AND l.value->>'environmentId'=?2 AND length(l.value->>'threadId')>0
+              AND (coalesce(l.value->>'projectId','')='' OR l.value->>'projectId' IN
+                  (SELECT value->>'projectId' FROM json_each(?3)))
+              AND NOT EXISTS(SELECT 1 FROM settings WHERE key='dismissed-worker:'||?2||':'||(l.value->>'threadId')
+                  AND value NOT IN ('null','false','0','""')))"#,[task.clone(),env.clone(),routes.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let unique = ""
+    while next_row(rows)? {
+        let raw = column(rows,0)?.trim()
+        let .Ok(parsed) = try http.parse_url(raw) else { continue }
+        let url = http.url_text(parsed)
+        if !url.starts_with("https://") { continue }
+        if (try raw.find("#")) is .Ok(fragment) { url.push(raw[fragment..raw.len()]) }
+        if unique!="" && unique!=url { return "" }
+        unique = url
+    }
+    unique
+}
+
+priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: str, env: str, routes: str, reason: str)
+    -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let item = std.json.decode<std.json.Value>(context)?
+    let id = attr(item,"id")
+    let status = attr(item,"status")
+    let category = attr(item,"category")
+    let protected = if env=="" { "Connect to your Tot host to manage attention." }
+    else if scalar(host,r#"SELECT 1 FROM json_each(?1) r JOIN settings s
+        ON s.key='stop:'||(r.value->>'id') OR s.key IN (
+          SELECT 'stopped-run:'||(w.value->>'runId') FROM settings k,json_each(k.value) w
+          WHERE k.key='workers:'||(r.value->>'id'))
+        WHERE s.value NOT IN ('null','false','0','""') LIMIT 1"#,rows,"")?=="1" {
+        "This work was stopped. Review the stop in its original conversation."
+    } else if attr(item,"check")=="yes" || first(host,r#"SELECT 1 FROM json_each(?1) q
+        WHERE q.value->>'environmentId'=?2 AND q.value->>'threadId' IN (
+          SELECT value->>'threadId' FROM json_each(?3,'$.threads')) LIMIT 1"#,
+        [pending.clone(),env.clone(),task.clone()],"")?=="1" {
+        "Respond to the pending decision in its own controls."
+    } else if attr(item,"held")=="yes" || category=="held" { "Use the original hold or wait controls." }
+    else if category=="review" { "Continue the review from its pull request or worker." }
+    else if scalar(host,"SELECT 1 WHERE ?->>'isWorking'=1",task,"")?=="1" || task_live(host,id)? {
+        "Work is still active. Open its worker to see progress."
+    } else { "" }
+    let projects = scalar(host,"SELECT ?->'projects'",context,"[]")?
+    let owner = first(host,r#"SELECT value FROM json_each(?1)
+        WHERE value->>'projectId'=?2->>'project' GROUP BY value->>'projectId' HAVING count(*)=1"#,
+        [routes.clone(),context.clone()],"")?
+    let retry_reason = if protected!="" { protected.clone() }
+    else if projects=="[]" { "No project is recorded. Review the request in Tot chat." }
+    else if owner=="" { "No single project chat owns this item. Review it in the original conversation." }
+    else if scalar(host,"SELECT coalesce(?->>'threadId','')",owner,"")?=="" {
+        "Open this project's chat first. It has no saved conversation yet."
+    } else { "" }
+    let dismiss = if protected=="" { r#"{"kind":"available"}"# } else {
+        scalar(host,"SELECT json_object('kind','unavailable','reason',?)",protected,"")?
+    }
+    let retry = if retry_reason=="" {
+        scalar(host,"SELECT json_object('kind','project-chat','botId',?1->>'botId','threadId',?1->>'threadId')",owner,"")?
+    } else { scalar(host,"SELECT json_object('kind','unavailable','reason',?)",retry_reason,"")? }
+    let basis = first(host,"SELECT json_array(nullif(?,''),json(?),?,?,?,json(?),json(?))",
+        [env.clone(),projects,task_scope(host,id)?,status,reason.clone(),dismiss.clone(),retry.clone()],"")?
+    first(host,"SELECT json_object('revision',?,'dismiss',json(?),'retry',json(?))",[digest(basis),dismiss,retry],"")?
+}
+
+fn flight_item(host: Tx, task: str, pending: str, env: str, routes: str, controls: bool)
+    -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let input = std.json.decode<std.json.Value>(task)?
+    let id = attr(input,"id")
+    let state = attr(input,"state")
+    if id=="" || attr(input,"dismissedAt")!="" || state=="done" || state=="shipped" || state=="needs-input" { return "" }
+    let rows = if controls { task_rows(host,id)? } else { "[]" }
+    let context = first(host,r#"WITH
+        plan AS (SELECT value FROM json_each(?2,'$.items') WHERE CASE WHEN coalesce(value->>'workId','')!=''
+            THEN value->>'workId' IN (SELECT value FROM json_each(?1,'$.workIds'))
+            ELSE ?1->>'id'='ordered:'||(value->>'id') END),
+        threads AS (SELECT key,value FROM json_each(?1,'$.threads')),
+        visible AS (SELECT * FROM threads t WHERE NOT EXISTS (
+            SELECT 1 FROM settings WHERE key='dismissed-worker:'||?3||':'||(t.value->>'threadId')
+              AND value NOT IN ('null','false','0','""'))),
+        allowed AS (SELECT value->>'projectId' id FROM json_each(?4)),
+        evidence(id) AS (SELECT ?1->>'projectId' UNION SELECT j.value FROM plan p,json_each(p.value,'$.projectIds') j
+            UNION SELECT value->>'projectId' FROM threads
+            UNION SELECT value->>'project_id' FROM json_each(?5) WHERE value->>'project_id' IN allowed),
+        projects AS (SELECT id FROM evidence WHERE id!='' ORDER BY id),
+        flags AS (SELECT ?1->>'state' state,?1->>'label' label,EXISTS(SELECT 1 FROM plan WHERE value->>'gate'='deferred') held),
+        summary AS (SELECT *,CASE
+            WHEN (state='held' AND label!='Stopped') OR state IN ('blocked','budget-wait') THEN label
+            WHEN held AND ?1->>'isWorking'=1 THEN 'On hold'
+            WHEN ?1->>'blocked'=1 AND state NOT IN ('failed','held') THEN 'Blocked'
+            WHEN state='ready-to-test' AND (coalesce(?1->>'review',0) NOT IN (0,'') OR coalesce(?1->>'statusOverride',0) NOT IN (0,'')) THEN 'In review'
+            END status FROM flags)
+        SELECT json_object('id',?1->>'id','status',status,'held',CASE WHEN held THEN 'yes' END,
+          'check',CASE WHEN EXISTS(SELECT 1 FROM plan WHERE value->>'gate'='check') THEN 'yes' END,
+          'category',CASE WHEN status='In review' THEN 'review' WHEN state IN ('held','budget-wait') OR status='On hold'
+             THEN 'held' ELSE 'blocked' END,
+          'projects',json((SELECT json_group_array(id) FROM projects)),
+          'project',CASE WHEN ?6='false' THEN ?1->>'projectId' WHEN (SELECT count(*) FROM projects)=1 THEN (SELECT id FROM projects) END,
+          'thread',(SELECT value->>'threadId' FROM visible WHERE value->>'projectId'=?1->>'projectId' ORDER BY key DESC LIMIT 1),
+          'fallback',coalesce(?1->>'next',CASE WHEN held OR status='On hold' THEN 'Waiting for you to resume it.'
+            WHEN status='Asks before starting' THEN 'Waiting for your go-ahead.' ELSE 'No reason was recorded.' END))
+        FROM summary WHERE status!=''
+          AND NOT EXISTS(SELECT id FROM projects EXCEPT SELECT id FROM allowed)
+          AND NOT EXISTS(SELECT 1 FROM threads WHERE ?3='' OR value->>'environmentId' IS NOT ?3)
+          AND (NOT EXISTS(SELECT 1 FROM threads) OR EXISTS(SELECT 1 FROM visible))"#,
+        [task.clone(),setting(host,"ordered-work","{}")?,env.clone(),routes.clone(),rows.clone(),"$controls"],"")?
+    if context=="" { return "" }
+    let item = std.json.decode<std.json.Value>(context)?
+    let reason = flight_reason(attr(input,"title"),attr(input,"reason"))?
+    if reason=="" { reason = attr(item,"fallback") }
+    let url = flight_url(host,task,env,routes)?
+    let actions = if controls { flight_controls(host,task,context,rows,pending,env,routes,reason)? } else { "null" }
+    first(host,r#"SELECT json_patch('{}',json_object('id',?1->>'id','title',?1->>'title','status',?2->>'status',
+        'reason',?3,'projectId',nullif(?2->>'project',''),'target',CASE
+            WHEN ?4!='' THEN json_object('kind','pull-request','url',?4)
+            WHEN ?2->>'project'=?1->>'projectId' AND length(?2->>'thread')>0
+            THEN json_object('kind','worker','threadId',?2->>'thread') END,
+        'category',CASE WHEN ?5!='null' THEN ?2->>'category' END,'controls',json(?5)))"#,
+        [task.clone(),context,reason,url,actions],"")?
+}

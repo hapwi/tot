@@ -2,7 +2,7 @@ namespace tot
 
 // Discovery is a host cache. Check both stores before resolving a local
 // project thread, even if a restored cache contains the same project ID.
-priv fn channel_environment(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn channel_environment(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let env = connected_environment(host)?
     if env == "" || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
         first(tx,"SELECT id FROM tot_environment",[],"")? != env { return "" }
@@ -63,8 +63,7 @@ priv fn channel_entry(host: Tx, env: str, record: str, bot: str, activity: str, 
         [record.clone(),bot.clone(),activity.clone(),env.clone(),folder.clone()],"")?
 }
 
-fn channel_catalog(host: Tx, tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
-    let env = channel_environment(host,tx)?
+fn channel_entries(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let entries: Vec<std.json.Value> = Vec.new()
     if env != "" {
         let rows = statement(host,r#"SELECT p.value FROM settings s,json_each(s.value,'$.projects') p
@@ -84,9 +83,15 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64) -> http.Response needs { SQLite }
             entries.push(std.json.decode<std.json.Value>(channel_entry(host,env,raw,bot,activity,folder)?)?)
         }
     }
+    std.json.encode(entries)
+}
+
+fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = channel_environment(host,tx)?
+    let entries = channel_entries(host,tx,env)?
     let main = chat_owner(host,tx)?
     let root = if main == "" { "" } else { scalar(host,"SELECT ?->>'threadId'",main,"")? }
-    let inventory = channel_workers(host,tx,env,std.json.encode(entries),root)?
+    let inventory = channel_workers(host,tx,env,entries,root)?
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
         '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
         '$.latestReplyId',(SELECT m.id FROM messages m LEFT JOIN settings s ON s.key='message-source:'||m.id
@@ -95,7 +100,11 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64) -> http.Response needs { SQLite }
                 SELECT 1 FROM messages item JOIN settings src ON src.key='message-source:'||item.id
                 WHERE item.work_id=m.work_id AND item.text=m.text AND src.value->>'itemId' IS NOT NULL))
           ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1))"#,
-        ["$now",env,inventory],"")?
+        ["$now",env.clone(),inventory],"")?
+    if flight {
+        let items = flight_items(host,tx,env,flight_routes(host,entries)?,false)?
+        page = first(host,"SELECT json_set(?,'$.unfinishedWork',json(?))",[page,items],"")?
+    }
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
 }
 
