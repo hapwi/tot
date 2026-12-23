@@ -203,7 +203,8 @@ fn checked_headers(req: http.Request, forwarded: bool) -> bool {
             return false
         }
         if key == "cookie" || key == "x-tot-client" || key == "origin" || key == "host" || key == "authorization" || key == "x-tot-instance" ||
-           key == "x-tot-request" || key == "sec-fetch-site" || key == "content-type" {
+           key == "x-tot-request" || key == "sec-fetch-site" || key == "content-type" ||
+           key == "access-control-request-method" || key == "access-control-request-headers" {
             if !seen.insert(key.clone()) { return false }
         }
     }
@@ -224,7 +225,8 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
     let local = req.header("Origin") == .Some(endpoint.clone())
     let remote = endpoint.starts_with("https://")
     if !checked_headers(req,remote) || (req.header("Origin").is_some() && !local) { return .Some(http.Response.status(403)) }
-    if req.method() == .Post && (!local || (req.route_id() != 9 && req.route_id() != 10 && req.header("X-Tot-Request") != .Some("1"))) {
+    if req.method() != .Get && req.method() != .Head &&
+       (!local || (req.route_id() != 9 && req.route_id() != 10 && req.header("X-Tot-Request") != .Some("1"))) {
         return .Some(http.Response.status(403))
     }
     let auth = req.header("Authorization")
@@ -245,7 +247,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
                 1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 | 63 | 66 |
-                67 | 68 | 69 | 70 | 71 | 72 | 74 | 75 | 76 | 77 | 80 | 81 => d.scopes.contains("read"),
+                67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 80 | 81 => d.scopes.contains("read"),
                 57 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     if field(doc.root(),"action") == "dismiss" {

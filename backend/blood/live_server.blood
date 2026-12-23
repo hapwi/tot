@@ -97,6 +97,16 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     let _ = response.header(mut out,"Content-Type","text/event-stream")
     let _ = response.header(mut out,"X-Tot-Instance",instance)
     let _ = response.header(mut out,"Cache-Control","private, no-store")
+    if endpoint.starts_with("https://") {
+        let _ = response.header(mut out,"Vary","Origin, Authorization, Cookie")
+    }
+    if req.header("Origin")==.Some(endpoint.clone()) {
+        let _ = response.header(mut out,"Access-Control-Allow-Origin",endpoint)
+        let _ = response.header(mut out,"Access-Control-Expose-Headers","X-Tot-Instance")
+        if !endpoint.starts_with("https://") {
+            let _ = response.header(mut out,"Vary","Origin")
+        }
+    }
     let _ = response.header(mut out,"X-Accel-Buffering","no")
     let _ = response.header(mut out,"Connection","close")
     http.finish_headers(mut out,move response)
@@ -120,12 +130,23 @@ priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move public_ori
     fn check_head(req: http.Request) -> http.HeadVerdict { http.HeadVerdict.for_head(req.head) }
     fn handle(id: http.ConnId, mut req: http.Request, date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
         let mode = if req.method()==.Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+        let transport = transport_endpoint(req,endpoint,public_origin)
+        if transport=="" {
+            let reply = http.Response.status(403).with_header("Cache-Control","private, no-store")
+            http.write_response(mut tx,move reply,date,close,mode)
+            return .Respond
+        }
+        if req.method()==.Options {
+            let reply = cors_preflight(req,transport)
+            http.write_response(mut tx,move reply,date,close,mode)
+            return .Respond
+        }
         if req.method()==.Get && (req.route_id()==61 || (req.route_id()==27 && query_arg(req,"updates","")=="1")) {
             let start = tx.len()
             let error = try {
                 transaction(db,false,|mut host: Tx| -> Option<http.Response> {
                     transaction(execution,false,|mut work: Tx| -> Option<http.Response> {
-                        subscribe(host,work,req,id,transport_endpoint(req,endpoint,public_origin),instance,state,mut tx,date)?
+                        subscribe(host,work,req,id,transport,instance,state,mut tx,date)?
                     })?
                 })?
             } catch {
@@ -134,22 +155,30 @@ priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move public_ori
             }
             if error is .Some(reply) {
                 tx.truncate(start)
-                http.write_response(mut tx,move reply,date,close,mode)
+                let final_reply = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
+                http.write_response(mut tx,move final_reply,date,close,mode)
                 return .Respond
             }
             return .StartSse { config: http.SseConfig { heartbeat_ms: 15000, max_queue_bytes: 1048576 } }
         }
-        let cookie = ""
-        if public_origin!="" && browser_request(req) && req.route_id()!=6 &&
-           transport_endpoint(req,endpoint,public_origin)==public_origin {
-            let session: Option<str> = try browser_session(Tx { db },req,public_origin,instance,std.sys.Clock.wall().ns / 1000000)
-            cookie = session ?? ""
+        if http.unmatched_response(req).is_some() &&
+           (transport.starts_with("https://") || req.header("Authorization").is_some() || req.header("X-Tot-Instance").is_some()) {
+            let now = std.sys.Clock.wall().ns / 1000000
+            let rejected = try {
+                transaction(db,false,|mut host: Tx| -> http.Response {
+                    guard(host,req,transport,instance,now)? ?? http.Response.status(403)
+                })?
+            } catch {
+                DbError { .. } => http.Response.status(503),
+                std.json.Bad { .. } => http.Response.status(503)
+            }
+            let final_reply = finalize_response(db,req,move rejected,transport,instance,now)
+            http.write_response(mut tx,move final_reply,date,close,mode)
+            return .Respond
         }
         let reply = http.App.handle(mut req)
-        if cookie!="" && reply.status>=200 && reply.status<300 {
-            reply = reply.with_header("Set-Cookie",cookie)
-        }
-        http.write_response(mut tx,move reply,date,close,mode)
+        let final_reply = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
+        http.write_response(mut tx,move final_reply,date,close,mode)
         .Respond
     }
     fn on_stream_close(_id: http.ConnId, _reason: http.StreamCloseReason) { () }

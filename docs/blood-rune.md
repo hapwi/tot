@@ -87,6 +87,8 @@ The development listener stays on loopback. With an explicit `TOT_PUBLIC_ORIGIN`
 
 Run `python3 backend/blood/browser_fixture.py /absolute/path/to/tot-host` to exercise the HTTP handoff with disposable credentials. It covers malformed origins, forwarded headers, one-time exchange, read and control scopes, cookie renewal, expiry and a live stream closing on revocation. This simulates the proxy headers on loopback. It does not start a TLS proxy, connect a physical device or enable private networking in the desktop package.
 
+Run `python3 backend/blood/private_network_fixture.py /absolute/path/to/tot-host` for the offline HTTPS check. Two local TLS proxies use temporary certificates and separate host databases. Previously the host omitted the instance header on some paired routes and could renew a cookie on self-revocation. The test checks browser and native pairing, exact-origin preflight, instance headers, device permissions and cookie removal from rejected responses. Four streams ran across two hosts. Revoking access on the first closed its three streams while the second host remained accessible. The proxy reproduces the forwarding contract locally. The Go tailnet service and physical clients were not exercised.
+
 ### Local desktop package
 
 The local `--blood` build puts Rune and the Blood executable in the same desktop archive. It uses `out/blood-desktop/` for Cargo, staging, archives and artifact records. Release and snapshot builds retain their existing host. The local archive is for isolated tests only. Its native setup cannot migrate an existing installation.

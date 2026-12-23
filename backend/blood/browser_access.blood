@@ -24,12 +24,18 @@ fn public_authority(origin: str) -> str {
     host
 }
 
+priv fn valid_forwarded_for(value: str) -> bool {
+    if value=="" || value.len()>64 { return false }
+    let .Ok(_) = try std.sys.IpAddr.parse(value) else { return false }
+    true
+}
+
 fn transport_endpoint(req: http.Request, local: str, public_origin: str) -> str {
     let host = req.header("Host") ?? ""
     if "http://$host"==local && checked_headers(req,false) { return local.clone() }
     if public_origin=="" || "https://$host"!=public_origin || !checked_headers(req,true) ||
        req.header("X-Forwarded-Proto")!=.Some("https") || req.header("X-Forwarded-Host")!=.Some(host.clone()) ||
-       (req.header("X-Forwarded-For") ?? "")=="" { return "" }
+       !valid_forwarded_for(req.header("X-Forwarded-For") ?? "") { return "" }
     public_origin.clone()
 }
 
@@ -74,7 +80,7 @@ fn browser_session(tx: Tx, req: http.Request, endpoint: str, instance: str, now:
     if token=="" { return "" }
     let hash = digest(token)
     for record in devices(tx)? {
-        if record.hash==hash && active_device(record.device,endpoint,instance,now) {
+        if record.hash==hash && active_device(record.device,endpoint,instance,now) && record.device.scopes.contains("read") {
             return device_cookie(token,record.device.expires,now)
         }
     }
@@ -92,4 +98,94 @@ fn verified_origin(req: http.Request, endpoint: str) -> bool {
     if req.header("Origin") is .Some(origin) { return origin==endpoint }
     req.method()==.Get && endpoint.starts_with("https://") && browser_request(req) &&
         req.header("Sec-Fetch-Site")==.Some("same-origin")
+}
+
+priv fn allowed_cors_header(name: str) -> bool {
+    name=="authorization" || name=="content-type" || name=="x-tot-instance" ||
+        name=="x-tot-request" || name=="x-tot-file-name" || name=="x-tot-client"
+}
+
+fn cors_preflight(req: http.Request, endpoint: str) -> http.Response {
+    if endpoint=="" || req.header("Origin")!=.Some(endpoint.clone()) {
+        return denied(403,"Preflight rejected.")
+    }
+    let method = req.header("Access-Control-Request-Method") ?? ""
+    if method!="GET" && method!="POST" {
+        return denied(403,"Preflight rejected.")
+    }
+    if req.header("Access-Control-Request-Headers") is .Some(requested) {
+        for raw in std.text.split(requested,",") {
+            let key = std.text.lower(std.text.trim(raw))
+            if key!="" && !allowed_cors_header(key) {
+                return denied(403,"Preflight rejected.")
+            }
+        }
+    }
+    http.Response.empty(204)
+        .with_header("Access-Control-Allow-Origin",endpoint)
+        .with_header("Access-Control-Allow-Methods","GET, POST")
+        .with_header("Access-Control-Allow-Headers","Authorization, Content-Type, X-Tot-Instance, X-Tot-Request, X-Tot-File-Name, X-Tot-Client")
+        .with_header("Access-Control-Expose-Headers","X-Tot-Instance")
+        .with_header("Vary","Origin")
+        .with_header("Cache-Control","private, no-store")
+}
+
+priv fn strip_response_header(move r: http.Response, name: str) -> http.Response {
+    if r.headers=="" { return r }
+    let target = std.text.lower(name)
+    let kept = ""
+    for line in std.text.split(r.headers,"\r\n") {
+        if line=="" { continue }
+        let parts = std.text.splitn(line,":",2)
+        if parts.len()==2 && std.text.lower(parts[0])==target { continue }
+        kept.push(line)
+        kept.push("\r\n")
+    }
+    r.headers = kept
+    r
+}
+
+// Keep instance identity, session cookie renewal, and origin isolation uniform
+// across every HTTP route. Run after the handler so revoked sessions are never renewed.
+fn finalize_response(db: u64, req: http.Request, move reply: http.Response, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite } {
+    let remote = endpoint.starts_with("https://")
+    let route = req.route_id()
+    let rejected = reply.status==401 || reply.status==403
+    let ok = reply.status>=200 && reply.status<300
+    let expose_instance = instance!="" && route!=6 && route!=19 && route!=http.NO_ROUTE && (ok || reply.status==404)
+    if expose_instance {
+        reply = reply.with_header("X-Tot-Instance",instance)
+    } else {
+        reply = strip_response_header(move reply,"X-Tot-Instance")
+    }
+    if !ok || route==6 || route==19 {
+        reply = strip_response_header(move reply,"Set-Cookie")
+    } else if remote && browser_request(req) && reply.header("Set-Cookie").is_none() {
+        let session: Option<str> = try {
+            transaction(db,false,|mut host: Tx| -> str {
+                browser_session(host,req,endpoint,instance,now)?
+            })?
+        }
+        let cookie = session ?? ""
+        if cookie!="" {
+            reply = reply.with_header("Set-Cookie",cookie)
+        }
+    }
+    if remote {
+        if reply.header("Cache-Control").is_none() || reply.header("Cache-Control")==.Some("no-store") {
+            reply = reply.with_header("Cache-Control","private, no-store")
+        }
+        reply = reply.with_header("Vary","Origin, Authorization, Cookie")
+    }
+    if !rejected && route!=19 && endpoint!="" && req.header("Origin")==.Some(endpoint.clone()) {
+        reply = reply.with_header("Access-Control-Allow-Origin",endpoint)
+        if expose_instance {
+            reply = reply.with_header("Access-Control-Expose-Headers","X-Tot-Instance")
+        }
+        if !remote {
+            reply = reply.with_header("Vary","Origin")
+        }
+    }
+    reply
 }

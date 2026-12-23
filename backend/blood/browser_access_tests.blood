@@ -1,0 +1,143 @@
+namespace tot
+
+priv fn parse_raw_request(raw: str, route: u32) -> http.Request fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(raw)
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+    http.Request { head, route_id: route, body_span: span, rx: move rx }
+}
+
+test "private proxy authority, forwarded headers and CORS preflight isolate origins" {
+    assert public_authority("https://tot.fixture.ts.net")=="tot.fixture.ts.net"
+    assert public_authority("https://tot-a.fixture.ts.net:8443")=="tot-a.fixture.ts.net:8443"
+    for bad in ["","http://tot.fixture.ts.net","https://tot.fixture.ts.net/","https://tot.fixture.ts.net:443",
+                "https://tot.fixture.ts.net:0","https://tot.fixture.ts.net:08443","https://127.0.0.1:8443",
+                "https://tot.localhost:8443","https://TOT.fixture.ts.net","https://user@tot.fixture.ts.net",
+                "https://-bad.ts.net","https://bad-.ts.net","https://singlelabel"] {
+        assert public_authority(bad)==""
+    }
+
+    let local = "http://127.0.0.1:4317"
+    let public = "https://tot.fixture.ts.net:8443"
+    let ok_local = parse_raw_request("GET /api/machines HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n",5u32)?
+    assert transport_endpoint(ok_local,local,public)==local
+
+    let ok_v4 = parse_raw_request("GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\n\r\n",5u32)?
+    assert transport_endpoint(ok_v4,local,public)==public
+    assert transport_endpoint(ok_v4,local,"")==""
+
+    let ok_v6 = parse_raw_request("GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: fd7a:115c:a1e0::1\r\n\r\n",5u32)?
+    assert transport_endpoint(ok_v6,local,public)==public
+    for bad in ["bad","999.0.0.1","fd7a:::1","100.64.0.1:443"] {
+        let req = parse_raw_request("GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: $bad\r\n\r\n",5u32)?
+        assert transport_endpoint(req,local,public)==""
+    }
+
+    for bad_raw in [
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: other.ts.net\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: http\r\nX-Forwarded-For: 100.64.0.2\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1, 100.64.0.2\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\nTailscale-User-Login: spoof@example.com\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\nForwarded: for=127.0.0.1\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\nX-Forwarded-Port: 443\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\nSec-Fetch-Site: cross-site\r\n\r\n",
+        "GET /api/machines HTTP/1.1\r\nHost: 127.0.0.1:4317\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n"
+    ] {
+        let req = parse_raw_request(bad_raw,5u32)?
+        assert transport_endpoint(req,local,public)==""
+    }
+
+    let good_opt = parse_raw_request("OPTIONS /api/events HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\nOrigin: https://tot.fixture.ts.net:8443\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Headers: authorization, x-tot-instance\r\n\r\n",http.NO_ROUTE)?
+    assert transport_endpoint(good_opt,local,public)==public
+    let pre = cors_preflight(good_opt,public)
+    assert pre.status==204
+    assert pre.header("Access-Control-Allow-Origin")==.Some(public.clone())
+    assert pre.header("Access-Control-Expose-Headers")==.Some("X-Tot-Instance")
+    assert pre.header("Vary")==.Some("Origin")
+    assert pre.header("X-Tot-Instance").is_none()
+
+    let dup_opt = parse_raw_request("OPTIONS /api/events HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.2\r\nOrigin: https://tot.fixture.ts.net:8443\r\nAccess-Control-Request-Method: GET\r\nAccess-Control-Request-Method: POST\r\n\r\n",http.NO_ROUTE)?
+    assert transport_endpoint(dup_opt,local,public)==""
+
+    for bad_opt_raw in [
+        "OPTIONS /api/events HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nOrigin: https://evil.invalid\r\nAccess-Control-Request-Method: GET\r\n\r\n",
+        "OPTIONS /api/events HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nOrigin: https://tot.fixture.ts.net:8443\r\nAccess-Control-Request-Method: DELETE\r\n\r\n",
+        "OPTIONS /api/events HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nOrigin: https://tot.fixture.ts.net:8443\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-evil\r\n\r\n"
+    ] {
+        let req = parse_raw_request(bad_opt_raw,http.NO_ROUTE)?
+        assert cors_preflight(req,public).status==403
+    }
+}
+
+test "remote guard and response finalization enforce scopes, instance headers and revocation" {
+    provide { SQLite, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        let endpoint = "https://tot.fixture.ts.net:8443"
+        let instance = "instance-alpha"
+        let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let now = 1700000000000i64
+        let record = Credential {
+            device: Device {
+                device_id: "dev-1", invitation_id: .Some("inv-1"), instance_id: instance.clone(),
+                endpoint: endpoint.clone(), origin: endpoint.clone(), label: "Host",
+                device_label: "Browser", scopes: scopes(false), created: now - 1000,
+                expires: .None, revoked: .None
+            },
+            hash: digest(token)
+        }
+        let list: Vec<Credential> = Vec.new()
+        list.push(record)
+        save_setting(tx,"pairing:devices",std.json.encode(list))?
+
+        // Route 73 (/api/workbench/diff) is authorized for read devices.
+        let diff_bearer = parse_raw_request("GET /api/workbench/diff?projectId=p HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\nOrigin: https://tot.fixture.ts.net:8443\r\nAuthorization: Bearer $token\r\nX-Tot-Instance: $instance\r\n\r\n",73u32)?
+        assert guard(tx,diff_bearer,endpoint,instance,now)?.is_none()
+
+        // Bearer responses carry X-Tot-Instance without issuing a browser cookie.
+        let bearer_ok = finalize_response(db,diff_bearer,http.Response.json(200,Done { ok: true }),endpoint,instance,now)
+        assert bearer_ok.header("X-Tot-Instance")==.Some(instance.clone())
+        assert bearer_ok.header("Set-Cookie").is_none()
+        assert bearer_ok.header("Vary")==.Some("Origin, Authorization, Cookie")
+        assert bearer_ok.header("Access-Control-Allow-Origin")==.Some(endpoint.clone())
+
+        // Exchange responses expose X-Tot-Instance and preserve their minted cookie.
+        let exchange_req = parse_raw_request("POST /pairing/exchange HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\nOrigin: https://tot.fixture.ts.net:8443\r\nX-Tot-Instance: $instance\r\nContent-Type: application/json\r\n\r\n",9u32)?
+        let minted = device_cookie(token,.None,now)
+        let exchange_res = finalize_response(db,exchange_req,http.Response.json(201,Done { ok: true }).with_header("Set-Cookie",minted),endpoint,instance,now)
+        assert exchange_res.header("X-Tot-Instance")==.Some(instance.clone())
+        assert exchange_res.header("Set-Cookie")==.Some(minted)
+
+        // Rejected and unauthenticated routes never leak X-Tot-Instance or Set-Cookie.
+        let unauth = parse_raw_request("GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n",5u32)?
+        let leaked = http.Response.status(401).with_header("X-Tot-Instance",instance).with_header("Set-Cookie","tot-device=bad")
+        let cleaned = finalize_response(db,unauth,move leaked,endpoint,instance,now)
+        assert cleaned.header("X-Tot-Instance").is_none()
+        assert cleaned.header("Set-Cookie").is_none()
+
+        let access_req = parse_raw_request("GET /api/device-access HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\nCookie: tot-device=$token\r\n\r\n",6u32)?
+        let access_res = finalize_response(db,access_req,http.Response.json(200,Access { requires_pairing: true, paired: true }),endpoint,instance,now)
+        assert access_res.header("X-Tot-Instance").is_none()
+        assert access_res.header("Set-Cookie").is_none()
+
+        // Active browser cookie renews Set-Cookie, but self-revocation suppresses renewal.
+        let cookie_req = parse_raw_request("GET /api/machines HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\nCookie: tot-device=$token\r\nSec-Fetch-Site: same-origin\r\n\r\n",5u32)?
+        let renewed = finalize_response(db,cookie_req,http.Response.json(200,Done { ok: true }),endpoint,instance,now)
+        assert renewed.header("X-Tot-Instance")==.Some(instance.clone())
+        assert renewed.header("Set-Cookie").is_some()
+
+        // Non-GET/HEAD requests require matching Origin and X-Tot-Request even on unmatched routes.
+        let del_req = parse_raw_request("DELETE /api/machines/invite HTTP/1.1\r\nHost: tot.fixture.ts.net:8443\r\nX-Forwarded-Host: tot.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\nOrigin: https://tot.fixture.ts.net:8443\r\nCookie: tot-device=$token\r\n\r\n",http.NO_ROUTE)?
+        let .Some(del_rejected) = guard(tx,del_req,endpoint,instance,now)? else { assert false; return }
+        assert del_rejected.status==403
+
+        // Revoking the device prevents cookie renewal on the completed response.
+        let _ = revoke(tx,"dev-1",now)?
+        let after_revoke = finalize_response(db,cookie_req,http.Response.json(200,Done { ok: true }),endpoint,instance,now)
+        assert after_revoke.header("Set-Cookie").is_none()
+    }
+}

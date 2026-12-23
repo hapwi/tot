@@ -272,7 +272,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 })?
                 return saved.with_header("Cache-Control","private, no-store")
             }
-            let decision = transaction(db, false, |mut tx: Tx| -> Option<http.Response> {
+            let decision = transaction(db, req.route_id() == 10, |mut tx: Tx| -> Option<http.Response> {
                 guard(tx, req, endpoint, instance, now)?
             })?
             if decision is .Some(rejection) { return rejection.with_header("Cache-Control", "no-store") }
