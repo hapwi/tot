@@ -1,0 +1,33 @@
+namespace tot
+
+// Match resolveProjectScripts on the server's decoded settings. Iterate
+// override maps by exact key so project IDs cannot change a JSON path.
+fn resolve_terminal_scripts(tx: Tx, settings: str, project: str, scripts: str) -> str
+    needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH config AS (
+        SELECT coalesce(?1->'defaultProjectScripts','[]') AS defaults,
+            (SELECT value->'defaultProjectScripts' FROM json_each(?1,'$.projectSettingsOverrides')
+             WHERE key=?2 AND type='object') AS override,
+            (SELECT CASE type WHEN 'null' THEN 'null' WHEN 'array' THEN value ELSE 'false' END
+             FROM json_each(?1,'$.projectScriptOverrides') WHERE key=?2) AS legacy
+        ), resolved AS (
+        SELECT CASE WHEN override IS NOT NULL THEN override
+                    WHEN ?1->>'projectSettingsFolded'=1 OR legacy='null' THEN defaults
+                    WHEN legacy IS NOT NULL THEN legacy
+                    WHEN json_array_length(?3)>0 THEN ?3
+                    ELSE defaults END AS result FROM config)
+        SELECT result FROM resolved WHERE json_type(result)='array'"#,
+        [settings.clone(),project.clone(),scripts.clone()],"")?
+}
+
+fn terminal_scripts(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let rows = statement(tx,r#"SELECT p.project_id,p.scripts_json FROM orchestration_v2_projection_threads t
+        JOIN projection_projects p USING(project_id) WHERE t.thread_id=? AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'"#,
+        [thread.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    if !next_row(rows)? { return "" }
+    // The local execution database currently supplies project scripts only.
+    // Use the server schema defaults until it owns decoded server settings.
+    resolve_terminal_scripts(tx,"{}",column(rows,0)?,column(rows,1)?)?
+}

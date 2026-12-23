@@ -213,7 +213,7 @@ File reads currently require Linux procfs to verify open descriptors. All symlin
 
 ### Managed agent terminals
 
-The main Codex chat can run local foreground commands through `tot_terminal`. Starting, restarting and stopping require full access. The supervisor checks the originating turn and workspace again before launch. Four PTYs can run concurrently. The store retains up to 64 terminals and the last 12,000 UTF-16 units of cleaned output per terminal. Stop removes history and requests asynchronous process cleanup.
+The main Codex chat can run local foreground commands through `tot_terminal`. Starting, restarting and stopping require full access. The supervisor checks the originating turn and workspace again before launch. Four PTYs can run concurrently. The store retains up to 64 terminals and the last 12,000 UTF-16 units of cleaned output per terminal. Stop removes history and waits up to three seconds for the PTY supervisor to finish cleanup before acknowledging closure.
 
 | Observation | TypeScript AgentTerminals with simulated RPC | Compiled Blood host with a real Linux PTY |
 | --- | --- | --- |
@@ -221,9 +221,9 @@ The main Codex chat can run local foreground commands through `tot_terminal`. St
 | ANSI-colored output after cleaning | `streaming` | `streaming` |
 | Stop receipt | `{"closed":true}` | `{"closed":true}` |
 
-Run `python terminal_fixture.py /absolute/path/to/host` from `backend/blood`. The offline Codex peer exercised approval denial, exit code 7, duplicate calls and restart of a live child. The replacement checked that the prior PID was gone. A paired reader saw metadata but received 403 for output and stop. A controller stopped the process, after which the fixture confirmed PID removal and HTTP 404 on read. The live stream fixture checks permissions and revocation.
+Run `python terminal_fixture.py /absolute/path/to/host` from `backend/blood`. The offline Codex peer exercised approval denial, a saved script returning exit code 7, duplicate calls and restart of a live child. The replacement checked that the prior PID was gone. A paired reader saw metadata but received 403 for output and stop. Both chat and controller stops returned after PID removal. The controller then received HTTP 404 on read. A separate cancellation test checked the shell and a child in another process group. The live stream fixture checks permissions and revocation.
 
-This covers the local main chat. Project and worker launch permissions, script defaults and overrides, preview sharing, idle suspension, remote terminals and cleanup after a hard host crash still need work or verification. Boot marks interrupted jobs as errors without replaying commands.
+This covers the local main chat. The host uses projected scripts. Tests cover override precedence and folded defaults, but custom server settings still need to be connected. Project leads and workers remain below the full-access launch requirement. Preview sharing, idle suspension, remote terminals and cleanup after a hard host crash still need work or verification. Boot marks interrupted jobs as errors without replaying commands.
 
 ### Desktop windows
 

@@ -194,7 +194,9 @@ if access in {"terminal-denied", "terminal-run"}:
     if access == "terminal-denied":
         terminal(4, "start", False, name="Denied", command="exit 9")
     else:
-        args = {"name": "Test job", "command": "printf 'ready'; exit 7"}
+        assert terminal(13, "scripts")["scripts"] == [{"id": "status", "name": "Status"}]
+        terminal(14, "start", False, name="Conflict", command="exit 9", scriptId="status")
+        args = {"name": "Test job", "scriptId": "status"}
         receipt = terminal(5, "start", **args)
         assert receipt["status"] == "started"
         key = {k: receipt[k] for k in ("threadId", "terminalId")}
@@ -218,6 +220,14 @@ if access in {"terminal-denied", "terminal-run"}:
         old_pid = int(Path("terminal-pid").read_text())
         assert terminal(9, "restart", command=f"test ! -e /proc/{old_pid} || exit 10; " + command, **key)["status"] == "restarted"
         assert len(terminal(10, "list")) == 1
+        second = terminal(11, "start", name="Stop test", command="echo $$ > stop-pid; exec sleep 30")
+        deadline = time.monotonic() + 3
+        while not Path("stop-pid").exists() or not Path("stop-pid").read_text().strip():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        pid = int(Path("stop-pid").read_text())
+        assert terminal(12, "stop", terminalId=second["terminalId"]) == {"closed": True}
+        assert not Path(f"/proc/{pid}").exists()
         Path("terminal-ready").write_text(json.dumps(key))
 if scenario in {"decision-stop", "decision-restart"}:
     send(id=91, method="item/tool/requestUserInput", params={**params, "itemId": "q-stop",

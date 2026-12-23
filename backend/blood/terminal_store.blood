@@ -95,3 +95,13 @@ fn terminal_stop(tx: Tx, env: str, thread: str, id: str) -> bool needs { SQLite 
     first(tx,"DELETE FROM tot_terminals WHERE environment=? AND thread=? AND terminal=? RETURNING terminal",
         [env.clone(),thread.clone(),id.clone()],"")? != ""
 }
+
+// Wait after commit. The owning lane drops its lease only after PTY cleanup.
+fn terminal_closed(tx: Tx, id: str) -> bool needs { SQLite, std.sys.Clock } fails { DbError } {
+    let deadline = std.sys.Clock.now()+3_000_000_000
+    while std.sys.Clock.now()<deadline {
+        if scalar(tx,"SELECT 1 FROM tot_terminal_leases WHERE terminal=?",id,"")?=="" { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}

@@ -51,6 +51,11 @@ def check(origin, root):
         if mode == "approval-required":
             assert call("/api/terminals") == {"terminals": [], "canStop": True}
 
+            with sqlite3.connect(root / "tot-dev.execution.sqlite") as execution:
+                scripts = [{"id": "status", "name": "Status", "command": "printf 'ready'; exit 7"}]
+                assert execution.execute("UPDATE projection_projects SET scripts_json=? WHERE workspace_root=?",
+                                         [json.dumps(scripts), str(workspace)]).rowcount == 1
+
     key = json.loads((workspace / "terminal-ready").read_text())
     listing = call("/api/terminals", headers=reader)
     assert listing["canStop"] is False and len(listing["terminals"]) == 1
@@ -75,10 +80,7 @@ def check(origin, root):
     process = Path("/proc") / str(int((workspace / "terminal-pid").read_text()))
     assert process.exists()
     assert call(stop, key, controller) == {"closed": True}
-    deadline = time.monotonic() + 3
-    while process.exists():
-        assert time.monotonic() < deadline, "PTY child still running"
-        time.sleep(0.03)
+    assert not process.exists(), "PTY child still running after stop acknowledgement"
     assert call("/api/terminals?count=1") == {"runningCount": 0}
     call(read, headers=controller, expected=404)
     print("PTY lifecycle passed, count 0 -> 1 -> 0")

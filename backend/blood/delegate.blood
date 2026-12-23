@@ -212,6 +212,10 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
        !terminal_started(Tx { db },plan.run,attr(params,"callId"))? {
         result = "Cannot confirm terminal launch. Check the terminal list before retrying."
     }
+    if terminal && result.starts_with("{") && action=="stop" &&
+       !terminal_closed(Tx { db },attr(params.get("arguments") ?? std.json.Value.Null,"terminalId"))? {
+        result = "Terminal shutdown could not be confirmed."
+    }
     let ok = result.starts_with("{") || (terminal && result.starts_with("["))
     let text = if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
         else if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }

@@ -103,6 +103,12 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                         terminal_http(host,tx,req)?
                     })?
                 })?
+                if req.route_id()==78 && result.status==200 {
+                    let doc = std.json.Doc.parse_bytes(req.body_bytes())?
+                    if !terminal_closed(Tx { db: execution },field(doc.root(),"terminalId"))? {
+                        result = denied(503,"Terminal shutdown could not be confirmed.")
+                    }
+                }
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()>=67 && req.route_id()<=76 {

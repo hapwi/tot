@@ -83,16 +83,27 @@ priv fn run_terminal(tx: Tx, job: std.json.Value, env: TerminalEnv)
         env: .Clear([("HOME",env.home.clone()),("PATH",env.path.clone()),("SHELL",env.shell.clone()),
             ("TERM","xterm-256color"),("LANG","C.UTF-8")]) }
     let flag = if interactive { "-ic" } else { "-c" }
-    let child = pty.Pty.spawn(shell,[flag,command],options)?
-    defer { let _ = pty.Pty.kill_and_close(move child) }
-    terminal_update(tx,id,generation,"","running","")?
     let out = TerminalText { bytes: std.bytes.Bytes.new() }
+    let status = {
+        let child = pty.Pty.spawn(shell,[flag,command],options)?
+        // Close the entire session before publishing a terminal status or
+        // releasing this generation's lease, even on cancellation or error.
+        defer { let _ = pty.Pty.kill_and_close(move child) }
+        terminal_update(tx,id,generation,"","running","")?
+        watch_terminal(tx,id,generation,mut child,mut out)?
+    }
+    let code = if status is .Exited(value) { "$value" } else { "" }
+    terminal_update(tx,id,generation,terminal_tail(out.text),if status is .Unknown { "error" } else { "exited" },code)?
+}
+
+priv fn watch_terminal(tx: Tx, id: str, generation: str, mut child: pty.Pty, mut out: TerminalText) -> pty.ExitStatus
+    needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError, std.sys.IoError } {
     let poll = 0u64
     let changed = false
     while !std.tasks.scope_cancelled() {
         let now = std.sys.Clock.now()
         if now>=poll {
-            if !terminal_alive(tx,id,generation)? { return }
+            if !terminal_alive(tx,id,generation)? { return .Unknown }
             if changed {
                 terminal_update(tx,id,generation,terminal_tail(out.text),"running","")?
                 changed = false
@@ -105,14 +116,19 @@ priv fn run_terminal(tx: Tx, job: std.json.Value, env: TerminalEnv)
         }
         consume_terminal(mut out,count==0)
         if count>0 { changed = true; continue }
-        if child.try_wait() is .Some(status) {
-            let code = if status is .Exited(value) { "$value" } else { "" }
-            terminal_update(tx,id,generation,terminal_tail(out.text),if status is .Unknown { "error" } else { "exited" },code)?
-            return
-        }
+        if child.try_wait() is .Some(status) { return status }
         std.sys.Clock.sleep(std.time.millis(10))
     }
-    terminal_update(tx,id,generation,terminal_tail(out.text),"error","")?
+    .Unknown
+}
+
+priv fn run_terminal_claim(tx: Tx, job: std.json.Value, env: TerminalEnv)
+    needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError } {
+    let generation = attr(job,"generation")
+    try { run_terminal(tx,job,env)? } catch {
+        _ => terminal_update(tx,attr(job,"terminalId"),generation,"","error","")?
+    }
+    run_sql(tx,"DELETE FROM tot_terminal_leases WHERE generation=?",[generation])?
 }
 
 priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv)
@@ -131,10 +147,7 @@ priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv)
         let raw = terminal_claim(settings,db,environment,lane)?
         if raw=="" { std.sys.Clock.sleep(std.time.millis(150)); continue }
         let job = std.json.decode<std.json.Value>(raw)?
-        try { run_terminal(tx,job,env)? } catch {
-            _ => terminal_update(tx,attr(job,"terminalId"),attr(job,"generation"),"","error","")?
-        }
-        run_sql(tx,"DELETE FROM tot_terminal_leases WHERE generation=?",[attr(job,"generation")])?
+        run_terminal_claim(tx,job,env)?
     }
 }
 
