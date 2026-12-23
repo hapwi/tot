@@ -1,0 +1,83 @@
+namespace tot
+
+const EFFECT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (
+    effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    effect_type TEXT NOT NULL, payload_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed','cancelled')),
+    attempt_count INTEGER NOT NULL DEFAULT 0, available_at TEXT NOT NULL, lease_owner TEXT,
+    lease_expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT, last_error TEXT
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_claim_idx
+    ON orchestration_v2_effect_outbox(status,available_at,lease_expires_at,created_at);
+CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_command_idx ON orchestration_v2_effect_outbox(command_id,effect_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_thread_status_idx ON orchestration_v2_effect_outbox(thread_id,status,effect_type);
+"#
+
+@derive(std.Json)
+struct EffectClaim {
+    id: str, command: str, thread: str, request: std.json.Value, worker: str, attempt: i64, expires: str
+}
+
+fn enqueue_effect(tx: Tx, id: str, command: str, thread: str, request: str, now: str, available: str)
+    needs { SQLite } fails { DbError } {
+    if id == "" || command == "" || thread == "" { fail DbError { code: 20 } }
+    run_sql(tx,r#"INSERT INTO orchestration_v2_effect_outbox
+        (effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,created_at,updated_at)
+        VALUES(?1,?2,?3,?4->>'type',?4,'pending',0,?6,?5,?5) ON CONFLICT(effect_id) DO NOTHING"#,
+        [id.clone(),command.clone(),thread.clone(),request.clone(),now.clone(),available.clone()])?
+}
+
+// Only the oldest unfinished effect in a thread can run. Title generation
+// has its own queue. An expired lease alone never proves process loss.
+fn claim_effect(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_continuations: bool) -> Option<EffectClaim>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if worker == "" || kind == "" || lease_ms < 1 { fail DbError { code: 20 } }
+    transaction(db,true,|mut tx: Tx| -> Option<EffectClaim> {
+        let raw = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',
+            attempt_count=attempt_count+1,lease_owner=?1,
+            lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?2,printf('+%.3f seconds',?3/1000.0)),
+            updated_at=?2,last_error=NULL WHERE effect_id=(
+              SELECT c.effect_id FROM orchestration_v2_effect_outbox c
+              WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
+                AND (?5='false' OR c.effect_type!='provider-runtime.continue')
+                AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox a WHERE a.thread_id=c.thread_id
+                  AND (a.effect_type='thread-title.generate')=(c.effect_type='thread-title.generate')
+                  AND (a.status='running' OR (a.status='pending' AND a.rowid<c.rowid
+                    AND (?5='false' OR a.effect_type!='provider-runtime.continue'))))
+              ORDER BY c.available_at,c.created_at,c.effect_id LIMIT 1)
+            RETURNING json_object('id',effect_id,'command',command_id,'thread',thread_id,'request',json(payload_json),
+              'worker',lease_owner,'attempt',attempt_count,'expires',lease_expires_at)"#,
+            [worker.clone(),now.clone(),"$lease_ms",kind.clone(),"$skip_continuations"],"null")?
+        std.json.decode<Option<EffectClaim>>(raw)?
+    })?
+}
+
+// Include attempt_count so a late completion cannot finish a newer claim by the same worker.
+fn resolve_effect(tx: Tx, claim: EffectClaim, status: str, now: str, error: str, delay_ms: i64) -> bool
+    needs { SQLite } fails { DbError } {
+    if status != "succeeded" && status != "failed" && status != "pending" && status != "cancelled" {
+        fail DbError { code: 20 }
+    }
+    first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,lease_owner=NULL,lease_expires_at=NULL,
+        completed_at=CASE WHEN ?1!='pending' THEN ?2 END,updated_at=?2,
+        available_at=CASE WHEN ?1='pending' THEN strftime('%Y-%m-%dT%H:%M:%fZ',?2,printf('+%.3f seconds',max(0,?3/1000.0)))
+          ELSE available_at END,last_error=CASE WHEN ?1!='succeeded' THEN ?4 END
+        WHERE effect_id=?5 AND status='running' AND lease_owner=?6 AND attempt_count=?7 RETURNING effect_id"#,
+        [status.clone(),now.clone(),"$delay_ms",error.clone(),claim.id.clone(),claim.worker.clone(),"${claim.attempt}"],"")? == claim.id
+}
+
+// Caller must own the execution process and know that its predecessor exited.
+fn recover_effects(db: u64, now: str) needs { SQLite } fails { DbError } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='cancelled',lease_owner=NULL,lease_expires_at=NULL,
+            completed_at=?1,updated_at=?1,last_error='Cancelled because the server process ended before the effect completed.'
+            WHERE status IN ('pending','running') AND effect_type IN ('provider-turn.start','provider-turn.interrupt',
+                'provider-turn.steer','provider-turn.restart','runtime-request.respond')"#,[now.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='pending',lease_owner=NULL,lease_expires_at=NULL,
+            available_at=?1,updated_at=?1,last_error='Requeued after the previous server process ended.'
+            WHERE status='running' AND effect_type IN ('provider-runtime.continue','provider-session.detach',
+                'provider-thread.rollback','checkpoint.capture','terminal.cleanup','preview.cleanup','attachment.cleanup',
+                'thread-title.generate','delegated-tasks.stop')"#,[now.clone()])?
+    })?
+}

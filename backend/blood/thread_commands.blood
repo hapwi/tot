@@ -27,10 +27,10 @@ fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str,
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let metadata = std.json.object()
     metadata.push("providerInstanceId",.Str(provider.clone()))
-    if name.starts_with("run.") || name.starts_with("run-attempt.") || name == "node.updated" || name == "message.updated" {
+    if name.starts_with("run.") || name.starts_with("run-attempt.") || name == "node.updated" || name == "message.updated" || name == "turn-item.updated" || name == "checkpoint-scope.created" {
         let record = std.json.decode<std.json.Value>(data)?
         let run = if name == "run.created" || name == "run.updated" { attr(record,"id") } else { attr(record,"runId") }
-        let node = if name == "node.updated" { attr(record,"id") } else if name == "message.updated" { attr(record,"nodeId") } else { attr(record,"rootNodeId") }
+        let node = if name == "node.updated" { attr(record,"id") } else if name == "message.updated" || name == "turn-item.updated" || name == "checkpoint-scope.created" { attr(record,"nodeId") } else { attr(record,"rootNodeId") }
         if run != "" { metadata.push("runId",.Str(run)) }
         if node != "" { metadata.push("nodeId",.Str(node)) }
     }

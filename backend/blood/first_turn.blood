@@ -1,0 +1,94 @@
+namespace tot
+
+struct AdapterTarget { driver: str, instance: str, shared_session: bool }
+
+// First ordinary user turn on a new or explicitly imported thread. Provider
+// selection and authorization happen before the caller supplies the adapter.
+fn start_first_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(cmd,"threadId")
+    let key = attr(cmd,"commandId")
+    let message = attr(cmd,"messageId")
+    let mode = cmd.get("dispatchMode") ?? std.json.Value.Null
+    if attr(cmd,"type") != "message.dispatch" || attr(mode,"type") != "start_immediately" ||
+       thread == "" || key == "" || message == "" || !provider_slug(adapter.driver) || !provider_slug(adapter.instance) {
+        fail DbError { code: 20 }
+    }
+    transaction(db,true,|mut tx: Tx| -> Receipt {
+        if read_receipt(tx,key)? is .Some(old) {
+            if old.kind != "thread" || old.target != thread || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
+            return old
+        }
+        let cwd = first(tx,r#"SELECT coalesce(t.payload_json->>'worktreePath',p.workspace_root)
+            FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+            WHERE t.thread_id=?1 AND t.provider_instance_id=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+              AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1)
+              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?3)"#,
+            [thread.clone(),adapter.instance.clone(),message.clone()],"")?
+        if cwd == "" { fail DbError { code: 19 } }
+        let snapshot = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
+        if (try cmd.get("modelSelection")) is .Ok(selection) {
+            let model = snapshot.get("modelSelection") ?? std.json.Value.Null
+            if std.json.encode(selection) != std.json.encode(model) { fail DbError { code: 20 } }
+        }
+        for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
+            "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","notification","delegatedCompletion"] {
+            if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
+        }
+        let binding = bind_first_turn(tx,cmd,adapter,attr(snapshot,"activeProviderThreadId"),now)?
+        let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
+        let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
+        let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
+            accepted: now.clone(), sequence, status: "accepted", error: .None }
+        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+        receipt
+    })?
+}
+
+fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: str, now: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(cmd,"threadId")
+    let encoded = provider_component(thread)
+    let suffix = if adapter.shared_session { "shared" } else { "thread:$encoded:${std.Uuid.v4()?.text()}" }
+    let session = "provider-session:provider-instance:${adapter.instance}:$suffix"
+    let data = ""
+    if active == "" {
+        let native = "pending:run:thread:$encoded:ordinal:1"
+        let id = "provider-thread:provider:${adapter.driver}:native-thread:${provider_component(native)}"
+        data = first(tx,r#"SELECT json_object('id',?1,'driver',?2,'providerInstanceId',?3,'providerSessionId',?4,
+            'appThreadId',?5,'ownerNodeId',NULL,'nativeThreadRef',NULL,'nativeConversationHeadRef',NULL,
+            'status','not_loaded','firstRunOrdinal',1,'lastRunOrdinal',1,'handoffIds',json_array(),
+            'forkedFrom',NULL,'createdAt',?6,'updatedAt',?6)"#,
+            [id,adapter.driver.clone(),adapter.instance.clone(),session,thread.clone(),now.clone()],"")?
+    } else {
+        data = first(tx,r#"SELECT json_set(payload_json,'$.providerSessionId',coalesce(provider_session_id,?1),
+            '$.lastRunOrdinal',1,'$.updatedAt',?2) FROM orchestration_v2_projection_provider_threads
+            WHERE provider_thread_id=?3 AND thread_id=?4 AND provider_instance_id=?5 AND driver=?6 AND owner_node_id IS NULL"#,
+            [session,now.clone(),active.clone(),thread.clone(),adapter.instance.clone(),adapter.driver.clone()],"")?
+        if data == "" { fail DbError { code: 19 } }
+    }
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",data,adapter.instance,adapter.driver,now)?
+    attr(std.json.decode<std.json.Value>(data)?,"id")
+}
+
+fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let key = attr(cmd,"commandId")
+    let thread = attr(cmd,"threadId")
+    let item = "turn-item:message:${provider_component(attr(cmd,"messageId"))}"
+    let position = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        SELECT ?1,?2,coalesce(max(ordinal),1000000)+1 FROM orchestration_v2_turn_item_positions
+        WHERE thread_id=?1 AND ordinal BETWEEN 1000000 AND 1999999
+        HAVING coalesce(max(ordinal),1000000)<1999999 RETURNING ordinal"#,[thread.clone(),item.clone()],"")?
+    if position == "" { fail DbError { code: 19 } }
+    let turn = first(tx,r#"SELECT json_set(json_remove(?1,'$.role','$.streaming','$.createdAt'),
+        '$.id',?2,'$.messageId',?1->>'id','$.providerThreadId',?3,'$.providerTurnId',NULL,'$.nativeItemRef',NULL,
+        '$.parentItemId',NULL,'$.ordinal',CAST(?4 AS INTEGER),'$.status','completed','$.title',NULL,
+        '$.startedAt',?5,'$.completedAt',?5,'$.type','user_message','$.inputIntent','turn_start')"#,
+        [body.clone(),item,binding.clone(),position,now.clone()],"")?
+    let sequence = emit_thread(tx,cmd,"turn-item.updated",turn,provider,"",now)?
+    let request = scalar(tx,"SELECT json_object('type','provider-turn.start','runId',?)",run,"")?
+    enqueue_effect(tx,"effect:$key:provider-turn.start:$run",key,thread,request,now,now)?
+    sequence
+}

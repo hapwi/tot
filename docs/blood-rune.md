@@ -25,6 +25,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Execution storage | Orchestrator V2 application log | Event and receipt storage connected to project registration |
 | Project commands | ProjectService and ProjectStore | Create, edit and soft delete in SQLite. Five accepted events reproduced two rows with one active workspace after replay. |
 | Thread records | Orchestrator V2 thread and provider tables | Internal creation, native binding, visits and interaction mode. Seven events across a project and two threads survived replay and a duplicate create. |
+| First turn | OrchestratorMessageDispatch and EffectOutbox | Seven events and one pending provider start. A failed outbox insert left zero command events. A retry after reopening created no duplicate start. |
 | Queued follow-up | OrchestratorMessageDispatch and indexed projections | Four events for one held follow-up after rollback and retry. Replay restored the run, attempt, root node and message. |
 | Workspace registration | Project add and create-workspace | Canonical paths, private directories, deterministic IDs and context seeds. Two registrations produced two events after alias and restart retries. |
 | POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
@@ -36,20 +37,25 @@ Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and 
 
 ```sh
 cd backend/blood
-blood build -o ./tot
+blood build --release -o ./tot
 node compare.mjs ./tot
 blood test --release -k "event store"
 blood test --release -k "project dispatch"
 blood test --release -k "thread dispatch"
+blood test --release -k "first turn"
 ```
 
 The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, opens a full database backup from a fresh TypeScript store, restarts the process, and compares the final stored JSON including deletion history. It also checks local pairing, revocation, memory views, redaction, profile corrections and export. It exercises recovery with synthetic keys, checks pins against SQLite and compares project-scoped conversation searches with the original host. It does not launch the desktop or measure performance.
 
-The native event test uses an in-memory database. The project test reopens a temporary database, retries accepted and rejected commands, forces a projection failure and verifies rollback, then rebuilds the projection. The host dispatches creation. Editing and deletion still need service integration, including child-thread deletion. Blood 0.0.19's default test link failed on a thread-local arena symbol on Linux. Release mode passed. The development host uses tot-dev.execution.sqlite and tot-dev.execution for project state. A new host initializes a local environment. Registration refuses mismatched restored environments. Repository enrichment, discovery notifications and thread execution remain outstanding.
+The native event test uses an in-memory database. The project test reopens a temporary database, retries accepted and rejected commands, forces a projection failure and verifies rollback, then rebuilds the projection. The host dispatches creation. Editing and deletion still need service integration, including child-thread deletion. Blood 0.0.19's default test link failed on a thread-local arena symbol on Linux. Release mode passed. On Linux x86-64 the same issue affected the upstream hello example. Both test and run passed with BLOOD_QUERY_V2_COLD=1. The development host uses tot-dev.execution.sqlite and tot-dev.execution for project state. A new host initializes a local environment. Registration refuses mismatched restored environments. Repository enrichment, discovery notifications and thread execution remain outstanding.
 
 For manual development, run the binary from a disposable directory. It prints the local origin (set TOT_BLOOD_PORT for a stable loopback port), creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. Local processes are trusted. Bearer grants are scoped to the exact loopback endpoint and instance. Invitations expire after five minutes or at shutdown. Remote origins and forwarding headers are refused. Do not expose it remotely or use a live database. Recovery is disabled without a development-only tot-dev.gateway.key in the working directory. The harness creates that file in its temporary directory. Recovery currently requires an exact stored binding, refuses legacy unbound owners and keeps manual holds in force even for bounded changes.
 
-The thread check uses synthetic native IDs and no provider connection. It exercises atomic rollback when the same provider thread is claimed twice, timestamp ordering and a per-thread replay. The dispatcher is internal. It still needs the chat launch path, rejected-command receipts, first-turn dispatch, queue policy, provider effects and broader replay support. The queue check uses a synthetic running turn with an existing provider thread. The persistence step expects a selected provider and handles the case without a checkpoint scope or steering. Unsupported event types abort the replay transaction.
+The thread check uses synthetic native IDs and no provider connection. It exercises atomic rollback when the same provider thread is claimed twice, timestamp ordering and a per-thread replay. The dispatcher is internal. It still needs the chat launch path, rejected-command receipts, queue policy, provider execution and broader replay support. The queue check uses a synthetic running turn with an existing provider thread. The persistence step expects a selected provider and handles the case without a checkpoint scope or steering. Unsupported event types abort the replay transaction.
+
+The first-turn check selects an adapter explicitly and uses a new thread. The internal transaction handles a direct start with an unchanged model. It records a checkpoint scope, without capturing a Git baseline. The test claims the start locally, simulates loss of the owning process and explicitly invokes recovery. The unfinished start and interrupt were cancelled. A checkpoint claim was requeued. Host startup still needs exclusive process ownership and run reconciliation before invoking this recovery. No live model requests were made.
+
+Blood 0.0.19 lint currently reports unwired dispatch and recovery functions, catch-all error handling and a redundant clone. The release build and focused tests can pass while these warnings remain.
 
 ## Remaining migration
 
