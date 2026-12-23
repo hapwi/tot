@@ -109,18 +109,37 @@ priv fn release_manifest(path: str) -> Option<str> needs { std.sys.Fs } {
     .Some(std.json.encode(std.json.ObjectBuilder.finish(move host)))
 }
 
-fn identity(tx: Tx, req: http.Request, release: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
-    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
-    if http.Form.get_cloned(query, "identity") != .Some("1") { return http.Response.status(501) }
+fn identity(tx: Tx, req: http.Request, release: str, endpoint: str, hostname: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let compact = query_arg(req,"identity","")=="1"
     let chat = stored_json(tx, "chat-t3-runtime")?
     let previous = stored_json(tx, "tot-project-import-source")?
-    let connection = if release==DEV_HOST { std.json.Value.Null } else { stored_json(tx,"connection")? }
+    let connection = if compact && release==DEV_HOST { std.json.Value.Null } else { stored_json(tx,"connection")? }
     let result = std.json.object()
     result.push("instanceId", stored_json(tx, "pairing:instanceId")?)
     result.push("chatEnvironmentId", chat.get("environmentId") ?? std.json.Value.Null)
     result.push("workerEnvironmentId", connection.get("environmentId") ?? std.json.Value.Null)
     result.push("previousWorkerEnvironmentId", previous.get("environmentId") ?? std.json.Value.Null)
     result.push("projectExecution", if attr(connection,"owner")=="tot" { std.json.Value.Str { value: "tot" } } else { std.json.Value.Null })
-    result.push("host", std.json.decode<std.json.Value>(release)?)
+    if compact {
+        result.push("host", std.json.decode<std.json.Value>(release)?)
+    } else {
+        // Only the typed public device fields may cross this boundary.
+        let public: Vec<Device> = Vec.new()
+        for record in devices(tx)? { public.push(record.device.clone()) }
+        result.push("devices",std.json.decode<std.json.Value>(std.json.encode(public))?)
+        let current = chat_device(tx,req)?
+        let control = true
+        if current!="" {
+            let auth = req.header("Authorization") ?? ""
+            control = terminal_control(tx,digest(std.text.strip_prefix(auth,"Bearer ") ?? ""))?
+        }
+        let platform = if std.os.target() is .Linux { "linux" } else { "darwin" }
+        let details = first(tx,r#"SELECT json_set(?1,'$.name',?2,'$.platform',?3,'$.endpoint',?4,
+            '$.networkManaged',json('false'),'$.builtinNetwork',NULL,'$.network',NULL,
+            '$.execution','host','$.canManageHost',json(?5),'$.canManageDevices',json(?5),
+            '$.currentDeviceId',nullif(?6,''))"#,
+            [release.clone(),hostname.clone(),platform,endpoint.clone(),std.json.encode(control),current],"")?
+        result.push("host",std.json.decode<std.json.Value>(details)?)
+    }
     http.Response.json(200, std.json.ObjectBuilder.finish(move result))
 }

@@ -3,13 +3,17 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move release: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move release: str, move hostname: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
         b.add(.Get, "/api/instruction-history", 3u32)?
         b.add(.Get, "/api/host-update-boundary", 4u32)?
         b.add(.Get, "/api/machines", 5u32)?
+        b.add(.Get, "/api/environments", 80u32)?
+        b.add(.Get, "/api/host-links", 81u32)?
+        b.add(.Post, "/api/environments/local", 82u32)?
+        b.add(.Post, "/api/environments/enable", 83u32)?
         b.add(.Get, "/api/device-access", 6u32)?
         b.add(.Post, "/api/machines/invite", 7u32)?
         b.add(.Post, "/api/machines/revoke", 8u32)?
@@ -96,6 +100,16 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id()==5 || (req.route_id()>=80 && req.route_id()<=83) {
+                let result = transaction(db,req.method()==.Post,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.route_id()==82 || req.route_id()==83 { return environment_toggle(host,req)? }
+                    if req.route_id()==80 { return environments_view(host,release,now)? }
+                    if req.route_id()==81 { return host_links_view(host,endpoint,now)? }
+                    identity(host,req,release,endpoint,hostname)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if req.route_id()==77 || req.route_id()==78 {
                 let result = transaction(db,false,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
@@ -259,7 +273,6 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 1u32 | 2u32 => stash(db, req)?,
                 3u32 => transaction(db, false, |mut tx: Tx| -> http.Response { history(tx)? })?,
                 4u32 => transaction(db, false, |mut tx: Tx| -> http.Response { boundary(tx)? })?,
-                5u32 => transaction(db, false, |mut tx: Tx| -> http.Response { identity(tx, req, release)? })?,
                 6u32 => http.Response.json(200, Access { requires_pairing: false, paired: false }),
                 7u32 | 8u32 | 9u32 => transaction(db, true, |mut tx: Tx| -> http.Response {
                     manage(tx, req, endpoint, instance, now)?
@@ -364,7 +377,7 @@ pub fn main() -> u8 {
                 })?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release) } {
+                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release, std.sys.Env.hostname() ?? "Tot") } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
                         serve_live(listener,options,db,execution,port,instance,leased,controlled)?

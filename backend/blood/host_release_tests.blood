@@ -45,10 +45,10 @@ test "host release identity keeps the development default and reports the instal
         let head = http.parse_head(rx.view_of(),rx.len())?
         let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
         let req = http.Request { head, route_id: 5u32, body_span: span, rx: move rx }
-        let .Text(dev) = identity(tx,req,DEV_HOST)?.body else { assert false; return }
+        let .Text(dev) = identity(tx,req,DEV_HOST,"","")?.body else { assert false; return }
         assert scalar(tx,"SELECT ?->'host'",dev,"")?==DEV_HOST
         let host = r#"{"version":"2.30.1","sourceCommit":"0123456789abcdef0123456789abcdef01234567"}"#
-        let .Text(json) = identity(tx,req,host)?.body else { assert false; return }
+        let .Text(json) = identity(tx,req,host,"","")?.body else { assert false; return }
         assert !json.contains("private")
         assert scalar(tx,r#"SELECT ?1->'host' WHERE ?1->>'instanceId'='instance' AND ?1->>'projectExecution'='tot'
             AND ?1->>'chatEnvironmentId'='local' AND ?1->>'workerEnvironmentId'='local'"#,json,"")?==host

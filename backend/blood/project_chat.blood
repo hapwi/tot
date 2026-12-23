@@ -122,6 +122,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
         if thread == "" || (target != "" && target != thread) { return denied(409,"This request belongs to another conversation.") }
         return project_receipt(host,tx,send,thread,true)?
     }
+    if !local_work_enabled(host)? { return denied(409,"Local work is turned off. Enable it in Host & devices.") }
     if marked(host,"project-bot-input:$source")? ||
        scalar(host,"SELECT 1 WHERE json(?) NOT IN ('null','[]')",setting(host,"act-as-pending:$bot","null")?,"")? == "1" {
         return denied(409,"Recover the pending project delivery first.")

@@ -675,6 +675,10 @@ test "compiled worker pauses and resumes once through native control" {
                 assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id='pause' AND status!='queued'",[],"")? == "1"
                 assert !marked(local,"resume-run:$run")?
                 run_sql(tx,"DROP TRIGGER reject_resume",[])?
+                assert post_fixture(origin,"environments/local",r#"{"enabled":false}"#,"","")?.ends_with("200")
+                assert control_fixture(origin,resume)?.ends_with("409")
+                assert !marked(local,"resume-run:$run")?
+                assert post_fixture(origin,"environments/local",r#"{"enabled":true}"#,"","")?.ends_with("200")
                 let response = control_fixture(origin,resume)?
                 assert response.ends_with("200") && response.contains(next) && response.contains("tot-user-resume:")
                 assert control_fixture(origin,resume)? == response
@@ -811,9 +815,20 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert !marked(local,"project-bot-input:$source")?
             assert !marked(local,"work-client:$source")?
             run_sql(tx,"DROP TRIGGER reject_chat",[])?
+            let disable = r#"{"enabled":false}"#
+            let enable = r#"{"enabled":true}"#
+            assert post_fixture(origin,"environments/local",disable,instance,token)?.ends_with("403")
+            assert post_fixture(origin,"environments/local",disable,"","")?.ends_with("200")
+            assert post_fixture(origin,path,body,"","")?.ends_with("409")
+            assert first(tx,"SELECT count(*) FROM tot_project_chat",[],"")?=="0"
+            assert post_fixture(origin,"environments/local",enable,"","")?.ends_with("200")
             let inline = scalar(local,r#"SELECT json_set(json_remove(?,'$.clientBrowser'),'$.chatWindow',
                 json_object('windowKey','22222222-2222-2222-2222-222222222222','visible',json('true')))"#,body,"")?
             let response = post_fixture(origin,path,inline,"","")?
+            assert post_fixture(origin,"environments/local",disable,"","")?.ends_with("200")
+            assert post_fixture(origin,path,inline,"","")?.ends_with("200")
+            assert first(tx,"SELECT count(*) FROM tot_project_chat",[],"")?=="1"
+            assert post_fixture(origin,"environments/local",enable,"","")?.ends_with("200")
             let sender = window_for(local,source,window_now(local)?)?
             assert sender!=""
             assert response.ends_with("200") && response.contains(r#""delivered":true"#)

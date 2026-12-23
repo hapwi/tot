@@ -66,6 +66,20 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
 | Remaining routes and execution | Existing host and bundled server | Unimplemented |
 
+### Host and devices
+
+Rune reads three views together. Previously the complete machine request returned 501 and the other two routes were absent. The Blood host now serves all three on loopback.
+
+| Request | Checked behavior |
+| --- | --- |
+| `GET /api/machines` | The instance header, host release, current device, permissions and public device records match the selected host. Token hashes stay private. The smaller `?identity=1` response remains separate. |
+| `GET /api/environments` | Reports the native worker, saved remote slots, project and assignment counts, pending authorization expiry and historical registrations. Reading the registry does not contact remote machines. |
+| `GET /api/host-links` | Computes grant and origin availability from stored links. Omits credentials, device IDs and raw scopes. |
+
+The local owner and full-control devices can change launch eligibility through `POST /api/environments/local` and `POST /api/environments/enable`. Disabling local work blocks fresh project messages, delegations and resumes. Accepted requests retain their receipts. Historical slots cannot be enabled for new assignments. A remote flag does not transfer existing runs or select a different execution server.
+
+Run `python3 backend/blood/host_connections_fixture.py /absolute/path/to/tot-host` with a compiled host for the disposable pairing and retained-work checks. The fixture tests wrong-instance and revoked grants. Private networking, browser pairing, remote stream refresh and host-link connection or removal still need implementation. No remote availability probe runs in these views.
+
 ### Local desktop package
 
 The local `--blood` build puts Rune and the Blood executable in the same desktop archive. It uses `out/blood-desktop/` for Cargo, staging, archives and artifact records. Release and snapshot builds retain their existing host. The local archive is for isolated tests only. Its native setup cannot migrate an existing installation.

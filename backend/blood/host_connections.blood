@@ -1,0 +1,107 @@
+namespace tot
+
+// Host links contain bearer credentials. Project only the public fields and
+// compute capability from all required scopes, independent of their order.
+fn host_links_view(host: Tx, origin: str, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(host,r#"SELECT json_object('origin',?1,'hosts',json_group_array(json_object(
+        'id',h.value->>'id','label',h.value->>'label','endpoint',h.value->>'endpoint',
+        'environmentId',h.value->>'environmentId','instanceId',h.value->>'instanceId',
+        'expiresAt',h.value->>'expiresAt',
+        'available',json(CASE WHEN h.value->>'origin'=?1 AND (json_type(h.value,'$.expiresAt')='null'
+            OR (json_type(h.value,'$.expiresAt')='integer' AND h.value->>'expiresAt'>CAST(?2 AS INTEGER)))
+            THEN 'true' ELSE 'false' END),
+        'control',json(CASE WHEN EXISTS(SELECT value FROM json_each(?3)
+            EXCEPT SELECT value FROM json_each(h.value,'$.scopes')) THEN 'false' ELSE 'true' END))))
+        FROM settings s,json_each(s.value) h WHERE s.key='tot-host-links'"#,
+        [origin.clone(),"$now",std.json.encode(scopes(true))],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+}
+
+// Retained remote registrations keep their exact slots and environment IDs.
+// This read never connects, refreshes a token, or moves work to a local slot.
+fn environments_view(host: Tx, release: str, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let registry = setting(host,"environment-registry",r#"{"version":1,"remotes":[]}"#)?
+    let local = connected_environment(host)?
+    let raw = first(host,r#"WITH
+      slots AS (
+        SELECT e.key AS ordinal, e.value->>'slot' AS slot, e.value AS record
+        FROM json_each(?1,'$.remotes') e
+      ), entries AS (
+        SELECT -1 AS ordinal,'primary' AS slot,?2!='' AS owned,
+          CASE WHEN ?2!='' THEN coalesce(?1->>'localEnabled',1) ELSE 1 END AS enabled,
+          coalesce(?3->>'label',CASE WHEN ?2!='' THEN 'Tot' ELSE 'T3 Code' END) AS label,
+          ?3->>'endpoint' AS endpoint,?3 AS conn,?4 AS catalog,0 AS historical
+          WHERE ?3->>'environmentId' IS NOT NULL
+        UNION ALL
+        SELECT s.ordinal,s.slot,0,s.record->>'enabled',s.record->>'label',
+          coalesce(c.value->>'endpoint',s.record->>'endpoint'),c.value,d.value,
+          s.record->>'historical'=1 OR s.record->>'label'='Previous T3 work'
+          FROM slots s LEFT JOIN settings c ON c.key='connection:'||s.slot
+          LEFT JOIN settings d ON d.key='discovery:'||s.slot
+      ), counts AS (
+        SELECT coalesce(a.value->>'$',e.value->>'$') AS environment, count(*) AS n
+        FROM work w LEFT JOIN settings e ON e.key='work-environment:'||w.id
+          LEFT JOIN settings a ON a.key='work-worker-environment:'||w.id GROUP BY 1
+      ), rows AS (
+        SELECT entries.*,conn->>'environmentId' AS env,
+          owned OR conn->>'expiresAt'>CAST(?5 AS INTEGER) AS authorized
+          FROM entries ORDER BY ordinal
+      )
+      SELECT json_object('host',json_object('chatEnvironmentId',?6->>'environmentId'),
+        'projectExecution',CASE WHEN ?2!='' THEN 'tot' END,
+        'local',json(CASE WHEN ?2!='' THEN json_object('enabled',json(CASE WHEN coalesce(?1->>'localEnabled',1)
+          THEN 'true' ELSE 'false' END),'environmentId',?2,'connected',json('true')) END),
+        'environments',json((SELECT json_group_array(json_patch(json_object(
+          'key',slot,'kind',CASE WHEN owned THEN 'local' ELSE 'remote' END,'label',label,
+          'endpoint',endpoint,'environmentId',env,'version',coalesce(conn->>'version',CASE WHEN owned THEN ?7->>'version' END),
+          'connected',json(CASE WHEN env IS NOT NULL THEN 'true' ELSE 'false' END),
+          'authorized',json(CASE WHEN authorized THEN 'true' ELSE 'false' END),
+          'expiresAt',conn->>'expiresAt','enabled',json(CASE WHEN enabled THEN 'true' ELSE 'false' END),
+          'projectCount',coalesce(json_array_length(catalog,'$.projects'),0),'workCount',coalesce(n,0),
+          'unavailable',CASE WHEN env IS NULL THEN 'Not connected yet.'
+             WHEN coalesce(authorized,0)=0 THEN 'Approval expired. Reconnect to start new work here.'
+             WHEN catalog IS NULL THEN 'Project list not loaded yet.' WHEN NOT enabled THEN 'Off for new work.' END),
+          CASE WHEN historical THEN '{"historical":true}' ELSE '{}' END))
+          FROM rows LEFT JOIN counts ON environment=env)),
+        'pending',json((SELECT json_group_array(json_object('slot',slot,'label',record->>'label',
+          'endpoint',record->>'endpoint','expired',json(CASE WHEN CAST(?5 AS INTEGER)-(p.value->>'createdAt')>600000
+          THEN 'true' ELSE 'false' END))) FROM slots JOIN settings p ON p.key='pendingAuth:'||slot)))"#,
+        [registry,local,setting(host,"connection","null")?,setting(host,"discovery","null")?,"$now",
+         setting(host,"chat-t3-runtime","null")?,release.clone()],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+}
+
+fn local_work_enabled(host: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let registry = stored_json(host,"environment-registry")?
+    (registry.get("localEnabled") ?? std.json.Value.Null).as_bool()!=.Some(false)
+}
+
+// Changing launch eligibility must never rewrite accepted assignments or
+// authorize routing an owned project to a retained T3 connection.
+fn environment_toggle(host: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.body_bytes().len>8192 { return denied(413,"Environment settings are too large.") }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    let .Some(flag) = input.get("enabled") else { return denied(400,"Choose on or off.") }
+    let .Some(enabled) = flag.to_value().as_bool() else { return denied(400,"Choose on or off.") }
+    let registry = setting(host,"environment-registry",r#"{"version":1,"remotes":[]}"#)?
+    if scalar(host,"SELECT 1 WHERE ?1->>'version'=1 AND json_type(?1,'$.remotes')='array'",registry,"")? != "1" {
+        return denied(409,"The saved environment registry could not be verified.")
+    }
+    let path = "$.localEnabled"
+    if req.route_id()==82 {
+        if connected_environment(host)?=="" { return denied(409,"No local project host is connected.") }
+    } else {
+        let slot = field(input,"slot")
+        if slot=="" { return denied(400,"slot is required.") }
+        path = first(host,r#"SELECT CASE WHEN count(*)!=1 THEN ''
+            WHEN ?3='true' AND (value->>'historical'=1 OR value->>'label'='Previous T3 work') THEN 'historical'
+            ELSE '$.remotes['||key||'].enabled' END
+            FROM json_each(?1,'$.remotes') WHERE value->>'slot'=?2"#,[registry.clone(),slot,std.json.encode(enabled)],"")?
+        if path=="" { return denied(404,"That worker environment is no longer registered.") }
+        if path=="historical" { return denied(409,"Previous T3 work is read-only for new assignments.") }
+    }
+    let next = first(host,"SELECT json_set(?,?,json(?))",[registry,path,std.json.encode(enabled)],"")?
+    save_setting(host,"environment-registry",next)?
+    http.Response.json(200,Done { ok: true })
+}

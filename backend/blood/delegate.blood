@@ -92,6 +92,7 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         if scalar(tx,"SELECT ?->>'hash'",previous,"")? != identity { return "" }
         return scalar(tx,"SELECT ?->'binding'",previous,"")?
     }
+    if !local_work_enabled(host)? { return "" }
     let model = worker_selection(host,env,project,scalar(tx,"SELECT coalesce(?->'target','')",std.json.encode(args),"")?,original)?
     if model == "" { return "" }
     let now = worker_now(tx)?
@@ -223,6 +224,7 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
                 let _ = active_codex_run(tx,plan,started)?
                 if std.json.encode(params.get("arguments") ?? std.json.Value.Null)!="{}" ||
                    main_tool_request(host,tx,plan)?=="" { return "" }
+                if !local_work_enabled(host)? { return r#"{"projects":[]}"# }
                 return scalar(tx,"SELECT json_object('projects',json(?))",main_projects(host,tx)?,"")?
             }
             let binding = delegate_project(host,tx,plan,started,params,checkout)?

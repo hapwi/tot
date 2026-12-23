@@ -99,6 +99,7 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
         record_resume(host,tx,target,record,owner,existing,now)?
         return http.Response.json(200,std.json.decode<std.json.Value>(existing)?)
     }
+    if !local_work_enabled(host)? { return denied(409,"Local work is turned off. Enable it in Host & devices.") }
     let stop = stored_json(host,"stopped-run:$source")?
     if source != target.latest || attr(stop,"threadId") != thread || attr(stop,"stopMode") != "pause" ||
        attr(stop,"retiredEnvironmentId") != "" || !worker_continuation_allowed(host,owner)? {

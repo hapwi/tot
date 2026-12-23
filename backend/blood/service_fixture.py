@@ -82,6 +82,13 @@ with tempfile.TemporaryDirectory(prefix="tot-native-") as folder:
         assert info["host"] == {key: release[key] for key in ("version", "sourceCommit")}
         assert info["instanceId"] and info["projectExecution"] == "tot"
         assert info["chatEnvironmentId"] and info["workerEnvironmentId"] == info["chatEnvironmentId"]
+        machines = call("machines")
+        assert machines["instanceId"] == info["instanceId"] and machines["devices"] == []
+        assert all(machines["host"][k] == info["host"][k] for k in ("version", "sourceCommit"))
+        environments = call("environments")
+        assert environments["local"]["environmentId"] == info["workerEnvironmentId"]
+        assert environments["environments"][0]["version"] == release["version"]
+        assert call("host-links") == {"origin": machines["host"]["endpoint"], "hosts": []}
         assert data.stat().st_mode & 0o077 == 0
         with launch(data, reject=True):
             assert call("machines?identity=1") == info
