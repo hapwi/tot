@@ -1759,6 +1759,9 @@ fn work_area_divider_follows_the_panel_in_both_directions() {
     let closing = x(&rt);
     assert!(open < closing && closing < parked);
     settle_app(&mut rt);
+    // The longer slide should be visually parked by the end of the reveal.
+    assert!((x(&rt) - parked).abs() < 0.1);
+    settle_app(&mut rt);
     assert_eq!(x(&rt), parked);
 }
 

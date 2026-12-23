@@ -2942,14 +2942,20 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let window_band = !s.embedded;
     let show_work_tabs = window_band && s.work_area && !nav_only;
     let window_size = cx.window_size();
-    // The Work area slides in from the right edge on the sidebar's spring while the
+    // The Work area slides in from the right edge while the
     // conversation resizes beside it (or stays under an overlay until the slide ends).
     let work_tabs_in_band = window_band;
     let rail_motion: rune::Anim = if reduced_motion { rune::Anim::INSTANT } else { RAIL_MOTION.into() };
     // Move whole surfaces on the same clock. The parked origin is the far edge
     // of the window, so the chat, resize grip, tabs and page travel equal distances.
     let direct = bench.dragging || (s.work_area_state.is_browser_visible() && !work_lingering && !s.rail_reveal.lingering());
-    let work_motion = if direct { rune::Anim::INSTANT } else { rail_motion };
+    // A wide split travels much farther than the rail. Give it more time, capped
+    // to keep the slide responsive even at full window width.
+    let pane_spring = if work_lingering {
+        rune::Spring::smooth((0.3 + (pane_width - rail_width) * 0.0003).clamp(0.3, 0.44), 0.)
+    } else { RAIL_MOTION };
+    let pane_motion = if reduced_motion || bench.dragging { rune::Anim::INSTANT } else { pane_spring.into() };
+    let work_motion = if direct { rune::Anim::INSTANT } else { pane_motion };
     let work_shift = if s.work_area && !nav_only { 0. } else { pane_width + 2. * inset + right };
     let chrome_y = top + chrome_top;
     let content_y = chrome_y + if window_band { CHROME_BAND_H } else { inset };
@@ -3112,11 +3118,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(window.children(composer_files::viewer(s, &c, window_size, cx.env().scale)))
     };
     // Panels beside the rail move and resize on the rail's spring when the toggle or ⌘B shows or hides it.
-    let slot = |pane: El| pane.frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
+    let slot = |pane: El| pane.frame_motion(pane_motion);
     // The conversation that a sliding Work area uncovers is already in place, not fading in.
     let chat_slot = |pane: El| if work_lingering {
         // The header and transcript reflow with the panel, including on reversal.
-        slot(pane).motion(RAIL_MOTION).instant_entrances()
+        slot(pane).motion(pane_spring).instant_entrances()
     } else { slot(pane) };
     if !narrow {
         // Keep the real rail alive and translate it rather than animating presence. Its
@@ -3231,7 +3237,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let compact = narrow || left_width < 680.;
             let pane = desktop_surfaces::usage_view(&s.surfaces, |s: &mut State| &mut s.surfaces, &c, compact, 0.);
             panel_frame(pane.key("desktop-surface"), &c)
-        } else if s.show_groups { group_chat::page(s, &c, left_width, rail_motion) }
+        } else if s.show_groups { group_chat::page(s, &c, left_width, pane_motion) }
         else if s.show_review { review::page(s, &c, left_width) }
         else { persona_directory(s, &c, narrow) };
         let mut panels = root.child(slot(left_pane));
@@ -3602,22 +3608,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Scroll anchoring keeps a reader's place while polling refreshes the history.
     let transcript_scroll = s.transcript_scroll.clone();
     let transcript_row = s.transcript_row.clone();
-    // Wrap only once per split change. When uncovering chat, keep the narrower
-    // layout until the drawn viewport can contain the full lines.
     let sliding_split = work_lingering && bench.split() && !bench.dragging;
-    let resting_column = column;
-    let wide_column = (content_width - 2. * margin - 2.).clamp(1., CHAT_COLUMN_MAX);
-    let split_column = (bench_row - bench_width - 2. * margin - 2.).clamp(1., wide_column);
-    // Leave room for the next frame of inward motion. On the way out,
-    // restore full lines only after their trailing margin fits.
-    let wrap_at = if bench_split {
-        ((content_width + wide_column) / 2.).min(wide_column + 3. * margin)
-    } else { wide_column + margin };
-    let wait = sliding_split && split_column < wide_column && s.wait_for_wrap(wrap_at);
-    s.pending_wrap.set(wait.then_some(wrap_at));
-    let column = if wait {
-        if bench_split { wide_column } else { split_column }
-    } else { column };
     let bubble_width = (column * if narrow { 0.86 } else { 0.76 }).max(80.);
     let mut transcript = col()
         .key("transcript")
@@ -3681,19 +3672,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // opening one lands its rows at full height at once instead of growing them in.
     let mut rows = col().key(transcript_rows_key(&s.page)).w_full().gap(18.).items_center()
         .growth(rune::GrowthSpec::default());
-    // Move the column as one unit. Its children can rewrap independently
-    // while the growth stack eases the following messages into position.
-    if bench.split() && !mini {
-        rows = rows.w(resting_column).drawn_rect_into(&s.message_bounds)
-            .frame_motion(if bench.dragging { rune::Anim::INSTANT } else { rail_motion });
-    }
+    // Resolve line breaks and row heights at the destination width on the
+    // first frame, then glide the stack from its first visible row.
     if sliding_split {
-        // A rewrap moves existing text, so keep the last line fully opaque
-        // while the following messages settle. Streaming keeps its usual edge outside the slide.
-        rows = rows.items_start().growth(rune::GrowthSpec {
-            spring: rune::Spring::smooth(0.16, 0.),
-            edge: rune::edge::NO_MASK,
-        });
+        rows = rows.hold_landing_width().motion(pane_spring);
     }
     if (in_worker && !sliding_split) || s.transcript_opening.is_some() {
         // A removed transcript row must not fade out over a different worker's history.
@@ -3833,13 +3815,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         if !merged_events.is_empty() { pr_events.sort_by_key(|(at, _)| *at); }
     }
-    // Single-line badges follow the moving column center even while prose waits to rewrap.
     let draft_rows = pr_events.iter()
         .filter(|(_, item)| item.state == "draft" && !merged_events.contains(item.url.as_str()))
         .map(|(_, item)| item.url.as_str()).collect::<Vec<_>>();
     let chat_live_prs = pull_request_links::LiveRefs::for_chat(s, &draft_rows);
     let pr_row = |item: &review::PullEvent| review::chat_event(
-        item, merged_events.contains(item.url.as_str()), resting_column, s.embedded, &c,
+        item, merged_events.contains(item.url.as_str()), column, s.embedded, &c,
     ).self_center();
     let mut pr_events = pr_events.into_iter().peekable();
     while let Some((index, message)) = entries.next() {
@@ -4060,8 +4041,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    item = item.child(user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
-                        message.question_answers.as_deref().filter(|answers| !answers.is_empty())));
+                    let bubble = user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
+                        message.question_answers.as_deref().filter(|answers| !answers.is_empty()));
+                    item = item.child(bubble);
                 }
                 if show_files {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, bubble_width, true, &c));
@@ -4214,9 +4196,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         previous_project_reply = project_reply;
         // A reply still arriving grows through the feathered edge; finished rows glide in whole.
         let item = item.arrives_whole();
-        transcript = transcript.child(if sliding_split {
-            item.frame_motion(rune::Anim::INSTANT)
-        } else if mine || message.role == "assistant" {
+        transcript = transcript.child(if mine || message.role == "assistant" {
             item.instant_changes()
         } else { item });
         rendered_entries += 1;
@@ -4267,11 +4247,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         transcript = transcript.child(el().key("transcript-end").w(1.).h(TRANSCRIPT_TRAILING + activity_clearance));
     }
     let transcript = scroll.child(transcript);
-    let column = resting_column;
 
     let mut stage = col()
         .key("transcript-stage")
-        .drawn_rect_into(&s.transcript_bounds)
         .w_full()
         .grow(1.)
         .shrink()
