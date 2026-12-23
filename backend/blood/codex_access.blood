@@ -4,7 +4,7 @@ namespace tot
 // input. A worker report has a user-role message too, but no human authority.
 priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
-    if !plan.thread.starts_with("tot-chat:") || plan.mode=="" || plan.instance!="codex" ||
+    if !plan.thread.starts_with("tot-chat:") || plan.mode=="" || !provider_slug(plan.instance) ||
        plan.interaction!="default" || plan.message=="" || plan.run=="" || plan.cwd=="" ||
        chat_access_mode(host)?!=plan.mode || held(host,plan.message)? || marked(host,"stopped-run:${plan.run}")? {
         return ""
@@ -23,7 +23,7 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
           AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
         WHERE o.thread_id=?1 AND d.run_id=?2 AND d.message_id=?3 AND r.payload_json->>'userMessageId'=?3
-          AND o.selection_json->>'providerId'='codex' AND o.selection_json->>'environmentId'=o.environment_id
+          AND o.selection_json->>'providerId'=?8 AND o.selection_json->>'environmentId'=o.environment_id
           AND o.selection_json->>'runtimeMode'=?4 AND t.runtime_mode=?4 AND t.payload_json->>'runtimeMode'=?4
           AND ?4 IN ('approval-required','auto-accept-edits','auto','full-access')
           AND p.workspace_root=?5 AND s.payload_json->>'cwd'=?5 AND r.status='starting'
@@ -37,7 +37,7 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
               OR EXISTS (SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id
                 AND bg.chat_thread=o.thread_id AND bg.epoch=o.epoch))))"#,
         [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.mode.clone(),plan.cwd.clone(),plan.binding.clone(),
-            if human { "user" } else { "tool-result" }],"")?
+            if human { "user" } else { "tool-result" },plan.instance.clone()],"")?
     if body=="" { return "" }
     first(host,r#"SELECT CASE WHEN ?6='user' THEN ?7 ELSE 'approval-required' END
         FROM work w JOIN settings s ON s.key='work-source:'||w.id
@@ -45,7 +45,7 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
         JOIN settings i ON i.key='provider-input:'||w.id
         LEFT JOIN settings k ON k.key='work-kind:'||w.id
         WHERE ?1->>'backend'='tot-t3' AND ?1->>'state'='running' AND ?1->>'threadId'=?2
-          AND choice.value->>'providerId'='codex' AND choice.value->>'environmentId'=?1->>'environmentId'
+          AND choice.value->>'providerId'=?8 AND choice.value->>'environmentId'=?1->>'environmentId'
           AND ?1->>'activeRunId'=?3 AND ?1->>'activeInputId'=?4
           AND w.thread_id=?2 AND w.run_id=?3 AND w.id=?4 AND w.message_id=w.id
           AND w.coordinator_id='tot-t3:'||(?1->>'id') AND w.project_id='__workspace__'
@@ -61,7 +61,7 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
               AND EXISTS (SELECT 1 FROM messages m WHERE m.id=w.id AND m.work_id=w.id
                 AND m.project_id=w.project_id AND m.role='user' AND m.text=w.request)))"#,
         [session,plan.thread.clone(),plan.run.clone(),plan.message.clone(),body,
-            if human { "user" } else { "tool-result" },plan.mode.clone()],"")?
+            if human { "user" } else { "tool-result" },plan.mode.clone(),plan.instance.clone()],"")?
 }
 
 priv fn launch_settings() -> u64 needs { SQLite } fails { DbError } {

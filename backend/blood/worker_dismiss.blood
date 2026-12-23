@@ -63,14 +63,15 @@ fn dismiss_worker(host: Tx, tx: Tx, req: http.Request) -> http.Response
         let data = first(tx,"SELECT json_set(?1,'$.deletedAt',?2,'$.titleRegeneration',NULL,'$.updatedAt',?2)",
             [current.clone(),now.clone()],"")?
         let command = std.json.decode<std.json.Value>(cmd)?
-        let sequence = emit_thread(tx,command,"thread.deleted",data,attr(record,"providerInstanceId"),"",now)?
+        let inst = attr(record,"providerInstanceId")
+        let sequence = emit_thread(tx,command,"thread.deleted",data,inst.clone(),"",now)?
         // The local adapter runs a separate process per turn. Only retire
         // this thread's binding, never the shared Codex session itself.
         let detach = first(tx,r#"SELECT json_object('providerSessionId',provider_session_id,
             'detachedAt',?2,'reason','Thread deleted.') FROM orchestration_v2_projection_provider_session_bindings
-            WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:codex:shared'"#,
-            [thread.clone(),now.clone()],"")?
-        if detach != "" { sequence = emit_thread(tx,command,"provider-session.detached",detach,"codex","codex",now)? }
+            WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:'||?3||':shared'"#,
+            [thread.clone(),now.clone(),inst.clone()],"")?
+        if detach != "" { sequence = emit_thread(tx,command,"provider-session.detached",detach,inst,"codex",now)? }
         let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.delete",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }

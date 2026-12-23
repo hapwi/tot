@@ -65,9 +65,11 @@ fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fa
               AND coalesce(json_array_length(?1,'$.options'),0)<=1"#,[choice],"")?
         if choice == "" { return "" }
         choice = scalar(host,r#"WITH effort AS (SELECT coalesce((SELECT 'high' FROM json_each(d.value,'$.options') WHERE value->>'id'='high'),
-            d.value->>'currentValue') val FROM settings s,json_each(s.value,'$.providers[0].models') m,
+            d.value->>'currentValue') val FROM settings s,json_each(s.value,'$.providers') p,json_each(p.value,'$.models') m,
             json_each(m.value,'$.capabilities.optionDescriptors') d WHERE s.key='chat-catalog'
-            AND m.value->>'slug'=?1->>'modelId' AND d.value->>'id'='reasoningEffort')
+            AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+            AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+            AND p.value->>'instanceId'=?1->>'providerId' AND m.value->>'slug'=?1->>'modelId' AND d.value->>'id'='reasoningEffort')
             SELECT CASE WHEN coalesce(?1->'options','{}')='{}' AND (SELECT val FROM effort) IS NOT NULL
               THEN json_set(?1,'$.options',json_object('reasoningEffort',(SELECT val FROM effort))) ELSE ?1 END"#,choice,"")?
     }

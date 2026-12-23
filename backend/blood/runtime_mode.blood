@@ -43,15 +43,16 @@ fn set_runtime_mode(tx: Tx, thread: str, cid: str, mode: str, now: str) -> bool
         WHERE b.thread_id=? AND coalesce(s.status,'unknown') NOT IN ('stopped','error')
           AND s.payload_json->>'$.capabilities.sessions.supportsRuntimeModeSwitchInSession' IS NOT 1"#,[thread.clone()])?
     defer { let _ = SQLite.finish(sessions) }
+    let payload = std.json.decode<std.json.Value>(snapshot)?
+    let inst = attr(payload,"providerInstanceId")
     let detach_id = ""
     while next_row(sessions)? {
         detach_id = column(sessions,0)?
-        if detach_id!="provider-session:provider-instance:codex:shared" ||
-            column(sessions,1)?!="codex" || column(sessions,2)?!="codex" { return false }
+        if detach_id!="provider-session:provider-instance:$inst:shared" ||
+            column(sessions,1)?!="codex" || column(sessions,2)?!=inst { return false }
     }
-    let payload = std.json.decode<std.json.Value>(snapshot)?
     let metadata = std.json.object()
-    metadata.push("providerInstanceId",.Str(attr(payload,"providerInstanceId")))
+    metadata.push("providerInstanceId",.Str(inst.clone()))
     let event = Event { id: "runtime-mode:${digest(cid)}", kind: "thread", stream: thread.clone(),
         event_type: "thread.runtime-mode-updated", occurred: now.clone(), actor: "server",
         command: .Some(cid.clone()), correlation: .Some(cid.clone()), payload,
@@ -64,10 +65,13 @@ fn set_runtime_mode(tx: Tx, thread: str, cid: str, mode: str, now: str) -> bool
     if detach_id!="" {
         let body = first(tx,r#"SELECT json_object('providerSessionId',?,'detachedAt',?,'reason','Runtime mode changed.')"#,
             [detach_id,now.clone()],"")?
+        let dmeta = std.json.object()
+        dmeta.push("providerInstanceId",.Str(inst))
+        dmeta.push("driver",.Str("codex"))
         let detach = Event { id: "runtime-detach:${digest(cid)}", kind: "thread", stream: thread.clone(),
             event_type: "provider-session.detached", occurred: now.clone(), actor: "server",
             command: .Some(cid.clone()), correlation: .Some(cid.clone()), payload: std.json.decode<std.json.Value>(body)?,
-            metadata: std.json.decode<std.json.Value>(r#"{"providerInstanceId":"codex","driver":"codex"}"#)? }
+            metadata: std.json.ObjectBuilder.finish(move dmeta) }
         sequence = append_event(tx,detach)?
         apply_thread(tx,detach)?
     }

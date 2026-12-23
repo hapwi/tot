@@ -20,7 +20,7 @@ fn main_human_input(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails
 // The caller also checks the live provider turn in this same transaction.
 // Read the original text, not the provider prompt with quotations and guidance.
 fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError, std.json.Bad } {
-    if plan.message=="" || plan.run=="" || plan.cwd=="" || plan.instance!="codex" ||
+    if plan.message=="" || plan.run=="" || plan.cwd=="" || !provider_slug(plan.instance) ||
        plan.mode=="" || plan.interaction!="default" || !plan.thread.starts_with("tot-chat:") {
         return ""
     }
@@ -35,7 +35,7 @@ fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite }
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
           AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
         WHERE r.thread_id=?1 AND r.run_id=?2 AND m.message_id=?3 AND r.status='running'
-          AND r.provider_thread_id=?4 AND t.active_provider_thread_id=?4 AND r.provider_instance_id='codex'
+          AND r.provider_thread_id=?4 AND t.active_provider_thread_id=?4 AND r.provider_instance_id=t.provider_instance_id
           AND p.workspace_root=?5 AND s.payload_json->>'cwd'=?5
           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
             AND run_id=?2 AND type='run_interrupt_request')"#,

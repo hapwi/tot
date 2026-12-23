@@ -156,7 +156,8 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     if model == "" || mode == "" {
         return denied(409,"Choose an available local Codex model and access policy.")
     }
-    if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'model'",model,"")?)? {
+    let provider_inst = scalar(host,"SELECT coalesce(?->>'instanceId','codex')",model,"codex")?
+    if !accepts_recordings(host,attachments,provider_inst,scalar(host,"SELECT ?->>'model'",model,"")?)? {
         return denied(409,"Choose a model that accepts audio or remove the recording.")
     }
     let now = worker_now(tx)?
@@ -188,7 +189,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
         binding = first(tx,r#"SELECT t.active_provider_thread_id FROM orchestration_v2_projection_threads t
             WHERE t.thread_id=?1 AND t.project_id=?2 AND t.runtime_mode=?3 AND t.interaction_mode='default'
               AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
-              AND t.payload_json->>'worktreePath' IS NULL AND t.provider_instance_id=?4->>'instanceId' AND t.provider_instance_id='codex'
+              AND t.payload_json->>'worktreePath' IS NULL AND t.provider_instance_id=?4->>'instanceId'
               AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
               AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
                 AND (r.status='failed' OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
@@ -233,7 +234,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
             [thread.clone(),message.clone(),model])?
     }
     if active == "" {
-        let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: provider_inst, shared_session: true },now)?
     } else if !steered {
         let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: parked },now)?
         if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE message_id=?",message,"")? != "1" { fail DbError { code: 19 } }

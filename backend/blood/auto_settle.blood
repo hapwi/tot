@@ -57,9 +57,9 @@ fn settle_snapshot(tx: Tx, thread: str, snapshot: str, now: str, key: str) -> bo
     let detach = first(tx,r#"SELECT json_object('providerSessionId',b.provider_session_id,'detachedAt',?2,
           'reason','Thread settled.') FROM orchestration_v2_projection_provider_session_bindings b
         JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
-        WHERE b.thread_id=?1 AND b.provider_session_id='provider-session:provider-instance:codex:shared'
-          AND s.status NOT IN ('stopped','error')"#,[thread.clone(),now.clone()],"")?
-    if detach!="" { sequence = emit_thread(tx,command,"provider-session.detached",detach,"codex","codex",now)? }
+        WHERE b.thread_id=?1 AND b.provider_session_id='provider-session:provider-instance:'||?3||':shared'
+          AND s.driver='codex' AND s.status NOT IN ('stopped','error')"#,[thread.clone(),now.clone(),provider.clone()],"")?
+    if detach!="" { sequence = emit_thread(tx,command,"provider-session.detached",detach,provider,"codex",now)? }
     let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: kind,
         accepted: now.clone(), sequence, status: "accepted", error: .None }
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }

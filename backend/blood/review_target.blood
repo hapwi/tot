@@ -10,7 +10,7 @@ fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
 
 fn project_worker_result(host: Tx, tx: Tx, plan: CodexStart, task: str, organize: bool) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
-    if !valid_id(task) || plan.instance!="codex" || plan.interaction!="default" ||
+    if !valid_id(task) || !provider_slug(plan.instance) || plan.interaction!="default" ||
        held(host,task)? || active_turn_binding(tx,plan.thread,plan.run)?=="" { return "" }
     if project_turn_authorized(host,tx,plan.thread,plan.run)? {
         if plan.mode!=chat_access_mode(host)? { return "" }

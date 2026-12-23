@@ -22,7 +22,7 @@ fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fail
           AND o.thread_id=?1->>'threadId' AND t.project_id=?1->>'projectId' AND o.environment_id=?1->>'environmentId'
           AND o.selection_json=?1->'selection' AND (o.selection_json=?4 OR (?7->'selection'=?4
             AND ?7->>'sessionId'=o.session_id AND ?7->>'epoch'=o.epoch AND ?7->>'threadId'=o.thread_id))
-          AND t.provider_instance_id='codex'
+          AND t.provider_instance_id=o.selection_json->>'providerId'
           AND (t.runtime_mode=o.selection_json->>'runtimeMode' OR
             (?8='yes' AND t.runtime_mode='approval-required' AND o.selection_json->>'runtimeMode'='auto-accept-edits'
              AND ?1->>'state'='idle' AND NOT EXISTS (SELECT 1 FROM orchestration_events e
@@ -123,7 +123,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             }
             let attachments = pending_photos(tx,ids,session,device)?
             if attachments == "" { return denied(409,"Choose available uploads from this session.") }
-            if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'$.selection.modelId'",session,"")?)? {
+            if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'$.selection.providerId'",session,"codex")?,scalar(host,"SELECT ?->>'$.selection.modelId'",session,"")?)? {
                 return denied(409,"Choose a model that accepts audio or remove the recording.")
             }
             if !bind_window(host,id,raw,window_device(device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
@@ -138,8 +138,9 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             let cmd = std.json.decode<std.json.Value>(command)?
             let now = worker_now(tx)?
             let steered = steer_chat(tx,cmd,active,now)?
+            let provider_inst = scalar(host,"SELECT coalesce(?->>'$.selection.providerId','codex')",session,"codex")?
             if active == "" {
-                let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+                let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: provider_inst, shared_session: true },now)?
             } else if !steered {
                 let binding = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
                 let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: false },now)?

@@ -247,7 +247,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
                 1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 | 63 | 66 |
-                67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 80 | 81 | 103 | 105 => d.scopes.contains("read"),
+                67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 80 | 81 | 103 | 105 | 114 => d.scopes.contains("read"),
                 57 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     if field(doc.root(),"action") == "dismiss" {
@@ -265,7 +265,8 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                         (field(doc.root(),"action") != "send-queued-now" || d.scopes.contains("chat:write"))
                 },
                 29 | 30 | 37 | 60 => d.scopes.contains("agents:operate"),
-                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 | 47 | 79 => d.scopes.contains("settings:write"),
+                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 | 47 | 79 | 115 | 116 | 117 | 118 | 119 => d.scopes.contains("settings:write"),
+                120 => d.scopes.contains("t3:connect"),
                 7 | 8 | 24 | 25 | 26 | 48 | 49 | 78 | 82 | 83 | 100 | 101 | 102 | 104 | 110 | 111 | 112 | 113 => {
                     for scope in scopes(true) {
                         if !d.scopes.contains(scope) { return .Some(http.Response.status(403)) }

@@ -46,7 +46,8 @@ fn revision_start(host: Tx, tx: Tx, target: str, command: str, reason: str) -> s
     let info = std.json.decode<std.json.Value>(context)?
     let now = worker_now(tx)?
     let cwd = attr(info,"cwd")
-    if cwd=="" || continuation_binding(tx,thread,source,attr(info,"provider"),"codex",cwd,now,"completed","")?=="" {
+    let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
+    if cwd=="" || continuation_binding(tx,thread,source,attr(info,"provider"),inst,cwd,now,"completed","")?=="" {
         return ""
     }
     let raw = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
@@ -54,7 +55,7 @@ fn revision_start(host: Tx, tx: Tx, target: str, command: str, reason: str) -> s
         'dispatchMode',json_object('type','start_immediately'),'attachments',json_array())"#,
         [thread.clone(),command.clone(),reason.clone(),attr(info,"parent")],"")?
     let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(raw)?,
-        AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        AdapterTarget { driver: "codex", instance: inst, shared_session: true },now)?
     let result = first(tx,r#"INSERT INTO tot_codex_resumes
         SELECT ?1,?2,m.thread_id,m.run_id,?3,json_object('threadId',m.thread_id,'runId',m.run_id,'taskId',?5,
             'messageId',?3,'status','accepted') FROM orchestration_v2_projection_messages m

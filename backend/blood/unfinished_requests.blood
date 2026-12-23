@@ -909,8 +909,9 @@ fn start_chat_control(host: Tx, tx: Tx, session: std.json.Value, id: str, review
         'notification',json_object('source',json_object('kind','background_task'),'outcome','updated',
           'summary',?5,'detail',?3),'text',?4)"#,
         [id.clone(),thread.clone(),detail.clone(),prompt.clone(),summary.clone()],"")?
+    let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
     let _ = start_native_turn(tx,std.json.decode<std.json.Value>(command)?,
-        AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        AdapterTarget { driver: "codex", instance: inst, shared_session: true },now)?
     let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
         [thread.clone(),id.clone()],"")?
     if run == "" { fail DbError { code: 19 } }

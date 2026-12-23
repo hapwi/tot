@@ -67,44 +67,52 @@ priv fn requested_worker(host: Tx, text: str, asked: bool) -> str needs { SQLite
     let .Ok(verb) = try regex.Matcher.compile(r#"\b(?:use|using|switch to|with)\s+"#,.{}) else { fail DbError { code: 20 } }
     let verbs = regex.find_all(verb,text)
     if verbs.len()==0 && !asked { return "" }
-    let rows = statement(host,r#"SELECT value->>'slug',coalesce(value->>'name',''),coalesce(value->>'isDefault',0)
-        FROM json_each(?1,'$.providers[0].models') WHERE ?1->>'$.providers[0].enabled'=1
-          AND ?1->>'$.providers[0].instanceId'='codex'"#,[setting(host,"chat-catalog","{}")?])?
+    let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),coalesce(m.value->>'isDefault',0),p.value->>'instanceId'
+        FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+        ORDER BY (p.value->>'instanceId'='codex') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
     defer { let _ = SQLite.finish(rows) }
     let direct = ""
+    let direct_inst = ""
     let named = ""
+    let named_inst = ""
     let preferred = ""
+    let preferred_inst = ""
     let fallback = ""
+    let fallback_inst = ""
     while next_row(rows)? {
         let id = column(rows,0)?
+        let inst = column(rows,3)?
         let slug = std.text.lower(id)
         let label = std.text.strip_prefix(slug,"gpt-") ?? slug
         for i in 0..verbs.len() {
             let tail = text[verbs.get(i).hi..text.len()]
             if matches_slug(tail,label) || ((tail.starts_with("gpt ") || tail.starts_with("gpt-")) && matches_slug(tail[4..tail.len()],label)) {
                 if direct!="" && direct!=id { return "" }
-                direct = id.clone()
+                if direct=="" { direct = id.clone(); direct_inst = inst.clone() }
                 break
             }
         }
         if asked {
             let name = std.text.lower(column(rows,1)?)
-            if named=="" && (text.contains(slug) || (name!="" && text.contains(name))) { named = id.clone() }
-            if preferred=="" && column(rows,2)?=="1" { preferred = id.clone() }
-            if fallback=="" { fallback = id.clone() }
+            if named=="" && (text.contains(slug) || (name!="" && text.contains(name))) { named = id.clone(); named_inst = inst.clone() }
+            if preferred=="" && column(rows,2)?=="1" { preferred = id.clone(); preferred_inst = inst.clone() }
+            if fallback=="" { fallback = id.clone(); fallback_inst = inst.clone() }
         }
     }
-    for id in [direct,named,preferred,fallback] {
-        if id!="" { return scalar(host,"SELECT json_object('providerId','codex','modelId',?)",id,"")? }
-    }
+    if direct!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[direct_inst,direct],"")? }
+    if named!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[named_inst,named],"")? }
+    if preferred!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[preferred_inst,preferred],"")? }
+    if fallback!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[fallback_inst,fallback],"")? }
     ""
 }
 
 // Follow Tot and remembered models inherit only compatible local Codex options.
-priv fn inherited_worker(host: Tx, env: str, id: str, prior: str) -> str needs { SQLite } fails { DbError } {
-    let choice = scalar(host,"SELECT json_object('providerId','codex','modelId',?)",id,"")?
-    let effort = scalar(host,r#"SELECT ?1->>'$.options.reasoningEffort' WHERE ?1->>'providerId'='codex'
-        AND json_type(?1,'$.options.reasoningEffort')='text'"#,prior,"")?
+priv fn inherited_worker(host: Tx, env: str, provider_id: str, id: str, prior: str) -> str needs { SQLite } fails { DbError } {
+    let choice = first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[provider_id.clone(),id.clone()],"")?
+    let effort = first(host,r#"SELECT ?1->>'$.options.reasoningEffort' WHERE ?1->>'providerId'=?2
+        AND json_type(?1,'$.options.reasoningEffort')='text'"#,[prior.clone(),provider_id.clone()],"")?
     if effort!="" {
         let inherited = first(host,"SELECT json_set(?,'$.options.reasoningEffort',?)",[choice.clone(),effort],"")?
         let model = codex_run_model(host,env,inherited)?
@@ -113,25 +121,30 @@ priv fn inherited_worker(host: Tx, env: str, id: str, prior: str) -> str needs {
     codex_run_model(host,env,choice)?
 }
 
-priv fn memory_model(host: Tx, value: str) -> str needs { SQLite } fails { DbError } {
+priv fn memory_model(host: Tx, value: str) -> (str, str) needs { SQLite } fails { DbError } {
     let words = model_words(value)
     let choice = std.text.strip_prefix(words,"use the ") ?? std.text.strip_prefix(words,"use ") ?? words
-    let rows = statement(host,r#"SELECT value->>'slug',coalesce(value->>'name','')
-        FROM json_each(?,'$.providers[0].models')"#,[setting(host,"chat-catalog","{}")?])?
+    let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),p.value->>'instanceId'
+        FROM json_each(?,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+        ORDER BY (p.value->>'instanceId'='codex') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
     defer { let _ = SQLite.finish(rows) }
     let best = ""
+    let best_inst = ""
     let length = 0u64
     while next_row(rows)? {
         let id = column(rows,0)?
+        let inst = column(rows,2)?
         for name in [id.clone(),column(rows,1)?] {
             let label = model_words(name)
             if label != "" && "$choice ".starts_with("$label ") {
-                if label.len()>length { best = id.clone(); length = label.len() }
-                else if label.len()==length && best != id { best = "" }
+                if label.len()>length { best = id.clone(); best_inst = inst.clone(); length = label.len() }
+                else if label.len()==length && best != id { best = ""; best_inst = "" }
             }
         }
     }
-    best
+    (best_inst, best)
 }
 
 fn worker_selection(host: Tx, env: str, project: str, target: str, request: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
@@ -141,9 +154,11 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
     if text!="" && unavailable_worker(text,asked)? { return "" }
     let selection = ""
     if target != "" {
-        selection = scalar(host,r#"SELECT json_remove(json_set(?1,'$.providerId','codex','$.modelId',?1->>'model'),'$.model','$.providerInstanceId')
-            WHERE json_type(?1,'$.model')='text' AND coalesce(?1->>'providerInstanceId','codex')='codex'
-            AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,target,"")?
+        let default_inst = scalar(host,r#"SELECT coalesce(?->>'providerId','codex')"#,setting(host,"chat-selection","null")?,"codex")?
+        selection = first(host,r#"SELECT json_remove(json_set(?1,'$.providerId',coalesce(?1->>'providerInstanceId',?2),'$.modelId',?1->>'model'),'$.model','$.providerInstanceId')
+            WHERE json_type(?1,'$.model')='text' AND coalesce(json_type(?1,'$.providerInstanceId'),'text')='text'
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,
+            [target.clone(),default_inst],"")?
     } else {
         let requested = requested_worker(host,text,asked)?
         if requested!="" { return codex_run_model(host,env,requested)? }
@@ -155,16 +170,17 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
         if saved != "" && scalar(host,"SELECT coalesce(?->>'scope','__workspace__')",fact,"")? == WORKSPACE {
             selection = saved.clone()
         } else if fact != "{}" {
-            let id = memory_model(host,scalar(host,"SELECT ?->>'value'",fact,"")?)?
-            if id=="" { return "" }
-            return inherited_worker(host,env,id,setting(host,"selection",setting(host,"chat-selection","{}")?)?)?
+            let found = memory_model(host,scalar(host,"SELECT ?->>'value'",fact,"")?)?
+            if found.1=="" { return "" }
+            return inherited_worker(host,env,found.0,found.1,setting(host,"selection",setting(host,"chat-selection","{}")?)?)?
         } else { selection = "null" }
         if selection == "null" {
             let prior = setting(host,"chat-selection","null")?
             if prior=="null" { prior = setting(host,"selection","{}")? }
-            let id = scalar(host,"SELECT ?1->>'modelId' WHERE ?1->>'providerId'='codex'",prior,"")?
-            if id=="" { return "" }
-            return inherited_worker(host,env,id,prior)?
+            let pid = scalar(host,r#"SELECT ?1->>'providerId' WHERE json_type(?1,'$.providerId')='text'"#,prior,"")?
+            let id = scalar(host,r#"SELECT ?1->>'modelId' WHERE json_type(?1,'$.modelId')='text'"#,prior,"")?
+            if pid=="" || id=="" { return "" }
+            return inherited_worker(host,env,pid,id,prior)?
         }
     }
     if selection == "" { return "" }

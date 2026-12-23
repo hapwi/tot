@@ -395,7 +395,7 @@ fn stop_ordered_work(host: Tx, work_id: str) needs { SQLite } fails { DbError } 
 // Verify an active followthrough-control turn before allowing ordered project work.
 fn ordered_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
-    if plan.message=="" || plan.run=="" || plan.cwd=="" || plan.instance!="codex" ||
+    if plan.message=="" || plan.run=="" || plan.cwd=="" || !provider_slug(plan.instance) ||
        plan.mode=="" || plan.interaction!="default" || !plan.thread.starts_with("tot-chat:") {
         return ""
     }
@@ -414,7 +414,7 @@ fn ordered_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str
         WHERE b.message_id=?1 AND b.chat_thread=?2 AND b.epoch=?3 AND b.kind='request-control' AND b.review_run=''
           AND b.message_id GLOB 'ordered-*'
           AND r.run_id=?4 AND r.status='running' AND r.payload_json->>'userMessageId'=?1
-          AND r.provider_thread_id=?5 AND t.active_provider_thread_id=?5 AND r.provider_instance_id='codex'
+          AND r.provider_thread_id=?5 AND t.active_provider_thread_id=?5 AND r.provider_instance_id=t.provider_instance_id
           AND p.workspace_root=?6 AND s.payload_json->>'cwd'=?6
           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?2
             AND run_id=?4 AND type='run_interrupt_request')"#,

@@ -1,0 +1,1145 @@
+namespace tot
+
+// Native Blood provider inventory, checks, and durable configuration.
+// Mirrors ProviderMaintenance (src/provider-maintenance.ts) and the V2
+// ProviderInstanceRegistry contracts for locally supported drivers (codex).
+// Unknown drivers preserved in stored config remain unavailable without data loss.
+
+const AUTOMATIC_PROVIDER_CHECK_MS: i64 = 21600000
+const MANUAL_PROVIDER_CHECK_MS: i64 = 30000
+
+struct CodexLaunchSpec {
+    instance_id: str,
+    display_name: str,
+    binary: str,
+    home_path: str,
+    launch_args: str,
+    env_json: str,
+    enabled: bool,
+    configured_binary: str
+}
+
+// Port of backend/packages/shared/src/cliArgs.ts tokenizeCliArgs.
+fn tokenize_cli_args(raw: str) -> Vec<str> {
+    let input = raw.trim()
+    let tokens: Vec<str> = Vec.new()
+    if input == "" { return tokens }
+    let bytes = std.bytes.of_str(input)
+    let len = bytes.len()
+    let current = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let quoted = false
+    let i: u64 = 0
+    while i < len {
+        let ch = bytes[i]
+        if quote != 0 {
+            if ch == quote {
+                quote = 0
+                quoted = true
+            } else if ch == 92 && quote == 34 && i + 1 < len {
+                let next = bytes[i + 1]
+                if next == 34 || next == 92 || next == 36 || next == 96 {
+                    current.push_byte(next)
+                    i += 1
+                } else {
+                    current.push_byte(ch)
+                }
+            } else {
+                current.push_byte(ch)
+            }
+            i += 1
+            continue
+        }
+        if ch == 39 || ch == 34 {
+            quote = ch
+            quoted = true
+        } else if ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12 {
+            if current.len() > 0 || quoted {
+                tokens.push(current.to_str() ?? "")
+                current.clear()
+                quoted = false
+            }
+        } else if ch == 92 && i + 1 < len {
+            let next = bytes[i + 1]
+            if next == 32 || next == 9 || next == 10 || next == 13 || next == 11 || next == 12 {
+                current.push_byte(next)
+                i += 1
+            } else {
+                current.push_byte(ch)
+            }
+        } else {
+            current.push_byte(ch)
+        }
+        i += 1
+    }
+    if current.len() > 0 || quoted {
+        tokens.push(current.to_str() ?? "")
+    }
+    tokens
+}
+
+fn expand_home_path(raw: str, home: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed == "" || !home.starts_with("/") { return trimmed }
+    if trimmed == "~" { return home.clone() }
+    if trimmed.starts_with("~/") { return "$home${trimmed[1..trimmed.len()]}" }
+    trimmed
+}
+
+priv fn valid_env_var_name(name: str) -> bool {
+    if name == "" || name.len() > 128 { return false }
+    let first_byte = true
+    for b in std.bytes.of_str(name) {
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+        if !letter && (first_byte || b < 48 || b > 57) { return false }
+        first_byte = false
+    }
+    true
+}
+
+priv fn valid_single_line_text(value: str, limit: u64) -> bool {
+    if units(value) > limit { return false }
+    for b in std.bytes.of_str(value) {
+        if b == 0 || b == 10 || b == 13 { return false }
+    }
+    true
+}
+
+fn codex_plan_label(plan_type: str) -> str {
+    match plan_type {
+        "free" => "ChatGPT Free Subscription",
+        "go" => "ChatGPT Go Subscription",
+        "plus" => "ChatGPT Plus Subscription",
+        "pro" => "ChatGPT Pro 20x Subscription",
+        "prolite" => "ChatGPT Pro 5x Subscription",
+        "promax" => "ChatGPT Pro Max Subscription",
+        "team" => "ChatGPT Team Subscription",
+        "self_serve_business_prolite" | "self_serve_business_usage_based" | "business" => "ChatGPT Business Subscription",
+        "ent26" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based" | "enterprise" => "ChatGPT Enterprise Subscription",
+        "edu" | "edu_plus" | "edu_pro" => "ChatGPT Edu Subscription",
+        "unknown" => "ChatGPT Subscription",
+        _ => ""
+    }
+}
+
+fn parse_codex_version(user_agent: str) -> str {
+    let .Ok(slash) = try user_agent.find("/") else { return "" }
+    let bytes = std.bytes.of_str(user_agent)
+    let start = slash + 1
+    if start >= bytes.len() { return "" }
+    let out = std.bytes.Bytes.new()
+    let i = start
+    while i < bytes.len() && out.len() < 64 {
+        let b = bytes[i]
+        if b <= 32 || b >= 127 { break }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn executable_file(path: str) -> str needs { std.sys.Fs } {
+    if !path.starts_with("/") || path.contains("\0") { return "" }
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return "" }
+    if info.kind != .File || (info.mode & 73u16) == 0 { return "" }
+    path.clone()
+}
+
+fn resolve_codex_binary_with_path(configured: str, fallback: str, home: str, path_env: str) -> str needs { std.sys.Fs } {
+    let raw = configured.trim()
+    if raw == "" {
+        return executable_file(fallback)
+    }
+    let expanded = expand_home_path(raw, home)
+    if expanded.starts_with("/") {
+        return executable_file(expanded)
+    }
+    if expanded.contains("/") || expanded.contains("\0") {
+        return ""
+    }
+    if home.starts_with("/") {
+        let local_candidate = executable_file("$home/.local/bin/$expanded")
+        if local_candidate != "" { return local_candidate }
+    }
+    for dir in path_env.split(":") {
+        let d = dir.trim()
+        if !d.starts_with("/") { continue }
+        let candidate = if d.ends_with("/") { "$d$expanded" } else { "$d/$expanded" }
+        let found = executable_file(candidate)
+        if found != "" { return found }
+    }
+    ""
+}
+
+fn resolve_codex_binary(configured: str, fallback: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    resolve_codex_binary_with_path(configured, fallback, home, std.sys.Env.var("PATH") ?? "")
+}
+
+fn codex_launch_command_with_env(binary: str, cwd: str, home_path: str, launch_args: str, env_json: str, host_home: str, base_vars: [(str, str)]) -> std.sys.Command
+    fails { std.json.Bad } {
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "app-server")
+    std.sys.arg(mut cmd, "--listen")
+    std.sys.arg(mut cmd, "stdio://")
+    for token in tokenize_cli_args(launch_args) {
+        std.sys.arg(mut cmd, token)
+    }
+    cmd.cwd = cwd.clone()
+    let expanded_home = if home_path.trim() != "" { expand_home_path(home_path, host_home) } else { "" }
+    let extra_keys: Vec<str> = Vec.new()
+    let extra_vals: Vec<str> = Vec.new()
+    if env_json != "" && env_json != "[]" && env_json != "null" {
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(env_json))?
+        let root = doc.root()
+        if root.is_array() {
+            let it = root.elems()
+            while it.next(root) is .Some(item) {
+                if !item.is_object() { continue }
+                let name = field(item, "name")
+                let redacted = if item.get("valueRedacted") is .Some(v) { v.to_value().as_bool() == .Some(true) } else { false }
+                if redacted || !valid_env_var_name(name) { continue }
+                let val = field(item, "value")
+                if val.contains("\0") { continue }
+                extra_keys.push(name)
+                extra_vals.push(val)
+            }
+        }
+    }
+    if expanded_home != "" || extra_keys.len() > 0 {
+        let entries: Vec<str> = Vec.new()
+        for pair in base_vars {
+            let k = pair.0
+            let v = pair.1
+            if expanded_home != "" && k == "CODEX_HOME" { continue }
+            let overridden = for ek in extra_keys {
+                if ek == k { break true }
+            } else { false }
+            if !overridden {
+                entries.push("$k=$v")
+            }
+        }
+        let idx: u64 = 0
+        while idx < extra_keys.len() {
+            let ek = extra_keys[idx]
+            if expanded_home == "" || ek != "CODEX_HOME" {
+                entries.push("$ek=${extra_vals[idx]}")
+            }
+            idx += 1
+        }
+        if expanded_home != "" {
+            entries.push("CODEX_HOME=$expanded_home")
+        }
+        cmd.env = .Some(entries)
+    }
+    cmd
+}
+
+fn codex_launch_command(binary: str, cwd: str, home_path: str, launch_args: str, env_json: str, host_home: str) -> std.sys.Command
+    needs { std.sys.Env } fails { std.json.Bad } {
+    let base_vars = std.sys.Env.vars()
+    codex_launch_command_with_env(binary, cwd, home_path, launch_args, env_json, host_home, base_vars.view_of())?
+}
+
+// Always guarantee built-in "codex" is present in the logical registry view
+// while preserving any user-added instances, customModels, environment entries,
+// unknown config fields, and unknown-driver entries verbatim.
+fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
+    let raw = setting(host, "provider-registry", "{}")?
+    first(host, r#"WITH base AS (
+        SELECT CASE WHEN json_type(?1)='object' THEN ?1 ELSE '{}' END AS doc
+    )
+    SELECT json_object(
+        'enableProviderUpdateChecks', json(CASE WHEN json_type(doc,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END),
+        'revision', coalesce(CAST(doc->>'revision' AS INTEGER), 0),
+        'providerInstances', json(CASE
+            WHEN json_type(doc,'$.providerInstances')='object' AND json_type(doc,'$.providerInstances.codex')='object'
+              THEN doc->'providerInstances'
+            WHEN json_type(doc,'$.providerInstances')='object'
+              THEN json_set(doc->'providerInstances', '$.codex', json('{"driver":"codex","enabled":true,"config":{}}'))
+            ELSE '{"codex":{"driver":"codex","enabled":true,"config":{}}}'
+        END)
+    ) FROM base"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}}}}"#)?
+}
+
+priv fn instance_is_enabled(host: Tx, inst_json: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host, r#"SELECT CASE
+        WHEN json_type(?1,'$.enabled')='false' OR json_type(?1,'$.config.enabled')='false' THEN '0'
+        ELSE '1' END"#, inst_json, "1")? == "1"
+}
+
+fn provider_launch_spec_with_path(host: Tx, instance_id: str, fallback_exec: str, host_home: str, path_env: str) -> Option<CodexLaunchSpec>
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    if !provider_slug(instance_id) { return .None }
+    let registry = read_provider_registry(host)?
+    let inst = first(host, r#"SELECT value FROM json_each(?1,'$.providerInstances') WHERE key=?2"#,
+        [registry, instance_id.clone()], "")?
+    if inst == "" { return .None }
+    let driver = scalar(host, "SELECT coalesce(?->>'driver','')", inst, "")?
+    if driver != "codex" { return .None }
+    let enabled = instance_is_enabled(host, inst)?
+    let display_name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
+        CASE WHEN ?2='codex' THEN 'Codex' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
+    let configured_binary = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END,'')", inst, "")?
+    let home_path = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END,'')", inst, "")?
+    let launch_args = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.launchArgs')='text' THEN ?1->>'$.config.launchArgs' END,'')", inst, "")?
+    let env_json = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.environment')='array' THEN ?1->'environment' END,'[]')", inst, "[]")?
+    let binary = if enabled { resolve_codex_binary_with_path(configured_binary, fallback_exec, host_home, path_env) } else { "" }
+    .Some(CodexLaunchSpec {
+        instance_id: instance_id.clone(),
+        display_name,
+        binary,
+        home_path,
+        launch_args,
+        env_json,
+        enabled,
+        configured_binary
+    })
+}
+
+fn provider_launch_spec(host: Tx, instance_id: str, fallback_exec: str, host_home: str) -> Option<CodexLaunchSpec>
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    provider_launch_spec_with_path(host, instance_id, fallback_exec, host_home, std.sys.Env.var("PATH") ?? "")?
+}
+
+fn provider_has_configured_binary(host: Tx, fallback_exec: str, host_home: str) -> bool
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    if executable_file(fallback_exec) != "" { return true }
+    let registry = read_provider_registry(host)?
+    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver'='codex'"#, [registry])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let id = column(rows, 0)?
+        if provider_launch_spec(host, id, fallback_exec, host_home)? is .Some(spec) {
+            if spec.enabled && spec.binary != "" { return true }
+        }
+    }
+    false
+}
+
+// Active-run and in-use checks across both host settings and execution projections.
+fn provider_in_use(host: Tx, execution: Tx, instance_id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if instance_id == "" { return false }
+    if scalar(host, "SELECT coalesce(?->>'providerId','')", setting(host, "chat-selection", "null")?, "")? == instance_id {
+        return true
+    }
+    let current = stored_json(host, "chat-current-session")?.as_str() ?? ""
+    if current != "" {
+        if scalar(host, "SELECT coalesce(?->>'$.selection.providerId','')", setting(host, "chat-session:$current", "null")?, "")? == instance_id {
+            return true
+        }
+        if scalar(host, "SELECT coalesce(?->>'$.selection.providerId','')", setting(host, "chat-pending-selection:$current", "null")?, "")? == instance_id {
+            return true
+        }
+    }
+    first(execution, r#"SELECT 1 WHERE
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r
+            WHERE r.provider_instance_id=?1
+              AND r.status NOT IN ('completed','failed','cancelled','interrupted','rolled_back'))
+        OR EXISTS(SELECT 1 FROM tot_codex_starts s
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE r.provider_instance_id=?1)
+        OR EXISTS(SELECT 1 FROM tot_pending_inputs p
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE p.status IN ('pending','answering','sent') AND r.provider_instance_id=?1)
+        OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox e
+            JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE e.status IN ('pending','running') AND t.provider_instance_id=?1
+              AND e.effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
+                  'provider-turn.interrupt','runtime-request.respond'))"#, [instance_id.clone()], "")? == "1"
+}
+
+fn provider_host_busy(host: Tx, execution: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let current = stored_json(host, "chat-current-session")?.as_str() ?? ""
+    if current != "" {
+        let session = setting(host, "chat-session:$current", "null")?
+        if session != "null" && scalar(host, r#"SELECT 1 WHERE coalesce(?1->>'state','idle')!='idle'
+            OR ?1->>'activeInputId' IS NOT NULL OR ?1->>'activeRunId' IS NOT NULL"#, session, "")? == "1" {
+            return true
+        }
+    }
+    first(execution, r#"SELECT 1 WHERE
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status NOT IN ('completed','failed','cancelled','interrupted','rolled_back'))
+        OR EXISTS(SELECT 1 FROM tot_codex_starts)
+        OR EXISTS(SELECT 1 FROM tot_local_captures)
+        OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE status IN ('pending','answering','sent'))
+        OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox
+            WHERE status IN ('pending','running')
+              AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
+                  'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))"#, [], "")? == "1"
+}
+
+// Run a single Codex instance probe outside any database write transaction.
+// Never store emails, account IDs, tokens, or raw stderr.
+fn probe_codex_instance(host: Tx, spec: CodexLaunchSpec, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env } fails { DbError } {
+    if !spec.enabled {
+        return first(host, r#"SELECT json_object('driver','codex','enabled',json('false'),'installed',json('false'),
+            'version',NULL,'status','disabled','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Codex is disabled in Tot settings.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    if spec.binary == "" {
+        let msg = if spec.configured_binary.trim() == "" {
+            "No local Codex executable is configured. Set Binary path in Providers or configure TOT_BLOOD_CODEX."
+        } else {
+            "Could not start Codex CLI. Check Binary path in Providers settings and make sure the executable exists and can be run."
+        }
+        return first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [msg, now_iso.clone(), "$now_ms"], "")?
+    }
+    let .Ok(cmd) = try codex_launch_command(spec.binary, workspace, spec.home_path, spec.launch_args, spec.env_json, host_home) else {
+        return first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Invalid provider launch configuration.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    let .Ok(child) = try codex_spawn(cmd) else {
+        return first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Could not start Codex CLI. Check Binary path in Providers settings and make sure the executable exists and can be run.',
+            'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let version = ""
+    let probe_res: Result<(str, str, str, str, str, str), str> = try {
+        let ua = codex_initialize_agent(mut child, mut wire, deadline)?
+        version = parse_codex_version(ua)
+        let account = codex_call(mut child, mut wire, "account/read", std.json.decode<std.json.Value>("{}")?, deadline)?
+        let raw_acc = std.json.encode(account)
+        let auth = scalar(host, r#"SELECT CASE
+            WHEN json_type(?1,'$.account')='object' THEN 'authenticated'
+            WHEN json_type(?1,'$.account')='null' AND json_type(?1,'$.requiresOpenaiAuth')='false' THEN 'unknown'
+            ELSE 'unauthenticated' END"#, raw_acc, "unauthenticated")?
+        let auth_type = if auth == "authenticated" {
+            scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.account.type')='text' THEN ?1->>'$.account.type' END,'')", raw_acc, "")?
+        } else { "" }
+        let auth_label = if auth == "authenticated" {
+            if auth_type == "apiKey" { "OpenAI API Key" }
+            else if auth_type == "amazonBedrock" { "Amazon Bedrock" }
+            else if auth_type == "chatgpt" {
+                codex_plan_label(scalar(host, "SELECT coalesce(?->>'$.account.planType','')", raw_acc, "")?)
+            } else { "" }
+        } else { "" }
+        if auth == "unauthenticated" {
+            return first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'installed',json('true'),
+                'version',nullif(?1,''),'status','error','auth','unauthenticated','authType',NULL,'authLabel',NULL,
+                'message','Codex CLI is not authenticated. Run `codex login` and try again.',
+                'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                [version.clone(), now_iso.clone(), "$now_ms"], "")?
+        }
+        let models = codex_models(host, mut child, mut wire, deadline)?
+        .Ok((version.clone(), auth, auth_type, auth_label, "", models))
+    } catch {
+        CodexError { .. } => .Err("Codex provider check failed or timed out."),
+        std.sys.IoError { .. } => .Err("Codex process closed unexpectedly during provider check."),
+        std.Malformed { .. } => .Err("Codex returned invalid UTF-8 during provider check."),
+        std.json.Bad { .. } => .Err("Codex returned invalid JSON during provider check."),
+        DbError { .. } => .Err("Cannot prepare the Codex provider snapshot.")
+    }
+    match probe_res {
+        .Ok(tuple) => first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','ready','auth',?2,'authType',nullif(?3,''),'authLabel',nullif(?4,''),
+            'message',nullif(?5,''),'checkedAt',?6,'checkedAtMs',CAST(?7 AS INTEGER),'models',json(?8))"#,
+            [tuple.0, tuple.1, tuple.2, tuple.3, tuple.4, now_iso.clone(), "$now_ms", tuple.5], "")?,
+        .Err(err_msg) => first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+            [version, err_msg, now_iso.clone(), "$now_ms"], "")?
+    }
+}
+
+priv fn collect_probe_specs(host: Tx, fallback_exec: str, host_home: str, only_missing: bool, target_id: str) -> Vec<CodexLaunchSpec>
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let registry = read_provider_registry(host)?
+    let snapshots = setting(host, "provider-snapshots", "{}")?
+    let ids: Vec<str> = Vec.new()
+    if target_id != "" {
+        ids.push(target_id.clone())
+    } else {
+        let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances')
+            WHERE value->>'driver'='codex' ORDER BY (key='codex') DESC, key ASC"#, [registry])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { ids.push(column(rows, 0)?) }
+    }
+    let specs: Vec<CodexLaunchSpec> = Vec.new()
+    for id in ids {
+        let .Some(spec) = provider_launch_spec(host, id, fallback_exec, host_home)? else { continue }
+        if only_missing {
+            let has = first(host, "SELECT 1 FROM json_each(?1) WHERE key=?2 AND json_type(value)='object'",
+                [snapshots.clone(), id.clone()], "")? == "1"
+            if has { continue }
+        }
+        specs.push(spec)
+    }
+    specs
+}
+
+// Rebuild chat-catalog from durable provider-registry + provider-snapshots.
+// Only updates chat-catalog when the host owns the local execution environment,
+// never overwriting an imported external environment's catalog.
+// Public catalog omits binaryPath, homePath, launchArgs, environment values,
+// account identifiers, and email addresses.
+fn sync_chat_catalog(host: Tx, execution: Tx, env: str, now_iso: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let local = first(execution, "SELECT id FROM tot_environment", [], "")?
+    if local == "" || env != local || connected_environment(host)? != local ||
+       attr(stored_json(host, "chat-t3-runtime")?, "environmentId") != local {
+        return setting(host, "chat-catalog", "null")?
+    }
+    let registry = read_provider_registry(host)?
+    let snapshots = setting(host, "provider-snapshots", "{}")?
+    let catalog = first(host, r#"WITH ordered AS (
+        SELECT p.key AS instance_id, p.value AS inst,
+            CASE WHEN instr(p.key,'"')=0 AND json_type(?2, '$."' || p.key || '"')='object'
+              THEN json_extract(?2, '$."' || p.key || '"') END AS snap
+        FROM json_each(?1,'$.providerInstances') p
+        WHERE p.value->>'driver'='codex'
+        ORDER BY (p.key='codex') DESC, p.key ASC
+    ), built AS (
+        SELECT instance_id,
+            CASE WHEN json_type(inst,'$.enabled')='false' OR json_type(inst,'$.config.enabled')='false' THEN 0 ELSE 1 END AS is_enabled,
+            coalesce(nullif(trim(inst->>'displayName'),''), CASE WHEN instance_id='codex' THEN 'Codex' ELSE instance_id END) AS display_name,
+            snap
+        FROM ordered
+    )
+    SELECT json_object(
+        'environmentId', ?3,
+        'checkedAt', ?4,
+        'sourceError', NULL,
+        'hostSetupNotice', NULL,
+        'providers', json(coalesce((
+            SELECT json_group_array(json_object(
+                'instanceId', instance_id,
+                'driver', 'codex',
+                'displayName', display_name,
+                'enabled', json(CASE WHEN is_enabled=1 THEN 'true' ELSE 'false' END),
+                'installed', json(CASE WHEN is_enabled=1 AND coalesce(snap->>'installed',0)=1 THEN 'true' ELSE 'false' END),
+                'version', CASE WHEN is_enabled=1 THEN snap->>'version' ELSE NULL END,
+                'checkedAt', coalesce(snap->>'checkedAt', ?4),
+                'status', CASE WHEN is_enabled=0 THEN 'disabled' ELSE coalesce(snap->>'status','error') END,
+                'auth', CASE WHEN is_enabled=1 AND snap->>'auth'='authenticated' THEN
+                    json_patch(json_object('status','authenticated'),
+                        json_object('type', snap->>'authType', 'label', snap->>'authLabel'))
+                    ELSE json_object('status', CASE WHEN is_enabled=1 THEN coalesce(snap->>'auth','unknown') ELSE 'unknown' END) END,
+                'slashCommands', json_array(),
+                'skills', json_array(),
+                'supportedRuntimeModes', json_array('approval-required','auto-accept-edits','auto','full-access'),
+                'models', json(CASE WHEN is_enabled=1 AND snap->>'status'='ready' AND json_type(snap,'$.models')='array'
+                    THEN snap->'models' ELSE '[]' END)
+            )) FROM built
+        ), '[]'))
+    )"#, [registry, snapshots, env.clone(), now_iso.clone()], "")?
+    save_setting(host, "chat-catalog", catalog)?
+    catalog
+}
+
+// Probe all enabled Codex instances (used by /api/chat/catalog, /api/chat/selection, /api/chat/setup).
+fn probe_catalog_snapshots(host: Tx, fallback_exec: str, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> Vec<(str, str)>
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let specs = collect_probe_specs(host, fallback_exec, host_home, false, "")?
+    let results: Vec<(str, str)> = Vec.new()
+    for spec in specs {
+        let id = spec.instance_id.clone()
+        let snap = probe_codex_instance(host, spec, workspace, host_home, now_iso, now_ms)?
+        results.push((id, snap))
+    }
+    results
+}
+
+fn save_provider_snapshots(host: Tx, updates: [(str, str)]) needs { SQLite } fails { DbError } {
+    let current = setting(host, "provider-snapshots", "{}")?
+    if scalar(host, "SELECT json_type(?)", current, "")? != "object" { current = "{}" }
+    for pair in updates {
+        let id = pair.0
+        let snap = pair.1
+        current = first(host, "SELECT json_set(?1, '$.\"' || ?2 || '\"', json(?3))", [current.clone(), id.clone(), snap.clone()], current)?
+    }
+    save_setting(host, "provider-snapshots", current)?
+}
+
+// Build the exact ProviderMaintenanceView JSON for Rune and web clients.
+fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, refresh_error: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let registry = read_provider_registry(host)?
+    let snapshots = setting(host, "provider-snapshots", "{}")?
+    let update_checks = scalar(host, "SELECT CASE WHEN json_type(?,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END", registry, "true")?
+    let last_checked = scalar(host, "SELECT coalesce(?->>'checkedAt','')", setting(host, "provider-update-check", "null")?, "")?
+    let rows_stmt = statement(host, r#"SELECT key, value FROM json_each(?1,'$.providerInstances')
+        ORDER BY (key='codex') DESC, key ASC"#, [registry])?
+    defer { let _ = SQLite.finish(rows_stmt) }
+    let items: Vec<str> = Vec.new()
+    while next_row(rows_stmt)? {
+        let id = column(rows_stmt, 0)?
+        let inst = column(rows_stmt, 1)?
+        let driver = scalar(host, "SELECT coalesce(?->>'driver','')", inst, "")?
+        let is_enabled = instance_is_enabled(host, inst)?
+        let in_use = provider_in_use(host, execution, id)?
+        let snap = first(host, "SELECT CASE WHEN json_type(?1, '$.\"' || ?2 || '\"')='object' THEN json_extract(?1, '$.\"' || ?2 || '\"') ELSE 'null' END",
+            [snapshots.clone(), id.clone()], "null")?
+        let name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
+            CASE WHEN ?2='codex' THEN 'Codex' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
+        let config_json = first(host, r#"SELECT json_object(
+            'binaryPath', coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END, ''),
+            'homePath', coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END, ''),
+            'launchArgs', coalesce(CASE WHEN json_type(?1,'$.config.launchArgs')='text' THEN ?1->>'$.config.launchArgs' END, ''),
+            'customModels', CASE WHEN json_type(?1,'$.config.customModels')='array' THEN json_array_length(?1,'$.config.customModels') ELSE 0 END,
+            'environment', json(coalesce((
+                SELECT json_group_array(e.value->>'name')
+                FROM json_each(?1,'$.environment') e
+                WHERE e.type='object' AND json_type(e.value,'$.name')='text' AND length(e.value->>'name')>0
+            ), '[]'))
+        )"#, [inst.clone()], "{}")?
+        let row = if driver != "codex" {
+            let msg = if is_enabled {
+                "Driver '$driver' is not supported in this native Tot build."
+            } else {
+                "This provider is disabled in Tot settings."
+            }
+            first(host, r#"SELECT json_object(
+                'instanceId', ?1, 'driver', ?2, 'name', ?3,
+                'enabled', json(?4), 'installed', json('false'), 'version', NULL,
+                'status', CASE WHEN ?4='true' THEN 'error' ELSE 'disabled' END,
+                'auth', 'unknown', 'authType', NULL, 'authLabel', NULL,
+                'message', ?5, 'latestVersion', NULL, 'targetVersion', NULL,
+                'behindLatest', json('false'), 'canUpdate', json('false'),
+                'incompatible', json('false'), 'versionMessage', NULL,
+                'installationMethod', 'External/manual installation',
+                'checkedAt', NULL, 'update', NULL,
+                'config', json(?6), 'managedBy', NULL, 'inUse', json(?7)
+            )"#, [id, driver, name, std.json.encode(is_enabled), msg, config_json, std.json.encode(in_use)], "")?
+        } else if !is_enabled {
+            first(host, r#"SELECT json_object(
+                'instanceId', ?1, 'driver', 'codex', 'name', ?2,
+                'enabled', json('false'), 'installed', json('false'), 'version', NULL,
+                'status', 'disabled', 'auth', 'unknown', 'authType', NULL, 'authLabel', NULL,
+                'message', 'Codex is disabled in Tot settings.',
+                'latestVersion', NULL, 'targetVersion', NULL,
+                'behindLatest', json('false'), 'canUpdate', json('false'),
+                'incompatible', json('false'), 'versionMessage', NULL,
+                'installationMethod', 'External/manual installation',
+                'checkedAt', CASE WHEN ?3!='null' THEN ?3->>'checkedAt' ELSE NULL END,
+                'update', NULL,
+                'config', json(?4), 'managedBy', NULL, 'inUse', json(?5)
+            )"#, [id, name, snap, config_json, std.json.encode(in_use)], "")?
+        } else if snap == "null" {
+            first(host, r#"SELECT json_object(
+                'instanceId', ?1, 'driver', 'codex', 'name', ?2,
+                'enabled', json('true'), 'installed', json('false'), 'version', NULL,
+                'status', 'warning', 'auth', 'unknown', 'authType', NULL, 'authLabel', NULL,
+                'message', 'Codex provider status has not been checked in this session yet.',
+                'latestVersion', NULL, 'targetVersion', NULL,
+                'behindLatest', json('false'), 'canUpdate', json('false'),
+                'incompatible', json('false'), 'versionMessage', NULL,
+                'installationMethod', 'External/manual installation',
+                'checkedAt', NULL, 'update', NULL,
+                'config', json(?3), 'managedBy', NULL, 'inUse', json(?4)
+            )"#, [id, name, config_json, std.json.encode(in_use)], "")?
+        } else {
+            first(host, r#"SELECT json_object(
+                'instanceId', ?1, 'driver', 'codex', 'name', ?2,
+                'enabled', json('true'),
+                'installed', json(CASE WHEN coalesce(?3->>'installed',0)=1 THEN 'true' ELSE 'false' END),
+                'version', ?3->>'version',
+                'status', coalesce(?3->>'status','error'),
+                'auth', coalesce(?3->>'auth','unknown'),
+                'authType', ?3->>'authType',
+                'authLabel', CASE WHEN ?3->>'auth'='authenticated' THEN ?3->>'authLabel' ELSE NULL END,
+                'message', ?3->>'message',
+                'latestVersion', NULL, 'targetVersion', NULL,
+                'behindLatest', json('false'), 'canUpdate', json('false'),
+                'incompatible', json('false'), 'versionMessage', NULL,
+                'installationMethod', 'External/manual installation',
+                'checkedAt', ?3->>'checkedAt',
+                'update', NULL,
+                'config', json(?4), 'managedBy', NULL, 'inUse', json(?5)
+            )"#, [id, name, snap, config_json, std.json.encode(in_use)], "")?
+        }
+        items.push(row)
+    }
+    let providers_arr = "[${std.text.join(items, ",")}]"
+    let base = first(host, r#"SELECT json_object(
+        'available', json('true'),
+        'refreshing', json('false'),
+        'host', json_object('name', ?1, 'environmentId', ?2),
+        'updateChecks', json(?3),
+        'lastCheckedAt', nullif(?4,''),
+        'drivers', json_array('codex'),
+        'providers', json(?5)
+    )"#, [hostname.clone(), env.clone(), update_checks, last_checked, providers_arr], "")?
+    if refresh_error != "" {
+        return first(host, "SELECT json_set(?1, '$.refreshError', ?2)", [base, refresh_error.clone()], "")?
+    }
+    base
+}
+
+priv fn provider_workspace(host: Tx) -> str needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let workspace = attr(stored_json(host, "chat-t3-runtime")?, "workspace")
+    if is_folder(workspace) { return workspace }
+    let .Ok(cwd) = try std.sys.Fs.resolve(".") else { return "" }
+    cwd
+}
+
+priv fn provider_env_id(host: Tx, execution: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let local = first(execution, "SELECT id FROM tot_environment", [], "")?
+    if local != "" && connected_environment(host)? == local {
+        return local
+    }
+    connected_environment(host)?
+}
+
+priv fn last_check_elapsed_ms(host: Tx, now_ms: i64) -> Option<i64> needs { SQLite } fails { DbError } {
+    let raw = setting(host, "provider-update-check", "null")?
+    let checked = scalar(host, "SELECT coalesce(?->>'checkedAt','')", raw, "")?
+    if checked == "" { return .None }
+    let checked_ms_str = scalar(host, r#"SELECT coalesce(CAST(round((julianday(?1) - 2440587.5) * 86400000.0) AS INTEGER),'')"#, checked, "")?
+    let checked_ms: Option<i64> = try std.text.parse_i64(checked_ms_str)
+    let .Some(ms) = checked_ms else { return .None }
+    .Some(now_ms - ms)
+}
+
+priv fn handle_providers_get(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, executable: str, home: str, hostname: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    let exec_tx = Tx { db: execution }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let env = provider_env_id(host, exec_tx)?
+    let rev = scalar(host, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(host)?, "0")?
+    let workspace = provider_workspace(host)?
+    let missing = if workspace != "" { collect_probe_specs(host, executable, home, true, "")? } else { [] }
+    if missing.len() > 0 {
+        let now_iso = worker_now(host)?
+        let updates: Vec<(str, str)> = Vec.new()
+        for spec in missing {
+            let id = spec.instance_id.clone()
+            let snap = probe_codex_instance(host, spec, workspace, home, now_iso, now)?
+            updates.push((id, snap))
+        }
+        let committed = transaction(db, true, |mut tx: Tx| -> Option<http.Response> {
+            if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) {
+                return .Some(rejected)
+            }
+            let cur_rev = scalar(tx, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(tx)?, "0")?
+            if cur_rev == rev {
+                save_provider_snapshots(tx, updates.view_of())?
+                let _ = sync_chat_catalog(tx, exec_tx, env, now_iso)?
+            }
+            .None
+        })?
+        if committed is .Some(rejected) { return rejected }
+    }
+    transaction(db, false, |mut tx: Tx| -> http.Response {
+        if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
+        let view = provider_maintenance_view(tx, exec_tx, hostname, env, "")?
+        http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    })?
+}
+
+priv fn handle_providers_check(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, executable: str, home: str, hostname: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    let exec_tx = Tx { db: execution }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    if !doc.root().is_object() { return denied(400, "Invalid JSON.") }
+    let automatic = false
+    if doc.root().get("automatic") is .Some(flag) {
+        let .Some(b) = flag.to_value().as_bool() else { return denied(400, "Choose whether this check is automatic.") }
+        automatic = b
+    }
+    let env = provider_env_id(host, exec_tx)?
+    let registry = read_provider_registry(host)?
+    let checks_enabled = scalar(host, "SELECT CASE WHEN json_type(?,'$.enableProviderUpdateChecks')='false' THEN '0' ELSE '1' END", registry, "1")? == "1"
+    if automatic && !checks_enabled {
+        let view = provider_maintenance_view(host, exec_tx, hostname, env, "")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    }
+    let interval = if automatic { AUTOMATIC_PROVIDER_CHECK_MS } else { MANUAL_PROVIDER_CHECK_MS }
+    let elapsed = last_check_elapsed_ms(host, now)?
+    let missing = collect_probe_specs(host, executable, home, true, "")?
+    let has_manual_flag = setting(host, "provider-manual-check-needed", "false")? == "true"
+    let needs_manual = !automatic && (!checks_enabled && has_manual_flag || missing.len() > 0)
+    let throttled = !needs_manual && match elapsed {
+        .Some(ms) => ms >= 0 && ms < interval,
+        .None => false
+    }
+    if throttled {
+        let view = provider_maintenance_view(host, exec_tx, hostname, env, "")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    }
+    let rev = scalar(host, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", registry, "0")?
+    let workspace = provider_workspace(host)?
+    if workspace == "" { return denied(409, "The local chat workspace is unavailable.") }
+    let now_iso = worker_now(host)?
+    let specs = collect_probe_specs(host, executable, home, false, "")?
+    let updates: Vec<(str, str)> = Vec.new()
+    for spec in specs {
+        let id = spec.instance_id.clone()
+        let snap = probe_codex_instance(host, spec, workspace, home, now_iso, now)?
+        updates.push((id, snap))
+    }
+    transaction(db, true, |mut tx: Tx| -> http.Response {
+        if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
+        let cur_rev = scalar(tx, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(tx)?, "0")?
+        if cur_rev == rev {
+            save_provider_snapshots(tx, updates.view_of())?
+            save_setting(tx, "provider-update-check", scalar(tx, "SELECT json_object('checkedAt',?)", now_iso, "")?)?
+            if !automatic { save_setting(tx, "provider-manual-check-needed", "false")? }
+            let _ = sync_chat_catalog(tx, exec_tx, env, now_iso)?
+        }
+        let view = provider_maintenance_view(tx, exec_tx, hostname, env, "")?
+        http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    })?
+}
+
+priv fn handle_providers_update_checks(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, hostname: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, true, |mut host: Tx| -> http.Response {
+        if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+        if !doc.root().is_object() { return denied(400, "Choose whether to check.") }
+        let .Some(flag) = doc.root().get("enabled") else { return denied(400, "Choose whether to check.") }
+        let .Some(enabled_val) = flag.to_value().as_bool() else { return denied(400, "Choose whether to check.") }
+        let registry = read_provider_registry(host)?
+        let next = first(host, r#"SELECT json_set(?1, '$.enableProviderUpdateChecks', json(?2),
+            '$.revision', coalesce(CAST(?1->>'revision' AS INTEGER),0)+1)"#,
+            [registry, std.json.encode(enabled_val)], "")?
+        save_setting(host, "provider-registry", next)?
+        save_setting(host, "provider-manual-check-needed", if enabled_val { "false" } else { "true" })?
+        let env = provider_env_id(host, Tx { db: execution })?
+        let view = provider_maintenance_view(host, Tx { db: execution }, hostname, env, "")?
+        http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    })?
+}
+
+priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, executable: str, home: str, hostname: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    if !root.is_object() { return denied(400, "Invalid JSON.") }
+    let id = field(root, "instanceId")
+    if id == "" { return denied(400, "Choose a provider instance.") }
+    if id.contains("\"") || id.contains("\0") { return denied(404, "This provider is not configured on this Tot host.") }
+
+    let has_enabled = root.get("enabled").is_some()
+    let next_enabled = false
+    if root.get("enabled") is .Some(v) {
+        let .Some(b) = v.to_value().as_bool() else { return denied(400, "Choose whether this provider is enabled.") }
+        next_enabled = b
+    }
+    let has_name = root.get("displayName").is_some()
+    let next_name = ""
+    if root.get("displayName") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line name up to 80 characters.") }
+        if !valid_single_line_text(s, 80) { return denied(400, "Enter a single-line name up to 80 characters.") }
+        next_name = s.trim()
+    }
+    let has_binary = root.get("binaryPath").is_some()
+    let next_binary = ""
+    if root.get("binaryPath") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line binaryPath up to 1000 characters.") }
+        if !valid_single_line_text(s, 1000) { return denied(400, "Enter a single-line binaryPath up to 1000 characters.") }
+        next_binary = s.trim()
+    }
+    let has_home = root.get("homePath").is_some()
+    let next_home = ""
+    if root.get("homePath") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line homePath up to 1000 characters.") }
+        if !valid_single_line_text(s, 1000) { return denied(400, "Enter a single-line homePath up to 1000 characters.") }
+        next_home = s.trim()
+    }
+    let has_args = root.get("launchArgs").is_some()
+    let next_args = ""
+    if root.get("launchArgs") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line launchArgs up to 2000 characters.") }
+        if !valid_single_line_text(s, 2000) { return denied(400, "Enter a single-line launchArgs up to 2000 characters.") }
+        next_args = s.trim()
+    }
+    let has_path = has_binary || has_home || has_args
+
+    let saved_rev = ""
+    let env = ""
+    let should_probe = false
+    let tx1_res: Option<http.Response> = transaction(db, true, |mut host: Tx| -> Option<http.Response> {
+        if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return .Some(rejected) }
+        let local = terminal_control(host, request_hash(req))?
+        let registry = read_provider_registry(host)?
+        let existing = first(host, "SELECT value FROM json_each(?1,'$.providerInstances') WHERE key=?2",
+            [registry.clone(), id.clone()], "")?
+        if existing == "" { return .Some(denied(404, "This provider is not configured on this Tot host.")) }
+        if has_path && !local {
+            return .Some(denied(403, "Change executable and home paths from Tot on its host computer."))
+        }
+        let exec_tx = Tx { db: execution }
+        let in_use = provider_in_use(host, exec_tx, id)?
+        let busy = provider_host_busy(host, exec_tx)?
+        let disabling = has_enabled && !next_enabled
+        if in_use && (disabling || has_path) && busy {
+            return .Some(denied(409, "Tot Chat is working with this provider. Change it when the current turn finishes."))
+        }
+        if in_use && disabling {
+            return .Some(denied(409, "The Tot Chat conversation uses this provider. Choose another model first."))
+        }
+        let driver = scalar(host, "SELECT coalesce(?->>'driver','')", existing, "")?
+        let updated = existing.clone()
+        if has_enabled {
+            updated = first(host, r#"SELECT CASE
+                WHEN json_type(?1,'$.config')='object' THEN json_set(?1, '$.enabled', json(?2), '$.config.enabled', json(?2))
+                ELSE json_set(?1, '$.enabled', json(?2)) END"#, [updated, std.json.encode(next_enabled)], "")?
+        }
+        if has_name {
+            updated = if next_name != "" {
+                first(host, "SELECT json_set(?1, '$.displayName', ?2)", [updated, next_name.clone()], "")?
+            } else {
+                scalar(host, "SELECT json_remove(?1, '$.displayName')", updated, "")?
+            }
+        }
+        if has_path {
+            updated = scalar(host, r#"SELECT CASE WHEN json_type(?1,'$.config')='object' THEN ?1
+                ELSE json_set(?1, '$.config', json_object()) END"#, updated, "")?
+            if has_binary {
+                updated = if next_binary != "" {
+                    first(host, "SELECT json_set(?1, '$.config.binaryPath', ?2)", [updated, next_binary.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.binaryPath')", updated, "")?
+                }
+            }
+            if has_home {
+                updated = if next_home != "" {
+                    first(host, "SELECT json_set(?1, '$.config.homePath', ?2)", [updated, next_home.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.homePath')", updated, "")?
+                }
+            }
+            if has_args {
+                updated = if next_args != "" {
+                    first(host, "SELECT json_set(?1, '$.config.launchArgs', ?2)", [updated, next_args.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.launchArgs')", updated, "")?
+                }
+            }
+        }
+        let next_reg = first(host, r#"SELECT json_set(?1, '$.providerInstances."' || ?2 || '"', json(?3),
+            '$.revision', coalesce(CAST(?1->>'revision' AS INTEGER),0)+1)"#,
+            [registry, id.clone(), updated.clone()], "")?
+        save_setting(host, "provider-registry", next_reg)?
+        saved_rev = scalar(host, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", next_reg, "0")?
+        if has_binary {
+            let mode = if next_binary != "" { "pinned" } else { "automatic" }
+            let launcher = if next_binary != "" { next_binary.clone() } else { driver.clone() }
+            save_setting(host, "provider-executable-policy:$id",
+                first(host, "SELECT json_object('mode',?1,'launcher',?2)", [mode, launcher], "")?)?
+        }
+        if has_enabled || has_path {
+            let snaps = setting(host, "provider-snapshots", "{}")?
+            if scalar(host, "SELECT json_type(?)", snaps, "")? == "object" {
+                save_setting(host, "provider-snapshots",
+                    first(host, "SELECT json_remove(?1, '$.\"' || ?2 || '\"')", [snaps, id.clone()], "{}")?)?
+            }
+            should_probe = driver == "codex"
+        }
+        env = provider_env_id(host, exec_tx)?
+        let _ = sync_chat_catalog(host, exec_tx, env, worker_now(host)?)?
+        .None
+    })?
+    if tx1_res is .Some(rejected) { return rejected }
+
+    if should_probe {
+        let host = Tx { db }
+        let workspace = provider_workspace(host)?
+        if workspace != "" {
+            if provider_launch_spec(host, id, executable, home)? is .Some(spec) {
+                let now_iso = worker_now(host)?
+                let now_ms = std.sys.Clock.wall().ns / 1000000
+                let snap = probe_codex_instance(host, spec, workspace, home, now_iso, now_ms)?
+                let committed = transaction(db, true, |mut tx: Tx| -> Option<http.Response> {
+                    if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) {
+                        return .Some(rejected)
+                    }
+                    let cur_rev = scalar(tx, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(tx)?, "0")?
+                    if cur_rev == saved_rev {
+                        save_provider_snapshots(tx, [(id.clone(), snap.clone())])?
+                        let _ = sync_chat_catalog(tx, Tx { db: execution }, env, now_iso)?
+                    }
+                    .None
+                })?
+                if committed is .Some(rejected) { return rejected }
+            }
+        }
+    }
+    transaction(db, false, |mut tx: Tx| -> http.Response {
+        if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
+        let view = provider_maintenance_view(tx, Tx { db: execution }, hostname, env, "")?
+        http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    })?
+}
+
+priv fn handle_providers_create(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, executable: str, home: str, hostname: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    if !root.is_object() { return denied(400, "Invalid JSON.") }
+    let id = field(root, "instanceId")
+    let driver = field(root, "driver")
+    let has_name = root.get("displayName").is_some()
+    let display_name = ""
+    if root.get("displayName") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line name up to 80 characters.") }
+        if !valid_single_line_text(s, 80) { return denied(400, "Enter a single-line name up to 80 characters.") }
+        display_name = s.trim()
+    }
+    let saved_rev = ""
+    let env = ""
+    let tx1_res: Option<http.Response> = transaction(db, true, |mut host: Tx| -> Option<http.Response> {
+        if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return .Some(rejected) }
+        if !terminal_control(host, request_hash(req))? {
+            return .Some(denied(403, "Add providers from Tot on its host computer."))
+        }
+        if !provider_slug(id) {
+            return .Some(denied(400, "Use letters, numbers, dashes or underscores, starting with a letter."))
+        }
+        if driver != "codex" {
+            return .Some(denied(400, "This Tot Chat build does not support that provider."))
+        }
+        let registry = read_provider_registry(host)?
+        if first(host, "SELECT 1 FROM json_each(?1,'$.providerInstances') WHERE key=?2",
+            [registry.clone(), id.clone()], "")? == "1" {
+            return .Some(denied(409, "A provider with this ID already exists."))
+        }
+        let created = if has_name && display_name != "" {
+            first(host, r#"SELECT json_object('driver','codex','enabled',json('true'),'displayName',?1,'config',json_object())"#,
+                [display_name.clone()], "")?
+        } else {
+            r#"{"driver":"codex","enabled":true,"config":{}}"#
+        }
+        let next_reg = first(host, r#"SELECT json_set(?1, '$.providerInstances."' || ?2 || '"', json(?3),
+            '$.revision', coalesce(CAST(?1->>'revision' AS INTEGER),0)+1)"#,
+            [registry, id.clone(), created], "")?
+        save_setting(host, "provider-registry", next_reg)?
+        saved_rev = scalar(host, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", next_reg, "0")?
+        env = provider_env_id(host, Tx { db: execution })?
+        let _ = sync_chat_catalog(host, Tx { db: execution }, env, worker_now(host)?)?
+        .None
+    })?
+    if tx1_res is .Some(rejected) { return rejected }
+
+    let host = Tx { db }
+    let workspace = provider_workspace(host)?
+    if workspace != "" {
+        if provider_launch_spec(host, id, executable, home)? is .Some(spec) {
+            let now_iso = worker_now(host)?
+            let now_ms = std.sys.Clock.wall().ns / 1000000
+            let snap = probe_codex_instance(host, spec, workspace, home, now_iso, now_ms)?
+            let committed = transaction(db, true, |mut tx: Tx| -> Option<http.Response> {
+                if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) {
+                    return .Some(rejected)
+                }
+                let cur_rev = scalar(tx, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(tx)?, "0")?
+                if cur_rev == saved_rev {
+                    save_provider_snapshots(tx, [(id.clone(), snap.clone())])?
+                    let _ = sync_chat_catalog(tx, Tx { db: execution }, env, now_iso)?
+                }
+                .None
+            })?
+            if committed is .Some(rejected) { return rejected }
+        }
+    }
+    transaction(db, false, |mut tx: Tx| -> http.Response {
+        if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
+        let view = provider_maintenance_view(tx, Tx { db: execution }, hostname, env, "")?
+        http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    })?
+}
+
+priv fn handle_providers_remove(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, hostname: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, true, |mut host: Tx| -> http.Response {
+        if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+        if !terminal_control(host, request_hash(req))? {
+            return denied(403, "Remove providers from Tot on its host computer.")
+        }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+        if !doc.root().is_object() { return denied(400, "Invalid JSON.") }
+        let id = field(doc.root(), "instanceId")
+        if id == "" { return denied(400, "Choose a provider instance.") }
+        if id.contains("\"") || id.contains("\0") { return denied(404, "This provider is not a removable Tot Chat instance.") }
+        let registry = read_provider_registry(host)?
+        let existing = first(host, "SELECT value FROM json_each(?1,'$.providerInstances') WHERE key=?2",
+            [registry.clone(), id.clone()], "")?
+        if existing == "" {
+            return denied(404, "This provider is not a removable Tot Chat instance.")
+        }
+        let exec_tx = Tx { db: execution }
+        if provider_in_use(host, exec_tx, id)? {
+            return denied(409, "The Tot Chat conversation uses this provider. Choose another model first.")
+        }
+        let driver = scalar(host, "SELECT coalesce(?->>'driver','')", existing, "")?
+        if id == driver {
+            return denied(409, "Built-in providers can be disabled, not removed.")
+        }
+        let next_reg = first(host, r#"SELECT json_set(json_remove(?1, '$.providerInstances."' || ?2 || '"'),
+            '$.revision', coalesce(CAST(?1->>'revision' AS INTEGER),0)+1)"#,
+            [registry, id.clone()], "")?
+        save_setting(host, "provider-registry", next_reg)?
+        let snaps = setting(host, "provider-snapshots", "{}")?
+        if scalar(host, "SELECT json_type(?)", snaps, "")? == "object" {
+            save_setting(host, "provider-snapshots",
+                first(host, "SELECT json_remove(?1, '$.\"' || ?2 || '\"')", [snaps, id.clone()], "{}")?)?
+        }
+        run_sql(host, "DELETE FROM settings WHERE key=?", ["provider-executable-policy:$id"])?
+        let env = provider_env_id(host, exec_tx)?
+        let _ = sync_chat_catalog(host, exec_tx, env, worker_now(host)?)?
+        let view = provider_maintenance_view(host, exec_tx, hostname, env, "")?
+        http.Response.json(200, std.json.decode<std.json.Value>(view)?)
+    })?
+}
+
+// Honest update refusal: Blood has no built-in package updater or remote advisory feed.
+// Never fabricate a 202 acceptance or fake update state.
+priv fn handle_providers_update(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, false, |mut host: Tx| -> http.Response {
+        if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+        if !doc.root().is_object() { return denied(400, "Invalid JSON.") }
+        let id = field(doc.root(), "instanceId")
+        let version = field(doc.root(), "version")
+        if id == "" || version == "" { return denied(400, "Choose a provider instance and version.") }
+        if id.contains("\"") || id.contains("\0") { return denied(404, "This provider is not configured on this Tot host.") }
+        let registry = read_provider_registry(host)?
+        let existing = first(host, "SELECT value FROM json_each(?1,'$.providerInstances') WHERE key=?2",
+            [registry, id.clone()], "")?
+        if existing == "" {
+            return denied(404, "This provider is not configured on this Tot host.")
+        }
+        let exec_tx = Tx { db: execution }
+        if provider_in_use(host, exec_tx, id)? && provider_host_busy(host, exec_tx)? {
+            return denied(409, "Tot Chat is working with this provider. Update it when the current turn finishes.")
+        }
+        let is_enabled = instance_is_enabled(host, existing)?
+        let snaps = setting(host, "provider-snapshots", "{}")?
+        let installed = first(host, "SELECT coalesce(json_extract(?1, '$.\"' || ?2 || '\".installed'), 0)",
+            [snaps, id.clone()], "0")? == "1"
+        if !is_enabled || !installed {
+            return denied(409, "Enable and install this provider on the Tot host before updating it.")
+        }
+        denied(409, "Automatic provider updates are not supported by this native Tot host yet. Update this provider with the app or tool that installed it.")
+    })?
+}
+
+fn providers_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, executable: str, home: str, hostname: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    match req.route_id() {
+        114u32 => handle_providers_get(db, execution, req, endpoint, instance, now, executable, home, hostname)?,
+        115u32 => handle_providers_check(db, execution, req, endpoint, instance, now, executable, home, hostname)?,
+        116u32 => handle_providers_update_checks(db, execution, req, endpoint, instance, now, hostname)?,
+        117u32 => handle_providers_settings(db, execution, req, endpoint, instance, now, executable, home, hostname)?,
+        118u32 => handle_providers_create(db, execution, req, endpoint, instance, now, executable, home, hostname)?,
+        119u32 => handle_providers_remove(db, execution, req, endpoint, instance, now, hostname)?,
+        120u32 => handle_providers_update(db, execution, req, endpoint, instance, now)?,
+        _ => http.Response.status(404)
+    }
+}

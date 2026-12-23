@@ -31,7 +31,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
     // Bind the entire wake to its reserved delivery even on receipt replay.
     if (try cmd.get("delegatedCompletion")) is .Ok(completion) {
         if !(completion is .Object { .. }) || !thread.starts_with("tot-project-bot:") ||
-           adapter.driver!="codex" || adapter.instance!="codex" || attr(cmd,"createdBy")!="agent" ||
+           adapter.driver!="codex" || !provider_slug(adapter.instance) || attr(cmd,"createdBy")!="agent" ||
            attr(cmd,"creationSource")!="server" || (try cmd.get("notification")).is_ok() ||
            !review_wake_command(tx,cmd)? { fail DbError { code: 20 } }
     }

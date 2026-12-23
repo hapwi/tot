@@ -10,7 +10,7 @@ fn delegate_schema() -> str {
             "isolation":{"type":"string","enum":["shared","worktree"],"description":"Use worktree for an isolated checkout of the committed project revision."},
             "readOnly":{"type":"boolean","description":"Defaults to true. Request false only for user-authorized edits with worktree isolation. Requires an explicit edit grant."},
             "target":{"type":"object","additionalProperties":false,"required":["model"],
-              "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string","enum":["codex"]},
+              "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
                 "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"}}}}}}}}]"#
 }
 
@@ -123,7 +123,7 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let create = first(tx,r#"SELECT json_object('type','thread.create','commandId','create:'||?1,'threadId',?1,
         'projectId',?2,'title',?3,'createdBy','agent','creationSource','mcp','modelSelection',json(?4),
         'interactionMode','default','runtimeMode',?7,'branch',nullif(?5,''),'worktreePath',nullif(?6,''))"#,
-        [thread.clone(),project.clone(),title,model,branch,path,access.clone()],"")?
+        [thread.clone(),project.clone(),title,model.clone(),branch,path,access.clone()],"")?
     let sequence = create_thread_with_parent(tx,std.json.decode<std.json.Value>(create)?,now,if direct { "" } else { plan.thread.clone() })?
     let receipt = Receipt { command: "create:$thread", kind: "thread", target: thread.clone(), command_type: "thread.create",
         accepted: now.clone(), sequence, status: "accepted", error: .None }
@@ -132,8 +132,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         'threadId',?2,'text',?3,'attachments',json_array(),'createdBy','agent','creationSource','mcp',
         'senderThreadId',?4,'dispatchMode',json_object('type','start_immediately'))"#,
         [message.clone(),thread.clone(),task.clone(),plan.thread.clone()],"")?
+    let worker_inst = scalar(host,"SELECT coalesce(?->>'instanceId','codex')",model,"codex")?
     let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(command)?,
-        AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        AdapterTarget { driver: "codex", instance: worker_inst, shared_session: true },now)?
     let run = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")?
     if run == "" { fail DbError { code: 19 } }
     let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route',?10,

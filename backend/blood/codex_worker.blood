@@ -14,7 +14,7 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
     env
 }
 
-priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, mut usage: CodexTurnTokenUsageState)
+priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState)
     needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
@@ -22,6 +22,16 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, mut usage: C
     if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") { let _ = authorized_codex_mode(db,claim,plan)? }
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
     if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+    let cmd = {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        let .Some(spec) = provider_launch_spec_with_path(Tx { db: settings },plan.instance,executable,host_home,path_env)? else {
+            fail CodexError { reason: "Provider instance is not configured." }
+        }
+        if !spec.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+        if spec.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
+        codex_launch_command_with_env(spec.binary,plan.cwd,spec.home_path,spec.launch_args,spec.env_json,host_home,base_env)?
+    }
     let scope = first(tx,r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
         JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
         WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
@@ -32,7 +42,7 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, mut usage: C
     if ordinal < 1 { fail DbError { code: 19 } }
     let _ = snapshot(plan.cwd,checkpoint_ref(tx,scope,ordinal-1)?)?
     if scalar(tx,"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",claim.id,"")? == "" { return }
-    let child = codex_spawn(codex_command(executable,plan.cwd))?
+    let child = codex_spawn(cmd)?
     defer std.sys.IoChild.abort(move child)
     let wire = codex_wire()
     wire.startup_db = db
@@ -158,9 +168,9 @@ priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs 
     true
 }
 
-fn serve_provider_jobs(executable: str, environment: str, lane: str)
+fn serve_provider_jobs(executable: str, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } {
-    try { worker_loop(executable,environment,lane)? } catch {
+    try { worker_loop(executable,environment,lane,host_home,path_env,base_env)? } catch {
         _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a storage or runtime failure.")
     }
 }
@@ -177,7 +187,7 @@ priv fn sync_turn_after_work(db: u64, thread: str)
     }
 }
 
-fn worker_loop(executable: str, environment: str, lane: str)
+fn worker_loop(executable: str, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
     if db == 0 { fail DbError { code: 14 } }
@@ -230,7 +240,7 @@ fn worker_loop(executable: str, environment: str, lane: str)
         }
         let usage = make_codex_turn_token_usage_state()
         let error = try {
-            execute_codex(db,job,executable,mut usage)?
+            execute_codex(db,job,executable,host_home,path_env,base_env,mut usage)?
             ""
         } catch {
             CodexError { reason } => "Codex transport: $reason",

@@ -13,7 +13,7 @@ fn review_wake_command(tx: Tx, command: std.json.Value) -> bool needs { SQLite }
 // Resolve the human grant separately. A wake is never itself a direct input.
 fn review_wake_origin(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
-    if plan.mode!="approval-required" || plan.instance!="codex" || plan.interaction!="default" ||
+    if plan.mode!="approval-required" || !provider_slug(plan.instance) || plan.interaction!="default" ||
        marked(host,"stopped-run:${plan.run}")? || held(host,task)? { return "" }
     let record = first(tx,r#"SELECT json_object('parent',b.run_id,'message',b.message_id,'source',w.source_run)
         FROM tot_review_wakes w JOIN tot_project_chat b ON b.run_id=w.parent_run AND b.thread_id=w.thread_id
@@ -74,7 +74,8 @@ priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: s
     run_sql(tx,r#"INSERT INTO tot_review_wakes(task_id,source_run,thread_id,parent_run,generation,message_id,command,payload)
         VALUES(?1,?2,?3,?4,?6->>'$.delegatedCompletion.generation',?5,?5,?6)"#,
         [task.clone(),source.clone(),thread.clone(),parent.clone(),id.clone(),std.json.encode(cmd)])?
-    let _ = start_native_turn(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+    let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
+    let _ = start_native_turn(tx,cmd,AdapterTarget { driver: "codex", instance: inst, shared_session: true },now)?
     let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
         [thread.clone(),id],"")?
     if run=="" { fail DbError { code: 19 } }
@@ -129,8 +130,9 @@ fn schedule_review(host: Tx, tx: Tx, session: std.json.Value) -> str
                     AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
                     ORDER BY completed_at DESC,ordinal DESC LIMIT 1"#,thread,"")?
                 let now = worker_now(tx)?
+                let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
                 if marked(host,"stopped-run:$prior")? ||
-                   continuation_binding(tx,thread,prior,binding,"codex",cwd,now,"completed","")?=="" { continue }
+                   continuation_binding(tx,thread,prior,binding,inst,cwd,now,"completed","")?=="" { continue }
                 start_review_wake(tx,thread,parent,task,source,now)?
                 return "started"
             }

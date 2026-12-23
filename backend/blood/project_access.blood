@@ -4,7 +4,7 @@ namespace tot
 // direct input, its host delivery and its accepted grant before each launch.
 fn project_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
     needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
-    if plan.instance!="codex" || plan.interaction!="default" || plan.message=="" || plan.binding=="" ||
+    if !provider_slug(plan.instance) || plan.interaction!="default" || plan.message=="" || plan.binding=="" ||
        plan.cwd=="" || plan.mode=="" || chat_access_mode(host)?!=plan.mode ||
        !project_turn_authorized(host,tx,plan.thread,plan.run)? { return "" }
     let project = first(tx,r#"SELECT b.project_id FROM tot_project_chat b
@@ -63,7 +63,7 @@ fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_complete
           AND ((g.message_id IS NULL AND ?6='approval-required') OR
             (g.mode=?6 AND g.session_id=?5->>'id' AND g.epoch=CAST(?5->>'epoch' AS TEXT)))
           AND t.runtime_mode=?6 AND t.payload_json->>'runtimeMode'=?6 AND t.interaction_mode='default'
-          AND t.provider_instance_id='codex' AND t.active_provider_thread_id=r.provider_thread_id
+          AND t.provider_instance_id=r.provider_instance_id AND t.active_provider_thread_id=r.provider_thread_id
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'worktreePath' IS NULL
           AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
           AND t.payload_json->>'$.lineage.parentThreadId' IS NULL

@@ -48,10 +48,14 @@ priv fn codex_limit_snapshot(host: Tx, account: str, result: str) -> str needs {
 
 priv struct LimitRead { snapshot: str, binding: str }
 
-priv fn probe_limits(host: Tx, executable: str, workspace: str, expected: str) -> LimitRead
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random }
+priv fn probe_limits(host: Tx, executable: str, home: str, workspace: str, expected: str) -> LimitRead
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env }
     fails { DbError, std.json.Bad, std.sys.IoError, CodexError, std.Malformed, std.os.Errno } {
-    let child = codex_spawn(codex_command(executable,workspace))?
+    let .Some(spec) = provider_launch_spec(host, "codex", executable, home)? else {
+        fail CodexError { reason: "Codex is not configured." }
+    }
+    if !spec.enabled || spec.binary == "" { fail CodexError { reason: "Codex is unavailable." } }
+    let child = codex_spawn(codex_launch_command(spec.binary,workspace,spec.home_path,spec.launch_args,spec.env_json,home)?)?
     defer std.sys.IoChild.abort(move child)
     let wire = codex_wire()
     let deadline = std.sys.Clock.now() + 8_000_000_000
@@ -89,8 +93,8 @@ priv fn probe_limits(host: Tx, executable: str, workspace: str, expected: str) -
 
 }
 
-fn usage_limits(host: Tx, execution: Tx, req: http.Request, executable: str) -> http.Response
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random }
+fn usage_limits(host: Tx, execution: Tx, req: http.Request, executable: str, home: str) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Env }
     fails { DbError, std.json.Bad, std.sys.IoError } {
     let env = worker_environment(host,execution)?
     let workspace = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
@@ -109,7 +113,7 @@ fn usage_limits(host: Tx, execution: Tx, req: http.Request, executable: str) -> 
         let expected = first(host,r#"DELETE FROM temp.tot_limits WHERE env=? AND expires>unixepoch()
             AND snapshot->>'$.accounts[0].creditId'=? RETURNING binding"#,[env,credit],"")?
         if expected=="" { return denied(409,conflict) }
-        let answer = try { probe_limits(host,executable,workspace,expected)? } catch { _ => {
+        let answer = try { probe_limits(host,executable,home,workspace,expected)? } catch { _ => {
             return denied(503,"Codex could not confirm the reset credit. Refresh the account before retrying.")
         } }
         if answer.binding!=expected { return denied(409,conflict) }
@@ -126,7 +130,7 @@ fn usage_limits(host: Tx, execution: Tx, req: http.Request, executable: str) -> 
         // No SQLite transaction spans a provider call. Discard the previous
         // reading on failure so an expired allowance cannot be reused.
         run_sql(host,"DELETE FROM temp.tot_limits",[])?
-        let reading = try { probe_limits(host,executable,workspace,"")? } catch {
+        let reading = try { probe_limits(host,executable,home,workspace,"")? } catch {
             _ => {
                 if refresh { return denied(503,"Codex did not answer the usage request.") }
                 return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"accounts":[],"notices":[{"driver":"codex","subject":"Codex","message":"Codex did not answer the usage request."}],"links":[]}"#)?)

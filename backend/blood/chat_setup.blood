@@ -71,22 +71,30 @@ fn chat_selection(host: Tx, execution: u64, req: http.Request, catalog: str, wor
 
 fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str, env: str) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    if scalar(host,"SELECT ?->>'$.providers[0].status'",catalog,"")? != "ready" {
-        return denied(409,"Sign in to the configured Codex provider first.")
-    }
     let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
-    let selection = first(host,r#"SELECT json_object('providerId','codex','providerTitle','Codex',
-        'modelId',value->>'slug','modelTitle',value->>'name','options',json(coalesce(?2->'options',
+    let selection = first(host,r#"SELECT json_object('providerId',p.value->>'instanceId','providerTitle',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
+        'modelId',m.value->>'slug','modelTitle',m.value->>'name','options',json(coalesce(?2->'options',
           (SELECT json_group_object(d.value->>'id',d.value->>'currentValue')
            FROM json_each(m.value,'$.capabilities.optionDescriptors') d WHERE d.value->>'currentValue' IS NOT NULL))),
         'runtimeMode',coalesce(?2->>'runtimeMode',?4->>'runtimeMode'),'environmentId',?3)
-        FROM json_each(?1,'$.providers[0].models') m
-        WHERE ?2->>'providerId'='codex' AND ?2->>'modelId'=value->>'slug'
+        FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+          AND ?2->>'providerId'=p.value->>'instanceId' AND ?2->>'modelId'=m.value->>'slug'
           AND (json_type(?2,'$.runtimeMode') IS NULL OR json_type(?2,'$.runtimeMode')='text')
           AND coalesce(?2->>'runtimeMode',?4->>'runtimeMode') IN ('approval-required','auto-accept-edits','auto','full-access')
           AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE key NOT IN ('providerId','modelId','runtimeMode','options'))"#,
         [catalog.clone(),raw.clone(),env.clone(),if current=="" { "null" } else { setting(host,"chat-selection","null")? }],"")?
-    if selection == "" { return denied(400,"Choose a listed Codex model and a supported access mode.") }
+    if selection == "" {
+        let provider_status = first(host,r#"SELECT coalesce(p.value->>'status','') FROM json_each(?1,'$.providers') p
+            WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+              AND p.value->>'instanceId'=?2->>'providerId'"#,
+            [catalog.clone(),raw.clone()],"")?
+        if provider_status != "" && provider_status != "ready" {
+            return denied(409,"Sign in to the configured Codex provider first.")
+        }
+        return denied(400,"Choose a listed Codex model and a supported access mode.")
+    }
     let model = codex_run_model(host,env,selection)?
     if model == "" { return denied(400,"Choose a reasoning level offered by this model.") }
     let tx = Tx { db: execution }
@@ -143,7 +151,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
             FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
             WHERE o.session_id=?1 AND o.environment_id=?2 AND o.selection_json=?3 AND t.project_id=?4
               AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.runtime_mode=o.selection_json->>'runtimeMode'
-              AND t.payload_json->>'$.modelSelection.model'=?3->>'modelId' AND t.provider_instance_id='codex'
+              AND t.payload_json->>'$.modelSelection.model'=?3->>'modelId' AND t.provider_instance_id=?3->>'providerId'
               AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id)"#,
             [id.clone(),env.clone(),selection.clone(),project.clone()],"")?
         if session == "" { return denied(409,"The original conversation must be recovered first.") }

@@ -28,7 +28,8 @@ priv fn pin_worker(tx: Tx, thread: str, now: str) -> str
     let key = std.Uuid.v4()?.text()
     let cmd = first(tx,"SELECT json_object('type','thread.pin','commandId',?,'threadId',?,'requireOpen',json('true'))",
         [key.clone(),thread.clone()],"")?
-    let sequence = emit_thread(tx,std.json.decode<std.json.Value>(cmd)?,"thread.pinned",snapshot,"codex","",now)?
+    let inst = scalar(tx,"SELECT coalesce(?->>'providerInstanceId','codex')",snapshot,"codex")?
+    let sequence = emit_thread(tx,std.json.decode<std.json.Value>(cmd)?,"thread.pinned",snapshot,inst,"",now)?
     if !write_receipt(tx,Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.pin",
         accepted: now.clone(), sequence, status: "accepted", error: .None },false)? { fail DbError { code: 19 } }
     scalar(tx,"SELECT json_object('sequence',CAST(? AS INTEGER))","$sequence","")?

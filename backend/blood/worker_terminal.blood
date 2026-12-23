@@ -6,7 +6,7 @@ namespace tot
 priv fn worker_terminal_project(host: Tx, tx: Tx, env: str, plan: CodexStart) -> str
     needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
     let thread = plan.thread
-    if env=="" || plan.instance!="codex" || plan.interaction!="default" || plan.cwd=="" ||
+    if env=="" || !provider_slug(plan.instance) || plan.interaction!="default" || plan.cwd=="" ||
        (plan.mode!="approval-required" && plan.mode!="auto-accept-edits") ||
        !pending_visible(host,tx,thread,plan.run)? { return "" }
     if plan.mode=="auto-accept-edits" && !worker_edit_authorized(host,tx,env,thread,plan.run)? { return "" }
@@ -21,7 +21,7 @@ priv fn worker_terminal_project(host: Tx, tx: Tx, env: str, plan: CodexStart) ->
         WHERE d.environment_id=?1 AND d.thread_id=?2 AND coalesce(c.run_id,d.run_id)=?3
           AND r.status='running' AND r.payload_json->>'userMessageId'=?4 AND r.provider_thread_id=?5
           AND s.payload_json->>'cwd'=?6 AND t.runtime_mode=?7 AND t.interaction_mode='default'
-          AND t.provider_instance_id='codex' AND d.binding->>'runtimeMode'=?7
+          AND t.provider_instance_id=r.provider_instance_id AND d.binding->>'runtimeMode'=?7
           AND d.binding->>'threadId'=d.thread_id AND d.binding->>'environmentId'=d.environment_id
           AND d.binding->>'runId'=d.run_id AND d.binding->>'parentThreadId'=d.parent_thread
           AND d.binding->>'parentRunId'=d.parent_run

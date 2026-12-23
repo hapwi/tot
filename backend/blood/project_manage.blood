@@ -303,9 +303,9 @@ fn delete_project(host: Tx, tx: Tx, req: http.Request) -> http.Response
         let sequence = emit_thread(tx, command, "thread.deleted", data, provider, "", now)?
         let detach = first(tx, r#"SELECT json_object('providerSessionId',provider_session_id,
             'detachedAt',?2,'reason','Thread deleted.') FROM orchestration_v2_projection_provider_session_bindings
-            WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:codex:shared'"#,
-            [tid.clone(), now.clone()], "")?
-        if detach != "" { sequence = emit_thread(tx, command, "provider-session.detached", detach, "codex", "codex", now)? }
+            WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:'||?3||':shared'"#,
+            [tid.clone(), now.clone(), provider.clone()], "")?
+        if detach != "" { sequence = emit_thread(tx, command, "provider-session.detached", detach, provider, "codex", now)? }
         let receipt = Receipt { command: key, kind: "thread", target: tid, command_type: "thread.delete",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         let _ = write_receipt(tx, receipt, false)?

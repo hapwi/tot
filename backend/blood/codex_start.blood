@@ -156,13 +156,20 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
     std.json.decode<CodexStart>(raw)?
 }
 
-fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
+fn codex_initialize_agent(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> str
     needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
     let params = std.json.decode<std.json.Value>(r#"{"clientInfo":{"name":"tot","title":"Tot","version":"0.1.0-dev"},
         "capabilities":{"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]}}"#)?
     let hello = codex_call(mut child,mut wire,"initialize",params,deadline)?
-    if attr(hello,"userAgent") == "" { fail CodexError { reason: "invalid initialize result" } }
+    let ua = attr(hello,"userAgent")
+    if ua == "" { fail CodexError { reason: "invalid initialize result" } }
     codex_send(mut child,r#"{"method":"initialized"}"#,deadline)?
+    ua
+}
+
+fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let _ = codex_initialize_agent(mut child,mut wire,deadline)?
 }
 
 priv fn codex_policy(mode: str) -> str fails { CodexError } {

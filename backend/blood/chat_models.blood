@@ -34,6 +34,11 @@ fn choose_chat_model(host: Tx, tx: Tx, id: str, selection: str, model: str, expl
         scalar(host,"SELECT 1 WHERE ?->>'state' IN ('idle','running','waiting')",session,"")? == "" {
         return denied(409,"Recover the active conversation before changing its model.")
     }
+    let current_provider = scalar(host,"SELECT ?->>'$.selection.providerId'",session,"")?
+    let next_provider = scalar(host,"SELECT ?->>'providerId'",selection,"")?
+    if current_provider != "" && next_provider != current_provider {
+        return denied(409,"Switching provider instances on an active conversation requires a new session or handoff.")
+    }
     let mode = scalar(host,"SELECT ?->>'runtimeMode'",selection,"")?
     if (legacy || mode!=access) && !access_idle(tx,session)? {
         return denied(409,"Wait for the conversation and project workers to finish before changing access.")
@@ -65,8 +70,8 @@ fn apply_chat_model(host: Tx, tx: Tx)
     let command = first(host,r#"SELECT json_object('type','thread.model-selection.set','threadId',?1->>'threadId',
         'commandId',?1->>'commandId','modelSelection',json(?1->'modelSelection'))
         WHERE ?1->>'sessionId'=?2->>'id' AND ?1->>'epoch'=?2->>'epoch' AND ?1->>'threadId'=?2->>'threadId'
-          AND ?1->'selection'=?3 AND ?3->>'runtimeMode' IN ('approval-required','auto-accept-edits','auto','full-access') AND ?3->'runtimeMode'=?4 AND ?3->>'providerId'='codex'
-          AND ?3->>'environmentId'=?2->>'environmentId' AND ?1->>'$.modelSelection.instanceId'='codex'
+          AND ?1->'selection'=?3 AND ?3->>'runtimeMode' IN ('approval-required','auto-accept-edits','auto','full-access') AND ?3->'runtimeMode'=?4 AND ?3->>'providerId'=?2->>'$.selection.providerId'
+          AND ?3->>'environmentId'=?2->>'environmentId' AND ?1->>'$.modelSelection.instanceId'=?3->>'providerId'
           AND ?1->>'$.modelSelection.model'=?3->>'modelId'
           AND ?1->>'$.modelSelection.options[0].value' IS ?3->>'$.options.reasoningEffort'
           AND length(?1->>'commandId')=36"#,
@@ -94,7 +99,8 @@ fn apply_chat_model(host: Tx, tx: Tx)
             ORDER BY r.ordinal DESC LIMIT 1"#,[thread.clone()])?
         let data = first(tx,r#"SELECT json_set(payload_json,'$.modelSelection',json(?2->'modelSelection'),'$.updatedAt',?3)
             FROM orchestration_v2_projection_threads WHERE thread_id=?1"#,[thread.clone(),command,now.clone()],"")?
-        let seq = emit_thread(tx,cmd,"thread.model-selection-updated",data,"codex","",now)?
+        let inst_id = scalar(host,"SELECT ?->>'providerId'",selection,"codex")?
+        let seq = emit_thread(tx,cmd,"thread.model-selection-updated",data,inst_id,"",now)?
         let receipt = Receipt { command: cid.clone(), kind: "thread", target: thread.clone(), command_type: "thread.model-selection.set",
             accepted: now.clone(), sequence: seq, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }

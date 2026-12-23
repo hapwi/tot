@@ -67,7 +67,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
             AND u.message_id=r.payload_json->>'userMessageId'
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.provider_thread_id=t.active_provider_thread_id
           AND t.interaction_mode='default'
-          AND t.provider_instance_id='codex' AND r.payload_json->'modelSelection'=coalesce(?3->'modelSelection',t.payload_json->'modelSelection')
+          AND t.provider_instance_id=r.provider_instance_id AND r.payload_json->'modelSelection'=coalesce(?3->'modelSelection',t.payload_json->'modelSelection')
           AND trim(u.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
           AND u.payload_json->>'notification' IS NULL
           AND ?3->>'createdBy'='user' AND json_array_length(?3,'$.attachments')=0
@@ -86,7 +86,8 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     if read_receipt(tx,key)?.is_some() || scalar(tx,"SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?",id,"")? != "" {
         fail DbError { code: 19 }
     }
-    let sequence = append_steer(tx,cmd,message,active,"codex","steer",now)?
+    let provider_inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
+    let sequence = append_steer(tx,cmd,message,active,provider_inst,"steer",now)?
     let receipt = Receipt { command: key, kind: "thread", target: thread, command_type: "message.dispatch",
         accepted: now.clone(), sequence, status: "accepted", error: .None }
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
