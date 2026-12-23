@@ -1,6 +1,7 @@
 // Exercise the original Store and upload contract on disposable copies only.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -131,7 +132,60 @@ try {
     assert.deepEqual(page.messages[0].photos, [data, missing]);
     assert(!(await fetch(origin + png.url)).ok);
   });
-  console.log("3 archived uploads, 6 exact downloads, 0 execution effects");
+  const retireExecution = suffix => {
+    const path = join(cwd, "tot-dev.execution.sqlite");
+    for (const part of ["", "-shm", "-wal"]) {
+      if (existsSync(path + part)) renameSync(path + part, path + suffix + part);
+    }
+  };
+  retireExecution(".main");
+  // Project files have separate local and provider IDs and no main message.
+  renameSync(join(cwd, "retired"), join(cwd, "photos"));
+  const item = await upload("project.bin");
+  const source = "project-source";
+  const hash = pair => createHash("sha256").update(JSON.stringify(pair)).digest("hex");
+  const project = "project/one";
+  const bot = "project-bot-" + hash([reference.environmentId, project]).slice(0, 24);
+  const delivery = { personaId: bot, threadId: "project/thread", observedRunId: reference.runId,
+    messageId: "persona:" + hash([bot, source]) };
+  const ids = [item.id];
+  const uploadKey = "chat-upload:" + session + ":" + item.id;
+  const deliveryKey = "act-as-delivered:" + source;
+  const attachment = { type: "file", id: "provider-file", name: item.name, mimeType: item.mimeType, sizeBytes: item.sizeBytes };
+  store.set("chat-session:" + session, { id: session, epoch: "epoch", environmentId: reference.environmentId, threadId: reference.threadId });
+  store.set("message-photos:" + source, ids);
+  store.set("photo:" + item.id, { ...store.get("photo:" + item.id), claimed: source });
+  store.set("persona-photo-intake:" + source, JSON.stringify([session, reference.environmentId, reference.threadId, null, bot, "File", null, ids]));
+  store.set("project-bot-input:" + source, JSON.stringify([session, "epoch", reference.environmentId, null, bot, "File", null, [], [attachment], [], "project-chat"]));
+  store.set(deliveryKey, delivery);
+  store.set("act-as-thread-project:" + delivery.threadId, project);
+  store.set("project-bot-thread:" + delivery.threadId, bot);
+  store.set(uploadKey, { phase: "uploaded", attachmentId: "wrong" });
+  store.set("message-photos:" + message, []);
+  await backup(store.db, file);
+  migrate(2, "imported=0 retained=0 skipped=1");
+  const copy = new DatabaseSync(file);
+  const replace = (key, value) => copy.prepare("UPDATE settings SET value=? WHERE key=?").run(JSON.stringify(value), key);
+  replace(uploadKey, { phase: "uploaded", attachmentId: attachment.id });
+  copy.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON tot_project_photo_receipts BEGIN SELECT RAISE(ABORT,'receipt'); END");
+  migrate(1, "");
+  assert.equal(copy.prepare("SELECT count(*) n FROM tot_photo_archive").get().n, 0);
+  copy.exec("DROP TRIGGER fail_receipt");
+  migrate(0, "imported=1 retained=0 skipped=0");
+  migrate(0, "imported=0 retained=1 skipped=0");
+  assert.deepEqual(JSON.parse(copy.prepare("SELECT value FROM settings WHERE key=?").get(deliveryKey).value), delivery);
+  await serve(async origin => {
+    const response = await fetch(origin + item.url);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), binaryBytes);
+    replace(deliveryKey, { ...delivery, observedRunId: "different" });
+    assert(!(await fetch(origin + item.url)).ok);
+  });
+  retireExecution(".project");
+  migrate(2, "imported=0 retained=0 skipped=1");
+
+  copy.close();
+  console.log("3 main uploads and 1 project upload, 7 exact downloads, changed run hidden");
 } finally {
   store.close();
   rmSync(cwd, { recursive: true, force: true });

@@ -16,6 +16,55 @@ fn init_photo_archive(db: u64) needs { SQLite } fails { DbError, std.Malformed }
                 JOIN settings p ON p.key='photo:'||a.id AND p.value=a.source
                 JOIN settings s ON s.key='message-photos:'||a.message_id
                 JOIN json_each(s.value) i ON i.type='text' AND i.value=a.id;
+            CREATE TABLE IF NOT EXISTS tot_project_photo_receipts(
+                id TEXT PRIMARY KEY, receipt TEXT NOT NULL
+            );
+            CREATE VIEW IF NOT EXISTS tot_main_photos AS
+                SELECT * FROM tot_visible_photos v
+                WHERE NOT EXISTS (SELECT 1 FROM tot_project_photo_receipts r WHERE r.id=v.id)
+                  AND NOT EXISTS (SELECT 1 FROM settings WHERE key='persona-photo-intake:'||v.message_id);
+            CREATE VIEW IF NOT EXISTS tot_project_photo_claims AS
+                WITH inputs AS (
+                    SELECT substr(k.key,length('persona-photo-intake:')+1) AS source,
+                        CASE WHEN json_valid(k.value->>'$') THEN k.value->>'$' END AS intake,
+                        CASE WHEN json_valid(b.value->>'$') THEN b.value->>'$' END AS identity_json
+                    FROM settings k JOIN settings b ON b.key='project-bot-input:'||substr(k.key,length('persona-photo-intake:')+1)
+                    WHERE k.key GLOB 'persona-photo-intake:?*' AND json_type(k.value)='text' AND json_type(b.value)='text'
+                )
+                SELECT i.value AS id,source,intake->>1 AS environment,t.value->>'$' AS project,
+                    intake->>4 AS bot,d.value->>'messageId' AS delivered,
+                    json_array(intake,identity_json,d.value,t.value) AS receipt
+                FROM inputs
+                JOIN settings s ON s.key='message-photos:'||source AND json(s.value)=intake->7
+                JOIN json_each(s.value) i ON i.type='text'
+                JOIN settings p ON p.key='photo:'||i.value AND p.value->>'providerSessionId'=intake->>0
+                JOIN settings c ON c.key='chat-session:'||(intake->>0) AND c.value->>'id'=intake->>0
+                    AND c.value->>'epoch'=identity_json->>1 AND c.value->>'environmentId'=intake->>1
+                    AND c.value->>'threadId'=intake->>2
+                JOIN settings d ON d.key='act-as-delivered:'||source AND d.value->>'personaId'=intake->>4
+                JOIN settings t ON t.key='act-as-thread-project:'||(d.value->>'threadId')
+                JOIN settings b ON b.key='project-bot-thread:'||(d.value->>'threadId') AND b.value->>'$'=intake->>4
+                JOIN settings u ON u.key='chat-upload:'||(intake->>0)||':'||i.value AND u.value->>'phase'='uploaded'
+                JOIN json_each(identity_json,'$[8]') a ON a.key=i.key AND a.type='object'
+                    AND a.value->>'id'=u.value->>'attachmentId' AND length(a.value->>'id')>0
+                    AND a.value->>'type'=coalesce(p.value->>'type','image') AND a.value->>'name'=p.value->>'name'
+                    AND a.value->>'mimeType'=p.value->>'mimeType' AND a.value->>'sizeBytes'=p.value->>'sizeBytes'
+                WHERE json_array_length(intake)=8 AND json_array_length(identity_json)=11 AND identity_json->>10='project-chat'
+                    AND intake->0=identity_json->0 AND intake->1=identity_json->2 AND intake->3=identity_json->3
+                    AND intake->4=identity_json->4 AND intake->5=identity_json->5 AND intake->6=identity_json->6
+                    AND length(intake->>0)>0 AND length(intake->>1)>0 AND length(intake->>2)>0
+                    AND length(identity_json->>1)>0 AND length(d.value->>'threadId')>0 AND length(t.value->>'$')>0
+                    AND json_array_length(s.value)=json_array_length(identity_json,'$[8]')
+                    AND json_array_length(s.value)=(SELECT count(DISTINCT json_extract(value,'$.id')) FROM json_each(identity_json,'$[8]') WHERE type='object')
+                    AND json_array_length(s.value)=(SELECT count(DISTINCT value) FROM json_each(s.value) WHERE type='text')
+                    AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=source);
+            CREATE VIEW IF NOT EXISTS tot_downloadable_photos AS
+                SELECT id,preview,data FROM tot_main_photos
+                UNION ALL
+                SELECT a.id,a.preview,a.data FROM tot_photo_archive a
+                JOIN tot_project_photo_receipts r ON r.id=a.id
+                JOIN tot_project_photo_claims c ON c.id=a.id AND c.source=a.message_id AND c.receipt=r.receipt
+                JOIN settings p ON p.key='photo:'||a.id AND p.value=a.source;
         "#)?))?
     }
 }
@@ -84,19 +133,39 @@ fn import_photos(db: u64) -> u8 needs { SQLite, std.sys.Fs, std.sys.Stdio }
         let added = 0u64
         let retained = 0u64
         let skipped = 0u64
-        let rows = statement(tx,r#"SELECT i.value,m.id,coalesce(p.value,'null')
-            FROM settings s JOIN messages m ON s.key='message-photos:'||m.id AND m.role='user'
+        let rows = statement(tx,r#"SELECT i.value,substr(s.key,length('message-photos:')+1),coalesce(p.value,'null'),
+                k.key IS NOT NULL,coalesce(c.environment,''),coalesce(c.project,''),coalesce(c.bot,''),
+                coalesce(c.delivered,''),coalesce(c.receipt,'')
+            FROM settings s LEFT JOIN messages m ON m.id=substr(s.key,length('message-photos:')+1) AND m.role='user'
+            LEFT JOIN settings k ON k.key='persona-photo-intake:'||substr(s.key,length('message-photos:')+1)
             JOIN json_each(s.value) i LEFT JOIN settings p ON p.key='photo:'||i.value
-            WHERE s.key GLOB 'message-photos:*' AND json_type(s.value)='array' AND i.type='text'"#,[])?
+            LEFT JOIN tot_project_photo_claims c ON c.source=substr(s.key,length('message-photos:')+1) AND c.id=i.value
+            WHERE s.key GLOB 'message-photos:*' AND json_type(s.value)='array' AND i.type='text'
+              AND (m.id IS NOT NULL OR k.key IS NOT NULL)"#,[])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? {
             let id = column(rows,0)?
             let message = column(rows,1)?
             let source = column(rows,2)?
-            let prior = first(tx,"SELECT message_id=?2 AND source=?3 FROM tot_photo_archive WHERE id=?1",
-                [id.clone(),message.clone(),source.clone()],"")?
+            let receipt = column(rows,8)?
+            if column(rows,3)? == "1" {
+                let bot = column(rows,6)?
+                if receipt == "" || bot != bot_id(tx,column(rows,4)?,column(rows,5)?)? ||
+                    column(rows,7)? != "persona:${digest(first(tx,"SELECT json_array(?,?)",[bot,message.clone()],"")?)}" {
+                    skipped += 1
+                    continue
+                }
+            }
+            let prior = first(tx,r#"SELECT message_id=?2 AND source=?3 AND coalesce(r.receipt,'')=?4
+                FROM tot_photo_archive a LEFT JOIN tot_project_photo_receipts r USING(id) WHERE a.id=?1"#,
+                [id.clone(),message.clone(),source.clone(),receipt.clone()],"")?
             if prior == "1" { retained += 1 }
-            else if prior == "" && import_photo(tx,id,message,source)? { added += 1 }
+            else if prior == "" && import_photo(tx,id,message,source)? {
+                if receipt != "" {
+                    run_sql(tx,"INSERT INTO tot_project_photo_receipts(id,receipt) VALUES(?,?)",[id,receipt])?
+                }
+                added += 1
+            }
             else { skipped += 1 }
         }
         ArchiveResult { added, retained, skipped }

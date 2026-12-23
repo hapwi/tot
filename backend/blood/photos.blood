@@ -23,7 +23,7 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
     let device = chat_device(host,req)?
     if req.route_id() == 39 {
         let archived = statement(host,r#"SELECT preview->>'mimeType',data,preview->>'type',preview->>'name',typeof(data)
-            FROM tot_visible_photos WHERE id=? LIMIT 1"#,[query_arg(req,"id","")])?
+            FROM tot_downloadable_photos WHERE id=? LIMIT 1"#,[query_arg(req,"id","")])?
         defer { let _ = SQLite.finish(archived) }
         if next_row(archived)? { return attachment_response(req,archived)? }
     }
