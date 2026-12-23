@@ -8,11 +8,21 @@ priv fn waiting_for_decision(tx: Tx, thread: str, run: str) -> bool needs { SQLi
         [thread.clone(),run.clone()],"")? == "1"
 }
 
+fn driver_supports_active_steering(driver: str) -> bool {
+    driver == "codex" || driver == "opencode"
+}
+
+struct SteerClaim {
+    effect: str,
+    message_id: str,
+    prompt: str
+}
+
 // Both the control view and the command use the same eligibility snapshot.
 // A hold anywhere in the queue blocks steering, including later messages.
 fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fails { DbError } {
     if active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return "[]" }
-    if execution_thread_driver(tx,thread,"")? != "codex" { return "[]" }
+    if !driver_supports_active_steering(execution_thread_driver(tx,thread,"")?) { return "[]" }
     if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return "[]" }
     first(tx,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
@@ -59,7 +69,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     let key = attr(cmd,"commandId")
     let id = attr(cmd,"messageId")
     if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return false }
-    if execution_thread_driver(tx,thread,"")? != "codex" { return false }
+    if !driver_supports_active_steering(execution_thread_driver(tx,thread,"")?) { return false }
     if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return false }
     let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId','$.modelSelection'),
         '$.id',?3->>'messageId','$.runId',r.run_id,'$.nodeId',r.payload_json->>'rootNodeId',
@@ -123,10 +133,11 @@ priv fn append_steer(tx: Tx, cmd: std.json.Value, message: str, active: str, pro
 
 // Only the process holding this exact native turn may consume the effect.
 // Serialize steering requests so acknowledgement order matches transcript order.
-fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str needs { SQLite } fails { DbError } {
+priv fn claim_steer_row(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim> needs { SQLite } fails { DbError } {
+    if started.provider_turn == "" && started.native_turn == "" { return .None }
     if scalar(tx,r#"SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?
-        AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")? == "" { return "" }
-    if plan.thread.starts_with("tot-chat:") && (plan.mode=="" || main_continue_mode(tx,plan.thread,plan.run)?!=plan.mode) { return "" }
+        AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")? == "" { return .None }
+    if plan.thread.starts_with("tot-chat:") && (plan.mode=="" || main_continue_mode(tx,plan.thread,plan.run)?!=plan.mode) { return .None }
     let effect = first(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='running',attempt_count=attempt_count+1,
         lease_owner=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
         WHERE effect_id=(SELECT e.effect_id FROM orchestration_v2_effect_outbox e
@@ -145,7 +156,9 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
                     SELECT 1 FROM tot_direct_steers d WHERE d.thread_id=?2 AND d.run_id=?1
                       AND d.message_id=e.payload_json->>'messageId' AND d.command_id=e.command_id)))
             AND p.provider_thread_id=?3 AND v.status='running'
-            AND p.payload_json->>'$.nativeThreadRef.nativeId'=?4 AND v.payload_json->>'$.nativeTurnRef.nativeId'=?5
+            AND p.payload_json->>'$.nativeThreadRef.nativeId'=?4
+            AND (?5='' OR v.payload_json->>'$.nativeTurnRef.nativeId'=?5)
+            AND (?6='' OR v.provider_turn_id=?6)
             AND v.provider_turn_id=e.payload_json->>'providerTurnId' AND p.provider_thread_id=e.payload_json->>'providerThreadId'
             AND p.provider_session_id=e.payload_json->>'providerSessionId'
             AND NOT EXISTS (SELECT 1 FROM tot_pending_inputs d WHERE d.thread_id=?2 AND d.run_id=?1
@@ -155,15 +168,32 @@ fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str 
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
               WHERE thread_id=?2 AND run_id=?1 AND (type='run_interrupt_request' OR (type='compaction' AND status='running')))
           ORDER BY i.ordinal LIMIT 1) RETURNING effect_id"#,
-        [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),started.native_thread.clone(),started.native_turn.clone()],"")?
-    if effect == "" { return "" }
-    let request = first(tx,r#"SELECT json_object('effect',e.effect_id,'request',json_object('id',?1,'method','turn/steer',
-        'params',json_object('threadId',?2,'expectedTurnId',?3,'input',json_array(json_object('type','text',
-        'text',input.prompt)))))
+        [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),started.native_thread.clone(),started.native_turn.clone(),started.provider_turn.clone()],"")?
+    if effect == "" { return .None }
+    let rows = statement(tx,r#"SELECT m.message_id, input.prompt
         FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_messages m
           ON m.thread_id=e.thread_id AND m.message_id=e.payload_json->>'messageId' AND m.run_id=e.lease_owner
         JOIN tot_provider_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
-        WHERE e.effect_id=?4 AND m.role='user'"#,[id.clone(),started.native_thread.clone(),started.native_turn.clone(),effect],"")?
+        WHERE e.effect_id=?1 AND m.role='user'"#,[effect.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    if !next_row(rows)? { fail DbError { code: 19 } }
+    .Some(SteerClaim {
+        effect,
+        message_id: column(rows,0)?,
+        prompt: column(rows,1)?
+    })
+}
+
+fn claim_opencode_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim> needs { SQLite } fails { DbError } {
+    claim_steer_row(tx,plan,started)?
+}
+
+fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str needs { SQLite } fails { DbError } {
+    let .Some(claim) = claim_steer_row(tx,plan,started)? else { return "" }
+    let request = first(tx,r#"SELECT json_object('effect',?1,'request',json_object('id',?2,'method','turn/steer',
+        'params',json_object('threadId',?3,'expectedTurnId',?4,'input',json_array(json_object('type','text',
+        'text',?5)))))"#,
+        [claim.effect,id.clone(),started.native_thread.clone(),started.native_turn.clone(),claim.prompt],"")?
     if request == "" { fail DbError { code: 19 } }
     request
 }
@@ -228,17 +258,16 @@ priv fn steering_notice(tx: Tx, thread: str, run: str, effect: str, now: str)
 
 // The steering message has its own receipt and may have been accepted
 // after a session change. Check both grants before writing to the peer.
-fn claim_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str
+priv fn claim_project_steer_row(execution: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if scalar(execution,r#"SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?
-        AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")?=="" { return "" }
+        AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")?=="" { return .None }
     let settings = launch_settings()?
     defer { let _ = SQLite.close(settings) }
-    transaction(settings,true,|mut host: Tx| -> str {
-        transaction(execution.db,true,|mut tx: Tx| -> str {
-            let request = claim_steer(tx,plan,started,id)?
-            if request=="" { return "" }
-            let effect = scalar(tx,"SELECT ?->>'effect'",request,"")?
+    transaction(settings,true,|mut host: Tx| -> Option<SteerClaim> {
+        transaction(execution.db,true,|mut tx: Tx| -> Option<SteerClaim> {
+            let .Some(claim) = claim_steer_row(tx,plan,started)? else { return .None }
+            let effect = claim.effect.clone()
             let session = chat_owner(host,tx)?
             if session!="" && plan.mode==chat_access_mode(host)? && project_turn_authorized(host,tx,plan.thread,plan.run)? {
                 let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
@@ -252,10 +281,26 @@ fn claim_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted, i
                       AND g.mode=?4 AND g.session_id=?3->>'id' AND g.epoch=CAST(?3->>'epoch' AS TEXT)"#,
                     [effect.clone(),plan.run.clone(),session.clone(),plan.mode.clone()],"")?
                 if record!="" && project_input_authorized(host,session,record,plan.thread,connected_environment(host)?,
-                    scalar(tx,"SELECT ?->>'project'",record,"")?)? { return request }
+                    scalar(tx,"SELECT ?->>'project'",record,"")?)? { return .Some(claim) }
             }
             finish_steers(tx,plan.thread,plan.run,effect,"failed",worker_now(tx)?)?
-            ""
+            .None
         })?
     })?
+}
+
+fn claim_opencode_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    claim_project_steer_row(execution,plan,started)?
+}
+
+fn claim_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Some(claim) = claim_project_steer_row(execution,plan,started)? else { return "" }
+    let request = first(execution,r#"SELECT json_object('effect',?1,'request',json_object('id',?2,'method','turn/steer',
+        'params',json_object('threadId',?3,'expectedTurnId',?4,'input',json_array(json_object('type','text',
+        'text',?5)))))"#,
+        [claim.effect,id.clone(),started.native_thread.clone(),started.native_turn.clone(),claim.prompt],"")?
+    if request == "" { fail DbError { code: 19 } }
+    request
 }

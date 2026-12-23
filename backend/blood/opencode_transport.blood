@@ -11,7 +11,7 @@ namespace tot
 const OPENCODE_CAPABILITIES: str = r#"{
     "sessions":{"supportsMultipleProviderThreadsPerSession":false,"supportsModelSwitchInSession":true,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
     "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
-    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":false,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
+    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":true,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
     "streaming":{"streamsAssistantText":true,"streamsReasoning":false,"streamsToolOutput":false,"streamsPlanText":false,"emitsMessageCompleted":true},
     "tools":{"exposesToolItemIds":true,"emitsToolStarted":true,"emitsToolCompleted":true,"emitsToolOutput":true,"supportsMcpTools":true,"supportsDynamicToolCallbacks":false},
     "approvals":{"supportsCommandApproval":true,"supportsFileReadApproval":true,"supportsFileChangeApproval":true,"supportsApplyPatchApproval":true,"approvalsHaveNativeRequestIds":true,"approvalCallbacksAreLiveOnly":true,"approvalsCanOriginateFromSubagents":false},
@@ -56,19 +56,33 @@ fn opencode_mcp_server_name(thread_id: str) -> str {
     "t3-code-$cut"
 }
 
-fn opencode_v1_permission_rules(mode: str, interaction: str, project_lead: bool, read_only_worker: bool, mcp_name: str) -> str
+@derive(Copy)
+enum OpenCodePermissionRole {
+    Standard,
+    ProjectLead,
+    ReadOnlyWorker
+}
+
+struct OpenCodeAssistantUpdate {
+    message_id: str,
+    text: str,
+    phase: str,
+    method: str
+}
+
+fn opencode_v1_permission_rules(mode: str, interaction: str, role: OpenCodePermissionRole, mcp_name: str) -> str
     fails { CodexError } {
     if interaction != "default" && interaction != "plan" {
         fail CodexError { reason: "unknown interaction mode" }
     }
-    if project_lead {
+    if role is .ProjectLead {
         if mcp_name != "" {
             return "[{\"permission\":\"*\",\"pattern\":\"*\",\"action\":\"deny\"},{\"permission\":\"${mcp_name}_*\",\"pattern\":\"*\",\"action\":\"allow\"}]"
         }
         return r#"[{"permission":"*","pattern":"*","action":"deny"}]"#
     }
     let rules: Vec<str> = []
-    if read_only_worker {
+    if role is .ReadOnlyWorker {
         rules.push(r#"{"permission":"*","pattern":"*","action":"deny"}"#)
         for p in ["bash", "edit", "webfetch", "websearch", "codesearch", "external_directory", "doom_loop"] {
             rules.push("{\"permission\":\"$p\",\"pattern\":\"*\",\"action\":\"deny\"}")
@@ -116,19 +130,19 @@ fn opencode_v1_permission_rules(mode: str, interaction: str, project_lead: bool,
     "[${std.text.join(rules, ",")}]"
 }
 
-fn opencode_v2_permission_rules(mode: str, interaction: str, project_lead: bool, read_only_worker: bool, mcp_name: str) -> str
+fn opencode_v2_permission_rules(mode: str, interaction: str, role: OpenCodePermissionRole, mcp_name: str) -> str
     fails { CodexError } {
     if interaction != "default" && interaction != "plan" {
         fail CodexError { reason: "unknown interaction mode" }
     }
-    if project_lead {
+    if role is .ProjectLead {
         if mcp_name != "" {
             return "[{\"action\":\"*\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"${mcp_name}_*\",\"resource\":\"*\",\"effect\":\"allow\"}]"
         }
         return r#"[{"action":"*","resource":"*","effect":"deny"}]"#
     }
     let rules: Vec<str> = []
-    if read_only_worker {
+    if role is .ReadOnlyWorker {
         rules.push(r#"{"action":"shell","resource":"*","effect":"deny"}"#)
         rules.push(r#"{"action":"edit","resource":"*","effect":"deny"}"#)
         rules.push(r#"{"action":"external_directory","resource":"*","effect":"deny"}"#)
@@ -177,7 +191,7 @@ priv fn opencode_close_mcp_server(move server: OpenCodeMcpServer) needs { std.sy
     }
 }
 
-priv fn opencode_mcp_write_http(fd: std.os.Fd, status: u16, reason: str, body: str, deadline: u64)
+priv fn opencode_mcp_write_http(fd: std.os.Fd, status: u16, reason: str, body: str, deadline: u64) -> bool
     needs { std.sys.Net, std.sys.Clock } {
     let out = std.bytes.Bytes.new()
     let body_bytes = std.bytes.of_str(body)
@@ -189,7 +203,12 @@ priv fn opencode_mcp_write_http(fd: std.os.Fd, status: u16, reason: str, body: s
     }
     out.push_str("Content-Length: ${body_bytes.len()}\r\n\r\n")
     out.push_bytes(body_bytes.view_of())
-    let _ = try { opencode_send_all(fd, out.view_of(), deadline)? } catch { _ => () }
+    try {
+        opencode_send_all(fd, out.view_of(), deadline)?
+        true
+    } catch {
+        CodexError { .. } | std.sys.IoError { .. } => false
+    }
 }
 
 priv fn opencode_mcp_handle_rpc(
@@ -325,37 +344,37 @@ priv fn opencode_mcp_poll(
                     std.sys.Clock.sleep(std.time.millis(2))
                     continue
                 },
-                _ => { bad = true; break }
+                std.sys.IoError { .. } => { bad = true; break }
             }
             if n == 0 { break }
         }
         if bad {
-            opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
+            let _ = opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
             continue
         }
         if auth != mcp.auth_header {
-            opencode_mcp_write_http(fd, 401u16, "Unauthorized", "", conn_deadline)
+            let _ = opencode_mcp_write_http(fd, 401u16, "Unauthorized", "", conn_deadline)
             continue
         }
         if path != "/mcp" {
-            opencode_mcp_write_http(fd, 404u16, "Not Found", "", conn_deadline)
+            let _ = opencode_mcp_write_http(fd, 404u16, "Not Found", "", conn_deadline)
             continue
         }
         if method == "DELETE" {
-            opencode_mcp_write_http(fd, 200u16, "OK", "{}", conn_deadline)
+            let _ = opencode_mcp_write_http(fd, 200u16, "OK", "{}", conn_deadline)
             continue
         }
         if method != "POST" {
-            opencode_mcp_write_http(fd, 405u16, "Method Not Allowed", "", conn_deadline)
+            let _ = opencode_mcp_write_http(fd, 405u16, "Method Not Allowed", "", conn_deadline)
             continue
         }
         let .Some(body_start) = head_end else {
-            opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
+            let _ = opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
             continue
         }
         let body_str = if chunked {
             let .Some(dec) = decode_chunked_complete(buf.view_of()[body_start..buf.len()]) else {
-                opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
+                let _ = opencode_mcp_write_http(fd, 400u16, "Bad Request", "", conn_deadline)
                 continue
             }
             std.text.from_utf8(dec) ?? ""
@@ -366,10 +385,10 @@ priv fn opencode_mcp_poll(
         let reply = try {
             opencode_mcp_handle_rpc(db, plan, started, mcp.name, body_str)?
         } catch {
-            _ => (500u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal MCP error"}}"#)
+            DbError { .. } | std.json.Bad { .. } => (500u16, r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal MCP error"}}"#)
         }
         let reason = if reply.0 == 202 { "Accepted" } else if reply.0 == 200 { "OK" } else if reply.0 == 400 { "Bad Request" } else { "Internal Server Error" }
-        opencode_mcp_write_http(fd, reply.0, reason, reply.1, conn_deadline)
+        let _ = opencode_mcp_write_http(fd, reply.0, reason, reply.1, conn_deadline)
     }
 }
 
@@ -381,17 +400,13 @@ priv fn opencode_http_with_mcp(
     started: Option<CodexStarted>,
     mcp: OpenCodeMcpServer,
     url: OpenCodeUrl,
-    method: str,
-    path_and_query: str,
-    auth_header: str,
-    directory: str,
-    body: str,
+    spec: OpenCodeHttpRequest,
     deadline: u64
 ) -> OpenCodeHttpResponse needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
     fails { CodexError, std.sys.IoError, std.Malformed } {
     let fd = opencode_connect_fd(url.addr, deadline)?
     defer std.sys.Net.close_quiet(move fd)
-    let req = opencode_build_http_request(method, url, path_and_query, auth_header, directory, "application/json", body)
+    let req = opencode_build_http_request(url, spec, "application/json")
     opencode_send_all(fd, req.view_of(), deadline)?
     let buf = std.bytes.Bytes.new()
     let head_end: Option<u64> = .None
@@ -638,7 +653,7 @@ priv fn opencode_receive_decision(
     patterns_json: str,
     raw_obj: std.json.Value,
     mut pending: Map<str, OpenCodePendingDecision>
-) -> bool needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+) -> bool needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     if native_id == "" || !valid_id(native_id) { return false }
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings == 0 { fail DbError { code: 14 } }
@@ -915,7 +930,9 @@ priv fn opencode_lookup_context_window(instance_id: str, model_slug: str) -> Opt
             FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
             WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
             [instance_id.clone(), model_slug.clone()], "")?
-    } catch { _ => "" }
+    } catch {
+        DbError { .. } => return .None
+    }
     if raw == "" { return .None }
     let parsed: Option<i64> = try std.text.parse_i64(raw)
     match parsed {
@@ -934,13 +951,10 @@ priv fn opencode_commit_assistant(
     db: u64,
     plan: CodexStart,
     started: CodexStarted,
-    mid: str,
-    text: str,
-    phase: str,
-    method: str
+    update: OpenCodeAssistantUpdate
 ) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(db, true, |mut t: Tx| -> () {
-        assistant_item(t, plan, started, mid, text, phase, method)?
+        assistant_item(t, plan, started, update.message_id, update.text, update.phase, update.method)?
     })?
 }
 
@@ -984,6 +998,86 @@ priv fn opencode_commit_settle(
     })?
 }
 
+priv fn opencode_claim_active_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if plan.thread.starts_with("tot-project-bot:") {
+        claim_opencode_project_steer(tx, plan, started)?
+    } else {
+        claim_opencode_steer(tx, plan, started)?
+    }
+}
+
+priv fn opencode_finish_steer_effect(db: u64, plan: CodexStart, effect: str, status: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        finish_steers(t, plan.thread, plan.run, effect, status, worker_now(t)?)?
+    })?
+}
+
+fn opencode_v2_steer_inbox_id(session_id: str, message_id: str) -> str {
+    "msg_t3_steer_$session_id:$message_id"
+}
+
+// Reconcile whether an OpenCode 1.x session is still busy after an idle event
+// arrived during prompt admission (`GET /session/status?directory=...`).
+priv fn opencode_v1_reconcile_status(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mcp: OpenCodeMcpServer,
+    handle: OpenCodeServerHandle,
+    dir_q: str,
+    sid: str
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } {
+    let res = try {
+        opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+            method: "GET",
+            path_and_query: "/session/status?directory=$dir_q",
+            auth_header: handle.auth_header.clone(),
+            directory: plan.cwd.clone(),
+            body: ""
+        }, std.sys.Clock.now() + 3_000_000_000)?
+    } catch {
+        CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => return "unknown"
+    }
+    if res.status < 200 || res.status >= 300 { return "unknown" }
+    let .Ok(val) = try std.json.decode<std.json.Value>(res.body) else { return "unknown" }
+    if !val.is_object() { return "unknown" }
+    let .Ok(entry) = try val.get(sid) else { return "idle" }
+    if !entry.is_object() { return "idle" }
+    let st = attr(entry, "type")
+    if st == "busy" || st == "retry" { "busy" } else { "idle" }
+}
+
+priv fn opencode_v2_cancel_stranded_steers(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mcp: OpenCodeMcpServer,
+    handle: OpenCodeServerHandle,
+    sid_enc: str,
+    mut active_steers: Map<str, str>
+) needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } {
+    let ids: Vec<str> = []
+    for k in active_steers.keys_view() { ids.push(k.clone()) }
+    for inbox_id in ids {
+        let inbox_enc = opencode_percent_encode(inbox_id)
+        let _ = try {
+            let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                method: "DELETE",
+                path_and_query: "/api/session/$sid_enc/inbox/$inbox_enc",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body: ""
+            }, std.sys.Clock.now() + 5_000_000_000)?
+            r.status >= 200 && r.status < 300
+        } catch {
+            CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => false
+        }
+        let _ = active_steers.remove(inbox_id)
+    }
+}
+
 priv fn opencode_stream_v1(
     db: u64,
     plan: CodexStart,
@@ -994,6 +1088,7 @@ priv fn opencode_stream_v1(
     mut sse: OpenCodeSseStream,
     max_tokens: Option<i64>,
     admission_msg_id: str,
+    parsed_model: (str, str),
     deadline: u64
 ) -> str needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
     fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
@@ -1008,6 +1103,11 @@ priv fn opencode_stream_v1(
     let part_text: Map<str, str> = Map.new()
     let part_msg: Map<str, str> = Map.new()
     let observed_activity = false
+    let steer_admission_pending = false
+    let steer_admission_msg_id = ""
+    let steer_idle_during_admission = false
+    let steer_reconcile_at = 0u64
+    let steer_reconcile_tries = 0u64
     loop {
         let _ = time_left(deadline)?
         opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
@@ -1016,17 +1116,79 @@ priv fn opencode_stream_v1(
             next_poll = now + 100_000_000
             if !interrupt_sent && claim_interrupt(tx, plan, started)? {
                 interrupt_sent = true
+                steer_admission_pending = false
+                steer_idle_during_admission = false
+                steer_reconcile_at = 0u64
                 let abort_res = try {
-                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
-                        "/session/$sid_enc/abort?directory=$dir_q", handle.auth_header, plan.cwd, "",
-                        std.sys.Clock.now() + 10_000_000_000)?
+                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: "POST",
+                        path_and_query: "/session/$sid_enc/abort?directory=$dir_q",
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: ""
+                    }, std.sys.Clock.now() + 10_000_000_000)?
                     r.status >= 200 && r.status < 300
-                } catch { _ => false }
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => false
+                }
                 finish_interrupt(tx, plan.thread, plan.run, if abort_res { "succeeded" } else { "failed" }, worker_now(tx)?)?
             } else if !interrupt_sent {
                 if take_opencode_decision(db, plan, started, dir_q, mut pending)? is .Some(wire) {
-                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, wire.0,
-                        wire.1, handle.auth_header, plan.cwd, wire.2, std.sys.Clock.now() + 10_000_000_000)?
+                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: wire.0,
+                        path_and_query: wire.1,
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: wire.2
+                    }, std.sys.Clock.now() + 10_000_000_000)?
+                } else if !steer_admission_pending {
+                    if opencode_claim_active_steer(tx, plan, started)? is .Some(claim) {
+                        let steer_mid = "msg_tot_steer_${provider_component(claim.message_id)}"
+                        let steer_body = first(tx, r#"SELECT json_object(
+                            'messageID', ?1,
+                            'model', json_object('providerID', ?2, 'modelID', ?3),
+                            'parts', json_array(json_object('type', 'text', 'text', ?4)))"#,
+                            [steer_mid.clone(), parsed_model.0.clone(), parsed_model.1.clone(), claim.prompt], "")?
+                        let steer_ok = try {
+                            let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                                method: "POST",
+                                path_and_query: "/session/$sid_enc/prompt_async?directory=$dir_q",
+                                auth_header: handle.auth_header.clone(),
+                                directory: plan.cwd.clone(),
+                                body: steer_body
+                            }, std.sys.Clock.now() + 15_000_000_000)?
+                            r.status >= 200 && r.status < 300
+                        } catch {
+                            CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => false
+                        }
+                        if steer_ok {
+                            opencode_finish_steer_effect(db, plan, claim.effect, "succeeded")?
+                            steer_admission_pending = true
+                            steer_admission_msg_id = steer_mid
+                            steer_idle_during_admission = false
+                            steer_reconcile_at = 0u64
+                            steer_reconcile_tries = 0u64
+                        } else {
+                            opencode_finish_steer_effect(db, plan, claim.effect, "failed")?
+                        }
+                    }
+                }
+            }
+            if !interrupt_sent && steer_admission_pending && steer_idle_during_admission &&
+               steer_reconcile_at > 0 && now >= steer_reconcile_at {
+                let status_check = opencode_v1_reconcile_status(db, plan, started, mcp, handle, dir_q, sid)
+                if status_check == "busy" {
+                    steer_admission_pending = false
+                    steer_idle_during_admission = false
+                    steer_reconcile_at = 0u64
+                } else if status_check == "idle" || steer_reconcile_tries >= 4 {
+                    steer_admission_pending = false
+                    let usage_str = opencode_turn_token_usage_json(tok_state, "completed")
+                    opencode_commit_settle(db, plan, started, "completed", usage_str)?
+                    return "completed"
+                } else {
+                    steer_reconcile_tries += 1
+                    steer_reconcile_at = now + 250_000_000
                 }
             }
         }
@@ -1065,13 +1227,28 @@ priv fn opencode_stream_v1(
             let mid = attr(info, "id")
             let role = attr(info, "role")
             if mid != "" && role != "" { message_roles.insert(mid.clone(), role.clone()) }
-            if role == "user" && (mid == admission_msg_id || admission_msg_id == "") {
-                observed_activity = true
+            if role == "user" {
+                if mid == admission_msg_id || admission_msg_id == "" {
+                    observed_activity = true
+                }
+                if steer_admission_pending && mid == steer_admission_msg_id {
+                    observed_activity = true
+                    if steer_idle_during_admission {
+                        steer_reconcile_at = std.sys.Clock.now()
+                    } else {
+                        steer_admission_pending = false
+                    }
+                }
             }
             if role == "assistant" {
                 observed_activity = true
                 let time_obj = info.get("time") ?? std.json.Value.Null
                 if time_obj.is_object() && time_obj.get_view("completed").is_some() {
+                    if steer_admission_pending && attr(info, "parentID") == steer_admission_msg_id {
+                        steer_admission_pending = false
+                        steer_idle_during_admission = false
+                        steer_reconcile_at = 0u64
+                    }
                     // Finalize any accumulated text parts for this assistant message.
                     let full_parts: Vec<str> = []
                     for pk in part_msg.keys_view() {
@@ -1081,7 +1258,9 @@ priv fn opencode_stream_v1(
                     }
                     let combined = std.text.join(full_parts, "")
                     if combined != "" {
-                        opencode_commit_assistant(db, plan, started, mid, combined, "final_answer", "item/completed")?
+                        opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                            message_id: mid, text: combined, phase: "final_answer", method: "item/completed"
+                        })?
                     }
                 }
             }
@@ -1107,13 +1286,19 @@ priv fn opencode_stream_v1(
                     if txt != "" && txt != prev {
                         let delta = std.text.strip_prefix(txt, prev) ?? ""
                         if delta != "" {
-                            opencode_commit_assistant(db, plan, started, target_mid, delta, "", "delta")?
+                            opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                                message_id: target_mid.clone(), text: delta, phase: "", method: "delta"
+                            })?
                         } else {
-                            opencode_commit_assistant(db, plan, started, target_mid, txt, "", "update")?
+                            opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                                message_id: target_mid.clone(), text: txt.clone(), phase: "", method: "update"
+                            })?
                         }
                     }
                     if ended && txt != "" {
-                        opencode_commit_assistant(db, plan, started, target_mid, txt, "final_answer", "item/completed")?
+                        opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                            message_id: target_mid, text: txt, phase: "final_answer", method: "item/completed"
+                        })?
                     }
                 }
             } else if ptype == "step-finish" {
@@ -1156,7 +1341,9 @@ priv fn opencode_stream_v1(
                 let mid = part_msg.lookup(pid) ?? attr(props, "messageID")
                 if mid == "" { mid = "msg-${plan.run}" }
                 if message_roles.lookup(mid) != .Some("user") {
-                    opencode_commit_assistant(db, plan, started, mid, delta, "", "delta")?
+                    opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                        message_id: mid, text: delta, phase: "", method: "delta"
+                    })?
                 }
             }
             continue
@@ -1171,11 +1358,16 @@ priv fn opencode_stream_v1(
             if !accepted && rid != "" {
                 let r_enc = opencode_percent_encode(rid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
-                        "/permission/$r_enc/reply?directory=$dir_q", handle.auth_header, plan.cwd,
-                        r#"{"reply":"reject","message":"Tool execution is not permitted or invalid."}"#,
-                        std.sys.Clock.now() + 5_000_000_000)?
-                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: "POST",
+                        path_and_query: "/permission/$r_enc/reply?directory=$dir_q",
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: r#"{"reply":"reject","message":"Tool execution is not permitted or invalid."}"#
+                    }, std.sys.Clock.now() + 5_000_000_000)?
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => OpenCodeHttpResponse { status: 0, content_type: "", body: "" }
+                }
             }
             continue
         }
@@ -1187,10 +1379,16 @@ priv fn opencode_stream_v1(
             if !accepted && rid != "" {
                 let r_enc = opencode_percent_encode(rid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
-                        "/question/$r_enc/reject?directory=$dir_q", handle.auth_header, plan.cwd, "",
-                        std.sys.Clock.now() + 5_000_000_000)?
-                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: "POST",
+                        path_and_query: "/question/$r_enc/reject?directory=$dir_q",
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: ""
+                    }, std.sys.Clock.now() + 5_000_000_000)?
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => OpenCodeHttpResponse { status: 0, content_type: "", body: "" }
+                }
             }
             continue
         }
@@ -1208,9 +1406,23 @@ priv fn opencode_stream_v1(
             let st_type = attr(props.get("status") ?? std.json.Value.Null, "type")
             if st_type == "busy" || st_type == "retry" {
                 observed_activity = true
+                if steer_admission_pending {
+                    if steer_idle_during_admission {
+                        steer_reconcile_at = std.sys.Clock.now()
+                    } else {
+                        steer_admission_pending = false
+                    }
+                }
                 continue
             }
             if st_type == "idle" && (observed_activity || interrupt_sent) {
+                if !interrupt_sent && steer_admission_pending {
+                    steer_idle_during_admission = true
+                    if steer_reconcile_at == 0 {
+                        steer_reconcile_at = std.sys.Clock.now() + 250_000_000
+                    }
+                    continue
+                }
                 let final_status = if interrupt_sent { "interrupted" } else { "completed" }
                 let usage_str = opencode_turn_token_usage_json(tok_state, final_status)
                 opencode_commit_settle(db, plan, started, final_status, usage_str)?
@@ -1221,6 +1433,13 @@ priv fn opencode_stream_v1(
         if kind == "session.idle" {
             if attr(props, "sessionID") != sid { continue }
             if observed_activity || interrupt_sent {
+                if !interrupt_sent && steer_admission_pending {
+                    steer_idle_during_admission = true
+                    if steer_reconcile_at == 0 {
+                        steer_reconcile_at = std.sys.Clock.now() + 250_000_000
+                    }
+                    continue
+                }
                 let final_status = if interrupt_sent { "interrupted" } else { "completed" }
                 let usage_str = opencode_turn_token_usage_json(tok_state, final_status)
                 opencode_commit_settle(db, plan, started, final_status, usage_str)?
@@ -1264,6 +1483,9 @@ priv fn opencode_stream_v2(
     let tool_names: Map<str, str> = Map.new()
     let tool_inputs: Map<str, std.json.Value> = Map.new()
     let text_acc: Map<str, str> = Map.new()
+    let active_steers: Map<str, str> = Map.new()
+    let settled_inbox: Map<str, str> = Map.new()
+    let held_end = ""
     loop {
         let _ = time_left(deadline)?
         opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
@@ -1272,17 +1494,103 @@ priv fn opencode_stream_v2(
             next_poll = now + 100_000_000
             if !interrupt_sent && claim_interrupt(tx, plan, started)? {
                 interrupt_sent = true
-                let abort_res = try {
-                    let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
-                        "/api/session/$sid_enc/interrupt", handle.auth_header, plan.cwd, "",
-                        std.sys.Clock.now() + 10_000_000_000)?
-                    r.status >= 200 && r.status < 300
-                } catch { _ => false }
-                finish_interrupt(tx, plan.thread, plan.run, if abort_res { "succeeded" } else { "failed" }, worker_now(tx)?)?
+                let abort_ok = false
+                let was_running = true
+                let abort_resp: Result<OpenCodeHttpResponse, str> = try {
+                    .Ok(opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: "POST",
+                        path_and_query: "/api/session/$sid_enc/interrupt",
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: ""
+                    }, std.sys.Clock.now() + 10_000_000_000)?)
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => .Err("interrupt failed")
+                }
+                if abort_resp is .Ok(r) {
+                    abort_ok = r.status >= 200 && r.status < 300
+                    if abort_ok && r.body.trim() != "" {
+                        if (try std.json.decode<std.json.Value>(r.body)) is .Ok(rv) && rv.is_object() {
+                            if (rv.get("interrupted") ?? std.json.Value.Null).as_bool() == .Some(false) {
+                                was_running = false
+                            }
+                        }
+                    }
+                }
+                finish_interrupt(tx, plan.thread, plan.run, if abort_ok { "succeeded" } else { "failed" }, worker_now(tx)?)?
+                // Between executions a late steer may still sit in the inbox without an active execution.
+                // Cancel stranded steers and finish the turn interrupted right away.
+                if abort_ok && !was_running && held_end != "" {
+                    opencode_v2_cancel_stranded_steers(db, plan, started, mcp, handle, sid_enc, mut active_steers)
+                    let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
+                    opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
+                    return "interrupted"
+                }
             } else if !interrupt_sent {
                 if take_opencode_decision(db, plan, started, dir_q, mut pending)? is .Some(wire) {
-                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, wire.0,
-                        wire.1, handle.auth_header, plan.cwd, wire.2, std.sys.Clock.now() + 10_000_000_000)?
+                    let _ = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: wire.0,
+                        path_and_query: wire.1,
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: wire.2
+                    }, std.sys.Clock.now() + 10_000_000_000)?
+                } else if active_steers.len() == 0 {
+                    if opencode_claim_active_steer(tx, plan, started)? is .Some(claim) {
+                        let inbox_id = opencode_v2_steer_inbox_id(sid, claim.message_id)
+                        if settled_inbox.lookup(inbox_id) is .Some(prior_st) {
+                            opencode_finish_steer_effect(db, plan, claim.effect, prior_st)?
+                        } else {
+                            let steer_body = first(tx, "SELECT json_object('id', ?1, 'text', ?2, 'delivery', 'steer')",
+                                [inbox_id.clone(), claim.prompt], "")?
+                            let send_res: Result<u16, str> = try {
+                                let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                                    method: "POST",
+                                    path_and_query: "/api/session/$sid_enc/prompt",
+                                    auth_header: handle.auth_header.clone(),
+                                    directory: plan.cwd.clone(),
+                                    body: steer_body
+                                }, std.sys.Clock.now() + 15_000_000_000)?
+                                .Ok(r.status)
+                            } catch {
+                                CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => .Err("transport")
+                            }
+                            match send_res {
+                                .Ok(code) if code >= 200 && code < 300 => {
+                                    active_steers.insert(inbox_id, claim.effect)
+                                },
+                                .Ok(_) => {
+                                    opencode_finish_steer_effect(db, plan, claim.effect, "failed")?
+                                    if held_end != "" && active_steers.len() == 0 {
+                                        let usage_str = opencode_turn_token_usage_json(tok_state, held_end)
+                                        opencode_commit_settle(db, plan, started, held_end, usage_str)?
+                                        return held_end
+                                    }
+                                },
+                                .Err(_) => {
+                                    let inbox_enc = opencode_percent_encode(inbox_id)
+                                    let _ = try {
+                                        let r = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                                            method: "DELETE",
+                                            path_and_query: "/api/session/$sid_enc/inbox/$inbox_enc",
+                                            auth_header: handle.auth_header.clone(),
+                                            directory: plan.cwd.clone(),
+                                            body: ""
+                                        }, std.sys.Clock.now() + 3_000_000_000)?
+                                        r.status >= 200 && r.status < 300
+                                    } catch {
+                                        CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => false
+                                    }
+                                    opencode_finish_steer_effect(db, plan, claim.effect, "failed")?
+                                    if held_end != "" && active_steers.len() == 0 {
+                                        let usage_str = opencode_turn_token_usage_json(tok_state, held_end)
+                                        opencode_commit_settle(db, plan, started, held_end, usage_str)?
+                                        return held_end
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1296,6 +1604,9 @@ priv fn opencode_stream_v2(
             .Ok(opt) => opt,
             .Err(err) => {
                 if interrupt_sent && err.reason == "closed sse" {
+                    if active_steers.len() > 0 {
+                        opencode_v2_cancel_stranded_steers(db, plan, started, mcp, handle, sid_enc, mut active_steers)
+                    }
                     let usage_str = opencode_turn_token_usage_json(tok_state, "interrupted")
                     opencode_commit_settle(db, plan, started, "interrupted", usage_str)?
                     return "interrupted"
@@ -1314,6 +1625,27 @@ priv fn opencode_stream_v2(
         if !data.is_object() { continue }
         if attr(data, "sessionID") != sid { continue }
 
+        if kind == "session.execution.started" {
+            held_end = ""
+            continue
+        }
+        if kind == "session.inbox.delivered" || kind == "session.inbox.cancelled" {
+            let inbox_id = attr(data, "inboxID")
+            if inbox_id != "" {
+                let outcome = if kind == "session.inbox.delivered" { "succeeded" } else { "cancelled" }
+                settled_inbox.insert(inbox_id.clone(), outcome.clone())
+                if active_steers.remove(inbox_id) is .Some(effect_id) {
+                    opencode_finish_steer_effect(db, plan, effect_id, outcome)?
+                    if kind == "session.inbox.cancelled" && held_end != "" && active_steers.len() == 0 {
+                        let final_st = if interrupt_sent { "interrupted" } else { held_end.clone() }
+                        let usage_str = opencode_turn_token_usage_json(tok_state, final_st)
+                        opencode_commit_settle(db, plan, started, final_st, usage_str)?
+                        return final_st
+                    }
+                }
+            }
+            continue
+        }
         if kind == "session.text.delta" {
             let mid = attr(data, "assistantMessageID")
             if mid == "" { mid = "msg-${plan.run}" }
@@ -1321,7 +1653,9 @@ priv fn opencode_stream_v2(
             if delta != "" {
                 let prev = text_acc.lookup(mid) ?? ""
                 text_acc.insert(mid.clone(), "$prev$delta")
-                opencode_commit_assistant(db, plan, started, mid, delta, "", "delta")?
+                opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                    message_id: mid, text: delta, phase: "", method: "delta"
+                })?
             }
             continue
         }
@@ -1332,7 +1666,9 @@ priv fn opencode_stream_v2(
             if txt == "" { txt = text_acc.lookup(mid) ?? "" }
             if txt != "" {
                 text_acc.insert(mid.clone(), txt.clone())
-                opencode_commit_assistant(db, plan, started, mid, txt, "final_answer", "item/completed")?
+                opencode_commit_assistant(db, plan, started, OpenCodeAssistantUpdate {
+                    message_id: mid, text: txt, phase: "final_answer", method: "item/completed"
+                })?
             }
             continue
         }
@@ -1397,11 +1733,16 @@ priv fn opencode_stream_v2(
             if !accepted && rid != "" {
                 let r_enc = opencode_percent_encode(rid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
-                        "/api/session/$sid_enc/permission/$r_enc/reply", handle.auth_header, plan.cwd,
-                        r#"{"reply":"reject","message":"Tool execution is not permitted or invalid."}"#,
-                        std.sys.Clock.now() + 5_000_000_000)?
-                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: "POST",
+                        path_and_query: "/api/session/$sid_enc/permission/$r_enc/reply",
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: r#"{"reply":"reject","message":"Tool execution is not permitted or invalid."}"#
+                    }, std.sys.Clock.now() + 5_000_000_000)?
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => OpenCodeHttpResponse { status: 0, content_type: "", body: "" }
+                }
             }
             continue
         }
@@ -1412,10 +1753,16 @@ priv fn opencode_stream_v2(
             if !accepted && fid != "" {
                 let f_enc = opencode_percent_encode(fid)
                 let _ = try {
-                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "DELETE",
-                        "/api/session/$sid_enc/form/$f_enc", handle.auth_header, plan.cwd, "",
-                        std.sys.Clock.now() + 5_000_000_000)?
-                } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+                    opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+                        method: "DELETE",
+                        path_and_query: "/api/session/$sid_enc/form/$f_enc",
+                        auth_header: handle.auth_header.clone(),
+                        directory: plan.cwd.clone(),
+                        body: ""
+                    }, std.sys.Clock.now() + 5_000_000_000)?
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => OpenCodeHttpResponse { status: 0, content_type: "", body: "" }
+                }
             }
             continue
         }
@@ -1429,6 +1776,14 @@ priv fn opencode_stream_v2(
             continue
         }
         if kind == "session.execution.succeeded" || kind == "session.execution.interrupted" || kind == "session.execution.failed" {
+            if kind == "session.execution.succeeded" && !interrupt_sent && active_steers.len() > 0 {
+                // Keep turn open until the pending steer is delivered and its follow-up execution finishes.
+                held_end = "completed"
+                continue
+            }
+            if active_steers.len() > 0 {
+                opencode_v2_cancel_stranded_steers(db, plan, started, mcp, handle, sid_enc, mut active_steers)
+            }
             let final_status = if kind == "session.execution.interrupted" || (interrupt_sent && kind != "session.execution.failed") {
                 "interrupted"
             } else if kind == "session.execution.succeeded" {
@@ -1485,16 +1840,24 @@ priv fn opencode_run_session(
                 'type','remote','url',?1,'headers',json_object('Authorization',?2),'oauth',json('false')))"#,
                 [mcp_url, mcp.auth_header.clone()], "")?
             let name_enc = opencode_percent_encode(mcp.name)
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "PUT",
-                "/api/experimental/mcp/$name_enc?directory=$dir_q", handle.auth_header, plan.cwd, body,
-                std.sys.Clock.now() + 15_000_000_000)?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+                method: "PUT",
+                path_and_query: "/api/experimental/mcp/$name_enc?directory=$dir_q",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body
+            }, std.sys.Clock.now() + 15_000_000_000)?
         } else {
             let body = first(tx, r#"SELECT json_object('name',?1,'config', json_object(
                 'type','remote','url',?2,'headers',json_object('Authorization',?3),'oauth',json('false')))"#,
                 [mcp.name.clone(), mcp_url, mcp.auth_header.clone()], "")?
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST",
-                "/mcp?directory=$dir_q", handle.auth_header, plan.cwd, body,
-                std.sys.Clock.now() + 15_000_000_000)?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+                method: "POST",
+                path_and_query: "/mcp?directory=$dir_q",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body
+            }, std.sys.Clock.now() + 15_000_000_000)?
         }
         if res.status >= 200 && res.status < 300 {
             mcp_registered = true
@@ -1504,16 +1867,30 @@ priv fn opencode_run_session(
         if mcp_registered && is_v2 {
             let name_enc = opencode_percent_encode(mcp_name)
             let _ = try {
-                opencode_http_request(handle.url, "DELETE", "/api/experimental/mcp/$name_enc?directory=$dir_q",
-                    handle.auth_header, plan.cwd, "", std.sys.Clock.now() + 3_000_000_000)?
-            } catch { _ => OpenCodeHttpResponse { status: 0, content_type: "", body: "" } }
+                opencode_http_request(handle.url, OpenCodeHttpRequest {
+                    method: "DELETE",
+                    path_and_query: "/api/experimental/mcp/$name_enc?directory=$dir_q",
+                    auth_header: handle.auth_header.clone(),
+                    directory: plan.cwd.clone(),
+                    body: ""
+                }, std.sys.Clock.now() + 3_000_000_000)?
+            } catch {
+                CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => OpenCodeHttpResponse { status: 0, content_type: "", body: "" }
+            }
         }
     }
 
-    let rules_json = if is_v2 {
-        opencode_v2_permission_rules(mode, plan.interaction, project_lead, read_only_worker, if mcp_registered { mcp_name.clone() } else { "" })?
+    let perm_role = if project_lead {
+        OpenCodePermissionRole.ProjectLead
+    } else if read_only_worker {
+        OpenCodePermissionRole.ReadOnlyWorker
     } else {
-        opencode_v1_permission_rules(mode, plan.interaction, project_lead, read_only_worker, if mcp_registered { mcp_name.clone() } else { "" })?
+        OpenCodePermissionRole.Standard
+    }
+    let rules_json = if is_v2 {
+        opencode_v2_permission_rules(mode, plan.interaction, perm_role, if mcp_registered { mcp_name.clone() } else { "" })?
+    } else {
+        opencode_v1_permission_rules(mode, plan.interaction, perm_role, if mcp_registered { mcp_name.clone() } else { "" })?
     }
 
     // Re-check startup cancellation before opening/resuming OpenCode session.
@@ -1543,12 +1920,22 @@ priv fn opencode_run_session(
                 'location', json_object('directory', ?1),
                 'model', json(?2),
                 'permissions', json(?3))"#, [plan.cwd.clone(), model_ref_v2.clone(), rules_json.clone()], "")?
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST", "/api/session",
-                handle.auth_header, plan.cwd, body, deadline)?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+                method: "POST",
+                path_and_query: "/api/session",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body
+            }, deadline)?
         } else {
             let body = first(tx, "SELECT json_object('permission', json(?1))", [rules_json.clone()], "")?
-            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST", "/session?directory=$dir_q",
-                handle.auth_header, plan.cwd, body, deadline)?
+            opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+                method: "POST",
+                path_and_query: "/session?directory=$dir_q",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body
+            }, deadline)?
         }
         if create_res.status < 200 || create_res.status >= 300 {
             fail CodexError { reason: "OpenCode session creation failed (HTTP ${create_res.status})." }
@@ -1559,8 +1946,13 @@ priv fn opencode_run_session(
     } else {
         let sid_enc = opencode_percent_encode(session_id)
         let get_path = if is_v2 { "/api/session/$sid_enc" } else { "/session/$sid_enc?directory=$dir_q" }
-        let get_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "GET", get_path,
-            handle.auth_header, plan.cwd, "", deadline)?
+        let get_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            method: "GET",
+            path_and_query: get_path,
+            auth_header: handle.auth_header.clone(),
+            directory: plan.cwd.clone(),
+            body: ""
+        }, deadline)?
         if get_res.status < 200 || get_res.status >= 300 {
             fail CodexError { reason: "OpenCode session resume failed (HTTP ${get_res.status})." }
         }
@@ -1574,19 +1966,34 @@ priv fn opencode_run_session(
             first(tx, "SELECT json_object('permission', json(?1))", [rules_json.clone()], "")?
         }
         let patch_path = if is_v2 { "/api/session/$sid_enc" } else { "/session/$sid_enc?directory=$dir_q" }
-        let patch_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "PATCH", patch_path,
-            handle.auth_header, plan.cwd, patch_body, deadline)?
+        let patch_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            method: "PATCH",
+            path_and_query: patch_path,
+            auth_header: handle.auth_header.clone(),
+            directory: plan.cwd.clone(),
+            body: patch_body
+        }, deadline)?
         if patch_res.status < 200 || patch_res.status >= 300 {
             fail CodexError { reason: "OpenCode session permission update failed." }
         }
         if is_v2 {
             let target_agent = if plan.interaction == "plan" { "plan" } else { "build" }
             let ag_body = first(tx, "SELECT json_object('agent', ?1)", [target_agent], "")?
-            let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST",
-                "/api/session/$sid_enc/agent", handle.auth_header, plan.cwd, ag_body, deadline)?
+            let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+                method: "POST",
+                path_and_query: "/api/session/$sid_enc/agent",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body: ag_body
+            }, deadline)?
             let mod_body = first(tx, "SELECT json_object('model', json(?1))", [model_ref_v2.clone()], "")?
-            let mod_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "POST",
-                "/api/session/$sid_enc/model", handle.auth_header, plan.cwd, mod_body, deadline)?
+            let mod_res = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+                method: "POST",
+                path_and_query: "/api/session/$sid_enc/model",
+                auth_header: handle.auth_header.clone(),
+                directory: plan.cwd.clone(),
+                body: mod_body
+            }, deadline)?
             if mod_res.status < 200 || mod_res.status >= 300 {
                 fail CodexError { reason: "OpenCode model switch failed." }
             }
@@ -1600,9 +2007,13 @@ priv fn opencode_run_session(
     let sid_enc = opencode_percent_encode(session_id)
     if is_v2 && sys_prompt != "" {
         let inst_body = first(tx, "SELECT json_object('value', ?1)", [sys_prompt.clone()], "")?
-        let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, "PUT",
-            "/api/experimental/session/$sid_enc/instructions/entries/t3-code",
-            handle.auth_header, plan.cwd, inst_body, deadline)?
+        let _ = opencode_http_with_mcp(db, plan, .None, mcp, handle.url, OpenCodeHttpRequest {
+            method: "PUT",
+            path_and_query: "/api/experimental/session/$sid_enc/instructions/entries/t3-code",
+            auth_header: handle.auth_header.clone(),
+            directory: plan.cwd.clone(),
+            body: inst_body
+        }, deadline)?
     }
 
     let msg_id = "msg_tot_${provider_component(plan.run)}"
@@ -1649,8 +2060,13 @@ priv fn opencode_run_session(
     } else {
         "/session/$sid_enc/prompt_async?directory=$dir_q"
     }
-    let prompt_res = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, "POST",
-        prompt_path, handle.auth_header, plan.cwd, prompt_body, deadline)?
+    let prompt_res = opencode_http_with_mcp(db, plan, .Some(started.clone()), mcp, handle.url, OpenCodeHttpRequest {
+        method: "POST",
+        path_and_query: prompt_path,
+        auth_header: handle.auth_header.clone(),
+        directory: plan.cwd.clone(),
+        body: prompt_body
+    }, deadline)?
     if prompt_res.status < 200 || prompt_res.status >= 300 {
         fail CodexError { reason: "OpenCode prompt submission failed (HTTP ${prompt_res.status})." }
     }
@@ -1660,7 +2076,7 @@ priv fn opencode_run_session(
     if is_v2 {
         let _ = opencode_stream_v2(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, stream_deadline)?
     } else {
-        let _ = opencode_stream_v1(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, msg_id, stream_deadline)?
+        let _ = opencode_stream_v1(db, plan, started, handle, dir_q, mcp, mut sse, max_tokens, msg_id, parsed_model, stream_deadline)?
     }
 }
 

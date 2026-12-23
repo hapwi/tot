@@ -137,6 +137,8 @@ mcps = {{}}
 pending_perms = {{}}
 pending_questions = {{}}
 aborted_sessions = set()
+held_steer_sessions = {{}}
+busy_sessions = set()
 
 def emit(ev):
     data = f"data: {{json.dumps(ev)}}\\n\\n".encode("utf-8")
@@ -160,6 +162,7 @@ def run_turn(sid, body, cwd):
     text = "\\n".join(p.get("text", "") for p in parts if p.get("type") == "text")
     file_parts = [p for p in parts if p.get("type") == "file"]
     msg_id = body.get("messageID") or f"msg-u-{{int(time.time()*1000)}}"
+    busy_sessions.add(sid)
     log_event({{
         "kind": "v1_prompt",
         "sessionID": sid,
@@ -178,6 +181,34 @@ def run_turn(sid, body, cwd):
     part_id = f"part-{{asst_id}}"
     emit({{"type": "message.updated", "properties": {{"sessionID": sid, "info": {{"id": asst_id, "sessionID": sid, "role": "assistant", "parentID": msg_id, "time": {{"created": int(time.time()*1000)}}}}}}}})
 
+    # Scenario: active steering on OpenCode 1.x (held turn accepting live steers)
+    if "HOLD_FOR_V1_STEER" in text:
+        st_state = {{"steers": [], "done": threading.Event()}}
+        with lock:
+            held_steer_sessions[sid] = st_state
+        emit({{"type": "message.part.updated", "properties": {{"part": {{"id": part_id, "sessionID": sid, "messageID": asst_id, "type": "text", "text": ""}}}}}})
+        emit({{"type": "message.part.delta", "properties": {{"sessionID": sid, "messageID": asst_id, "partID": part_id, "field": "text", "delta": "Steer base ready..."}}}})
+        st_state["done"].wait(timeout=15)
+        with lock:
+            held_steer_sessions.pop(sid, None)
+            steers = list(st_state["steers"])
+        for idx, st_item in enumerate(steers):
+            s_mid = st_item["messageID"]
+            s_txt = st_item["text"]
+            s_asst = f"asst-steer-{{sid}}-{{idx}}-{{int(time.time()*1000000)}}"
+            s_part = f"part-{{s_asst}}"
+            emit({{"type": "session.status", "properties": {{"sessionID": sid, "status": {{"type": "busy"}}}}}})
+            emit({{"type": "message.updated", "properties": {{"sessionID": sid, "info": {{"id": s_mid, "sessionID": sid, "role": "user", "time": {{"created": int(time.time()*1000)}}}}}}}})
+            emit({{"type": "message.updated", "properties": {{"sessionID": sid, "info": {{"id": s_asst, "sessionID": sid, "role": "assistant", "parentID": s_mid, "time": {{"created": int(time.time()*1000)}}}}}}}})
+            reply = f"Steered v1 reply: {{s_txt}}"
+            emit({{"type": "message.part.updated", "properties": {{"part": {{"id": s_part, "sessionID": sid, "messageID": s_asst, "type": "text", "text": reply, "time": {{"start": 1, "end": 2}}}}}}}})
+            emit({{"type": "message.updated", "properties": {{"sessionID": sid, "info": {{"id": s_asst, "sessionID": sid, "role": "assistant", "parentID": s_mid, "time": {{"created": 1, "completed": 2}}}}}}}})
+        emit({{"type": "message.part.updated", "properties": {{"part": {{"id": f"step-{{asst_id}}", "sessionID": sid, "messageID": asst_id, "type": "step-finish", "tokens": {{"input": 1100, "output": 90, "reasoning": 10, "cache": {{"read": 100, "write": 0}}}}}}}}}})
+        emit({{"type": "message.updated", "properties": {{"sessionID": sid, "info": {{"id": asst_id, "sessionID": sid, "role": "assistant", "parentID": msg_id, "time": {{"created": 1, "completed": 2}}}}}}}})
+        busy_sessions.discard(sid)
+        emit({{"type": "session.idle", "properties": {{"sessionID": sid}}}})
+        return
+
     # Scenario: interruptible held turn
     if "HOLD_AND_INTERRUPT" in text:
         emit({{"type": "message.part.updated", "properties": {{"part": {{"id": part_id, "sessionID": sid, "messageID": asst_id, "type": "text", "text": ""}}}}}})
@@ -185,9 +216,11 @@ def run_turn(sid, body, cwd):
         for _ in range(100):
             if sid in aborted_sessions:
                 aborted_sessions.discard(sid)
+                busy_sessions.discard(sid)
                 emit({{"type": "session.error", "properties": {{"sessionID": sid, "error": {{"name": "MessageAbortedError", "message": "Aborted"}}}}}})
                 return
             time.sleep(0.05)
+        busy_sessions.discard(sid)
         emit({{"type": "session.idle", "properties": {{"sessionID": sid}}}})
         return
 
@@ -374,6 +407,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if q in sse_clients:
                         sse_clients.remove(q)
             return
+        if path == "/session/status":
+            with lock:
+                statuses = {{s: {{"type": "busy"}} for s in busy_sessions}}
+            return self._send_json(200, statuses)
         if path.startswith("/session/"):
             sid = urllib.parse.unquote(path.split("/session/", 1)[1])
             with lock:
@@ -391,6 +428,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_PATCH(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path == "/session/status":
+            with lock:
+                statuses = {{s: {{"type": "busy"}} for s in busy_sessions}}
+            return self._send_json(200, statuses)
         if path.startswith("/session/"):
             sid = urllib.parse.unquote(path.split("/session/", 1)[1])
             body = self._read_json()
@@ -430,6 +471,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/session/") and path.endswith("/prompt_async"):
             sid = urllib.parse.unquote(path[len("/session/"):-len("/prompt_async")])
             cwd = self._dir()
+            with lock:
+                held = held_steer_sessions.get(sid)
+            if held is not None:
+                parts = body.get("parts") or []
+                st_text = "\\n".join(p.get("text", "") for p in parts if p.get("type") == "text")
+                st_mid = body.get("messageID") or f"msg-st-{{int(time.time()*1000)}}"
+                if "REJECT_V1_STEER" in st_text:
+                    log_event({{"kind": "v1_steer_rejected", "sessionID": sid, "messageID": st_mid, "text": st_text}})
+                    held["done"].set()
+                    return self._send_json(409, {{"error": "steer rejected by fixture"}})
+                log_event({{"kind": "v1_steer", "sessionID": sid, "messageID": st_mid, "text": st_text, "model": body.get("model")}})
+                with lock:
+                    held["steers"].append({{"messageID": st_mid, "text": st_text}})
+                emit({{"type": "message.updated", "properties": {{"sessionID": sid, "info": {{"id": st_mid, "sessionID": sid, "role": "user", "time": {{"created": int(time.time()*1000)}}}}}}}})
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             threading.Thread(target=run_turn, args=(sid, body, cwd), daemon=True).start()
             self.send_response(204)
             self.send_header("Content-Length", "0")
@@ -487,6 +546,7 @@ class FakeOpenCodeV2Server:
         self.seq = 0
         self.events_log: list[dict] = []
         self.pending_forms: dict[str, dict] = {}
+        self.held_steer_sessions: dict[str, dict] = {}
         self.srv = None
 
     def emit(self, ev: dict) -> None:
@@ -584,6 +644,22 @@ class FakeOpenCodeV2Server:
                     s["permissions"] = body.get("permissions", s.get("permissions", []))
                     return self._send_json(200, s)
                 return self._send_json(404, {"error": "not found"})
+            def do_DELETE(self):
+                if not self._check_auth():
+                    return
+                path = urllib.parse.urlparse(self.path).path
+                if "/inbox/" in path and path.startswith("/api/session/"):
+                    rest = path[len("/api/session/"):]
+                    sid_raw, inbox_raw = rest.split("/inbox/", 1)
+                    sid = urllib.parse.unquote(sid_raw)
+                    inbox_id = urllib.parse.unquote(inbox_raw)
+                    parent.events_log.append({"kind": "v2_inbox_cancel", "sessionID": sid, "inboxID": inbox_id})
+                    parent.emit({"type": "session.inbox.cancelled", "data": {"sessionID": sid, "inboxID": inbox_id}})
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                return self._send_json(404, {"error": "not found"})
             def do_POST(self):
                 if not self._check_auth():
                     return
@@ -603,12 +679,73 @@ class FakeOpenCodeV2Server:
                     sid = urllib.parse.unquote(path[len("/api/session/"):-len("/model")])
                     parent.events_log.append({"kind": "v2_model_switch", "sessionID": sid, "model": body.get("model")})
                     return self._send_json(200, {"ok": True})
+                if path.startswith("/api/session/") and path.endswith("/interrupt"):
+                    sid = urllib.parse.unquote(path[len("/api/session/"):-len("/interrupt")])
+                    with parent.lock:
+                        held = parent.held_steer_sessions.get(sid)
+                    parent.events_log.append({"kind": "v2_interrupt", "sessionID": sid, "held_between": bool(held and held.get("between"))})
+                    if held and held.get("between"):
+                        # Simulate OpenCode 2 between-executions interrupt returning interrupted=false
+                        return self._send_json(200, {"interrupted": False})
+                    parent.emit({"type": "session.execution.interrupted", "data": {"sessionID": sid}})
+                    return self._send_json(200, {"interrupted": True})
                 if path.startswith("/api/session/") and path.endswith("/prompt"):
                     sid = urllib.parse.unquote(path[len("/api/session/"):-len("/prompt")])
+                    if body.get("delivery") == "steer":
+                        inbox_id = body.get("id", "")
+                        st_txt = body.get("text", "")
+                        parent.events_log.append({"kind": "v2_steer", "sessionID": sid, "id": inbox_id, "text": st_txt, "delivery": body.get("delivery")})
+                        with parent.lock:
+                            held = parent.held_steer_sessions.get(sid)
+                        if held is not None:
+                            held["inbox_id"] = inbox_id
+                            held["steer_text"] = st_txt
+                            held["steer_event"].set()
+                        self.send_response(204)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                     parent.events_log.append({"kind": "v2_prompt", "sessionID": sid, "text": body.get("text", "")})
                     def _run():
                         parent.emit({"type": "session.execution.started", "data": {"sessionID": sid}})
                         txt = body.get("text", "")
+                        if "V2_HOLD_FOR_STEER" in txt:
+                            ev = threading.Event()
+                            st_state = {"steer_event": ev, "inbox_id": "", "steer_text": "", "between": False}
+                            with parent.lock:
+                                parent.held_steer_sessions[sid] = st_state
+                            mid1 = f"v2-asst-{int(time.time()*1000000)}"
+                            parent.emit({"type": "session.text.delta", "data": {"sessionID": sid, "assistantMessageID": mid1, "ordinal": 0, "delta": "V2 waiting for steer..."}})
+                            ev.wait(timeout=15)
+                            inbox_id = st_state["inbox_id"]
+                            st_txt = st_state["steer_text"]
+                            # First execution ends BEFORE steer is delivered -> Blood must hold turn end!
+                            parent.emit({"type": "session.execution.succeeded", "data": {"sessionID": sid}})
+                            time.sleep(0.15)
+                            # Now steer is delivered and starts follow-up execution on the same turn
+                            parent.emit({"type": "session.inbox.delivered", "data": {"sessionID": sid, "inboxID": inbox_id}})
+                            parent.emit({"type": "session.execution.started", "data": {"sessionID": sid}})
+                            mid2 = f"v2-steer-{int(time.time()*1000000)}"
+                            reply2 = f"V2 steered reply: {st_txt}"
+                            parent.emit({"type": "session.text.delta", "data": {"sessionID": sid, "assistantMessageID": mid2, "ordinal": 0, "delta": reply2}})
+                            parent.emit({"type": "session.text.ended", "data": {"sessionID": sid, "assistantMessageID": mid2, "ordinal": 0, "text": reply2}})
+                            parent.emit({"type": "session.step.ended", "data": {"sessionID": sid, "id": f"st-{mid2}", "tokens": {"input": 900, "output": 110, "reasoning": 10, "cache": {"read": 100, "write": 0}}}})
+                            with parent.lock:
+                                parent.held_steer_sessions.pop(sid, None)
+                            parent.emit({"type": "session.execution.succeeded", "data": {"sessionID": sid}})
+                            return
+                        if "V2_HOLD_STEER_INTERRUPT" in txt:
+                            ev = threading.Event()
+                            st_state = {"steer_event": ev, "inbox_id": "", "steer_text": "", "between": False}
+                            with parent.lock:
+                                parent.held_steer_sessions[sid] = st_state
+                            mid1 = f"v2-asst-int-{int(time.time()*1000000)}"
+                            parent.emit({"type": "session.text.delta", "data": {"sessionID": sid, "assistantMessageID": mid1, "ordinal": 0, "delta": "V2 waiting for steer-interrupt..."}})
+                            ev.wait(timeout=15)
+                            # Execution 1 ends while steer stays undelivered in inbox -> between executions
+                            st_state["between"] = True
+                            parent.emit({"type": "session.execution.succeeded", "data": {"sessionID": sid}})
+                            return
                         ans_val = ""
                         if "V2_ASK_FORM" in txt:
                             ev = threading.Event()
@@ -854,6 +991,26 @@ def main():
             oc2_row = next(p for p in good_cfg["providers"] if p["instanceId"] == "opencode-v2")
             assert oc2_row["status"] == "ready" and oc2_row["version"] == "2.0.18", oc2_row
 
+            # Plaintext non-loopback serverUrls must be rejected offline (400) before saving or probing
+            for bad_url in ("http://192.168.1.50:4096", "http://10.0.0.1:4096", "http://0.0.0.0:4096", "https://127.0.0.1:4096"):
+                st_bad_u, bad_u_res, _ = http_req(base, "/api/providers/settings", "POST", {
+                    "instanceId": "opencode-v2", "serverUrl": bad_url, "serverPassword": "never-sent-remote-pw"
+                })
+                assert st_bad_u == 400, (bad_url, st_bad_u, bad_u_res)
+                assert "never-sent-remote-pw" not in json.dumps(bad_u_res)
+
+            # Local binary advertising a non-loopback startup URL must be refused before sending credentials
+            bad_listen_bin = os.path.join(td, "fake-opencode-bad-listen")
+            with open(bad_listen_bin, "w", encoding="utf-8") as bf:
+                bf.write("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode 2.0.18'; exit 0; fi\necho 'opencode server listening on http://192.0.2.1:4096'\nsleep 5\n")
+            os.chmod(bad_listen_bin, 0o755)
+            assert http_req(base, "/api/providers/create", "POST", {"instanceId": "opencode-bad-listen", "driver": "opencode"})[0] == 200
+            st, bl_cfg, _ = http_req(base, "/api/providers/settings", "POST", {"instanceId": "opencode-bad-listen", "binaryPath": bad_listen_bin})
+            assert st == 200, (st, bl_cfg)
+            bl_row = next(p for p in bl_cfg["providers"] if p["instanceId"] == "opencode-bad-listen")
+            assert bl_row["status"] == "error" and "unsupported listen URL" in (bl_row.get("message") or ""), bl_row
+            assert http_req(base, "/api/providers/remove", "POST", {"instanceId": "opencode-bad-listen"})[0] == 200
+
             # Old OpenCode version (< 1.14.19) rejected cleanly
             assert http_req(base, "/api/providers/create", "POST", {"instanceId": "opencode-old", "driver": "opencode"})[0] == 200
             st, old_cfg, _ = http_req(base, "/api/providers/settings", "POST", {"instanceId": "opencode-old", "binaryPath": oc_old_bin})
@@ -945,20 +1102,14 @@ def main():
             oc_usage = wait_until(get_oc_usage, desc="run-usage receipt for opencode turn 1")
             assert oc_usage[0]["inputTokens"] == 1850 and oc_usage[0]["outputTokens"] == 150, oc_usage
 
-            # 6. Main chat turn 2: live permission + structured question + queued follow-up ordering
+            # 6. Main chat turn 2: live permission + structured question + pending-decision deferral
             st, m2, _ = http_req(base, "/api/message", "POST", {
                 "id": "oc-main-2-" + secrets.token_hex(6),
                 "text": "ASK_PERM_AND_QUESTION",
             })
             assert st == 202, (st, m2)
-            # Queue turn 3 right behind active turn 2 (active steering disabled for OpenCode -> queues cleanly)
-            st, m3, _ = http_req(base, "/api/message", "POST", {
-                "id": "oc-main-3-" + secrets.token_hex(6),
-                "text": "Queued follow-up after decisions",
-            })
-            assert st == 202, (st, m3)
 
-            # Answer permission via /api/coordinator/status + /api/coordinator/answer
+            # Wait until permission card is pending, THEN send follow-up -> MUST queue (deferred, NOT steered!)
             def find_perm():
                 s, cs, _ = http_req(base, "/api/coordinator/status")
                 if s != 200:
@@ -967,6 +1118,16 @@ def main():
                 return perms[0] if perms else None
 
             perm_card = wait_until(find_perm, desc="main permission card")
+            deferred_msg_id = "oc-main-3-" + secrets.token_hex(6)
+            st, m3, _ = http_req(base, "/api/message", "POST", {
+                "id": deferred_msg_id,
+                "text": "Queued follow-up after decisions",
+            })
+            assert st == 202, (st, m3)
+            econn = sqlite3.connect(exec_db_path)
+            assert econn.execute("SELECT count(*) FROM tot_chat_steers WHERE message_id=?", (deferred_msg_id,)).fetchone()[0] == 0
+            econn.close()
+
             st, ans_p, _ = http_req(base, "/api/coordinator/answer", "POST", {
                 "key": perm_card["key"],
                 "decision": "accept",
@@ -995,6 +1156,51 @@ def main():
             assert st == 200
             texts = [m.get("text", "") for m in msgs_after_3["messages"] if m.get("role") == "assistant"]
             assert any("Approved=once" in t and "Alpha" in t for t in texts), texts
+
+            # 6b. Native OpenCode 1.x active steering in main chat (confirmed steer + rejected unconfirmed steer)
+            st, m_hold, _ = http_req(base, "/api/message", "POST", {
+                "id": "oc-steer-base-" + secrets.token_hex(6),
+                "text": "HOLD_FOR_V1_STEER",
+            })
+            assert st == 202, (st, m_hold)
+            wait_until(lambda: any(
+                "Steer base ready..." in (m.get("text") or "")
+                for m in (http_req(base, "/api/messages?limit=40")[1] or {}).get("messages", [])
+            ), desc="v1 steer base turn active")
+
+            v1_steer_ok_id = "oc-steer-ok-" + secrets.token_hex(6)
+            st, ms_ok, _ = http_req(base, "/api/message", "POST", {
+                "id": v1_steer_ok_id,
+                "text": "Steer v1 adjust",
+            })
+            assert st == 202, (st, ms_ok)
+
+            def steer_status(cmd_id: str, expected: str):
+                c = sqlite3.connect(exec_db_path)
+                row = c.execute(
+                    "SELECT status FROM orchestration_v2_effect_outbox WHERE command_id=? AND effect_type='provider-turn.steer'",
+                    (cmd_id,),
+                ).fetchone()
+                c.close()
+                return row is not None and row[0] == expected
+
+            wait_until(lambda: steer_status(f"tot-chat:{v1_steer_ok_id}", "succeeded"), desc="v1 steer confirmed")
+
+            # Send a second steer rejected by server -> fails with unconfirmed notice, primary turn completes!
+            v1_steer_bad_id = "oc-steer-bad-" + secrets.token_hex(6)
+            st, ms_bad, _ = http_req(base, "/api/message", "POST", {
+                "id": v1_steer_bad_id,
+                "text": "REJECT_V1_STEER",
+            })
+            assert st == 202, (st, ms_bad)
+            wait_until(lambda: steer_status(f"tot-chat:{v1_steer_bad_id}", "failed"), desc="v1 rejected steer failed")
+            wait_until(lambda: main_idle_with("Steered v1 reply: Steer v1 adjust"), desc="v1 steered turn completion")
+
+            econn = sqlite3.connect(exec_db_path)
+            assert econn.execute(
+                "SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE type='system_notice' AND payload_json->>'title'='Steering not confirmed'"
+            ).fetchone()[0] >= 1
+            econn.close()
 
             # 7. Mid-turn /api/chat/interrupt
             int_msg_id = "oc-main-4-" + secrets.token_hex(6)
@@ -1148,6 +1354,93 @@ def main():
             v2_creates = [e for e in v2_srv.events_log if e["kind"] == "v2_session_create"]
             v2_gets = [e for e in v2_srv.events_log if e["kind"] == "v2_session_get"]
             assert len(v2_creates) == 1 and len(v2_gets) >= 1, v2_srv.events_log
+
+            # Wait for project run 2 to settle before active steering checks
+            wait_until(lambda: (
+                sqlite3.connect(exec_db_path).execute(
+                    "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",
+                    (proj_thread_id,),
+                ).fetchone() or ("",)
+            )[0] == "completed", desc="opencode v2 project turn 2 settled")
+
+            # 10b. Native OpenCode 2.x active steering in project chat (delivery="steer" + held_end across executions)
+            st, pm3, _ = http_req(base, "/api/project-chat/message", "POST", {
+                "id": bot_id,
+                "messageId": "oc2-proj-steer-base-" + secrets.token_hex(6),
+                "text": "V2_HOLD_FOR_STEER",
+            })
+            assert st in (200, 202), (st, pm3)
+            wait_until(lambda: any(
+                "V2 waiting for steer..." in (it.get("text") or "")
+                for it in (http_req(base, f"/api/agent?{p_q}")[1] or {}).get("items", [])
+            ), desc="opencode v2 project steer base active")
+
+            v2_steer_src = "oc2-proj-steer-1-" + secrets.token_hex(6)
+            st, pm_st, _ = http_req(base, "/api/project-chat/message", "POST", {
+                "id": bot_id,
+                "messageId": v2_steer_src,
+                "text": "V2 steer adjust",
+            })
+            assert st in (200, 202), (st, pm_st)
+            wait_until(lambda: any(
+                "V2 steered reply: V2 steer adjust" in (it.get("text") or "")
+                for it in (http_req(base, f"/api/agent?{p_q}")[1] or {}).get("items", [])
+            ), desc="opencode v2 steered execution reply")
+            wait_until(lambda: (
+                sqlite3.connect(exec_db_path).execute(
+                    "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",
+                    (proj_thread_id,),
+                ).fetchone() or ("",)
+            )[0] == "completed", desc="opencode v2 steered turn completed")
+            v2_steers = [e for e in v2_srv.events_log if e["kind"] == "v2_steer"]
+            assert len(v2_steers) >= 1 and v2_steers[0]["delivery"] == "steer" and v2_steers[0]["id"].startswith("msg_t3_steer_"), v2_steers
+            econn = sqlite3.connect(exec_db_path)
+            assert econn.execute(
+                "SELECT count(*) FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.steer' AND status='succeeded'",
+                (proj_thread_id,),
+            ).fetchone()[0] == 1
+            econn.close()
+
+            # 10c. OpenCode 2.x interrupt while undelivered steer is held between executions -> DELETE inbox + interrupted
+            v2_int_src = "oc2-proj-int-base-" + secrets.token_hex(6)
+            st, pm4, _ = http_req(base, "/api/project-chat/message", "POST", {
+                "id": bot_id,
+                "messageId": v2_int_src,
+                "text": "V2_HOLD_STEER_INTERRUPT",
+            })
+            assert st in (200, 202), (st, pm4)
+            wait_until(lambda: any(
+                "V2 waiting for steer-interrupt..." in (it.get("text") or "")
+                for it in (http_req(base, f"/api/agent?{p_q}")[1] or {}).get("items", [])
+            ), desc="opencode v2 steer-interrupt base active")
+
+            v2_cancel_steer_src = "oc2-proj-steer-cancel-" + secrets.token_hex(6)
+            st, pm_st2, _ = http_req(base, "/api/project-chat/message", "POST", {
+                "id": bot_id,
+                "messageId": v2_cancel_steer_src,
+                "text": "V2 steer before stop",
+            })
+            assert st in (200, 202), (st, pm_st2)
+            wait_until(lambda: len([e for e in v2_srv.events_log if e["kind"] == "v2_steer"]) >= 2, desc="v2 second steer enqueued")
+            time.sleep(0.15)
+            st, p_intr, _ = http_req(base, "/api/chat/interrupt", "POST", {
+                "projectBotId": bot_id,
+                "messageId": v2_int_src,
+            })
+            assert st == 200, (st, p_intr)
+            wait_until(lambda: (
+                sqlite3.connect(exec_db_path).execute(
+                    "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",
+                    (proj_thread_id,),
+                ).fetchone() or ("",)
+            )[0] == "interrupted", desc="opencode v2 interrupted between steer executions")
+            assert any(e["kind"] == "v2_inbox_cancel" for e in v2_srv.events_log), v2_srv.events_log
+            econn = sqlite3.connect(exec_db_path)
+            assert econn.execute(
+                "SELECT count(*) FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.steer' AND status='cancelled'",
+                (proj_thread_id,),
+            ).fetchone()[0] == 1
+            econn.close()
 
             # 11. Coexistence: Codex /api/usage/limits still works and stays Codex-only
             st, lim, _ = http_req(base, "/api/usage/limits")

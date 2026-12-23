@@ -16,6 +16,14 @@ struct OpenCodeUrl {
     base_path: str
 }
 
+struct OpenCodeHttpRequest {
+    method: str,
+    path_and_query: str,
+    auth_header: str,
+    directory: str,
+    body: str
+}
+
 struct OpenCodeHttpResponse {
     status: u16,
     content_type: str,
@@ -79,8 +87,15 @@ fn opencode_percent_encode(value: str) -> str {
     out
 }
 
-priv fn parse_ipv4_addr(host: str) -> Option<std.sys.Ipv4Addr> {
-    if host == "localhost" {
+fn opencode_is_loopback_addr(addr: std.sys.SocketAddr) -> bool {
+    match addr {
+        .V4 { ip, .. } => (ip.addr >> 24) == 127u32,
+        .V6 { ip, .. } => ip.hi == 0u64 && ip.lo == 1u64
+    }
+}
+
+priv fn parse_loopback_ipv4_addr(host: str) -> Option<std.sys.Ipv4Addr> {
+    if std.text.lower(host) == "localhost" {
         return .Some(std.sys.Ipv4Addr { addr: 0x7f000001u32 })
     }
     let parts = host.split(".")
@@ -88,16 +103,22 @@ priv fn parse_ipv4_addr(host: str) -> Option<std.sys.Ipv4Addr> {
     let acc: u32 = 0
     for p in parts {
         if p == "" || p.len() > 3 { return .None }
+        if p.len() > 1 && p.byte(0) == 48 { return .None }
+        for b in std.bytes.of_str(p) {
+            if b < 48 || b > 57 { return .None }
+        }
         let n_opt: Option<u64> = try std.num.parse_u64(p)
         let .Some(n) = n_opt else { return .None }
         if n > 255 { return .None }
         acc = (acc << 8) | n.to_u32()
     }
+    if (acc >> 24) != 127u32 { return .None }
     .Some(std.sys.Ipv4Addr { addr: acc })
 }
 
-// Parse an http:// URL pointing to an IPv4 address, localhost, or [::1].
-// Rejects non-http schemes (including unaudited TLS), embedded credentials,
+// Parse a plaintext http:// URL restricted strictly to loopback addresses
+// (localhost, 127.0.0.0/8, or [::1]). Rejects non-loopback hosts/IPs,
+// non-http schemes (including unaudited TLS), embedded credentials,
 // whitespace/control chars, queries, and fragments.
 fn parse_opencode_url(raw: str) -> Result<OpenCodeUrl, str> {
     let trimmed = raw.trim()
@@ -105,7 +126,7 @@ fn parse_opencode_url(raw: str) -> Result<OpenCodeUrl, str> {
     for b in std.bytes.of_str(trimmed) {
         if b <= 32 || b >= 127 { return .Err("The OpenCode server URL is not a valid http:// URL.") }
     }
-    if trimmed.starts_with("https://") {
+    if std.text.lower(trimmed).starts_with("https://") {
         return .Err("HTTPS OpenCode server URLs are not supported in this native Blood build. Use a local http://127.0.0.1 endpoint.")
     }
     let .Ok(rest) = try std.text.strip_prefix(trimmed, "http://") else {
@@ -135,7 +156,7 @@ fn parse_opencode_url(raw: str) -> Result<OpenCodeUrl, str> {
         }
         let v6 = authority[1..close].clone()
         if v6 != "::1" {
-            return .Err("Only loopback IPv6 ([::1]) or IPv4/localhost OpenCode server URLs are supported.")
+            return .Err("Plaintext HTTP OpenCode server URLs must target a loopback address (localhost, 127.0.0.0/8, or [::1]).")
         }
         let after = authority[close + 1..authority.len()].clone()
         if after != "" {
@@ -164,10 +185,13 @@ fn parse_opencode_url(raw: str) -> Result<OpenCodeUrl, str> {
         } else {
             host = authority.clone()
         }
-        let .Some(ipv4) = parse_ipv4_addr(host) else {
-            return .Err("The OpenCode server URL must specify localhost or an IPv4/loopback address.")
+        let .Some(ipv4) = parse_loopback_ipv4_addr(host) else {
+            return .Err("Plaintext HTTP OpenCode server URLs must target a loopback address (localhost, 127.0.0.0/8, or [::1]).")
         }
         addr = std.sys.SocketAddr.V4 { ip: ipv4, port }
+    }
+    if !opencode_is_loopback_addr(addr) {
+        return .Err("Plaintext HTTP OpenCode server URLs must target a loopback address (localhost, 127.0.0.0/8, or [::1]).")
     }
     .Ok(OpenCodeUrl { host, addr, port, base_path })
 }
@@ -249,6 +273,9 @@ priv fn decode_chunked_complete(raw: [u8]) -> Option<Vec<u8>> {
 
 priv fn opencode_connect_fd(addr: std.sys.SocketAddr, deadline: u64) -> std.os.Fd
     needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    if !opencode_is_loopback_addr(addr) {
+        fail CodexError { reason: "Refusing plaintext OpenCode connection to non-loopback address." }
+    }
     let rem = time_left(deadline)?
     let secs = (rem / 1_000_000_000).to_i64()
     let nsecs = (rem % 1_000_000_000).to_i64()
@@ -284,28 +311,24 @@ priv fn opencode_send_all(fd: std.os.Fd, data: [u8], deadline: u64)
 }
 
 priv fn opencode_build_http_request(
-    method: str,
     url: OpenCodeUrl,
-    path_and_query: str,
-    auth_header: str,
-    directory: str,
-    accept: str,
-    body: str
+    spec: OpenCodeHttpRequest,
+    accept: str
 ) -> std.bytes.Bytes {
     let req = std.bytes.Bytes.new()
-    let full_path = if url.base_path != "" { "${url.base_path}$path_and_query" } else { path_and_query.clone() }
-    req.push_str("$method $full_path HTTP/1.1\r\n")
+    let full_path = if url.base_path != "" { "${url.base_path}${spec.path_and_query}" } else { spec.path_and_query.clone() }
+    req.push_str("${spec.method} $full_path HTTP/1.1\r\n")
     req.push_str("Host: ${url.host}:${url.port}\r\n")
     req.push_str("Connection: close\r\n")
     if accept != "" { req.push_str("Accept: $accept\r\n") }
-    if auth_header != "" { req.push_str("Authorization: $auth_header\r\n") }
-    if directory != "" { req.push_str("x-opencode-directory: ${opencode_percent_encode(directory)}\r\n") }
-    if body != "" {
-        let body_bytes = std.bytes.of_str(body)
+    if spec.auth_header != "" { req.push_str("Authorization: ${spec.auth_header}\r\n") }
+    if spec.directory != "" { req.push_str("x-opencode-directory: ${opencode_percent_encode(spec.directory)}\r\n") }
+    if spec.body != "" {
+        let body_bytes = std.bytes.of_str(spec.body)
         req.push_str("Content-Type: application/json\r\n")
         req.push_str("Content-Length: ${body_bytes.len()}\r\n\r\n")
         req.push_bytes(body_bytes.view_of())
-    } else if method == "POST" || method == "PUT" || method == "PATCH" {
+    } else if spec.method == "POST" || spec.method == "PUT" || spec.method == "PATCH" {
         req.push_str("Content-Length: 0\r\n\r\n")
     } else {
         req.push_str("\r\n")
@@ -349,16 +372,12 @@ priv fn parse_http_head(head_bytes: [u8]) -> Result<(u16, str, Option<u64>, bool
 
 fn opencode_http_request(
     url: OpenCodeUrl,
-    method: str,
-    path_and_query: str,
-    auth_header: str,
-    directory: str,
-    body: str,
+    spec: OpenCodeHttpRequest,
     deadline: u64
 ) -> OpenCodeHttpResponse needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError, std.Malformed } {
     let fd = opencode_connect_fd(url.addr, deadline)?
     defer std.sys.Net.close_quiet(move fd)
-    let req = opencode_build_http_request(method, url, path_and_query, auth_header, directory, "application/json", body)
+    let req = opencode_build_http_request(url, spec, "application/json")
     opencode_send_all(fd, req.view_of(), deadline)?
     let buf = std.bytes.Bytes.new()
     let head_end: Option<u64> = .None
@@ -435,7 +454,13 @@ fn opencode_sse_open(
 ) -> OpenCodeSseStream needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError } {
     let fd = opencode_connect_fd(url.addr, deadline)?
     errdefer std.sys.Net.close_quiet(move fd)
-    let req = opencode_build_http_request("GET", url, path_and_query, auth_header, directory, "text/event-stream", "")
+    let req = opencode_build_http_request(url, OpenCodeHttpRequest {
+        method: "GET",
+        path_and_query: path_and_query.clone(),
+        auth_header: auth_header.clone(),
+        directory: directory.clone(),
+        body: ""
+    }, "text/event-stream")
     opencode_send_all(fd, req.view_of(), deadline)?
     let buf = std.bytes.Bytes.new()
     let head_end: u64 = 0
@@ -742,9 +767,18 @@ fn opencode_generate_password() -> str needs { std.sys.Random } fails { std.os.E
 fn opencode_probe_http_server(url: OpenCodeUrl, auth_header: str, deadline: u64) -> Result<OpenCodeProbedVersion, str>
     needs { std.sys.Net, std.sys.Clock } {
     for path in ["/api/info", "/global/health"] {
-        let res = try { opencode_http_request(url, "GET", path, auth_header, "", "", deadline)? } catch {
+        let res = try {
+            opencode_http_request(url, OpenCodeHttpRequest {
+                method: "GET",
+                path_and_query: path.clone(),
+                auth_header: auth_header.clone(),
+                directory: "",
+                body: ""
+            }, deadline)?
+        } catch {
             CodexError { reason } => {
                 if reason == "timeout" { return .Err("Timed out while checking the OpenCode server version.") }
+                if reason.starts_with("Refusing plaintext OpenCode connection") { return .Err(reason) }
                 return .Err("Couldn't reach the configured OpenCode server.")
             },
             std.sys.IoError { .. } => return .Err("Couldn't reach the configured OpenCode server."),
@@ -1054,9 +1088,15 @@ priv fn opencode_probe_inventory(
         let poll_until = std.num.min(deadline, std.sys.Clock.now() + 5_000_000_000)
         loop {
             let res = try {
-                opencode_http_request(handle.url, "GET", "/api/model?directory=$dir_q", handle.auth_header, workspace, "", poll_until)?
+                opencode_http_request(handle.url, OpenCodeHttpRequest {
+                    method: "GET",
+                    path_and_query: "/api/model?directory=$dir_q",
+                    auth_header: handle.auth_header.clone(),
+                    directory: workspace.clone(),
+                    body: ""
+                }, poll_until)?
             } catch {
-                _ => {
+                CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
                     return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
                         'version',?1,'generation','v2','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
                         'message','OpenCode could not load its model list.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
@@ -1083,9 +1123,17 @@ priv fn opencode_probe_inventory(
         }
         let prov_deadline = std.num.min(deadline, std.sys.Clock.now() + 3_000_000_000)
         let prov_body = try {
-            let pr = opencode_http_request(handle.url, "GET", "/api/provider?directory=$dir_q", handle.auth_header, workspace, "", prov_deadline)?
+            let pr = opencode_http_request(handle.url, OpenCodeHttpRequest {
+                method: "GET",
+                path_and_query: "/api/provider?directory=$dir_q",
+                auth_header: handle.auth_header.clone(),
+                directory: workspace.clone(),
+                body: ""
+            }, prov_deadline)?
             if pr.status >= 200 && pr.status < 300 { pr.body } else { "{}" }
-        } catch { _ => "{}" }
+        } catch {
+            CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => "{}"
+        }
         let flattened = opencode_v2_flatten_models(host, models_body, prov_body)?
         if flattened.1 > 0 {
             let plural = if flattened.1 == 1 { "" } else { "s" }
@@ -1104,9 +1152,15 @@ priv fn opencode_probe_inventory(
 
     // OpenCode 1.x inventory: GET /provider and GET /agent.
     let prov_res = try {
-        opencode_http_request(handle.url, "GET", "/provider?directory=$dir_q", handle.auth_header, workspace, "", deadline)?
+        opencode_http_request(handle.url, OpenCodeHttpRequest {
+            method: "GET",
+            path_and_query: "/provider?directory=$dir_q",
+            auth_header: handle.auth_header.clone(),
+            directory: workspace.clone(),
+            body: ""
+        }, deadline)?
     } catch {
-        _ => {
+        CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
             return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
                 'version',?1,'generation','v1','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
                 'message','Failed to load OpenCode provider inventory.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
@@ -1127,9 +1181,17 @@ priv fn opencode_probe_inventory(
             [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
     }
     let agents_body = try {
-        let ar = opencode_http_request(handle.url, "GET", "/agent?directory=$dir_q", handle.auth_header, workspace, "", deadline)?
+        let ar = opencode_http_request(handle.url, OpenCodeHttpRequest {
+            method: "GET",
+            path_and_query: "/agent?directory=$dir_q",
+            auth_header: handle.auth_header.clone(),
+            directory: workspace.clone(),
+            body: ""
+        }, deadline)?
         if ar.status >= 200 && ar.status < 300 { ar.body } else { "[]" }
-    } catch { _ => "[]" }
+    } catch {
+        CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => "[]"
+    }
     let flattened = opencode_v1_flatten_models(host, prov_res.body, agents_body)?
     if flattened.1 > 0 {
         let plural = if flattened.1 == 1 { "" } else { "s" }
@@ -1191,7 +1253,7 @@ priv fn run_opencode_version(binary: str, cwd: str, env: Vec<str>, deadline: u64
 // Never sends user prompts and never stores or returns serverPassword,
 // tokens, account IDs, emails, or raw stderr.
 fn probe_opencode_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> str
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError } {
     if !spec.enabled {
         let msg = if spec.server_url.trim() != "" {
             "OpenCode is disabled in Tot settings. A server URL is configured."
@@ -1307,7 +1369,7 @@ fn probe_opencode_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, h
         .Ok(opencode_spawn_local_server(spec, workspace, host_home, base_vars.view_of(), probed.generation == "v2", "", deadline)?)
     } catch {
         CodexError { reason } => .Err(reason),
-        _ => .Err("Failed to start local OpenCode server during provider check.")
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.os.Errno { .. } => .Err("Failed to start local OpenCode server during provider check.")
     }
     match spawn_res {
         .Err(err_msg) => first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),

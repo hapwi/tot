@@ -20,15 +20,43 @@ test "opencode version parsing, url validation, basic auth and slug helpers" {
 
     let .Ok(u1) = parse_opencode_url("http://127.0.0.1:4096") else { assert false; return }
     assert u1.host == "127.0.0.1" && u1.port == 4096 && u1.base_path == ""
+    assert opencode_is_loopback_addr(u1.addr)
+    let .Ok(u1b) = parse_opencode_url("http://127.0.0.2:4096") else { assert false; return }
+    assert opencode_is_loopback_addr(u1b.addr)
     let .Ok(u2) = parse_opencode_url("http://localhost:8080/prefix/") else { assert false; return }
     assert u2.host == "localhost" && u2.port == 8080 && u2.base_path == "/prefix"
+    let .Ok(u2b) = parse_opencode_url("http://LOCALHOST:4096") else { assert false; return }
+    assert opencode_is_loopback_addr(u2b.addr)
     let .Ok(u3) = parse_opencode_url("http://[::1]:4097") else { assert false; return }
     assert u3.host == "[::1]" && u3.port == 4097
+    assert opencode_is_loopback_addr(u3.addr)
+
+    // Non-loopback IPv4, unspecified 0.0.0.0, leading-zero octets, non-loopback IPv6, hostnames, HTTPS & creds refused
+    assert parse_opencode_url("http://192.168.1.50:4096").is_err()
+    assert parse_opencode_url("http://10.0.0.1:4096").is_err()
+    assert parse_opencode_url("http://8.8.8.8:4096").is_err()
+    assert parse_opencode_url("http://0.0.0.0:4096").is_err()
+    assert parse_opencode_url("http://169.254.169.254:80").is_err()
+    assert parse_opencode_url("http://126.255.255.255:4096").is_err()
+    assert parse_opencode_url("http://128.0.0.1:4096").is_err()
+    assert parse_opencode_url("http://127.0.0.01:4096").is_err()
+    assert parse_opencode_url("http://127.00.0.1:4096").is_err()
+    assert parse_opencode_url("http://example.com:4096").is_err()
+    assert parse_opencode_url("http://[::]:4096").is_err()
+    assert parse_opencode_url("http://[::2]:4096").is_err()
+    assert parse_opencode_url("http://[fe80::1]:4096").is_err()
+    assert parse_opencode_url("http://[::ffff:127.0.0.1]:4096").is_err()
     assert parse_opencode_url("https://127.0.0.1:4096").is_err()
+    assert parse_opencode_url("HTTPS://127.0.0.1:4096").is_err()
     assert parse_opencode_url("http://user:pass@127.0.0.1:4096").is_err()
     assert parse_opencode_url("http://127.0.0.1:0").is_err()
     assert parse_opencode_url("http://127.0.0.1:4096?a=1").is_err()
     assert parse_opencode_url("ftp://127.0.0.1:4096").is_err()
+
+    assert !opencode_is_loopback_addr(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0xc0a80101u32 }, port: 4096u16 })
+    assert !opencode_is_loopback_addr(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0u32 }, port: 4096u16 })
+    assert !opencode_is_loopback_addr(std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0u64, lo: 0u64 }, port: 4096u16, scope_id: 0u32 })
+    assert !opencode_is_loopback_addr(std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0x20010db800000000u64, lo: 1u64 }, port: 4096u16, scope_id: 0u32 })
 
     assert parse_opencode_server_url_from_output("booting...\nopencode server listening on http://127.0.0.1:41234\n") == "http://127.0.0.1:41234"
     assert parse_opencode_server_url_from_output("nothing here") == ""
@@ -163,15 +191,15 @@ test "opencode env isolation, launch flag sanitization and permission rules" {
     assert cmd.args[3] == "--log-level"
     assert cmd.args[4] == "debug"
 
-    let lead_v1 = opencode_v1_permission_rules("full-access", "default", true, false, "t3-code-proj")?
+    let lead_v1 = opencode_v1_permission_rules("full-access", "default", OpenCodePermissionRole.ProjectLead, "t3-code-proj")?
     assert lead_v1.contains(r#""action":"deny""#) && lead_v1.contains(r#""permission":"t3-code-proj_*""#)
-    let ro_v1 = opencode_v1_permission_rules("approval-required", "default", false, true, "t3-code-w")?
+    let ro_v1 = opencode_v1_permission_rules("approval-required", "default", OpenCodePermissionRole.ReadOnlyWorker, "t3-code-w")?
     assert ro_v1.contains(r#""permission":"bash","pattern":"*","action":"deny""#)
     assert ro_v1.contains(r#""permission":"edit","pattern":"*","action":"deny""#)
-    let edit_v1 = opencode_v1_permission_rules("auto-accept-edits", "default", false, false, "")?
+    let edit_v1 = opencode_v1_permission_rules("auto-accept-edits", "default", OpenCodePermissionRole.Standard, "")?
     assert edit_v1.contains(r#""permission":"edit","pattern":"*","action":"allow""#)
     assert edit_v1.contains(r#""permission":"bash","pattern":"*","action":"ask""#)
-    let full_v2 = opencode_v2_permission_rules("full-access", "default", false, false, "t3-code-main")?
+    let full_v2 = opencode_v2_permission_rules("full-access", "default", OpenCodePermissionRole.Standard, "t3-code-main")?
     assert full_v2.contains(r#""action":"*","resource":"*","effect":"allow""#)
     assert full_v2.contains(r#""action":"t3-code-main_*","resource":"*","effect":"allow""#)
 }
@@ -349,5 +377,203 @@ srv.serve_forever()
         assert scalar(host, "SELECT ?->>'$.models[0].slug'", ok_snap, "")? == "zen/step-5"
         assert scalar(host, "SELECT ?->>'$.models[0].subProvider'", ok_snap, "")? == "OpenCode Zen"
         assert !ok_snap.contains("päss€word")
+    }
+}
+
+test "opencode refuses plaintext non-loopback requests and startup URLs offline before sending" {
+    provide { SQLite, std.sys.Host } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        // Direct transport-level defense-in-depth rejects non-loopback SocketAddr before connect
+        let deadline = std.sys.Clock.now() + 2_000_000_000
+        let remote_v4 = OpenCodeUrl {
+            host: "192.0.2.1",
+            addr: std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0xc0000201u32 }, port: 4096u16 },
+            port: 4096u16,
+            base_path: ""
+        }
+        let http_err = try {
+            let _ = opencode_http_request(remote_v4, OpenCodeHttpRequest {
+                method: "GET",
+                path_and_query: "/global/health",
+                auth_header: "Basic b3BlbmNvZGU6c2VjcmV0",
+                directory: "",
+                body: ""
+            }, deadline)?
+            ""
+        } catch {
+            CodexError { reason } => reason,
+            std.sys.IoError { .. } => "io",
+            std.Malformed { .. } => "malformed"
+        }
+        assert http_err.contains("non-loopback")
+
+        let unspec_v4 = OpenCodeUrl {
+            host: "0.0.0.0",
+            addr: std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0u32 }, port: 4096u16 },
+            port: 4096u16,
+            base_path: ""
+        }
+        let sse_err = try {
+            let s = opencode_sse_open(unspec_v4, "/event", "Basic b3BlbmNvZGU6c2VjcmV0", "", deadline)?
+            opencode_sse_close(move s)
+            ""
+        } catch {
+            CodexError { reason } => reason,
+            std.sys.IoError { .. } => "io"
+        }
+        assert sse_err.contains("non-loopback")
+
+        let remote_v6 = OpenCodeUrl {
+            host: "[2001:db8::1]",
+            addr: std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0x20010db800000000u64, lo: 1u64 }, port: 4096u16, scope_id: 0u32 },
+            port: 4096u16,
+            base_path: ""
+        }
+        let v6_err = try {
+            let _ = opencode_http_request(remote_v6, OpenCodeHttpRequest {
+                method: "POST",
+                path_and_query: "/api/session/s1/prompt",
+                auth_header: "Basic b3BlbmNvZGU6c2VjcmV0",
+                directory: "",
+                body: r#"{"text":"secret chat"}"#
+            }, deadline)?
+            ""
+        } catch {
+            CodexError { reason } => reason,
+            std.sys.IoError { .. } => "io",
+            std.Malformed { .. } => "malformed"
+        }
+        assert v6_err.contains("non-loopback")
+
+        // Configured non-loopback external serverUrl fails immediately without sending password
+        let remote_spec = ProviderLaunchSpec {
+            driver: "opencode", instance_id: "opencode-remote", display_name: "OpenCode Remote",
+            binary: "", home_path: "", launch_args: "", env_json: "[]", enabled: true,
+            configured_binary: "", server_url: "http://192.0.2.1:4096", server_password: "never-leak-plaintext"
+        }
+        let snap = probe_opencode_instance(host, remote_spec, "/tmp", "/tmp", "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", snap, "")? == "error"
+        assert scalar(host, "SELECT ?->>'message'", snap, "")?.contains("loopback")
+        assert !snap.contains("never-leak-plaintext")
+
+        // Local spawned server advertising non-loopback startup URL is refused before probing or sending Basic auth
+        let dir = std.r#test.TempDir.with_prefix("tot-oc-badurl-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let fake_bin = "$root/bad-opencode.sh"
+        std.sys.write_text(fake_bin, "#!/bin/sh\necho 'opencode server listening on http://192.0.2.1:4096'\nsleep 5\n")?
+        let chmod_cmd = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod_cmd, "755")
+        std.sys.arg(mut chmod_cmd, fake_bin)
+        let _ = std.sys.Process.run_status(chmod_cmd)?
+
+        let bad_local_spec = ProviderLaunchSpec {
+            driver: "opencode", instance_id: "opencode", display_name: "OpenCode",
+            binary: fake_bin.clone(), home_path: "", launch_args: "", env_json: "[]", enabled: true,
+            configured_binary: fake_bin, server_url: "", server_password: "never-send-basic-auth"
+        }
+        let base_vars = std.sys.Env.vars()
+        let spawn_err = try {
+            let pair = opencode_spawn_local_server(bad_local_spec, root, root, base_vars.view_of(), true, "", std.sys.Clock.now() + 5_000_000_000)?
+            let child = pair.0
+            std.sys.IoChild.abort(move child)
+            ""
+        } catch {
+            CodexError { reason } => reason,
+            std.sys.IoError { .. } | std.json.Bad { .. } | std.os.Errno { .. } => "other"
+        }
+        assert spawn_err.contains("unsupported listen URL")
+    }
+}
+
+test "opencode V2 active steering eligibility, pending decision deferral, claims and recovery" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+
+        assert scalar(tx, "SELECT ?->>'$.turns.supportsActiveSteering'", OPENCODE_CAPABILITIES, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'$.turns.supportsSteeringByInterruptRestart'", OPENCODE_CAPABILITIES, "")? == "0"
+        assert scalar(tx, "SELECT ?->>'$.turns.activeSteeringInterruptsTools'", OPENCODE_CAPABILITIES, "")? == "0"
+        assert driver_supports_active_steering("opencode")
+        assert driver_supports_active_steering("codex")
+        assert !driver_supports_active_steering("claudeAgent")
+        assert opencode_v2_steer_inbox_id("oc2-sess-1", "msg-9") == "msg_t3_steer_oc2-sess-1:msg-9"
+
+        let thread = "tot-chat:s"
+        let now = "2026-12-23T00:00:00.000Z"
+        let model = r#"{"instanceId":"opencode","model":"anthropic/claude-sonnet-4-6"}"#
+        // Convert the fixture thread/run/provider binding to OpenCode with NULL nativeTurnRef (weak native turn ID)
+        run_sql(tx, "UPDATE orchestration_v2_projection_threads SET provider_instance_id='opencode', payload_json=json_set(payload_json,'$.providerInstanceId','opencode','$.modelSelection',json(?))", [model.clone()])?
+        run_sql(tx, "UPDATE orchestration_v2_projection_runs SET provider_instance_id='opencode', payload_json=json_set(payload_json,'$.providerInstanceId','opencode','$.modelSelection',json(?))", [model.clone()])?
+        run_sql(tx, "UPDATE orchestration_v2_projection_provider_threads SET driver='opencode', provider_instance_id='opencode', payload_json=json_set(payload_json,'$.driver','opencode','$.providerInstanceId','opencode','$.nativeThreadRef.driver','opencode')", [])?
+        run_sql(tx, "UPDATE orchestration_v2_projection_provider_turns SET payload_json=json_set(payload_json,'$.nativeTurnRef',NULL)", [])?
+        run_sql(tx, "INSERT INTO orchestration_v2_turn_item_positions VALUES('tot-chat:s','original',1000000)", [])?
+
+        let raw = r#"{"type":"message.dispatch","threadId":"tot-chat:s","messageId":"oc-follow","commandId":"tot-chat:oc-follow",
+            "text":"steer opencode now","createdBy":"user","creationSource":"web","attachments":[],"dispatchMode":{"type":"queue_after_active"}}"#
+        let cmd = std.json.decode<std.json.Value>(raw)?
+
+        // Pending decision defers automatic steering
+        run_sql(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
+            VALUES('oc-dec','env','tot-chat:s','run','req-1','hash','[]','Allow bash','now','pending')"#, [])?
+        assert !steer_chat(tx, cmd, "run", now)?
+
+        // Once resolved, OpenCode active steering succeeds
+        run_sql(tx, "UPDATE tot_pending_inputs SET status='answered' WHERE key='oc-dec'", [])?
+        assert steer_chat(tx, cmd, "run", now)?
+        run_sql(tx, "INSERT INTO tot_chat_steers VALUES('oc-follow','tot-chat:s','run','hash','')", [])?
+
+        let plan = CodexStart {
+            thread: thread.clone(), run: "run", binding: "binding", native: "native",
+            model: "anthropic/claude-sonnet-4-6", cwd: "/chat", message: "msg", effort: "",
+            mode: "approval-required", interaction: "default", text: "", instance: "opencode", driver: "opencode"
+        }
+        let started = CodexStarted { native_thread: "native", native_turn: "", provider_turn: "turn" }
+
+        // A pending decision also blocks claiming the steer effect
+        run_sql(tx, "UPDATE tot_pending_inputs SET status='pending' WHERE key='oc-dec'", [])?
+        assert claim_opencode_steer(tx, plan, started)?.is_none()
+
+        // Clearing the decision allows claiming with exact effect, message_id, and prompt
+        run_sql(tx, "UPDATE tot_pending_inputs SET status='answered' WHERE key='oc-dec'", [])?
+        let .Some(claimed) = claim_opencode_steer(tx, plan, started)? else { assert false; return }
+        assert claimed.message_id == "oc-follow"
+        assert claimed.prompt == "steer opencode now"
+        assert claimed.effect.contains("provider-turn.steer")
+
+        // Unconfirmed steer emits system_notice and marks effect failed
+        finish_steers(tx, thread, "run", claimed.effect, "failed", now)?
+        assert scalar(tx, "SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id=?", claimed.effect, "")? == "failed"
+        assert scalar(tx, "SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND type='system_notice' AND payload_json->>'title'='Steering not confirmed'", thread, "")? == "1"
+
+        // Queued message promotion eligibility works for OpenCode and is blocked by pending decisions
+        let qcmd = std.json.decode<std.json.Value>(raw.replace("oc-follow", "oc-queued"))?
+        let _ = queue_message_tx(tx, qcmd, QueueTarget { run: "run", provider_thread: "binding", held: false }, now)?
+        let qrun = first(tx, "SELECT run_id FROM tot_codex_queue WHERE message_id='oc-queued'", [], "")?
+        assert qrun != ""
+        assert steer_candidates(tx, thread, "run")? == scalar(tx, "SELECT json_array(?)", qrun, "")?
+
+        // Host restart recovery cancels pending/running steer effects without resending
+        let p_cmd = std.json.decode<std.json.Value>(r#"{"threadId":"tot-chat:s","commandId":"tot-worker-send-queued:oc-prom"}"#)?
+        let _ = promote_steer(tx, p_cmd, qrun, "run", "opencode", now)?
+        run_sql(tx, "DELETE FROM tot_codex_queue WHERE run_id=?", [qrun])?
+        recover_effects(db, "2026-12-23T00:01:00.000Z")?
+        assert first(tx, "SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.steer' AND status IN ('pending','running')", [], "")? == "0"
+
+        // Claude Agent remains excluded from active steering
+        run_sql(tx, "UPDATE orchestration_v2_projection_provider_threads SET driver='claudeAgent', provider_instance_id='claudeAgent'", [])?
+        run_sql(tx, "UPDATE orchestration_v2_projection_threads SET provider_instance_id='claudeAgent'", [])?
+        assert !steer_chat(tx, std.json.decode<std.json.Value>(raw.replace("oc-follow", "cl-follow"))?, "run", now)?
+        assert steer_candidates(tx, thread, "run")? == "[]"
     }
 }

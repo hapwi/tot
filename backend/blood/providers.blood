@@ -377,7 +377,7 @@ fn provider_has_configured_binary(host: Tx, fallbacks: ProviderFallbacks, host_h
     while next_row(rows)? {
         let id = column(rows, 0)?
         if provider_launch_spec_with_fallbacks(host, id, fallbacks, host_home, path_env)? is .Some(spec) {
-            if spec.enabled && (spec.binary != "" || (spec.driver == "opencode" && spec.server_url.trim() != "")) { return true }
+            if spec.enabled && (spec.binary != "" || (spec.driver == "opencode" && parse_opencode_url(spec.server_url).is_ok())) { return true }
         }
     }
     false
