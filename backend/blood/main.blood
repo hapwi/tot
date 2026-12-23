@@ -58,6 +58,8 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/in-flight", 57u32)?
         b.add(.Get, "/api/work/{id}", 58u32, http.RoutePolicy { encoding: .Encoded })?
         b.add(.Get, "/api/coordinator/activity", 59u32)?
+        b.add(.Get, "/api/terminals", 77u32)?
+        b.add(.Post, "/api/terminals/stop", 78u32)?
         b.add(.Get, "/api/workbench/capabilities", 67u32)?
         b.add(.Get, "/api/workbench/targets", 68u32)?
         b.add(.Get, "/api/workbench/files", 69u32)?
@@ -93,6 +95,16 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id()==77 || req.route_id()==78 {
+                let result = transaction(db,false,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.header("Origin")!=.Some(endpoint.clone()) { return http.Response.status(403) }
+                    transaction(execution,req.route_id()==78,|mut tx: Tx| -> http.Response {
+                        terminal_http(host,tx,req)?
+                    })?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if req.route_id()>=67 && req.route_id()<=76 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
@@ -267,6 +279,7 @@ pub fn main() -> u8 {
                 if execution == 0 { return 1u8 }
                 defer { let _ = SQLite.close(execution) }
                 init_execution(execution)?
+                transaction(execution,true,|mut tx: Tx| -> () { terminal_init(tx)? })?
                 transaction(db, true, |mut tx: Tx| -> () { local_execution(tx, execution)? })?
                 let instance = transaction(db, true, |mut tx: Tx| -> str {
                     let stored = setting(tx, "pairing:instanceId", "null")?
@@ -300,8 +313,19 @@ pub fn main() -> u8 {
                     if executable == "" {
                         serve_live(listener,options,db,execution,port,instance)?
                     } else {
-                        provide { std.tasks.PoolTasks } {
+                        let home = std.sys.Env.var("HOME") ?? ""
+                        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+                        let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
+                        provide { std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
                             scope {
+                                let term0 = fork { serve_terminals(environment,"term0",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term0)
+                                let term1 = fork { serve_terminals(environment,"term1",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term1)
+                                let term2 = fork { serve_terminals(environment,"term2",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term2)
+                                let term3 = fork { serve_terminals(environment,"term3",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term3)
                                 let chat = fork { serve_provider_jobs(executable,environment,"chat") }
                                 defer std.tasks.Task.cancel(move chat)
                                 let shared = fork { serve_provider_jobs(executable,environment,"shared") }

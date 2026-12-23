@@ -126,6 +126,11 @@ if scenario.startswith("Internal project work update."):
 access = ""
 if main_chat:
     mode = "approval-required"
+    if scenario in {"terminal-denied", "terminal-run"}:
+        access = scenario
+        if scenario == "terminal-run":
+            mode = "full-access"
+        scenario = "third"
     if scenario.startswith("access-"):
         access = scenario
         mode = scenario.removeprefix("access-")
@@ -173,6 +178,47 @@ if scenario == "delayed":
 turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else (access or scenario)
 send(id=turn["id"], result={"turn": {"id": turn_id}})
 params = {"threadId": "fixture-thread", "turnId": turn_id}
+if access in {"terminal-denied", "terminal-run"}:
+    def terminal(number, action, ok=True, **args):
+        send(method="item/tool/call", id=number, params={
+            **params, "tool": "tot_terminal", "callId": f"terminal-{number}",
+            "arguments": {"action": action, **args}})
+        frame = json.loads(sys.stdin.readline())
+        assert frame["id"] == number and frame["result"]["success"] is ok, frame
+        if ok:
+            return json.loads(frame["result"]["contentItems"][0]["text"])
+
+    assert terminal(1, "list") == []
+    terminal(2, "start", False, name="Invalid", command="exit 9", threadId="foreign")
+    terminal(3, "start", False, name="Invalid", command="exit 9", cwd="/tmp")
+    if access == "terminal-denied":
+        terminal(4, "start", False, name="Denied", command="exit 9")
+    else:
+        args = {"name": "Test job", "command": "printf 'ready'; exit 7"}
+        receipt = terminal(5, "start", **args)
+        assert receipt["status"] == "started"
+        key = {k: receipt[k] for k in ("threadId", "terminalId")}
+        deadline = time.monotonic() + 5
+        while True:
+            result = terminal(6, "read", **key)
+            if result["status"] == "exited":
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.04)
+        assert result["exitCode"] == 7 and result["output"] == "ready", result
+        assert terminal(5, "start", **args) == receipt
+        terminal(5, "start", False, name="Test job", command="exit 2")
+        command = r"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf '\033[31mstreaming\033[0m'; exec sleep 30"
+        assert terminal(7, "restart", command=command, **key)["status"] == "restarted"
+        assert terminal(8, "start", **args)["reused"]
+        deadline = time.monotonic() + 3
+        while not Path("terminal-pid").exists() or not Path("terminal-pid").read_text().strip():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        old_pid = int(Path("terminal-pid").read_text())
+        assert terminal(9, "restart", command=f"test ! -e /proc/{old_pid} || exit 10; " + command, **key)["status"] == "restarted"
+        assert len(terminal(10, "list")) == 1
+        Path("terminal-ready").write_text(json.dumps(key))
 if scenario in {"decision-stop", "decision-restart"}:
     send(id=91, method="item/tool/requestUserInput", params={**params, "itemId": "q-stop",
          "isBlocking": True, "questions": [{"id": "q", "header": "Choice", "question": "Next?"}]})
@@ -244,7 +290,7 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
 
     launch = "worker_t3_thread_launch"
     if scenario == "direct-launch":
-        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch, "tot_open", "tot_open_receipt"]
+        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch, "tot_open", "tot_open_receipt", "tot_terminal"]
         listing = main_tool(1, "tot_projects", {}, True)["projects"]
         assert len(listing) == 1 and listing[0]["title"] == "Private project"
         assert set(listing[0]) == {"projectId", "title"}

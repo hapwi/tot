@@ -62,13 +62,15 @@ def check(origin, host, execution):
                   {"X-Tot-Instance": invite["instanceId"]})
     auth = {"Authorization": "Bearer " + device["accessToken"], "X-Tot-Instance": device["instanceId"]}
     reject(main, 401, {**auth, "X-Tot-Instance": "wrong"})
-    with call(main, headers=auth) as paired:
+    with call(main, headers=auth) as paired, call("/api/events", headers=auth) as general:
+        assert event(general, "agent-terminals") == {"terminals": [], "canStop": False}
         assert paired.headers["Content-Type"] == "text/event-stream"
         assert "no-store" in paired.headers["Cache-Control"]
         assert paired.headers["X-Tot-Instance"] == device["instanceId"]
         assert frame(paired) == "data: ready\n"
         read("/api/machines/revoke", {"deviceId": device["deviceId"]})
         assert frame(paired) is None
+        assert frame(general) is None
     reject(main, 401, auth)
 
     env = read("/api/in-flight")["environmentId"]
@@ -103,6 +105,34 @@ def check(origin, host, execution):
             ordinal,type,status,updated_at,payload_json) VALUES('b','worker',2,'assistant_message',
             'completed','now','{"text":"second reply"}')""")
 
+    invite = read("/api/machines/invite", {"origin": origin, "access": "control"})
+    device = read("/pairing/exchange", {"code": invite["code"], "deviceLabel": "Controller"},
+                  {"X-Tot-Instance": invite["instanceId"]})
+    auth = {"Authorization": "Bearer " + device["accessToken"], "X-Tot-Instance": device["instanceId"]}
+    with call("/api/events?native=1", headers=auth) as terminal:
+        assert event(terminal, "agent-terminals") == {"terminals": [], "canStop": True}
+        with execution:
+            execution.execute("""INSERT INTO tot_terminals(environment,thread,terminal,name,cwd,generation,
+                status,exit_code,command,output,updated) VALUES(?,'worker','shell','Build','/repo','g',
+                'exited',0,'private command','private output','now')""", (env,))
+        expected = {"terminals": [dict(threadId="worker", terminalId="shell", name="Build", cwd="/repo",
+                                       status="exited", exitCode=0, owner="Task", project="Project")],
+                    "canStop": True}
+        assert event(terminal, "agent-terminals") == expected
+        with execution:
+            execution.execute("UPDATE tot_terminals SET output='more private output', updated='later'")
+        # An external commit invalidates all topic counters. It must not
+        # repeat unchanged terminal metadata before the next permission update.
+        event(terminal, "change")
+        with host:
+            records = json.loads(host.execute("SELECT value FROM settings WHERE key='pairing:devices'").fetchone()[0])
+            record = next(d for d in records if d["deviceId"] == device["deviceId"])
+            record["scopes"].remove("work:manage")
+            host.execute("UPDATE settings SET value=? WHERE key='pairing:devices'", (json.dumps(records),))
+        assert event(terminal, "agent-terminals") == {**expected, "canStop": False}
+        read("/api/machines/revoke", {"deviceId": device["deviceId"]})
+        assert frame(terminal) is None
+
     scoped = "/api/agent?updates=1&content=recent&delta=1&view=worker-progress&threadId=worker"
     reject(scoped + "&environmentId=other", 403)
     with call(main) as chat, call(scoped) as worker, call("/api/events") as general:
@@ -111,6 +141,7 @@ def check(origin, host, execution):
         first = event(worker, "thread-history-v1")
         assert first["v"] == 1 and "worker reply" in str(first["page"])
         revision = json.loads(frame(general).removeprefix("data: "))["revision"]
+        assert event(general, "agent-terminals") == expected
         assert read("/api/in-flight")["environmentId"] == env
         with execution:
             execution.execute("""UPDATE orchestration_v2_projection_messages SET
@@ -123,9 +154,11 @@ def check(origin, host, execution):
         assert "new worker reply" in str(patch["items"])
         with execution:
             execution.execute("DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id='b'")
+            execution.execute("DELETE FROM tot_terminals WHERE terminal='shell'")
         reset = event(worker, "thread-history-v1")
         assert reset["reset"] and len(reset["page"]["items"]) == 1
         assert event(general, "change")["revision"] > revision
+        assert event(general, "agent-terminals") == {"terminals": [], "canStop": True}
         with execution:
             execution.execute("UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id='worker'")
         assert frame(worker) is None

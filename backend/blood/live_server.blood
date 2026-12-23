@@ -2,7 +2,7 @@ namespace tot
 
 priv struct Reader {
     id: http.ConnId, token_hash: str, thread: str, project: str, env: str, view: str,
-    messages_only: bool, live: bool, chat: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
+    terminal_hash: str, messages_only: bool, live: bool, chat: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
 }
 
 priv struct Subscribers { clients: Vec<Reader>, revision: u64 }
@@ -51,6 +51,23 @@ priv fn send_content(tx: Tx, mut out: std.bytes.Bytes, mut reader: Reader, data:
     }
 }
 
+// General event clients receive metadata only. External commits invalidate
+// all topics, so compare the public list, never the output or its timestamp.
+priv fn send_terminals(host: Tx, tx: Tx, mut out: std.bytes.Bytes, mut reader: Reader)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if reader.chat || reader.thread!="" { return }
+    let env = connected_environment(host)?
+    let terminals = if env!="" && first(tx,"SELECT id FROM tot_environment",[],"")?==env {
+        terminal_list(tx,env,"","")?
+    } else { "[]" }
+    let control = std.json.encode(terminal_control(host,reader.token_hash)?)
+    let data = "{\"terminals\":$terminals,\"canStop\":$control}"
+    let hash = digest(data)
+    if hash==reader.terminal_hash { return }
+    reader.terminal_hash = hash
+    http.sse_event(mut out,"agent-terminals","",data)
+}
+
 priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint: str, instance: str,
     state: std.sync.Shared<std.sync.Mutex<Subscribers>>, mut out: std.bytes.Bytes, date: [u8]) -> Option<http.Response>
     needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
@@ -70,7 +87,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     let auth = req.header("Authorization") ?? ""
     let token_hash = if auth == "" { "" } else { digest(std.text.strip_prefix(auth,"Bearer ") ?? "") }
     let chat = !scoped && query_arg(req,"chatUpdates","")=="1"
-    let reader = Reader { id,token_hash,thread,project,env,chat,live: !scoped && (!chat || query_arg(req,"live","")=="1"),
+    let reader = Reader { id,terminal_hash: "",token_hash,thread,project,env,chat,live: !scoped && (!chat || query_arg(req,"live","")=="1"),
         view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
         messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(host,tx)? }
     let content = live_content(host,tx,reader)?
@@ -88,6 +105,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
         http.sse_event(mut out,"","",change_frame(rev,Vec.new<str>()))
     }
     send_content(tx,mut out,mut reader,content)?
+    send_terminals(host,tx,mut out,mut reader)?
     std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.clients.push(reader.clone()) })
     .None
 }
@@ -176,17 +194,24 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
         let topics = Topics { main: reader.observed.main!=current.main, projects: reader.observed.projects!=current.projects,
             activity: reader.observed.activity!=current.activity, pulls: reader.observed.pulls!=current.pulls }
         let changed = topics.main || topics.projects || topics.activity || topics.pulls
-        if !changed && reader.token_hash=="" { keep.push(reader); continue }
-        if changed { subs.revision = next_revision; reader.observed = current.clone() }
+        let terminals = reader.thread=="" && !reader.chat && (changed || reader.observed.terminals!=current.terminals)
+        if !changed && !terminals && reader.token_hash=="" { keep.push(reader); continue }
+        if changed { subs.revision = next_revision }
+        reader.observed = current.clone()
         let frames = std.bytes.Bytes.new()
         let valid = try {
             transaction(host.db,false,|mut h: Tx| -> bool {
                 if !valid_reader(h,reader,endpoint,instance,wall)? { return false }
-                if !changed { return true }
-                let content = transaction(tx.db,false,|mut t: Tx| -> str { live_content(h,t,reader)? })?
-                if reader.thread!="" && content=="" { return false }
-                updates(tx,mut reader,mut frames,topics,subs.revision,content)?
-                true
+                if !changed && !terminals { return true }
+                transaction(tx.db,false,|mut t: Tx| -> bool {
+                    if changed {
+                        let content = live_content(h,t,reader)?
+                        if reader.thread!="" && content=="" { return false }
+                        updates(t,mut reader,mut frames,topics,subs.revision,content)?
+                    }
+                    if terminals { send_terminals(h,t,mut frames,mut reader)? }
+                    true
+                })?
             })?
         } catch { DbError { .. } => false, std.json.Bad { .. } => false }
         if !valid { let _ = reactor.close_stream_sockets(sockets,id); continue }

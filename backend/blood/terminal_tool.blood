@@ -1,0 +1,107 @@
+namespace tot
+
+const TERMINAL_TOOL: str = r#"{
+    "name":"tot_terminal",
+    "description":"Manage local foreground processes. Start requires full access and a short stable name plus one command or saved scriptId. Omit the target for this conversation. List, read and stop using the returned IDs.",
+    "inputSchema":{"type":"object","properties":{
+        "action":{"type":"string","enum":["list","scripts","start","restart","read","stop"]},
+        "name":{"type":"string"},"command":{"type":"string"},"scriptId":{"type":"string"},
+        "interactiveShell":{"type":"boolean"},"threadId":{"type":"string"},
+        "projectId":{"type":"string"},"terminalId":{"type":"string"}
+    },"required":["action"],"additionalProperties":false}
+}"#
+
+fn terminal_tool(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    if main_tool_request(host,tx,plan)?=="" || marked(host,"report-only:${plan.message}")? { return "" }
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let raw = std.json.encode(args)
+    if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE
+        key NOT IN ('action','name','command','scriptId','interactiveShell','threadId','projectId','terminalId')
+        OR (key='interactiveShell' AND type NOT IN ('true','false'))
+        OR (key!='interactiveShell' AND (type!='text' OR length(value)=0)) LIMIT 1"#,raw,"")?!="" { return "" }
+    let action = attr(args,"action")
+    let env = channel_environment(host,tx)?
+    let project = attr(args,"projectId")
+    let thread = attr(args,"threadId")
+    let id = attr(args,"terminalId")
+    if env=="" || (project!="" && (thread!="" || main_project_root(host,tx,project)?=="")) { return "" }
+    if action=="list" { return terminal_list(tx,env,thread,project)? }
+    if action=="read" || action=="stop" || action=="restart" {
+        if !valid_id(id) { return "" }
+        thread = first(tx,r#"SELECT d.thread FROM tot_terminals d JOIN orchestration_v2_projection_threads t
+            ON t.thread_id=d.thread WHERE d.terminal=? AND d.environment=? AND (?3='' OR d.thread=?3)
+            AND (?4='' OR t.project_id=?4)"#,[id.clone(),env.clone(),thread.clone(),project.clone()],"")?
+        if thread=="" { return "" }
+        if action=="read" { return terminal_read(tx,env,thread,id)? }
+        if plan.mode!="full-access" { return "" }
+        if action=="stop" {
+            if !terminal_stop(tx,env,thread,id)? { return "" }
+            return r#"{"closed":true}"#
+        }
+    } else {
+        if id!="" || (action!="scripts" && action!="start") { return "" }
+        if project!="" {
+            let bot = bot_id(host,env,project)?
+            thread = stored_json(host,"act-as-thread:$bot")?.as_str() ?? ""
+            if thread=="" || !project_conversation(host,tx,env,project,thread)? { return "" }
+        } else if thread=="" { thread=plan.thread.clone() }
+    }
+    let scripts = scalar(tx,r#"SELECT p.scripts_json FROM orchestration_v2_projection_threads t
+        JOIN projection_projects p USING(project_id) WHERE t.thread_id=? AND t.deleted_at IS NULL
+        AND t.archived_at IS NULL AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'"#,thread,"")?
+    if scripts=="" { return "" }
+    if action=="scripts" {
+        return first(tx,r#"SELECT json_object('threadId',?1,'scripts',json_group_array(
+            json_object('id',value->>'id','name',value->>'name'))) FROM json_each(?2)"#,[thread,scripts],"")?
+    }
+    if plan.mode!="full-access" { return "" }
+    let cwd = terminal_directory(host,tx,env,plan.thread,thread)?
+    if cwd=="" { return "" }
+    let name = attr(args,"name")
+    let command = attr(args,"command")
+    let script = attr(args,"scriptId")
+    if script!="" {
+        if action!="start" || command!="" { return "" }
+        command=first(tx,"SELECT coalesce(max(value->>'command'),'') FROM json_each(?) WHERE value->>'id'=? HAVING count(*)=1 AND max(json_type(value,'$.command'))='text'",[scripts,script.clone()],"")?
+        if name=="" {
+            name="script-"
+            for b in std.bytes.of_str(script) {
+                if name.len()>=47 { break }
+                if (b>=65 && b<=90) || (b>=97 && b<=122) || (b>=48 && b<=57) || b==95 || b==45 { name.push_byte(b) }
+                else { name.push("-") }
+            }
+        }
+    }
+    let turn = active_turn_binding(tx,plan.thread,plan.run)?
+    let owner = window_authority(host,tx,plan.message,plan.run)?
+    if owner=="" || turn=="" { return "" }
+    let call = attr(params,"callId")
+    let key = digest(raw)
+    let prior = first(tx,r#"SELECT CASE WHEN fingerprint=?3 THEN receipt ELSE 'conflict' END
+        FROM tot_terminal_calls WHERE run=?1 AND call=?2"#,[plan.run.clone(),call.clone(),key.clone()],"")?
+    if prior!="" { return if prior=="conflict" { "" } else { prior } }
+    let source = first(tx,r#"SELECT json_object('main',?,'run',?,'work',?,'turn',?,'epoch',?->>'epoch')"#,
+        [plan.thread.clone(),plan.run.clone(),plan.message.clone(),turn,owner],"")?
+    let interactive = (args.get("interactiveShell") ?? std.json.Value.Null).as_bool()==.Some(true)
+    let receipt = terminal_queue(tx,env,thread,name,cwd,command,interactive,source,id)?
+    if receipt!="" {
+        run_sql(tx,r#"INSERT INTO tot_terminal_calls(run,call,fingerprint,receipt,generation)
+            SELECT ?,?,?,?4,generation FROM tot_terminals WHERE terminal=?4->>'terminalId'"#,
+            [plan.run.clone(),call,key,receipt.clone()])?
+    }
+    receipt
+}
+
+// A queued request is not proof that the operating system accepted the child.
+// Wait outside the write transaction so the supervisor can claim it.
+fn terminal_started(tx: Tx, run: str, call: str) -> bool needs { SQLite, std.sys.Clock } fails { DbError } {
+    let deadline = std.sys.Clock.now()+3_000_000_000
+    while std.sys.Clock.now()<deadline {
+        let status = first(tx,r#"SELECT t.status FROM tot_terminal_calls c JOIN tot_terminals t USING(generation)
+            WHERE c.run=? AND c.call=? AND c.receipt->>'terminalId'=t.terminal"#,[run.clone(),call.clone()],"")?
+        if status!="starting" { return status=="running" || status=="exited" }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}

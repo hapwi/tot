@@ -125,7 +125,7 @@ Previously the Blood host saved two access choices and always opened main chat i
 
 A fresh development host still requires an explicit choice. A model-only change cannot raise the grant. Older development stores that saved auto-accept-edits for workers while main chat remained read-only require explicit reselection on an idle session. A simulated lost host write recovered a single execution event. Worker notifications run read-only even when the human conversation has a broader grant. Delegated edits still require a verified isolated checkout.
 
-These checks used disposable stores and an offline provider. Live provider enforcement, managed terminal processes and their lifecycle remain unverified.
+These checks used disposable stores and an offline provider. Live provider enforcement remains unverified. The managed terminal check below uses an offline provider.
 
 ### Live decisions
 
@@ -209,7 +209,21 @@ The compiled host and TypeScript workbench functions used the same disposable Gi
 
 Eight focused Blood tests exercised the project browser. A separate compiled provider fixture requested a file using a real delegated thread ID and verified that its workspace was the linked Git checkout. The comparison used a simulated thread inventory, with no external T3 calls.
 
-File reads currently require Linux procfs to verify open descriptors. All symlinks are excluded, including links within the project. Filename ordering uses case folding and ordinal comparison. Git reads use the system Git executable, skip submodule changes and refuse configured clean filters for status and diff. The change summary inspects up to 100 projects sequentially. Large repositories and slow Git commands still need responsiveness measurements. Pull request operations, terminal sessions and remote filesystem access are unavailable here.
+File reads currently require Linux procfs to verify open descriptors. All symlinks are excluded, including links within the project. Filename ordering uses case folding and ordinal comparison. Git reads use the system Git executable, skip submodule changes and refuse configured clean filters for status and diff. The change summary inspects up to 100 projects sequentially. Large repositories and slow Git commands still need responsiveness measurements. Pull request operations, interactive workbench shells and remote filesystem access are unavailable here.
+
+### Managed agent terminals
+
+The main Codex chat can run local foreground commands through `tot_terminal`. Starting, restarting and stopping require full access. The supervisor checks the originating turn and workspace again before launch. Four PTYs can run concurrently. The store retains up to 64 terminals and the last 12,000 UTF-16 units of cleaned output per terminal. Stop removes history and requests asynchronous process cleanup.
+
+| Observation | TypeScript AgentTerminals with simulated RPC | Compiled Blood host with a real Linux PTY |
+| --- | --- | --- |
+| Running count before, during and after | 0 → 1 → 0 | 0 → 1 → 0 |
+| ANSI-colored output after cleaning | `streaming` | `streaming` |
+| Stop receipt | `{"closed":true}` | `{"closed":true}` |
+
+Run `python terminal_fixture.py /absolute/path/to/host` from `backend/blood`. The offline Codex peer exercised approval denial, exit code 7, duplicate calls and restart of a live child. The replacement checked that the prior PID was gone. A paired reader saw metadata but received 403 for output and stop. A controller stopped the process, after which the fixture confirmed PID removal and HTTP 404 on read. The live stream fixture checks permissions and revocation.
+
+This covers the local main chat. Project and worker launch permissions, script defaults and overrides, preview sharing, idle suspension, remote terminals and cleanup after a hard host crash still need work or verification. Boot marks interrupted jobs as errors without replaying commands.
 
 ### Desktop windows
 

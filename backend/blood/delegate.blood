@@ -17,7 +17,7 @@ fn project_tools() -> str {
 // Main chat selects only a registered project. The host supplies the root,
 // original user input and access mode, including on a retry after Git work.
 fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    scalar(tx,r#"SELECT json_array(
+    first(tx,r#"SELECT json_array(
         json_object('name','tot_projects','description','List registered local projects and IDs for project work.',
           'inputSchema',json('{"type":"object","properties":{},"additionalProperties":false}')),
         json_set(?1->0,'$.name','worker_t3_thread_launch',
@@ -27,7 +27,7 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
         json_object('name','tot_open','description','Open a destination in the requesting Tot window. Reuse requestId on retry.',
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"},"target":{"type":"object"}},"required":["requestId","target"],"additionalProperties":false}')),
         json_object('name','tot_open_receipt','description','Read the actual acknowledgement for this request.',
-          'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')))"#,project_tools(),"")?
+          'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')),json(?2))"#,[project_tools(),TERMINAL_TOOL],"")?
 }
 
 priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
@@ -138,7 +138,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
-        tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch"
+        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch"
     } else { plan.thread.starts_with("tot-project-bot:") && tool=="delegate_task" }
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
@@ -148,7 +148,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     defer { let _ = SQLite.close(settings) }
     check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     let result = accept_tool(settings,db,plan,started,params,.None)?
-    if result == "" || result.starts_with("{") { return result }
+    if tool=="tot_terminal" || result == "" || result.starts_with("{") { return result }
     // Git may take time. Recheck the live turn and host registration after
     // checkout creation without holding a database lock across the process.
     let tx = Tx { db }
@@ -167,9 +167,13 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
 
 priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
-    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(settings,true,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
+            if attr(params,"tool")=="tot_terminal" {
+                let _ = active_codex_run(tx,plan,started)?
+                return terminal_tool(host,tx,plan,params)?
+            }
             if attr(params,"tool")=="tot_open" || attr(params,"tool")=="tot_open_receipt" {
                 let _ = active_codex_run(tx,plan,started)?
                 if main_tool_request(host,tx,plan)?=="" { return "" }
@@ -195,14 +199,22 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
 }
 
 fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> str
-    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError } {
-    let result = try { dispatch_tool(db,plan,started,frame.get("params") ?? std.json.Value.Null)? } catch {
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let params = frame.get("params") ?? std.json.Value.Null
+    let result = try { dispatch_tool(db,plan,started,params)? } catch {
         DbError { .. } => "Cannot confirm storage of this request. Retry with the same clientRequestId.",
         std.json.Bad { .. } => "Invalid worker dispatch data.",
         std.os.Errno { .. } => "Cannot allocate a worker identity."
     }
-    let ok = result.starts_with("{")
-    let text = if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }
+    let terminal = attr(params,"tool")=="tot_terminal"
+    let action = attr(params.get("arguments") ?? std.json.Value.Null,"action")
+    if terminal && result.starts_with("{") && (action=="start" || action=="restart") &&
+       !terminal_started(Tx { db },plan.run,attr(params,"callId"))? {
+        result = "Cannot confirm terminal launch. Check the terminal list before retrying."
+    }
+    let ok = result.starts_with("{") || (terminal && result.starts_with("["))
+    let text = if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
+        else if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }
     first(Tx { db },r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),
         'contentItems',json_array(json_object('type','inputText','text',?3))))"#,
         [std.json.encode(frame),"$ok",text],"")?

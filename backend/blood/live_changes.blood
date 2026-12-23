@@ -1,6 +1,6 @@
 namespace tot
 
-struct LiveChanges { main: str, projects: str, activity: str, pulls: str }
+struct LiveChanges { main: str, projects: str, activity: str, pulls: str, terminals: str }
 
 // TEMP triggers see only this connection's writes. Their updates roll back
 // with the transaction, including savepoint rollbacks. All SQL fragments here
@@ -9,7 +9,8 @@ priv fn watch_table(tx: Tx, counters: str, table: str, changes: str) needs { SQL
     // Reading chat reconciles the same rows again while a turn is active.
     // Suppress identical writes so a refresh cannot request another refresh.
     let difference = scalar(tx,r#"SELECT group_concat(printf('OLD."%w" IS NOT NEW."%w"',name,name),' OR ')
-        FROM pragma_table_info(?)"#,table,"")?
+        FROM pragma_table_info(?1) WHERE ?1!='tot_terminals' OR
+          name IN ('environment','thread','terminal','name','cwd','status','exit_code','source')"#,table,"")?
     for op in ["INSERT","UPDATE","DELETE"] {
         let condition = if op=="UPDATE" { "WHEN $difference" } else { "" }
         let action = "UPDATE $counters SET $changes;"
@@ -40,6 +41,9 @@ priv fn watch_execution(tx: Tx) needs { SQLite } fails { DbError } {
     for table in ["tot_environment","orchestration_v2_projection_threads"] {
         watch_table(tx,"live_execution",table,"chat=chat+1,projects=projects+1,activity=activity+1,pulls=pulls+1")?
     }
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_terminals'",[],"")?=="1" {
+        watch_table(tx,"live_execution","tot_terminals","terminals=terminals+1")?
+    }
     watch_table(tx,"live_execution","projection_projects","projects=projects+1,activity=activity+1")?
     for table in ["tot_chat_delivery","tot_chat_steers","tot_chat_origin"] {
         watch_table(tx,"live_execution",table,"chat=chat+1")?
@@ -59,19 +63,19 @@ priv fn watch_execution(tx: Tx) needs { SQLite } fails { DbError } {
 priv fn counter_snapshot(tx: Tx, counters: str) -> LiveChanges needs { SQLite } fails { DbError } {
     if scalar(tx,"SELECT 1 FROM temp.sqlite_schema WHERE name=?",counters,"")? == "" {
         if counters == "live_host" { watch_host(tx)? } else { watch_execution(tx)? }
-        run_sql(tx,"CREATE TEMP TABLE $counters AS SELECT 0 chat,0 projects,0 activity,0 pulls",[])?
+        run_sql(tx,"CREATE TEMP TABLE $counters AS SELECT 0 chat,0 projects,0 activity,0 pulls,0 terminals",[])?
     }
-    let stmt = prepare(tx,"SELECT chat,projects,activity,pulls,data_version FROM temp.$counters,pragma_data_version")?
+    let stmt = prepare(tx,"SELECT chat,projects,activity,pulls,data_version,terminals FROM temp.$counters,pragma_data_version")?
     defer { let _ = SQLite.finish(stmt) }
     if !next_row(stmt)? { fail DbError { code: 1 } }
     let version = column(stmt,4)?
     LiveChanges { main: "$version.${column(stmt,0)?}", projects: "$version.${column(stmt,1)?}",
-        activity: "$version.${column(stmt,2)?}", pulls: "$version.${column(stmt,3)?}" }
+        activity: "$version.${column(stmt,2)?}", pulls: "$version.${column(stmt,3)?}", terminals: column(stmt,5)? }
 }
 
 fn live_changes(host: Tx, tx: Tx) -> LiveChanges needs { SQLite } fails { DbError } {
     let a = counter_snapshot(host,"live_host")?
     let b = counter_snapshot(tx,"live_execution")?
     LiveChanges { main: "${a.main}:${b.main}", projects: "${a.projects}:${b.projects}",
-        activity: "${a.activity}:${b.activity}", pulls: "${a.pulls}:${b.pulls}" }
+        activity: "${a.activity}:${b.activity}", pulls: "${a.pulls}:${b.pulls}", terminals: b.terminals }
 }

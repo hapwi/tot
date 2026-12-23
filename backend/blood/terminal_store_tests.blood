@@ -1,0 +1,65 @@
+namespace tot
+
+test "managed terminal store scopes reads and isolates restarts, stop and boot" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        terminal_init(tx)?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App','/app','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('t','p','Test','codex','full-access','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        let job = terminal_queue(tx,"env","t","Dev server","/app","first",false,"source","")?
+        let id = scalar(tx,"SELECT ?->>'terminalId'",job,"")?
+        assert id.starts_with("tot-agent:Dev server:") && job.contains("started")
+        let gen = scalar(tx,"SELECT generation FROM tot_terminals WHERE terminal=?",id,"")?
+        assert terminal_alive(tx,id,gen)?
+        assert terminal_queue(tx,"env","t","Dev server","/app","duplicate",true,"source","")?.contains("reused")
+        assert scalar(tx,"SELECT command FROM tot_terminals WHERE terminal=?",id,"")?=="first"
+        assert terminal_list(tx,"env","","other")?=="[]"
+        assert terminal_list(tx,"other","t","")?=="[]"
+        let page = terminal_list(tx,"env","","p")?
+        assert scalar(tx,"SELECT 1 WHERE ?1->>'$[0].owner'='Test' AND ?1->>'$[0].project'='App'",page,"")?=="1"
+        assert !page.contains("first") && !page.contains(gen)
+        terminal_update(tx,id,gen,"partial","running","")?
+        assert terminal_read(tx,"env","other",id)?==""
+        assert !terminal_stop(tx,"other","t",id)?
+        assert terminal_queue(tx,"env","other","","/app","replacement",false,"source",id)?==""
+        assert terminal_queue(tx,"env","t","","/other","replacement",false,"source",id)?==""
+        assert terminal_queue(tx,"env","t","","/app","replacement",true,"source",id)?.contains("restarted")
+        let current = scalar(tx,"SELECT generation FROM tot_terminals WHERE terminal=?",id,"")?
+        assert !terminal_alive(tx,id,gen)? && terminal_alive(tx,id,current)?
+        terminal_update(tx,id,gen,"stale","exited","1")?
+        assert !terminal_read(tx,"env","t",id)?.contains("stale")
+        terminal_update(tx,id,current,"done","exited","0")?
+        let output = terminal_read(tx,"env","t",id)?
+        assert scalar(tx,"SELECT 1 WHERE ?1->>'output'='done' AND ?1->>'exitCode'=0",output,"")?=="1"
+        assert terminal_queue(tx,"env","t","Dev server","/app","next",false,"source","")?.contains(id)
+        terminal_init(tx)?
+        assert terminal_read(tx,"env","t",id)?.contains("error")
+        assert first(tx,"SELECT count(*) FROM tot_terminals WHERE command!=''",[],"")?=="0"
+        assert terminal_stop(tx,"env","t",id)?
+        assert terminal_read(tx,"env","t",id)?==""
+    }
+}
+
+test "managed terminal store bounds active jobs and history" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        terminal_init(tx)?
+        assert terminal_queue(tx,"env","t","unsafe:name","/app","command",false,"source","")?==""
+        assert terminal_queue(tx,"env","t","good","/app","two\ncommands",false,"source","")?==""
+        run_sql(tx,r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
+            INSERT INTO tot_terminals(terminal,status,updated) SELECT 'old-'||i,'exited','2000' FROM n"#,[])?
+        for i in 0..4 {
+            assert terminal_queue(tx,"env","t","job$i","/app","run",false,"source","")?!=""
+        }
+        assert terminal_queue(tx,"env","other","fifth","/app","run",false,"source","")?==""
+        assert first(tx,"SELECT count(*) FROM tot_terminals",[],"")?=="64"
+        assert first(tx,"SELECT count(*) FROM tot_terminals WHERE status='starting'",[],"")?=="4"
+    }
+}

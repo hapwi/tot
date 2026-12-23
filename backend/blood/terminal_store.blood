@@ -1,0 +1,97 @@
+namespace tot
+
+// Only the current supervisor may own a process. Recover history at boot
+// without replaying a command whose outcome could be unknown.
+fn terminal_init(tx: Tx) needs { SQLite } fails { DbError } {
+    // A restart replaces the row before the old child has finished closing.
+    run_sql(tx,"CREATE TABLE IF NOT EXISTS tot_terminal_leases(terminal TEXT PRIMARY KEY,generation TEXT UNIQUE)",[])?
+    run_sql(tx,"DELETE FROM tot_terminal_leases",[])?
+    run_sql(tx,r#"CREATE TABLE IF NOT EXISTS tot_terminal_calls(
+        run TEXT,call TEXT,fingerprint TEXT,receipt TEXT,generation TEXT,PRIMARY KEY(run,call))"#,[])?
+    run_sql(tx,r#"CREATE TABLE IF NOT EXISTS tot_terminals(
+        environment TEXT,thread TEXT,terminal TEXT PRIMARY KEY,name TEXT,cwd TEXT,
+        generation TEXT UNIQUE,command TEXT,interactive INTEGER,status TEXT,lane TEXT,
+        output TEXT,exit_code INTEGER,source TEXT,updated TEXT,UNIQUE(environment,thread,name))"#,[])?
+    run_sql(tx,r#"UPDATE tot_terminals SET status='error',exit_code=NULL,command='',lane=NULL,
+        updated=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status IN ('starting','running')"#,[])?
+    run_sql(tx,"UPDATE tot_terminals SET command='' WHERE command!=''",[])?
+}
+
+fn terminal_alive(tx: Tx, id: str, generation: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,"SELECT 1 FROM tot_terminals WHERE terminal=? AND generation=? AND status IN ('starting','running')",
+        [id.clone(),generation.clone()],"")?=="1"
+}
+
+// A replaced generation can still have an outstanding pipe read or exit.
+// Never let it overwrite the output of its successor or revive a stopped job.
+fn terminal_update(tx: Tx, id: str, generation: str, output: str, status: str, code: str)
+    needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"UPDATE tot_terminals SET output=substr(?3,-12000),status=?4,command='',
+        exit_code=CAST(nullif(?5,'') AS INTEGER),lane=CASE WHEN ?4='running' THEN lane END,
+        updated=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE terminal=?1 AND generation=?2 AND status IN ('starting','running')
+          AND ?4 IN ('running','exited','error')"#,
+        [id.clone(),generation.clone(),output.clone(),status.clone(),code.clone()])?
+}
+
+// Queue inside the caller's authorized write transaction. A name is scoped
+// to a single thread. An explicit restart must identify the same checkout.
+fn terminal_queue(tx: Tx, env: str, thread: str, name: str, cwd: str, command: str, interactive: bool,
+    source: str, restart: str) -> str needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    if env=="" || thread=="" || !cwd.starts_with("/") || cwd.contains("\0") ||
+       command.trim()=="" || units(command)>4096 { return "" }
+    for i in 0..command.len() {
+        if command.byte(i)<32 || command.byte(i)==127 { return "" }
+    }
+    let label = name.clone()
+    if restart!="" {
+        label = first(tx,"SELECT name FROM tot_terminals WHERE environment=? AND thread=? AND terminal=? AND cwd=?",
+            [env.clone(),thread.clone(),restart.clone(),cwd.clone()],"")?
+        if label=="" { return "" }
+    } else {
+        if name.contains("\0") || name.len()>48 || scalar(tx,r#"SELECT 1 WHERE ?1 GLOB '[a-zA-Z0-9]*'
+            AND ?1 NOT GLOB '*[^a-zA-Z0-9 _.-]*'"#,name,"")?=="" { return "" }
+        let active = first(tx,r#"SELECT json_object('threadId',thread,'terminalId',terminal,'status',status,'reused',json('true'))
+            FROM tot_terminals WHERE environment=? AND thread=? AND name=? AND status IN ('starting','running')"#,
+            [env.clone(),thread.clone(),name.clone()],"")?
+        if active!="" { return active }
+    }
+    let id = if restart=="" { "tot-agent:$label:${std.Uuid.v4()?.text()}" } else { restart.clone() }
+    let result = first(tx,r#"INSERT INTO tot_terminals
+        (environment,thread,name,cwd,terminal,generation,command,interactive,source,status,output,updated)
+        SELECT ?1,?2,?3,?4,?5,?6,?7,CAST(?8 AS INTEGER),?9,'starting','',strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE (SELECT count(*) FROM tot_terminals WHERE status IN ('starting','running') AND terminal!=?5)<4
+        ON CONFLICT(environment,thread,name) DO UPDATE SET generation=excluded.generation,command=excluded.command,
+            interactive=excluded.interactive,cwd=excluded.cwd,source=excluded.source,status='starting',output='',
+            exit_code=NULL,lane=NULL,updated=excluded.updated
+        WHERE tot_terminals.status NOT IN ('starting','running') OR tot_terminals.terminal=?5
+        RETURNING json_object('threadId',thread,'terminalId',terminal,'status',?10)"#,
+        [env.clone(),thread.clone(),label,cwd.clone(),id,std.Uuid.v4()?.text(),command.clone(),
+         if interactive { "1" } else { "0" },source.clone(),if restart=="" { "started" } else { "restarted" }],"")?
+    if result!="" {
+        run_sql(tx,r#"DELETE FROM tot_terminals WHERE terminal IN (
+            SELECT terminal FROM tot_terminals ORDER BY status IN ('starting','running') DESC,
+                updated DESC,rowid DESC LIMIT -1 OFFSET 64)"#,[])?
+    }
+    result
+}
+
+fn terminal_list(tx: Tx, env: str, thread: str, project: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(json_object('threadId',d.thread,'terminalId',d.terminal,'name',d.name,
+        'cwd',d.cwd,'status',d.status,'exitCode',d.exit_code,'owner',coalesce(t.title,d.thread),'project',p.title))
+        FROM tot_terminals d LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread
+        LEFT JOIN projection_projects p ON p.project_id=t.project_id
+        WHERE d.environment=?1 AND (?2='' OR d.thread=?2) AND (?3='' OR t.project_id=?3)"#,
+        [env.clone(),thread.clone(),project.clone()],"[]")?
+}
+
+fn terminal_read(tx: Tx, env: str, thread: str, id: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object('status',status,'exitCode',exit_code,'output',output)
+        FROM tot_terminals WHERE environment=? AND thread=? AND terminal=?"#,
+        [env.clone(),thread.clone(),id.clone()],"")?
+}
+
+fn terminal_stop(tx: Tx, env: str, thread: str, id: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,"DELETE FROM tot_terminals WHERE environment=? AND thread=? AND terminal=? RETURNING terminal",
+        [env.clone(),thread.clone(),id.clone()],"")? != ""
+}
