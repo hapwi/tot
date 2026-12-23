@@ -3,6 +3,16 @@ namespace tot
 // Host schema shared with Store, including FTS5, generated wake columns and triggers.
 const SCHEMA: str = r###"
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tot_stash_files (
+    attachment_id TEXT PRIMARY KEY, photo_id TEXT UNIQUE NOT NULL, environment_id TEXT NOT NULL,
+    meta TEXT NOT NULL, data BLOB NOT NULL, saved INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIEW IF NOT EXISTS tot_stash_references AS
+    SELECT entry.value->>'id' prompt_id, file.value->>'id' photo_id, file.value->>'attachmentId' attachment_id,
+        file.value->>'environmentId' environment_id, file.value->>'name' name,
+        file.value->>'mimeType' mime, file.value->>'sizeBytes' size
+    FROM settings s, json_each(s.value,'$.entries') entry, json_each(entry.value,'$.files') file
+    WHERE s.key='prompt-stash' AND file.type='object';
 CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL,
         text TEXT NOT NULL, work_id TEXT, created_at TEXT NOT NULL);

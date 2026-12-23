@@ -96,6 +96,7 @@ fn update_stash(db: u64, body: [u8]) -> http.Response needs { SQLite } fails { D
         if before != std.json.encode(state) {
             state.revision += 1
             save_setting(tx, "prompt-stash", std.json.encode(state))?
+            reconcile_stash_files(tx)?
         }
         state.revision
     })?

@@ -15,6 +15,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | HTTP | Node in src/server.ts | Blood http.App on an ephemeral loopback port |
 | Stored settings | Node SQLite, settings(key, value) | System SQLite through a small C binding, with host tables, FTS5 search, triggers and indexes |
 | GET and POST /api/prompt-stash | PromptStash | Transactional merge, revision reads, 20 entries and 400 remembered deletions |
+| POST /api/prompt-stash/file | Rune saves and restores draft files through this route. | Previously absent. An 8 KiB binary survived discard of the original upload and a host restart. Two restores returned distinct upload IDs. The remaining copy matched all bytes after the first was discarded. |
 | GET /api/instruction-history | Stored instruction history | Same empty and populated responses |
 | GET /api/host-update-boundary | hostUpdateBoundaryView | Same session projection, excluding message content |
 | Identity and local pairing | Pairing, browser and device approvals | Host identity, local access, one-use invitations, bearer permissions and revocation |

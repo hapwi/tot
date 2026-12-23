@@ -7,6 +7,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
+        b.add(.Post, "/api/prompt-stash/file", 109u32)?
         b.add(.Get, "/api/instruction-history", 3u32)?
         b.add(.Get, "/api/host-update-boundary", 4u32)?
         b.add(.Get, "/api/machines", 5u32)?
@@ -310,6 +311,13 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                     worker_control(host, execution, req, enabled)?
                 })?
                 return control.with_header("Cache-Control", "no-store")
+            }
+            if req.route_id()==109 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    stash_file(host,execution,req)?
+                })?
+                return result.with_header("Cache-Control","private, no-store")
             }
             if req.route_id() == 46 || req.route_id() == 47 {
                 let saved = transaction(db,true,|mut host: Tx| -> http.Response {

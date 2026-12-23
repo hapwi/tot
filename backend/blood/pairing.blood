@@ -258,7 +258,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                     d.scopes.contains("chat:write")
                 },
                 52 | 54 | 55 => d.scopes.contains("approvals:answer"),
-                2 | 21 | 22 | 32 | 35 | 106 | 38 | 40 | 41 | 62 | 64 | 65 => d.scopes.contains("chat:write"),
+                2 | 109 | 21 | 22 | 32 | 35 | 106 | 38 | 40 | 41 | 62 | 64 | 65 => d.scopes.contains("chat:write"),
                 28 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     d.scopes.contains("agents:operate") &&
