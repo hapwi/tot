@@ -1,0 +1,146 @@
+namespace tot
+
+// Orchestrator V2 projection columns from migration 055 plus provider instance IDs.
+const RUN_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (
+  run_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  provider_instance_id TEXT NOT NULL,
+  provider_thread_id TEXT,
+  status TEXT NOT NULL,
+  requested_at TEXT NOT NULL,
+  completed_at TEXT,
+  payload_json TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS orchestration_v2_projection_runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_provider_thread_idx ON orchestration_v2_projection_runs(provider_thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_thread_status_idx ON orchestration_v2_projection_runs(thread_id, status);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_run_attempts (
+  attempt_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  attempt_ordinal INTEGER NOT NULL,
+  root_node_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  provider_instance_id TEXT NOT NULL,
+  provider_thread_id TEXT NOT NULL,
+  provider_turn_id TEXT,
+  status TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS orchestration_v2_projection_run_attempts_run_ordinal_idx ON orchestration_v2_projection_run_attempts(run_id, attempt_ordinal);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_run_attempts_thread_idx ON orchestration_v2_projection_run_attempts(thread_id, run_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_nodes (
+  node_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  run_id TEXT,
+  parent_node_id TEXT,
+  root_node_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  provider_thread_id TEXT,
+  provider_turn_id TEXT,
+  runtime_request_id TEXT,
+  checkpoint_scope_id TEXT,
+  started_at TEXT,
+  completed_at TEXT,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_nodes_thread_run_idx ON orchestration_v2_projection_nodes(thread_id, run_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_nodes_parent_idx ON orchestration_v2_projection_nodes(parent_node_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_nodes_provider_turn_idx ON orchestration_v2_projection_nodes(provider_turn_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (
+  message_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  run_id TEXT,
+  node_id TEXT,
+  role TEXT NOT NULL,
+  streaming INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_thread_created_idx ON orchestration_v2_projection_messages(thread_id, created_at, message_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_run_idx ON orchestration_v2_projection_messages(run_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_messages_node_idx ON orchestration_v2_projection_messages(node_id);
+"#
+
+fn apply_run_record(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
+    let data = std.json.encode(event.payload)
+    let stream = event.stream
+    if event.event_type == "run.background-work-cancelled" {
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,
+            '$.restartCancelledBackgroundWork',json(?1->'restartCancelledBackgroundWork'))
+            WHERE run_id=?1->>'runId' AND thread_id=?2"#,[data,stream.clone()])?
+        return
+    }
+    if !event.event_type.starts_with("run-attempt.") && attr(event.payload,"threadId") != stream {
+        fail DbError { code: 20 }
+    }
+    if attr(event.payload,"id") == "" { fail DbError { code: 20 } }
+    if event.event_type == "run.updated" || event.event_type == "run.created" {
+        // A concurrent lifecycle event may have been prepared before these independent updates.
+        let prior = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id=?",attr(event.payload,"id"),"")?
+        if prior != "" {
+            for path in ["$.delegatedCompletion","$.delegatedTaskId","$.restartCancelledBackgroundWork"] {
+                data = first(tx,r#"SELECT CASE WHEN json_type(?1,?3) IS NULL AND json_type(?2,?3) IS NOT NULL
+                    THEN json_set(?1,?3,json(?2->?3)) ELSE ?1 END"#,[data,prior.clone(),path.clone()],"")?
+            }
+        }
+    }
+    let query = match event.event_type {
+        "run.created" | "run.updated" => r#"INSERT INTO orchestration_v2_projection_runs (
+            run_id, thread_id, ordinal, provider, provider_instance_id, provider_thread_id, status,
+            requested_at, completed_at, payload_json)
+            VALUES(?1->>'id', ?2, ?1->>'ordinal', ?1->>'providerInstanceId', ?1->>'providerInstanceId',
+            ?1->>'providerThreadId', ?1->>'status', ?1->>'requestedAt', ?1->>'completedAt', ?1)
+            ON CONFLICT(run_id) DO UPDATE SET
+            ordinal=excluded.ordinal, provider=excluded.provider,
+            provider_instance_id=excluded.provider_instance_id,
+            provider_thread_id=excluded.provider_thread_id, status=excluded.status,
+            requested_at=excluded.requested_at, completed_at=excluded.completed_at,
+            payload_json=excluded.payload_json
+            WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
+        "run-attempt.created" | "run-attempt.updated" => r#"INSERT INTO orchestration_v2_projection_run_attempts (
+            attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_instance_id,
+            provider_thread_id, provider_turn_id, status, payload_json)
+            VALUES(?1->>'id', ?2, ?1->>'runId', ?1->>'attemptOrdinal', ?1->>'rootNodeId',
+            ?1->>'providerInstanceId', ?1->>'providerInstanceId', ?1->>'providerThreadId',
+            ?1->>'providerTurnId', ?1->>'status', ?1)
+            ON CONFLICT(attempt_id) DO UPDATE SET
+            run_id=excluded.run_id, attempt_ordinal=excluded.attempt_ordinal,
+            root_node_id=excluded.root_node_id, provider=excluded.provider,
+            provider_instance_id=excluded.provider_instance_id,
+            provider_thread_id=excluded.provider_thread_id, provider_turn_id=excluded.provider_turn_id,
+            status=excluded.status, payload_json=excluded.payload_json
+            WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
+        "node.updated" => r#"INSERT INTO orchestration_v2_projection_nodes (
+            node_id, thread_id, run_id, parent_node_id, root_node_id, kind, status, provider_thread_id,
+            provider_turn_id, runtime_request_id, checkpoint_scope_id, started_at, completed_at,
+            payload_json)
+            VALUES(?1->>'id', ?2, ?1->>'runId', ?1->>'parentNodeId', ?1->>'rootNodeId', ?1->>'kind', ?1->>'status',
+            ?1->>'providerThreadId', ?1->>'providerTurnId', ?1->>'runtimeRequestId',
+            ?1->>'checkpointScopeId', ?1->>'startedAt', ?1->>'completedAt', ?1)
+            ON CONFLICT(node_id) DO UPDATE SET
+            run_id=excluded.run_id, parent_node_id=excluded.parent_node_id,
+            root_node_id=excluded.root_node_id, kind=excluded.kind, status=excluded.status,
+            provider_thread_id=excluded.provider_thread_id, provider_turn_id=excluded.provider_turn_id,
+            runtime_request_id=excluded.runtime_request_id,
+            checkpoint_scope_id=excluded.checkpoint_scope_id, started_at=excluded.started_at,
+            completed_at=excluded.completed_at, payload_json=excluded.payload_json
+            WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
+        "message.updated" => r#"INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+            VALUES(?1->>'id', ?2, ?1->>'runId', ?1->>'nodeId', ?1->>'role', ?1->>'streaming', ?1->>'createdAt',
+            ?1->>'updatedAt', ?1)
+            ON CONFLICT(message_id) DO UPDATE SET
+            run_id=excluded.run_id, node_id=excluded.node_id, role=excluded.role,
+            streaming=excluded.streaming, created_at=excluded.created_at, updated_at=excluded.updated_at,
+            payload_json=excluded.payload_json
+            WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
+        _ => fail DbError { code: 20 }
+    }
+    if first(tx,query,[data,stream.clone()],"")? != stream { fail DbError { code: 19 } }
+}

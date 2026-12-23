@@ -25,6 +25,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Execution storage | Orchestrator V2 application log | Event and receipt storage connected to project registration |
 | Project commands | ProjectService and ProjectStore | Create, edit and soft delete in SQLite. Five accepted events reproduced two rows with one active workspace after replay. |
 | Thread records | Orchestrator V2 thread and provider tables | Internal creation, native binding, visits and interaction mode. Seven events across a project and two threads survived replay and a duplicate create. |
+| Queued follow-up | OrchestratorMessageDispatch and indexed projections | Four events for one held follow-up after rollback and retry. Replay restored the run, attempt, root node and message. |
 | Workspace registration | Project add and create-workspace | Canonical paths, private directories, deterministic IDs and context seeds. Two registrations produced two events after alias and restart retries. |
 | POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
 | Remaining routes and execution | Existing host and bundled server | Unimplemented |
@@ -48,7 +49,7 @@ The native event test uses an in-memory database. The project test reopens a tem
 
 For manual development, run the binary from a disposable directory. It prints the local origin (set TOT_BLOOD_PORT for a stable loopback port), creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. Local processes are trusted. Bearer grants are scoped to the exact loopback endpoint and instance. Invitations expire after five minutes or at shutdown. Remote origins and forwarding headers are refused. Do not expose it remotely or use a live database. Recovery is disabled without a development-only tot-dev.gateway.key in the working directory. The harness creates that file in its temporary directory. Recovery currently requires an exact stored binding, refuses legacy unbound owners and keeps manual holds in force even for bounded changes.
 
-The thread check uses synthetic native IDs and no provider connection. It exercises atomic rollback when the same provider thread is claimed twice, timestamp ordering and a per-thread replay. The dispatcher is internal. It still needs the chat launch path, rejected-command receipts, runs, messages, provider effects and broader replay support. Unsupported event types abort the replay transaction.
+The thread check uses synthetic native IDs and no provider connection. It exercises atomic rollback when the same provider thread is claimed twice, timestamp ordering and a per-thread replay. The dispatcher is internal. It still needs the chat launch path, rejected-command receipts, first-turn dispatch, queue policy, provider effects and broader replay support. The queue check uses a synthetic running turn with an existing provider thread. The persistence step expects a selected provider and handles the case without a checkpoint scope or steering. Unsupported event types abort the replay transaction.
 
 ## Remaining migration
 

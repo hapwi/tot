@@ -51,8 +51,20 @@ fn project_provider_thread(tx: Tx, stream: str, data: str) needs { SQLite } fail
 fn apply_thread(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
     if event.kind != "thread" { fail DbError { code: 20 } }
     let data = std.json.encode(event.payload)
+    if event.event_type == "provider-thread.updated" {
+        project_provider_thread(tx,event.stream,data)?
+    } else if !event.event_type.starts_with("thread.") {
+        apply_run_record(tx,event)?
+    } else {
+        apply_thread_snapshot(tx,event,data)?
+        return
+    }
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET updated_at=?1,
+        payload_json=json_set(payload_json,'$.updatedAt',?1) WHERE thread_id=?2"#,[event.occurred.clone(),event.stream.clone()])?
+}
+
+fn apply_thread_snapshot(tx: Tx, event: Event, data: str) needs { SQLite } fails { DbError } {
     match event.event_type {
-        "provider-thread.updated" => { project_provider_thread(tx,event.stream,data)?; return },
         "thread.created" | "thread.visited" | "thread.marked-unread" | "thread.deleted" |
         "thread.archived" | "thread.unarchived" | "thread.settled" | "thread.unsettled" |
         "thread.snoozed" | "thread.unsnoozed" | "thread.auto-settle-set" | "thread.pinned" |
@@ -72,14 +84,16 @@ fn apply_thread(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
         runtime_mode=excluded.runtime_mode,interaction_mode=excluded.interaction_mode,
         active_provider_thread_id=excluded.active_provider_thread_id,created_at=excluded.created_at,
         updated_at=excluded.updated_at,archived_at=excluded.archived_at,deleted_at=excluded.deleted_at,
-        payload_json=excluded.payload_json"#,[data])?
+        payload_json=excluded.payload_json"#,[data.clone()])?
 }
 
 // Fail atomically if this version cannot reconstruct the entire stream.
 fn replay_thread(db: u64, id: str) needs { SQLite } fails { DbError, std.json.Bad } {
     if id == "" { fail DbError { code: 20 } }
     transaction(db,true,|mut tx: Tx| -> () {
-        run_sql(tx,"DELETE FROM orchestration_v2_projection_provider_threads WHERE thread_id=?",[id.clone()])?
+        for table in ["messages","nodes","run_attempts","runs","provider_threads"] {
+            run_sql(tx,"DELETE FROM orchestration_v2_projection_$table WHERE thread_id=?",[id.clone()])?
+        }
         run_sql(tx,"DELETE FROM orchestration_v2_projection_threads WHERE thread_id=?",[id.clone()])?
         let cursor = 0i64
         loop {

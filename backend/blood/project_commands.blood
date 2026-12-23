@@ -6,6 +6,7 @@ fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     init_events(db)?
     provide { std.mem.Arena } {
         check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?
+        check_db(SQLite.exec(db, std.ffi.CStr.from_str(RUN_SCHEMA)?))?
     }
     run_sql(Tx { db }, r#"CREATE TABLE IF NOT EXISTS projection_projects (
         project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,

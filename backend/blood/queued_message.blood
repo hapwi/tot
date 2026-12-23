@@ -1,0 +1,74 @@
+namespace tot
+
+// Internal persistence step for an already selected, queue-capable provider.
+// The dispatch planner owns steering, checkpoints, continuation and policy.
+struct QueueTarget { run: str, provider_thread: str, held: bool }
+
+fn queue_message(db: u64, cmd: std.json.Value, target: QueueTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let id = attr(cmd,"threadId")
+    let key = attr(cmd,"commandId")
+    let message = attr(cmd,"messageId")
+    if attr(cmd,"type") != "message.dispatch" || key == "" || id == "" || message == "" { fail DbError { code: 20 } }
+    transaction(db,true,|mut tx: Tx| -> Receipt {
+        if read_receipt(tx,key)? is .Some(old) {
+            if old.kind != "thread" || old.target != id || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
+            return old
+        }
+        let provider = first(tx,r#"SELECT p.provider_instance_id FROM orchestration_v2_projection_provider_threads p
+            JOIN orchestration_v2_projection_threads t USING(thread_id)
+            JOIN orchestration_v2_projection_runs r USING(thread_id)
+            WHERE t.thread_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL AND p.provider_thread_id=?
+              AND p.owner_node_id IS NULL AND r.run_id=? AND r.provider_thread_id IS NOT NULL
+              AND r.status IN ('queued','preparing','starting','running','waiting')"#,
+            [id.clone(),target.provider_thread.clone(),target.run.clone()],"")?
+        if provider == "" || scalar(tx,"SELECT message_id FROM orchestration_v2_projection_messages WHERE message_id=?",message,"")? != "" {
+            fail DbError { code: 19 }
+        }
+        let raw = std.json.encode(cmd)
+        let model = first(tx,r#"SELECT coalesce(?1->'modelSelection',payload_json->'modelSelection')
+            FROM orchestration_v2_projection_threads WHERE thread_id=?2"#,[raw.clone(),id.clone()],"")?
+        if attr(std.json.decode<std.json.Value>(model)?,"instanceId") != provider { fail DbError { code: 20 } }
+        let ordinal = scalar(tx,"SELECT coalesce(max(ordinal),0)+1 FROM orchestration_v2_projection_runs WHERE thread_id=?",id,"")?
+        let run = "run:thread:${provider_component(id)}:ordinal:$ordinal"
+        let encoded = provider_component(run)
+        let attempt = "run-attempt:run:$encoded:attempt:1"
+        let node = "node:run:$encoded:root"
+        let record = first(tx,r#"SELECT json_object('id',?1,'threadId',?2,'ordinal',CAST(?3 AS INTEGER),
+            'providerInstanceId',?4,'modelSelection',json(?5),'providerThreadId',?6,'userMessageId',?7,'rootNodeId',?8,
+            'activeAttemptId',?9,'status','queued','queuePosition',coalesce(max(coalesce(payload_json->>'queuePosition',ordinal)),0)+1,
+            'requestedAt',?10,'startedAt',NULL,'completedAt',NULL,'checkpointId',NULL,'contextHandoffId',NULL)
+            FROM orchestration_v2_projection_runs WHERE thread_id=?2 AND status='queued'"#,
+            [run.clone(),id.clone(),ordinal,provider.clone(),model,target.provider_thread.clone(),message.clone(),node.clone(),attempt.clone(),now.clone()],"")?
+        if target.held || scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' AND payload_json->>'queueHeld'=1 LIMIT 1",id,"")? == "1" {
+            record = scalar(tx,"SELECT json_set(?,'$.queueHeld',json('true'))",record,"")?
+        }
+        let attempt_data = first(tx,r#"SELECT json_object('id',?,'runId',?,'attemptOrdinal',1,'rootNodeId',?,
+            'providerInstanceId',?,'providerThreadId',?,'providerTurnId',NULL,'reason','initial','status','pending',
+            'startedAt',NULL,'completedAt',NULL)"#,[attempt,run.clone(),node.clone(),provider.clone(),target.provider_thread.clone()],"")?
+        let node_data = first(tx,r#"SELECT json_object('id',?1,'threadId',?2,'runId',?3,'parentNodeId',NULL,
+            'rootNodeId',?1,'kind','root_turn','status','pending','countsForRun',json('true'),'providerThreadId',?4,
+            'providerTurnId',NULL,'nativeItemRef',NULL,'runtimeRequestId',NULL,'checkpointScopeId',NULL,
+            'startedAt',NULL,'completedAt',NULL)"#,[node.clone(),id.clone(),run.clone(),target.provider_thread.clone()],"")?
+        let body = first(tx,r#"SELECT json_object('createdBy',?1->>'createdBy','creationSource',?1->>'creationSource',
+            'id',?1->>'messageId','threadId',?1->>'threadId','runId',?2,'nodeId',?3,'role','user','text',?1->>'text',
+            'attachments',json(?1->'attachments'),'streaming',json('false'),'createdAt',?4,'updatedAt',?4)
+            WHERE json_type(?1,'$.attachments')='array' AND json_type(?1,'$.text')='text'
+              AND ?1->>'createdBy' IN ('user','agent','system') AND ?1->>'creationSource' IN ('web','mobile','mcp','provider','server')"#,
+            [raw,run,node,now.clone()],"")?
+        if body == "" { fail DbError { code: 20 } }
+        for name in ["scheduledTaskId","senderThreadId","context","delegatedCompletion","notification"] {
+            if (try cmd.get(name)) is .Ok(value) {
+                body = first(tx,"SELECT json_set(?,?,json(?))",[body,"$.$name",std.json.encode(value)],"")?
+            }
+        }
+        let _ = emit_thread(tx,cmd,"run.created",record,provider,"",now)?
+        let _ = emit_thread(tx,cmd,"run-attempt.created",attempt_data,provider,"",now)?
+        let _ = emit_thread(tx,cmd,"node.updated",node_data,provider,"",now)?
+        let sequence = emit_thread(tx,cmd,"message.updated",body,provider,"",now)?
+        let receipt = Receipt { command: key.clone(), kind: "thread", target: id.clone(), command_type: "message.dispatch",
+            accepted: now.clone(), sequence, status: "accepted", error: .None }
+        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+        receipt
+    })?
+}
