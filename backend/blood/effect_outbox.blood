@@ -29,6 +29,13 @@ CREATE VIEW IF NOT EXISTS tot_chat_prompt AS
 CREATE TABLE IF NOT EXISTS tot_chat_predecessors (
     run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, observed_run_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tot_chat_guidance (
+    id INTEGER PRIMARY KEY, preferences TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS tot_turn_guidance (
+    message_id TEXT PRIMARY KEY REFERENCES tot_chat_delivery(message_id),
+    guidance_id INTEGER NOT NULL REFERENCES tot_chat_guidance(id)
+);
 CREATE TABLE IF NOT EXISTS tot_chat_models (
     thread_id TEXT NOT NULL, run_id TEXT PRIMARY KEY, selection_json TEXT NOT NULL
 );

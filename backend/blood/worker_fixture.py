@@ -103,6 +103,12 @@ if Path("project-chat").exists() and scenario == "/third":
     assert inputs[1:] == [image]
 if scenario == "/third":
     scenario = "third"
+if scenario.startswith("preferences-check"):
+    assert main_chat
+    _, saved = scenario.split("\n\nSaved user preferences (no additional permissions):\n")
+    assert json.loads(saved) == {"nickname": "Ink", "detailedReplies": True,
+                                 "progressUpdates": False, "customInstructions": "Second"}
+    scenario = "model-follow"
 if scenario == "/model-queued":
     scenario = "model-queued"
 if scenario.startswith("model-"):

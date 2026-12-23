@@ -22,7 +22,8 @@ fn codex_command(executable: str, cwd: str) -> std.sys.Command {
 fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
     let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
-        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',input.prompt,'message',m.message_id,
+        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',input.prompt||
+          coalesce(char(10,10)||'Saved user preferences (no additional permissions):'||char(10)||g.preferences,''),'message',m.message_id,
         'instance',p.provider_instance_id,'effort',coalesce(r.payload_json->>'$.modelSelection.options[0].value',''))
         FROM orchestration_v2_effect_outbox e
         JOIN orchestration_v2_projection_threads t ON t.thread_id=e.thread_id
@@ -36,6 +37,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
           AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)
         LEFT JOIN tot_chat_origin o ON o.thread_id=t.thread_id AND o.environment_id=(SELECT id FROM tot_environment)
         LEFT JOIN tot_chat_delivery d ON d.thread_id=o.thread_id AND d.message_id=m.message_id AND d.run_id=r.run_id
+        LEFT JOIN tot_turn_guidance v ON v.message_id=d.message_id
+        LEFT JOIN tot_chat_guidance g ON g.id=v.guidance_id
         WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
           AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.active_provider_thread_id=p.provider_thread_id
