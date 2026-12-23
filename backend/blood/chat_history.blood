@@ -7,7 +7,8 @@ priv fn history_boundary(token: str) -> str fails { std.Malformed } {
 fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let view = query_arg(req,"view","native")
     if view != "native" { return denied(400,"This host supports the native transcript.") }
-    let limit = std.text.parse_i64(query_arg(req,"limit","50")) ?? 0i64
+    let limit_key = if req.route_id() == 45 { "messages" } else { "limit" }
+    let limit = std.text.parse_i64(query_arg(req,limit_key,"50")) ?? 0i64
     if limit < 1 || limit > 500 { return denied(400,"Invalid history limit.") }
     let before = query_arg(req,"before","")
     let boundary = "null"
@@ -62,5 +63,6 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
                 LEFT JOIN settings stop ON stop.key='stop:'||w.id WHERE w.id=?2))) ELSE ?1 END"#,
             [page,id,thread.clone()],"")?
     }
+    if req.route_id() == 45 { page = native_state(host,page,thread)? }
     http.Response.json(200,std.json.decode<std.json.Value>(page)?)
 }

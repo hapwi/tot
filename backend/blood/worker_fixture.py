@@ -44,7 +44,9 @@ if start["method"] == "model/list":
     model = {"model": "offline", "displayName": "Offline", "isDefault": True}
     if Path("audio-enabled").exists():
         model["inputModalities"] = ["text", "audio"]
-    send(id=last["id"], result={"data": [model], "nextCursor": None})
+    alternate = {"model": "alternate", "displayName": "Alternate", "defaultReasoningEffort": "low",
+                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}
+    send(id=last["id"], result={"data": [model, alternate], "nextCursor": None})
     frame = sys.stdin.readline()
     if not frame:
         sys.exit(0)
@@ -101,10 +103,14 @@ if Path("project-chat").exists() and scenario == "/third":
     assert inputs[1:] == [image]
 if scenario == "/third":
     scenario = "third"
+if scenario.startswith("model-"):
+    expected = "alternate" if scenario in {"model-next", "model-direct"} else "offline"
+    assert start["params"]["model"] == expected == turn["params"]["model"]
+    assert turn["params"].get("effort") == ("high" if expected == "alternate" else None)
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"model-held", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -184,7 +190,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"model-held", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")
@@ -212,7 +218,7 @@ elif scenario in {"file-check", "image-check", "resumed", "after", "finish", "gi
         }
         # End this turn without acknowledging the request.
         Path("steer-received").touch()
-    if scenario in {"second", "fourth", "resumed"}:
+    if scenario in {"model-held", "second", "fourth", "resumed"}:
         deadline = time.monotonic() + 8
         while not Path("release-" + scenario).exists():
             assert time.monotonic() < deadline

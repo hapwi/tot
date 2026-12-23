@@ -48,7 +48,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     let key = attr(cmd,"commandId")
     let id = attr(cmd,"messageId")
     if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" { return false }
-    let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId'),
+    let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId','$.modelSelection'),
         '$.id',?3->>'messageId','$.runId',r.run_id,'$.nodeId',r.payload_json->>'rootNodeId',
         '$.role','user','$.streaming',json('false'),'$.createdAt',?4,'$.updatedAt',?4)
         FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
@@ -56,7 +56,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
             AND u.message_id=r.payload_json->>'userMessageId'
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.provider_thread_id=t.active_provider_thread_id
           AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
-          AND t.provider_instance_id='codex' AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'
+          AND t.provider_instance_id='codex' AND r.payload_json->'modelSelection'=coalesce(?3->'modelSelection',t.payload_json->'modelSelection')
           AND trim(u.payload_json->>'text',char(9,10,13,32)) NOT LIKE '/%'
           AND ?3->>'createdBy'='user' AND json_array_length(?3,'$.attachments')=0
           AND ((?1 GLOB 'tot-chat:*' AND ?3->>'commandId'='tot-chat:'||(?3->>'messageId')

@@ -787,6 +787,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,select_path,choice,instance,token)?.ends_with("403")
             assert post_fixture(origin,"message",body,instance,token)?.ends_with("403")
             assert post_fixture(origin,"chat/catalog","{}",instance,token)?.ends_with("403")
+            assert post_fixture(origin,"project-chat/model","{}",instance,token)?.ends_with("403")
             std.sys.write_text("$dir/project-chat","on")?
             std.sys.write_text("$dir/resume-worker","on")?
             run_sql(tx,"CREATE TRIGGER reject_chat BEFORE INSERT ON tot_project_chat BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
@@ -1181,4 +1182,80 @@ priv fn upload_bytes_fixture(origin: str, dir: str, fixture: str, mime: str, nam
         std.sys.arg(mut curl,arg)
     }
     std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+}
+
+test "compiled project models bind each request across queues and replay" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-models", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let env = worker_environment(local,tx)?
+            let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",dir,"")?
+            let created = post_fixture(origin,"projects/add",registration,"","")?
+            assert created.ends_with("200")
+            let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
+            let bot = bot_id(local,env,project)?
+            let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+            save_setting(local,"preferences",r#"{"motion":false,"theme":"dark","private":"not-for-rune",
+                "favoriteModels":[{"providerId":"codex","modelId":"alternate"}]}"#)?
+            let state = activity_fixture(origin,"state?native=1&messages=1","","")?
+            assert !state.contains("not-for-rune") && state.contains(r#""motion":false"#) && state.contains(r#""theme":"dark""#)
+            assert scalar(tx,"SELECT ?->>'$.preferences.favoriteModels[0].modelId'",state,"")? == "alternate"
+            assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$.selection.modelId'='offline'
+                AND ?1->>'$.coordinator.session.state'='idle' AND ?1->>'$.discovery.providers[0].canRunChildTask'=1
+                AND ?1->>'$.discovery.providers[0].models[1].options[0].options[1].id'='high'"#,state,"")? == "1"
+            assert !state.contains(dir) && !state.contains("private@example.invalid")
+            let path = "project-chat/model"
+            let choose = scalar(tx,r#"SELECT json_object('id',?,'model',json_object('providerId','codex',
+                'modelId','alternate','options',json_object('reasoningEffort','high')))"#,bot,"")?
+            let reset = scalar(tx,"SELECT json_object('id',?,'model',NULL)",bot,"")?
+            assert post_fixture(origin,path,std.text.replace(choose,"high","unsupported"),"","")?.ends_with("400")
+            assert post_fixture(origin,path,std.text.replace(choose,"alternate","hidden"),"","")?.ends_with("400")
+            assert post_fixture(origin,path,std.text.replace(choose,bot,"project-bot-foreign"),"","")?.ends_with("403")
+            std.sys.write_text("$dir/project-chat","on")?
+            std.sys.write_text("$dir/resume-worker","on")?
+            let send = "project-chat/message"
+            let initial = scalar(tx,"SELECT json_object('id',?,'messageId','request-00000001','text','model-held')",bot,"")?
+            let queued = std.text.replace(std.text.replace(initial,"held","next"),"00000001","00000002")
+            let direct = std.text.replace(std.text.replace(initial,"held","direct"),"00000001","00000003")
+            let follow = std.text.replace(std.text.replace(initial,"held","follow"),"00000001","00000004")
+            assert post_fixture(origin,send,initial,"","")?.ends_with("200")
+            let thread = stored_json(local,"act-as-thread:$bot")?.as_str() ?? ""
+            let status = "SELECT r.status FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(run_id,thread_id) WHERE b.source_id=?"
+            wait_record(tx,status,"request-00000001","running")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
+            assert post_fixture(origin,path,choose,"","")?.contains(r#""reasoningEffort":"high""#)
+            let catalog = activity_fixture(origin,"act-as","","")?
+            assert catalog.contains(r#""projectModelPicker":true"#) && catalog.contains(r#""modelId":"alternate""#)
+            assert post_fixture(origin,send,queued,"","")?.ends_with("200")
+            assert scalar(tx,status,"request-00000002","")? == "queued"
+            assert post_fixture(origin,path,reset,"","")?.contains(r#""model":null"#)
+            assert post_fixture(origin,send,queued,"","")?.contains(r#""duplicate":true"#)
+            std.sys.write_text("$dir/release-model-held","yes")?
+            wait_record(tx,status,"request-00000002","completed")?
+            assert post_fixture(origin,path,choose,"","")?.ends_with("200")
+            assert post_fixture(origin,send,direct,"","")?.ends_with("200")
+            wait_record(tx,status,"request-00000003","completed")?
+            save_setting(local,"preferences",r#"{"projectBotModel":{"providerId":"codex","modelId":"alternate"}}"#)?
+            assert post_fixture(origin,path,reset,"","")?.ends_with("200")
+            assert post_fixture(origin,send,follow,"","")?.ends_with("200")
+            wait_record(tx,status,"request-00000004","completed")?
+            replay_thread(db,thread)?
+            assert post_fixture(origin,send,direct,"","")?.contains("already_replied")
+            assert scalar(tx,r#"SELECT group_concat(payload_json->>'$.modelSelection.model',',' ORDER BY ordinal)
+                FROM orchestration_v2_projection_runs WHERE thread_id=?"#,thread,"")? == "offline,alternate,alternate,offline"
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "model-held\nmodel-next\nmodel-direct\nmodel-follow\n"
+        })?
+    }
 }

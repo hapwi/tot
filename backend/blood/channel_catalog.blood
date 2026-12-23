@@ -88,7 +88,7 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64) -> http.Response needs { SQLite }
     let root = if main == "" { "" } else { scalar(host,"SELECT ?->>'threadId'",main,"")? }
     let inventory = channel_workers(host,tx,env,std.json.encode(entries),root)?
     let page = first(host,r#"SELECT json_set(?3,'$.serverTimeMs',CAST(?1 AS INTEGER),'$.environmentId',nullif(?2,''),
-        '$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
+        '$.projectModelPicker',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),'$.orderedChatDelivery',json('true'),'$.activityWorkersCurrent',json(CASE WHEN ?2='' THEN 'false' ELSE 'true' END),
         '$.latestReplyId',(SELECT m.id FROM messages m LEFT JOIN settings s ON s.key='message-source:'||m.id
           WHERE m.role='assistant' AND coalesce(s.value->>'streaming',0)=0
             AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(

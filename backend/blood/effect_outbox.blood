@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS tot_chat_delivery (
     run_id TEXT UNIQUE NOT NULL, identity_hash TEXT NOT NULL, device_id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tot_chat_delivery_thread ON tot_chat_delivery(thread_id);
+CREATE TABLE IF NOT EXISTS tot_project_models (
+    thread_id TEXT NOT NULL, message_id TEXT PRIMARY KEY, selection_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS tot_project_chat (
     source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,

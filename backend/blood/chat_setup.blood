@@ -40,7 +40,16 @@ fn codex_models(host: Tx, mut child: std.sys.IoChild, mut wire: CodexWire, deadl
             SELECT json_object('slug',value->>'model','name',coalesce(value->>'displayName',value->>'model'),
                 'supportsAudioInput',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(model.value,'$.inputModalities') m
                     WHERE m.value='audio') THEN 'true' ELSE 'false' END),
-                'capabilities',NULL,'isCustom',json('false'),'isDefault',json(CASE WHEN value->>'isDefault'=1 THEN 'true' ELSE 'false' END))
+                'capabilities',json_object('optionDescriptors',json(CASE
+                  WHEN json_array_length(model.value,'$.supportedReasoningEfforts')>0 THEN
+                    json_array(json_object('id','reasoningEffort','type','select','label','Reasoning',
+                      'currentValue',model.value->>'defaultReasoningEffort',
+                      'options',json((SELECT json_group_array(json_object('id',opt,'label',
+                        upper(substr(opt,1,1))||substr(opt,2),'isDefault',json(CASE WHEN opt=model.value->>'defaultReasoningEffort'
+                        THEN 'true' ELSE 'false' END))) FROM (SELECT e.value->>'reasoningEffort' opt
+                          FROM json_each(model.value,'$.supportedReasoningEfforts') e
+                          WHERE json_type(e.value,'$.reasoningEffort')='text' AND length(e.value->>'reasoningEffort')>0)))))
+                  ELSE '[]' END)),'isCustom',json('false'),'isDefault',json(CASE WHEN value->>'isDefault'=1 THEN 'true' ELSE 'false' END))
             FROM json_each(?2,'$.data') model WHERE json_type(value,'$.model')='text'
               AND length(trim(value->>'model'))>0 AND coalesce(value->>'hidden',0)=0
         ) HAVING json_type(?2,'$.data')='array' AND count(*)=count(DISTINCT item->>'slug')

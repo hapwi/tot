@@ -25,7 +25,9 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
             ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
         AND q.provider_thread_id=?2->>'providerThreadId'
         AND q.provider_thread_id=t.active_provider_thread_id AND a.provider_thread_id=q.provider_thread_id
-        AND q.provider_instance_id=t.provider_instance_id AND q.payload_json->'modelSelection'=t.payload_json->'modelSelection'
+        AND q.provider_instance_id=t.provider_instance_id AND q.payload_json->'modelSelection'=coalesce((SELECT x.selection_json FROM tot_project_models x
+            WHERE x.thread_id=t.thread_id AND x.message_id=q.payload_json->>'userMessageId'
+              AND t.thread_id GLOB 'tot-project-bot:*'),t.payload_json->'modelSelection')
         AND coalesce(t.payload_json->>'worktreePath',p.workspace_root)=?4 AND p.deleted_at IS NULL
         AND t.runtime_mode=l.runtime_mode AND t.interaction_mode=l.interaction_mode
         AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos

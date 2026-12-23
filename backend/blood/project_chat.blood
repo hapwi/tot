@@ -15,7 +15,7 @@ fn intake_id(id: str) -> bool {
 
 // Resolve only registered projects from the current native environment.
 // The client supplies a bot ID, never a filesystem path or provider binding.
-priv fn chat_project(host: Tx, env: str, bot: str) -> str needs { SQLite } fails { DbError } {
+fn chat_project(host: Tx, env: str, bot: str) -> str needs { SQLite } fails { DbError } {
     let rows = statement(host,r#"SELECT p.value FROM settings s,json_each(s.value,'$.projects') p
         WHERE s.key='discovery' AND s.value->>'environmentId'=? AND p.value->>'id' IS NOT NULL"#,[env.clone()])?
     defer { let _ = SQLite.finish(rows) }
@@ -145,14 +145,13 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
         return denied(409,"Choose a completed response in this project conversation.")
     }
     let saved = setting(host,"project-bot-model:$bot","null")?
-    let selection = first(host,r#"SELECT coalesce(?1->>'selection',?2->>'projectBotModel',?3->>'selection','{}')"#,
+    let selection = first(host,r#"SELECT coalesce(
+        CASE WHEN ?1='null' THEN ?2->>'projectBotModel' ELSE ?1->>'selection' END,?3->>'selection','{}')"#,
         [saved,setting(host,"preferences","{}")?,send.session.clone()],"")?
-    let model = scalar(host,r#"SELECT json_object('instanceId','codex','model',?1->>'modelId')
-        WHERE ?1->>'providerId'='codex' AND json_type(?1,'$.modelId')='text' AND length(trim(?1->>'modelId'))>0
-          AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.options'))"#,selection,"")?
+    let model = project_run_model(host,send.env,selection)?
     let mode = scalar(host,"SELECT coalesce(?->>'$.selection.runtimeMode','approval-required')",send.session,"")?
     if model == "" || mode != "approval-required" {
-        return denied(409,"Choose a local Codex model with approval required and default options.")
+        return denied(409,"Choose an available local Codex model with approval required.")
     }
     if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'model'",model,"")?)? {
         return denied(409,"Choose a model that accepts audio or remove the recording.")
@@ -184,7 +183,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
         binding = first(tx,r#"SELECT t.active_provider_thread_id FROM orchestration_v2_projection_threads t
             WHERE t.thread_id=?1 AND t.project_id=?2 AND t.runtime_mode=?3 AND t.interaction_mode='default'
               AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
-              AND t.payload_json->>'worktreePath' IS NULL AND t.payload_json->'modelSelection'=?4
+              AND t.payload_json->>'worktreePath' IS NULL AND t.provider_instance_id=?4->>'instanceId' AND t.provider_instance_id='codex'
               AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
               AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
                 AND (r.status='failed' OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
@@ -208,13 +207,17 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
             parked = true
         }
     }
-    let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','act-as:'||?1,'messageId',?1,
+    let command = first(tx,r#"SELECT json_object('modelSelection',json(?7),'type','message.dispatch','commandId','act-as:'||?1,'messageId',?1,
         'threadId',?2,'text',?3,'attachments',json(?6),'createdBy','user','creationSource','server',
         'context',json_object('version',1,'records',json_array(),'totDirectChat',json('true'),'totProjectContext',?4),
         'dispatchMode',json_object('type',?5))"#,[message.clone(),thread.clone(),send.text.clone(),project_brief(host,send)?,
-         if active == "" { "start_immediately" } else { "queue_after_active" },attachments],"")?
+         if active == "" { "start_immediately" } else { "queue_after_active" },attachments,model.clone()],"")?
     let cmd = std.json.decode<std.json.Value>(command)?
     let steered = !parked && steer_chat(tx,cmd,active,now)?
+    if !steered {
+        run_sql(tx,"INSERT INTO tot_project_models(thread_id,message_id,selection_json) VALUES(?,?,?)",
+            [thread.clone(),message.clone(),model])?
+    }
     if active == "" {
         let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
     } else if !steered {

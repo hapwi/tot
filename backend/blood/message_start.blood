@@ -40,7 +40,10 @@ fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) 
     let snapshot = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
     if (try cmd.get("modelSelection")) is .Ok(selection) {
         let model = snapshot.get("modelSelection") ?? std.json.Value.Null
-        if std.json.encode(selection) != std.json.encode(model) { fail DbError { code: 20 } }
+        if std.json.encode(selection) != std.json.encode(model) &&
+            (!thread.starts_with("tot-project-bot:") || key != "act-as:$message" ||
+            first(tx,"SELECT selection_json FROM tot_project_models WHERE thread_id=? AND message_id=?",
+                [thread.clone(),message.clone()],"")? != std.json.encode(selection)) { fail DbError { code: 20 } }
     }
     for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
         "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","notification","delegatedCompletion"] {
@@ -111,7 +114,9 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
           AND p.driver='codex' AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
           AND p.payload_json->>'$.nativeThreadRef.driver'='codex' AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
           AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
-          AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'"#,
+          AND r.payload_json->'modelSelection'=coalesce((SELECT x.selection_json FROM tot_project_models x
+            WHERE x.thread_id=t.thread_id AND x.message_id=r.payload_json->>'userMessageId'
+              AND t.thread_id GLOB 'tot-project-bot:*'),t.payload_json->'modelSelection')"#,
         [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone(),queued.clone()],"")?
 }
 

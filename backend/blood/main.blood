@@ -40,6 +40,8 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Get, "/api/messages", 36u32)?
         b.add(.Post, "/api/chat/catalog", 33u32)?
         b.add(.Post, "/api/chat/selection", 34u32)?
+        b.add(.Post, "/api/project-chat/model", 44u32)?
+        b.add(.Get, "/api/state", 45u32)?
         b.add(.Post, "/api/project-chat/message", 32u32)?
         b.add(.Get, "/api/act-as", 42u32)?
         b.add(.Post, "/api/persona-chat/read", 43u32)?
@@ -61,10 +63,10 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
-            if req.route_id() >= 35 && req.route_id() <= 40 {
+            if (req.route_id() >= 35 && req.route_id() <= 40) || req.route_id() == 45 {
                 let result = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-                    if req.route_id() >= 38 { return photo_request(host,execution,req)? }
+                    if req.route_id() >= 38 && req.route_id() <= 40 { return photo_request(host,execution,req)? }
                     if req.route_id() == 37 { return chat_interrupt(host,execution,req)? }
                     main_chat(host,execution,req,enabled)?
                 })?
@@ -99,12 +101,13 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 })?
                 return result.with_header("Cache-Control","no-store")
             }
-            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 {
-                let history = transaction(db,req.route_id()==43,|mut host: Tx| -> http.Response {
+            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 {
+                let history = transaction(db,req.route_id()==43 || req.route_id()==44,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                     transaction(execution,false,|mut tx: Tx| -> http.Response {
                         if req.route_id() == 42 { return channel_catalog(host,tx,now)? }
                         if req.route_id() == 43 { return mark_channel_read(host,tx,req)? }
+                        if req.route_id() == 44 { return set_project_model(host,tx,req)? }
                         agent_messages(host,tx,req)?
                     })?
                 })?
