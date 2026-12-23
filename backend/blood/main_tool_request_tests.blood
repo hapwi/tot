@@ -11,9 +11,9 @@ test "main tool request requires the active human delivery and its original work
         let plan = CodexStart { thread: "tot-chat:s", run: "run", message: "msg", instance: "codex",
             binding: "binding", model: "offline", native: "", cwd: "/chat", effort: "", mode: "approval-required",
             interaction: "default", text: "request plus quoted context" }
-        let selection = r#"{"modelId":"offline","providerId":"codex"}"#
+        let selection = r#"{"modelId":"offline","providerId":"codex","runtimeMode":"approval-required"}"#
         let session = r#"{"backend":"tot-t3","id":"s","epoch":"epoch","environmentId":"env",
-            "threadId":"tot-chat:s","projectId":"tot-chat-project:env","selection":{"modelId":"offline","providerId":"codex"}}"#
+            "threadId":"tot-chat:s","projectId":"tot-chat-project:env","selection":{"modelId":"offline","providerId":"codex","runtimeMode":"approval-required"}}"#
         save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
         save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
         save_setting(tx,"chat-access-ceiling",std.json.encode("approval-required"))?

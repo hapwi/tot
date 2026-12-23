@@ -149,9 +149,10 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
         CASE WHEN ?1='null' THEN ?2->>'projectBotModel' ELSE ?1->>'selection' END,?3->>'selection','{}')"#,
         [saved,setting(host,"preferences","{}")?,send.session.clone()],"")?
     let model = codex_run_model(host,send.env,selection)?
-    let mode = scalar(host,"SELECT coalesce(?->>'$.selection.runtimeMode','approval-required')",send.session,"")?
-    if model == "" || mode != "approval-required" {
-        return denied(409,"Choose an available local Codex model with approval required.")
+    // The lead always runs read-only. Only isolated worker dispatch can use an edit grant.
+    let mode = "approval-required"
+    if model == "" || chat_access_mode(host)? == "" {
+        return denied(409,"Choose an available local Codex model and access policy.")
     }
     if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'model'",model,"")?)? {
         return denied(409,"Choose a model that accepts audio or remove the recording.")

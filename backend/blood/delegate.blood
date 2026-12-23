@@ -4,10 +4,11 @@ namespace tot
 // project, checkout, access mode, parent or provider session.
 fn project_tools() -> str {
     r#"[{"type":"function","name":"delegate_task",
-        "description":"Queue an independent read-only worker in this project. Use only for work the user requested. Return its thread ID without waiting. Reuse clientRequestId for retries.",
+        "description":"Queue an independent worker in this project. Use only for work the user requested. Return its thread ID without waiting. Reuse clientRequestId for retries.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId"],
           "properties":{"task":{"type":"string"},"title":{"type":"string"},"clientRequestId":{"type":"string"},
-            "isolation":{"type":"string","enum":["shared","worktree"],"description":"Use worktree for an isolated checkout of the committed project revision. Access stays read-only."},
+            "isolation":{"type":"string","enum":["shared","worktree"],"description":"Use worktree for an isolated checkout of the committed project revision."},
+            "readOnly":{"type":"boolean","description":"Defaults to true. Request false only for user-authorized edits with worktree isolation. Requires an explicit edit grant."},
             "target":{"type":"object","additionalProperties":false,"required":["model"],
               "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string","enum":["codex"]},
                 "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"}}}}}}}}]"#
@@ -20,7 +21,7 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
         json_object('name','tot_projects','description','List registered local projects and IDs for project work.',
           'inputSchema',json('{"type":"object","properties":{},"additionalProperties":false}')),
         json_set(?1->0,'$.name','worker_t3_thread_launch',
-          '$.description','Start one independent read-only project thread for a user-requested task. Use a projectId from tot_projects. Reuse clientRequestId for retries. Results arrive later.',
+          '$.description','Start one independent project thread for a user-requested task. Use a projectId from tot_projects. Reuse clientRequestId for retries. Results arrive later.',
           '$.inputSchema.properties.projectId',json('{"type":"string"}'),
           '$.inputSchema.required[#]','projectId'))"#,project_tools(),"")?
 }
@@ -35,9 +36,13 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     if (!direct && scalar(tx,"SELECT coalesce(json_type(?,'$.projectId'),'')",std.json.encode(args),"")? != "") ||
        !valid_id(request) || std.text.trim(request)=="" || title=="" || units(title)>160 ||
        std.text.trim(task)=="" || units(task)>60000 || scalar(tx,r#"SELECT 1 FROM json_each(?)
-          WHERE key NOT IN ('task','title','clientRequestId','target','isolation','projectId') OR (key='isolation' AND (type!='text' OR value NOT IN ('worktree','shared'))) LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
+          WHERE key NOT IN ('task','title','clientRequestId','target','isolation','projectId','readOnly') OR
+          (key='readOnly' AND type NOT IN ('true','false')) OR (key='isolation' AND (type!='text' OR value NOT IN ('worktree','shared'))) LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
     let env = connected_environment(host)?
     let session = chat_owner(host,tx)?
+    let edit = scalar(tx,"SELECT coalesce(json_type(?,'$.readOnly'),'true')",std.json.encode(args),"")? == "false"
+    if edit && (attr(args,"isolation")!="worktree" || chat_access_mode(host)?!="auto-accept-edits") { return "" }
+    let access = if edit { "auto-accept-edits" } else { "approval-required" }
     if env == "" || session == "" || plan.mode!="approval-required" { return "" }
     let _ = active_codex_run(tx,plan,started)?
     let project = attr(args,"projectId")
@@ -100,8 +105,8 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let message = std.Uuid.v4()?.text()
     let create = first(tx,r#"SELECT json_object('type','thread.create','commandId','create:'||?1,'threadId',?1,
         'projectId',?2,'title',?3,'createdBy','agent','creationSource','mcp','modelSelection',json(?4),
-        'interactionMode','default','runtimeMode','approval-required','branch',nullif(?5,''),'worktreePath',nullif(?6,''))"#,
-        [thread.clone(),project.clone(),title,model,branch,path],"")?
+        'interactionMode','default','runtimeMode',?7,'branch',nullif(?5,''),'worktreePath',nullif(?6,''))"#,
+        [thread.clone(),project.clone(),title,model,branch,path,access.clone()],"")?
     let sequence = create_thread_with_parent(tx,std.json.decode<std.json.Value>(create)?,now,if direct { "" } else { plan.thread.clone() })?
     let receipt = Receipt { command: "create:$thread", kind: "thread", target: thread.clone(), command_type: "thread.create",
         accepted: now.clone(), sequence, status: "accepted", error: .None }
@@ -115,9 +120,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let run = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")?
     if run == "" { fail DbError { code: 19 } }
     let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route',?10,
-        'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch',?11)"#,
+        'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch',?11,'runtimeMode',?12)"#,
         [origin,env.clone(),project,thread.clone(),run.clone(),message,plan.thread.clone(),plan.run.clone(),now,
-         if direct { "worker" } else { "child" },attr(params,"tool")],"")?
+         if direct { "worker" } else { "child" },attr(params,"tool"),access],"")?
     run_sql(tx,r#"INSERT INTO tot_delegations(environment_id,parent_thread,parent_run,request_id,identity_hash,thread_id,run_id,binding)
         VALUES(?,?,?,?,?,?,?,?)"#,[env,plan.thread.clone(),plan.run.clone(),request,identity,thread,run.clone(),binding.clone()])?
     run_sql(tx,r#"INSERT INTO tot_worker_results(worker_run,chat_thread,epoch)
@@ -208,7 +213,7 @@ priv fn mirror_delegation(host: Tx, env: str, thread: str, run: str, binding: st
 
 fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
     let raw = scalar(tx,"SELECT binding FROM tot_delegations WHERE thread_id=?",plan.thread,"")?
-    if raw == "" { return true }
+    if raw == "" { return plan.mode=="approval-required" }
     let entry = std.json.decode<std.json.Value>(raw)?
     let env = attr(entry,"environmentId")
     let project = attr(entry,"projectId")
@@ -216,11 +221,15 @@ fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.P
     let origin = attr(entry,"originId")
     let thread = plan.thread.clone()
     let root = scalar(tx,"SELECT workspace_root FROM tot_worker_checkouts WHERE thread_id=?",thread,"")?
+    let edit = plan.mode=="auto-accept-edits"
+    if edit && (root=="" || attr(entry,"runtimeMode")!=plan.mode) { return false }
     if root != "" {
         let branch = first(tx,r#"SELECT payload_json->>'branch' FROM orchestration_v2_projection_threads
             WHERE thread_id=? AND payload_json->>'worktreePath'=? AND payload_json->>'branch' IS NOT NULL"#,
             [thread.clone(),plan.cwd.clone()],"")?
-        if !verify_worker_checkout(root,thread,plan.cwd,branch) { return false }
+        if edit {
+            if !writable_checkout(root,thread,plan.cwd,branch) { return false }
+        } else if !verify_worker_checkout(root,thread,plan.cwd,branch) { return false }
     }
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings == 0 { fail DbError { code: 14 } }
@@ -242,13 +251,13 @@ fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.P
         if found == "" || scalar(host,"SELECT ?->>'workspaceRoot'",found,"")? != expected { return false }
         let initial = attr(entry,"runId")
         if !mirror_delegation(host,env,thread,initial,raw)? { return false }
-        if initial == plan.run { return true }
+        if initial == plan.run { return !edit || worker_edit_authorized(host,tx,env,thread,plan.run)? }
         let resumed = first(tx,"SELECT binding FROM tot_worker_continuations WHERE worker_run=? AND run_id=?",
             [initial,plan.run.clone()],"")?
         if resumed == "" { return false }
         let run = plan.run.clone()
         let stored = setting(host,"acting-for:$env:$thread:run:$run","")?
         if stored == "" { save_run_owner(host,env,thread,run,resumed)? }
-        stored == "" || stored == resumed
+        (stored == "" || stored == resumed) && (!edit || worker_edit_authorized(host,tx,env,thread,plan.run)?)
     })?
 }

@@ -19,7 +19,7 @@ fn chat_catalog(host: Tx, executable: str, workspace: str, env: str) -> str
         'enabled',json('true'),'installed',json('true'),'version',NULL,'checkedAt',?2,
         'status',CASE WHEN ?4='unauthenticated' THEN 'error' ELSE 'ready' END,
         'auth',json_object('status',?4),'slashCommands',json_array(),'skills',json_array(),
-        'supportedRuntimeModes',json_array('approval-required'),'models',json(?3))))"#,
+        'supportedRuntimeModes',json_array('approval-required','auto-accept-edits'),'models',json(?3))))"#,
         [env.clone(),worker_now(host)?,models,auth],"")?
 }
 
@@ -66,29 +66,34 @@ fn codex_models(host: Tx, mut child: std.sys.IoChild, mut wire: CodexWire, deadl
 fn chat_selection(host: Tx, execution: u64, req: http.Request, catalog: str, workspace: str, env: str) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    select_chat(host,execution,std.json.encode(doc.root().to_value()),catalog,workspace,env)?
+}
+
+fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str, env: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if scalar(host,"SELECT ?->>'$.providers[0].status'",catalog,"")? != "ready" {
         return denied(409,"Sign in to the configured Codex provider first.")
     }
-    let raw = std.json.encode(doc.root().to_value())
     let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
     let selection = first(host,r#"SELECT json_object('providerId','codex','providerTitle','Codex',
         'modelId',value->>'slug','modelTitle',value->>'name','options',json(coalesce(?2->'options',
           (SELECT json_group_object(d.value->>'id',d.value->>'currentValue')
            FROM json_each(m.value,'$.capabilities.optionDescriptors') d WHERE d.value->>'currentValue' IS NOT NULL))),
-        'runtimeMode','approval-required','environmentId',?3)
+        'runtimeMode',coalesce(?2->>'runtimeMode',?4->>'runtimeMode'),'environmentId',?3)
         FROM json_each(?1,'$.providers[0].models') m
         WHERE ?2->>'providerId'='codex' AND ?2->>'modelId'=value->>'slug'
-          AND (?2->>'runtimeMode'='approval-required' OR (?4!='' AND json_type(?2,'$.runtimeMode') IS NULL))
+          AND (json_type(?2,'$.runtimeMode') IS NULL OR json_type(?2,'$.runtimeMode')='text')
+          AND coalesce(?2->>'runtimeMode',?4->>'runtimeMode') IN ('approval-required','auto-accept-edits')
           AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE key NOT IN ('providerId','modelId','runtimeMode','options'))"#,
-        [catalog.clone(),raw,env.clone(),current.clone()],"")?
-    if selection == "" { return denied(400,"Choose a listed Codex model with approval required.") }
+        [catalog.clone(),raw.clone(),env.clone(),if current=="" { "null" } else { setting(host,"chat-selection","null")? }],"")?
+    if selection == "" { return denied(400,"Choose a listed Codex model and a supported access mode.") }
     let model = codex_run_model(host,env,selection)?
     if model == "" { return denied(400,"Choose a reasoning level offered by this model.") }
     let tx = Tx { db: execution }
     let project = "tot-chat-project:$env"
     if current != "" {
         // A retry can arrive before the next state read reconciles a committed switch.
-        if chat_owner(host,tx)? == "" && marked(host,"chat-pending-selection:$current")? {
+        if marked(host,"chat-pending-selection:$current")? && (chat_owner(host,tx)? == "" || chat_access_mode(host)? == "") {
             transaction(execution,true,|mut owned: Tx| -> () { apply_chat_model(host,owned)? })?
         }
         return choose_chat_model(host,tx,current,selection,model)?
@@ -151,7 +156,7 @@ fn chat_selection(host: Tx, execution: u64, req: http.Request, catalog: str, wor
         save_setting(host,"chat-current-session",std.json.encode(id))?
         save_setting(host,"chat-handoff",handoff)?
         save_setting(host,"coordinator-backend",std.json.encode("tot-t3"))?
-        save_setting(host,"chat-access-ceiling",std.json.encode("approval-required"))?
+        save_setting(host,"chat-access-ceiling",scalar(host,"SELECT ?->'runtimeMode'",selection,"")?)?
         save_setting(host,"chat-selection",selection)?
         refresh_projects(host,local,env)?
         http.Response.json(200,std.json.decode<std.json.Value>(selection)?)

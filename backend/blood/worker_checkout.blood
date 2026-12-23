@@ -41,19 +41,45 @@ priv fn checkout_repository(root: str) -> Option<str> needs { std.sys.Process, s
     .Some(common)
 }
 
+priv struct CheckoutLink { admin: str, common: str }
+
 // A retry may follow edits or commits. Check the linked checkout's identity
 // in both directions without requiring it to still match the starting commit.
+priv fn linked_checkout(root: str, thread: str, path: str, branch: str) -> Option<CheckoutLink>
+    needs { std.sys.Process, std.sys.Fs } {
+    let .Some(expected) = checkout_identity(root,thread) else { return .None }
+    if path != expected.path || branch != expected.branch || !canonical("$path/.git") { return .None }
+    let .Some(common) = checkout_repository(root) else { return .None }
+    let .Ok(entry) = try std.sys.Fs.lstat("$path/.git") else { return .None }
+    if entry.kind != .File || checkout_repository(path) != .Some(common.clone()) { return .None }
+    let admin = (checkout_git(path,["rev-parse","--absolute-git-dir"]) ?? "").trim()
+    if (std.path.parent(admin) ?? "") != "$common/worktrees" || !canonical("$admin/gitdir") ||
+       (std.sys.Fs.read_text("$admin/gitdir") ?? "") != "$path/.git\n" ||
+       checkout_git(path,["symbolic-ref","HEAD"]) != .Some("refs/heads/$branch\n") { return .None }
+    .Some(CheckoutLink { admin, common })
+}
+
 fn verify_worker_checkout(root: str, thread: str, path: str, branch: str) -> bool
     needs { std.sys.Process, std.sys.Fs } {
-    let .Some(expected) = checkout_identity(root,thread) else { return false }
-    if path != expected.path || branch != expected.branch || !canonical("$path/.git") { return false }
-    let .Some(common) = checkout_repository(root) else { return false }
-    let .Ok(entry) = try std.sys.Fs.lstat("$path/.git") else { return false }
-    if entry.kind != .File || checkout_repository(path) != .Some(common.clone()) { return false }
-    let admin = (checkout_git(path,["rev-parse","--absolute-git-dir"]) ?? "").trim()
-    admin.starts_with("$common/worktrees/") && canonical("$admin/gitdir") &&
-        (std.sys.Fs.read_text("$admin/gitdir") ?? "") == "$path/.git\n" &&
-        checkout_git(path,["symbolic-ref","HEAD"]) == .Some("refs/heads/$branch\n")
+    linked_checkout(root,thread,path,branch).is_some()
+}
+
+// Recheck the live filesystem immediately before granting writes. The Git
+// metadata and branch must still belong to this checkout even on resume.
+fn writable_checkout(root: str, thread: str, path: str, branch: str) -> bool
+    needs { std.sys.Process, std.sys.Fs } {
+    let .Some(link) = linked_checkout(root,thread,path,branch) else { return false }
+    let .Ok(primary) = try std.sys.Fs.lstat(root) else { return false }
+    let .Ok(worker) = try std.sys.Fs.lstat(path) else { return false }
+    if primary.kind != .Dir || worker.kind != .Dir || primary.file_id().is_none() ||
+       worker.file_id().is_none() || primary.file_id() == worker.file_id() { return false }
+    let admin = link.admin.clone()
+    let .Some(primary_head) = checkout_git(root,["rev-parse","--symbolic-full-name","HEAD"]) else { return false }
+    if !canonical("$admin/HEAD") || !canonical("$admin/index") || !canonical("$admin/commondir") ||
+       !canonical("${link.common}/refs/heads/$branch") { return false }
+    (std.sys.Fs.read_text("$path/.git") ?? "") == "gitdir: $admin\n" &&
+        checkout_git(path,["rev-parse","--verify","HEAD^{commit}"]).is_some() &&
+        primary_head != "refs/heads/$branch\n"
 }
 
 priv fn clean_head(root: str) -> str needs { std.sys.Process } {

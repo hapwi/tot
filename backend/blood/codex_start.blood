@@ -77,7 +77,11 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
             AND e.command_id IN ('tot-chat:'||d.message_id,'command:system:start-queued:'||d.run_id)))
           AND ((t.payload_json->>'$.lineage.parentThreadId' IS NULL AND NOT EXISTS(
               SELECT 1 FROM tot_delegations WHERE thread_id=t.thread_id)) OR (child.thread_id IS NOT NULL
-            AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
+            AND t.interaction_mode='default'
+            AND (t.runtime_mode='approval-required' OR
+              (t.runtime_mode='auto-accept-edits' AND child.binding->>'runtimeMode'=t.runtime_mode
+                AND t.payload_json->>'worktreePath'=s.payload_json->>'cwd'
+                AND EXISTS(SELECT 1 FROM tot_worker_checkouts w WHERE w.thread_id=t.thread_id AND w.verified=1)))
             AND t.payload_json->'modelSelection'=r.payload_json->'modelSelection'
             AND (r.ordinal>1 OR (r.run_id=child.run_id AND m.message_id=child.binding->>'messageId'
               AND e.command_id='delegate:'||m.message_id AND m.payload_json->>'senderThreadId'=child.parent_thread))))
@@ -124,7 +128,7 @@ priv fn codex_policy(mode: str) -> str fails { CodexError } {
 }
 
 fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> CodexStarted
-    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let plan = load_codex_start(tx,claim)?
     // Private roots require an exact direct delivery receipt and read-only policy.
@@ -133,6 +137,12 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         fail CodexError { reason: "Tot gateway required" }
     }
     let policy = codex_policy(plan.mode)?
+    if plan.mode=="auto-accept-edits" {
+        if !verify_delegation(tx,plan)? { fail CodexError { reason: "Worker edit access changed." } }
+        policy = first(tx,r#"SELECT json_set(?1,'$.sandboxPolicy.writableRoots',json_array(?2),
+          '$.sandboxPolicy.networkAccess',json('false'),'$.sandboxPolicy.excludeTmpdirEnvVar',json('true'),
+          '$.sandboxPolicy.excludeSlashTmp',json('true'))"#,[policy,plan.cwd.clone()],"")?
+    }
     let files = codex_files(tx,plan)?
     if files.audio != "[]" {
         let models = codex_models(tx,mut child,mut wire,deadline)?
@@ -145,7 +155,7 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
     if plan.thread.starts_with("tot-chat:") {
         request = scalar(tx,r#"SELECT json_set(?,'$.developerInstructions',
-          'You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers are read-only. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence.')"#,request,"")?
+          'You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence.')"#,request,"")?
     }
     if plan.thread.starts_with("tot-chat:") && plan.native == "" {
         request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,main_tools(tx)?],"")?
@@ -177,6 +187,9 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         turn = first(tx,r#"SELECT json_set(?1,'$.collaborationMode',json_object('mode','plan','settings',
             json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?
     } else if plan.interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
+    if plan.mode=="auto-accept-edits" && !verify_delegation(tx,plan)? {
+        fail CodexError { reason: "Worker edit access changed before turn start." }
+    }
     commit_codex_running(db,claim,plan,native)?
     wire.poll = false
     wire.startup_db = 0

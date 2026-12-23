@@ -1577,7 +1577,7 @@ test "compiled delegation binds a live project turn to idempotent model-specific
 
 test "compiled main chat launches one ordinary project worker and reports after the reply" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
-        for mode in ["shared","worktree"] {
+        for mode in ["shared","worktree","edit","revoked"] {
             std.r#test.with_temp_dir("tot-direct", |dir: str| -> () {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
@@ -1596,6 +1596,8 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 std.sys.Fs.create_dir_mode(root,448u32)?
                 let _ = fixture_git(root,["init","-q","-b","main"])?
                 std.sys.write_text("$root/marker","baseline")?
+                let writing = mode=="edit" || mode=="revoked"
+                if mode=="revoked" { std.sys.write_text("$root/revoke","on")? }
                 let _ = fixture_git(root,["add","."])?
                 let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"])?
                 let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",root,"")?
@@ -1605,6 +1607,11 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 assert env!="" && project!=""
                 let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
                 assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+                let grant = std.text.replace(select,"approval-required","auto-accept-edits")
+                if writing {
+                    assert post_fixture(origin,"chat/selection",grant,"","")?.ends_with("200")
+                    assert chat_access_mode(local)?=="auto-accept-edits"
+                }
                 let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
                 let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
                 assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
@@ -1614,13 +1621,29 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 wait_fixture_file("$workspace/direct-receipt")?
                 let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='direct'",[],"")?
                 assert thread!=""
-                let checkout = if mode=="worktree" { "$root-tot-$thread" } else { root.clone() }
-                if mode=="worktree" {
+                let checkout = if mode!="shared" { "$root-tot-$thread" } else { root.clone() }
+                if mode=="revoked" {
+                    wait_fixture_file("$checkout/opening")?
+                    // Simulate losing the saved grant during provider startup.
+                    save_setting(local,"chat-access-ceiling",std.json.encode("approval-required"))?
+                    std.sys.write_text("$checkout/opened","ok")?
+                    wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"failed")?
+                    assert std.sys.Fs.read_text("$checkout/marker")?=="baseline"
+                    assert (std.sys.Fs.read_text("$checkout/deliveries") ?? "")==""
+                    save_setting(local,"chat-access-ceiling",std.json.encode("auto-accept-edits"))?
+                } else if mode!="shared" {
                     wait_fixture_file("$checkout/isolated-active")?
+                    if writing {
+                        assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("409")
+                        assert std.sys.Fs.read_text("$checkout/marker")?=="worker edit"
+                    } else { assert std.sys.Fs.read_text("$checkout/marker")?=="baseline" }
                     assert activity_fixture(origin,"agents","","")?.contains(thread)
                     std.sys.write_text("$checkout/release-isolated","ok")?
                 }
-                wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"completed")?
+                if mode!="revoked" {
+                    wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"completed")?
+                    assert std.sys.Fs.read_text("$checkout/deliveries")? == "model-next\n"
+                }
                 assert first(tx,"SELECT count(*) FROM tot_delegations",[],"")? == "1"
                 assert scalar(tx,"SELECT count(*) FROM tot_delegations WHERE binding->>'route'='worker' AND parent_thread=?", "tot-chat:$sid","")? == "1"
                 assert scalar(tx,r#"SELECT project_id FROM orchestration_v2_projection_threads
@@ -1630,10 +1653,28 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 wait_fixture_file("$workspace/report-arrived")?
                 std.sys.write_text("$workspace/release-worker-report","ok")?
                 wait_record(local,"SELECT status FROM work WHERE id GLOB ?","worker:*","completed")?
-                assert activity_fixture(origin,"messages","","")?.contains("Direct worker finished.")
+                let report = if mode=="revoked" { "Direct worker failed." } else { "Direct worker finished." }
+                assert activity_fixture(origin,"messages","","")?.contains(report)
+                assert std.sys.Fs.read_text("$root/marker")?=="baseline"
+                if writing {
+                    assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+                    assert chat_access_mode(local)?=="approval-required"
+                }
                 replay_thread(db,thread)?
+                if mode=="edit" {
+                    let scope = scalar(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=?",thread,"")?
+                    let before = checkpoint_ref(tx,scope,0)?
+                    let after = checkpoint_ref(tx,scope,1)?
+                    assert fixture_git(checkout,["show","$before:marker"])?=="baseline"
+                    assert fixture_git(checkout,["show","$after:marker"])?=="worker edit"
+                    assert fixture_git(checkout,["show",":marker"])?=="baseline"
+                    assert scalar(tx,r#"SELECT count(*) FROM orchestration_v2_projection_turn_items i,
+                        json_each(i.payload_json,'$.files') f WHERE i.thread_id=? AND i.type='checkpoint'
+                        AND f.value->>'path'='marker' AND f.value->>'additions'=1 AND f.value->>'deletions'=1"#,thread,"")?=="1"
+                }
+                let access = if writing { "auto-accept-edits" } else { "approval-required" }
+                assert scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?==access
                 assert first(tx,"SELECT count(*) FROM tot_delegations",[],"")? == "1"
-                assert std.sys.Fs.read_text("$checkout/deliveries")? == "model-next\n"
                 assert std.sys.Fs.read_text("$workspace/deliveries")? == "direct-launch\nworker-report\n"
             })?
         }

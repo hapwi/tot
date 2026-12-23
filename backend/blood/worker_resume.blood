@@ -112,6 +112,9 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
         [thread.clone(),env.clone(),source.clone(),prior],"")? != "" {
         return denied(409,"The paused worker's owner changed.")
     }
+    if attr(record,"runtimeMode")=="auto-accept-edits" && !worker_edit_authorized(host,tx,env,thread,source)? {
+        return denied(409,"Restore the original worker edit authorization and checkout before resuming.")
+    }
     let cwd = first(tx,r#"SELECT coalesce(t.payload_json->>'worktreePath',p.workspace_root)
         FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
         JOIN orchestration_v2_projection_runs r USING(thread_id)

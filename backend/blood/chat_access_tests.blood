@@ -1,0 +1,54 @@
+namespace tot
+
+test "chat worker access requires explicit idle changes without raising coordinator access" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let execution = SQLite.open(c":memory:")
+        assert execution!=0
+        defer { let _ = SQLite.close(execution) }
+        initialize(db)?
+        init_execution(execution)?
+        let host = Tx { db }
+        let tx = Tx { db: execution }
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+        let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready",
+            "models":[{"slug":"first","name":"First"},{"slug":"next","name":"Next"}]}]}"#
+        save_setting(host,"chat-catalog",catalog)?
+        let base = r#"{"providerId":"codex","modelId":"first","runtimeMode":"approval-required"}"#
+        let edit = base.replace("approval-required","auto-accept-edits")
+        let next = r#"{"providerId":"codex","modelId":"next"}"#
+        assert select_chat(host,execution,next,catalog,"/chat","env")?.status==400
+        assert select_chat(host,execution,base.replace("approval-required","full-access"),catalog,"/chat","env")?.status==400
+        assert select_chat(host,execution,base,catalog,"/chat","env")?.status==200
+        assert chat_access_mode(host)?=="approval-required"
+        let sid = stored_json(host,"chat-current-session")?.as_str() ?? ""
+        let thread = "tot-chat:$sid"
+        run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env',?,'parent','request','hash','worker','start','{}')"#,[thread.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('resume','worker',2,'codex','codex',
+            NULL,'running','now',NULL,'{}')"#,[])?
+        assert select_chat(host,execution,edit,catalog,"/chat","env")?.status==409
+        assert chat_access_mode(host)?=="approval-required"
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+        assert select_chat(host,execution,edit,catalog,"/chat","env")?.status==200
+        assert chat_access_mode(host)?==""
+        apply_chat_model(host,tx)?
+        assert chat_access_mode(host)?=="auto-accept-edits"
+        assert scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?=="approval-required"
+        assert select_chat(host,execution,next,catalog,"/chat","env")?.status==200
+        assert chat_access_mode(host)?=="auto-accept-edits"
+        apply_chat_model(host,tx)?
+        assert chat_access_mode(host)?=="auto-accept-edits"
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='queued'",[])?
+        assert select_chat(host,execution,base,catalog,"/chat","env")?.status==409
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+        assert select_chat(host,execution,base,catalog,"/chat","env")?.status==200
+        assert chat_access_mode(host)?==""
+        assert stored_json(host,"chat-access-ceiling")?.as_str()==.Some("approval-required")
+        apply_chat_model(host,tx)?
+        assert chat_access_mode(host)?=="approval-required"
+    }
+}

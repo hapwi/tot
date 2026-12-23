@@ -81,7 +81,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         let prior = scalar(tx,"SELECT identity_hash FROM tot_chat_inputs WHERE message_id=?",id,"")?
         if prior != "" && prior != identity { return denied(409,"This ID belongs to another saved input.") }
         if prior == "" {
-            if stored_json(host,"chat-access-ceiling")?.as_str() != .Some("approval-required") ||
+            if chat_access_mode(host)? == "" ||
                !enabled || held(host,id)? || marked(host,"project-bot-input:$id")? ||
                scalar(host,"SELECT 1 WHERE EXISTS(SELECT 1 FROM work WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE id=?1)",id,"")? != "" ||
                scalar(tx,"SELECT 1 FROM tot_project_inputs WHERE source_id=?",id,"")? != "" {

@@ -60,6 +60,13 @@ if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
 assert cwd == Path.cwd() and (main_chat or ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").exists()))
+if Path("revoke").exists() and Path(".git").is_file():
+    assert start["params"]["sandbox"] == "workspace-write"
+    Path("opening").touch()
+    deadline = time.monotonic() + 10
+    while not Path("opened").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 if Path("hold-thread-start").exists():
     Path("thread-requested").touch()
     assert not sys.stdin.readline()
@@ -112,7 +119,10 @@ if scenario.startswith("Internal project work update."):
     for event in events:
         assert event["workId"] == "request-00000001"
         assert event["runId"].startswith("run:thread:" + event["threadId"] + ":")
-        assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
+        if Path("isolation").exists() and Path("isolation").read_text() == "revoked":
+            assert event["update"] == {"kind": "failed", "text": "", "truncated": False}
+        else:
+            assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
     scenario = "worker-report"
 if scenario.startswith("preferences-check"):
     assert main_chat
@@ -160,7 +170,14 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
         assert len(listing) == 1 and listing[0]["title"] == "Private project"
         assert set(listing[0]) == {"projectId", "title"}
         args = {"projectId": listing[0]["projectId"], "task": "model-next", "title": "Inspect", "clientRequestId": "direct"}
-        args["isolation"] = Path("isolation").read_text()
+        mode = Path("isolation").read_text()
+        args["isolation"] = "shared" if mode == "shared" else "worktree"
+        main_tool(10, launch, {**args, "readOnly": "false"})
+        main_tool(11, launch, {**args, "isolation": "shared", "readOnly": False})
+        if mode in {"edit", "revoked"}:
+            args["readOnly"] = False
+        else:
+            main_tool(12, launch, {**args, "isolation": "worktree", "readOnly": False})
         main_tool(2, launch, {**args, "projectId": "foreign"})
         main_tool(3, launch, {**args, "runtimeMode": "full-access"})
         main_tool(4, "delegate_task", args)
@@ -214,12 +231,20 @@ elif scenario == "delegate":
 elif Path(".git").is_file():
     assert "dynamicTools" not in start["params"] and scenario == "model-next"
     assert (cwd / "marker").read_text() == "baseline"
+    if start["params"]["sandbox"] == "workspace-write":
+        assert start["params"]["approvalPolicy"] == turn["params"]["approvalPolicy"] == "on-request"
+        assert turn["params"]["sandboxPolicy"] == {
+            "type": "workspaceWrite", "writableRoots": [str(cwd)], "networkAccess": False,
+            "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
+        (cwd / "marker").write_text("worker edit")
+    else:
+        assert start["params"]["sandbox"] == "read-only"
+        assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
     Path("isolated-active").touch()
     deadline = time.monotonic() + 12
     while not Path("release-isolated").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    assert start["params"]["sandbox"] == "read-only"
 elif Path("delegate").exists():
     assert "dynamicTools" not in start["params"]
     assert start["params"]["sandbox"] == "read-only"
@@ -336,6 +361,8 @@ elif scenario in {"overlap", "worker-report", "direct-launch", "delegate", "mode
     final_text = "x" + "🩸" * 801 if scenario == "fourth" and Path("project-chat").exists() else "finished"
     if scenario == "worker-report":
         final_text = "Direct worker finished." if Path("direct-receipt").exists() else "Three workers finished."
+    if scenario == "worker-report" and Path("isolation").exists() and Path("isolation").read_text() == "revoked":
+        final_text = "Direct worker failed."
     send(method="item/completed", params={**params, "item": {
         "type": "agentMessage", "id": turn_id, "phase": "final_answer", "text": final_text}})
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "completed"}})

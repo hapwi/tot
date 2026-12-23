@@ -23,7 +23,7 @@ fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite }
         return ""
     }
     let session = chat_owner(host,tx)?
-    if session=="" || stored_json(host,"chat-access-ceiling")?.as_str()!=.Some("approval-required") ||
+    if session=="" || chat_access_mode(host)?=="" ||
        marked(host,"stopped-run:${plan.run}")? || held(host,plan.message)? ||
        main_human_input(tx,plan.thread,plan.run)?!=plan.message { return "" }
     let request = first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_runs r
