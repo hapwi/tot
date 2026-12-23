@@ -246,6 +246,10 @@ priv fn verify_group_manifest(root: str, expected: Vec<PreparedMember>) -> bool 
 // without holding DB write locks across Git subprocesses.
 fn group_projects_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
     needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let rejection = transaction(db, false, |mut host: Tx| -> Option<http.Response> {
+        guard(host, req, endpoint, instance, now)?
+    })?
+    if rejection is .Some(response) { return response }
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
     let input = doc.root()
     let raw_title = field(input, "title")
@@ -270,7 +274,6 @@ fn group_projects_http(db: u64, execution: u64, req: http.Request, endpoint: str
     let base_dir = ""
     let member_roots: Vec<(str, str)> = Vec.new()
     let preflight = transaction(db, false, |mut host: Tx| -> Option<http.Response> {
-        if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return .Some(rejected) }
         env = connected_environment(host)?
         let runtime = stored_json(host, "chat-t3-runtime")?
         if env == "" || attr(runtime, "environmentId") != env {

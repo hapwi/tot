@@ -604,8 +604,26 @@ def main():
                 assert hdrs.get("X-Tot-Instance") == instance_a, path
                 assert len(hdrs.get_all("Set-Cookie") or []) == 1, path
 
+            # Exercise the project routes with the same proxy and device credentials.
+            icon = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+            (root / "repo-a" / "favicon.svg").write_bytes(icon)
+            icon_path = f"/api/project-icon?projectId={project_a}"
+            st, hdrs, data = host_a.tls_request("GET", icon_path, headers=read_cookie)
+            assert st == 200 and data == icon and hdrs["X-Tot-Instance"] == instance_a
+            assert hdrs["Vary"] == "Origin, Authorization, Cookie"
+            cached = {**read_cookie, "If-None-Match": hdrs["ETag"]}
+            st, hdrs, data = host_a.tls_request("GET", icon_path, headers=cached)
+            assert st == 304 and not data and hdrs["X-Tot-Instance"] == instance_a
+            assert hdrs["ETag"] == cached["If-None-Match"]
+            st, hdrs, data = host_a.tls_request("GET", f"/api/workbench/brief?projectId={project_a}", headers=read_cookie)
+            assert st == 200 and json.loads(data)["projectId"] == project_a
+
             # Read-only browser cannot mutate or access unknown routes/methods.
             for method, path, body in [
+                ("POST", "/api/projects/preferences", {"projectId": project_a}),
+                ("POST", "/api/projects/delete", {"projectId": project_a}),
+                ("POST", "/api/projects/group", {}),
+                ("POST", "/api/projects/import/disconnect", {}),
                 ("POST", "/api/preferences", {"theme": "dark"}),
                 ("POST", "/api/prompt-stash", {}),
                 ("POST", "/api/machines/invite", {"origin": host_a.public, "access": "read"}),
@@ -703,6 +721,8 @@ def main():
                 ("POST", "/api/profile/name", {"name": "Host Alpha Remote"}),
                 ("GET", "/api/memory/facts", None),
                 ("GET", "/api/projects", None),
+                ("POST", "/api/projects/preferences", {"projectId": project_a}),
+                ("GET", f"/api/workbench/brief?projectId={project_a}", None),
                 ("POST", "/api/preferences", {"theme": "light"}),
                 ("GET", f"/api/workbench/diff?projectId={project_a}&path=README.md", None),
             ]:
