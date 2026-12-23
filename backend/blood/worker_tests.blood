@@ -806,6 +806,8 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert post_fixture(origin,path,body,"","")?.contains(r#""duplicate":true"#)
             assert marked(local,"act-as-delivered:$source")?
             assert post_fixture(origin,path,follow,"","")?.ends_with("200")
+            assert attr(stored_json(local,"act-as-delivered:request-00000002")?,"observedRunId") ==
+                scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
             let next = first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000002'",[],"")?
             assert scalar(tx,status,next,"")? == "queued"
             std.sys.write_text("$dir/release-fourth","ok")?
@@ -819,11 +821,37 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert page.ends_with("200") && page.contains("finished") && page.contains("fourth") && page.contains("third")
             assert !page.contains("coordination context") && !page.contains("project lead")
             assert transcript(origin,"threadId=$thread&environmentId=foreign")?.ends_with("403")
-            save_setting(local,"project-bot-thread:$thread",std.json.encode("another"))?
-            assert transcript(origin,"threadId=$thread")?.ends_with("403")
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\n"
+            let stop_path = "chat/interrupt"
+            let fourth = std.text.replace(std.text.replace(body,"fourth","quick"),source,"request-00000004")
+            assert post_fixture(origin,path,fourth,"","")?.ends_with("200")
+            let run = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='request-00000004'",[],"")?
+            let state = "SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?"
+            wait_record(tx,state,run,"running")?
+            let exact = first(tx,"SELECT json_object('projectBotId',?,'threadId',?,'runId',?)",
+                [bot.clone(),thread.clone(),run.clone()],"")?
+            let stop = scalar(tx,"SELECT json_object('projectBotId',?,'messageId','request-00000004')",bot,"")?
+            assert post_fixture(origin,stop_path,stop,instance,token)?.ends_with("403")
+            assert post_fixture(origin,stop_path,std.text.replace(stop,"00000004","00000001"),"","")?.ends_with("409")
+            assert post_fixture(origin,stop_path,std.text.replace(exact,bot,"project-bot-other"),"","")?.ends_with("403")
+            assert post_fixture(origin,stop_path,exact,"","")?.contains(r#""ok":true"#)
+            assert post_fixture(origin,stop_path,stop,"","")?.ends_with("200")
+            assert marked(local,"stopped-run:$run")?
+            std.sys.write_text("$dir/confirm-stop","ok")?
+            wait_record(tx,state,run,"interrupted")?
+            assert post_fixture(origin,stop_path,stop,"","")?.ends_with("200")
+            assert scalar(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE command_id=?","project-chat-interrupt:$run","")? == "1"
+            let fresh = std.text.replace(std.text.replace(fourth,"quick","finish"),"00000004","00000005")
+            assert post_fixture(origin,path,fresh,"","")?.ends_with("200")
+            let fresh_run = first(tx,"SELECT run_id FROM tot_project_chat WHERE source_id='request-00000005'",[],"")?
+            wait_record(tx,state,fresh_run,"completed")?
+            assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\nquick\nfinish\n"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
+            save_setting(local,"project-bot-thread:$thread",std.json.encode("another"))?
+            assert transcript(origin,"threadId=$thread")?.ends_with("403")
+            assert post_fixture(origin,stop_path,stop,"","")?.ends_with("403")
             let history = activity_fixture(origin,"messages?view=native&limit=500",instance,token)?
             assert history.ends_with("200") && history.contains(r#""messages":[]"#)
             let conflict = r#"{"id":"request-00000001","text":"fourth"}"#
@@ -897,6 +925,35 @@ test "compiled main chat recovers deliveries and pages native replies" {
             assert first(local,"SELECT count(*) FROM work WHERE result='finished'",[],"")? == "2"
             assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "2"
             assert std.sys.Fs.read_text("$workspace/deliveries")? == "fourth\nthird\n"
+            let stop_path = "chat/interrupt"
+            let active_id = "request-00000003"
+            let held_id = "request-00000004"
+            let stop = r#"{"messageId":"request-00000004"}"#
+            assert post_fixture(origin,stop_path,stop,"","")?.contains("starting")
+            assert post_fixture(origin,"message",r#"{"id":"request-00000003","text":"quick"}"#,"","")?.ends_with("202")
+            wait_record(tx,status,active_id,"running")?
+            let run = scalar(tx,"SELECT run_id FROM tot_chat_delivery WHERE message_id=?",active_id,"")?
+            let epoch = attr(stored_json(local,"chat-session:$sid")?,"epoch")
+            let exact = first(tx,"SELECT json_object('sessionId',?,'epoch',?,'threadId',?,'runId',?)",
+                [sid.clone(),epoch.clone(),thread.clone(),run.clone()],"")?
+            assert post_fixture(origin,stop_path,std.text.replace(exact,epoch,"different"),"","")?.ends_with("409")
+            assert post_fixture(origin,stop_path,std.text.replace(stop,held_id,first_id),"","")?.ends_with("409")
+            assert post_fixture(origin,"message",r#"{"id":"request-00000004","text":"after"}"#,"","")?.ends_with("202")
+            assert post_fixture(origin,stop_path,stop,"","")?.contains(r#""ok":true"#)
+            assert post_fixture(origin,stop_path,exact,"","")?.ends_with("200")
+            assert activity_fixture(origin,"messages?trackMessageId=$held_id","","")?.contains(r#""working":false"#)
+            std.sys.write_text("$workspace/confirm-stop","ok")?
+            wait_record(tx,status,active_id,"interrupted")?
+            wait_record(local,"SELECT status FROM work WHERE id=?",active_id,"interrupted")?
+            assert scalar(tx,status,held_id,"")? == "queued"
+            assert post_fixture(origin,"message",r#"{"id":"request-00000005","text":"finish"}"#,"","")?.ends_with("409")
+            assert attr(stored_json(local,"chat-session:$sid")?,"state") == "idle"
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE command_id GLOB 'tot-chat-interrupt-v2:*'",[],"")? == "1"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "fourth\nthird\nquick\n"
+            assert post_fixture(origin,stop_path,exact,"","")?.ends_with("409")
+            replay_thread(db,thread)?
+            assert scalar(tx,status,held_id,"")? == "queued"
+            assert scalar(tx,status,active_id,"")? == "interrupted"
             assert transcript(origin,"threadId=$thread")?.ends_with("403")
         })?
     }

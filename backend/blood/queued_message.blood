@@ -43,6 +43,11 @@ fn queue_message_tx(tx: Tx, cmd: std.json.Value, target: QueueTarget, now: str) 
         WHERE t.thread_id=?1 AND q.payload_json->>'userMessageId'=?2 AND q.status='queued'
           AND q.provider_thread_id=t.active_provider_thread_id AND l.run_id=?3"#,
         [id.clone(),message.clone(),target.run.clone()])?
+    if id.starts_with("tot-chat:") || id.starts_with("tot-project-bot:") {
+        // A submitted-message stop must never follow the queue to a different active run.
+        run_sql(tx,r#"INSERT INTO tot_chat_predecessors SELECT run_id,thread_id,?3 FROM tot_codex_queue
+            WHERE thread_id=?1 AND message_id=?2"#,[id.clone(),message.clone(),target.run.clone()])?
+    }
     let receipt = Receipt { command: key.clone(), kind: "thread", target: id.clone(), command_type: "message.dispatch",
         accepted: now.clone(), sequence, status: "accepted", error: .None }
     if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }

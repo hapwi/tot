@@ -47,7 +47,20 @@ fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) 
     } else {
         if adapter.driver != "codex" { fail DbError { code: 19 } }
         let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
-        let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,"completed","")?
+        // Only an explicit new chat message may follow a stopped chat turn.
+        // Worker resume and queued promotion have separate authorization paths.
+        let status = "completed"
+        if (thread.starts_with("tot-chat:") && key == "tot-chat:$message") ||
+           (thread.starts_with("tot-project-bot:") && key == "act-as:$message") {
+            if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
+                JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id)
+                WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
+                  AND i.type='run_interrupt_request' AND i.node_id=r.payload_json->>'rootNodeId'
+                  AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                status = "interrupted"
+            }
+        }
+        let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,status,"")?
         if next == "" { fail DbError { code: 19 } }
         let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
         active.clone()

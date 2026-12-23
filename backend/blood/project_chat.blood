@@ -174,7 +174,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
               AND t.payload_json->>'worktreePath' IS NULL AND t.payload_json->'modelSelection'=?4
               AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
               AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
-                AND (r.status='queued' AND r.payload_json->>'queueHeld'=1 OR r.status IN ('interrupted','failed')
+                AND (r.status='queued' AND r.payload_json->>'queueHeld'=1 OR (r.status='failed' OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
                   AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1)))"#,
             [thread.clone(),send.project.clone(),mode,model.clone(),bot.clone()],"")?
         if binding == "" { return denied(409,"The project model, checkout or conversation state changed.") }
@@ -213,9 +213,10 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
     let source = send.source
     let message = send.message
     let project = send.project
-    let entry = first(tx,r#"SELECT json_object('observedRunId',b.run_id,'threadId',b.thread_id,'messageId',b.message_id,
+    let entry = first(tx,r#"SELECT json_object('observedRunId',coalesce(q.observed_run_id,b.run_id),'threadId',b.thread_id,'messageId',b.message_id,
           'persona',?2,'personaId',b.bot_id,'at',b.accepted_at)
         FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
+        LEFT JOIN tot_chat_predecessors q ON q.run_id=b.run_id AND q.thread_id=b.thread_id
         WHERE b.source_id=?1 AND t.deleted_at IS NULL AND b.thread_id=?3"#,[source.clone(),send.title.clone(),thread.clone()],"")?
     if entry == "" { fail DbError { code: 19 } }
     let prior = stored_json(host,"act-as-delivered:$source")?
@@ -252,8 +253,8 @@ priv fn project_receipt(host: Tx, tx: Tx, send: ProjectSend, thread: str, duplic
     }
     let receipt = first(tx,r#"SELECT json_patch(json_remove(?1,'$.at'),json_object('delivered',json('true'),
         'duplicate',json(?2),'status',CASE WHEN EXISTS(SELECT 1 FROM orchestration_v2_projection_messages
-          WHERE thread_id=?1->>'threadId' AND run_id=?1->>'observedRunId' AND role='assistant' AND streaming=0)
-          THEN 'already_replied' ELSE 'queued' END))"#,[entry,"$duplicate"],"")?
+          WHERE thread_id=?1->>'threadId' AND run_id=(SELECT run_id FROM tot_project_chat WHERE source_id=?3) AND role='assistant' AND streaming=0)
+          THEN 'already_replied' ELSE 'queued' END))"#,[entry,"$duplicate",source.clone()],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(receipt)?)
 }
 

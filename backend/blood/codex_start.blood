@@ -52,10 +52,13 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
                 WHERE x.thread_id=t.thread_id AND x.run_id!=r.run_id AND x.status!='queued'
                   AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
                 ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
-              AND (prev.status='completed' OR (prev.status='interrupted' AND EXISTS (
+              AND (prev.status='completed' OR (prev.status='interrupted' AND (
+                  (d.message_id IS NOT NULL AND e.command_id='tot-chat:'||d.message_id)
+                  OR (b.message_id IS NOT NULL AND e.command_id='act-as:'||b.message_id)
+                  OR EXISTS (
                   SELECT 1 FROM tot_codex_resumes link JOIN tot_environment env ON env.id=link.environment_id
                   WHERE link.thread_id=r.thread_id AND link.run_id=r.run_id AND link.source_run_id=prev.run_id
-                    AND link.command_id=e.command_id AND link.command_id=m.message_id)))
+                    AND link.command_id=e.command_id AND link.command_id=m.message_id))))
               AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
               AND old.status=prev.status AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
           AND (t.thread_id NOT GLOB 'tot-chat:*' OR (d.message_id IS NOT NULL

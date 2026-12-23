@@ -45,7 +45,7 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
     if thread != "" && intake_id(id) {
         page = first(host,r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM work WHERE id=?2 AND thread_id=?3 AND message_id=?2)
             THEN json_set(?1,'$.trackedSend',json((SELECT CASE WHEN w.status IN ('running','sending')
-                AND coalesce(stop.value,'null') IN ('null','false','0') THEN json_object('id',?2,'working',json('true'),
+                AND coalesce(r.value->>'queueHeld',0)=0 AND coalesce(stop.value,'null') IN ('null','false','0') THEN json_object('id',?2,'working',json('true'),
                 'phase',CASE r.value->>'status' WHEN 'running' THEN 'working' WHEN 'queued' THEN 'queued' ELSE 'starting' END)
                 ELSE json_object('id',?2,'working',json('false')) END FROM work w
                 LEFT JOIN settings r ON r.key='chat-run:'||substr(w.coordinator_id,8)||':'||w.run_id

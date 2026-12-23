@@ -2,7 +2,7 @@ namespace tot
 
 // Only sessions allocated by this execution database may dispatch to its
 // provider. Imported host settings alone confer no conversation ownership.
-priv fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
     if id == "" || stored_json(host,"coordinator-backend")?.as_str() != .Some("tot-t3") { return "" }
     let env = connected_environment(host)?
@@ -72,7 +72,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             let active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
                 AND status IN ('starting','running','preparing') LIMIT 1"#,thread,"")?
             if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE thread_id=?1
-                AND (status='waiting' OR (status IN ('failed','interrupted') AND ordinal=(
+                AND (status='waiting' OR ((status='failed' OR (status='interrupted' AND payload_json->>'checkpointId' IS NULL)) AND ordinal=(
                 SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1))
                 OR (status='queued' AND payload_json->>'queueHeld'=1)) LIMIT 1"#,thread,"")? != "" {
                 return denied(409,"Resolve the current turn before sending another message.")
@@ -106,7 +106,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
 
 // Host rows and the contiguous terminal ordinal commit together. Any active
 // or queued turn remains eligible for streaming updates and crash recovery.
-priv fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails { DbError, std.json.Bad } {
+fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails { DbError, std.json.Bad } {
     let thread = attr(session,"threadId")
     let sid = attr(session,"id")
     let env = attr(session,"environmentId")
@@ -114,7 +114,7 @@ priv fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fa
     let mark = "chat-projected:$sid"
     let cursor = setting(host,mark,"0")?
     let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,r.requested_at,
-        m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,r.requested_at),r.payload_json
+        m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,r.requested_at),r.payload_json,coalesce(r.payload_json->>'queueHeld',0)
         FROM orchestration_v2_projection_runs r JOIN tot_chat_delivery d USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
         WHERE r.thread_id=? AND r.ordinal>CAST(? AS INTEGER) ORDER BY r.ordinal"#,[thread.clone(),cursor.clone()])?
@@ -142,7 +142,7 @@ priv fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fa
         let terminal = state == "completed" || state == "failed" || state == "interrupted" || state == "cancelled"
         if !terminal {
             advance = false
-            if active == "" { active = id.clone(); run = rid.clone() }
+            if active == "" && column(rows,8)? == "0" { active = id.clone(); run = rid.clone() }
         }
         if advance { last = column(rows,5)? }
         let status = if terminal || state == "running" { state.clone() } else { "sending" }

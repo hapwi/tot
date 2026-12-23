@@ -1,8 +1,20 @@
 namespace tot
 
+priv fn interrupt_command(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+    if thread.starts_with("tot-project-bot:") { return "project-chat-interrupt:$run" }
+    if thread.starts_with("tot-chat:") {
+        let target = first(tx,"SELECT json_array(session_id,epoch,?) FROM tot_chat_origin WHERE thread_id=?",
+            [run.clone(),thread.clone()],"")?
+        if target == "" { fail DbError { code: 19 } }
+        // The coordinator hashes JSON.stringify of the serialized tuple.
+        return "tot-chat-interrupt-v2:${digest(std.json.encode(target))}"
+    }
+    "command:tot-stop:$run"
+}
+
 fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let command = "command:tot-stop:$run"
+    let command = interrupt_command(tx,thread,run)?
     let request = active_turn_binding(tx,thread,run)?
     // The start lease is still owned locally before turn/start returns an ID.
     // The transaction committing running is the delivery boundary.
@@ -65,7 +77,7 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
 // The task owning the provider pipe is the only consumer of this effect.
 // Check the durable provider binding again before writing native IDs.
 fn claim_interrupt(tx: Tx, plan: CodexStart, started: CodexStarted) -> bool needs { SQLite } fails { DbError } {
-    let command = "command:tot-stop:${plan.run}"
+    let command = interrupt_command(tx,plan.thread,plan.run)?
     if scalar(tx,"SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=? AND status='pending'",command,"")? == "" {
         return false
     }
@@ -87,7 +99,7 @@ fn finish_interrupt(tx: Tx, thread: str, run: str, status: str, now: str) needs 
     run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status=?1,completed_at=?2,updated_at=?2,
         lease_owner=NULL,lease_expires_at=NULL WHERE thread_id=?3 AND command_id=?4
         AND effect_type='provider-turn.interrupt' AND status IN ('pending','running')"#,
-        [status.clone(),now.clone(),thread.clone(),"command:tot-stop:$run"])?
+        [status.clone(),now.clone(),thread.clone(),interrupt_command(tx,thread,run)?])?
 }
 
 // Cancelling the start and recording the result share the delivery lock with
@@ -124,7 +136,7 @@ priv fn interrupt_before_start(tx: Tx, cmd: std.json.Value, run: str, provider: 
 // A request accepted after the delivery boundary must wait for the actual
 // provider turn. Publish its effect atomically with that turn's binding.
 fn bind_pending_interrupt(tx: Tx, plan: CodexStart, turn: str, now: str) needs { SQLite } fails { DbError, std.json.Bad } {
-    let command = "command:tot-stop:${plan.run}"
+    let command = interrupt_command(tx,plan.thread,plan.run)?
     let .Some(receipt) = read_receipt(tx,command)? else { return }
     if receipt.target != plan.thread || receipt.command_type != "run.interrupt" || receipt.status != "accepted" { return }
     let request = active_turn_binding(tx,plan.thread,plan.run)?
