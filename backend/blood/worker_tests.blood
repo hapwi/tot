@@ -120,3 +120,52 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
         })?
     }
 }
+
+priv fn fixture_git(dir: str, args: [str]) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","GIT_CONFIG_NOSYSTEM=1"])
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    let out = std.sys.run_bytes(cmd,10000)?
+    assert out.status is .Code { code: 0 }
+    out.stdout.to_str()?
+}
+
+test "compiled worker captures separate Git trees and replays checkpoint projections" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-checkpoint", |dir: str| -> () {
+            let repo = "$dir/repository"
+            private_dir(repo)?
+            let _ = fixture_git(repo,["init","-q"])?
+            std.sys.write_text("$repo/note.txt","staged\n")?
+            let _ = fixture_git(repo,["add","note.txt"])?
+            std.sys.write_text("$repo/note.txt","before\n")?
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            assert read_origin(mut host)?.starts_with("http://127.0.0.1:")
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
+                'title','Git','workspaceRoot',?)"#,repo,"")?
+            let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
+            submit_fixture(db,"git")?
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?","git","completed")?
+            let prefix = "refs/t3/orchestration-v2/checkpoints/OTVlY2ZkYTY4OTY2OWUxYzEyMTA2ZGFlNzZjNmUxNzE/ordinal"
+            assert fixture_git(repo,["show","$prefix/0:note.txt"])? == "before\n"
+            assert fixture_git(repo,["show","$prefix/1:note.txt"])? == "before\nafter\n"
+            assert fixture_git(repo,["show",":note.txt"])? == "staged\n"
+            assert fixture_git(repo,["branch","--list"])? == ""
+            assert first(tx,"SELECT count(*) FROM tot_local_captures",[],"")? == "0"
+            assert first(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type='checkpoint.capture'",[],"")? == "succeeded"
+            replay_thread(db,"git")?
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='ready'",[],"")? == "2"
+            assert first(tx,r#"SELECT sum(f.value->>'additions') FROM orchestration_v2_projection_runs r
+                JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
+                JOIN orchestration_v2_projection_turn_items i ON i.payload_json->>'checkpointId'=c.checkpoint_id,
+                json_each(i.payload_json,'$.files') f WHERE i.type='checkpoint' AND f.value->>'path' IN ('note.txt','new file.txt')"#,[],"")? == "2"
+        })?
+    }
+}

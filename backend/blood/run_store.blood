@@ -87,6 +87,14 @@ CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_thread_ordinal
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_run_ordinal_idx ON orchestration_v2_projection_turn_items(run_id, ordinal);
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_node_ordinal_idx ON orchestration_v2_projection_turn_items(node_id, ordinal);
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_turn_items_provider_turn_idx ON orchestration_v2_projection_turn_items(provider_turn_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, scope_id TEXT NOT NULL, run_id TEXT,
+    node_id TEXT NOT NULL, parent_checkpoint_id TEXT, ordinal_within_scope INTEGER NOT NULL,
+    app_run_ordinal INTEGER, status TEXT NOT NULL, captured_at TEXT NOT NULL, payload_json TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS orchestration_v2_projection_checkpoints_scope_ordinal_idx ON orchestration_v2_projection_checkpoints(scope_id,ordinal_within_scope);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_checkpoints_thread_idx ON orchestration_v2_projection_checkpoints(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_checkpoints_parent_idx ON orchestration_v2_projection_checkpoints(parent_checkpoint_id);
 CREATE TABLE IF NOT EXISTS orchestration_v2_projection_checkpoint_scopes (
       scope_id TEXT PRIMARY KEY,
       thread_id TEXT NOT NULL,
@@ -137,6 +145,16 @@ fn apply_run_record(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
                 parent_item_id=excluded.parent_item_id,ordinal=excluded.ordinal,type=excluded.type,
                 status=excluded.status,updated_at=excluded.updated_at,payload_json=excluded.payload_json
             WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
+        "checkpoint.captured" => r#"INSERT INTO orchestration_v2_projection_checkpoints
+            (checkpoint_id,thread_id,scope_id,run_id,node_id,parent_checkpoint_id,ordinal_within_scope,
+             app_run_ordinal,status,captured_at,payload_json)
+            VALUES(?1->>'id',?2,?1->>'scopeId',?1->>'runId',?1->>'nodeId',?1->>'parentCheckpointId',
+                ?1->>'ordinalWithinScope',?1->>'appRunOrdinal',?1->>'status',?1->>'capturedAt',?1)
+            ON CONFLICT(checkpoint_id) DO UPDATE SET run_id=excluded.run_id,node_id=excluded.node_id,
+                parent_checkpoint_id=excluded.parent_checkpoint_id,app_run_ordinal=excluded.app_run_ordinal,
+                status=excluded.status,captured_at=excluded.captured_at,payload_json=excluded.payload_json
+            WHERE thread_id=excluded.thread_id AND scope_id=excluded.scope_id
+              AND ordinal_within_scope=excluded.ordinal_within_scope RETURNING thread_id"#,
         "checkpoint-scope.created" => r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes
             (scope_id,thread_id,run_id,node_id,parent_scope_id,provider_thread_id,kind,ordinal_within_parent,
                 advances_app_run_count,created_at,payload_json)

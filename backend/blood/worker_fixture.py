@@ -24,11 +24,11 @@ send(id=hello["id"], result={"userAgent": "offline/0.171.0"})
 request("initialized")
 start = request("thread/start")
 cwd = Path(start["params"]["cwd"])
-assert cwd == Path.cwd() and (cwd / "tot-dev.execution.sqlite").exists()
+assert cwd == Path.cwd() and ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").is_dir())
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 scenario = turn["params"]["input"][0]["text"]
-assert scenario in {"finish", "disconnect", "stop"}
+assert scenario in {"finish", "disconnect", "stop", "git"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 send(id=turn["id"], result={"turn": {"id": scenario}})
@@ -36,7 +36,10 @@ params = {"threadId": "fixture-thread", "turnId": scenario}
 send(method="item/agentMessage/delta", params={**params, "itemId": scenario, "delta": "partial"})
 if scenario == "stop":
     sys.stdin.readline()
-elif scenario == "finish":
+elif scenario in {"finish", "git"}:
+    if scenario == "git":
+        (cwd / "note.txt").write_text("before\nafter\n")
+        (cwd / "new file.txt").write_text("new\n")
     send(method="item/completed", params={**params, "item": {
         "type": "agentMessage", "id": scenario, "phase": "final_answer", "text": "finished"}})
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "completed"}})

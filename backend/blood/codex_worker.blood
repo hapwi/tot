@@ -15,9 +15,14 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
 }
 
 priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random }
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
+    let tx = Tx { db }
+    let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",
+        [plan.thread.clone(),plan.run.clone()],"")?
+    if scope == "" { fail DbError { code: 19 } }
+    let _ = snapshot(plan.cwd,checkpoint_ref(tx,scope,0)?)?
     let child = codex_spawn(codex_command(executable,plan.cwd))?
     defer std.sys.IoChild.abort(move child)
     let wire = codex_wire()
@@ -79,6 +84,10 @@ fn fail_local_start(tx: Tx, effect: str, message: str, lost: bool)
 
 fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(db,true,|mut tx: Tx| -> () {
+        run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='pending',lease_owner=NULL,lease_expires_at=NULL
+            WHERE status='running' AND effect_type='checkpoint.capture' AND EXISTS (
+                SELECT 1 FROM tot_local_captures c WHERE c.effect_id=orchestration_v2_effect_outbox.effect_id
+                AND c.thread_id=orchestration_v2_effect_outbox.thread_id AND c.run_id=payload_json->>'runId')"#,[])?
         loop {
             let id = first(tx,"SELECT effect_id FROM tot_codex_starts LIMIT 1",[],"")?
             if id == "" { break }
@@ -88,7 +97,7 @@ fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbErro
 }
 
 fn worker_loop(executable: str, environment: str)
-    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
@@ -97,6 +106,12 @@ fn worker_loop(executable: str, environment: str)
     if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
     let owner = std.Uuid.v4()?.text()
     while !std.tasks.scope_cancelled() {
+        if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
+            if claim_next(db,owner,"checkpoint.capture",worker_now(tx)?,120000,false,true)? is .Some(capture) {
+                capture_checkpoint(db,capture)?
+                continue
+            }
+        }
         if first(tx,"SELECT 1 FROM tot_codex_starts LIMIT 1",[],"")? == "" {
             std.sys.Clock.sleep(std.time.millis(200))
             continue

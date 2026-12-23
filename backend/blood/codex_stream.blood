@@ -123,16 +123,21 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
             _ => run.clone()
         }
         let data = first(tx,"SELECT json_set(?,'$.status',?,'$.completedAt',?)",[payload,status.clone(),now.clone()],"")?
+        if status == "completed" && (kind == "node.updated" || kind == "run.updated") {
+            data = scalar(tx,"SELECT json_set(?,'$.status','waiting','$.completedAt',NULL)",data,"")?
+        }
         let _ = emit_thread(tx,cmd,kind,data,plan.instance,"codex",now)?
     }
     let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,plan.instance,"codex",now)?
-    run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=? AND thread_id=?",[plan.run.clone(),plan.thread.clone()])?
     if status != "failed" {
         let request = first(tx,"SELECT json_object('type','checkpoint.capture','runId',?1,'scopeId',?2->>'checkpointScopeId')",
             [plan.run.clone(),node],"")?
         let id = "effect:checkpoint.capture:${plan.run}"
         enqueue_effect(tx,id,"command:$id",plan.thread,request,now,now)?
+        run_sql(tx,r#"INSERT INTO tot_local_captures SELECT ?,thread_id,run_id FROM tot_codex_starts
+            WHERE run_id=? AND thread_id=?"#,[id,plan.run.clone(),plan.thread.clone()])?
     }
+    run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=? AND thread_id=?",[plan.run.clone(),plan.thread.clone()])?
 }
 
 // A provider can disconnect after a delta but before the final item. Preserve

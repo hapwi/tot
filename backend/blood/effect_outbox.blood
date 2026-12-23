@@ -1,6 +1,7 @@
 namespace tot
 
 const EFFECT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_local_captures (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_codex_starts (effect_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,run_id TEXT UNIQUE NOT NULL,attempt_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orchestration_v2_effect_outbox (
     effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
@@ -46,7 +47,10 @@ fn claim_next(db: u64, worker: str, kind: str, now: str, lease_ms: i64, skip_con
             updated_at=?2,last_error=NULL WHERE effect_id=(
               SELECT c.effect_id FROM orchestration_v2_effect_outbox c
               WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
-                AND (?6='false' OR EXISTS (SELECT 1 FROM tot_codex_starts s WHERE s.effect_id=c.effect_id
+                AND (?6='false' OR EXISTS (SELECT 1 FROM (
+                    SELECT effect_id,thread_id,run_id FROM tot_codex_starts WHERE ?4='provider-turn.start'
+                    UNION ALL SELECT effect_id,thread_id,run_id FROM tot_local_captures WHERE ?4='checkpoint.capture'
+                  ) s WHERE s.effect_id=c.effect_id
                     AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId'))
                 AND (?5='false' OR c.effect_type!='provider-runtime.continue')
                 AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox a WHERE a.thread_id=c.thread_id

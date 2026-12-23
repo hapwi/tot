@@ -1,0 +1,85 @@
+namespace tot
+
+@derive(std.Json)
+struct Capture {
+    scope: str, ordinal: i64, cwd: str, created: str, instance: str, run: str, node: str
+}
+
+priv fn capture_context(tx: Tx, job: EffectClaim) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_object('scope',s.scope_id,'ordinal',r.ordinal,'cwd',s.payload_json->>'cwd',
+        'created',s.created_at,'instance',r.provider_instance_id,'run',r.payload_json,'node',n.payload_json)
+        FROM orchestration_v2_effect_outbox e JOIN tot_local_captures l USING(effect_id,thread_id)
+        JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=l.thread_id
+        JOIN orchestration_v2_projection_nodes n ON n.node_id=r.payload_json->>'rootNodeId'
+          AND n.thread_id=r.thread_id AND n.run_id=r.run_id
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.scope_id=n.checkpoint_scope_id
+          AND s.thread_id=n.thread_id AND s.run_id=r.run_id AND s.node_id=n.node_id
+        JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
+          AND p.thread_id=r.thread_id AND p.provider_instance_id=r.provider_instance_id AND p.driver='codex'
+        WHERE e.effect_id=?1 AND e.thread_id=?2 AND e.command_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
+          AND e.status='running' AND e.effect_type='checkpoint.capture' AND e.payload_json->>'scopeId'=s.scope_id
+          AND e.payload_json->>'runId'=r.run_id AND r.ordinal>0 AND r.status IN ('waiting','interrupted','cancelled')
+          AND r.payload_json->>'checkpointId' IS NULL"#,
+        [job.id.clone(),job.thread.clone(),job.command.clone(),job.worker.clone(),"${job.attempt}"],"")?
+}
+
+priv fn checkpoint_id(scope: str, ordinal: i64) -> str {
+    "checkpoint:scope:${provider_component(scope)}:name:$ordinal"
+}
+
+fn capture_checkpoint(db: u64, job: EffectClaim)
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tx = Tx { db }
+    let raw = capture_context(tx,job)?
+    if raw == "" { fail DbError { code: 19 } }
+    let context = std.json.decode<Capture>(raw)?
+    let previous = context.ordinal - 1
+    let base = checkpoint_ref(tx,context.scope,previous)?
+    let target = checkpoint_ref(tx,context.scope,context.ordinal)?
+    let repo = CheckpointGit { cwd: context.cwd.clone(), index: "/dev/null" }
+    let baseline = has_snapshot(repo,base)
+    let result = snapshot(context.cwd,target)?
+    let files = if result == "ready" && baseline { changed_files(repo,base,target) } else { "[]" }
+    // Do not hold a SQLite writer during Git I/O. Verify ownership again
+    // before publishing both snapshots, the run outcome and the receipt.
+    transaction(db,true,|mut t: Tx| -> () {
+        if capture_context(t,job)? != raw { fail DbError { code: 19 } }
+        let now = first(t,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+        let cmd = std.json.decode<std.json.Value>(first(t,"SELECT json_object('threadId',?,'commandId',?)",
+            [job.thread.clone(),job.command.clone()],"")?)?
+        let parent = checkpoint_id(context.scope,previous)
+        let id = checkpoint_id(context.scope,context.ordinal)
+        if scalar(t,"SELECT 1 FROM orchestration_v2_projection_checkpoints WHERE checkpoint_id=? AND status='ready'",parent,"")? == "" {
+            let prior = first(t,r#"SELECT json_object('id',?1,'threadId',?2,'scopeId',?3,'runId',NULL,'nodeId',?4->>'id',
+                'parentCheckpointId',NULL,'ordinalWithinScope',CAST(?5 AS INTEGER),'appRunOrdinal',NULL,'ref',?6,
+                'status',?7,'files',json_array(),'capturedAt',?8)"#,[parent.clone(),job.thread.clone(),context.scope.clone(),
+                context.node.clone(),"$previous",base.clone(),if baseline { "ready" } else { "missing" },context.created.clone()],"")?
+            let _ = emit_thread(t,cmd,"checkpoint.captured",prior,context.instance,"codex",now)?
+        }
+        let checkpoint = first(t,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','scopeId',?3,'runId',?2->>'id',
+            'nodeId',?2->>'rootNodeId','parentCheckpointId',?4,'ordinalWithinScope',?2->>'ordinal',
+            'appRunOrdinal',?2->>'ordinal','ref',?5,'status',?6,'files',json(?7),'capturedAt',?8)"#,
+            [id.clone(),context.run.clone(),context.scope.clone(),parent,target.clone(),result.clone(),files.clone(),now.clone()],"")?
+        let _ = emit_thread(t,cmd,"checkpoint.captured",checkpoint,context.instance,"codex",now)?
+        let item_id = "turn-item:provider:codex:native-item:${provider_component("checkpoint:$id")}"
+        let item = first(t,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id','nodeId',?2->>'rootNodeId',
+            'providerThreadId',?2->>'providerThreadId','providerTurnId',?3->>'providerTurnId','nativeItemRef',NULL,
+            'parentItemId',NULL,'ordinal',(?2->>'ordinal')*100+99,'status','completed','title',NULL,'startedAt',?4,
+            'completedAt',?4,'updatedAt',?4,'type','checkpoint','checkpointId',?5,'scopeId',?6,'files',json(?7))"#,
+            [item_id,context.run.clone(),context.node.clone(),now.clone(),id.clone(),context.scope.clone(),files.clone()],"")?
+        let _ = emit_thread(t,cmd,"turn-item.updated",item,context.instance,"codex",now)?
+        let waiting = scalar(t,"SELECT ?->>'status'",context.run,"")? == "waiting"
+        let run = first(t,r#"SELECT json_set(json_remove(?1,'$.delegatedCompletion'),'$.checkpointId',?2,
+            '$.status',CASE WHEN ?1->>'status'='waiting' THEN 'completed' ELSE ?1->>'status' END,
+            '$.completedAt',coalesce(?1->>'completedAt',?3))"#,[context.run.clone(),id,now.clone()],"")?
+        let sequence = emit_thread(t,cmd,"run.updated",run,context.instance,"",now)?
+        if waiting {
+            let node = first(t,"SELECT json_set(?,'$.status','completed','$.completedAt',?)",[context.node.clone(),now.clone()],"")?
+            sequence = emit_thread(t,cmd,"node.updated",node,context.instance,"",now)?
+        }
+        let receipt = Receipt { command: job.command.clone(), kind: "thread", target: job.thread.clone(),
+            command_type: "checkpoint.capture", accepted: now.clone(), sequence, status: "accepted", error: .None }
+        if !write_receipt(t,receipt,false)? || !resolve_effect(t,job,"succeeded",now,"",0)? { fail DbError { code: 19 } }
+        run_sql(t,"DELETE FROM tot_local_captures WHERE effect_id=?",[job.id.clone()])?
+    })?
+}

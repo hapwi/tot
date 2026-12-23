@@ -107,8 +107,17 @@ test "Codex transport matches native identities and preserves interleaved notifi
                     JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)
                     JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
                     WHERE m.role='assistant' AND m.streaming=0 AND i.status='completed' AND i.ordinal=1000002
-                      AND i.payload_json->>'phase'='final_answer' AND r.status='completed'"#,[],"")? == "🩸 response!"
+                      AND i.payload_json->>'phase'='final_answer' AND r.status='waiting'"#,[],"")? == "🩸 response!"
                 assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='checkpoint.capture' AND status='pending'",[],"")? == "1"
+                let later = "2099-01-01T00:00:00.000Z"
+                let .Some(lease) = claim_next(db,"lost","checkpoint.capture",later,1000,false,true)? else { assert false; return }
+                recover_local_starts(db)?
+                let .Some(retry) = claim_next(db,"new","checkpoint.capture",later,1000,false,true)? else { assert false; return }
+                assert retry.id == lease.id && retry.attempt == lease.attempt + 1
+                assert !resolve_effect(tx,lease,"succeeded",later,"",0)?
+                capture_checkpoint(db,retry)?
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='missing'",[],"")? == "2"
+                assert claim_next(db,"new","checkpoint.capture",later,1000,false,true)?.is_none()
             }
             let stale: Option<CodexStart> = try load_codex_start(tx,job)
             assert stale.is_none()
