@@ -1259,3 +1259,80 @@ test "compiled project models bind each request across queues and replay" {
         })?
     }
 }
+
+test "compiled main models defer switches through queues and recover a lost mirror" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-main-models", |dir: str| -> () {
+            {
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let local = Tx { db: settings }
+                let _ = worker_environment(local,tx)?
+                let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+                assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+                let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+                let thread = "tot-chat:$sid"
+                let workspace = "$dir/tot-dev.execution/workspace"
+                let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
+                let applied = "SELECT value->>'$.selection.modelId' FROM settings WHERE key=?"
+                let choose = r#"{"providerId":"codex","modelId":"alternate","options":{"reasoningEffort":"high"}}"#
+                assert post_fixture(origin,"message",r#"{"id":"request-00000001","text":"model-held"}"#,"","")?.ends_with("202")
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=?",thread,"running")?
+                assert post_fixture(origin,"chat/selection",std.text.replace(choose,"high","invalid"),"","")?.ends_with("400")
+                assert post_fixture(origin,"chat/selection",std.text.replace(choice,"approval-required","full-access"),"","")?.ends_with("400")
+                assert post_fixture(origin,"chat/selection",choose,"","")?.ends_with("200")
+                let state = activity_fixture(origin,"state?native=1&messages=1","","")?
+                assert scalar(local,"SELECT ?1->>'$.selection.modelId'",state,"")? == "alternate"
+                assert scalar(local,"SELECT ?1->>'$.coordinator.selection.modelId'",state,"")? == "offline"
+                assert post_fixture(origin,"message",r#"{"id":"request-00000002","text":"/model-queued"}"#,"","")?.ends_with("202")
+                assert scalar(tx,status,"request-00000002","")? == "queued"
+                std.sys.write_text("$workspace/release-model-held","yes")?
+                wait_record(tx,status,"request-00000002","completed")?
+                wait_record(local,applied,"chat-session:$sid","alternate")?
+                assert post_fixture(origin,"chat/selection",choose,"","")?.ends_with("200")
+                assert post_fixture(origin,"message",r#"{"id":"request-00000003","text":"model-next"}"#,"","")?.ends_with("202")
+                wait_record(local,"SELECT status FROM work WHERE id=?","request-00000003","completed")?
+                run_sql(local,"CREATE TRIGGER reject_switch BEFORE UPDATE ON settings WHEN NEW.key GLOB 'chat-session:*' AND NEW.value->>'$.selection.modelId'='offline' BEGIN SELECT RAISE(ABORT,'fixture'); END",[])?
+                assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("500")
+                assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("500")
+                assert scalar(local,applied,"chat-session:$sid","")? == "alternate"
+                run_sql(local,"DROP TRIGGER reject_switch",[])?
+            }
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+            let thread = "tot-chat:$sid"
+            let workspace = "$dir/tot-dev.execution/workspace"
+            let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
+            let applied = "SELECT value->>'$.selection.modelId' FROM settings WHERE key=?"
+            let restarted = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move restarted)
+            let again = read_origin(mut restarted)?
+            let _ = activity_fixture(again,"state?native=1&messages=1","","")?
+            wait_record(local,applied,"chat-session:$sid","offline")?
+            assert post_fixture(again,"message",r#"{"id":"request-00000004","text":"model-follow"}"#,"","")?.ends_with("202")
+            wait_record(tx,status,"request-00000004","completed")?
+            replay_thread(db,thread)?
+            assert scalar(tx,"SELECT count(*) FROM orchestration_command_receipts WHERE aggregate_id=? AND command_type='thread.model-selection.set'",thread,"")? == "2"
+            assert scalar(tx,r#"SELECT group_concat(payload_json->>'$.modelSelection.model',',' ORDER BY ordinal)
+                FROM orchestration_v2_projection_runs WHERE thread_id=?"#,thread,"")? == "offline,offline,alternate,offline"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "model-held\nmodel-queued\nmodel-next\nmodel-follow\n"
+        })?
+    }
+}

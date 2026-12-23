@@ -148,7 +148,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     let selection = first(host,r#"SELECT coalesce(
         CASE WHEN ?1='null' THEN ?2->>'projectBotModel' ELSE ?1->>'selection' END,?3->>'selection','{}')"#,
         [saved,setting(host,"preferences","{}")?,send.session.clone()],"")?
-    let model = project_run_model(host,send.env,selection)?
+    let model = codex_run_model(host,send.env,selection)?
     let mode = scalar(host,"SELECT coalesce(?->>'$.selection.runtimeMode','approval-required')",send.session,"")?
     if model == "" || mode != "approval-required" {
         return denied(409,"Choose an available local Codex model with approval required.")

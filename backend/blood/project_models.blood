@@ -2,7 +2,7 @@ namespace tot
 
 // Check both when saving a preference and when accepting new work. Already
 // accepted runs keep their own selection across catalog and preference changes.
-fn project_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } fails { DbError } {
+fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } fails { DbError } {
     first(host,r#"WITH wanted AS (SELECT ?1->>'modelId' model,?1->>'$.options.reasoningEffort' effort)
         SELECT json_patch(json_object('instanceId','codex','model',model),
           CASE WHEN effort IS NULL THEN '{}' ELSE json_object('options',json_array(
@@ -33,7 +33,7 @@ fn set_project_model(host: Tx, tx: Tx, req: http.Request) -> http.Response needs
     let selection = scalar(host,"SELECT ?->'model'",raw,"")?
     if selection == "" { return denied(400,"Choose a model or Follow Tot.") }
     if selection != "null" {
-        let model = project_run_model(host,env,selection)?
+        let model = codex_run_model(host,env,selection)?
         if model == "" { return denied(400,"Choose an available model and reasoning level.") }
         selection = scalar(host,r#"SELECT json_patch(json_object('providerId','codex','modelId',?1->>'model'),
             CASE WHEN ?1->>'options' IS NULL THEN '{}' ELSE json_object('options',
@@ -60,7 +60,7 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
         let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
         setting(host,"chat-session:$id","null")?
     }
-    first(host,r#"SELECT json_set(?1,'$.instanceId',?5,'$.selection',json(?2->'selection'),
+    first(host,r#"SELECT json_set(?1,'$.instanceId',?5,'$.selection',CASE WHEN ?2!='null' THEN json(?6) END,
         '$.discovery',json_object('providers',json(?3)),
         '$.coordinator',json_object('backend',CASE WHEN ?2!='null' THEN 'tot-t3' END,
           'selection',json(?2->'selection'),'session',CASE WHEN ?2!='null' THEN json_object('id',?2->>'id',
@@ -70,7 +70,7 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
               WHERE value->>'id'=?2->>'$.selection.modelId' AND value->>'supportsAudioInput'=1)
               THEN 'true' ELSE 'false' END)),
         '$.preferences',json(?4))"#,
-        [page.clone(),session,providers,model_preferences(host)?,stored_json(host,"pairing:instanceId")?.as_str() ?? ""],"")?
+        [page.clone(),session,providers,model_preferences(host)?,stored_json(host,"pairing:instanceId")?.as_str() ?? "",setting(host,"chat-selection","null")?],"")?
 }
 
 priv fn model_preferences(host: Tx) -> str needs { SQLite } fails { DbError } {

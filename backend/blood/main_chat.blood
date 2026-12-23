@@ -13,20 +13,26 @@ fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.jso
         JOIN projection_projects p USING(project_id) JOIN tot_environment e ON e.id=o.environment_id
         WHERE o.session_id=?2 AND o.environment_id=?3 AND o.epoch=?1->>'epoch' AND o.session_id=?1->>'id'
           AND o.thread_id=?1->>'threadId' AND t.project_id=?1->>'projectId' AND o.environment_id=?1->>'environmentId'
-          AND o.selection_json=?1->'selection' AND o.selection_json=?4 AND t.provider_instance_id='codex'
+          AND o.selection_json=?1->'selection' AND (o.selection_json=?4 OR (?7->'selection'=?4
+            AND ?7->>'sessionId'=o.session_id AND ?7->>'epoch'=o.epoch AND ?7->>'threadId'=o.thread_id))
+          AND t.provider_instance_id='codex'
           AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
-          AND t.payload_json->>'$.modelSelection.model'=?4->>'modelId'
+          AND t.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
+          AND t.payload_json->>'$.modelSelection.options[0].value' IS o.selection_json->>'$.options.reasoningEffort'
           AND t.payload_json->>'worktreePath' IS NULL AND p.workspace_root=?5
           AND t.project_id='tot-chat-project:'||?3 AND t.thread_id='tot-chat:'||?2
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
           AND ?6->>'phase'='active' AND ?6->>'epoch'=o.epoch AND ?6->>'$.to.threadId'=o.thread_id"#,
-        [session,id,env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?],"")?
+        [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?],"")?
 }
 
 fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let write = req.route_id() == 35
-    transaction(execution,write,|mut tx: Tx| -> http.Response {
+    let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let changing = current != "" && marked(host,"chat-pending-selection:$current")?
+    transaction(execution,write || changing,|mut tx: Tx| -> http.Response {
+        if changing { apply_chat_model(host,tx)? }
         let session = chat_owner(host,tx)?
         if session == "" {
             // A restored host with no native chat origin can serve its saved
@@ -257,14 +263,15 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
 }
 
 // Lock the host before execution, matching the request handler.
-fn sync_main_turn(db: u64, thread: str) needs { SQLite } fails { DbError, std.json.Bad } {
+fn sync_main_turn(db: u64, thread: str) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if !thread.starts_with("tot-chat:") { return }
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(settings) }
     check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     transaction(settings,true,|mut host: Tx| -> () {
-        transaction(db,false,|mut tx: Tx| -> () {
+        transaction(db,true,|mut tx: Tx| -> () {
+            apply_chat_model(host,tx)?
             let session = chat_owner(host,tx)?
             if session != "" {
                 let record = std.json.decode<std.json.Value>(session)?

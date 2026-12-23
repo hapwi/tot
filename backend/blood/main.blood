@@ -99,6 +99,11 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                     if req.route_id() == 33 { return http.Response.json(200,std.json.decode<std.json.Value>(catalog)?) }
                     chat_selection(tx,execution,req,catalog,workspace,env)?
                 })?
+                if req.route_id() == 34 && result.status == 200 {
+                    transaction(db,true,|mut host: Tx| -> () {
+                        transaction(execution,true,|mut tx: Tx| -> () { apply_chat_model(host,tx)? })?
+                    })?
+                }
                 return result.with_header("Cache-Control","no-store")
             }
             if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 {

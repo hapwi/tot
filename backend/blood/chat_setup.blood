@@ -70,31 +70,28 @@ fn chat_selection(host: Tx, execution: u64, req: http.Request, catalog: str, wor
         return denied(409,"Sign in to the configured Codex provider first.")
     }
     let raw = std.json.encode(doc.root().to_value())
+    let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
     let selection = first(host,r#"SELECT json_object('providerId','codex','providerTitle','Codex',
-        'modelId',value->>'slug','modelTitle',value->>'name','options',json_object(),
+        'modelId',value->>'slug','modelTitle',value->>'name','options',json(coalesce(?2->'options',
+          (SELECT json_group_object(d.value->>'id',d.value->>'currentValue')
+           FROM json_each(m.value,'$.capabilities.optionDescriptors') d WHERE d.value->>'currentValue' IS NOT NULL))),
         'runtimeMode','approval-required','environmentId',?3)
-        FROM json_each(?1,'$.providers[0].models')
+        FROM json_each(?1,'$.providers[0].models') m
         WHERE ?2->>'providerId'='codex' AND ?2->>'modelId'=value->>'slug'
-          AND ?2->>'runtimeMode'='approval-required' AND coalesce(?2->'options','{}')='{}'
+          AND (?2->>'runtimeMode'='approval-required' OR (?4!='' AND json_type(?2,'$.runtimeMode') IS NULL))
           AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE key NOT IN ('providerId','modelId','runtimeMode','options'))"#,
-        [catalog.clone(),raw,env.clone()],"")?
-    if selection == "" { return denied(400,"Choose a listed Codex model with approval required and default options.") }
+        [catalog.clone(),raw,env.clone(),current.clone()],"")?
+    if selection == "" { return denied(400,"Choose a listed Codex model with approval required.") }
+    let model = codex_run_model(host,env,selection)?
+    if model == "" { return denied(400,"Choose a reasoning level offered by this model.") }
     let tx = Tx { db: execution }
     let project = "tot-chat-project:$env"
-    let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
     if current != "" {
-        let session = setting(host,"chat-session:$current","null")?
-        if stored_json(host,"coordinator-backend")?.as_str() == .Some("tot-t3") &&
-           setting(host,"chat-selection","")? == selection &&
-           first(tx,r#"SELECT 1 FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
-            WHERE o.session_id=?1 AND o.environment_id=?2 AND o.selection_json=?3 AND t.project_id=?4
-              AND t.archived_at IS NULL AND t.deleted_at IS NULL AND o.epoch=?5->>'epoch'
-              AND o.session_id=?5->>'id' AND o.thread_id=?5->>'threadId' AND o.environment_id=?5->>'environmentId'
-              AND t.project_id=?5->>'projectId' AND ?5->'selection'=?3"#,
-            [current,env.clone(),selection.clone(),project,session],"")? == "1" {
-            return http.Response.json(200,std.json.decode<std.json.Value>(selection)?)
+        // A retry can arrive before the next state read reconciles a committed switch.
+        if chat_owner(host,tx)? == "" && marked(host,"chat-pending-selection:$current")? {
+            transaction(execution,true,|mut owned: Tx| -> () { apply_chat_model(host,owned)? })?
         }
-        return denied(409,"Preserve the current conversation until a model handoff is available.")
+        return choose_chat_model(host,tx,current,selection,model)?
     }
     if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM work) OR EXISTS(
         SELECT 1 FROM settings WHERE (key IN ('coordinator-backend','chat-handoff','chat-selection',
@@ -123,9 +120,9 @@ fn chat_selection(host: Tx, execution: u64, req: http.Request, catalog: str, wor
             let key = "tot-chat-create:$epoch"
             let create = first(local,r#"SELECT json_object('type','thread.create','commandId',?1,'threadId',?2,
                 'projectId',?3,'title','Tot, your Tot Bot','createdBy','user','creationSource','web',
-                'modelSelection',json_object('instanceId','codex','model',?4->>'modelId'),'interactionMode','default',
+                'modelSelection',json(?4),'interactionMode','default',
                 'runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
-                [key.clone(),thread.clone(),project.clone(),selection.clone()],"")?
+                [key.clone(),thread.clone(),project.clone(),model.clone()],"")?
             let sequence = create_thread(local,std.json.decode<std.json.Value>(create)?,now)?
             let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.create",
                 accepted: now.clone(), sequence, status: "accepted", error: .None }
