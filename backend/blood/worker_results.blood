@@ -19,14 +19,16 @@ fn deliver_worker_results(db: u64) -> bool
             let session = std.json.decode<std.json.Value>(raw)?
             let sid = attr(session,"id")
             let thread = attr(session,"threadId")
+            if marked(host,"chat-pending-selection:$sid")? ||
+               scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:$sid","{}")?,"")? != "0" { return false }
+            let pending = schedule_review(host,tx,session)?
+            if pending=="started" { return true }
             if attr(session,"state")!="idle" || attr(session,"activeInputId")!="" || attr(session,"activeRunId")!="" ||
-               marked(host,"chat-pending-selection:$sid")? ||
-               scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:$sid","{}")?,"")? != "0" ||
                scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
                   AND (status IN ('starting','running','preparing','queued','waiting') OR
                     (status!='completed' AND ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1)))
                   LIMIT 1"#,thread,"")? != "" { return false }
-            let events = worker_events(host,tx,session)?
+            let events = worker_events(host,tx,session,pending)?
             if events == "[]" { return false }
             let id = "worker:${digest(events)}"
             let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,
@@ -55,7 +57,8 @@ fn deliver_worker_results(db: u64) -> bool
 
 // Match the local delegation, parent, owner and original chat generation.
 // Commentary and partial output cannot stand in for a worker's final answer.
-fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
     let env = attr(session,"environmentId")
     let rows = statement(tx,r#"SELECT coalesce(c.binding,d.binding),r.status,coalesce(r.completed_at,r.payload_json->>'startedAt',''),
         t.title,coalesce((SELECT substr(i.payload_json->>'text',1,8001)
@@ -69,7 +72,7 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLit
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         JOIN projection_projects p ON p.project_id=t.project_id
         LEFT JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run AND b.project_id=t.project_id
-        WHERE w.chat_thread=?1 AND w.epoch=?2 AND w.message_id IS NULL AND d.environment_id=?3
+        WHERE r.run_id NOT IN (SELECT value FROM json_each(?5)) AND w.chat_thread=?1 AND w.epoch=?2 AND w.message_id IS NULL AND d.environment_id=?3
           AND d.binding->>'parentThreadId'=d.parent_thread AND d.binding->>'parentRunId'=d.parent_run
           AND ((d.parent_thread!=?1 AND b.environment_id=?3 AND d.binding->>'originId'=b.source_id
               AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
@@ -93,7 +96,7 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLit
             AND c.binding->>'parentThreadId'=d.parent_thread AND c.binding->>'parentRunId'=d.parent_run))
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
           AND r.status IN ('completed','failed') ORDER BY r.completed_at,r.run_id"#,
-        [attr(session,"threadId"),attr(session,"epoch"),env.clone(),attr(session,"id")])?
+        [attr(session,"threadId"),attr(session,"epoch"),env.clone(),attr(session,"id"),pending.clone()])?
     defer { let _ = SQLite.finish(rows) }
     let batch = "[]"
     let count = 0u64

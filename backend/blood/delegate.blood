@@ -187,9 +187,18 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
     needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
     transaction(settings,true,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
-            if plan.thread.starts_with("tot-project-bot:") && attr(params,"tool")!="delegate_task" {
-                let _ = active_codex_run(tx,plan,started)?
-                return review_request(host,tx,plan,params)?
+            if plan.thread.starts_with("tot-project-bot:") {
+                // A resumed native thread retains its original dynamic tools.
+                // Enforce the smaller wake allowlist on every actual dispatch.
+                let tool = attr(params,"tool")
+                if scalar(tx,"SELECT 1 FROM tot_review_wakes WHERE run_id=?",plan.run,"")?=="1" &&
+                   (plan.mode!="approval-required" || (tool!="tot_project_review" && tool!="tot_project_files")) {
+                    return ""
+                }
+                if tool!="delegate_task" {
+                    let _ = active_codex_run(tx,plan,started)?
+                    return review_request(host,tx,plan,params)?
+                }
             }
             if attr(params,"tool")=="tot_terminal" {
                 let _ = active_codex_run(tx,plan,started)?

@@ -34,7 +34,7 @@ fn project_terminal_owner(host: Tx, tx: Tx, thread: str) -> bool
     run!="" && chat_access_mode(host)?=="full-access" && project_grant_matches(host,tx,thread,run,true)?
 }
 
-priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_completed: bool) -> bool
+fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_completed: bool) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
     let mode = chat_access_mode(host)?
     if !thread.starts_with("tot-project-bot:") || run=="" || mode=="" || marked(host,"stopped-run:$run")? { return false }
@@ -48,12 +48,14 @@ priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_com
     if cwd=="" { return false }
     // Grant-less deliveries predate editable project leads. They can only
     // launch under the original approval-required policy.
+    // Each resumed turn replaces the thread's root scope projection.
+    // For a completed origin, verify its immutable scope event and checkpoint.
     let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
         'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
         FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
         JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
-        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
+        LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
           AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
         LEFT JOIN tot_project_grants g ON g.thread_id=b.thread_id AND g.message_id=b.message_id
         WHERE b.thread_id=?1 AND b.run_id=?2 AND b.environment_id=?4 AND b.project_id=?7
@@ -64,7 +66,14 @@ priv fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_com
           AND t.provider_instance_id='codex' AND t.active_provider_thread_id=r.provider_thread_id
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'worktreePath' IS NULL
           AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
-          AND t.payload_json->>'$.lineage.parentThreadId' IS NULL AND s.payload_json->>'cwd'=?3
+          AND t.payload_json->>'$.lineage.parentThreadId' IS NULL
+          AND (s.payload_json->>'cwd'=?3 OR (?8='true' AND r.status='completed' AND s.scope_id IS NULL AND EXISTS(
+            SELECT 1 FROM orchestration_v2_projection_checkpoints c
+            JOIN orchestration_events e ON e.aggregate_kind='thread' AND e.stream_id=c.thread_id
+              AND e.event_type='checkpoint-scope.created' AND e.payload_json->>'id'=c.scope_id
+            WHERE c.thread_id=r.thread_id AND c.run_id=r.run_id AND c.checkpoint_id=r.payload_json->>'checkpointId'
+              AND e.payload_json->>'runId'=r.run_id AND e.payload_json->>'nodeId'=r.payload_json->>'rootNodeId'
+              AND e.payload_json->>'providerThreadId'=r.provider_thread_id AND e.payload_json->>'cwd'=?3)))
           AND (r.status IN ('starting','running','waiting') OR (?8='true' AND r.status='completed'))
           AND r.payload_json->>'userMessageId'=b.message_id
           AND m.role='user' AND m.streaming=0 AND m.payload_json->>'createdBy'='user'

@@ -6,9 +6,21 @@ namespace tot
 fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     if !valid_id(task) || plan.instance!="codex" || plan.interaction!="default" ||
-       plan.mode!=chat_access_mode(host)? || held(host,task)? ||
-       !project_turn_authorized(host,tx,plan.thread,plan.run)? ||
-       active_turn_binding(tx,plan.thread,plan.run)?=="" { return "" }
+       held(host,task)? || active_turn_binding(tx,plan.thread,plan.run)?=="" { return "" }
+    if project_turn_authorized(host,tx,plan.thread,plan.run)? {
+        if plan.mode!=chat_access_mode(host)? { return "" }
+        return review_source(host,tx,plan.thread,plan.run,plan.message,plan.binding,plan.cwd,task)?
+    }
+    let wake = review_wake_origin(host,tx,plan,task)?
+    if wake=="" { return "" }
+    let origin = std.json.decode<std.json.Value>(wake)?
+    let page = review_source(host,tx,plan.thread,attr(origin,"parent"),attr(origin,"message"),plan.binding,plan.cwd,task)?
+    if page=="" || scalar(tx,"SELECT ?->>'runId'",page,"")?!=attr(origin,"source") { return "" }
+    page
+}
+
+fn review_source(host: Tx, tx: Tx, parent: str, original: str, message: str, binding: str, cwd: str, task: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
     let session = chat_owner(host,tx)?
     if session=="" { return "" }
     let rows = statement(tx,r#"SELECT json_object('threadId',t.thread_id,'runId',r.run_id,'projectId',t.project_id,
@@ -50,7 +62,7 @@ fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
           AND r.status='completed' AND a.status='completed' AND v.status='completed'
           AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id)
           AND json_valid(q.plan) AND json_type(q.plan)='object' AND q.revision>=0"#,
-        [task.clone(),plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.binding.clone(),plan.cwd.clone(),session])?
+        [task.clone(),parent.clone(),original.clone(),message.clone(),binding.clone(),cwd.clone(),session])?
     defer { let _ = SQLite.finish(rows) }
     if !next_row(rows)? { return "" }
     let page = column(rows,0)?
@@ -69,6 +81,6 @@ fn review_target(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
        first(tx,r#"SELECT 1 FROM orchestration_v2_projection_subagents WHERE subagent_id=? AND
            (thread_id IS NOT ? OR run_id IS NOT ? OR child_thread_id IS NOT ? OR origin!='app_owned'
             OR status!='completed' OR payload_json->>'$.completionDelivery.state'='disposed')"#,
-           [task.clone(),plan.thread.clone(),plan.run.clone(),thread.clone()],"")?=="1" { return "" }
+           [task.clone(),parent.clone(),original.clone(),thread.clone()],"")?=="1" { return "" }
     page
 }

@@ -42,6 +42,13 @@ test "editable worker access follows the exact checkout, grant and current run" 
         save_setting(tx,"acting-for:env:worker:thread",binding)?
         save_run_owner(tx,"env","worker","first",binding)?
         assert worker_edit_authorized(tx,tx,"env","worker","first")?
+        // A completed provider turn temporarily waits for its own Git checkpoint.
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='waiting' WHERE run_id='run'",[])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"INSERT INTO tot_local_captures VALUES('effect:checkpoint.capture:run','tot-chat:s','run')",[])?
+        assert worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"DELETE FROM tot_local_captures",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='run'",[])?
         for change in [
             "UPDATE tot_worker_checkouts SET verified=0",
             "UPDATE tot_worker_checkouts SET identity_hash='other'",
@@ -76,6 +83,10 @@ test "editable worker access follows the exact checkout, grant and current run" 
         save_run_owner(tx,"env","worker","first",child)?
         run_sql(tx,"UPDATE tot_worker_checkouts SET parent_run='lead'",[])?
         run_sql(tx,"UPDATE tot_delegations SET parent_thread='tot-project-bot:p',parent_run='lead',binding=?",[child])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='auto-accept-edits' WHERE thread_id='tot-project-bot:p'",[])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"INSERT INTO tot_project_grants VALUES('tot-project-bot:p','input','auto-accept-edits','s','epoch')",[])?
         assert worker_edit_authorized(tx,tx,"env","worker","first")?
         run_sql(tx,"DELETE FROM settings WHERE key='project-bot-thread:tot-project-bot:p'",[])?
         assert !worker_edit_authorized(tx,tx,"env","worker","first")?

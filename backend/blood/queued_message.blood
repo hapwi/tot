@@ -11,6 +11,8 @@ fn queue_message(db: u64, cmd: std.json.Value, target: QueueTarget, now: str) ->
 
 fn queue_message_tx(tx: Tx, cmd: std.json.Value, target: QueueTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    // Review wakes use the reserved internal delivery path, never a caller queue.
+    if (try cmd.get("delegatedCompletion")).is_ok() { fail DbError { code: 20 } }
     let id = attr(cmd,"threadId")
     let key = attr(cmd,"commandId")
     let message = attr(cmd,"messageId")

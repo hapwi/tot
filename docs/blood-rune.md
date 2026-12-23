@@ -124,7 +124,11 @@ The previous Blood host could accept or block a result but could not send a corr
 
 The fixture also removed the host ownership record and restored the prior inspection state in a disposable store to simulate a missing host commit. Retrying restored the accepted records without a fourth run. In a separate scenario a stop during provider resume prevented the correction from reaching the worker. The compiled host passed five offline Codex scenarios across read-only and editable workers. The editable worker changed a tracked file over three turns in one isolated checkout. Reading the four ready checkpoint refs by thread and run reproduced the baseline and all three versions. The primary file stayed unchanged and the worker index stayed unstaged. Revocation before the first correction preserved the initial edit.
 
-Automatic project lead wake after a later completion, integration and settlement gates, and reads at a Git revision remain open. Main chat continues to receive worker notifications. Existing provider sessions may lack the new tools until their next thread creation.
+With the previous build, a worker finishing after its project lead produced zero follow-up turns, zero review receipts and one main-chat report. Three additional offline scenarios cover delayed completion. With the new build, a read-only result resumed the same lead once, recorded one acceptance and sent one report. An editable worker completed three successive runs, each followed by one read-only review on the same lead thread. The three delivery generations matched the three worker run IDs and produced one final main-chat report. A stopped lead produced zero additional runs during the one-second observation after completion.
+
+The host checks the original human input, current grant and exact worker ownership again before resuming the lead. Only review and file reads are available on these turns. A correction reuses the worker’s existing permission and checkout. A lead waiting for its own Git capture retains the worker grant. Other waiting states do not.
+
+The host dispatches one structured task per review. Multi-task batching, retry after a failed provider start, integration and settlement gates, and reads at a Git revision remain open. A finished review turn without a decision falls back to main-chat reporting. Existing provider sessions may lack the new tools until their next thread creation.
 
 ### Main chat access
 

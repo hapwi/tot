@@ -29,7 +29,7 @@ test "delegated resume reports only the latest exact continuation to the origina
         let source = "one"
         save_run_owner(tx,"env","child",source,binding)?
         for next in ["two","three"] {
-            assert worker_events(tx,tx,chat)? == "[]"
+            assert worker_events(tx,tx,chat,"[]")? == "[]"
             save_setting(tx,"stopped-run:$source","true")?
             let target = WorkerTarget { env: "env", project: "p", thread: "child", run: source.clone(), latest: next.clone() }
             let result = scalar(tx,"SELECT json_object('threadId','child','runId',?1,'messageId',?1)",next,"")?
@@ -43,13 +43,13 @@ test "delegated resume reports only the latest exact continuation to the origina
             save_run_owner(tx,"env","child",next,binding)?
             source = next.clone()
         }
-        let events = worker_events(tx,tx,chat)?
+        let events = worker_events(tx,tx,chat,"[]")?
         assert scalar(tx,"SELECT json_array_length(?)",events,"")? == "1"
         assert scalar(tx,"SELECT ?->>'$[0].runId'",events,"")? == "three"
         run_sql(tx,"UPDATE tot_worker_results SET epoch='other'",[])?
-        assert worker_events(tx,tx,chat)? == "[]"
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
         run_sql(tx,"UPDATE tot_worker_results SET epoch='epoch'",[])?
         save_setting(tx,"acting-for:env:child:run:three","{}")?
-        assert worker_events(tx,tx,chat)? == "[]"
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
     }
 }

@@ -77,7 +77,14 @@ priv fn checked_codex_mode(host: Tx, db: u64, claim: EffectClaim, plan: CodexSta
             fail CodexError { reason: "Chat start changed." }
         }
         let mode = if plan.thread.starts_with("tot-project-bot:") {
-            project_launch_mode(host,tx,plan)?
+            // The original grant authorizes the review, but must never be
+            // used as its provider policy. A stale wake cannot fall through.
+            if scalar(tx,"SELECT 1 FROM tot_review_wakes WHERE run_id=?",plan.run,"")?=="1" {
+                if plan.mode!="approval-required" || plan.native=="" || !review_wake_authorized(host,tx,plan)? {
+                    fail CodexError { reason: "Project review access changed." }
+                }
+                "approval-required"
+            } else { project_launch_mode(host,tx,plan)? }
         } else { main_launch_mode(host,tx,plan)? }
         if mode=="" { fail CodexError { reason: "Chat delivery or access changed." } }
         mode

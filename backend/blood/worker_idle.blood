@@ -3,6 +3,13 @@ namespace tot
 // Inspect all runs inside the deletion transaction. The latest run alone
 // cannot account for held messages or provider effects still being delivered.
 fn worker_delete_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let busy = worker_turn_block(tx,thread)?
+    if busy!="" { return busy }
+    worker_child_block(tx,thread)?
+}
+
+// A lead may review one finished task while siblings are still running.
+fn worker_turn_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
     let block = scalar(tx,r#"WITH runs AS (
         SELECT status,payload_json FROM orchestration_v2_projection_runs WHERE thread_id=?1
     ) SELECT CASE
@@ -37,6 +44,10 @@ fn worker_delete_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbEr
         scalar(tx,"SELECT 1 FROM $requests WHERE thread_id=? AND status='pending' LIMIT 1",thread,"")? != "") {
         return "This worker has a pending decision. Resolve it before deleting."
     }
+    ""
+}
+
+priv fn worker_child_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
     let children = "orchestration_v2_projection_subagents"
     if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads t
         JOIN orchestration_v2_projection_runs r USING(thread_id)

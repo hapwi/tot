@@ -51,7 +51,7 @@ if start["method"] == "model/list":
     if not frame:
         sys.exit(0)
     start = json.loads(frame)
-resume = (main_chat or (Path(".git").is_dir() and not Path("delegate").exists()) or Path("resume-worker").exists()) and Path("deliveries").exists()
+resume = (main_chat or (Path(".git").is_dir() and not Path("delegate").exists()) or Path("resume-worker").exists() or Path("review-assignment").exists()) and Path("deliveries").exists()
 assert start["method"] == ("thread/resume" if resume else "thread/start")
 if main_chat:
     assert "You are Tot" in start["params"]["developerInstructions"]
@@ -106,7 +106,15 @@ else:
     scenario = "image-check" if inputs == [image] else inputs[0]["text"]
 tools = [tool["name"] for tool in start["params"].get("dynamicTools", [])]
 project_access = False
-if Path("project-chat").exists() and (not Path("delegate").exists() or "delegate_task" in tools):
+if Path("review-assignment").exists():
+    assert resume and scenario.startswith("Worker handoff"), scenario
+    assert "dynamicTools" not in start["params"]
+    assert start["params"]["sandbox"] == "read-only" and turn["params"]["sandboxPolicy"] == {"type": "readOnly"}
+    worker = json.loads(Path("review-assignment").read_text())
+    for expected in (worker["taskId"], worker["threadId"], "finished", "tot_project_review", "inspect"):
+        assert expected in scenario, (expected, scenario)
+    scenario = "review-wake"
+elif Path("project-chat").exists() and (not Path("delegate").exists() or "delegate_task" in tools):
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
     project_access = scenario.startswith("access-") or (scenario == "review-project" and Path("editable-review").exists())
@@ -189,7 +197,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-worker", "review-revision-one", "review-revision-two", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"decision-stop", "decision-restart", "conflict", "overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-wake", "review-worker", "review-revision-one", "review-revision-two", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(access or scenario, file=log)
 if scenario == "lost-ack":
@@ -202,6 +210,8 @@ if scenario == "delayed":
         assert time.monotonic() < deadline
         time.sleep(0.02)
 turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else (access or scenario)
+if scenario == "review-wake":
+    turn_id += "-" + str(len(worker.get("runs", [worker["runId"]])))
 send(id=turn["id"], result={"turn": {"id": turn_id}})
 params = {"threadId": "fixture-thread", "turnId": turn_id}
 
@@ -346,6 +356,31 @@ if scenario == "decisions":
     assert json.loads(sys.stdin.readline()) == {"id": "once", "result": {"decision": "accept"}}
     send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": "once"})
     send(id="abandoned", method="item/tool/requestUserInput", params={**question, "itemId": "q2"})
+if scenario in {"review-project", "review-wake"}:
+    def review_call(number, tool, arguments, success=True):
+        send(method="item/tool/call", id=number, params={
+            **params, "tool": tool, "callId": f"review-{number}", "arguments": arguments})
+        frame = json.loads(sys.stdin.readline())
+        assert frame["id"] == number, frame
+        result = frame["result"]
+        if success is not None:
+            assert result["success"] is success, frame
+        if result["success"]:
+            return json.loads(result["contentItems"][0]["text"])
+
+if scenario == "review-project":
+    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files"]
+    plan = {"goal": "Verify the project source", "context": "Offline fixture",
+            "criteria": ["The primary file contains the expected marker."],
+            "risk": "A different checkout might look similar.", "inspect": "Read evidence.txt",
+            "proof": "direct", "effort": "medium"}
+    args = {"clientRequestId": "inspect-source", "isolation": "worktree", "title": "Inspect source",
+            "task": "review-worker", "outcome": plan}
+    if project_access:
+        args["readOnly"] = False
+    worker = review_call(1, "delegate_task", args)
+    assert worker["status"] == "accepted" and worker["taskId"]
+
 if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-receipt").exists()):
     def main_tool(number, tool, arguments, success=False):
         call = {**params, "tool": tool, "callId": f"call-{number}", "arguments": arguments}
@@ -395,46 +430,30 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
     else:
         main_tool(8, launch, json.loads(Path("direct-receipt").read_text()))
         main_tool(9, "tot_projects", {})
-elif scenario == "review-project":
-    assert tools == ["delegate_task", "tot_project_review", "tot_terminal", "tot_project_files"]
-
-    def review_call(number, tool, arguments, success=True):
-        send(method="item/tool/call", id=number, params={
-            **params, "tool": tool, "callId": f"review-{number}", "arguments": arguments})
-        frame = json.loads(sys.stdin.readline())
-        assert frame["id"] == number, frame
-        result = frame["result"]
-        if success is not None:
-            assert result["success"] is success, frame
-        if result["success"]:
-            return json.loads(result["contentItems"][0]["text"])
-
-    plan = {"goal": "Verify the project source", "context": "Offline fixture",
-            "criteria": ["The primary file contains the expected marker."],
-            "risk": "A different checkout might look similar.", "inspect": "Read evidence.txt",
-            "proof": "direct", "effort": "medium"}
-    args = {"clientRequestId": "inspect-source", "isolation": "worktree", "title": "Inspect source",
-            "task": "review-worker", "outcome": plan}
-    if project_access:
-        args["readOnly"] = False
-    worker = review_call(1, "delegate_task", args)
-    assert worker["status"] == "accepted" and worker["taskId"]
+elif scenario == "review-project" and Path("async-review").exists():
+    Path("review-assignment").write_text(json.dumps(worker))
+elif scenario in {"review-project", "review-wake"}:
     review = "tot_project_review"
     read = {"action": "read", "path": "evidence.txt"}
     inspect = {"action": "inspect", "taskId": worker["taskId"]}
     accept = {**inspect, "action": "accept", "runId": worker["runId"],
               "evidenceIds": ["latest-read"], "findings": ["The primary file has the expected marker."]}
-    review_call(2, "tot_project_files", read, False)
-    review_call(3, review, accept, False)
-    Path("early-rejected").touch()
-    deadline = time.monotonic() + 10
-    while not Path("allow-inspect").exists():
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    if scenario == "review-project":
+        review_call(2, "tot_project_files", read, False)
+        review_call(3, review, accept, False)
+        Path("early-rejected").touch()
+        deadline = time.monotonic() + 10
+        while not Path("allow-inspect").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+    else:
+        review_call(2, "delegate_task", {"clientRequestId": "unauthorized", "title": "Extra work",
+                                         "task": "review-worker", "outcome": "quick", "isolation": "worktree"}, False)
     corrections = ["review-revision-one", "review-revision-two"] if Path("resume-worker").exists() else []
-    runs = [worker["runId"]]
+    runs = worker.get("runs", [worker["runId"]])
+    finished_review = True
     attempt = 100
-    for revision in range(len(corrections) + 1):
+    for revision in range(len(runs) - 1, len(corrections) + 1):
         deadline = time.monotonic() + 10
         while True:
             attempt += 1
@@ -463,21 +482,25 @@ elif scenario == "review-project":
         changed = review_call(number + 6, review, revise)
         assert all(changed[k] == worker[k] for k in ("taskId", "threadId")), changed
         assert changed["runId"] and changed["runId"] not in runs, changed
-        if revision == 0:
+        if revision == 0 and scenario == "review-project":
             Path("revision-accepted").touch()
             while not Path("retry-revision").exists():
                 assert time.monotonic() < deadline
                 time.sleep(0.02)
         assert review_call(number + 7, review, revise) == changed
-        if revision == 0:
+        if revision == 0 and scenario == "review-project":
             Path("revision-retried").touch()
         review_call(number + 8, review, {**revise, "reason": "different correction"}, False)
         runs.append(changed["runId"])
+        if scenario == "review-wake":
+            Path("review-assignment").write_text(json.dumps({**worker, "runs": runs}))
+            finished_review = False
+            break
         if Path("revoke-revision").exists():
             break
     if Path("revoke-revision").exists():
         Path("lead-finished").touch()
-    else:
+    elif finished_review:
         decision = review_call(41, review, accept)
         assert decision == {"action": "accept", "taskId": worker["taskId"], "runId": runs[-1]}, decision
         assert review_call(42, review, accept) == decision
@@ -531,6 +554,11 @@ elif scenario in {"review-worker", "review-revision-one", "review-revision-two"}
     if scenario == "review-worker":
         assert not resume and tools == ["tot_terminal"]
         Path("isolated-active").touch()
+        if Path("async-review").exists():
+            deadline = time.monotonic() + 12
+            while not Path("release-isolated").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
     else:
         assert resume and not tools and Path("isolated-active").exists()
     previous = {"review-worker": "baseline", "review-revision-one": "review-worker",
@@ -599,7 +627,10 @@ elif Path(".git").is_file():
             send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": rpc})
     Path("isolated-active").touch()
     deadline = time.monotonic() + 12
-    while scenario != "review-worker" and not Path("release-isolated").exists():
+    if Path("async-review").exists():
+        assert scenario == "review-worker" and start["params"]["sandbox"] == "read-only"
+        assert turn["params"]["sandboxPolicy"] == {"type": "readOnly"}
+    while (scenario != "review-worker" or Path("async-review").exists()) and not Path("release-isolated").exists():
         assert time.monotonic() < deadline
         time.sleep(0.02)
 elif Path("delegate").exists():
@@ -675,7 +706,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-worker", "review-revision-one", "review-revision-two", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"overlap", "worker-report", "decision-optional", "decisions", "direct-launch", "delegate", "review-project", "review-wake", "review-worker", "review-revision-one", "review-revision-two", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

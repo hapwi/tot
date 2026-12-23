@@ -7,7 +7,7 @@ fn revision_command(tx: Tx, env: str, task: str, source: str) -> str needs { SQL
     scalar(tx,"SELECT substr(?,1,40)",digest(raw),"")?
 }
 
-priv fn revision_key(tx: Tx, env: str, parent: str, worker: str, task: str) -> str needs { SQLite } fails { DbError } {
+fn revision_key(tx: Tx, env: str, parent: str, worker: str, task: str) -> str needs { SQLite } fails { DbError } {
     let path = first(tx,"SELECT json_array(?,?,?,?)",[env.clone(),parent.clone(),worker.clone(),task.clone()],"")?
     "outcome-review:$path"
 }
@@ -55,7 +55,13 @@ fn revision_retry(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> s
     let task = attr(args,"taskId")
     let source = attr(args,"runId")
     let env = connected_environment(host)?
-    if !project_turn_authorized(host,tx,plan.thread,plan.run)? || held(host,task)? ||
+    let parent = plan.run.clone()
+    if !project_turn_authorized(host,tx,plan.thread,plan.run)? {
+        let wake = review_wake_origin(host,tx,plan,task)?
+        if wake=="" || scalar(tx,"SELECT ?->>'source'",wake,"")?!=source { return "" }
+        parent=scalar(tx,"SELECT ?->>'parent'",wake,"")?
+    }
+    if held(host,task)? ||
        marked(host,"stopped-run:$source")? { return "" }
     let rows = statement(tx,r#"SELECT l.accepted_json,c.binding,d.binding,v.decision
         FROM tot_review_revisions v JOIN tot_review_tasks q USING(task_id)
@@ -64,13 +70,13 @@ fn revision_retry(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> s
         JOIN tot_codex_resumes l ON l.run_id=v.run_id AND l.source_run_id=v.source_run
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         WHERE v.task_id=?1 AND v.source_run=?2 AND v.decision->>'reason'=?3 AND v.decision->>'action'='revise'
-          AND v.decision->>'leadRun'=?4 AND d.parent_run=?4 AND d.parent_thread=?5
+          AND v.decision->>'leadRun'=?4 AND d.parent_run=?8 AND d.parent_thread=?5
           AND d.environment_id=?6 AND l.environment_id=?6 AND l.thread_id=t.thread_id AND l.command_id=?7
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND l.accepted_json->>'taskId'=?1
           AND l.accepted_json->>'runId'=v.run_id AND l.accepted_json->>'threadId'=d.thread_id
           AND c.binding=json_set(d.binding,'$.runId',v.run_id,'$.dispatch',?7,'$.boundAt',c.binding->>'boundAt')"#,
         [task.clone(),source.clone(),attr(args,"reason"),plan.run.clone(),plan.thread.clone(),env.clone(),
-            revision_command(tx,env,task,source)?])?
+            revision_command(tx,env,task,source)?,parent])?
     defer { let _ = SQLite.finish(rows) }
     if !next_row(rows)? { return "" }
     let result = column(rows,0)?

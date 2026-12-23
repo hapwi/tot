@@ -11,11 +11,13 @@ fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) ->
 
 fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    if (try cmd.get("notification")).is_ok() { fail DbError { code: 20 } }
+    if (try cmd.get("notification")).is_ok() || (try cmd.get("delegatedCompletion")).is_ok() {
+        fail DbError { code: 20 }
+    }
     start_native_turn(tx,cmd,adapter,now)?
 }
 
-// Internal notifications are dispatched only by the verified result queue.
+// Internal result deliveries enter here after the owning thread is idle.
 fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let thread = attr(cmd,"threadId")
@@ -25,6 +27,13 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
     if attr(cmd,"type") != "message.dispatch" || attr(mode,"type") != "start_immediately" ||
        thread == "" || key == "" || message == "" || !provider_slug(adapter.driver) || !provider_slug(adapter.instance) {
         fail DbError { code: 20 }
+    }
+    // Bind the entire wake to its reserved delivery even on receipt replay.
+    if (try cmd.get("delegatedCompletion")) is .Ok(completion) {
+        if !(completion is .Object { .. }) || !thread.starts_with("tot-project-bot:") ||
+           adapter.driver!="codex" || adapter.instance!="codex" || attr(cmd,"createdBy")!="agent" ||
+           attr(cmd,"creationSource")!="server" || (try cmd.get("notification")).is_ok() ||
+           !review_wake_command(tx,cmd)? { fail DbError { code: 20 } }
     }
     if read_receipt(tx,key)? is .Some(old) {
         if old.kind != "thread" || old.target != thread || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
@@ -53,7 +62,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
                 [thread.clone(),message.clone()],"")? != std.json.encode(selection)) { fail DbError { code: 20 } }
     }
     for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
-        "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds","delegatedCompletion"] {
+        "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds"] {
         if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
     }
     let active = attr(snapshot,"activeProviderThreadId")

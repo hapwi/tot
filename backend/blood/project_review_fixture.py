@@ -11,7 +11,66 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 
-def check(origin, root, corrections, revoke, editable):
+def delayed_review(project, host, db, original, stopped, deadline):
+    lead, provider = db.execute("""
+        SELECT thread_id, provider_thread_id FROM orchestration_v2_projection_runs WHERE run_id=?
+    """, (original,)).fetchone()
+    worker = json.loads((project / "review-assignment").read_text())
+    checkout = project.parent / ("project-tot-" + worker["threadId"])
+    while not (checkout / "isolated-active").exists():
+        assert time.monotonic() < deadline, "Worker never reached its completion gate"
+        time.sleep(0.04)
+    assert not host.execute("SELECT 1 FROM settings WHERE key GLOB 'outcome-review:*'").fetchone()
+    if stopped:
+        with host:
+            host.execute("INSERT INTO settings(key,value) VALUES(?,'true')", ("stopped-run:" + original,))
+    (checkout / "release-isolated").touch()
+    while True:
+        status, = db.execute("SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",
+                             (worker["runId"],)).fetchone()
+        if status == "completed":
+            break
+        assert time.monotonic() < deadline and status in ("running", "waiting"), status
+        time.sleep(0.04)
+    count = 3 if (project / "resume-worker").exists() else 1
+    quiet_until = time.monotonic() + 1
+    while True:
+        runs = db.execute("""
+            SELECT run_id, status, provider_thread_id FROM orchestration_v2_projection_runs
+            WHERE thread_id=? ORDER BY ordinal
+        """, (lead,)).fetchall()
+        if stopped:
+            assert runs == [(original, "completed", provider)], runs
+            if time.monotonic() >= quiet_until:
+                assert (project / "deliveries").read_text().splitlines() == ["review-project"]
+                assert not host.execute("SELECT 1 FROM settings WHERE key GLOB 'outcome-review:*'").fetchone()
+                return None
+        elif len(runs) == count + 1 and runs[-1][1] == "completed":
+            assert runs[0][0] == original and provider and all(r[1:] == ("completed", provider) for r in runs)
+            assert (project / "deliveries").read_text().splitlines() == ["review-project"] + ["review-wake"] * count
+            expected = json.loads((project / "review-accepted").read_text())["runs"]
+            rows = db.execute("""
+                SELECT w.run_id,source_run,generation,m.payload_json->'delegatedCompletion'
+                FROM tot_review_wakes w JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+                WHERE w.thread_id=? AND w.parent_run=? AND w.task_id=? ORDER BY generation
+            """, (lead, original, worker["taskId"])).fetchall()
+            assert len(rows) == count
+            for n, (run, source, generation, delivery) in enumerate(rows, 1):
+                assert (run, source, generation) == (runs[n][0], expected[n - 1], n)
+                assert json.loads(delivery) == {"parentRunId": original, "generation": n, "taskIds": [worker["taskId"]]}
+            return runs[-1][0]
+        else:
+            assert len(runs) <= count + 1 and runs[-1][1] not in ("failed", "cancelled", "interrupted"), runs
+            assert not db.execute("""
+                SELECT 1 FROM tot_chat_delivery WHERE message_id GLOB 'worker:*'
+                AND (SELECT count(*) FROM orchestration_v2_projection_runs
+                    WHERE thread_id=? AND run_id!=? AND status='completed') < ?
+            """, (lead, original, count)).fetchone()
+        assert time.monotonic() < deadline, runs
+        time.sleep(0.04)
+
+
+def check(origin, root, corrections, revoke, editable, delayed, stopped):
     client = build_opener(ProxyHandler({}))
 
     def call(path, body=None):
@@ -37,9 +96,12 @@ def check(origin, root, corrections, revoke, editable):
     (project / "marker").write_text("baseline")
     (project / "project-chat").touch()
     (project / "delegate").touch()
+    if delayed:
+        (project / "async-review").touch()
     if corrections:
         (project / "resume-worker").touch()
-        (project / "revision-barrier").touch()
+        if not delayed:
+            (project / "revision-barrier").touch()
         if revoke:
             (project / "revoke-revision").touch()
     if editable:
@@ -95,11 +157,17 @@ def check(origin, root, corrections, revoke, editable):
                 JOIN orchestration_v2_projection_runs r USING(thread_id,run_id) WHERE b.source_id=?
             """, (source,)).fetchone()
             if row and row[0] in ("completed", "failed", "cancelled", "interrupted"):
-                if not corrections or released:
+                if delayed or not corrections or released:
                     break
             assert time.monotonic() < deadline, (row, checked_early)
             time.sleep(0.04)
-        assert checked_early and row[0] == "completed", row
+        assert (delayed or checked_early) and row[0] == "completed", row
+        reviewer = row[1]
+        if delayed:
+            reviewer = delayed_review(project, host, db, row[1], stopped, deadline)
+            if stopped:
+                print("Stopped lead stayed idle after worker completion")
+                return
         if revoke:
             while db.execute("SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?", [run_id]).fetchone() != ("failed",):
                 assert time.monotonic() < deadline, "Revoked correction did not fail"
@@ -115,7 +183,7 @@ def check(origin, root, corrections, revoke, editable):
         (raw,), = host.execute(receipts).fetchall()
         assert "primary-only-marker" not in raw
         receipt = json.loads(raw)
-        assert receipt["action"] == "accept" and receipt["leadRun"] == row[1]
+        assert receipt["action"] == "accept" and receipt["leadRun"] == reviewer
         assert receipt["runId"] == decision["runId"]
         assert receipt["findings"] == ["The primary file has the expected marker."]
         evidence, = receipt["evidenceIds"]
@@ -172,10 +240,10 @@ def check(origin, root, corrections, revoke, editable):
             """, (worker,)).fetchall()
             assert [run for run, _ in refs] == [None, *decision["runs"]]
             assert [git("show", ref + ":marker") for _, ref in refs] == ["baseline", *expected], refs
-    print(f"Direct review passed with {revision} corrections (editable={editable})")
+    print(f"Direct review passed with {revision} corrections (editable={editable}, delayed={delayed})")
 
 
-def run(corrections, revoke=False, editable=False):
+def run(corrections, revoke=False, editable=False, delayed=False, stopped=False):
     with tempfile.TemporaryDirectory(prefix="tot-project-review-") as directory:
         child = subprocess.Popen([Path(sys.argv[1]).resolve()], cwd=directory, text=True, stdout=subprocess.PIPE,
                                  env={"PATH": "/usr/bin:/bin", "HOME": directory,
@@ -183,7 +251,7 @@ def run(corrections, revoke=False, editable=False):
         try:
             url = child.stdout.readline().strip()
             assert url.startswith("http://127.0.0.1:")
-            check(url, Path(directory), corrections, revoke, editable)
+            check(url, Path(directory), corrections, revoke, editable, delayed, stopped)
         finally:
             child.terminate()
             child.wait(timeout=5)
@@ -195,3 +263,6 @@ if __name__ == "__main__":
     run(True, revoke=True)
     run(True, editable=True)
     run(True, revoke=True, editable=True)
+    run(False, delayed=True)
+    run(False, delayed=True, stopped=True)
+    run(True, editable=True, delayed=True)

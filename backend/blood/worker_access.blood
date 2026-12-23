@@ -48,7 +48,10 @@ fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> 
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'settledAt' IS NULL
           AND t.payload_json->>'settledOverride' IS NOT 'settled'
           AND lead.runtime_mode=?5->>'$.selection.runtimeMode' AND lead.interaction_mode='default'
-          AND lead.archived_at IS NULL AND lead.deleted_at IS NULL AND pr.status IN ('running','completed')
+          AND lead.archived_at IS NULL AND lead.deleted_at IS NULL AND (pr.status IN ('running','completed')
+            OR (pr.status='waiting' AND EXISTS(SELECT 1 FROM tot_local_captures capture
+              WHERE capture.thread_id=pr.thread_id AND capture.run_id=pr.run_id
+                AND capture.effect_id='effect:checkpoint.capture:'||pr.run_id)))
           AND d.binding->>'runtimeMode'=t.runtime_mode AND d.binding->>'projectId'=t.project_id
           AND d.binding->>'threadId'=d.thread_id AND d.binding->>'environmentId'=d.environment_id
           AND d.binding->>'runId'=d.run_id AND d.binding->>'messageId'=base.payload_json->>'userMessageId'

@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS tot_review_tasks (
     task_id TEXT PRIMARY KEY, worker_run TEXT UNIQUE NOT NULL REFERENCES tot_delegations(run_id),
     plan TEXT NOT NULL, revision INTEGER NOT NULL, prompt TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tot_review_wakes (
+    task_id TEXT NOT NULL REFERENCES tot_review_tasks(task_id), source_run TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL, parent_run TEXT NOT NULL REFERENCES tot_project_chat(run_id),
+    generation INTEGER NOT NULL, message_id TEXT UNIQUE NOT NULL, command TEXT UNIQUE NOT NULL,
+    payload TEXT NOT NULL, run_id TEXT UNIQUE, UNIQUE(parent_run,generation)
+);
 -- Capture the destination at acceptance. Never infer it from a later session.
 CREATE TABLE IF NOT EXISTS tot_worker_results (
     worker_run TEXT PRIMARY KEY REFERENCES tot_delegations(run_id),
