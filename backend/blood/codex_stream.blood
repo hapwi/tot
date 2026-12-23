@@ -99,9 +99,9 @@ priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: 
     let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
     run_sql(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-        SELECT ?1,?2,coalesce(max(ordinal),?3->>'ordinal'*1000000)+1 FROM orchestration_v2_turn_item_positions
-        WHERE thread_id=?1 AND ordinal BETWEEN (?3->>'ordinal')*1000000 AND (?3->>'ordinal')*1000000+999999
-        ON CONFLICT(thread_id,turn_item_id) DO NOTHING"#,[plan.thread.clone(),item_id.clone(),run.clone()])?
+        SELECT ?1,?2,max(ordinal)+1 FROM orchestration_v2_turn_item_positions
+        WHERE thread_id=?1 HAVING max(ordinal)%1000000<999999
+        ON CONFLICT(thread_id,turn_item_id) DO NOTHING"#,[plan.thread.clone(),item_id.clone()])?
     let record = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id',
         'rootNodeId',?2->>'rootNodeId','parentNodeId',?2->>'rootNodeId','kind','assistant_message','status',?3,
         'countsForRun',json('false'),'providerThreadId',?2->>'providerThreadId','providerTurnId',?4,

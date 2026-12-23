@@ -41,8 +41,8 @@ fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) ->
         let latest = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
             ORDER BY CASE WHEN status IN ('preparing','starting','running','waiting') THEN 0
               WHEN status!='queued' AND payload_json->>'promotedToRunId' IS NULL
-                AND NOT (status='cancelled' AND coalesce(payload_json->>'queueHeld',0)=1) THEN 1 ELSE 2 END,
-              ordinal DESC LIMIT 1"#,thread,"")?
+                AND NOT (status='cancelled' AND payload_json->>'startedAt' IS NULL) THEN 1 ELSE 2 END,
+              completed_at DESC,ordinal DESC LIMIT 1"#,thread,"")?
         let selected = if cancel || requested == "" { latest.clone() } else { requested.clone() }
         if raw == "" || selected == "" { return denied(403,"Choose a worker in this Tot project.") }
         let record = std.json.decode<std.json.Value>(raw)?

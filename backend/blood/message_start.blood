@@ -42,8 +42,8 @@ fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) ->
             bind_first_turn(tx,cmd,adapter,active,now)?
         } else {
             if adapter.driver != "codex" { fail DbError { code: 19 } }
-            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY ordinal DESC LIMIT 1",thread,"")?
-            let next = resumed_binding(tx,thread,prior,active,adapter.instance,cwd,now)?
+            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
+            let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,"completed","")?
             if next == "" { fail DbError { code: 19 } }
             let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
             active.clone()
@@ -70,15 +70,10 @@ fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { 
 
 // Continuations require a settled predecessor on the same workspace and
 // native binding. A stale provider reference must never start a new session.
-fn resumed_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str) -> str
-    needs { SQLite } fails { DbError } {
-    continuation_binding(tx,thread,prior,active,instance,cwd,now,"completed")?
-}
-
-fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str, status: str) -> str
+fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str, status: str, queued: str) -> str
     needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',
-          (SELECT coalesce(min(ordinal) FILTER (WHERE status='queued'),max(ordinal)+1)
+          (SELECT CASE WHEN ?8='' THEN max(ordinal)+1 ELSE max(ordinal) FILTER (WHERE run_id=?8 AND status='queued') END
            FROM orchestration_v2_projection_runs WHERE thread_id=?1),'$.updatedAt',?6)
         FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_provider_threads p
           ON p.thread_id=t.thread_id AND p.provider_thread_id=t.active_provider_thread_id
@@ -96,7 +91,7 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
           AND p.payload_json->>'$.nativeThreadRef.driver'='codex' AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
           AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
           AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'"#,
-        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone()],"")?
+        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone(),queued.clone()],"")?
 }
 
 fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: str, now: str) -> str
@@ -130,12 +125,15 @@ fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: 
     let key = attr(cmd,"commandId")
     let thread = attr(cmd,"threadId")
     let item = "turn-item:message:${provider_component(attr(cmd,"messageId"))}"
+    // A manual continuation can overtake queued runs. Reserve the next
+    // transcript block in execution order while retaining cancelled gaps.
     let position = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-        SELECT ?1,?2,coalesce(max(i.ordinal),r.ordinal*1000000)+1
+        SELECT ?1,?2,max(coalesce(max(i.ordinal)/1000000,0)+1,
+          r.ordinal-(SELECT count(*) FROM orchestration_v2_projection_runs q
+            WHERE q.thread_id=r.thread_id AND q.status='queued' AND q.ordinal<r.ordinal))*1000000+1
         FROM orchestration_v2_projection_runs r LEFT JOIN orchestration_v2_turn_item_positions i
-          ON i.thread_id=r.thread_id AND i.ordinal BETWEEN r.ordinal*1000000 AND r.ordinal*1000000+999999
-        WHERE r.thread_id=?1 AND r.run_id=?3 GROUP BY r.ordinal
-        HAVING coalesce(max(i.ordinal),0)<r.ordinal*1000000+999999 RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
+          ON i.thread_id=r.thread_id
+        WHERE r.thread_id=?1 AND r.run_id=?3 GROUP BY r.ordinal RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
     if position == "" { fail DbError { code: 19 } }
     let turn = first(tx,r#"SELECT json_set(json_remove(?1,'$.role','$.streaming','$.createdAt'),
         '$.id',?2,'$.messageId',?1->>'id','$.providerThreadId',?3,'$.providerTurnId',NULL,'$.nativeItemRef',NULL,

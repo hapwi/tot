@@ -6,10 +6,12 @@ struct Capture {
 }
 
 priv fn capture_context(tx: Tx, job: EffectClaim) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT json_object('scope',s.scope_id,'ordinal',r.ordinal,'cwd',s.payload_json->>'cwd',
+    first(tx,r#"SELECT json_object('scope',s.scope_id,'ordinal',i.ordinal/1000000,'cwd',s.payload_json->>'cwd',
         'created',s.created_at,'instance',r.provider_instance_id,'run',r.payload_json,'node',n.payload_json)
         FROM orchestration_v2_effect_outbox e JOIN tot_local_captures l USING(effect_id,thread_id)
         JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=l.thread_id
+        JOIN orchestration_v2_projection_turn_items i ON i.run_id=r.run_id AND i.thread_id=r.thread_id
+          AND i.type='user_message' AND i.payload_json->>'messageId'=r.payload_json->>'userMessageId'
         JOIN orchestration_v2_projection_nodes n ON n.node_id=r.payload_json->>'rootNodeId'
           AND n.thread_id=r.thread_id AND n.run_id=r.run_id
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.scope_id=n.checkpoint_scope_id
@@ -49,7 +51,7 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
             [job.thread.clone(),job.command.clone()],"")?)?
         let parent = checkpoint_id(context.scope,previous)
         let id = checkpoint_id(context.scope,context.ordinal)
-        if scalar(t,"SELECT 1 FROM orchestration_v2_projection_checkpoints WHERE checkpoint_id=? AND status='ready'",parent,"")? == "" {
+        if scalar(t,"SELECT 1 FROM orchestration_v2_projection_checkpoints WHERE checkpoint_id=? AND (status='ready' OR run_id IS NOT NULL)",parent,"")? == "" {
             let prior = first(t,r#"SELECT json_object('id',?1,'threadId',?2,'scopeId',?3,'runId',NULL,'nodeId',?4->>'id',
                 'parentCheckpointId',NULL,'ordinalWithinScope',CAST(?5 AS INTEGER),'appRunOrdinal',NULL,'ref',?6,
                 'status',?7,'files',json_array(),'capturedAt',?8)"#,[parent.clone(),job.thread.clone(),context.scope.clone(),
@@ -57,9 +59,9 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
             let _ = emit_thread(t,cmd,"checkpoint.captured",prior,context.instance,"codex",now)?
         }
         let checkpoint = first(t,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','scopeId',?3,'runId',?2->>'id',
-            'nodeId',?2->>'rootNodeId','parentCheckpointId',?4,'ordinalWithinScope',?2->>'ordinal',
+            'nodeId',?2->>'rootNodeId','parentCheckpointId',?4,'ordinalWithinScope',CAST(?9 AS INTEGER),
             'appRunOrdinal',?2->>'ordinal','ref',?5,'status',?6,'files',json(?7),'capturedAt',?8)"#,
-            [id.clone(),context.run.clone(),context.scope.clone(),parent,target.clone(),result.clone(),files.clone(),now.clone()],"")?
+            [id.clone(),context.run.clone(),context.scope.clone(),parent,target.clone(),result.clone(),files.clone(),now.clone(),"${context.ordinal}"],"")?
         let _ = emit_thread(t,cmd,"checkpoint.captured",checkpoint,context.instance,"codex",now)?
         let item_id = "turn-item:provider:codex:native-item:${provider_component("checkpoint:$id")}"
         let item = first(t,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id','nodeId',?2->>'rootNodeId',

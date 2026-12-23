@@ -111,7 +111,9 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status='interrupted' AND i.type='run_interrupt_request'
           AND i.node_id=r.payload_json->>'rootNodeId' AND r.payload_json->>'checkpointId' IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs q WHERE q.thread_id=t.thread_id
-            AND q.status IN ('queued','preparing','starting','running','waiting'))"#,[thread.clone(),source.clone()],"")?
+            AND (q.status IN ('preparing','starting','running','waiting') OR
+              (q.status='queued' AND NOT EXISTS (SELECT 1 FROM tot_codex_queue l
+                WHERE l.thread_id=q.thread_id AND l.run_id=q.run_id AND q.payload_json->>'queueHeld'=1))))"#,[thread.clone(),source.clone()],"")?
     if cwd == "" { return denied(409,"Wait for the paused checkpoint and resolve queued work before resuming.") }
     if !is_folder(cwd) { return denied(409,"The project checkout is unavailable.") }
     if checkout_busy(tx,target,cwd)? {
@@ -121,7 +123,7 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
     }
     let instance = attr(record,"providerInstanceId")
     let binding = attr(record,"activeProviderThreadId")
-    let next = continuation_binding(tx,thread,source,binding,instance,cwd,now,"interrupted")?
+    let next = continuation_binding(tx,thread,source,binding,instance,cwd,now,"interrupted","")?
     if next == "" { return denied(409,"The provider or checkout changed since the pause.") }
     let raw = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
         'text','Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope.',
@@ -129,6 +131,16 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
         'dispatchMode',json_object('type','start_immediately'),'attachments',json_array())"#,
         [thread.clone(),command.clone(),source.clone()],"")?
     let cmd = std.json.decode<std.json.Value>(raw)?
+    // Release only holds owned by this pause, atomically with the continuation.
+    loop {
+        let queued = first(tx,r#"SELECT json_remove(payload_json,'$.queueHeld','$.restartQueueHold')
+            FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued'
+              AND payload_json->>'queueHeld'=1 AND run_id IN
+                (SELECT value FROM json_each(?2,'$.pausedQueueRunIds') WHERE type='text')
+            ORDER BY ordinal LIMIT 1"#,[thread.clone(),std.json.encode(stop)],"")?
+        if queued == "" { break }
+        let _ = emit_thread(tx,cmd,"run.updated",queued,instance,"",now)?
+    }
     let _ = emit_thread(tx,cmd,"provider-thread.updated",next,instance,"codex",now)?
     let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
     let sequence = append_message(tx,cmd,instance,binding,false,scope,cwd,now)?

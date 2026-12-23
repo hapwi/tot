@@ -22,7 +22,7 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str)
     let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",
         [plan.thread.clone(),plan.run.clone()],"")?
     if scope == "" { fail DbError { code: 19 } }
-    let ordinal = std.text.parse_i64(scalar(tx,"SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id=?",plan.run,"")?) ?? 0i64
+    let ordinal = std.text.parse_i64(scalar(tx,"SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message'",plan.run,"")?) ?? 0i64
     if ordinal < 1 { fail DbError { code: 19 } }
     let _ = snapshot(plan.cwd,checkpoint_ref(tx,scope,ordinal-1)?)?
     if scalar(tx,"SELECT 1 FROM tot_codex_starts WHERE effect_id=?",claim.id,"")? == "" { return }

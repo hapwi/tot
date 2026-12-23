@@ -19,10 +19,10 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
         AND a.attempt_id=q.payload_json->>'activeAttemptId' AND a.status='pending'
     JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=q.run_id
         AND m.message_id=l.message_id AND m.message_id=q.payload_json->>'userMessageId' AND m.node_id=n.node_id
-    WHERE q.ordinal>(?2->>'ordinal')
-        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs gap
-            WHERE gap.thread_id=t.thread_id AND gap.ordinal>(?2->>'ordinal') AND gap.ordinal<q.ordinal
-              AND (gap.status!='cancelled' OR gap.payload_json->>'startedAt' IS NOT NULL))
+    WHERE ?2->>'id'=(SELECT x.run_id FROM orchestration_v2_projection_runs x
+            WHERE x.thread_id=t.thread_id AND x.status!='queued'
+              AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
+            ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
         AND q.provider_thread_id=?2->>'providerThreadId'
         AND q.provider_thread_id=t.active_provider_thread_id AND a.provider_thread_id=q.provider_thread_id
         AND q.provider_instance_id=t.provider_instance_id AND q.payload_json->'modelSelection'=t.payload_json->'modelSelection'
@@ -42,7 +42,7 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
     let run = attr(record,"id")
     let binding = attr(record,"providerThreadId")
     let before = scalar(tx,"SELECT ?->>'id'",prior.run,"")?
-    let provider = resumed_binding(tx,thread,before,binding,prior.instance,prior.cwd,now)?
+    let provider = continuation_binding(tx,thread,before,binding,prior.instance,prior.cwd,now,"completed",run)?
     if provider == "" { return }
     let key = "command:system:start-queued:$run"
     let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('commandId',?,'threadId',?,'messageId',?)",
