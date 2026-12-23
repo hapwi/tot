@@ -717,8 +717,25 @@ fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value)
         if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
             ('action','workId','version','items','gate','evidence','offset') LIMIT 1"#,args_raw,"")? != "" { return "" }
         let request = main_tool_request(host,tx,plan)?
-        if request=="" { return "" }
-        return order_request(host,plan.message,request,args)?
+        let mutating = scalar(host,"SELECT coalesce(json_type(?,'$.items'),'')",args_raw,"")? != "" ||
+            scalar(host,"SELECT coalesce(json_type(?,'$.gate'),'')",args_raw,"")? != ""
+        if request != "" { return order_request(host,plan.message,request,args)? }
+        if mutating { return "" }
+        let raw_session = chat_owner(host,tx)?
+        if raw_session == "" { return "" }
+        let session = std.json.decode<std.json.Value>(raw_session)?
+        let thread = attr(session,"threadId")
+        let epoch = attr(session,"epoch")
+        if plan.thread != thread || attr(session,"activeInputId") != plan.message ||
+           attr(session,"activeRunId") != plan.run { return "" }
+        let bg_ok = first(tx,r#"SELECT 1 FROM tot_chat_delivery d
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=?3 AND r.status='running'
+              AND (EXISTS(SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id AND bg.chat_thread=?1 AND bg.epoch=?4)
+                OR EXISTS(SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id AND w.chat_thread=?1 AND w.epoch=?4))"#,
+            [thread,plan.run.clone(),plan.message.clone(),epoch],"")? == "1"
+        if !bg_ok { return "" }
+        return order_request(host,plan.message,"read-only-control",args)?
     }
     if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
         ('action','workId','revision','reason','evidence','offset') LIMIT 1"#,args_raw,"")? != "" { return "" }

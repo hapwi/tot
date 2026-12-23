@@ -56,8 +56,8 @@ priv fn main_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
           AND i.value->>'id'=?4 AND i.value->>'workId'=?4 AND i.value->>'messageId'=?4
           AND i.value->>'commandId'='tot-chat:'||?4 AND i.value->>'kind'=?6
           AND i.value->>'phase'='accepted' AND i.value->>'delivery'='start'
-          AND ((?6='tool-result' AND k.value->>'$' IN ('provider-control','request-control') AND w.request='')
-            OR (?6='user' AND coalesce(k.value->>'$','') NOT IN ('provider-control','request-control') AND w.request=?5->>'text'
+          AND ((?6='tool-result' AND k.value->>'$' IN ('provider-control','request-control','followthrough-control') AND w.request='')
+            OR (?6='user' AND coalesce(k.value->>'$','') NOT IN ('provider-control','request-control','followthrough-control') AND w.request=?5->>'text'
               AND EXISTS (SELECT 1 FROM messages m WHERE m.id=w.id AND m.work_id=w.id
                 AND m.project_id=w.project_id AND m.role='user' AND m.text=w.request)))"#,
         [session,plan.thread.clone(),plan.run.clone(),plan.message.clone(),body,

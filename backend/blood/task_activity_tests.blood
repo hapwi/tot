@@ -1,0 +1,339 @@
+namespace tot
+
+priv fn ta_setup(host: Tx, tx: Tx) -> std.json.Value needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let session = bg_test_setup(host, tx)?
+    let sid = attr(session, "id")
+    let epoch = attr(session, "epoch")
+    let env = attr(session, "environmentId")
+    let thread = attr(session, "threadId")
+    let now = "2026-12-23T08:00:00.000Z"
+    run_sql(host, r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+        VALUES('source','__workspace__','tot-t3:'||?1,'Reconcile task and thread status','','running',?2,'run-1','source',?3,?3)"#,
+        [sid.clone(), thread.clone(), now.clone()])?
+    save_setting(host, "work-source:source", first(host,
+        r#"SELECT json_object('backend','tot-t3','sessionId',?1,'epoch',?2,'environmentId',?3,'threadId',?4,'runId','run-1')"#,
+        [sid.clone(), epoch.clone(), env.clone(), thread.clone()], "")?)?
+    save_setting(host, "provider-input:source", first(host,
+        r#"SELECT json_object('id','source','workId','source','sessionId',?1,'kind','user','phase','accepted','runId','run-1','createdAt',?2)"#,
+        [sid.clone(), now], "")?)?
+    save_setting(host, "chat-session:$sid", first(host,
+        r#"SELECT json_set(?1,'$.state','running','$.activeRunId','run-1','$.activeInputId','source')"#,
+        [std.json.encode(session)], "")?)?
+    save_setting(host, "ordered-work", r#"{"version":1,"items":[
+        {"id":"reconcile","title":"Reconcile","request":"Reconcile statuses","finishCriteria":"Verified","gate":"continue","completion":"outcome","workId":null,"revision":1,"delivery":null},
+        {"id":"release","title":"Release","request":"Ship release","finishCriteria":"Shipped","gate":"continue","completion":"outcome","workId":null,"revision":1,"delivery":null},
+        {"id":"held","title":"Held","request":"Deferred work","finishCriteria":"Done","gate":"deferred","completion":"outcome","workId":null,"revision":1,"delivery":null}
+    ]}"#)?
+    std.json.decode<std.json.Value>(setting(host, "chat-session:$sid", "{}")?)?
+}
+
+test "task activity enforces revision evidence, idempotency, direct completion and stale/stop invalidation" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let _ = ta_setup(host, tx)?
+
+        // Explicit read supplies current revision and statusRevision without mutating state.
+        let read0 = update_task_activity(host, "source", "run-1",
+            std.json.decode<std.json.Value>(r#"{"taskId":"ordered:reconcile","action":"read"}"#)?)?
+        assert scalar(host, "SELECT ?->>'revision'", read0, "")? == "0"
+        assert scalar(host, "SELECT ?->>'statusRevision'", read0, "")? == "0"
+        assert scalar(host, "SELECT coalesce(?->>'activity','')", read0, "")? == ""
+
+        // Missing or wrong revision rejected; foreign evidence rejected.
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"working","requestId":"w1","evidence":"Reconcile task","reason":"Checking"}"#)?)? == ""
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"working","requestId":"w1","revision":2,"evidence":"Reconcile task","reason":"Checking"}"#)?)? == ""
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"working","requestId":"w1","revision":0,"evidence":"not in request","reason":"Checking"}"#)?)? == ""
+
+        // Valid working receipt is idempotent on exact retry and rejects conflicting content.
+        let work_args = std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"working","requestId":"w1","revision":0,"evidence":"Reconcile task and thread status","reason":"Inspecting threads"}"#)?
+        let r1 = update_task_activity(host, "source", "run-1", work_args)?
+        assert scalar(host, "SELECT ?->>'state'", r1, "")? == "working"
+        assert scalar(host, "SELECT ?->>'revision'", r1, "")? == "1"
+        assert task_activity(host, "ordered:reconcile")? == r1
+        assert update_task_activity(host, "source", "run-1", work_args)? == r1
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"working","requestId":"w1","revision":0,"evidence":"Reconcile task and thread status","reason":"Changed reason"}"#)?)? == ""
+
+        // Stale session, stop, or gate change immediately invalidates live task_activity.
+        save_setting(host, "stop:source", "true")?
+        assert task_activity(host, "ordered:reconcile")? == ""
+        save_setting(host, "stop:source", "null")?
+        assert task_activity(host, "ordered:reconcile")? == r1
+        save_setting(host, "stopped-run:run-1", "true")?
+        assert task_activity(host, "ordered:reconcile")? == ""
+        save_setting(host, "stopped-run:run-1", "null")?
+        assert task_activity(host, "ordered:reconcile")? == r1
+        let orig_input = setting(host, "provider-input:source", "{}")?
+        save_setting(host, "provider-input:source", scalar(host, "SELECT json_set(?,'$.phase','terminal')", orig_input, "")?)?
+        assert task_activity(host, "ordered:reconcile")? == ""
+        save_setting(host, "provider-input:source", orig_input)?
+        assert task_activity(host, "ordered:reconcile")? == r1
+
+        // Direct ordered task completion records exact [id, revision] targetBasis.
+        let done_rec = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"done","requestId":"d1","revision":1,"evidence":"Reconcile task","reason":"Confirmed statuses"}"#)?)?
+        assert scalar(host, "SELECT ?->>'state'", done_rec, "")? == "done"
+        assert scalar(host, "SELECT ?->>'targetBasis'", done_rec, "")? == digest(r#"["reconcile",1]"#)
+        assert direct_task_done(host, "ordered:reconcile")?
+        assert task_activity(host, "ordered:reconcile")? == ""
+        // Completed direct scope cannot return to working.
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"working","requestId":"w2","revision":2,"evidence":"Reconcile task","reason":"Again"}"#)?)? == ""
+        // Renaming finished direct work keeps its done receipt!
+        let renamed = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"rename","requestId":"ren1","revision":2,"title":"Reconciled statuses","evidence":"Reconcile task","reason":"Clarify title"}"#)?)?
+        assert renamed != ""
+        assert direct_task_done(host, "ordered:reconcile")?
+        assert scalar(host, "SELECT value->>'title' FROM settings WHERE key=?", "task-title:ordered:reconcile", "")? == "Reconciled statuses"
+
+        // Bumping the ordered item revision invalidates direct_task_done!
+        let plan = setting(host, "ordered-work", "{}")?
+        save_setting(host, "ordered-work", scalar(host, "SELECT json_set(?,'$.items[0].revision',2)", plan, "")?)?
+        assert !direct_task_done(host, "ordered:reconcile")?
+        save_setting(host, "ordered-work", plan)?
+        assert direct_task_done(host, "ordered:reconcile")?
+
+        // Held and shipment items cannot be marked done directly.
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:held","action":"done","requestId":"dh1","revision":0,"evidence":"Reconcile task","reason":"Try held"}"#)?)? == ""
+        save_setting(host, "ordered-work", scalar(host, "SELECT json_set(?,'$.items[1].completion','shipment')", plan, "")?)?
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:release","action":"done","requestId":"ds1","revision":0,"evidence":"Reconcile task","reason":"Try ship"}"#)?)? == ""
+
+        // Control turns can never mutate task activity.
+        save_setting(host, "work-kind:source", std.json.encode("followthrough-control"))?
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:release","action":"working","requestId":"ctrl1","revision":0,"evidence":"Reconcile task","reason":"From control"}"#)?)? == ""
+    }
+}
+
+test "task activity supports resume, bounded amend, worker actors, steering acceptance and host acceptance" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = ta_setup(host, tx)?
+        let sid = attr(session, "id")
+        let env = attr(session, "environmentId")
+        let thread = attr(session, "threadId")
+        let now = "2026-12-23T08:00:00.000Z"
+
+        save_setting(host, "discovery", r#"{"environmentId":"env","projects":[{"id":"tot","title":"Tot"}]}"#)?
+        run_sql(host, r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+            VALUES('readme','tot','tot-t3:'||?1,'Improve README','','blocked',?2,'old-run','readme',?3,?3),
+                  ('earlier','__workspace__','tot-t3:'||?1,'please close this task','','running',?2,'run-1','earlier',?3,?3)"#,
+            [sid.clone(), thread.clone(), now.clone()])?
+        save_setting(host, "work-source:earlier", setting(host, "work-source:source", "{}")?)?
+        save_setting(host, "provider-input:earlier", first(host,
+            r#"SELECT json_object('id','earlier','workId','earlier','sessionId',?1,'kind','user','phase','accepted','runId','run-1','createdAt',?2)"#,
+            [sid.clone(), now.clone()], "")?)?
+        save_setting(host, "task-identity:readme", r#"{"title":"Improve README"}"#)?
+        save_setting(host, "workers:readme", r#"[{"environmentId":"env","projectId":"tot","threadId":"w-old","runId":"r-old","status":"completed"}]"#)?
+        let plan = setting(host, "ordered-work", "{}")?
+        save_setting(host, "ordered-work", scalar(host, "SELECT json_set(?,'$.items[2].workId','readme')", plan, "")?)?
+
+        // Bounded amend keeps parent deferred, marks task-change current, and lifts hold only for source.
+        assert held(host, "readme")?
+        let amend_rec = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"amend","requestId":"am1","revision":0,"evidence":"Reconcile task","reason":"Logo fix only","changeScope":"Replace logo in README"}"#)?)?
+        assert scalar(host, "SELECT ?->>'state'", amend_rec, "")? == "working"
+        assert task_change_current(host, "source", "readme")? != ""
+        assert task_activity(host, "readme")? == amend_rec
+        assert held(host, "readme")?
+        assert !held(host, "source")?
+        assert scalar(host, "SELECT ?->>'$.items[2].gate'", setting(host, "ordered-work", "{}")?, "")? == "deferred"
+
+        // Idle clears task-change when no workers were spawned on source.
+        let idle_rec = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"idle","requestId":"am2","revision":1,"evidence":"Reconcile task","reason":"Done with change"}"#)?)?
+        assert scalar(host, "SELECT ?->>'state'", idle_rec, "")? == "idle"
+        assert task_change_current(host, "source", "readme")? == ""
+        assert task_activity(host, "readme")? == ""
+
+        // Resume requires explicit resume wording; refuses stopped gate.
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"resume","requestId":"res-bad","revision":2,"evidence":"Reconcile task","reason":"Try without resume word"}"#)?)? == ""
+        run_sql(host, "UPDATE work SET request='Resume the README task' WHERE id='source'", [])?
+        save_setting(host, "stop:readme", "true")?
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"resume","requestId":"res-stop","revision":2,"evidence":"Resume the README task","reason":"Try while stopped"}"#)?)? == ""
+        save_setting(host, "stop:readme", "null")?
+        let res_rec = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"resume","requestId":"res-ok","revision":2,"evidence":"Resume the README task","reason":"User resumed"}"#)?)?
+        assert scalar(host, "SELECT ?->>'state'", res_rec, "")? == "idle"
+        assert scalar(host, "SELECT ?->>'$.items[2].gate'", setting(host, "ordered-work", "{}")?, "")? == "continue"
+        assert attr(stored_json(host, "task-resumption:readme")?, "sourceWorkId") == "source"
+
+        // Live worker actor requires verified continuation and matching authorized project.
+        run_sql(host, r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+            VALUES('rep','tot','tot-t3:'||?1,'Run worker','','waiting_for_workers',?2,'r-rep','rep',?3,?3)"#,
+            [sid.clone(), thread, now])?
+        save_setting(host, "workers:rep", r#"[{"environmentId":"env","projectId":"tot","threadId":"w-live","runId":"r2","previousRunId":"r1","status":"running"}]"#)?
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"working","requestId":"act-unver","revision":3,"workerThreadId":"w-live","evidence":"Resume the README task","reason":"Unverified continuation"}"#)?)? == ""
+        save_setting(host, "workers:rep", r#"[{"environmentId":"env","projectId":"tot","threadId":"w-live","runId":"r2","previousRunId":"r1","continuations":[{"from":"r1","to":"r2"}],"status":"running"}]"#)?
+        let act_rec = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"readme","action":"working","requestId":"act-ok","revision":3,"workerThreadId":"w-live","evidence":"Resume the README task","reason":"Worker advancing"}"#)?)?
+        assert scalar(host, "SELECT ?->>'$.actor.threadId'", act_rec, "")? == "w-live"
+        // Survives idle main session; ends when worker stops or completes.
+        save_setting(host, "chat-session:$sid", scalar(host, "SELECT json_set(?,'$.state','idle')", setting(host, "chat-session:$sid", "{}")?, "")?)?
+        assert task_activity(host, "readme")? == act_rec
+        save_setting(host, "stop:rep", "true")?
+        assert task_activity(host, "readme")? == ""
+        save_setting(host, "stop:rep", "null")?
+        save_setting(host, "workers:rep", r#"[{"environmentId":"env","projectId":"tot","threadId":"w-live","runId":"r2","status":"completed"}]"#)?
+        assert task_activity(host, "readme")? == ""
+
+        // Steering acceptance keeps earlier sibling user source and derives stable requestId.
+        let acc = update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"accept","revision":0,"evidence":"please close this task","reason":"User closed it"}"#)?)?
+        assert scalar(host, "SELECT ?->>'sourceWorkId'", acc, "")? == "earlier"
+        assert task_accepted(host, "ordered:reconcile")?
+        assert update_task_activity(host, "source", "run-1", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:reconcile","action":"accept","revision":0,"evidence":"please close this task","reason":"User closed it"}"#)?)? == acc
+
+        // Host acceptance works without manufacturing a chat turn.
+        let host_acc = accept_task_from_host(host, std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:release","action":"accept","requestId":"host-1","evidence":"close from ui","reason":"Owner accepted"}"#)?)?
+        assert scalar(host, "SELECT ?->>'status'", host_acc, "")? == "accepted"
+        assert task_accepted(host, "ordered:release")?
+        assert accept_task_from_host(host, std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:release","action":"accept","requestId":"host-1","evidence":"close from ui","reason":"Owner accepted"}"#)?)? == host_acc
+        assert accept_task_from_host(host, std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:release","action":"reopen","requestId":"host-2","evidence":"reopen from ui","reason":"Owner reopened"}"#)?)? != ""
+        assert !task_accepted(host, "ordered:release")?
+        assert env == "env"
+    }
+}
+
+test "ordered continuation checks stale plan, stop_ordered_work, user cursor and binds launched work" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host, tx)?
+        let _ = bg_complete_user_turn(host, tx, session, "origin-0001", "Finish direct then continue next", "completed", false)?
+
+        let plan_args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"Finish direct then continue next","items":[
+            {"id":"first","title":"Direct check","request":"Check config","finishCriteria":"Read","gate":"continue","completion":"outcome"},
+            {"id":"second","title":"Run worker","request":"Launch worker","finishCriteria":"Tested","gate":"continue","completion":"outcome"}]}"#)?
+        assert order_request(host, "origin-0001", "Finish direct then continue next", plan_args)? != ""
+
+        // Mark item 1 done via update_task_activity -> ordered follow-through advances directly to item 2!
+        let done_rec = update_task_activity(host, "origin-0001", "run-origin-0001", std.json.decode<std.json.Value>(
+            r#"{"taskId":"ordered:first","action":"done","requestId":"done-1","revision":0,"evidence":"Finish direct","reason":"Config checked"}"#)?)?
+        assert scalar(host, "SELECT ?->>'state'", done_rec, "")? == "done"
+        assert direct_task_done(host, "ordered:first")?
+
+        let current = std.json.decode<std.json.Value>(chat_owner(host, tx)?)?
+        let cand = ordered_candidate(host, tx, current)?
+        assert scalar(host, "SELECT ?->>'$.event.itemId'", cand, "")? == "second"
+        assert scalar(host, "SELECT ?->>'$.event.action'", cand, "")? == "continue"
+        assert deliver_ordered_work(host, tx, current, worker_now(tx)?)?
+
+        let ctrl_id = scalar(host, "SELECT ?->>'$.items[1].delivery.controlWorkId'", setting(host, "ordered-work", "{}")?, "")?
+        assert ctrl_id.starts_with("ordered-")
+        assert setting(host, "work-kind:$ctrl_id", "")? == r#""followthrough-control""#
+        assert assert_ordered_continuation(host, ctrl_id)?
+
+        // A newer user message invalidates continuation via userCursor!
+        run_sql(host, "INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('newer-user','__workspace__','c','Interrupt','' ,'running','2099-01-01T00:00:00.000Z','2099-01-01T00:00:00.000Z')", [])?
+        assert !assert_ordered_continuation(host, ctrl_id)?
+        run_sql(host, "DELETE FROM work WHERE id='newer-user'", [])?
+        assert assert_ordered_continuation(host, ctrl_id)?
+
+        // Binding continuation records workId on item 2 without losing version/revision.
+        bind_ordered_continuation(host, ctrl_id, ctrl_id)?
+        assert scalar(host, "SELECT ?->>'$.items[1].workId'", setting(host, "ordered-work", "{}")?, "")? == ctrl_id
+
+        // Stopping ordered work durably moves item 2 to stopped and revokes continuation!
+        stop_ordered_work(host, ctrl_id)?
+        assert scalar(host, "SELECT ?->>'$.items[1].gate'", setting(host, "ordered-work", "{}")?, "")? == "stopped"
+        assert scalar(host, "SELECT ?->>'version'", setting(host, "ordered-work", "{}")?, "")? == "2"
+        assert !assert_ordered_continuation(host, ctrl_id)?
+    }
+}
+
+priv fn ta_host(dir: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let executable = std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?
+    let fixture = std.sys.Fs.resolve("task_activity_fixture.py")?
+    let cmd = std.sys.command(executable)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_BLOOD_CODEX=$fixture","TOT_BLOOD_PORT=0"])
+    cmd
+}
+
+test "compiled host connects tot_task_activity direct completion to ordered follow-through continuation and stop gates" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-ta-compiled", |dir: str| -> () {
+            let root = "$dir/project"
+            std.sys.Fs.create_dir_mode(root, 448u32)?
+            let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
+            std.sys.write_text("$root/README.md", "baseline")?
+            let _ = fixture_git(root, ["add", "."])?
+            let _ = fixture_git(root, ["-c", "user.name=Tot", "-c", "user.email=tot@localhost", "commit", "-qm", "base"])?
+            let host = std.sys.spawn_io(ta_host(dir)?, std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let registration = scalar(tx, "SELECT json_object('title','Order Project','workspaceRoot',?)", root, "")?
+            assert post_fixture(origin, "projects/add", registration, "", "")?.ends_with("200")
+            assert post_fixture(origin, "chat/selection", r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#, "", "")?.ends_with("200")
+            let workspace = "$dir/tot-dev.execution/workspace"
+
+            // Step 1: User submits ordered request; peer saves 2 tasks, completes item 1 via tot_task_activity(done).
+            // Once reply finishes, ordered follow-through fires for item 2 (continue) and launches one project worker!
+            assert post_fixture(origin, "message", r#"{"id":"ta-order-0000001","text":"Check config then run worker"}"#, "", "")?.ends_with("202")
+            wait_record(local, "SELECT value->>'state' FROM settings WHERE key=?", "task-activity:ordered:step-1", "done")?
+            wait_record(tx, "SELECT count(*) FROM tot_background_deliveries WHERE message_id GLOB ?", "ordered-*", "1")?
+            wait_record(tx, "SELECT count(*) FROM tot_delegations WHERE environment_id=?", worker_environment(local, tx)?, "1")?
+            // Wait for the launched worker to finish and deliver its result!
+            wait_record(tx, "SELECT count(*) FROM tot_background_deliveries WHERE kind=?", "provider-control", "1")?
+            wait_record(local, "SELECT count(*) FROM work WHERE id GLOB ? AND status='completed'", "worker:*", "1")?
+            let plan = setting(local, "ordered-work", "{}")?
+            let bound_id = scalar(local, "SELECT coalesce(?->>'$.items[1].workId','')", plan, "")?
+            assert bound_id.starts_with("ordered-")
+            assert setting(local, "work-kind:$bound_id", "")? == r#""followthrough-control""#
+            assert scalar(local,"SELECT ?->>'$[0].status'",setting(local,"workers:$bound_id","[]")?,"")?=="completed"
+
+            // Step 2: User submits a check-gated task; follow-through fires with action=ask and MUST refuse worker launch!
+            assert post_fixture(origin, "message", r#"{"id":"ta-check-0000002","text":"Ask before running third step"}"#, "", "")?.ends_with("202")
+            wait_record(tx, "SELECT count(*) FROM tot_background_deliveries WHERE message_id GLOB ?", "ordered-*", "2")?
+            wait_record(local, "SELECT count(*) FROM work WHERE id GLOB ? AND status='completed'", "ordered-*", "2")?
+            // Still exactly 1 delegated worker total — check-gated turn refused launch!
+            assert first(tx, "SELECT count(*) FROM tot_delegations", [], "")? == "1"
+            let deliveries = std.sys.Fs.read_text("$workspace/deliveries")?
+            assert deliveries == "user-order\nordered-continue\nworker-notification\nuser-check\nordered-ask\n"
+        })?
+    }
+}

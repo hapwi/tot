@@ -92,6 +92,8 @@ priv fn flight_task(host: Tx, id: str, rows: str, pending: str) -> str needs { S
         ORDER BY coalesce(s.value->>'deliveredAt',s.value->>'preparedAt','') DESC LIMIT 1"#,rows,"null")?
     let summary = flight_report_reason(scalar(host,"SELECT coalesce(?->>'text','')",report,"")?)
     let active = scalar(host,"SELECT 1 FROM json_each(?) WHERE value->>'status' IN ('preparing','queued','starting','running','waiting') LIMIT 1",workers,"")? == "1"
+    let direct_act = task_activity(host,id)? != ""
+    let change_act = task_change_activity(host,id)? != ""
     let resume = setting(host,"task-resume-authorization:$id",setting(host,"task-budget-wait:$id","null")?)?
     let evidence = first(host,r#"WITH
         members AS (SELECT value row,value->>'id' work FROM json_each(?2)),
@@ -137,11 +139,11 @@ priv fn flight_task(host: Tx, id: str, rows: str, pending: str) -> str needs { S
           'override',json((SELECT value FROM settings s WHERE key='task-status:'||?1 AND value->>'state' IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM members WHERE row->>'request'!='' AND row->>'created_at'>s.value->>'recordedAt')))
         )"#,[id.clone(),rows.clone(),workers,pending.clone(),resume,goal.clone(),assessments,retained,report.clone(),WORKSPACE],"")?
-    flight_state(host,id,evidence,active,goal,identity,review,report,summary)?
+    flight_state(host,id,evidence,active,direct_act,change_act,goal,identity,review,report,summary)?
 }
 
-priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, goal: str, identity: str, review: str,
-    report: str, summary: str) -> str needs { SQLite } fails { DbError } {
+priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, direct_act: bool, change_act: bool,
+    goal: str, identity: str, review: str, report: str, summary: str) -> str needs { SQLite } fails { DbError } {
     first(host,r#"WITH facts AS (
         SELECT ?2->'owner' owner,?2->'part' part,?2->'hold' hold,?2->'budget' budget,?2->'override' change,
           coalesce(?2->>'$.part.reason',?2->>'$.part.blocker',?2->>'evidence') blocker,
@@ -151,8 +153,9 @@ priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, goal: str, 
             WHERE s.key='discovery' AND p.value->>'id'=?2->>'projectId') project
     ), observed AS (
         SELECT *,CASE WHEN ?2->>'question' THEN 'needs-input'
-            WHEN ?2->>'stopped' OR ?2->>'hold' IS NOT NULL THEN 'held'
+            WHEN ?2->>'stopped' OR ?2->>'hold' IS NOT NULL THEN CASE WHEN ?10='true' AND ?2->>'hold' IS NOT NULL AND NOT (?2->>'stopped') THEN 'working' ELSE 'held' END
             WHEN ?3='true' THEN CASE WHEN ?2->>'running' THEN 'working' ELSE 'queued' END
+            WHEN ?9='true' THEN 'working'
             WHEN ?2->>'budget' IS NOT NULL THEN 'budget-wait'
             WHEN ?2->>'merged' THEN 'done'
             WHEN ?6!='null' THEN 'ready-to-test'
@@ -169,7 +172,7 @@ priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, goal: str, 
     ), final AS (
         SELECT *,coalesce(change->>'state',CASE WHEN ?2->>'wake' IS NOT NULL AND original NOT IN ('done','held','needs-input')
             AND ?3='false' THEN 'blocked' ELSE original END) state,
-            ?3='true' AND original!='held' working,
+            (?3='true' OR ?9='true' OR ?10='true') AND original!='held' working,
             CASE WHEN project!='' AND lower(substr(title,1,length(project)))=lower(project)
                 AND substr(ltrim(substr(title,length(project)+1)),1,1) IN (':','·','-')
               THEN ltrim(substr(title,length(project)+1),' :·-') ELSE title END clean
@@ -178,7 +181,8 @@ priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, goal: str, 
         'workIds',json(?2->'workIds'),'threads',json(?2->'threads'),'updatedAt',coalesce(change->>'recordedAt',?2->>'updatedAt'),
         'state',state,'label',CASE state
           WHEN 'held' THEN CASE WHEN change->>'state' IS NULL AND (?2->>'stopped' OR ?2->>'hold' IS NULL) THEN 'Stopped' ELSE 'On hold' END
-          WHEN 'working' THEN 'Working' WHEN 'queued' THEN 'Starting' WHEN 'needs-input' THEN 'Needs your input'
+          WHEN 'working' THEN CASE WHEN ?10='true' AND change->>'state' IS NULL THEN 'Applying change' ELSE 'Working' END
+          WHEN 'queued' THEN 'Starting' WHEN 'needs-input' THEN 'Needs your input'
           WHEN 'checking' THEN 'Checking result' WHEN 'partial' THEN 'Partly done'
           WHEN 'blocked' THEN CASE WHEN ?2->>'wake' IS NOT NULL AND change->>'state' IS NULL
               THEN 'Result saved; delivery needs attention' ELSE 'Blocked' END
@@ -199,5 +203,5 @@ priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, goal: str, 
             WHEN state='held' AND ?2->>'hold' IS NOT NULL THEN 'Waiting for you to resume it'
             ELSE coalesce(?6->>'needs',part->>'next',?4->>'$.next[0]') END)
         FROM final WHERE state NOT IN ('done','shipped')"#,
-        [id.clone(),evidence.clone(),"$active",goal.clone(),identity.clone(),review.clone(),report.clone(),summary.clone()],"")?
+        [id.clone(),evidence.clone(),"$active",goal.clone(),identity.clone(),review.clone(),report.clone(),summary.clone(),"$direct_act","$change_act"],"")?
 }

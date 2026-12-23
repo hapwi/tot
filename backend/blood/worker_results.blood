@@ -109,10 +109,15 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
         let project = attr(entry,"projectId")
         if parent == attr(session,"threadId") {
             // Notification turns also have delivery receipts. Only a human
-            // starting input can own a direct worker, including after resume.
-            if origin == "" || main_human_input(tx,parent,attr(entry,"parentRunId"))? != origin { continue }
+            // starting input or a verified followthrough-control turn can own a direct worker.
+            let ordered_origin = first(tx,r#"SELECT 1 FROM tot_background_deliveries
+                WHERE message_id=?1 AND chat_thread=?2 AND kind='request-control' AND review_run=''
+                  AND message_id GLOB 'ordered-*'"#,
+                [origin.clone(),parent.clone()],"")? == "1" && marked(host,"ordered-control:$origin")?
+            if origin == "" || (main_human_input(tx,parent,attr(entry,"parentRunId"))? != origin && !ordered_origin) { continue }
             let registered = chat_project(host,env,bot_id(host,env,project)?)?
             if registered == "" || scalar(host,"SELECT ?->>'workspaceRoot'",registered,"")? != column(rows,5)? { continue }
+            record_ordered_worker(host,origin,binding,column(rows,1)?)?
         } else if !project_conversation(host,tx,env,project,parent)? { continue }
         let text = column(rows,4)?
         let task = column(rows,6)?

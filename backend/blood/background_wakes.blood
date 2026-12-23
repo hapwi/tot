@@ -379,7 +379,11 @@ priv fn local_wake_authorized(host: Tx, tx: Tx, session: std.json.Value, wake_ra
         let parent = attr(entry,"parentThreadId")
         if !authorized(host,project)? { return false }
         if parent == chat_thread {
-            return main_human_input(tx,parent,attr(entry,"parentRunId"))? == work_id
+            if main_human_input(tx,parent,attr(entry,"parentRunId"))? == work_id { return true }
+            return first(tx,r#"SELECT 1 FROM tot_background_deliveries
+                WHERE message_id=?1 AND chat_thread=?2 AND kind='request-control' AND review_run=''
+                  AND message_id GLOB 'ordered-*'"#,
+                [work_id.clone(),parent],"")? == "1" && marked(host,"ordered-control:$work_id")?
         }
         return project_conversation(host,tx,env,project,parent)?
     }

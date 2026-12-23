@@ -34,7 +34,7 @@ fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"},"target":{"type":"object"}},"required":["requestId","target"],"additionalProperties":false}')),
         json_object('name','tot_open_receipt','description','Read the actual acknowledgement for this request.',
           'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')),
-        json(?2),json(?3))"#,[delegate_schema(),TERMINAL_TOOL,REQUEST_TOOL],"")?
+        json(?2),json(?3),json(?4))"#,[delegate_schema(),TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL],"")?
 }
 
 priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
@@ -65,6 +65,8 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
     let original = ""
     if direct {
         original = main_tool_request(host,tx,plan)?
+        if original == "" { original = ordered_tool_request(host,tx,plan)? }
+        else if !assert_ordered_continuation(host,origin)? { return "" }
         root = main_project_root(host,tx,project)?
         if original == "" || root == "" || marked(host,"stop:$origin")? { return "" }
     } else {
@@ -157,7 +159,7 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let tool = attr(params,"tool")
     let permitted = if plan.thread.starts_with("tot-chat:") {
-        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch" || tool=="tot_requests"
+        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch" || tool=="tot_requests" || tool=="tot_task_activity"
     } else if plan.thread.starts_with("tot-project-bot:") {
         tool=="delegate_task" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker"
     } else { tool=="tot_terminal" }
@@ -225,10 +227,14 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
                 let _ = active_codex_run(tx,plan,started)?
                 return request_tool_call(host,tx,plan,params)?
             }
+            if attr(params,"tool")=="tot_task_activity" {
+                let _ = active_codex_run(tx,plan,started)?
+                return task_activity_tool_call(host,tx,plan,params)?
+            }
             if attr(params,"tool")=="tot_projects" {
                 let _ = active_codex_run(tx,plan,started)?
                 if std.json.encode(params.get("arguments") ?? std.json.Value.Null)!="{}" ||
-                   main_tool_request(host,tx,plan)?=="" { return "" }
+                   (main_tool_request(host,tx,plan)?=="" && ordered_tool_request(host,tx,plan)?=="") { return "" }
                 if !local_work_enabled(host)? { return r#"{"projects":[]}"# }
                 return scalar(tx,"SELECT json_object('projects',json(?))",main_projects(host,tx)?,"")?
             }
@@ -239,6 +245,10 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
             let thread = attr(entry,"threadId")
             let run = attr(entry,"runId")
             if !mirror_delegation(host,env,thread,run,binding)? { fail DbError { code: 19 } }
+            if plan.thread.starts_with("tot-chat:") {
+                bind_ordered_continuation(host,plan.message,attr(entry,"originId"))?
+                record_ordered_worker(host,attr(entry,"originId"),binding,"running")?
+            }
             let receipt = scalar(tx,r#"SELECT json_object('status','accepted','threadId',?1->>'threadId','runId',?1->>'runId',
                 'environmentId',?1->>'environmentId','projectId',?1->>'projectId')"#,binding,"")?
             if plan.thread.starts_with("tot-project-bot:") {
@@ -280,6 +290,9 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
         }
         else if result=="" && attr(params,"tool")=="tot_requests" {
             "Check the request ID, current revision, action scope and user evidence."
+        }
+        else if result=="" && attr(params,"tool")=="tot_task_activity" {
+            "Check the canonical task ID, current revision, action scope, requestId, reason and exact user evidence."
         }
         else if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }
     first(Tx { db },r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),

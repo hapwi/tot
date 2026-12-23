@@ -30,18 +30,24 @@ fn owner_id(tx: Tx, id: str) -> str needs { SQLite } fails { DbError, std.json.B
 }
 
 // Recovery must never reactivate a stopped worker or redispatch an update continuation.
-// Until the bounded-change workflow is ported, manual holds always take precedence.
+// A current bounded change allows only its exact source work while keeping the parent paused.
 fn held(tx: Tx, id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     if marked(tx, "stop:$id")? { return true }
     let root = owner_id(tx, id)?
     if marked(tx, "stop:$root")? { return true }
+    let active_change = if marked(tx, "task-change:$id")? {
+        if task_change_current(tx, id, root)? == "" { return true }
+        true
+    } else { false }
     let ordered = setting(tx, "ordered-work", "null")?
-    let gates = statement(tx, r#"SELECT json_extract(value,'$.workId') FROM json_each(?,'$.items')
+    let gates = statement(tx, r#"SELECT json_extract(value,'$.workId'),json_extract(value,'$.gate') FROM json_each(?,'$.items')
         WHERE json_extract(value,'$.gate') IN ('deferred','check','stopped','cancelled')
         AND json_type(value,'$.workId')='text'"#, [ordered.clone()])?
     defer { let _ = SQLite.finish(gates) }
     while next_row(gates)? {
-        if owner_id(tx, column(gates, 0)?)? == root { return true }
+        if owner_id(tx, column(gates, 0)?)? == root {
+            if !(active_change && column(gates, 1)? == "deferred") { return true }
+        }
     }
     let rows = prepare(tx, r#"SELECT w.id FROM work w WHERE w.status IN ('interrupted','cancelled','rolled_back')
         OR EXISTS(SELECT 1 FROM settings s WHERE s.key='stop:'||w.id AND s.value NOT IN ('null','false','0','""'))

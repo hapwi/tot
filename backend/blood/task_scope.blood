@@ -2,7 +2,7 @@ namespace tot
 
 // Match request-owner.ts's single-hop precedence, including associations
 // recorded before a provider accepted the work. Store.all("work") uses row order.
-priv const TASK_WORK: str = r#"WITH owned AS (
+const TASK_WORK: str = r#"WITH owned AS (
     SELECT w.rowid position,w.* FROM work w
     LEFT JOIN settings g ON g.key='work-goal:'||w.id
     LEFT JOIN settings o ON o.key='request-owner:'||w.id
@@ -62,7 +62,7 @@ fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
 }
 
 priv fn valid_task_receipt(host: Tx, id: str, key: str) -> bool needs { SQLite } fails { DbError } {
-    let basis = scalar(host,"SELECT value->>'scopeBasis' FROM settings WHERE key=?",key,"")?
+    let basis = scalar(host,"SELECT coalesce(value->>'scopeBasis','') FROM settings WHERE key=?",key,"")?
     basis != "" && basis == task_scope(host,id)? && !task_live(host,id)?
 }
 

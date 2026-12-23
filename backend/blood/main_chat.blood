@@ -224,6 +224,7 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         if stopped != "" {
             observe_automation(host,sid,stopped,true)?
             save_setting(host,"stopped-run:$rid","true")?
+            stop_ordered_work(host,id)?
         }
         let terminal = state == "completed" || state == "failed" || state == "interrupted" || state == "cancelled"
         let steer = column(rows,9)? == "1"
@@ -233,7 +234,9 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
         let was_terminal = prev_phase == "terminal"
         let bg_kind = column(rows,14)?
         let bg_review = column(rows,15)?
-        let control_kind = if bg_kind == "request-control" || id.starts_with("request-control-") {
+        let control_kind = if id.starts_with("ordered-") {
+            "followthrough-control"
+        } else if bg_kind == "request-control" || id.starts_with("request-control-") {
             "request-control"
         } else { "provider-control" }
         if !report && !terminal { observe_request(host,session,id,rid)? }
