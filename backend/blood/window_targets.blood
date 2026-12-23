@@ -124,17 +124,8 @@ fn window_target(host: Tx, tx: Tx, input: str, endpoint: str) -> str
     if (try ws.get("environmentId")) is .Ok(_) && attr(ws,"environmentId")!=env { return "" }
     if attr(ws,"kind")=="thread" {
         let thread = attr(ws,"threadId")
-        if window_worker_project(host,tx,thread)?!=project { return "" }
-        let worktree = scalar(tx,"SELECT coalesce(payload_json->>'worktreePath','') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
-        if worktree!="" {
-            let .Some(repo) = checkout_identity(root,thread) else { return "" }
-            if repo.path!=worktree || first(tx,r#"SELECT 1 FROM tot_worker_checkouts k JOIN tot_delegations d
-                USING(parent_run,request_id,identity_hash,thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
-                WHERE k.verified=1 AND k.workspace_root=? AND d.environment_id=? AND d.binding->>'projectId'=?
-                  AND d.binding->>'environmentId'=d.environment_id AND d.binding->>'threadId'=k.thread_id
-                  AND d.binding->>'runId'=d.run_id AND k.thread_id=? AND t.payload_json->>'branch'=?"#,[root.clone(),env,project.clone(),thread.clone(),repo.branch],"")?!="1" { return "" }
-            root = worktree
-        }
+        root = window_thread_root(host,tx,env,project,thread,root)?
+        if root=="" { return "" }
         workspace = scalar(tx,"SELECT json_object('kind','thread','threadId',?)",thread,"")?
     } else if !ws.is_null() && attr(ws,"kind")!="checkout" { return "" }
     let target = first(tx,"SELECT json_object('kind',?,'projectId',?,'workspace',json(?))",[kind.clone(),project,workspace],"")?
@@ -148,4 +139,20 @@ fn window_target(host: Tx, tx: Tx, input: str, endpoint: str) -> str
     let path = attr(arg,"path")
     if kind!="file" || !window_file(root,path)? { return "" }
     first(tx,"SELECT json_set(?,'$.path',?)",[target,path],"")?
+}
+
+fn window_thread_root(host: Tx, tx: Tx, env: str, project: str, thread: str, root: str) -> str
+    needs { SQLite } fails { DbError } {
+    if thread=="" || window_worker_project(host,tx,thread)?!=project { return "" }
+    let worktree = scalar(tx,"SELECT coalesce(payload_json->>'worktreePath','') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    if worktree!="" {
+        let .Some(repo) = checkout_identity(root,thread) else { return "" }
+        if repo.path!=worktree || first(tx,r#"SELECT 1 FROM tot_worker_checkouts k JOIN tot_delegations d
+            USING(parent_run,request_id,identity_hash,thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE k.verified=1 AND k.workspace_root=? AND d.environment_id=? AND d.binding->>'projectId'=?
+              AND d.binding->>'environmentId'=d.environment_id AND d.binding->>'threadId'=k.thread_id
+              AND d.binding->>'runId'=d.run_id AND k.thread_id=? AND t.payload_json->>'branch'=?"#,[root.clone(),env.clone(),project.clone(),thread.clone(),repo.branch],"")?!="1" { return "" }
+        return worktree
+    }
+    root.clone()
 }

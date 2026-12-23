@@ -1,0 +1,141 @@
+namespace tot
+
+// Pin both paths so a non-repository project can never inherit its parent
+// repository. Do not inherit Git overrides or invoke hooks, pagers or remotes.
+priv fn bench_run(root: str, args: [str], patch: bool) -> Option<str> needs { std.sys.Process } {
+    if !root.starts_with("/") || root.contains("\0") || root!=std.path.normalize(root) { return .None }
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 5_000_000_000
+    cmd.env = .Some(["PATH=/usr/bin:/bin","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_OPTIONAL_LOCKS=0","GIT_TERMINAL_PROMPT=0","GIT_NO_LAZY_FETCH=1","GIT_ALLOW_PROTOCOL="])
+    for flag in ["--git-dir=$root/.git","--work-tree=$root","--no-pager","--literal-pathspecs",
+        "-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null","-c","submodule.recurse=false"] {
+        std.sys.arg(mut cmd,flag)
+    }
+    for arg in args {
+        if arg.contains("\0") { return .None }
+        std.sys.arg(mut cmd,arg)
+    }
+    let limit = 1_114_112u64
+    let .Ok(out) = try std.sys.run_bytes(cmd,limit) else { return .None }
+    if out.truncated {
+        // Only the patch preview can consume an incomplete result. A byte
+        // limit may have split a final UTF-8 scalar.
+        if !patch || out.stdout.len()!=limit { return .None }
+        for n in 0..4 {
+            if (try std.text.from_utf8_slice(out.stdout.view_of()[0..limit-n])) is .Ok(text) { return .Some(text) }
+        }
+        return .None
+    }
+    if !(out.status is .Code { code: 0 }) { return .None }
+    let value: Option<str> = try out.stdout.to_str()
+    value
+}
+
+priv fn bench_git_read(root: str, args: [str], patch: bool) -> Option<str> needs { std.sys.Process } {
+    if args.len==0 { return .None }
+    match args[0] {
+        "branch" => if args.len!=2 || args[1]!="--show-current" { return .None },
+        "worktree" => if args.len<2 || args[1]!="list" { return .None },
+        "symbolic-ref" => if args.len!=4 || args[1]!="--quiet" || args[2]!="--short" || args[3]!="refs/remotes/origin/HEAD" { return .None },
+        "rev-parse" | "for-each-ref" | "merge-base" | "ls-tree" | "cat-file" => {},
+        "diff" | "status" => {
+            // Even a read-only status can execute configured clean filters.
+            let .Some(keys) = bench_run(root,["config","--name-only","--null","--list"],false) else { return .None }
+            for key in keys.split("\0") {
+                if key.starts_with("filter.") { return .None }
+            }
+            let safe: Vec<str> = [args[0].clone(),"--ignore-submodules=dirty"]
+            if args[0]=="diff" { safe.push("--no-ext-diff"); safe.push("--no-textconv") }
+            let paths = false
+            for i in 1..args.len {
+                let arg = args[i].clone()
+                if !paths && (arg=="--ext-diff" || arg=="--textconv" || arg.starts_with("--output") || arg=="--no-index") { return .None }
+                if arg=="--" { paths = true }
+                safe.push(arg)
+            }
+            return bench_run(root,safe.view_of(),patch)
+        },
+        _ => return .None
+    }
+    bench_run(root,args,false)
+}
+
+fn bench_git(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    bench_git_read(root,args,false)
+}
+
+fn bench_git_patch(root: str, args: [str]) -> Option<str> needs { std.sys.Process } {
+    if args.len==0 || args[0]!="diff" { return .None }
+    bench_git_read(root,args,true)
+}
+
+@derive(std.Json)
+priv struct BenchBase { ref: str, @std.Json(rename: "mergeBase") merge_base: str }
+
+fn bench_base(root: str, requested: str) -> str needs { std.sys.Process } {
+    let name = requested.clone()
+    if name=="" {
+        name = (bench_git(root,["symbolic-ref","--quiet","--short","refs/remotes/origin/HEAD"]) ?? "main").trim()
+    }
+    if name=="" || name.len()>301 || name.contains("..") || name.ends_with("/") { return "" }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c>=65 && c<=90 || c>=97 && c<=122 || c>=48 && c<=57 || c==95 ||
+             (i>0 && (c==46 || c==47 || c==45))) { return "" }
+    }
+    let .Some(refs) = bench_git(root,["for-each-ref","--format=%(refname:short)"]) else { return "" }
+    if !refs.split("\n").contains(name) { return "" }
+    let .Some(commit) = bench_git(root,["rev-parse","--verify","--end-of-options","$name^{commit}"]) else { return "" }
+    let .Some(base) = bench_git(root,["merge-base",commit.trim(),"HEAD"]) else { return "" }
+    std.json.encode(BenchBase { ref: name, merge_base: base.trim() })
+}
+
+priv fn bench_branch(root: str) -> str needs { std.sys.Process } {
+    let .Some(out) = bench_git(root,["branch","--show-current"]) else { return "" }
+    if out.trim()=="" { "(detached)" } else { out.trim() }
+}
+
+fn bench_targets(host: Tx, tx: Tx, workspace: str) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let selected = std.json.decode<std.json.Value>(workspace)?
+    let root = attr(selected,"root")
+    let project = attr(selected,"projectId")
+    let branch = bench_branch(root)
+    if branch=="" { return denied(400,"This project checkout is unavailable.") }
+    let base = bench_base(root,"")
+    let primary = first(tx,r#"SELECT json_object('id','checkout','kind','checkout','title','Project checkout',
+        'branch',?1,'baseRef',nullif(?2,'')->>'ref','dirty',NULL,'workspace',json(?3))"#,[branch,base.clone(),workspace.clone()],"")?
+    let targets: Vec<str> = []
+    targets.push(primary)
+    let roots: Set<str> = Set.new()
+    let _ = roots.insert(root)
+    let rows = statement(tx,r#"SELECT t.thread_id,t.title,coalesce(t.payload_json->>'worktreePath','')
+        FROM orchestration_v2_projection_threads t
+        WHERE t.project_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        AND EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+            AND r.status IN ('preparing','queued','starting','running','waiting'))
+        ORDER BY t.updated_at DESC,t.thread_id LIMIT 301"#,[project.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let count = 0u64
+    while next_row(rows)? {
+        count += 1
+        if count>300 { break }
+        let candidate = column(rows,2)?
+        if candidate=="" || roots.contains(candidate) { continue }
+        let thread = column(rows,0)?
+        let raw = bench_workspace(host,tx,project,thread)?
+        if raw=="" { continue }
+        let location = std.json.decode<std.json.Value>(raw)?
+        if attr(location,"scope")!="thread-worktree" || attr(location,"root")!=candidate { continue }
+        let current = bench_branch(candidate)
+        if current=="" || !roots.insert(candidate) { continue }
+        targets.push(first(tx,r#"SELECT json_object('id','thread:'||?1,'kind','thread','threadId',?1,'title',?2,
+            'branch',?3,'baseRef',nullif(?4,'')->>'ref','dirty',NULL,'workspace',json(?5))"#,
+            [thread,column(rows,1)?,current,base.clone(),raw],"")?)
+    }
+    let list = std.text.join(targets,",")
+    let truncated = count>300
+    http.Response.json(200,std.json.decode<std.json.Value>("{\"targets\":[$list],\"truncated\":$truncated}")?)
+}

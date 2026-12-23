@@ -58,3 +58,11 @@ fn main_project_root(host: Tx, tx: Tx, project: str) -> str needs { SQLite } fai
     let projects = local_projects(host,tx,project)?
     if projects.len() == 1 { projects[0].root.clone() } else { "" }
 }
+
+fn bench_project_ids(host: Tx, tx: Tx) -> Vec<str> needs { SQLite } fails { DbError, std.json.Bad } {
+    let ids: Vec<str> = Vec.new()
+    for item in local_projects(host,tx,"")? {
+        if bench_unique(host,item.entry.id,item.root)? { ids.push(item.entry.id.clone()) }
+    }
+    ids
+}

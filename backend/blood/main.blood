@@ -58,6 +58,16 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/in-flight", 57u32)?
         b.add(.Get, "/api/work/{id}", 58u32, http.RoutePolicy { encoding: .Encoded })?
         b.add(.Get, "/api/coordinator/activity", 59u32)?
+        b.add(.Get, "/api/workbench/capabilities", 67u32)?
+        b.add(.Get, "/api/workbench/targets", 68u32)?
+        b.add(.Get, "/api/workbench/files", 69u32)?
+        b.add(.Get, "/api/workbench/file", 70u32)?
+        b.add(.Get, "/api/workbench/content", 71u32)?
+        b.add(.Get, "/api/workbench/changes", 72u32)?
+        b.add(.Get, "/api/workbench/diff", 73u32)?
+        b.add(.Get, "/api/workbench/changelogs", 74u32)?
+        b.add(.Get, "/api/workbench/changed-projects", 75u32)?
+        b.add(.Get, "/api/workbench/chat-html", 76u32)?
         b.add(.Post, "/api/workbench/client", 62u32)?
         b.add(.Get, "/api/workbench/actions", 63u32)?
         b.add(.Post, "/api/workbench/action/check", 64u32)?
@@ -83,6 +93,13 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id()>=67 && req.route_id()<=76 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if req.header("Origin")!=.Some(endpoint.clone()) { return http.Response.status(403) }
+                let result = bench_http(host,Tx { db: execution },req,instance)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if req.route_id()>=62 && req.route_id()<=66 {
                 let result = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }

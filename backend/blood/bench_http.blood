@@ -1,0 +1,38 @@
+namespace tot
+
+fn bench_http(host: Tx, tx: Tx, req: http.Request, instance: str) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let route = req.route_id()
+    if route==67 {
+        if query_arg(req,"view","")=="readiness" {
+            return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"service":"tot-workbench","ready":true}"#)?)
+        }
+        return bench_capabilities(host,tx,instance)?
+    }
+    if route==76 { return bench_html(host,tx,query_arg(req,"path",""))? }
+    if route==75 { return bench_changed(host,tx)? }
+    let project = query_arg(req,"projectId","")
+    let .Some(thread) = bench_thread(query_arg(req,"target",""),query_arg(req,"threadId","")) else {
+        return denied(400,"Choose one checkout or worker thread.")
+    }
+    if route==68 && thread!="" { return denied(400,"List targets from the project checkout.") }
+    let env = channel_environment(host,tx)?
+    if env=="" || query_arg(req,"environmentId",env)!=env { return denied(403,"Refresh the local environment.") }
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" { return denied(403,"This checkout is unavailable or no longer registered here.") }
+    let response = match route {
+        68 => bench_targets(host,tx,workspace)?,
+        69 | 70 | 71 => bench_files(host,req,workspace)?,
+        72 | 73 => bench_changes(host,req,workspace)?,
+        74 => bench_changelogs(host,workspace,query_arg(req,"preferredPath",""),query_arg(req,"includeFile","")=="1")?,
+        _ => http.Response.status(404)
+    }
+    // Git and file reads may outlive a registration. Never hold a write lock
+    // across them, and check the environment and live checkout again on return.
+    let current = bench_workspace(host,tx,project,thread)?
+    if current=="" || env!=channel_environment(host,tx)? ||
+       first(host,"SELECT 1 WHERE ?->>'root'=?->>'root'",[workspace,current],"")? != "1" {
+        return denied(403,"The authorized checkout changed. Refresh before browsing.")
+    }
+    response
+}

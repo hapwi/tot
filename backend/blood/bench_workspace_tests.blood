@@ -1,0 +1,69 @@
+namespace tot
+
+test "workbench requires one local root and never guesses a thread checkout" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bench", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            let inventory = scalar(tx,"SELECT json_object('environmentId','env','projects',json_array(json_object('id','p','workspaceRoot',?)))",root,"")?
+            save_setting(tx,"discovery",inventory)?
+            assert bench_workspace(tx,tx,"p","")?==""
+            run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[root.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Test','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+            let shared = bench_workspace(tx,tx,"p","worker")?
+            assert scalar(tx,"SELECT ?->>'root'",shared,"")?==root
+            assert bench_thread("thread:worker","")==.Some("worker")
+            assert bench_thread("checkout","worker").is_none()
+            assert bench_thread("thread:other","worker").is_none()
+            assert bench_thread("thread:","").is_none()
+            assert bench_workspace(tx,tx,"p","tot-chat:s")?==""
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_object('worktreePath',?) WHERE thread_id='worker'",["$root-tot-worker"])?
+            assert bench_workspace(tx,tx,"p","worker")?==""
+            save_setting(tx,"environment-registry",r#"{"remotes":[{"slot":"env-one","enabled":true}]}"#)?
+            save_setting(tx,"discovery:env-one",inventory)?
+            assert bench_workspace(tx,tx,"p","")?==""
+            let .Text(page) = bench_capabilities(tx,tx,"instance")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->'authorizedProjectIds'",page,"")?=="[]"
+            save_setting(tx,"environment-registry",r#"{"remotes":[{"slot":"env-one","enabled":false}]}"#)?
+            save_setting(tx,"connection:env-one",r#"{"endpoint":"http://localhost:1234"}"#)?
+            assert bench_workspace(tx,tx,"p","")?!=""
+            save_setting(tx,"connection:env-one",r#"{"endpoint":"http://localhost.example:1234"}"#)?
+            assert bench_workspace(tx,tx,"p","")?==""
+            save_setting(tx,"environment-registry","{}")?
+            run_sql(tx,"UPDATE projection_projects SET workspace_root='/other' WHERE project_id='p'",[])?
+            assert bench_workspace(tx,tx,"p","")?==""
+        })?
+    }
+}
+
+test "workbench changelogs stop at root releases and only embed discovered files" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-releases", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let workspace = scalar(tx,"SELECT json_object('projectId','p','root',?)",root,"")?
+            for folder in ["target","docs",".ignored","vendor"] {
+                std.sys.Fs.create_dir_mode("$root/$folder",448u32)?
+                std.sys.write_text("$root/$folder/Release Notes.markdown","details")?
+            }
+            std.sys.write_text("$root/private-key.md","hidden")?
+            let .Text(nested) = bench_changelogs(tx,workspace,"private-key.md",true)?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->'files'",nested,"")?==r#"["docs/Release Notes.markdown"]"#
+            assert scalar(tx,"SELECT ?->>'$.file.text'",nested,"")?=="details"
+            std.sys.write_text("$root/CHANGELOG.md","first")?
+            std.sys.write_text("$root/history.fr.md","second")?
+            let .Text(page) = bench_changelogs(tx,workspace,"history.fr.md",true)?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->'files'",page,"")?==r#"["CHANGELOG.md","history.fr.md"]"#
+            assert scalar(tx,"SELECT ?->>'$.file.text'",page,"")?=="second"
+        })?
+    }
+}

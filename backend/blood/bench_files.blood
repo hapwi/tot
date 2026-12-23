@@ -1,0 +1,247 @@
+namespace tot
+
+const BENCH_DENIED: str = r#"^(?:\.git|\.t3|node_modules|\.next|\.cache|dist|build|\.ssh|\.gnupg|\.aws|\.local)$|^id_(?:rsa|ed25519|ecdsa)(?:\.|$)|(?i:^\.env(?:\.|$)|(?:^|[._-])(?:credentials|secrets?|private[-_]?key)(?:[._-]|$)|\.(?:pem|key|p12|pfx|keystore)$)"#
+
+priv fn bench_relative(raw: str) -> bool {
+    if units(raw)>4096 || raw.contains("\0") || raw.contains("\\") || raw.starts_with("/") { return false }
+    if raw.len()>=2 && raw.byte(1)==58 {
+        let c = raw.byte(0)
+        if (c>=65 && c<=90) || (c>=97 && c<=122) { return false }
+    }
+    true
+}
+
+fn bench_path(raw: str) -> Option<str> {
+    let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { return .None }
+    bench_checked_path(raw,filter)
+}
+
+fn bench_checked_path(raw: str, filter: regex.Matcher) -> Option<str> {
+    if !bench_relative(raw) { return .None }
+    let path = ""
+    for part in raw.split("/") {
+        if part=="" || part=="." { continue }
+        if part==".." || regex.is_match(filter,part) { return .None }
+        if path!="" { path.push("/") }
+        path.push(part)
+    }
+    if !bench_relative(path) { return .None }
+    .Some(path)
+}
+
+priv fn bench_location(root: str, raw: str) -> Option<str> needs { std.sys.Fs } {
+    if !root.starts_with("/") || root.ends_with("/") || root.contains("\0") { return .None }
+    let .Some(path) = bench_path(raw) else { return .None }
+    let target = if path=="" { root.clone() } else { "$root/$path" }
+    if (std.sys.Fs.resolve(target) ?? "")!=target { return .None }
+    .Some(target)
+}
+
+// A resolved name alone cannot authorize a read. Pin the opened object and
+// verify the kernel's path before and after use, including directory listings.
+priv fn bench_pinned(fd: std.os.Fd, target: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.native_fd(fd).is_some() && (std.sys.Fs.read_link("/proc/self/fd/${fd.borrow().raw_fd()}") ?? "")==target
+}
+
+fn bench_list(root: str, path: str) -> Option<Vec<std.sys.DirEntry>> needs { std.sys.Fs } {
+    let .Some(target) = bench_location(root,path) else { return .None }
+    let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
+    if before.kind!=.Dir { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if info!=before || !bench_pinned(fd,target) { return .None }
+    let .Ok(entries) = try std.sys.Fs.list("/proc/self/fd/${fd.borrow().raw_fd()}") else { return .None }
+    if !bench_pinned(fd,target) { return .None }
+    let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { return .None }
+    let shown: Vec<std.sys.DirEntry> = []
+    for entry in entries {
+        if (entry.kind==.File || entry.kind==.Dir) && bench_relative(entry.name) && !regex.is_match(filter,entry.name) {
+            shown.push(entry.clone())
+        }
+    }
+    .Some(shown)
+}
+
+priv struct BenchRead { data: Vec<u8>, size: u64, modified: i64 }
+
+priv fn bench_read(root: str, path: str, limit: u64) -> Option<BenchRead> needs { std.sys.Fs } {
+    let .Some(target) = bench_location(root,path) else { return .None }
+    let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
+    if before.kind!=.File { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if info!=before || !bench_pinned(fd,target) { return .None }
+    let data = std.bytes.Bytes.new()
+    let count = if limit<info.len { limit } else { info.len }
+    let .Ok(n) = try std.sys.Fs.read_at(fd,0,count,mut data) else { return .None }
+    let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if n!=count || info!=after || !bench_pinned(fd,target) { return .None }
+    .Some(BenchRead { data: std.bytes.Bytes.into_vec(move data), size: info.len, modified: info.modified.ns })
+}
+
+fn bench_bytes(root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(file) = bench_read(root,path,limit) else { return .None }
+    .Some(file.data)
+}
+
+@derive(std.Json)
+priv struct BenchEntry { name: str, path: str, kind: str }
+
+@derive(std.Json)
+priv struct BenchListing {
+    @std.Json(rename: "projectId") project: str, path: str, workspace: std.json.Value,
+    entries: Vec<BenchEntry>, truncated: bool
+}
+
+priv fn bench_mime(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len()-1]
+    let ext = name.split(".")
+    if ext.len()<2 || (ext.len()==2 && ext[0]=="") { return "" }
+    match std.text.lower(ext[ext.len()-1]) {
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        _ => ""
+    }
+}
+
+priv fn bench_text(data: Vec<u8>, truncated: bool) -> Option<str> {
+    if data.contains(0) { return .None }
+    let end = if truncated { std.bytes.utf8_safe_prefix_len(data.view_of(),data.len()) } else { data.len() }
+    let start = if end>=3 && data[0]==239 && data[1]==187 && data[2]==191 { 3u64 } else { 0u64 }
+    try data.to_str_range(start,end)
+}
+
+priv fn bench_path_error(raw: str) -> http.Response {
+    if !bench_relative(raw) { return denied(400,"Use a relative project path.") }
+    denied(403,"This path is outside the project browser’s allowed files.")
+}
+
+priv fn bench_unavailable(root: str, path: str, directory: bool) -> http.Response needs { std.sys.Fs } {
+    let target = if path=="" { root.clone() } else { "$root/$path" }
+    if (std.sys.Fs.resolve(target) ?? target.clone())!=target {
+        return denied(403,"Symlinks cannot escape the authorized project or expose excluded files.")
+    }
+    if directory { return denied(404,"Choose an available project directory.") }
+    if (try std.sys.Fs.lstat(target)) is .Ok(info) && info.kind!=.File { return denied(400,"Choose a regular file.") }
+    denied(404,"This project path is not available on the Tot host.")
+}
+
+priv fn bench_document(host: Tx, workspace: str, raw: str, content: bool) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
+    let selected = std.json.decode<std.json.Value>(workspace)?
+    let root = attr(selected,"root")
+    let mime = bench_mime(path)
+    let limit = if mime=="" { 1048576u64 } else { 16777216u64 }
+    let .Some(file) = bench_read(root,path,limit) else { return bench_unavailable(root,path,false) }
+    if mime!="" && file.size>limit { return denied(400,"This image exceeds the 16 MiB project preview limit.") }
+    if content {
+        if mime=="" { return denied(400,"Only project images can be read through this route.") }
+        let bytes = file.data
+        return http.Response.bytes(200,move bytes).with_content_type(mime)
+            .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+            .with_header("X-Content-Type-Options","nosniff")
+    }
+    let truncated = file.size>file.data.len()
+    let base = first(host,r#"SELECT json_object('projectId',?1->>'projectId','workspace',json(?1),'path',?2,
+        'sizeBytes',CAST(?3 AS INTEGER),'revision',rtrim(rtrim(printf('%.6f',CAST(?4 AS REAL)/1000000), '0'),'.')||':'||?3,
+        'truncated',json(?5))"#,[workspace.clone(),path.clone(),"${file.size}","${file.modified}",std.json.encode(truncated)],"")?
+    let result = ""
+    if mime!="" {
+        let url = "/api/workbench/content?projectId="
+        std.url.encode_form(mut url,attr(selected,"projectId"))
+        url.push("&path=")
+        std.url.encode_form(mut url,path)
+        let thread = attr(selected,"threadId")
+        if thread!="" {
+            url.push("&threadId=")
+            std.url.encode_form(mut url,thread)
+        }
+        result = first(host,"SELECT json_set(?,'$.kind','image','$.mimeType',?,'$.url',?)",[base,mime,url],"")?
+    } else if bench_text(file.data,truncated) is .Some(text) {
+        let lines = if text=="" { 0u64 } else { 1u64 }
+        for c in text.chars() { if c=='\n' { lines+=1 } }
+        result = first(host,"SELECT json_set(?,'$.kind','text','$.text',?,'$.lineCount',CAST(? AS INTEGER))",[base,text,"$lines"],"")?
+    } else {
+        result = scalar(host,"SELECT json_set(?,'$.kind','unsupported')",base,"")?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}
+
+fn bench_file(host: Tx, workspace: str, path: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    bench_document(host,workspace,path,false)?
+}
+
+fn bench_files(host: Tx, req: http.Request, workspace: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let raw = query_arg(req,"path","")
+    if req.route_id()==70 { return bench_file(host,workspace,raw)? }
+    if req.route_id()==71 { return bench_document(host,workspace,raw,true)? }
+    let .Some(path) = bench_path(raw) else { return bench_path_error(raw) }
+    let selected = std.json.decode<std.json.Value>(workspace)?
+    let .Some(items) = bench_list(attr(selected,"root"),path) else { return bench_unavailable(attr(selected,"root"),path,true) }
+    items.sort_by(|a: std.sys.DirEntry, b: std.sys.DirEntry| -> std.Ordering {
+        if a.kind!=b.kind { return if a.kind==.Dir { .Less } else { .Greater } }
+        std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.name,b.name))
+    })
+    let entries: Vec<BenchEntry> = []
+    for item in items {
+        if entries.len()>=500 { break }
+        entries.push(BenchEntry { name: item.name.clone(), path: if path=="" { item.name.clone() } else { "$path/${item.name}" },
+            kind: if item.kind==.Dir { "directory" } else { "file" } })
+    }
+    http.Response.json(200,BenchListing { project: attr(selected,"projectId"), path, workspace: selected, entries, truncated: items.len()>500 })
+}
+
+// Rune passes either an absolute local path or a file URL. Return JSON text,
+// never an executable HTML response on the host origin.
+fn bench_html(host: Tx, tx: Tx, link: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let encoded = link.clone()
+    if link.starts_with("file:/") {
+        let url = link.split("#")[0].split("?")[0].clone()
+        if url.starts_with("file://localhost/") { encoded = url[16..url.len()].clone() }
+        else if url.starts_with("file:///") { encoded = url[7..url.len()].clone() }
+        else if !url.starts_with("file://") { encoded = url[5..url.len()].clone() }
+        else { return denied(403,"Choose a local HTML file.") }
+        if std.text.lower(encoded).contains("%2f") { return denied(400,"Invalid file URL.") }
+    }
+    let path = ""
+    if (try std.enc.push_percent_decode(mut path,encoded)) is .Err || !path.starts_with("/") ||
+       path.contains("\0") || path!=std.path.normalize(path) { return denied(400,"Choose a local HTML file.") }
+    let lower = std.text.lower(path)
+    if !lower.ends_with(".html") && !lower.ends_with(".htm") { return denied(400,"Choose a local HTML file.") }
+    let env = channel_environment(host,tx)?
+    if env=="" { return denied(403,"Refresh the local environment.") }
+    let root = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
+    let project = ""
+    if root=="" || !path.starts_with("$root/") || (std.sys.Fs.resolve("tot-dev.execution/workspace") ?? "")!=root {
+        let entry = first(host,r#"SELECT value FROM json_each(?1,'$.projects')
+            WHERE substr(?2,1,length(value->>'workspaceRoot')+1)=(value->>'workspaceRoot')||'/'
+            ORDER BY length(value->>'workspaceRoot') DESC LIMIT 1"#,[setting(host,"discovery","{}")?,path.clone()],"")?
+        if entry=="" { return denied(403,"Choose HTML in Tot’s workspace or a registered project.") }
+        project = scalar(host,"SELECT ?->>'id'",entry,"")?
+        root = scalar(host,"SELECT ?->>'workspaceRoot'",entry,"")?
+        if root=="" || main_project_root(host,tx,project)?!=root || !bench_unique(host,project,root)? {
+            return denied(403,"This project is unavailable.")
+        }
+    }
+    let name = path[root.len()+1..path.len()].clone()
+    if bench_path(name).is_none() { return bench_path_error(name) }
+    let .Some(data) = bench_bytes(root,name,12582913) else { return bench_unavailable(root,name,false) }
+    if data.len()>12582912 { return denied(400,"This HTML file exceeds the 12 MiB preview limit.") }
+    let .Some(text) = bench_text(data,false) else { return denied(400,"Choose a UTF-8 HTML file.") }
+    if channel_environment(host,tx)?!=env || (project!="" && (main_project_root(host,tx,project)?!=root ||
+        !bench_unique(host,project,root)?)) { return denied(403,"The project environment changed.") }
+    http.Response.json(200,text)
+}

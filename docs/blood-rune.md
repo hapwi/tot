@@ -55,6 +55,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | POST /api/project-chat/message | Project bot conversation and handoff | Previously unavailable in Blood. Direct local text, ordered follow-ups, durable receipts and transcript reads now work for an existing native session. |
 | Worker controls | Rune posts to `/api/agent/native-control` | Blood supports `read`, `cancel-queued`, `send-queued-now`, `pause`, `resume` and retirement of an exact pause via `stop` for locally owned workers. Previously all queued messages required a separate turn. The offline check promoted four messages across two turns and exposed three unconfirmed deliveries through Rune’s worker controls. |
 | Resume | Tot worker control and Orchestrator V2 manual continuation | Previously, two queued messages blocked resume. The offline HTTP fixture now starts one continuation and then delivers both messages in order. Three resume requests delivered one continuation. |
+| Project browser | TypeScript selects a checkout and reads files and Git changes | Blood verifies local checkout and worker ownership, serves files, images, changelogs and chat HTML, and reads working tree and branch changes. |
 | Desktop actions | WorkArea binds a chat request to its sending window | Blood registers and renews windows, binds main and project messages, and handles polling, checks, acknowledgements and receipt reads for native main chat actions. |
 | Worker transcript | Rune requests message windows from the TypeScript host | Blood serves local worker text from V2 projections at `/api/agent?view=messages`. The compiled test read both messages after restart, one per directional page, and a partial reply from an interrupted run. Foreign environments and private chat roots returned 403. |
 | Worker activity | Rune reads `/api/agent?view=worker-progress` and `/api/worker-activity` | Blood previously rejected the activity view. The offline host now returns local message and activity windows, plus details for commands, file edits, checkpoint files, stop requests, steering notices and transport errors. |
@@ -74,6 +75,8 @@ cd backend/blood
 blood build --release -o ./tot
 node compare.mjs ./tot
 node compare-photos.mjs ./tot
+node compare-workbench.mjs ./tot
+blood test --release -k "bench"
 blood test --release -k "event store"
 blood test --release -k "project dispatch"
 blood test --release -k "thread dispatch"
@@ -184,6 +187,14 @@ The offline model fixture used one running turn, one queued model change and two
 The native channel catalog reads registered project roots and current run state in one execution snapshot. A disposable four-project comparison against the TypeScript projectBots and sortProjectChannels helpers returned Zebra (pinned), Gamma (recent), Alpine and Beta. The compiled project test checked the channel before dispatch, while running with a queued message, after completion, after replay and after changing the owner mapping. The worker projection fixture returned three live workers from nine synthetic threads. It included a nested child and a main-chat worker, kept a settled worker separate and excluded a mismatched project, a disconnected parent, a dismissed worker, a cycle and a private chat root.
 
 This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and full task history. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
+
+### Project browser
+
+The compiled host and TypeScript workbench functions used the same disposable Git repository. Fourteen JSON responses matched after excluding observation and generation times. The comparison fixes file modification times and includes revision fields. It covers checkout targets, two directories, text, binary and image metadata, a changelog with its file, two Git scopes with lists and patches, change totals and two HTML previews. The raw SVG bytes, MIME type and sandbox policy matched. Eleven requests were denied, including path escapes, hidden files, an unknown thread, a different environment, a foreign origin and invalid credentials.
+
+Eight focused Blood tests exercised the project browser. A separate compiled provider fixture requested a file using a real delegated thread ID and verified that its workspace was the linked Git checkout. The comparison used a simulated thread inventory, with no external T3 calls.
+
+File reads currently require Linux procfs to verify open descriptors. All symlinks are excluded, including links within the project. Filename ordering uses case folding and ordinal comparison. Git reads use the system Git executable, skip submodule changes and refuse configured clean filters for status and diff. The change summary inspects up to 100 projects sequentially. Large repositories and slow Git commands still need responsiveness measurements. Pull request operations, terminal sessions and remote filesystem access are unavailable here.
 
 ### Desktop windows
 

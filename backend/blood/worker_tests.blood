@@ -1652,6 +1652,12 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='direct'",[],"")?
                 assert thread!=""
                 let checkout = if mode!="shared" { "$root-tot-$thread" } else { root.clone() }
+                if mode=="worktree" {
+                    let query = "projectId=$project&target=thread:$thread&path=marker"
+                    let preview = activity_fixture(origin,"workbench/file?$query","","")?
+                    assert scalar(local,"SELECT ?->>'$.workspace.root'",preview,"")?==checkout
+                    assert scalar(local,"SELECT ?->>'text'",preview,"")?=="baseline"
+                }
                 if mode=="revoked" {
                     wait_fixture_file("$checkout/opening")?
                     // Simulate losing the saved grant during provider startup.

@@ -1,0 +1,230 @@
+namespace tot
+
+priv struct LineCount { additions: Option<u64>, deletions: Option<u64> }
+
+@derive(std.Json)
+priv struct BenchChange {
+    path: str, status: str,
+    @std.Json(rename: "previousPath") previous: Option<str>,
+    additions: Option<u64>, deletions: Option<u64>
+}
+
+priv fn change_status(xy: str) -> str {
+    if xy == "??" { return "untracked" }
+    if xy.contains("U") || xy == "AA" || xy == "DD" { return "conflicted" }
+    if xy.contains("R") { return "renamed" }
+    if xy.contains("C") { return "copied" }
+    if xy.contains("D") { return "deleted" }
+    if xy.contains("A") { return "added" }
+    "modified"
+}
+
+// Git --numstat -z uses two additional fields for a rename. Only the
+// first two tabs are separators. Binary files report '-' for both counts.
+priv fn change_counts(raw: str) -> Map<str,LineCount> {
+    let counts: Map<str,LineCount> = Map.new()
+    let fields = raw.split("\0")
+    let i = 0u64
+    while i < fields.len() {
+        let line = fields[i]
+        i += 1
+        let .Ok(a) = try line.find("\t") else { continue }
+        let .Ok(b) = try line.find_from("\t",a+1) else { continue }
+        let path = line[b+1..line.len()].clone()
+        if path == "" {
+            if i+1 >= fields.len() { break }
+            path = fields[i+1].clone()
+            i += 2
+        }
+        let additions: Option<u64> = try std.text.parse_u64(line[0..a])
+        let deletions: Option<u64> = try std.text.parse_u64(line[a+1..b])
+        counts.insert(path,LineCount { additions, deletions })
+    }
+    counts
+}
+
+priv fn change_range(base: str) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    if base != "" { args.push(base.clone()) }
+    args.push("HEAD")
+    args
+}
+
+// Both Git helpers set --literal-pathspecs. Literal directories still match
+// descendants, so refuse file/directory replacements that expand the scope.
+priv fn change_patch(root: str, base: str, path: str, previous: str) -> Option<str> needs { std.sys.Process } {
+    let paths = change_range(base)
+    paths.push("--")
+    if previous != "" { paths.push(previous.clone()) }
+    paths.push(path.clone())
+    let check: Vec<str> = ["diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z"]
+    let patch: Vec<str> = ["diff","--no-ext-diff","--no-textconv","--no-color","--unified=3","--src-prefix=a/","--dst-prefix=b/"]
+    for part in paths {
+        check.push(part.clone())
+        patch.push(part.clone())
+    }
+    let .Some(names) = bench_git(root,check.view_of()) else { return .None }
+    for name in names.split("\0") {
+        if name != "" && name != path && name != previous { return .None }
+    }
+    bench_git_patch(root,patch.view_of())
+}
+
+priv struct ChangeList { files: Vec<BenchChange>, truncated: bool, selected: str, prior: str }
+
+priv fn change_list(root: str, base: str, path: str) -> Option<ChangeList>
+    needs { std.sys.Process } fails { DbError } {
+    let status = if base == "" {
+        bench_git(root,["status","--porcelain=v1","-z","--untracked-files=all","--find-renames"])
+    } else {
+        bench_git(root,["diff","--no-ext-diff","--no-textconv","--name-status","-z","--find-renames",base.clone(),"HEAD"])
+    }
+    let .Some(changes) = status else { return .None }
+    let counts = ""
+    if path == "" {
+        let args: Vec<str> = ["diff","--no-ext-diff","--no-textconv","--numstat","-z","--find-renames"]
+        for part in change_range(base) { args.push(part.clone()) }
+        let .Some(data) = bench_git(root,args.view_of()) else { return .None }
+        counts = data.clone()
+    }
+    let .Ok(filter) = try regex.Matcher.compile(BENCH_DENIED,.{}) else { fail DbError { code: 20 } }
+    let stats = change_counts(counts)
+    let parts = changes.split("\0")
+    let i = 0u64
+    let files: Vec<BenchChange> = Vec.new()
+    let truncated = false
+    let selected = ""
+    let prior = ""
+    while i < parts.len() {
+        let token = parts[i]
+        i += 1
+        if token == "" { continue }
+        let xy = token.clone()
+        let file = ""
+        let previous = ""
+        if base == "" {
+            if token.len() < 4 || token.byte(2) != 32 { return .None }
+            xy = token[0..2].clone()
+            file = token[3..token.len()].clone()
+        } else {
+            if i >= parts.len() { return .None }
+            file = parts[i].clone()
+            i += 1
+        }
+        if xy.contains("R") || xy.contains("C") {
+            if i >= parts.len() { return .None }
+            // Porcelain v1 puts the destination first. --name-status puts it last.
+            if base == "" { previous = parts[i].clone() }
+            else { previous = file.clone(); file = parts[i].clone() }
+            i += 1
+            if previous == "" || bench_checked_path(previous,filter) != .Some(previous.clone()) { continue }
+        }
+        if file == "" || bench_checked_path(file,filter) != .Some(file.clone()) { continue }
+        let kind = change_status(xy)
+        if file == path { selected = kind.clone(); prior = previous.clone() }
+        if files.len() >= 1000 { truncated = true; if path == "" || selected != "" { break }; continue }
+        let count = stats.lookup(file) ?? LineCount { additions: .None, deletions: .None }
+        files.push(BenchChange { path: file, status: kind, previous: if previous == "" { .None } else { .Some(previous) },
+            additions: count.additions, deletions: count.deletions })
+    }
+    .Some(ChangeList { files, truncated, selected, prior })
+}
+
+fn bench_changes(host: Tx, req: http.Request, workspace: str) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let params = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    let scope = http.Form.get_cloned(params,"scope") ?? "working-tree"
+    if scope != "working-tree" && scope != "branch" { return denied(400,"Choose branch or working-tree changes.") }
+    let requested = http.Form.get_cloned(params,"path")
+    let path = ""
+    if requested is .Some(raw) {
+        let .Some(name) = bench_path(raw) else { return denied(403,"Choose an allowed project file.") }
+        if name == "" { return denied(400,"Choose a changed file from this workspace.") }
+        path = name.clone()
+    }
+    let root = attr(std.json.decode<std.json.Value>(workspace)?,"root")
+    let base = ""
+    let reference = ""
+    if scope == "branch" {
+        let data = bench_base(root,http.Form.get_cloned(params,"baseRef") ?? "")
+        if data == "" { return denied(404,"The selected base branch is unavailable.") }
+        let record = std.json.decode<std.json.Value>(data)?
+        base = attr(record,"mergeBase")
+        reference = attr(record,"ref")
+        if base == "" || reference == "" { return denied(404,"The selected base branch is unavailable.") }
+    }
+    let .Some(list) = change_list(root,base,path)? else { return denied(400,"This Git change list is unavailable.") }
+    let truncated = list.truncated
+    let .Some(branch) = bench_git(root,["branch","--show-current"]) else { return denied(400,"Cannot read this Git branch.") }
+    let result = first(host,r#"SELECT json_object('projectId',?1->>'projectId','workspace',json(?1),
+        'target',coalesce('thread:'||(?1->>'threadId'),'checkout'),'scope',?2,'branch',coalesce(nullif(?3,''),'(detached)'),
+        'baseRef',nullif(?4,''),'headRef','HEAD','files',
+        json((SELECT json_group_array(json(CASE WHEN value->>'previousPath' IS NULL
+            THEN json_remove(value,'$.previousPath') ELSE value END)) FROM json_each(?5))),
+        'truncated',json(?6),
+        'generatedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'))"#,
+        [workspace.clone(),scope,branch.trim(),reference,std.json.encode(list.files),"$truncated"],"")?
+    if path != "" {
+        if list.selected == "" { return denied(400,"Choose a changed file from this workspace.") }
+        if list.selected == "untracked" {
+            result = scalar(host,"SELECT json_set(?,'$.diff','Untracked file. Open Files to inspect its contents.')",result,"")?
+        } else {
+            let .Some(diff) = change_patch(root,base,path,list.prior) else { return denied(400,"Cannot read the selected change.") }
+            let binary = diff.starts_with("Binary files ") || diff.starts_with("GIT binary patch") ||
+                diff.contains("\nBinary files ") || diff.contains("\nGIT binary patch")
+            let end = diff.floor_char_boundary(std.num.min(diff.len(),1048576u64))
+            truncated = truncated || end < diff.len()
+            result = first(host,"SELECT json_set(?,'$.diff',?,'$.binary',json(?),'$.truncated',json(?))",
+                [result,diff[0..end].clone(),"$binary","$truncated"],"")?
+        }
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}
+
+fn bench_changed(host: Tx, tx: Tx) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let env = channel_environment(host,tx)?
+    if env == "" || attr(stored_json(host,"discovery")?,"environmentId") != env {
+        return denied(403,"Refresh the T3 connection before browsing project changes.")
+    }
+    // main_projects already orders the locally verified inventory by title.
+    let projects = main_projects(host,tx)?
+    let rows = statement(host,"SELECT value,value->>'projectId' FROM json_each(?) LIMIT 100",[projects.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let items: Vec<std.json.Value> = Vec.new()
+    let unavailable: Vec<std.json.Value> = Vec.new()
+    let plain: Vec<std.json.Value> = Vec.new()
+    while next_row(rows)? {
+        let project = column(rows,0)?
+        let workspace = bench_workspace(host,tx,column(rows,1)?,"")?
+        if workspace != "" {
+            let root = attr(std.json.decode<std.json.Value>(workspace)?,"root")
+            if !((try std.sys.Fs.lstat("$root/.git")) is .Ok(_)) {
+                plain.push(std.json.decode<std.json.Value>(project)?)
+                continue
+            }
+            if change_list(root,"","")? is .Some(list) {
+                let adds = 0u64
+                let dels = 0u64
+                for file in list.files {
+                    adds += file.additions ?? 0
+                    dels += file.deletions ?? 0
+                }
+                if adds != 0 || dels != 0 {
+                    let result = first(host,"SELECT json_set(?,'$.additions',json(?),'$.deletions',json(?),'$.truncated',json(?))",
+                        [project.clone(),"$adds","$dels",if list.truncated { "true" } else { "false" }],"")?
+                    items.push(std.json.decode<std.json.Value>(result)?)
+                }
+                continue
+            }
+        }
+        let error = scalar(host,r#"SELECT json_set(?,'$.error',
+            'Could not read this project’s changes. Check that its folder and Git repository are accessible.')"#,project,"")?
+        unavailable.push(std.json.decode<std.json.Value>(error)?)
+    }
+    if channel_environment(host,tx)? != env { return denied(403,"The project environment changed.") }
+    let page = first(host,r#"SELECT json_object('items',json(?),'unavailable',json(?),'nonGit',json(?),
+        'truncated',json(iif(json_array_length(?)>100,'true','false')),'scope','working-tree')"#,
+        [std.json.encode(items),std.json.encode(unavailable),std.json.encode(plain),projects],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}
