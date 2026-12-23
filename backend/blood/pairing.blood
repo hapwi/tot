@@ -254,7 +254,7 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
                         (field(doc.root(),"action") != "send-queued-now" || d.scopes.contains("chat:write"))
                 },
                 29 | 30 | 37 | 60 => d.scopes.contains("agents:operate"),
-                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 | 47 => d.scopes.contains("settings:write"),
+                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 | 47 | 79 => d.scopes.contains("settings:write"),
                 7 | 8 | 24 | 25 | 26 | 48 | 49 | 78 => {
                     for scope in scopes(true) {
                         if !d.scopes.contains(scope) { return .Some(http.Response.status(403)) }

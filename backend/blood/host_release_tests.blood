@@ -1,0 +1,56 @@
+namespace tot
+
+test "host release validates Rune platform, stable and alpha identity before startup" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-release", |dir: str| -> () {
+            let path = "$dir/tot-host-release.json"
+            assert release_manifest(path).is_none()
+            let commit = "0123456789abcdef0123456789abcdef01234567"
+            let platform = if std.os.target() is .Linux { "linux" } else { "darwin" }
+            let arch = if std.os.target() is .Linux { "x64" } else { "arm64" }
+            let raw = r#"{"product":"Tot","version":"2.30.1","sourceCommit":"COMMIT","platform":"OS","arch":"ARCH","extra":"private"}"#
+            let valid = raw.replace("COMMIT",commit).replace("OS",platform).replace("ARCH",arch)
+            std.sys.write_text(path,valid)?
+            let host = r#"{"version":"2.30.1","sourceCommit":"0123456789abcdef0123456789abcdef01234567"}"#
+            assert release_manifest(path)==.Some(host.clone())
+            std.sys.Fs.symlink(path,"$dir/link")?
+            assert release_manifest("$dir/link").is_none()
+            std.sys.write_text(path,valid.replace("2.30.1","0.1.0-alpha.2"))?
+            assert release_manifest(path)==.Some(host.replace("2.30.1","0.1.0-alpha.2"))
+            for bad in ["","{","{}",valid.replace("Tot","Other"),valid.replace(platform,"unknown"),
+                        valid.replace(arch,"other"),valid.replace(commit,"abc"),valid.replace("abcdef","ABCDEF")] {
+                std.sys.write_text(path,bad)?
+                assert release_manifest(path).is_none()
+            }
+            for version in ["02.30.1","2.30","2.30.1-dev","2.30.1-alpha.0","2.30.1-alpha.01",
+                            "2.30.1-alpha.1-alpha.2","2.30.1+test","18446744073709551616.0.0"] {
+                assert !release_version(version)
+            }
+        })?
+    }
+}
+
+test "host release identity keeps the development default and reports the installed execution environment" {
+    provide { SQLite, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+        save_setting(tx,"pairing:instanceId","\"instance\"")?
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"local","other":"private"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"local"}"#)?
+        let rx = std.bytes.Bytes.new()
+        rx.push_str("GET /api/machines?identity=1 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        let head = http.parse_head(rx.view_of(),rx.len())?
+        let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+        let req = http.Request { head, route_id: 5u32, body_span: span, rx: move rx }
+        let .Text(dev) = identity(tx,req,DEV_HOST)?.body else { assert false; return }
+        assert scalar(tx,"SELECT ?->'host'",dev,"")?==DEV_HOST
+        let host = r#"{"version":"2.30.1","sourceCommit":"0123456789abcdef0123456789abcdef01234567"}"#
+        let .Text(json) = identity(tx,req,host)?.body else { assert false; return }
+        assert !json.contains("private")
+        assert scalar(tx,r#"SELECT ?1->'host' WHERE ?1->>'instanceId'='instance' AND ?1->>'projectExecution'='tot'
+            AND ?1->>'chatEnvironmentId'='local' AND ?1->>'workerEnvironmentId'='local'"#,json,"")?==host
+    }
+}

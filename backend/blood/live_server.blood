@@ -224,8 +224,8 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
     subs.clients = keep
 }
 
-fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, execution: u64, port: u16, instance: str)
-    needs { http.App, SQLite, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict, DbError } {
+fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, execution: u64, port: u16, instance: str, leased: bool)
+    needs { http.App, SQLite, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict, DbError } {
     let endpoint = "http://127.0.0.1:$port"
     let state = std.sync.Shared.new_mutex(Subscribers { clients: Vec.new(), revision: 0 })
     defer std.sync.Shared.release_mutex(move state)
@@ -241,9 +241,27 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, executio
         defer reactor.close_sockets(sockets)
         let dates = http.DateCache.new()
         let next = 0u64
+        let lease = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut lease) ?? () }
+        if leased {
+            std.sys.Poll.register(mut lease,0,std.sys.Token { raw: 1u64 },std.sys.Interest.of(.Readable))?
+        }
+        let events: Vec<std.sys.PollEvent> = Vec.new()
         while !reactor.is_drained() {
             let before = std.sys.Clock.now() / 1000000
             let wait: Option<u64> = if reactor.stream_count()==0 { .None } else if before>=next { .Some(0) } else { .Some(next-before) }
+            if leased && !reactor.is_draining() {
+                // Rune holds the write end for the service lifetime. Drain
+                // existing responses on EOF even with no incoming requests.
+                if std.sys.Poll.wait(mut lease,mut events,.Some(0))?>0 {
+                    let bytes = std.bytes.Bytes.new()
+                    if std.sys.Stdio.read_in(mut bytes)?==0 {
+                        reactor.begin_drain_sockets(sockets,before,500)
+                        if reactor.is_drained() { break }
+                    }
+                }
+                if (wait ?? 101)>100 { wait=.Some(100) }
+            }
             reactor.wait_until(before,wait)?
             let now = dates.now()
             reactor.dispatch_stream_service_sockets(sockets,router,now)?

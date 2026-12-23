@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "tot.main"
     ffi: Ffi {
-        symbols: ["tot_open", "tot_prepare", "tot_bind", "tot_bind_blob", "tot_copy", "tot_exec",
+        symbols: ["fchdir", "umask", "tot_open", "tot_prepare", "tot_bind", "tot_bind_blob", "tot_copy", "tot_exec",
                   "sqlite3_bind_parameter_count", "sqlite3_close", "sqlite3_step", "sqlite3_finalize", "sqlite3_column_bytes"]
         common: Link { c_sources: ["sqlite.c"], libs: ["sqlite3"] }
     }

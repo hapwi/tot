@@ -1,0 +1,35 @@
+namespace tot
+
+// Change directory once, before any database handles or background lanes
+// exist. Open the validated directory itself rather than re-resolving a path.
+extern service ServiceProcess {
+    fn enter(fd: i32) -> i32 fails { std.os.Errno } = "fchdir";
+    fn mask(mode: u32) -> u32 = "umask";
+}
+
+fn enter_host_state(path: str) -> bool needs { std.sys.Fs, ServiceProcess } fails { std.sys.IoError, std.os.Errno } {
+    if !path.starts_with("/") || path=="/" || path.contains("\0") { return false }
+    let _ = ServiceProcess.mask(63u32)
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path,448u32)? }
+    let info = std.sys.Fs.lstat(path)?
+    if info.kind!=.Dir || (info.mode & 63u16)!=0 || info.file_id().is_none() { return false }
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    if std.sys.Fs.stat_fd(fd)?!=info { return false }
+    let _ = ServiceProcess.enter(fd.borrow().raw_fd())?
+    // Never initialize an independent identity alongside a legacy store or
+    // reconstruct one half of an existing pair from an empty database.
+    let entries = std.sys.Fs.list(".")?
+    if entries.len()==0 { return true }
+    let host = false
+    let execution = false
+    for entry in entries {
+        if entry.name=="tot.sqlite" || entry.name.starts_with("tot.sqlite-") { return false }
+        if entry.name=="tot-dev.sqlite" { host=entry.kind==.File }
+        if entry.name=="tot-dev.execution.sqlite" { execution=entry.kind==.File }
+    }
+    host && execution && std.sys.Fs.lstat("tot-dev.sqlite")?.len>0 &&
+        std.sys.Fs.lstat("tot-dev.execution.sqlite")?.len>0 &&
+        std.sys.Fs.lstat("tot-dev.execution")?.kind==.Dir &&
+        std.sys.Fs.lstat("tot-dev.execution/workspace")?.kind==.Dir
+}

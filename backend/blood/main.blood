@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move release: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -38,6 +38,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/project-chat/photo-message", 41u32)?
         b.add(.Post, "/api/message", 35u32)?
         b.add(.Get, "/api/messages", 36u32)?
+        b.add(.Post, "/api/chat/setup", 79u32)?
         b.add(.Post, "/api/chat/catalog", 33u32)?
         b.add(.Post, "/api/chat/selection", 34u32)?
         b.add(.Post, "/api/project-chat/model", 44u32)?
@@ -170,7 +171,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 })?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
-            if req.route_id() == 33 || req.route_id() == 34 {
+            if req.route_id() == 33 || req.route_id() == 34 || req.route_id() == 79 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
                 if !enabled { return denied(409,"No local provider is configured.") }
@@ -194,6 +195,20 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                         return denied(409,"The chat environment changed.")
                     }
                     save_setting(tx,"chat-catalog",catalog)?
+                    if req.route_id() == 79 {
+                        // Native execution shares this process. It has no separate RPC endpoint or service unit.
+                        let installed = std.json.object()
+                        installed.push("product",.Str("Tot Chat"))
+                        installed.push("environmentId",.Str(env.clone()))
+                        installed.push("sourceCommit",std.json.decode<std.json.Value>(release)?.get("sourceCommit") ?? std.json.Value.Null)
+                        installed.push("upstreamCommit",std.json.Value.Null)
+                        installed.push("endpoint",std.json.Value.Null)
+                        installed.push("unit",std.json.Value.Null)
+                        let setup = std.json.object()
+                        setup.push("installed",std.json.ObjectBuilder.finish(move installed))
+                        setup.push("catalog",std.json.decode<std.json.Value>(catalog)?)
+                        return http.Response.json(200,std.json.ObjectBuilder.finish(move setup))
+                    }
                     if req.route_id() == 33 { return http.Response.json(200,std.json.decode<std.json.Value>(catalog)?) }
                     chat_selection(tx,execution,req,catalog,workspace,env)?
                 })?
@@ -244,7 +259,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 1u32 | 2u32 => stash(db, req)?,
                 3u32 => transaction(db, false, |mut tx: Tx| -> http.Response { history(tx)? })?,
                 4u32 => transaction(db, false, |mut tx: Tx| -> http.Response { boundary(tx)? })?,
-                5u32 => transaction(db, false, |mut tx: Tx| -> http.Response { identity(tx, req)? })?,
+                5u32 => transaction(db, false, |mut tx: Tx| -> http.Response { identity(tx, req, release)? })?,
                 6u32 => http.Response.json(200, Access { requires_pairing: false, paired: false }),
                 7u32 | 8u32 | 9u32 => transaction(db, true, |mut tx: Tx| -> http.Response {
                     manage(tx, req, endpoint, instance, now)?
@@ -268,8 +283,28 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, SQLite } {
+    provide { std.sys.Host, SQLite, ServiceProcess } {
         try {
+            let .Some(release) = host_release() else {
+                std.sys.Stdio.eprintln("Invalid Tot host release metadata.")
+                return 1u8
+            }
+            let packaged = std.sys.Env.var("TOT_HOST_RELEASE")==.Some("1")
+            let leased = std.sys.Env.var("TOT_APP_SERVICE_LEASE")==.Some("1")
+            let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
+            let requested = std.num.parse_u16(std.sys.Env.var(if packaged { "TOT_PORT" } else { "TOT_BLOOD_PORT" }) ?? "0")?
+            if packaged {
+                if requested==0 || !executable.starts_with("/") || std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS").is_some() {
+                    std.sys.Stdio.eprintln("A packaged Tot host requires a fixed port and absolute Codex executable.")
+                    return 1u8
+                }
+                let provider = std.sys.Fs.stat(executable)?
+                if provider.kind!=.File || (provider.mode & 73u16)==0 ||
+                   !enter_host_state(std.sys.Env.var("TOT_DATA_DIR") ?? "")? {
+                    std.sys.Stdio.eprintln("Check the provider executable and private native Tot data directory.")
+                    return 1u8
+                }
+            }
             let lock = std.sys.Fs.open("tot-dev.execution.lock",.ReadWriteCreateNoFollow)?
             defer { std.sys.Fs.close(move lock) ?? () }
             std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
@@ -294,7 +329,6 @@ pub fn main() -> u8 {
                     save_setting(tx, "pairing:instanceId", std.json.encode(id))?
                     id
                 })?
-                let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
                 let environment = ""
                 if executable != "" {
                     if !executable.starts_with("/") { fail DbError { code: 14 } }
@@ -303,7 +337,6 @@ pub fn main() -> u8 {
                     let root = scalar(Tx { db: execution },"SELECT thread_id FROM tot_chat_origin WHERE environment_id=?",environment,"")?
                     if root != "" { sync_main_turn(execution,root)? }
                 }
-                let requested = std.num.parse_u16(std.sys.Env.var("TOT_BLOOD_PORT") ?? "0")?
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
                 let port = std.sys.Net.local_port(listener)?
@@ -314,10 +347,10 @@ pub fn main() -> u8 {
                 })?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "") } {
+                provide { Host(db, execution, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
-                        serve_live(listener,options,db,execution,port,instance)?
+                        serve_live(listener,options,db,execution,port,instance,leased)?
                     } else {
                         let home = std.sys.Env.var("HOME") ?? ""
                         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
@@ -340,7 +373,7 @@ pub fn main() -> u8 {
                                 defer std.tasks.Task.cancel(move isolated)
                                 let second = fork { serve_provider_jobs(executable,environment,"isolated") }
                                 defer std.tasks.Task.cancel(move second)
-                                serve_live(listener,options,db,execution,port,instance)?
+                                serve_live(listener,options,db,execution,port,instance,leased)?
                             }
                         }
                     }
@@ -349,7 +382,7 @@ pub fn main() -> u8 {
             }
         } catch {
             _ => {
-                std.sys.Stdio.eprintln("Cannot open Tot development database or HTTP listener.")
+                std.sys.Stdio.eprintln("Cannot open Tot host state or HTTP listener.")
                 1u8
             }
         }
