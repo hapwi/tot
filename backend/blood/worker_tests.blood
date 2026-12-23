@@ -41,6 +41,14 @@ priv fn wait_record(tx: Tx, query: str, key: str, expected: str) needs { SQLite,
     fail DbError { code: 5 }
 }
 
+priv fn transcript(origin: str, query: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","2","--noproxy","*","-w","%{http_code}","$origin/api/agent?view=messages&$query"] {
+        std.sys.arg(mut curl,arg)
+    }
+    std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+}
+
 test "compiled worker owns starts, serves HTTP and recovers without duplicate delivery" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker", |dir: str| -> () {
@@ -84,7 +92,22 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
             }
             let restarted = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move restarted)
-            assert read_origin(mut restarted)?.starts_with("http://127.0.0.1:")
+            let base = read_origin(mut restarted)?
+            assert base.starts_with("http://127.0.0.1:")
+            let page = transcript(base,"threadId=finish&window=recent")?
+            assert page.contains(r#""items":["#)
+            assert page.ends_with("200")
+            assert page.contains(r#""text":"finished""#)
+            assert page.contains(r#""text":"finish""#)
+            assert !page.contains("partial")
+            let older = transcript(base,"threadId=finish&beforePosition=1")?
+            assert older.contains("user_message") && !older.contains("assistant_message")
+            let newer = transcript(base,"threadId=finish&afterPosition=0")?
+            assert !newer.contains("user_message") && newer.contains("assistant_message")
+            assert transcript(base,"threadId=finish&environmentId=foreign")?.ends_with("403")
+            assert transcript(base,"threadId=finish&beforePosition=-1")?.ends_with("400")
+            assert transcript(base,"threadId=tot-chat:private")?.ends_with("403")
+            assert transcript(base,"threadId=stop")?.contains("partial")
             assert scalar(tx,status,"stop","")? == "failed"
             replay_thread(db,"disconnect")?
             replay_thread(db,"stop")?

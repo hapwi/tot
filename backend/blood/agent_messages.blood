@@ -1,0 +1,67 @@
+namespace tot
+
+// Rune addresses ordinary workers by environment and thread. Never fall through
+// to a local thread for a remote environment, or expose private chat roots here.
+fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = query_arg(req,"threadId","")
+    let env = connected_environment(host)?
+    if env == "" || query_arg(req,"environmentId",env) != env ||
+       attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       first(tx,"SELECT id FROM tot_environment",[],"")? != env {
+        return denied(403,"This worker computer is no longer connected.")
+    }
+    if thread == "" || thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
+       thread.starts_with("tot-project-bot:") || thread.starts_with("tot-voice-call:") ||
+       scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
+        return denied(403,"Choose a worker thread from the agents list.")
+    }
+    if query_arg(req,"view","") != "messages" || query_arg(req,"itemId","") != "" ||
+       query_arg(req,"attachmentId","") != "" || query_arg(req,"stream","") != "" {
+        return denied(400,"Choose a worker message window.")
+    }
+    let project = scalar(tx,r#"SELECT t.project_id FROM orchestration_v2_projection_threads t
+        JOIN projection_projects p USING(project_id)
+        WHERE t.thread_id=? AND t.deleted_at IS NULL AND p.deleted_at IS NULL"#,thread,"")?
+    if project == "" { return denied(404,"This thread is no longer available.") }
+    if first(host,r#"SELECT 1 FROM settings s,json_each(s.value,'$.projects') p
+        WHERE s.key='discovery' AND s.value->>'environmentId'=? AND p.value->>'id'=?"#,
+        [env.clone(),project.clone()],"")? != "1" {
+        return denied(403,"This conversation is no longer available.")
+    }
+    let recent = query_arg(req,"window","") == "recent"
+    let before = query_arg(req,"beforePosition","")
+    let after = query_arg(req,"afterPosition","")
+    for value in [before.clone(),after.clone()] {
+        if value != "" && (std.text.parse_u64(value) ?? 9007199254740992u64) > 9007199254740991u64 {
+            return denied(400,"Invalid thread position.")
+        }
+    }
+    // Positions count visible messages, not sparse provider ordinals. Select
+    // the page and its cursors in the same snapshot, including partial replies.
+    let page = first(tx,r#"WITH visible AS (
+        SELECT turn_item_id, row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=?1 AND type IN ('user_message','assistant_message')
+    ), bounds AS (
+        SELECT count(*) total, CASE WHEN ?2='true' THEN max(0,count(*)-50)
+          WHEN ?3<>'' THEN max(0,CAST(?3 AS INTEGER)-50)
+          WHEN ?4<>'' THEN CAST(?4 AS INTEGER)+1 ELSE 0 END lo,
+          CASE WHEN ?2='false' AND ?3<>'' THEN CAST(?3 AS INTEGER) ELSE count(*) END hi FROM visible
+    ), page AS (
+        SELECT v.pos, i.turn_item_id, i.type, i.status, i.run_id, i.payload_json j
+        FROM visible v JOIN orchestration_v2_projection_turn_items i USING(turn_item_id), bounds
+        WHERE v.pos>=lo AND v.pos<hi AND i.thread_id=?1 ORDER BY v.pos LIMIT 50
+    )
+    SELECT json_object('thread',json_object('threadId',thread_id,'projectId',project_id,'title',title,'itemCount',total),
+        'items',json((SELECT json_group_array(json_object('itemId',turn_item_id,'position',pos,'type',type,
+          'status',status,'runId',run_id,'sourceThreadId',?1,'messageId',j->>'messageId',
+          'text',j->>'text','phase',j->>'phase','streaming',json(coalesce(j->'streaming','false')),
+          'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt')) FROM page)),
+        'historyBefore',CASE WHEN lo>0 AND lo<total THEN lo END,
+        'nextPosition',(SELECT max(pos) FROM page),
+        'hasMore',json(CASE WHEN (CASE WHEN ?2='true' OR ?3<>'' THEN lo>0 ELSE lo+50<total END)
+          THEN 'true' ELSE 'false' END))
+    FROM orchestration_v2_projection_threads,bounds WHERE thread_id=?1"#,
+        [thread.clone(),if recent { "true" } else { "false" },before,after],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}
