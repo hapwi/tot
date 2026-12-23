@@ -1,0 +1,117 @@
+namespace tot
+
+// A real child process with a deterministic, offline Codex protocol transcript.
+priv fn protocol_child(scenario: str) -> std.sys.Command {
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd,"-I")
+    std.sys.arg(mut cmd,"-u")
+    std.sys.arg(mut cmd,"-c")
+    std.sys.arg(mut cmd,r#"
+import json, os, sys, time
+mode = sys.argv[1]
+def read(method):
+    frame = json.loads(sys.stdin.readline())
+    assert frame['method'] == method
+    return frame
+def send(value):
+    print(json.dumps(value,ensure_ascii=False))
+init = read('initialize')
+assert init['params']['capabilities']['experimentalApi']
+send({'id':init['id'],'result':{'userAgent':'test/0.171.0'}})
+read('initialized')
+request = read('thread/start' if mode == 'new' else 'thread/resume')
+params = request['params']
+assert params['cwd'] == '/dev' and params['model'] == 'example' and params['sandbox'] == 'read-only'
+if mode != 'new':
+    assert params['threadId'] == 'native/exact'
+native = 'native/other' if mode == 'wrong' else 'native/exact'
+send({'id':request['id'],'result':{'thread':{'id':native}}})
+if mode == 'wrong':
+    assert not sys.stdin.readline()
+    sys.exit()
+turn = read('turn/start')
+params = turn['params']
+assert params['threadId'] == native and params['approvalPolicy'] == 'untrusted'
+assert params['sandboxPolicy'] == {'type':'readOnly'} and params['approvalsReviewer'] == 'user'
+assert params['input'][0]['text'] == 'hello 🩸'
+send({'id':42,'method':'item/commandExecution/requestApproval','params':{}})
+rejected = json.loads(sys.stdin.readline())
+assert rejected['id'] == 42 and rejected['error']['code'] == -32601
+frame = json.dumps({'method':'item/agentMessage/delta','params':{'threadId':native,'turnId':'turn/1','itemId':'answer','delta':'🩸'}},ensure_ascii=False).encode()
+os.write(1,frame[:-4])
+time.sleep(0.01)
+os.write(1,frame[-4:]+b'\r\n'+json.dumps({'id':turn['id'],'result':{'turn':{'id':'turn/1'}}}).encode()+b'\n')
+send({'method':'turn/completed','params':{'threadId':'foreign','turn':{'id':'turn/1','status':'failed'}}})
+send({'method':'turn/completed','params':{'threadId':native,'turn':{'id':'other','status':'failed'}}})
+send({'method':'item/agentMessage/delta','params':{'threadId':native,'turnId':'turn/1','itemId':'answer','delta':' response'}})
+send({'method':'item/completed','params':{'threadId':native,'turnId':'turn/1',
+      'item':{'type':'agentMessage','id':'answer','phase':'final_answer','text':'🩸 response!'}}})
+send({'method':'turn/completed','params':{'threadId':native,'turn':{'id':'turn/1','status':'completed'}}})
+"#)
+    std.sys.arg(mut cmd,scenario)
+    cmd
+}
+
+test "Codex transport matches native identities and preserves interleaved notifications" {
+    provide { std.sys.Host, SQLite } {
+        for scenario in ["new","resume","wrong"] {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            let now = "2026-01-01T00:00:00.000Z"
+            let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+            let _ = dispatch_project(db,project,"project",now)?
+            let create = r#"{"type":"thread.create","commandId":"create","threadId":"t/1","projectId":"p",
+                "createdBy":"user","creationSource":"web","title":"Thread","branch":null,"worktreePath":null,
+                "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"local","model":"example"}}"#
+            if scenario != "new" {
+                create = scalar(tx,r#"SELECT json_set(?,'$.importedNativeThread',
+                    json_object('ref',json_object('driver','codex','nativeId','native/exact','strength','strong')))"#,create,"")?
+            }
+            let _ = dispatch_thread(db,std.json.decode<std.json.Value>(create)?,now)?
+            let start = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"send","threadId":"t/1",
+                "dispatchMode":{"type":"start_immediately"},"text":"hello 🩸","messageId":"m:1","attachments":[],
+                "createdBy":"user","creationSource":"web"}"#)?
+            let adapter = AdapterTarget { driver: "codex", instance: "local", shared_session: true }
+            let _ = start_first_turn(db,start,adapter,now)?
+            let .Some(job) = claim_effect(db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
+            let child = codex_spawn(protocol_child(scenario))?
+            defer std.sys.IoChild.abort(move child)
+            let wire = codex_wire()
+            let deadline = std.sys.Clock.now() + 5000000000
+            codex_initialize(mut child,mut wire,deadline)?
+            let plan = load_codex_start(tx,job)?
+            if scenario == "wrong" {
+                let error = try {
+                    let _ = codex_start(db,job,mut child,mut wire,deadline)?
+                    ""
+                } catch { CodexError { reason } => reason, other => fail other }
+                assert error == "native thread mismatch"
+                assert resolve_effect(tx,job,"cancelled",now,"test",0)?
+            } else {
+                let result = codex_start(db,job,mut child,mut wire,deadline)?
+                assert result.native_thread == "native/exact" && result.native_turn == "turn/1"
+                assert !resolve_effect(tx,job,"cancelled",now,"stale",0)?
+                replay_thread(db,"t/1")?
+                assert first(tx,r#"SELECT p.payload_json->>'$.nativeTurnRef.nativeId' FROM orchestration_v2_projection_provider_turns p
+                    JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=p.run_attempt_id AND a.provider_turn_id=p.provider_turn_id
+                    JOIN orchestration_v2_projection_nodes n ON n.node_id=p.node_id AND n.provider_turn_id=p.provider_turn_id
+                    WHERE a.status='running' AND n.status='running' AND a.payload_json->>'nativeThreadId'='native/exact'"#,[],"")? == "turn/1"
+                assert wire.pending.len() == 1
+                assert attr(wire.pending[0].get("params") ?? std.json.Value.Null,"delta") == "🩸"
+                assert codex_stream(db,plan,result,mut child,mut wire,deadline)? == "completed"
+                replay_thread(db,"t/1")?
+                assert first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
+                    JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)
+                    JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+                    WHERE m.role='assistant' AND m.streaming=0 AND i.status='completed' AND i.ordinal=1000002
+                      AND i.payload_json->>'phase'='final_answer' AND r.status='completed'"#,[],"")? == "🩸 response!"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='checkpoint.capture' AND status='pending'",[],"")? == "1"
+            }
+            let stale: Option<CodexStart> = try load_codex_start(tx,job)
+            assert stale.is_none()
+        }
+    }
+}

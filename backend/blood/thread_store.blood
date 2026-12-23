@@ -22,6 +22,31 @@ CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_session_
   ON orchestration_v2_projection_provider_threads(provider_session_id);
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_node_idx
   ON orchestration_v2_projection_provider_threads(owner_node_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_sessions (
+      provider_session_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      provider TEXT NOT NULL, driver TEXT NOT NULL, provider_instance_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      model TEXT,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_sessions_thread_idx ON orchestration_v2_projection_provider_sessions(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_sessions_provider_status_idx ON orchestration_v2_projection_provider_sessions(provider, status);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns (
+      provider_turn_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      provider_thread_id TEXT NOT NULL,
+      node_id TEXT NOT NULL,
+      run_attempt_id TEXT,
+      ordinal INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      started_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT NOT NULL
+    );
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_thread_idx ON orchestration_v2_projection_provider_turns(thread_id);
+CREATE UNIQUE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_thread_ordinal_idx ON orchestration_v2_projection_provider_turns(provider_thread_id, ordinal);
 "#
 
 fn thread_record(tx: Tx, id: str) -> str needs { SQLite } fails { DbError } {
@@ -51,7 +76,11 @@ fn project_provider_thread(tx: Tx, stream: str, data: str) needs { SQLite } fail
 fn apply_thread(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
     if event.kind != "thread" { fail DbError { code: 20 } }
     let data = std.json.encode(event.payload)
-    if event.event_type == "provider-thread.updated" {
+    if event.event_type == "provider-session.updated" {
+        project_session(tx,event.stream,data)?
+    } else if event.event_type == "provider-turn.updated" {
+        project_turn(tx,event.stream,data)?
+    } else if event.event_type == "provider-thread.updated" {
         project_provider_thread(tx,event.stream,data)?
     } else if !event.event_type.starts_with("thread.") {
         apply_run_record(tx,event)?
@@ -91,7 +120,7 @@ fn apply_thread_snapshot(tx: Tx, event: Event, data: str) needs { SQLite } fails
 fn replay_thread(db: u64, id: str) needs { SQLite } fails { DbError, std.json.Bad } {
     if id == "" { fail DbError { code: 20 } }
     transaction(db,true,|mut tx: Tx| -> () {
-        for table in ["turn_items","checkpoint_scopes","messages","nodes","run_attempts","runs","provider_threads"] {
+        for table in ["provider_turns","turn_items","checkpoint_scopes","messages","nodes","run_attempts","runs","provider_threads"] {
             run_sql(tx,"DELETE FROM orchestration_v2_projection_$table WHERE thread_id=?",[id.clone()])?
         }
         run_sql(tx,"DELETE FROM orchestration_v2_projection_threads WHERE thread_id=?",[id.clone()])?

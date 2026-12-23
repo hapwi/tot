@@ -1,0 +1,109 @@
+namespace tot
+
+// Codex app-server speaks newline-delimited envelopes without jsonrpc:"2.0".
+// A single reader owns each child and preserves notifications interleaved with responses.
+struct CodexWire {
+    input: std.bytes.Bytes,
+    offset: u64 = 0,
+    pending: Vec<std.json.Value>,
+    pending_bytes: u64 = 0,
+    serial: u64 = 0
+}
+
+struct CodexError { reason: str }
+
+fn codex_wire() -> CodexWire {
+    CodexWire { input: std.bytes.Bytes.new(), pending: [] }
+}
+
+fn codex_spawn(command: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    // Stderr must never enter the protocol or accumulate in the stdout reader.
+    options.stderr = .Null
+    std.sys.spawn_io(command,options)?
+}
+
+priv fn time_left(deadline: u64) -> u64 needs { std.sys.Clock } fails { CodexError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail CodexError { reason: "timeout" } }
+    deadline - now
+}
+
+fn codex_send(mut child: std.sys.IoChild, frame: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    if frame.len() > 16777216 || frame.contains("\n") { fail CodexError { reason: "invalid outbound frame" } }
+    let bytes = std.bytes.of_str("$frame\n")
+    let at = 0u64
+    while at < bytes.len() {
+        let _ = time_left(deadline)?
+        let n = try { child.write_some(bytes.view_of()[at..bytes.len()])? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+            err => fail err
+        }
+        if n == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+        at += n
+    }
+}
+
+fn codex_read(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> std.json.Value
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let remaining = time_left(deadline)?
+        if wire.offset == wire.input.len() {
+            wire.input.clear()
+            wire.offset = 0
+            if child.read_stdout_within(mut wire.input,remaining)? == 0 { fail CodexError { reason: "closed stdout" } }
+        }
+        let start = wire.offset
+        let bytes = wire.input.view_of()
+        let end = start
+        while end < bytes.len && bytes[end] != '\n' { end += 1 }
+        if line.len() + (end - start) > 16777216 { fail CodexError { reason: "frame too large" } }
+        line.push_bytes(bytes[start..end])
+        wire.offset = end
+        if end == bytes.len { continue }
+        wire.offset += 1
+        if line.len() == 0 { continue }
+        let frame = std.json.decode<std.json.Value>(line.to_str()?)?
+        if !frame.is_object() { fail CodexError { reason: "invalid envelope" } }
+        return frame
+    }
+}
+
+fn codex_receive(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> std.json.Value
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    loop {
+        let frame = codex_read(mut child,mut wire,deadline)?
+        if frame.get_view("method").is_none() || frame.get_view("id").is_none() { return frame }
+        // No implicit approval. Until a request handler is registered, return
+        // method-not-found with the caller's original string or numeric id.
+        let id = std.json.encode(frame.get("id") ?? std.json.Value.Null)
+        let response = "{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Unsupported request\"}}"
+        codex_send(mut child,response,deadline)?
+    }
+}
+
+fn codex_call(mut child: std.sys.IoChild, mut wire: CodexWire, method: str, params: std.json.Value, deadline: u64) -> std.json.Value
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    wire.serial += 1
+    let id = "tot-${wire.serial}"
+    let request = std.json.object()
+    request.push("id",.Str(id.clone()))
+    request.push("method",.Str(method.clone()))
+    request.push("params",params.clone())
+    codex_send(mut child,std.json.encode(std.json.ObjectBuilder.finish(move request)),deadline)?
+    loop {
+        let frame = codex_receive(mut child,mut wire,deadline)?
+        if attr(frame,"method") != "" {
+            wire.pending_bytes += std.json.encode(frame).len()
+            if wire.pending_bytes > 16777216 || wire.pending.len() >= 4096 { fail CodexError { reason: "notification backlog" } }
+            wire.pending.push(move frame)
+            continue
+        }
+        if attr(frame,"id") != id { fail CodexError { reason: "response id mismatch" } }
+        if frame.get_view("error").is_some() { fail CodexError { reason: "$method failed" } }
+        let .Ok(result) = try frame.get("result") else { fail CodexError { reason: "missing result" } }
+        return result
+    }
+}

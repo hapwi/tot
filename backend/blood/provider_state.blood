@@ -1,0 +1,100 @@
+namespace tot
+
+// Only advertise capabilities enabled in this transport.
+const CODEX_CAPABILITIES: str = r#"{
+    "sessions":{"supportsMultipleProviderThreadsPerSession":true,"supportsModelSwitchInSession":false,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":false,"pendingRequestsSurviveRestart":false},
+    "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
+    "turns":{"exposesNativeTurnId":true,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":false,"supportsActiveSteering":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":false,"terminalStatusQuality":"strong"},
+    "streaming":{"streamsAssistantText":true,"streamsReasoning":false,"streamsToolOutput":false,"streamsPlanText":false,"emitsMessageCompleted":true},
+    "tools":{"exposesToolItemIds":false,"emitsToolStarted":false,"emitsToolCompleted":false,"emitsToolOutput":false,"supportsMcpTools":false,"supportsDynamicToolCallbacks":false},
+    "approvals":{"supportsCommandApproval":false,"supportsFileReadApproval":false,"supportsFileChangeApproval":false,"supportsApplyPatchApproval":false,"approvalsHaveNativeRequestIds":false,"approvalCallbacksAreLiveOnly":false,"approvalsCanOriginateFromSubagents":false},
+    "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":false,"planDeltasHaveItemIds":false},
+    "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
+    "context":{"acceptsSystemContext":false,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":false,"canGenerateSummaries":false,"canConsumeHandoffSummaries":false,"supportsDeltaHandoff":false,"supportsFullThreadHandoff":false,"maxRecommendedHandoffChars":null},
+    "checkpointing":{"appCanCheckpointFilesystem":false,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
+    "identity":{"nativeThreadIds":"strong","nativeTurnIds":"strong","nativeItemIds":"strong","nativeRequestIds":"strong"},
+    "runtimePolicy":{"enforcement":"native"}
+}"#
+
+fn project_session(tx: Tx, thread: str, data: str) needs { SQLite } fails { DbError } {
+    // A shared session may already reflect a newer event from another thread during replay.
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_sessions
+        (provider_session_id,thread_id,provider,driver,provider_instance_id,status,model,updated_at,payload_json)
+        VALUES(?1->>'id',?2,?1->>'providerInstanceId',?1->>'driver',?1->>'providerInstanceId',?1->>'status',
+            ?1->>'model',?1->>'updatedAt',?1)
+        ON CONFLICT(provider_session_id) DO UPDATE SET thread_id=excluded.thread_id,provider=excluded.provider,
+            driver=excluded.driver,provider_instance_id=excluded.provider_instance_id,status=excluded.status,
+            model=excluded.model,updated_at=excluded.updated_at,payload_json=excluded.payload_json
+        WHERE updated_at<excluded.updated_at OR thread_id=excluded.thread_id"#,[data.clone(),thread.clone()])?
+}
+
+fn project_turn(tx: Tx, thread: str, data: str) needs { SQLite } fails { DbError } {
+    let written = first(tx,r#"INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json)
+        VALUES(?1->>'id',?2,?1->>'providerThreadId',?1->>'nodeId',?1->>'runAttemptId',?1->>'ordinal',
+            ?1->>'status',?1->>'startedAt',?1->>'completedAt',?1)
+        ON CONFLICT(provider_turn_id) DO UPDATE SET status=excluded.status,started_at=excluded.started_at,
+            completed_at=excluded.completed_at,payload_json=excluded.payload_json
+        WHERE thread_id=excluded.thread_id AND provider_thread_id=excluded.provider_thread_id
+          AND node_id=excluded.node_id AND run_attempt_id IS excluded.run_attempt_id RETURNING thread_id"#,
+        [data.clone(),thread.clone()],"")?
+    if written != thread { fail DbError { code: 19 } }
+}
+
+fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: str)
+    needs { SQLite, std.sys.Random } fails { DbError, CodexError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        if std.json.encode(load_codex_start(tx,claim)?) != std.json.encode(plan) { fail CodexError { reason: "start changed" } }
+        let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+        let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+        let session = first(tx,r#"SELECT json_object('id',provider_session_id,'driver',driver,'providerInstanceId',provider_instance_id,
+            'status','ready','cwd',?1,'model',?2,'capabilities',json(?3),'createdAt',?4,'updatedAt',?4,'lastError',NULL)
+            FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?5 AND provider_session_id IS NOT NULL"#,
+            [plan.cwd.clone(),plan.model.clone(),CODEX_CAPABILITIES,now.clone(),plan.binding.clone()],"")?
+        let binding = first(tx,r#"SELECT json_set(payload_json,'$.nativeThreadRef',
+            json_object('driver','codex','strength','strong','nativeId',?1),'$.status','active','$.updatedAt',?2,
+            '$.firstRunOrdinal',coalesce(first_run_ordinal,last_run_ordinal))
+            FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?3"#,
+            [native.clone(),now.clone(),plan.binding.clone()],"")?
+        let run = first(tx,r#"SELECT json_set(payload_json,'$.status','running','$.startedAt',?1)
+            FROM orchestration_v2_projection_runs WHERE run_id=?2"#,[now.clone(),plan.run.clone()],"")?
+        let attempt = first(tx,r#"SELECT json_set(payload_json,'$.status','running','$.startedAt',?1,'$.nativeThreadId',?2)
+            FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?3->>'activeAttemptId' AND status='pending'"#,
+            [now.clone(),native.clone(),run.clone()],"")?
+        let node = first(tx,r#"SELECT json_set(payload_json,'$.status','running','$.startedAt',?1)
+            FROM orchestration_v2_projection_nodes WHERE node_id=?2->>'rootNodeId' AND run_id=?2->>'id' AND status='pending'"#,
+            [now.clone(),run.clone()],"")?
+        let _ = emit_thread(tx,cmd,"provider-session.updated",session,plan.instance,"codex",now)?
+        let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,plan.instance,"codex",now)?
+        let _ = emit_thread(tx,cmd,"run.updated",run,plan.instance,"",now)?
+        let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?
+        let _ = emit_thread(tx,cmd,"node.updated",node,plan.instance,"",now)?
+    })?
+}
+
+fn commit_codex_turn(db: u64, claim: EffectClaim, plan: CodexStart, native_turn: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> () {
+        let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+        if !resolve_effect(tx,claim,"succeeded",now,"",0)? { fail DbError { code: 19 } }
+        let id = "provider-turn:provider:codex:native-turn:${provider_component(native_turn)}"
+        let run = first(tx,"SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id=? AND thread_id=? AND status='running' AND provider_thread_id=?",
+            [plan.run.clone(),plan.thread.clone(),plan.binding.clone()],"")?
+        if run == "" { fail DbError { code: 19 } }
+        let turn = first(tx,r#"SELECT json_object('id',?1,'providerThreadId',?2->>'providerThreadId','nodeId',?2->>'rootNodeId',
+            'runAttemptId',?2->>'activeAttemptId','nativeTurnRef',json_object('driver','codex','nativeId',?3,'strength','strong'),
+            'ordinal',coalesce(max(ordinal),0)+1,'status','running','startedAt',?4,'completedAt',NULL)
+            FROM orchestration_v2_projection_provider_turns WHERE provider_thread_id=?2->>'providerThreadId'"#,
+            [id.clone(),run.clone(),native_turn.clone(),now.clone()],"")?
+        let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+        let attempt = first(tx,r#"SELECT json_set(payload_json,'$.providerTurnId',?1)
+            FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?2->>'activeAttemptId' AND status='running'"#,
+            [id.clone(),run.clone()],"")?
+        let node = first(tx,r#"SELECT json_set(payload_json,'$.providerTurnId',?1)
+            FROM orchestration_v2_projection_nodes WHERE node_id=?2->>'rootNodeId' AND status='running'"#,
+            [id,run],"")?
+        let _ = emit_thread(tx,cmd,"provider-turn.updated",turn,plan.instance,"codex",now)?
+        let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?
+        let _ = emit_thread(tx,cmd,"node.updated",node,plan.instance,"",now)?
+    })?
+}

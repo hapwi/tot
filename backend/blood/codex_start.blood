@@ -1,0 +1,106 @@
+namespace tot
+
+// Native ids remain opaque. Only a claim for the exact persisted command,
+// attempt and thread can supply a prompt.
+@derive(std.Json)
+struct CodexStart {
+    thread: str, run: str, binding: str, native: str, model: str, cwd: str,
+    mode: str, interaction: str, text: str, instance: str
+}
+
+struct CodexStarted { native_thread: str, native_turn: str }
+
+fn codex_command(executable: str, cwd: str) -> std.sys.Command {
+    let cmd = std.sys.command(executable)
+    std.sys.arg(mut cmd,"app-server")
+    std.sys.arg(mut cmd,"--listen")
+    std.sys.arg(mut cmd,"stdio://")
+    cmd.cwd = cwd.clone()
+    cmd
+}
+
+fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
+    let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
+        'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
+        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',m.payload_json->>'text',
+        'instance',p.provider_instance_id)
+        FROM orchestration_v2_effect_outbox e
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=e.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=e.payload_json->>'runId'
+        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=t.thread_id AND p.provider_thread_id=r.provider_thread_id
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=r.run_id AND m.message_id=r.payload_json->>'userMessageId'
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=t.thread_id AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
+        WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
+          AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.active_provider_thread_id=p.provider_thread_id
+          AND t.provider_instance_id=p.provider_instance_id AND r.provider_instance_id=p.provider_instance_id
+          AND p.driver='codex' AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
+          AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'='codex'
+            AND p.payload_json->>'$.nativeThreadRef.strength'='strong' AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
+          AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
+          AND m.payload_json->>'context' IS NULL AND m.payload_json->>'notification' IS NULL
+          AND coalesce(r.payload_json->>'$.modelSelection.options','{}')='{}'"#,
+        [claim.id.clone(),claim.command.clone(),claim.thread.clone(),claim.worker.clone(),"${claim.attempt}",attr(claim.request,"runId")],"")?
+    if raw == "" { fail CodexError { reason: "stale claim or unsupported turn" } }
+    std.json.decode<CodexStart>(raw)?
+}
+
+fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let params = std.json.decode<std.json.Value>(r#"{"clientInfo":{"name":"tot","title":"Tot","version":"0.1.0-dev"},
+        "capabilities":{"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]}}"#)?
+    let hello = codex_call(mut child,mut wire,"initialize",params,deadline)?
+    if attr(hello,"userAgent") == "" { fail CodexError { reason: "invalid initialize result" } }
+    codex_send(mut child,r#"{"method":"initialized"}"#,deadline)?
+}
+
+priv fn codex_policy(mode: str) -> str fails { CodexError } {
+    match mode {
+        "approval-required" => r#"{"approvalPolicy":"untrusted","approvalsReviewer":"user","sandboxPolicy":{"type":"readOnly"}}"#,
+        "auto-accept-edits" => r#"{"approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"type":"workspaceWrite"}}"#,
+        "auto" => r#"{"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite"}}"#,
+        "full-access" => r#"{"approvalPolicy":"never","approvalsReviewer":"user","sandboxPolicy":{"type":"dangerFullAccess"}}"#,
+        _ => fail CodexError { reason: "unknown runtime policy" }
+    }
+}
+
+fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> CodexStarted
+    needs { SQLite, std.sys.Clock, std.sys.Random } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    let tx = Tx { db }
+    let plan = load_codex_start(tx,claim)?
+    if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-project-bot:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let policy = codex_policy(plan.mode)?
+    let request = first(tx,r#"SELECT json_object('cwd',?1,'model',?2,'approvalPolicy',?3->>'approvalPolicy',
+        'sandbox',CASE ?3->>'$.sandboxPolicy.type' WHEN 'readOnly' THEN 'read-only'
+          WHEN 'workspaceWrite' THEN 'workspace-write' ELSE 'danger-full-access' END,
+        'config',json_object('tools.update_plan.enabled',json('true'),'mcp_optional_startup_grace_ms',10000))"#,
+        [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
+    let method = "thread/start"
+    if plan.native != "" {
+        method = "thread/resume"
+        request = first(tx,"SELECT json_set(?,'$.threadId',?)",[request,plan.native.clone()],"")?
+    }
+    let opened = codex_call(mut child,mut wire,method,std.json.decode<std.json.Value>(request)?,deadline)?
+    let native = attr(opened.get("thread") ?? std.json.Value.Null,"id")
+    if native == "" || (plan.native != "" && native != plan.native) {
+        fail CodexError { reason: "native thread mismatch" }
+    }
+    // No transaction spans a pipe read. Recheck cancellation and policy before delivery.
+
+    let turn = first(tx,r#"SELECT json_set(?1,'$.threadId',?2,'$.cwd',?3,'$.model',?4,'$.summary','detailed',
+        '$.input',json_array(json_object('type','text','text',?5,'text_elements',json_array())))"#,
+        [policy,native.clone(),plan.cwd.clone(),plan.model.clone(),plan.text.clone()],"")?
+    if plan.interaction == "plan" {
+        turn = first(tx,r#"SELECT json_set(?1,'$.collaborationMode',json_object('mode','plan','settings',
+            json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?
+    } else if plan.interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
+    commit_codex_running(db,claim,plan,native)?
+    let reply = codex_call(mut child,mut wire,"turn/start",std.json.decode<std.json.Value>(turn)?,deadline)?
+    let turn_id = attr(reply.get("turn") ?? std.json.Value.Null,"id")
+    if turn_id == "" { fail CodexError { reason: "missing native turn" } }
+    commit_codex_turn(db,claim,plan,turn_id)?
+    CodexStarted { native_thread: native, native_turn: turn_id }
+}

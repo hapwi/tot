@@ -35,9 +35,11 @@ fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str,
         if node != "" { metadata.push("nodeId",.Str(node)) }
     }
     if driver != "" { metadata.push("driver",.Str(driver.clone())) }
+    let key = attr(cmd,"commandId")
+    let command: Option<str> = if key == "" { .None } else { .Some(key.clone()) }
     let event = Event {
         id: std.Uuid.v4()?.text(), kind: "thread", stream: attr(cmd,"threadId"), event_type: name.clone(),
-        occurred: now.clone(), actor: "server", command: .Some(attr(cmd,"commandId")), correlation: .Some(attr(cmd,"commandId")),
+        occurred: now.clone(), actor: "server", command: command.clone(), correlation: command,
         payload: std.json.decode<std.json.Value>(data)?, metadata: std.json.ObjectBuilder.finish(move metadata)
     }
     let sequence = append_event(tx,event)?
