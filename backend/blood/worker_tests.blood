@@ -1577,7 +1577,7 @@ test "compiled delegation binds a live project turn to idempotent model-specific
 
 test "compiled main chat launches one ordinary project worker and reports after the reply" {
     provide { std.sys.Host, SQLite, std.mem.Arena } {
-        for mode in ["shared","worktree","edit","revoked"] {
+        for mode in ["shared","worktree","edit","revoked","swapped"] {
             std.r#test.with_temp_dir("tot-direct", |dir: str| -> () {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
@@ -1596,7 +1596,8 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 std.sys.Fs.create_dir_mode(root,448u32)?
                 let _ = fixture_git(root,["init","-q","-b","main"])?
                 std.sys.write_text("$root/marker","baseline")?
-                let writing = mode=="edit" || mode=="revoked"
+                let failed = mode=="revoked" || mode=="swapped"
+                let writing = mode=="edit" || failed
                 if mode=="revoked" { std.sys.write_text("$root/revoke","on")? }
                 if mode=="worktree" { std.sys.write_text("$root/worker-questions","on")? }
                 let _ = fixture_git(root,["add","."])?
@@ -1650,15 +1651,56 @@ test "compiled main chat launches one ordinary project worker and reports after 
                         }
                         assert first(tx,badge,[activity_fixture(origin,"agents","","")?,thread.clone()],"")?=="0"
                     }
-                    wait_fixture_file("$checkout/isolated-active")?
                     if writing {
-                        assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("409")
-                        assert std.sys.Fs.read_text("$checkout/marker")?=="worker edit"
-                    } else { assert std.sys.Fs.read_text("$checkout/marker")?=="baseline" }
-                    assert activity_fixture(origin,"agents","","")?.contains(thread)
-                    std.sys.write_text("$checkout/release-isolated","ok")?
+                        let path = "worker-permission/answer"
+                        let status = "SELECT status FROM tot_pending_inputs WHERE request_id=?"
+                        wait_record(tx,status,"75","pending")?
+                        let list = activity_fixture(origin,"coordinator/status","","")?
+                        assert list.contains("git status --short") && list.contains(checkout)
+                        assert list.contains(r#""allowedDecisions":["accept","cancel"]"#)
+                        assert !list.contains("Amendment") && list.contains(r#""pending":[]"#)
+                        assert activity_fixture(origin,"agents","","")?.contains(r#""attention":"approval""#)
+                        let target = r#"SELECT json_object('key',value->>'key','environmentId',value->>'environmentId',
+                            'threadId',value->>'threadId','projectId',value->>'projectId','runId',value->>'runId','decision',?2)
+                            FROM json_each(?1,'$.workerPermissions') WHERE value->>'threadId'=?3"#
+                        let cancel = first(tx,target,[list,"cancel",thread.clone()],"")?
+                        assert cancel!=""
+                        for field in ["threadId","environmentId","projectId","runId","key"] {
+                            let wrong = scalar(tx,"SELECT json_set(?,'$.$field','other')",cancel,"")?
+                            assert post_fixture(origin,path,wrong,"","")?.ends_with("409")
+                        }
+                        let main = scalar(tx,"SELECT json_object('key',?->>'key','decision','accept')",cancel,"")?
+                        assert post_fixture(origin,"coordinator/answer",main,"","")?.ends_with("409")
+                        assert post_fixture(origin,path,cancel.replace("cancel","decline"),"","")?.ends_with("400")
+                        assert post_fixture(origin,path,cancel,"","")?.contains("awaiting-provider-ack")
+                        wait_record(tx,status,"76","pending")?
+                        assert post_fixture(origin,path,cancel,"","")?.ends_with("409")
+                        let file = activity_fixture(origin,"coordinator/status","","")?
+                        assert file.contains("-baseline") && file.contains("+worker edit") && file.contains("marker")
+                        assert std.sys.Fs.read_text("$checkout/marker")?=="baseline"
+                        let accept = first(tx,target,[file,"accept",thread.clone()],"")?
+                        if mode=="swapped" {
+                            std.sys.Fs.remove("$checkout/marker")?
+                            std.sys.Fs.symlink("$root/marker","$checkout/marker")?
+                        }
+                        assert post_fixture(origin,path,accept,"","")?.contains("awaiting-provider-ack")
+                        if mode=="swapped" {
+                            wait_record(tx,status,"76","cancelled")?
+                            wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"failed")?
+                            assert post_fixture(origin,path,accept,"","")?.ends_with("409")
+                        } else { wait_record(tx,status,"76","answered")? }
+                    }
+                    if !failed {
+                        wait_fixture_file("$checkout/isolated-active")?
+                        if writing {
+                            assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("409")
+                            assert std.sys.Fs.read_text("$checkout/marker")?=="worker edit"
+                        } else { assert std.sys.Fs.read_text("$checkout/marker")?=="baseline" }
+                        assert activity_fixture(origin,"agents","","")?.contains(thread)
+                        std.sys.write_text("$checkout/release-isolated","ok")?
+                    }
                 }
-                if mode!="revoked" {
+                if !failed {
                     wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"completed")?
                     assert std.sys.Fs.read_text("$checkout/deliveries")? == "model-next\n"
                 }
@@ -1671,7 +1713,7 @@ test "compiled main chat launches one ordinary project worker and reports after 
                 wait_fixture_file("$workspace/report-arrived")?
                 std.sys.write_text("$workspace/release-worker-report","ok")?
                 wait_record(local,"SELECT status FROM work WHERE id GLOB ?","worker:*","completed")?
-                let report = if mode=="revoked" { "Direct worker failed." } else { "Direct worker finished." }
+                let report = if failed { "Direct worker failed." } else { "Direct worker finished." }
                 assert activity_fixture(origin,"messages","","")?.contains(report)
                 assert std.sys.Fs.read_text("$root/marker")?=="baseline"
                 if writing {
@@ -1752,6 +1794,8 @@ test "compiled decisions separate permissions, question answers and provider ack
             wait_record(tx,"SELECT status FROM tot_pending_inputs WHERE request_id=?","once","pending")?
             let once = activity_fixture(origin,"coordinator/status","","")?
             let accept = scalar(tx,"SELECT json_object('key',?->>'$.pending[0].key','decision','accept')",once,"")?
+            assert once.contains(r#""allowedDecisions":["accept","cancel"]"#)
+            assert post_fixture(origin,permission_path,accept.replace("accept","decline"),"","")?.ends_with("400")
             assert post_fixture(origin,permission_path,accept,instance,token)?.ends_with("403")
             save_setting(local,"pairing:devices",scalar(local,"SELECT json_insert(?,'$[0].scopes[#]','approvals:answer')",device,"")?)?
             assert post_fixture(origin,permission_path,accept,instance,token)?.contains("awaiting-provider-ack")

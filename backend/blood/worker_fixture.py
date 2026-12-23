@@ -119,7 +119,7 @@ if scenario.startswith("Internal project work update."):
     for event in events:
         assert event["workId"] == "request-00000001"
         assert event["runId"].startswith("run:thread:" + event["threadId"] + ":")
-        if Path("isolation").exists() and Path("isolation").read_text() == "revoked":
+        if Path("isolation").exists() and Path("isolation").read_text() in {"revoked", "swapped"}:
             assert event["update"] == {"kind": "failed", "text": "", "truncated": False}
         else:
             assert event["update"] == {"kind": "completed", "text": "finished", "truncated": False}
@@ -208,7 +208,9 @@ if scenario == "decisions":
          params={**params, "itemId": "file1", "reason": "Update note.txt"})
     assert json.loads(sys.stdin.readline()) == {"id": "file", "result": {"decision": "cancel"}}
     send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": "file"})
-    send(id="once", method="item/commandExecution/requestApproval", params={**permission, "itemId": "cmd2"})
+    send(id="once", method="item/commandExecution/requestApproval",
+         params={**permission, "itemId": "cmd2", "environmentId": "local",
+                 "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {}}, "cancel"]})
     assert json.loads(sys.stdin.readline()) == {"id": "once", "result": {"decision": "accept"}}
     send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": "once"})
     send(id="abandoned", method="item/tool/requestUserInput", params={**question, "itemId": "q2"})
@@ -232,7 +234,7 @@ if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-
         args["isolation"] = "shared" if mode == "shared" else "worktree"
         main_tool(10, launch, {**args, "readOnly": "false"})
         main_tool(11, launch, {**args, "isolation": "shared", "readOnly": False})
-        if mode in {"edit", "revoked"}:
+        if mode in {"edit", "revoked", "swapped"}:
             args["readOnly"] = False
         else:
             main_tool(12, launch, {**args, "isolation": "worktree", "readOnly": False})
@@ -294,7 +296,40 @@ elif Path(".git").is_file():
         assert turn["params"]["sandboxPolicy"] == {
             "type": "workspaceWrite", "writableRoots": [str(cwd)], "networkAccess": False,
             "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
+        # Model a Codex replay with local cwd and a proposed policy amendment.
+        # The fixture checks the reply without executing a shell command.
+        command = {"type": "commandExecution", "id": "review-command", "status": "inProgress",
+                   "cwd": str(cwd), "command": "git status --short"}
+        send(method="item/started", params={**params, "item": command})
+        approval = {**params, "itemId": command["id"], "kind": "command", "environmentId": "local",
+                    "command": command["command"], "cwd": str(cwd),
+                    "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {}}, "cancel"]}
+        for idx, change in enumerate([{"cwd": str(cwd.parent)}, {"environmentId": "foreign"},
+                                      {"command": "changed"}, {"itemId": "other"}, {"grantRoot": "/"}]):
+            send(id=idx, method="item/commandExecution/requestApproval", params={**approval, **change})
+            rejected = json.loads(sys.stdin.readline())
+            assert rejected["id"] == idx and "error" in rejected
+        send(id=75, method="item/commandExecution/requestApproval", params=approval)
+        assert json.loads(sys.stdin.readline()) == {"id": 75, "result": {"decision": "cancel"}}
+        send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": 75})
+        send(method="item/completed", params={**params, "item": {**command, "status": "declined"}})
+        for idx, outside in enumerate(["../sibling", str(cwd.parent / "sibling"), ".git/config"]):
+            invalid = {"type": "fileChange", "id": f"invalid-{idx}", "status": "inProgress",
+                       "changes": [{"path": outside, "kind": {"type": "add"}, "diff": "outside"}]}
+            send(method="item/started", params={**params, "item": invalid})
+            send(id=100+idx, method="item/fileChange/requestApproval", params={**params, "itemId": invalid["id"]})
+            rejected = json.loads(sys.stdin.readline())
+            assert rejected["id"] == 100+idx and "error" in rejected
+            send(method="item/completed", params={**params, "item": {**invalid, "status": "declined"}})
+        file = {"type": "fileChange", "id": "review-file", "status": "inProgress", "changes": [
+            {"path": "marker", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-baseline\n+worker edit"}]}
+        send(method="item/started", params={**params, "item": file})
+        send(id=76, method="item/fileChange/requestApproval", params={**params, "itemId": file["id"],
+                                                                      "reason": None, "grantRoot": None})
+        assert json.loads(sys.stdin.readline()) == {"id": 76, "result": {"decision": "accept"}}
+        send(method="serverRequest/resolved", params={"threadId": "fixture-thread", "requestId": 76})
         (cwd / "marker").write_text("worker edit")
+        send(method="item/completed", params={**params, "item": {**file, "status": "completed"}})
     else:
         assert start["params"]["sandbox"] == "read-only"
         assert turn["params"]["sandboxPolicy"]["type"] == "readOnly"
@@ -427,7 +462,7 @@ elif scenario in {"overlap", "worker-report", "decision-optional", "decisions", 
     final_text = "x" + "🩸" * 801 if scenario == "fourth" and Path("project-chat").exists() else "finished"
     if scenario == "worker-report":
         final_text = "Direct worker finished." if Path("direct-receipt").exists() else "Three workers finished."
-    if scenario == "worker-report" and Path("isolation").exists() and Path("isolation").read_text() == "revoked":
+    if scenario == "worker-report" and Path("isolation").exists() and Path("isolation").read_text() in {"revoked", "swapped"}:
         final_text = "Direct worker failed."
     send(method="item/completed", params={**params, "item": {
         "type": "agentMessage", "id": turn_id, "phase": "final_answer", "text": final_text}})

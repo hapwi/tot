@@ -13,8 +13,10 @@ fn coordinator_decisions(host: Tx, tx: Tx, req: http.Request, answer: bool) -> h
     if !answer {
         let pending = "[]"
         let rows = statement(tx,r#"SELECT run_id,json_object('key',key,'summary',title,'kind','permission',
+            'allowedDecisions',json(coalesce((SELECT choices FROM tot_permission_choices x WHERE x.key=q.key),
+                '["accept","decline","cancel"]')),
             'blocking',json('true'),'live',json('true'),'status',CASE WHEN status='pending' THEN 'pending' ELSE 'responding' END)
-            FROM tot_pending_inputs WHERE environment_id=? AND thread_id=? AND kind='permission'
+            FROM tot_pending_inputs q WHERE environment_id=? AND thread_id=? AND kind='permission'
               AND status IN ('pending','answering','sent') ORDER BY created_at,key"#,[env,thread.clone()])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? {
@@ -25,7 +27,7 @@ fn coordinator_decisions(host: Tx, tx: Tx, req: http.Request, answer: bool) -> h
         let raw = first(tx,r#"SELECT json_object('backend','tot-t3','session',json(CASE WHEN ?1='' THEN 'null'
             ELSE json_object('id',?1->>'id','epoch',?1->>'epoch','environmentId',?1->>'environmentId',
               'threadId',?1->>'threadId','activeRunId',?1->>'activeRunId','state',CASE WHEN ?2='[]' THEN ?1->>'state' ELSE 'waiting' END)
-            END),'pending',json(?2))"#,[session,pending],"")?
+            END),'pending',json(?2),'workerPermissions',json(?3))"#,[session,pending,worker_permissions(host,tx)?],"")?
         return http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
     }
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid decision.") }
@@ -39,9 +41,20 @@ fn coordinator_decisions(host: Tx, tx: Tx, req: http.Request, answer: bool) -> h
     let run = first(tx,r#"SELECT run_id FROM tot_pending_inputs WHERE key=? AND environment_id=? AND thread_id=?
         AND kind='permission' AND status IN ('pending','answering','sent')"#,[key.clone(),env,thread.clone()],"")?
     if run=="" || !pending_visible(host,tx,thread,run)? { return denied(409,"This permission request is no longer live.") }
+    queue_permission(tx,key,choice)?
+}
+
+// Callers have already checked the exact live owner and request kind.
+// Repeated choices are idempotent while waiting for provider acknowledgement.
+fn queue_permission(tx: Tx, key: str, choice: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if choice!="accept" && choice!="decline" && choice!="cancel" { return denied(400,"Choose a single decision.") }
+    if first(tx,r#"SELECT 1 FROM tot_permission_choices WHERE key=?1
+        AND NOT EXISTS(SELECT 1 FROM json_each(choices) WHERE value=?2)"#,[key.clone(),choice.clone()],"")?=="1" {
+        return denied(400,"Choose a decision offered for this request.")
+    }
     let response = scalar(tx,"SELECT json_object('decision',?)",choice,"")?
     if first(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='pending' THEN 'answering' ELSE status END,
-        response=CASE WHEN status='pending' THEN ?2 ELSE response END WHERE key=?1 AND (status='pending'
+        response=CASE WHEN status='pending' THEN ?2 ELSE response END WHERE key=?1 AND kind='permission' AND (status='pending'
         OR (status='answering' AND response=?2) OR (status='sent' AND response=?3)) RETURNING key"#,
         [key.clone(),response.clone(),digest(response)],"")? != key { return denied(409,"A different decision is already pending.") }
     http.Response.json(200,std.json.decode<std.json.Value>(r#"{"state":"awaiting-provider-ack"}"#)?)

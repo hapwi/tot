@@ -5,23 +5,64 @@ fn decision_method(method: str) -> bool {
         method=="item/fileChange/requestApproval"
 }
 
-// Rune's coordinator permission card represents a single decision. Never
-// translate permission amendments or a session-wide grant into accept-once.
-priv fn permission_summary(tx: Tx, plan: CodexStart, method: str, p: std.json.Value) -> str
-    needs { SQLite } fails { DbError } {
-    if !plan.thread.starts_with("tot-chat:") { return "" }
+// Keep only one-time choices. A proposed policy amendment is never an
+// alternative spelling of accept, even when Codex offers both in one array.
+priv fn permission_choices(tx: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT CASE WHEN ?1->>'availableDecisions' IS NULL THEN '["accept","decline","cancel"]'
+        WHEN json_type(?1,'$.availableDecisions')='array' THEN (SELECT json_group_array(DISTINCT value)
+            FROM json_each(?1,'$.availableDecisions') WHERE type='text' AND value IN ('accept','decline','cancel'))
+        ELSE '[]' END"#,raw,"[]")?
+}
+
+// Check both sides of a rename. A symlink can change after the user opens
+// the card, so resolve paths again before sending an acceptance.
+priv fn worker_patch_paths(tx: Tx, cwd: str, changes: str) -> bool
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    let paths = statement(tx,r#"SELECT value->>'path' FROM json_each(?1)
+        UNION ALL SELECT value->>'oldPath' FROM json_each(?1) WHERE value->>'oldPath' IS NOT NULL"#,[changes.clone()])?
+    defer { let _ = SQLite.finish(paths) }
+    let found = false
+    while next_row(paths)? {
+        let name = column(paths,0)?
+        let path = if name.starts_with("/") { name.clone() } else { "$cwd/$name" }
+        if name=="" || path.contains("\0") || !path.starts_with("$cwd/") || path!=std.path.normalize(path) ||
+           path.contains("/.git/") || path.ends_with("/.git") || (std.sys.Fs.resolve(path) ?? "")!=path { return false }
+        found = true
+    }
+    found
+}
+
+// For a delegated worker, show the actual in-progress item recorded by V2.
+// A provider's free-form reason cannot replace an absent file patch.
+priv fn permission_summary(tx: Tx, plan: CodexStart, started: CodexStarted, method: str, p: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let main = plan.thread.starts_with("tot-chat:")
     let raw = std.json.encode(p)
     if scalar(tx,r#"SELECT 1 WHERE ?1->>'networkApprovalContext' IS NULL
         AND ?1->>'additionalPermissions' IS NULL AND ?1->>'grantRoot' IS NULL
-        AND ?1->>'environmentId' IS NULL AND (?1->>'availableDecisions' IS NULL OR
-            (SELECT count(DISTINCT value) FROM json_each(?1,'$.availableDecisions')
-              WHERE value IN ('accept','decline','cancel'))=3)"#,raw,"")?=="" { return "" }
+        AND coalesce(?1->>'environmentId','local')='local'"#,raw,"")?=="" { return "" }
     let reason = attr(p,"reason")
     let command = attr(p,"command")
+    let file = method=="item/fileChange/requestApproval"
+    let native = attr(p,"itemId")
+    let item = "turn-item:provider:codex:native-item:${provider_component(native)}"
+    let turn = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+    let live = first(tx,r#"SELECT payload_json FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=? AND run_id=? AND turn_item_id=? AND provider_turn_id=? AND type=? AND status='running'"#,
+        [plan.thread.clone(),plan.run.clone(),item,turn,if file { "file_change" } else { "command_execution" }],"")?
+    if !main && live=="" { return "" }
     let summary = ""
-    if method=="item/commandExecution/requestApproval" {
+    if !file {
         if (attr(p,"kind")!="" && attr(p,"kind")!="command") || command.trim()=="" || attr(p,"cwd")!=plan.cwd { return "" }
+        if live!="" && scalar(tx,"SELECT ?->>'input'",live,"")? != command { return "" }
         summary = "Run once in ${plan.cwd}\n$command"
+    } else if live!="" {
+        let record = std.json.decode<std.json.Value>(live)?
+        let patch = attr(record,"diffStr")
+        let changes = std.json.encode(record.get("changes") ?? std.json.Value.Null)
+        if patch=="" || changes=="[]" || changes=="null" { return "" }
+        if !main && !worker_patch_paths(tx,plan.cwd,changes)? { return "" }
+        summary = "Allow a file change in ${plan.cwd}\n$changes\n$patch"
     } else {
         if reason.trim()=="" { return "" }
         summary = "Allow a file change in ${plan.cwd}\n$reason"
@@ -31,7 +72,7 @@ priv fn permission_summary(tx: Tx, plan: CodexStart, method: str, p: std.json.Va
 }
 
 fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
-    needs { SQLite } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings==0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(settings) }
@@ -39,13 +80,25 @@ fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std
     transaction(settings,false,|mut host: Tx| -> bool {
         transaction(db,true,|mut tx: Tx| -> bool {
             if !pending_visible(host,tx,plan.thread,plan.run)? { return false }
-            register_decision(tx,plan,started,frame)?
+            if attr(frame,"method")!="item/tool/requestUserInput" && !plan.thread.starts_with("tot-chat:") {
+                if plan.mode!="auto-accept-edits" || !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
+                    return false
+                }
+            }
+            let ok = register_decision(tx,plan,started,frame)?
+            // An invalid reuse of a request ID must not leave the earlier card live.
+            if !ok {
+                run_sql(tx,r#"UPDATE tot_pending_inputs SET status='cancelled',title='',response='',questions='[]'
+                    WHERE run_id=? AND thread_id=? AND rpc_id=? AND status IN ('pending','answering')"#,
+                    [plan.run.clone(),plan.thread.clone(),std.json.encode(frame.get("id") ?? std.json.Value.Null)])?
+            }
+            ok
         })?
     })?
 }
 
 priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
-    needs { SQLite } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     let p = frame.get("params") ?? std.json.Value.Null
     let method = attr(frame,"method")
     let item = attr(p,"itemId")
@@ -57,6 +110,7 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
     let questions = "[]"
     let title = "Question"
     let optional = false
+    let choices = "[]"
     if question {
         // Codex owns expiry through serverRequest/resolved. The deprecated
         // autoResolutionMs field does not determine whether work can continue.
@@ -67,7 +121,9 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
         if questions=="" || questions=="[]" || questions.len()>131072 { return false }
         title = scalar(tx,"SELECT ?->>'$[0].header'",questions,"")?
     } else {
-        title = permission_summary(tx,plan,method,p)?
+        choices = permission_choices(tx,std.json.encode(p))?
+        if choices=="[]" { return false }
+        title = permission_summary(tx,plan,started,method,p)?
         if title=="" { return false }
     }
     let key = digest(first(tx,"SELECT json_array(?,?,?,?)",[plan.thread.clone(),plan.run.clone(),started.native_turn.clone(),rpc.clone()],"")?)
@@ -77,8 +133,9 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
     if existing!="" {
         return first(tx,r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
             AND status IN ('pending','answering','sent')
-            AND EXISTS(SELECT 1 FROM tot_optional_inputs WHERE key=?1)=json_extract(?6,'$')"#,
-            [key,item,hash,kind,title,"$optional"],"")?=="1"
+            AND EXISTS(SELECT 1 FROM tot_optional_inputs WHERE key=?1)=json_extract(?6,'$')
+            AND coalesce((SELECT choices FROM tot_permission_choices WHERE key=?1),'[]')=?7"#,
+            [key,item,hash,kind,title,"$optional",choices],"")?=="1"
     }
     let inserted = first(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
         schema_hash,questions,title,created_at,status,native_thread,native_turn)
@@ -87,6 +144,7 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
           AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
         [key.clone(),plan.thread.clone(),plan.run.clone(),rpc,kind,item,hash,questions,title,worker_now(tx)?,
          started.native_thread.clone(),started.native_turn.clone()],"")?==key
+    if inserted && !question { run_sql(tx,"INSERT INTO tot_permission_choices VALUES(?,?)",[key.clone(),choices])? }
     if inserted && optional { run_sql(tx,"INSERT INTO tot_optional_inputs(key) VALUES(?)",[key])? }
     inserted
 }
@@ -94,9 +152,14 @@ priv fn register_decision(tx: Tx, plan: CodexStart, started: CodexStarted, frame
 // Only the process owning this native turn can consume a response. Never
 // resend after an uncertain pipe write. An acknowledgement closes the card.
 fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
-    needs { SQLite } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
     let key = scalar(Tx { db },"SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1",plan.run,"")?
     if key=="" { return "" }
+    let worker = !plan.thread.starts_with("tot-chat:") &&
+        scalar(Tx { db },"SELECT kind FROM tot_pending_inputs WHERE key=?",key,"")?=="permission"
+    if worker && (plan.mode!="auto-accept-edits" || !verify_delegation(Tx { db },plan)?) {
+        fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
+    }
     let settings = SQLite.open(c"tot-dev.sqlite")
     if settings==0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(settings) }
@@ -105,8 +168,19 @@ fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
         transaction(db,true,|mut tx: Tx| -> str {
             let _ = active_codex_run(tx,plan,started)?
             if !pending_visible(host,tx,plan.thread,plan.run)? { return "" }
+            if worker && !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)? {
+                fail DbError { code: 19 }
+            }
             let response = scalar(tx,"SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering'",key,"")?
             if response=="" { return "" }
+            if worker && scalar(tx,"SELECT ?->>'decision'",response,"")?=="accept" {
+                let item = scalar(tx,"SELECT item FROM tot_pending_inputs WHERE key=?",key,"")?
+                let native = "turn-item:provider:codex:native-item:${provider_component(item)}"
+                let data = first(tx,r#"SELECT coalesce(payload_json->'changes','[]') FROM orchestration_v2_projection_turn_items
+                    WHERE turn_item_id=? AND thread_id=? AND run_id=? AND status='running'"#,
+                    [native,plan.thread.clone(),plan.run.clone()],"")?
+                if data=="" || (data!="[]" && !worker_patch_paths(tx,plan.cwd,data)?) { fail DbError { code: 19 } }
+            }
             first(tx,r#"UPDATE tot_pending_inputs SET status='sent',response=?1 WHERE key=?2 AND status='answering'
                 AND thread_id=?3 AND run_id=?4 AND native_thread=?5 AND native_turn=?6
                 AND environment_id=(SELECT id FROM tot_environment)

@@ -3,6 +3,8 @@
 ## Unreleased
 Candidate: 2.30.2
 
+- Decisions now identify the project and worker requesting approval and show the command or file changes. Only available one-time choices appear.
+
 - Optional worker questions stay available in Decisions without adding an urgent badge. Questions that need an answer still flag the waiting worker.
 
 - Tot briefly acknowledges new project work and answers questions directly. Project results wait for your current reply to finish and keep the worker’s final answer even if a progress update arrives late. If a connection or provider failure prevents a result from reaching Tot, Tot can retry delivery once without restarting the worker.

@@ -63,7 +63,7 @@ fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> 
         let stop = stored_json(host,"stopped-run:$run")?
         if attr(stop,"threadId") != thread || attr(stop,"stopMode") != "pause" ||
            attr(stop,"retiredEnvironmentId") != "" { return false }
-    } else if status != "starting" || marked(host,"stopped-run:$run")? { return false }
+    } else if (status != "starting" && status != "running") || marked(host,"stopped-run:$run")? { return false }
     if attr(owner,"route") == "worker" { return main_human_input(tx,parent,parent_run)? == origin }
     project_conversation(host,tx,env,project,parent)?
 }

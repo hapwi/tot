@@ -3103,6 +3103,7 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
         DecisionsSnapshot {
             pending_inputs: Ok(vec![]),
             coordinator: Ok(host::CoordinatorStatus {
+                worker_permissions: vec![],
                 prompt_suggestion: None,
                 backend: Some("tot-t3".into()),
                 session: Some(host::CoordinatorSession {
@@ -3114,6 +3115,7 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
                     ..Default::default()
                 }),
                 pending: vec![CoordinatorPendingRequest {
+                    allowed_decisions: None,
                     key: "perm-1".into(),
                     kind: "permission".into(),
                     status: "pending".into(),

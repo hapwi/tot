@@ -106,6 +106,7 @@ fn worker_question_request(status: &str, schema_hash: Option<&str>) -> PendingIn
 
 fn coordinator_approval_status(status: &str, live: bool) -> CoordinatorStatus {
     CoordinatorStatus {
+        worker_permissions: vec![],
         prompt_suggestion: None,
         backend: Some("tot-t3".into()),
         session: Some(CoordinatorSession {
@@ -121,6 +122,7 @@ fn coordinator_approval_status(status: &str, live: bool) -> CoordinatorStatus {
             step_started_at: None,
         }),
         pending: vec![CoordinatorPendingRequest {
+            allowed_decisions: None,
             key: "perm-req-1".into(),
             kind: "permission".into(),
             status: status.into(),
@@ -524,6 +526,7 @@ fn decision_section_and_drawer_render_and_collapse_cleanly_in_rune() {
 
 fn host_responding_stubs(count: usize) -> CoordinatorStatus {
     CoordinatorStatus {
+        worker_permissions: vec![],
         prompt_suggestion: None,
         backend: Some("tot-t3".into()),
         session: Some(CoordinatorSession {
@@ -540,6 +543,7 @@ fn host_responding_stubs(count: usize) -> CoordinatorStatus {
         }),
         pending: (0..count)
             .map(|idx| CoordinatorPendingRequest {
+                allowed_decisions: None,
                 key: format!("coord-resp-{idx}"),
                 kind: "question".into(),
                 status: "responding".into(),
@@ -1159,6 +1163,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
         DecisionsSnapshot {
             pending_inputs: Ok(vec![]),
             coordinator: Ok(CoordinatorStatus {
+                worker_permissions: vec![],
                 prompt_suggestion: None,
                 backend: Some("tot-t3".into()),
                 session: Some(CoordinatorSession {
@@ -1175,6 +1180,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
                 }),
                 pending: vec![
                     CoordinatorPendingRequest {
+                        allowed_decisions: None,
                         key: "hist-uncertain".into(),
                         kind: "question".into(),
                         status: "uncertain".into(),
@@ -1186,6 +1192,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
                         questions: vec![],
                     },
                     CoordinatorPendingRequest {
+                        allowed_decisions: None,
                         key: "hist-unknown".into(),
                         kind: "question".into(),
                         status: "unknown".into(),
@@ -1197,6 +1204,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
                         questions: vec![],
                     },
                     CoordinatorPendingRequest {
+                        allowed_decisions: None,
                         key: "hist-rejected".into(),
                         kind: "question".into(),
                         status: "rejected".into(),
@@ -1208,6 +1216,7 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
                         questions: vec![],
                     },
                     CoordinatorPendingRequest {
+                        allowed_decisions: None,
                         key: "live-q-1".into(),
                         kind: "question".into(),
                         status: "pending".into(),
@@ -1269,4 +1278,126 @@ fn host_uncertain_unknown_and_rejected_never_render_as_sending_while_genuine_pro
     assert!(!state.can_submit_question(&live_id));
     state.toggle_option(&live_id, "q-deploy", "staging", false);
     assert!(state.can_submit_question(&live_id));
+}
+
+fn worker_permission() -> Value {
+    json!({
+        "key":"perm-req-1", "kind":"permission", "status":"pending", "live":true, "blocking":true,
+        "summary":"cargo test --offline\nWorking directory: /project/checkout",
+        "environmentId":"env-local", "threadId":"worker-thr-1", "projectId":"bot-tot",
+        "runId":"exact-run", "title":"Run targeted tests", "projectTitle":"Tot",
+        "allowedDecisions":["accept","cancel"]
+    })
+}
+
+#[test]
+fn worker_permission_shows_the_exact_command_and_only_offered_choices() {
+    let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+    let catalog = sample_catalog();
+    let snapshot = |request| DecisionsSnapshot {
+        pending_inputs: Ok(vec![]),
+        coordinator: Ok(serde_json::from_value(json!({"workerPermissions":[request]})).unwrap()),
+    };
+    for key in ["environmentId", "projectId", "threadId", "runId", "key", "summary", "allowedDecisions"] {
+        let mut request = worker_permission();
+        request.as_object_mut().unwrap().remove(key);
+        state.apply_snapshot(snapshot(request), &catalog);
+        assert!(state.items.is_empty(), "missing {key}");
+    }
+    let mut responding = worker_permission();
+    responding["status"] = json!("responding");
+    state.apply_snapshot(snapshot(responding), &catalog);
+    assert_eq!(state.actionable_count(), 0);
+    state.apply_snapshot(snapshot(worker_permission()), &catalog);
+    assert_eq!(state.live_attention_for_thread("worker-thr-1"), Some("Approval needed"));
+    let id = state.items[0].id.clone();
+    assert_ne!(id, DecisionId::coordinator("perm-req-1"));
+    state.submit_approval(&id, ApprovalChoice::Decline);
+    assert!(!state.is_submitting(&id));
+
+    let view = |s: &DecisionState, _cx: &mut rune::Cx<DecisionState>| {
+        decision_drawer(s, DrawerScope::MainChat, 720., true, false, |st: &mut DecisionState| st,
+            None::<fn(&mut DecisionState, &DecisionTarget)>).unwrap()
+    };
+    let mut runtime = Runtime::new(state, view, (740., 520.), Env::default());
+    let _ = runtime.frame(0.);
+    let elements = runtime.elements();
+    assert!(elements.iter().any(|el| el.text.as_deref() == worker_permission()["summary"].as_str()));
+    assert!(elements.iter().any(|el| el.text.as_deref().is_some_and(|text| text.contains("exact-run"))));
+    for choice in APPROVAL_CHOICES {
+        let key = format!("decision-approve/{}/{}", id.stable_key(), choice.wire_value());
+        assert_eq!(elements.iter().any(|el| el.key.as_deref() == Some(&key)), choice != ApprovalChoice::Decline);
+    }
+}
+
+#[test]
+fn worker_permission_posts_exact_target_separately_from_chat_approval() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let fixture = thread::spawn(move || {
+        let (mut socket, _) = server.accept().unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "POST /api/worker-permission/answer HTTP/1.1\r\n");
+        let mut length = 0;
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" { break; }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({
+            "key":"perm-req-1", "decision":"accept", "environmentId":"env-local",
+            "projectId":"bot-tot", "threadId":"worker-thr-1", "runId":"exact-run"
+        }));
+        let reply = r#"{"state":"awaiting-provider-ack"}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+    });
+    let mut state = DecisionState::new(test_host(&endpoint), true);
+    let catalog = sample_catalog();
+    let mut status = coordinator_approval_status("pending", true);
+    status.worker_permissions = vec![serde_json::from_value(worker_permission()).unwrap()];
+    state.apply_snapshot(DecisionsSnapshot { pending_inputs: Ok(vec![]), coordinator: Ok(status) }, &catalog);
+    assert_eq!(state.actionable_count(), 2);
+    let id = DecisionId { owner: DecisionOwner::WorkerPermission, key: "perm-req-1".into() };
+    state.submit_approval(&id, ApprovalChoice::AcceptOnce);
+    poll_until(&mut state, &catalog, |s| !s.is_submitting(&id));
+    assert_eq!(state.notices.last().unwrap().message, "Decision recorded.");
+    fixture.join().unwrap();
+}
+
+#[test]
+fn coordinator_permission_defaults_only_when_choices_are_omitted() {
+    let mut state = DecisionState::new(test_host("http://127.0.0.1:9"), true);
+    let id = DecisionId::coordinator("perm-req-1");
+    for (choices, expected) in [
+        (None, APPROVAL_CHOICES.to_vec()),
+        (Some(json!(["accept", "cancel"])), vec![ApprovalChoice::Cancel, ApprovalChoice::AcceptOnce]),
+        (Some(json!(["always"])), vec![]),
+        (Some(json!([])), vec![]),
+        (Some(Value::Null), vec![]),
+        (Some(json!(["accept", 42])), vec![]),
+    ] {
+        let mut wire = json!({
+            "key":"perm-req-1", "kind":"permission", "live":true, "status":"pending",
+            "summary":"Run cargo test in apps/rune"
+        });
+        if let Some(value) = choices { wire["allowedDecisions"] = value; }
+        let mut status = coordinator_approval_status("pending", true);
+        status.pending[0] = serde_json::from_value(wire).unwrap();
+        state.apply_snapshot(DecisionsSnapshot {
+            pending_inputs: Ok(vec![]), coordinator: Ok(status),
+        }, &sample_catalog());
+        assert_eq!(state.items[0].allowed_decisions, expected);
+        assert_eq!(state.actionable_count(), usize::from(!expected.is_empty()));
+        if !expected.contains(&ApprovalChoice::Decline) {
+            state.submit_approval(&id, ApprovalChoice::Decline);
+            assert!(!state.is_submitting(&id));
+        }
+    }
 }

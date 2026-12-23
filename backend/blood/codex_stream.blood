@@ -107,7 +107,14 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         } else if method == "item/started" || method == "item/completed" {
             let item = params.get("item") ?? std.json.Value.Null
             if attr(item,"type") == "commandExecution" || attr(item,"type") == "fileChange" {
-                transaction(db,true,|mut tx: Tx| -> () { codex_tool_item(tx,plan,started,item,method)? })?
+                transaction(db,true,|mut tx: Tx| -> () {
+                    codex_tool_item(tx,plan,started,item,method)?
+                    if method=="item/completed" {
+                        run_sql(tx,r#"UPDATE tot_pending_inputs SET status='cancelled',response='',title=''
+                            WHERE thread_id=? AND run_id=? AND item=? AND kind='permission'
+                              AND status IN ('pending','answering')"#,[plan.thread.clone(),plan.run.clone(),attr(item,"id")])?
+                    }
+                })?
                 continue
             }
             if attr(item,"type") != "agentMessage" { continue }

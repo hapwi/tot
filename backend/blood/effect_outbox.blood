@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS tot_pending_inputs (
     kind TEXT NOT NULL DEFAULT 'question',rpc_id TEXT NOT NULL DEFAULT 'null',
     native_thread TEXT NOT NULL DEFAULT '',native_turn TEXT NOT NULL DEFAULT '',item TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS tot_permission_choices (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE, choices TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tot_optional_inputs (key TEXT PRIMARY KEY REFERENCES tot_pending_inputs(key) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS tot_pending_run ON tot_pending_inputs(run_id,status);
 CREATE TRIGGER IF NOT EXISTS tot_cancel_inputs AFTER DELETE ON tot_codex_starts BEGIN

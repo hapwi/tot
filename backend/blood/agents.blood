@@ -59,7 +59,9 @@ fn agent_snapshot(host: Tx, tx: Tx, now: i64) -> str needs { SQLite } fails { Db
                 WHERE type='object' AND value->>'id'='reasoningEffort' LIMIT 1),''),
             EXISTS(SELECT 1 FROM tot_pending_inputs q WHERE q.environment_id=?2 AND q.thread_id=t.thread_id
                 AND q.run_id=r.run_id AND q.kind='question' AND q.request_id!='' AND q.status='pending'
-                AND NOT EXISTS(SELECT 1 FROM tot_optional_inputs o WHERE o.key=q.key))
+                AND NOT EXISTS(SELECT 1 FROM tot_optional_inputs o WHERE o.key=q.key)),
+            EXISTS(SELECT 1 FROM tot_pending_inputs q WHERE q.environment_id=?2 AND q.thread_id=t.thread_id
+                AND q.run_id=r.run_id AND q.kind='permission' AND q.request_id!='' AND q.status='pending')
             FROM workers t JOIN orchestration_v2_projection_runs r ON r.run_id=t.latest
             LEFT JOIN tot_delegations d ON d.thread_id=t.thread_id
             LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
@@ -109,8 +111,13 @@ fn agent_snapshot(host: Tx, tx: Tx, now: i64) -> str needs { SQLite } fails { Db
                       AND a.value->>'stopMode' IN ('pause','stop') LIMIT 1"#,[raw,column(rows,2)?],"")?
                 if saved != "" { paused.push(std.json.decode<std.json.Value>(saved)?) }
             } else if !marked(host,"stop:$origin")? {
-                if attr(row,"attention") == "" && column(rows,4)? == "1" && pending_visible(host,tx,thread,run)? {
-                    raw = scalar(tx,"SELECT json_set(?,'$.attention','question')",raw,"")?
+                let pending = if column(rows,5)?=="1" && worker_edit_authorized(host,tx,env,thread,run)? {
+                    "approval"
+                } else if column(rows,4)?=="1" { "question" } else { "" }
+                let projected = attr(row,"attention")
+                if exact && pending != "" && (projected == "" || (projected == "question" && pending == "approval")) &&
+                   pending_visible(host,tx,thread,run)? {
+                    raw = first(tx,"SELECT json_set(?,'$.attention',?)",[raw,pending],"")?
                 }
                 agents.push(std.json.decode<std.json.Value>(raw)?)
             }
