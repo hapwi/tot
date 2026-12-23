@@ -35,6 +35,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
         JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
         LEFT JOIN tot_project_chat b ON b.thread_id=t.thread_id AND b.project_id=t.project_id AND b.run_id=r.run_id
           AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)
+        LEFT JOIN tot_chat_origin o ON o.thread_id=t.thread_id AND o.environment_id=(SELECT id FROM tot_environment)
+        LEFT JOIN tot_chat_delivery d ON d.thread_id=o.thread_id AND d.message_id=m.message_id AND d.run_id=r.run_id
         WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
           AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.active_provider_thread_id=p.provider_thread_id
@@ -56,6 +58,11 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
                     AND link.command_id=e.command_id AND link.command_id=m.message_id)))
               AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
               AND old.status=prev.status AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
+          AND (t.thread_id NOT GLOB 'tot-chat:*' OR (d.message_id IS NOT NULL
+            AND t.project_id='tot-chat-project:'||o.environment_id AND t.thread_id='tot-chat:'||o.session_id
+            AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
+            AND r.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
+            AND e.command_id IN ('tot-chat:'||d.message_id,'command:system:start-queued:'||d.run_id)))
           AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
           AND ((m.payload_json->>'context' IS NULL AND t.thread_id NOT GLOB 'tot-project-bot:*')
             OR (b.message_id IS NOT NULL AND t.thread_id GLOB 'tot-project-bot:*'
@@ -91,9 +98,9 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
     needs { SQLite, std.sys.Clock, std.sys.Random } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let plan = load_codex_start(tx,claim)?
-    // load_codex_start admits only receipted, read-only direct project turns.
+    // Private roots require an exact direct delivery receipt and read-only policy.
     // No gateway tools are registered for these turns.
-    if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-persona:") {
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
         fail CodexError { reason: "Tot gateway required" }
     }
     let policy = codex_policy(plan.mode)?
@@ -102,6 +109,10 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
           WHEN 'workspaceWrite' THEN 'workspace-write' ELSE 'danger-full-access' END,
         'config',json_object('tools.update_plan.enabled',json('true'),'mcp_optional_startup_grace_ms',10000))"#,
         [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
+    if plan.thread.starts_with("tot-chat:") {
+        request = scalar(tx,r#"SELECT json_set(?,'$.developerInstructions',
+          'You are Tot, the user’s head developer and project lead. Answer the user directly. This session is read-only and has no project worker or messaging tools. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence.')"#,request,"")?
+    }
     let method = "thread/start"
     if plan.native != "" {
         method = "thread/resume"

@@ -5,6 +5,11 @@ CREATE TABLE IF NOT EXISTS tot_chat_origin (
     environment_id TEXT PRIMARY KEY, session_id TEXT UNIQUE NOT NULL, epoch TEXT UNIQUE NOT NULL,
     thread_id TEXT UNIQUE NOT NULL, selection_json TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tot_chat_delivery (
+    message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES tot_chat_origin(thread_id),
+    run_id TEXT UNIQUE NOT NULL, identity_hash TEXT NOT NULL, device_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_chat_delivery_thread ON tot_chat_delivery(thread_id);
 CREATE TABLE IF NOT EXISTS tot_project_chat (
     source_id TEXT PRIMARY KEY, identity_hash TEXT NOT NULL, environment_id TEXT NOT NULL,
     bot_id TEXT NOT NULL, project_id TEXT NOT NULL, thread_id TEXT NOT NULL,

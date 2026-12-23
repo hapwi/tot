@@ -235,8 +235,8 @@ fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> O
             if d.expires is .Some(until) && until <= now { continue }
             if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
             let allowed = match req.route_id() {
-                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 => d.scopes.contains("read"),
-                2 | 21 | 22 | 32 => d.scopes.contains("chat:write"),
+                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 => d.scopes.contains("read"),
+                2 | 21 | 22 | 32 | 35 => d.scopes.contains("chat:write"),
                 28 => {
                     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
                     d.scopes.contains("agents:operate") &&

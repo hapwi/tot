@@ -781,6 +781,7 @@ test "compiled project chat accepts direct and ordered messages once" {
             save_setting(local,"pairing:devices",device)?
             assert post_fixture(origin,path,body,instance,token)?.ends_with("403")
             assert post_fixture(origin,select_path,choice,instance,token)?.ends_with("403")
+            assert post_fixture(origin,"message",body,instance,token)?.ends_with("403")
             assert post_fixture(origin,"chat/catalog","{}",instance,token)?.ends_with("403")
             std.sys.write_text("$dir/project-chat","on")?
             std.sys.write_text("$dir/resume-worker","on")?
@@ -823,6 +824,80 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "3"
             assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id GLOB 'tot-project-bot:*'",[],"")? == "1"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "fourth\nthird\nafter\n"
+            let history = activity_fixture(origin,"messages?view=native&limit=500",instance,token)?
+            assert history.ends_with("200") && history.contains(r#""messages":[]"#)
+            let conflict = r#"{"id":"request-00000001","text":"fourth"}"#
+            assert post_fixture(origin,"message",conflict,"","")?.ends_with("409")
+        })?
+    }
+}
+
+test "compiled main chat recovers deliveries and pages native replies" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-main-chat", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let env = worker_environment(local,tx)?
+            let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+            let first_id = "request-00000001"
+            let second_id = "request-00000002"
+            let body = r#"{"id":"request-00000001","text":" fourth ","orderedDelivery":true,"clientBrowser":"none"}"#
+            let follow = r#"{"id":"request-00000002","text":"third","orderedDelivery":true,"afterMessageId":"request-00000001"}"#
+            assert post_fixture(origin,"message",follow,"","")?.ends_with("409")
+            save_setting(local,"stop:$first_id","true")?
+            assert post_fixture(origin,"message",body,"","")?.ends_with("409")
+            save_setting(local,"stop:$first_id","null")?
+            assert post_fixture(origin,"message",std.text.replace(body,"none","browser"),"","")?.ends_with("400")
+            let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+            let thread = "tot-chat:$sid"
+            let handoff = setting(local,"chat-handoff","")?
+            save_setting(local,"chat-handoff",scalar(local,"SELECT json_set(?,'$.epoch','other')",handoff,"")?)?
+            assert post_fixture(origin,"message",body,"","")?.ends_with("409")
+            save_setting(local,"chat-handoff",handoff)?
+            run_sql(local,"CREATE TABLE fail_commit(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
+            run_sql(local,"CREATE TRIGGER reject_work AFTER INSERT ON work BEGIN INSERT INTO fail_commit VALUES('missing'); END",[])?
+            assert post_fixture(origin,"message",body,"","")?.ends_with("500")
+            assert first(local,"SELECT count(*) FROM work",[],"")? == "0"
+            assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "1"
+            run_sql(local,"DROP TRIGGER reject_work",[])?
+            let response = post_fixture(origin,"message",body,"","")?
+            assert response.ends_with("202") && response.contains(thread) && response.contains("tot-t3:$sid")
+            let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
+            wait_record(tx,status,first_id,"running")?
+            assert post_fixture(origin,"message",std.text.replace(body,"fourth","changed"),"","")?.ends_with("409")
+            assert post_fixture(origin,"message",follow,"","")?.ends_with("202")
+            assert scalar(tx,status,second_id,"")? == "queued"
+            let queued = activity_fixture(origin,"messages?limit=50&view=native&trackMessageId=$second_id","","")?
+            assert queued.contains(r#""phase":"queued""#) && queued.contains("fourth") && queued.contains("third")
+            let workspace = "$dir/tot-dev.execution/workspace"
+            std.sys.write_text("$workspace/release-fourth","ok")?
+            wait_record(tx,status,second_id,"completed")?
+            wait_record(local,"SELECT status FROM work WHERE id=?",second_id,"completed")?
+            assert attr(stored_json(local,"chat-session:$sid")?,"state") == "idle"
+            let page = activity_fixture(origin,"messages?limit=2&view=native&trackMessageId=$second_id","","")?
+            assert page.contains(r#""working":false"#) && page.contains("finished") && page.contains("tot-chat-message:$env:")
+            let cursor = scalar(local,"SELECT ?->>'cursor'",page,"")?
+            assert cursor != ""
+            let older = activity_fixture(origin,"messages?limit=2&view=native&before=$cursor","","")?
+            assert older.contains("fourth") && older.contains(r#""hasOlder":false"#)
+            assert activity_fixture(origin,"messages?before=bad","","")?.contains("Invalid history cursor")
+            assert post_fixture(origin,"message",body,"","")?.contains(r#""status":"completed""#)
+            assert first(local,"SELECT count(*) FROM messages",[],"")? == "4"
+            assert first(local,"SELECT count(*) FROM work WHERE result='finished'",[],"")? == "2"
+            assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "2"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "fourth\nthird\n"
+            assert transcript(origin,"threadId=$thread")?.ends_with("403")
         })?
     }
 }

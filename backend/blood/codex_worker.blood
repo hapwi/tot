@@ -118,6 +118,7 @@ fn worker_loop(executable: str, environment: str)
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_next(db,owner,"checkpoint.capture",worker_now(tx)?,120000,false,true)? is .Some(capture) {
                 capture_checkpoint(db,capture)?
+                sync_main_turn(db,capture.thread)?
                 continue
             }
         }
@@ -142,5 +143,6 @@ fn worker_loop(executable: str, environment: str)
         if error != "" {
             transaction(db,true,|mut t: Tx| -> () { fail_local_start(t,job.id,error,false)? })?
         }
+        sync_main_turn(db,job.thread)?
     }
 }

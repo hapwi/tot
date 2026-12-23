@@ -23,8 +23,10 @@ if Path("exit-before-initialize").exists():
     sys.exit(2)
 send(id=hello["id"], result={"userAgent": "offline/0.171.0"})
 request("initialized")
-if Path.cwd().name == "workspace" and Path.cwd().parent.name == "tot-dev.execution":
-    account = request("account/read")
+main_chat = Path.cwd().name == "workspace" and Path.cwd().parent.name == "tot-dev.execution"
+start = json.loads(sys.stdin.readline())
+if main_chat and start["method"] == "account/read":
+    account = start
     assert account["params"] == {}
     if Path("signed-out").exists() and Path("signed-out").read_text() == "yes":
         send(id=account["id"], result={"account": None, "requiresOpenaiAuth": True})
@@ -39,12 +41,15 @@ if Path.cwd().name == "workspace" and Path.cwd().parent.name == "tot-dev.executi
     send(id=last["id"], result={"data": [{"model": "offline", "displayName": "Offline", "isDefault": True}], "nextCursor": None})
     sys.stdin.readline()
     sys.exit(0)
-resume = (Path(".git").is_dir() or Path("resume-worker").exists()) and Path("deliveries").exists()
-start = request("thread/resume" if resume else "thread/start")
+resume = (main_chat or Path(".git").is_dir() or Path("resume-worker").exists()) and Path("deliveries").exists()
+assert start["method"] == ("thread/resume" if resume else "thread/start")
+if main_chat:
+    assert "You are Tot" in start["params"]["developerInstructions"]
+    assert start["params"]["sandbox"] == "read-only"
 if resume:
     assert start["params"]["threadId"] == "fixture-thread"
 cwd = Path(start["params"]["cwd"])
-assert cwd == Path.cwd() and ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").is_dir())
+assert cwd == Path.cwd() and (main_chat or ((cwd / "tot-dev.execution.sqlite").exists() or (cwd / ".git").is_dir()))
 if Path("hold-thread-start").exists():
     Path("thread-requested").touch()
     assert not sys.stdin.readline()
@@ -141,7 +146,7 @@ elif scenario in {"resumed", "after", "finish", "git", "second", "third", "fourt
                 "input": [{"type": "text", "text": text}],
             }
             send(id=steer["id"], result={"turnId": ack})
-    if scenario == "fourth" and not Path("project-chat").exists():
+    if scenario == "fourth" and not main_chat and not Path("project-chat").exists():
         steer = request("turn/steer")
         assert steer["params"] == {
             "threadId": "fixture-thread", "expectedTurnId": "fourth",

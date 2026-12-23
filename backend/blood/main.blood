@@ -31,6 +31,8 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/projects/add", 24u32)?
         b.add(.Post, "/api/projects/create-workspace", 25u32)?
         b.add(.Post, "/api/projects/context", 26u32)?
+        b.add(.Post, "/api/message", 35u32)?
+        b.add(.Get, "/api/messages", 36u32)?
         b.add(.Post, "/api/chat/catalog", 33u32)?
         b.add(.Post, "/api/chat/selection", 34u32)?
         b.add(.Post, "/api/project-chat/message", 32u32)?
@@ -51,6 +53,13 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         let now = std.sys.Clock.wall().ns / 1000000
         let enabled = executable != ""
         let response = try {
+            if req.route_id() == 35 || req.route_id() == 36 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    main_chat(host,execution,req,enabled)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if req.route_id() == 33 || req.route_id() == 34 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
@@ -155,6 +164,8 @@ pub fn main() -> u8 {
                     if !executable.starts_with("/") { fail DbError { code: 14 } }
                     environment = worker_environment(Tx { db },Tx { db: execution })?
                     recover_local_starts(execution)?
+                    let root = scalar(Tx { db: execution },"SELECT thread_id FROM tot_chat_origin WHERE environment_id=?",environment,"")?
+                    if root != "" { sync_main_turn(execution,root)? }
                 }
                 let requested = std.num.parse_u16(std.sys.Env.var("TOT_BLOOD_PORT") ?? "0")?
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?

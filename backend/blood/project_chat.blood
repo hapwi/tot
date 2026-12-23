@@ -5,7 +5,7 @@ struct ProjectSend {
     text: str, identity: str, session: str, after: str
 }
 
-priv fn intake_id(id: str) -> bool {
+fn intake_id(id: str) -> bool {
     if id.len()<16 || id.len()>80 { return false }
     for b in std.bytes.of_str(id) {
         if b!=45 && (b<48 || b>57) && (b<65 || b>90) && (b<97 || b>122) { return false }
@@ -66,15 +66,7 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     if root == "" || root == attr(runtime,"workspace") || (base != "" && root == "$base/scratch") {
         return denied(403,"Choose a registered project folder.")
     }
-    // guard already verified expiry, scope and origin in this host transaction.
-    let device = ""
-    if req.header("Authorization") is .Some(auth) {
-        let hash = digest(std.text.strip_prefix(auth,"Bearer ") ?? "")
-        for entry in devices(host)? {
-            if entry.hash == hash { device = entry.device.device_id.clone(); break }
-        }
-        if device == "" { return denied(403,"Chat access changed.") }
-    }
+    let device = chat_device(host,req)?
     let identity = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',nullif(?2,''),
         ?3,?4,NULL,json_array(),json_array(),NULL,'project-chat')"#,[session.clone(),device,bot.clone(),text.clone()],"")?
     let prior = stored_json(host,"project-bot-input:$source")?
@@ -110,6 +102,10 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     if first(tx,r#"SELECT 1 FROM projection_projects WHERE project_id=? AND workspace_root=? AND deleted_at IS NULL
         AND EXISTS(SELECT 1 FROM tot_environment WHERE id=?)"#,[send.project.clone(),send.root.clone(),send.env.clone()],"")? != "1" {
         return denied(403,"The project registration changed.")
+    }
+    if scalar(tx,"SELECT 1 FROM tot_chat_delivery WHERE message_id=?",source,"")? == "1" ||
+       scalar(host,"SELECT 1 FROM work WHERE id=?",source,"")? == "1" {
+        return denied(409,"This message already belongs to the main conversation.")
     }
     let selected = stored_json(host,"chat-selected-project:$source")?
     if !selected.is_null() && selected.as_str() != .Some(send.project.clone()) {
@@ -269,4 +265,17 @@ fn project_conversation(host: Tx, tx: Tx, env: str, project: str, thread: str) -
         stored_json(host,"act-as-thread-project:$thread")?.as_str() == .Some(project.clone()) &&
         first(tx,"SELECT 1 FROM tot_project_chat WHERE environment_id=? AND bot_id=? AND project_id=? AND thread_id=? LIMIT 1",
             [env.clone(),bot,project.clone(),thread.clone()],"")? == "1"
+}
+
+fn chat_device(host: Tx, req: http.Request) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    // guard already verified expiry, scope and origin in this host transaction.
+    let device = ""
+    if req.header("Authorization") is .Some(auth) {
+        let hash = digest(std.text.strip_prefix(auth,"Bearer ") ?? "")
+        for entry in devices(host)? {
+            if entry.hash == hash { device = entry.device.device_id.clone(); break }
+        }
+        if device == "" { fail DbError { code: 19 } }
+    }
+    device
 }

@@ -1,0 +1,56 @@
+namespace tot
+
+priv fn history_boundary(token: str) -> str fails { std.Malformed } {
+    std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(token),.UrlNoPad)?)?
+}
+
+fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let view = query_arg(req,"view","native")
+    if view != "native" { return denied(400,"This host supports the native transcript.") }
+    let limit = std.text.parse_i64(query_arg(req,"limit","50")) ?? 0i64
+    if limit < 1 || limit > 500 { return denied(400,"Invalid history limit.") }
+    let before = query_arg(req,"before","")
+    let boundary = "null"
+    if before != "" {
+        if before.len()>512 { return denied(400,"Invalid history cursor.") }
+        let .Ok(raw) = try history_boundary(before) else { return denied(400,"Invalid history cursor.") }
+        if scalar(host,r#"SELECT CASE WHEN json_valid(?1) THEN json_type(?1)='array' AND json_type(?1,'$[0]')='text'
+            AND json_type(?1,'$[1]')='integer' AND ?1->>1 BETWEEN 1 AND 9007199254740991 ELSE 0 END"#,raw,"")? != "1" {
+            return denied(400,"Invalid history cursor.")
+        }
+        boundary = raw
+    }
+    let count = limit+1
+    let page = first(host,r#"WITH window AS (
+        SELECT m.rowid AS pos,m.*,s.value AS source FROM messages m
+        LEFT JOIN settings s ON s.key='message-source:'||m.id
+        WHERE (?1='null' OR (m.created_at,m.rowid)<(?1->>0,?1->>1))
+        AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
+            SELECT 1 FROM messages item JOIN settings src ON src.key='message-source:'||item.id
+            WHERE item.work_id=m.work_id AND item.text=m.text AND src.value->>'itemId' IS NOT NULL))
+        ORDER BY m.created_at DESC,m.rowid DESC LIMIT CAST(?2 AS INTEGER)
+    ), shown AS (SELECT * FROM window ORDER BY created_at DESC,pos DESC LIMIT CAST(?3 AS INTEGER))
+    SELECT json_object('messages',json_group_array(json_object('id',id,'role',role,'text',text,
+        'project_id',project_id,'work_id',work_id,'created_at',created_at,'position',pos,
+        'streaming',json(coalesce(source->'streaming','false')),'run_id',source->>'runId',
+        'photos',json_array(),'artifacts',json_array()) ORDER BY created_at,pos),
+        'hasOlder',json(CASE WHEN (SELECT count(*) FROM window)>count(*) THEN 'true' ELSE 'false' END),
+        'cursor',NULL) FROM shown"#,[boundary,"$count","$limit"],"")?
+    let next = scalar(host,r#"SELECT json_array(?1->>'$.messages[0].created_at',?1->>'$.messages[0].position')
+        WHERE ?1->>'hasOlder'=1"#,page,"")?
+    if next != "" {
+        page = first(host,"SELECT json_set(?,'$.cursor',?)",[page,std.enc.base64_str(std.bytes.of_str(next),.UrlNoPad)],"")?
+    }
+    let id = query_arg(req,"trackMessageId","")
+    if thread != "" && intake_id(id) {
+        page = first(host,r#"SELECT CASE WHEN EXISTS(SELECT 1 FROM work WHERE id=?2 AND thread_id=?3 AND message_id=?2)
+            THEN json_set(?1,'$.trackedSend',json((SELECT CASE WHEN w.status IN ('running','sending')
+                AND coalesce(stop.value,'null') IN ('null','false','0') THEN json_object('id',?2,'working',json('true'),
+                'phase',CASE r.value->>'status' WHEN 'running' THEN 'working' WHEN 'queued' THEN 'queued' ELSE 'starting' END)
+                ELSE json_object('id',?2,'working',json('false')) END FROM work w
+                LEFT JOIN settings r ON r.key='chat-run:'||substr(w.coordinator_id,8)||':'||w.run_id
+                LEFT JOIN settings stop ON stop.key='stop:'||w.id WHERE w.id=?2))) ELSE ?1 END"#,
+            [page,id,thread.clone()],"")?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}

@@ -1,0 +1,214 @@
+namespace tot
+
+// Only sessions allocated by this execution database may dispatch to its
+// provider. Imported host settings alone confer no conversation ownership.
+priv fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    if id == "" || stored_json(host,"coordinator-backend")?.as_str() != .Some("tot-t3") { return "" }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if env == "" || attr(runtime,"environmentId") != env { return "" }
+    let session = setting(host,"chat-session:$id","null")?
+    first(tx,r#"SELECT ?1 FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN projection_projects p USING(project_id) JOIN tot_environment e ON e.id=o.environment_id
+        WHERE o.session_id=?2 AND o.environment_id=?3 AND o.epoch=?1->>'epoch' AND o.session_id=?1->>'id'
+          AND o.thread_id=?1->>'threadId' AND t.project_id=?1->>'projectId' AND o.environment_id=?1->>'environmentId'
+          AND o.selection_json=?1->'selection' AND o.selection_json=?4 AND t.provider_instance_id='codex'
+          AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
+          AND t.payload_json->>'$.modelSelection.model'=?4->>'modelId'
+          AND t.payload_json->>'worktreePath' IS NULL AND p.workspace_root=?5
+          AND t.project_id='tot-chat-project:'||?3 AND t.thread_id='tot-chat:'||?2
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+          AND ?6->>'phase'='active' AND ?6->>'epoch'=o.epoch AND ?6->>'$.to.threadId'=o.thread_id"#,
+        [session,id,env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?],"")?
+}
+
+fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let write = req.route_id() == 35
+    transaction(execution,write,|mut tx: Tx| -> http.Response {
+        let session = chat_owner(host,tx)?
+        if session == "" {
+            if !write && !marked(host,"chat-current-session")? { return chat_page(host,req,"")? }
+            return denied(409,"Reconnect to the original Tot Chat session.")
+        }
+        let record = std.json.decode<std.json.Value>(session)?
+        let thread = attr(record,"threadId")
+        if !write {
+            sync_chat(host,tx,record)?
+            return chat_page(host,req,thread)?
+        }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let input = doc.root()
+        let id = field(input,"id")
+        let text = field(input,"text").trim()
+        let after = field(input,"afterMessageId")
+        let raw = std.json.encode(input.to_value())
+        if !intake_id(id) || text == "" || units(text)>20000 ||
+           (input.get("afterMessageId").is_some() && (!intake_id(after) || after == id ||
+             scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) ||
+           scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','text','orderedDelivery',
+               'afterMessageId','clientBrowser','photos') OR (key='clientBrowser' AND value IS NOT 'none')
+               OR (key='photos' AND (type!='array' OR json_array_length(?1,'$.photos')>0))
+               OR (key='orderedDelivery' AND type NOT IN ('true','false')) LIMIT 1"#,raw,"")? != "" {
+            return denied(400,"Choose a valid plain text message without attachments or window access.")
+        }
+        let device = chat_device(host,req)?
+        let identity = digest(first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
+            [session,device.clone(),id.clone(),text.clone(),after.clone()],"")?)
+        let prior = scalar(tx,"SELECT identity_hash FROM tot_chat_delivery WHERE message_id=?",id,"")?
+        if prior != "" && prior != identity { return denied(409,"This ID belongs to another saved input.") }
+        if prior == "" {
+            if stored_json(host,"chat-access-ceiling")?.as_str() != .Some("approval-required") ||
+               !enabled || held(host,id)? || marked(host,"project-bot-input:$id")? ||
+               scalar(host,"SELECT 1 WHERE EXISTS(SELECT 1 FROM work WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE id=?1)",id,"")? != "" ||
+               scalar(tx,"SELECT 1 FROM tot_project_chat WHERE source_id=?",id,"")? != "" {
+                return denied(409,"This request is held, unavailable or already owned.")
+            }
+            if after != "" && first(tx,"SELECT 1 FROM tot_chat_delivery WHERE thread_id=? AND message_id=? AND device_id=?",
+                [thread.clone(),after,device.clone()],"")? != "1" {
+                return denied(409,"The previous message has not been accepted here yet.")
+            }
+            let active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
+                AND status IN ('starting','running','preparing') LIMIT 1"#,thread,"")?
+            if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE thread_id=?1
+                AND (status='waiting' OR (status IN ('failed','interrupted') AND ordinal=(
+                SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1))
+                OR (status='queued' AND payload_json->>'queueHeld'=1)) LIMIT 1"#,thread,"")? != "" {
+                return denied(409,"Resolve the current turn before sending another message.")
+            }
+            let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,'messageId',?1,
+                'threadId',?2,'text',?3,'attachments',json_array(),'createdBy','user','creationSource','web',
+                'dispatchMode',json_object('type',?4))"#,[id.clone(),thread.clone(),text,
+                if active == "" { "start_immediately" } else { "queue_after_active" }],"")?
+            let cmd = std.json.decode<std.json.Value>(command)?
+            let now = worker_now(tx)?
+            if active == "" {
+                let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+            } else {
+                let binding = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+                let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: false },now)?
+                if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE message_id=?",id,"")? != "1" { fail DbError { code: 19 } }
+            }
+            if first(tx,r#"INSERT INTO tot_chat_delivery SELECT message_id,thread_id,run_id,?1,?2
+                FROM orchestration_v2_projection_messages WHERE thread_id=?3 AND message_id=?4 RETURNING run_id"#,
+                [identity,device,thread.clone(),id.clone()],"")? == "" { fail DbError { code: 19 } }
+        }
+        sync_chat(host,tx,record)?
+        let work = first(host,r#"SELECT json_object('id',id,'project_id',project_id,'coordinator_id',coordinator_id,
+            'request',request,'prompt',prompt,'status',status,'thread_id',thread_id,'run_id',run_id,'message_id',message_id,
+            'credential_id',credential_id,'result',result,'error',error,'activity',activity,'created_at',created_at,'updated_at',updated_at)
+            FROM work WHERE id=? AND thread_id=?"#,[id,thread],"")?
+        if work == "" { fail DbError { code: 19 } }
+        http.Response.json(202,std.json.decode<std.json.Value>(work)?)
+    })?
+}
+
+// Host rows and the contiguous terminal ordinal commit together. Any active
+// or queued turn remains eligible for streaming updates and crash recovery.
+priv fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = attr(session,"threadId")
+    let sid = attr(session,"id")
+    let env = attr(session,"environmentId")
+    let coordinator = "tot-t3:$sid"
+    let mark = "chat-projected:$sid"
+    let cursor = setting(host,mark,"0")?
+    let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,r.requested_at,
+        m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,r.requested_at),r.payload_json
+        FROM orchestration_v2_projection_runs r JOIN tot_chat_delivery d USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE r.thread_id=? AND r.ordinal>CAST(? AS INTEGER) ORDER BY r.ordinal"#,[thread.clone(),cursor.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let active = ""
+    let run = ""
+    let last = cursor.clone()
+    let advance = true
+    let changed = false
+    while next_row(rows)? {
+        if !changed {
+            run_sql(host,r#"INSERT INTO coordinators(id,project_id,selection,title,thread_id,launch_state)
+                VALUES(?1,'__workspace__',?2,'Tot, your Tot Bot',?3,'tot-chat-owned') ON CONFLICT(id) DO NOTHING"#,
+                [coordinator.clone(),setting(host,"chat-selection","null")?,thread.clone()])?
+            if first(host,"SELECT 1 FROM coordinators WHERE id=? AND thread_id=? AND launch_state='tot-chat-owned'",
+                [coordinator.clone(),thread.clone()],"")? != "1" { fail DbError { code: 19 } }
+            save_setting(host,"coordinator-environment:$coordinator",std.json.encode(env))?
+            changed = true
+        }
+        let id = column(rows,0)?
+        let rid = column(rows,1)?
+        let state = column(rows,2)?
+        let created = column(rows,3)?
+        let text = column(rows,4)?
+        let terminal = state == "completed" || state == "failed" || state == "interrupted" || state == "cancelled"
+        if !terminal {
+            advance = false
+            if active == "" { active = id.clone(); run = rid.clone() }
+        }
+        if advance { last = column(rows,5)? }
+        let status = if terminal || state == "running" { state.clone() } else { "sending" }
+        if first(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,
+            created_at,updated_at,error) VALUES(?1,'__workspace__',?2,?3,'',?4,?5,?6,?1,?7,?8,
+            CASE WHEN ?4='failed' THEN 'The provider turn failed.' END)
+            ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,error=excluded.error
+            WHERE work.coordinator_id=?2 AND work.thread_id=?5 AND work.run_id=?6 AND work.request=?3 AND work.message_id=?1
+            RETURNING id"#,[id.clone(),coordinator.clone(),text.clone(),status,thread.clone(),rid.clone(),created.clone(),column(rows,6)?],"")? == "" {
+            fail DbError { code: 19 }
+        }
+        if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+            VALUES(?1,'__workspace__','user',?2,?1,?3) ON CONFLICT(id) DO UPDATE SET text=excluded.text
+            WHERE messages.work_id=?1 AND messages.text=?2 AND messages.role='user' RETURNING id"#,
+            [id.clone(),text,created.clone()],"")? == "" { fail DbError { code: 19 } }
+        save_setting(host,"work-source:$id",first(host,r#"SELECT json_object('backend','tot-t3','sessionId',?1,
+            'epoch',?2,'environmentId',?3,'threadId',?4)"#,[sid.clone(),attr(session,"epoch"),env.clone(),thread.clone()],"")?)?
+        save_setting(host,"work-environment:$id",std.json.encode(env))?
+        save_setting(host,"chat-message-work:$sid:$id",std.json.encode(id))?
+        save_setting(host,"chat-run:$sid:$rid",column(rows,7)?)?
+        save_setting(host,"provider-input:$id",first(host,r#"SELECT json_object('backend','tot-t3','id',?1,
+            'workId',?1,'sessionId',?2,'messageId',?1,'commandId','tot-chat:'||?1,'kind','user',
+            'phase',?3,'runId',?4,'createdAt',?5)"#,[id.clone(),sid.clone(),if terminal { "terminal" } else { "accepted" },
+            rid.clone(),created],"")?)?
+        let replies = statement(tx,r#"SELECT message_id,payload_json->>'text',created_at,streaming
+            FROM orchestration_v2_projection_messages WHERE thread_id=? AND run_id=? AND role='assistant'
+            AND length(payload_json->>'text') BETWEEN 1 AND 500000 ORDER BY created_at,rowid"#,[thread.clone(),rid.clone()])?
+        defer { let _ = SQLite.finish(replies) }
+        while next_row(replies)? {
+            let native = column(replies,0)?
+            let mid = "tot-chat-message:$env:$native"
+            let answer = column(replies,1)?
+            if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+                VALUES(?1,'__workspace__','assistant',?2,?3,?4) ON CONFLICT(id) DO UPDATE SET text=excluded.text
+                WHERE messages.work_id=?3 AND messages.role='assistant' RETURNING id"#,
+                [mid.clone(),answer.clone(),id.clone(),column(replies,2)?],"")? == "" { fail DbError { code: 19 } }
+            save_setting(host,"message-source:$mid",first(host,r#"SELECT json_object('backend','tot-t3',
+                'sessionId',?1,'environmentId',?2,'threadId',?3,'messageId',?4,'runId',?5,
+                'streaming',json(CASE WHEN ?6='1' THEN 'true' ELSE 'false' END))"#,
+                [sid.clone(),env.clone(),thread.clone(),native,rid.clone(),column(replies,3)?],"")?)?
+            if state == "completed" { run_sql(host,"UPDATE work SET result=? WHERE id=?",[answer,id.clone()])? }
+        }
+    }
+    if changed {
+        if cursor != last { save_setting(host,mark,last)? }
+        let key = "chat-session:$sid"
+        save_setting(host,key,first(host,r#"SELECT json_set(?1,'$.activeInputId',nullif(?2,''),'$.activeRunId',nullif(?3,''),
+            '$.state',CASE WHEN ?2='' THEN 'idle' ELSE 'running' END,'$.updatedAt',?4)"#,
+            [setting(host,key,"null")?,active,run,worker_now(host)?],"")?)?
+    }
+}
+
+// Lock the host before execution, matching the request handler.
+fn sync_main_turn(db: u64, thread: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    if !thread.starts_with("tot-chat:") { return }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    transaction(settings,true,|mut host: Tx| -> () {
+        transaction(db,false,|mut tx: Tx| -> () {
+            let session = chat_owner(host,tx)?
+            if session != "" {
+                let record = std.json.decode<std.json.Value>(session)?
+                if attr(record,"threadId") == thread { sync_chat(host,tx,record)? }
+            }
+        })?
+    })?
+}
