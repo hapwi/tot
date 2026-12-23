@@ -1,0 +1,60 @@
+namespace tot
+
+@derive(std.Json)
+priv struct MainProject {
+    @std.Json(rename: "projectId") id: str,
+    title: str
+}
+
+priv struct LocalProject { entry: MainProject, root: str }
+
+// Discovery limits the inventory visible to chat. The local execution store
+// must independently confirm each ID and root, and supplies the current title.
+priv fn local_projects(host: Tx, tx: Tx, wanted: str) -> Vec<LocalProject>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let result: Vec<LocalProject> = Vec.new()
+    let env = connected_environment(host)?
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if env == "" || attr(runtime,"environmentId") != env || first(tx,"SELECT id FROM tot_environment",[],"")? != env {
+        return result
+    }
+    let workspace = std.path.normalize(attr(runtime,"workspace"))
+    let base = attr(runtime,"baseDir")
+    let scratch = std.path.normalize("$base/scratch")
+    let inventory = scalar(host,r#"SELECT value->'projects' FROM settings WHERE key='discovery'
+        AND value->>'environmentId'=? AND json_type(value,'$.projects')='array'"#,env,"[]")?
+    let rows = statement(tx,r#"WITH discovered AS (
+            SELECT value->>'id' id,value FROM json_each(?1)
+            WHERE type='object' AND (?2='' OR value->>'id'=?2)
+            GROUP BY value->>'id' HAVING count(*)=1)
+        SELECT p.project_id,p.title,p.workspace_root
+        FROM discovered d JOIN projection_projects p ON p.project_id=d.id
+        WHERE p.deleted_at IS NULL
+          AND p.project_id!=?3 AND p.project_id NOT GLOB 'tot-chat-project:*'
+          AND p.workspace_root=d.value->>'workspaceRoot' AND d.value->>'deletedAt' IS NULL
+          AND coalesce(d.value->>'environmentId',?4)=?4
+          AND p.project_id NOT IN (SELECT value FROM json_each(?5))
+        ORDER BY p.title COLLATE NOCASE,p.project_id"#,
+        [inventory,wanted.clone(),WORKSPACE,env,setting(host,"tot-project-tombstones","[]")?])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let id = column(rows,0)?
+        let root = column(rows,2)?
+        if !valid_id(id) || !root.starts_with("/") || root.contains("\0") || root != std.path.normalize(root) ||
+           root == workspace || (base != "" && root == scratch) { continue }
+        result.push(LocalProject { entry: MainProject { id, title: column(rows,1)? }, root })
+    }
+    result
+}
+
+fn main_projects(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let entries: Vec<MainProject> = Vec.new()
+    for item in local_projects(host,tx,"")? { entries.push(item.entry.clone()) }
+    std.json.encode(entries)
+}
+
+fn main_project_root(host: Tx, tx: Tx, project: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if !valid_id(project) { return "" }
+    let projects = local_projects(host,tx,project)?
+    if projects.len() == 1 { projects[0].root.clone() } else { "" }
+}

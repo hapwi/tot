@@ -63,7 +63,9 @@ fn agent_snapshot(host: Tx, tx: Tx, now: i64) -> str needs { SQLite } fails { Db
             WHERE r.status IN ('preparing','starting','running','waiting','queued','interrupted','cancelled')
               AND (t.body->>'$.lineage.parentThreadId' IS NULL OR t.body->>'$.lineage.relationshipToParent'='subagent')
               AND (d.thread_id IS NULL OR (d.environment_id=?2 AND coalesce(c.run_id,d.run_id)=r.run_id
-                AND d.parent_thread=t.body->>'$.lineage.parentThreadId'))
+                AND (d.parent_thread=t.body->>'$.lineage.parentThreadId' OR
+                  (d.binding->>'route'='worker' AND d.parent_thread GLOB 'tot-chat:*'
+                    AND t.body->>'$.lineage.parentThreadId' IS NULL))))
             ORDER BY coalesce(r.payload_json->>'startedAt',r.requested_at),t.thread_id"#,[projects,env.clone(),coordinators])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? {

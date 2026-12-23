@@ -1574,3 +1574,68 @@ test "compiled delegation binds a live project turn to idempotent model-specific
         })?
     }
 }
+
+test "compiled main chat launches one ordinary project worker and reports after the reply" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        for mode in ["shared","worktree"] {
+            std.r#test.with_temp_dir("tot-direct", |dir: str| -> () {
+                let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                assert settings != 0
+                defer { let _ = SQLite.close(settings) }
+                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let local = Tx { db: settings }
+                let env = worker_environment(local,tx)?
+                let root = "$dir/project"
+                std.sys.Fs.create_dir_mode(root,448u32)?
+                let _ = fixture_git(root,["init","-q","-b","main"])?
+                std.sys.write_text("$root/marker","baseline")?
+                let _ = fixture_git(root,["add","."])?
+                let _ = fixture_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"])?
+                let registration = scalar(tx,"SELECT json_object('title','Private project','workspaceRoot',?)",root,"")?
+                let created = post_fixture(origin,"projects/add",registration,"","")?
+                assert created.ends_with("200")
+                let project = first(tx,"SELECT project_id FROM projection_projects",[],"")?
+                assert env!="" && project!=""
+                let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+                assert post_fixture(origin,"chat/selection",select,"","")?.ends_with("200")
+                let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
+                let choice = r#"{"workerModel":{"providerId":"codex","modelId":"alternate"}}"#
+                assert post_fixture(origin,"preferences",choice,"","")?.ends_with("200")
+                let workspace = "$dir/tot-dev.execution/workspace"
+                std.sys.write_text("$workspace/isolation",mode)?
+                assert post_fixture(origin,"message",r#"{"id":"request-00000001","text":"direct-launch"}"#,"","")?.ends_with("202")
+                wait_fixture_file("$workspace/direct-receipt")?
+                let thread = first(tx,"SELECT thread_id FROM tot_delegations WHERE request_id='direct'",[],"")?
+                assert thread!=""
+                let checkout = if mode=="worktree" { "$root-tot-$thread" } else { root.clone() }
+                if mode=="worktree" {
+                    wait_fixture_file("$checkout/isolated-active")?
+                    assert activity_fixture(origin,"agents","","")?.contains(thread)
+                    std.sys.write_text("$checkout/release-isolated","ok")?
+                }
+                wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"completed")?
+                assert first(tx,"SELECT count(*) FROM tot_delegations",[],"")? == "1"
+                assert scalar(tx,"SELECT count(*) FROM tot_delegations WHERE binding->>'route'='worker' AND parent_thread=?", "tot-chat:$sid","")? == "1"
+                assert scalar(tx,r#"SELECT project_id FROM orchestration_v2_projection_threads
+                    WHERE thread_id=? AND payload_json->>'$.lineage.parentThreadId' IS NULL"#,thread,"")? == project
+                assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "1"
+                std.sys.write_text("$workspace/release-direct","ok")?
+                wait_fixture_file("$workspace/report-arrived")?
+                std.sys.write_text("$workspace/release-worker-report","ok")?
+                wait_record(local,"SELECT status FROM work WHERE id GLOB ?","worker:*","completed")?
+                assert activity_fixture(origin,"messages","","")?.contains("Direct worker finished.")
+                replay_thread(db,thread)?
+                assert first(tx,"SELECT count(*) FROM tot_delegations",[],"")? == "1"
+                assert std.sys.Fs.read_text("$checkout/deliveries")? == "model-next\n"
+                assert std.sys.Fs.read_text("$workspace/deliveries")? == "direct-launch\nworker-report\n"
+            })?
+        }
+    }
+}

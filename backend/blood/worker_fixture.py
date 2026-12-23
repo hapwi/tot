@@ -106,7 +106,8 @@ if scenario == "/third":
 if scenario.startswith("Internal project work update."):
     assert main_chat and resume
     events = json.loads(scenario.split("Worker events: ", 1)[1])
-    assert len(events) == 3 and len({e["threadId"] for e in events}) == 3
+    expected_count = 1 if Path("direct-receipt").exists() else 3
+    assert len(events) == len({e["threadId"] for e in events}) == expected_count
     assert len({e["parentRunId"] for e in events}) == 1
     for event in events:
         assert event["workId"] == "request-00000001"
@@ -128,7 +129,7 @@ if scenario.startswith("model-"):
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"conflict", "overlap", "worker-report", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"conflict", "overlap", "worker-report", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -143,7 +144,39 @@ if scenario == "delayed":
 turn_id = scenario + "-" + cwd.name if Path(".git").is_file() else scenario
 send(id=turn["id"], result={"turn": {"id": turn_id}})
 params = {"threadId": "fixture-thread", "turnId": turn_id}
-if scenario == "delegate":
+if scenario == "direct-launch" or (scenario == "worker-report" and Path("direct-receipt").exists()):
+    def main_tool(number, tool, arguments, success=False):
+        call = {**params, "tool": tool, "callId": f"call-{number}", "arguments": arguments}
+        send(method="item/tool/call", id=number, params=call)
+        frame = json.loads(sys.stdin.readline())
+        assert frame["id"] == number and frame["result"]["success"] is success, frame
+        if success:
+            return json.loads(frame["result"]["contentItems"][0]["text"])
+
+    launch = "worker_t3_thread_launch"
+    if scenario == "direct-launch":
+        assert main_chat and [t["name"] for t in start["params"]["dynamicTools"]] == ["tot_projects", launch]
+        listing = main_tool(1, "tot_projects", {}, True)["projects"]
+        assert len(listing) == 1 and listing[0]["title"] == "Private project"
+        assert set(listing[0]) == {"projectId", "title"}
+        args = {"projectId": listing[0]["projectId"], "task": "model-next", "title": "Inspect", "clientRequestId": "direct"}
+        args["isolation"] = Path("isolation").read_text()
+        main_tool(2, launch, {**args, "projectId": "foreign"})
+        main_tool(3, launch, {**args, "runtimeMode": "full-access"})
+        main_tool(4, "delegate_task", args)
+        worker = main_tool(5, launch, args, True)
+        assert worker["projectId"] == args["projectId"] and worker["status"] == "accepted"
+        assert main_tool(6, launch, args, True) == worker
+        main_tool(7, launch, {**args, "task": "changed"})
+        Path("direct-receipt").write_text(json.dumps(args))
+        deadline = time.monotonic() + 10
+        while not Path("release-direct").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+    else:
+        main_tool(8, launch, json.loads(Path("direct-receipt").read_text()))
+        main_tool(9, "tot_projects", {})
+elif scenario == "delegate":
     assert [t["name"] for t in start["params"]["dynamicTools"]] == ["delegate_task"]
     args = {"clientRequestId": "job-1", "isolation": "worktree", "title": "Inspect project", "task": "model-next"}
 
@@ -260,7 +293,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"overlap", "worker-report", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"overlap", "worker-report", "direct-launch", "delegate", "model-held", "model-queued", "model-next", "model-direct", "model-follow", "file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")
@@ -302,7 +335,7 @@ elif scenario in {"overlap", "worker-report", "delegate", "model-held", "model-q
         (cwd / "new file.txt").write_text("new\n")
     final_text = "x" + "🩸" * 801 if scenario == "fourth" and Path("project-chat").exists() else "finished"
     if scenario == "worker-report":
-        final_text = "Three workers finished."
+        final_text = "Direct worker finished." if Path("direct-receipt").exists() else "Three workers finished."
     send(method="item/completed", params={**params, "item": {
         "type": "agentMessage", "id": turn_id, "phase": "final_answer", "text": final_text}})
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": turn_id, "status": "completed"}})

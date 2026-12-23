@@ -38,7 +38,10 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
         LEFT JOIN tot_chat_origin o ON o.thread_id=t.thread_id AND o.environment_id=(SELECT id FROM tot_environment)
         LEFT JOIN tot_chat_delivery d ON d.thread_id=o.thread_id AND d.message_id=m.message_id AND d.run_id=r.run_id
         LEFT JOIN tot_delegations child ON child.thread_id=t.thread_id AND child.environment_id=(SELECT id FROM tot_environment)
-          AND child.parent_thread=t.payload_json->>'$.lineage.parentThreadId' AND child.binding->>'projectId'=t.project_id
+          AND child.binding->>'projectId'=t.project_id
+          AND (child.parent_thread=t.payload_json->>'$.lineage.parentThreadId' OR
+            (child.binding->>'route'='worker' AND child.parent_thread GLOB 'tot-chat:*'
+              AND t.payload_json->>'$.lineage.parentThreadId' IS NULL))
         LEFT JOIN tot_turn_guidance v ON v.message_id=d.message_id
         LEFT JOIN tot_chat_guidance g ON g.id=v.guidance_id
         WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
@@ -72,7 +75,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
             AND r.payload_json->>'$.modelSelection.options[0].value' IS o.selection_json->>'$.options.reasoningEffort'
             AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'
             AND e.command_id IN ('tot-chat:'||d.message_id,'command:system:start-queued:'||d.run_id)))
-          AND (t.payload_json->>'$.lineage.parentThreadId' IS NULL OR (child.thread_id IS NOT NULL
+          AND ((t.payload_json->>'$.lineage.parentThreadId' IS NULL AND NOT EXISTS(
+              SELECT 1 FROM tot_delegations WHERE thread_id=t.thread_id)) OR (child.thread_id IS NOT NULL
             AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
             AND t.payload_json->'modelSelection'=r.payload_json->'modelSelection'
             AND (r.ordinal>1 OR (r.run_id=child.run_id AND m.message_id=child.binding->>'messageId'
@@ -141,7 +145,10 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
     if plan.thread.starts_with("tot-chat:") {
         request = scalar(tx,r#"SELECT json_set(?,'$.developerInstructions',
-          'You are Tot, the user’s head developer and project lead. Answer the user directly. This session is read-only and has no project worker or messaging tools. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence.')"#,request,"")?
+          'You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers are read-only. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence.')"#,request,"")?
+    }
+    if plan.thread.starts_with("tot-chat:") && plan.native == "" {
+        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,main_tools(tx)?],"")?
     }
     if plan.thread.starts_with("tot-project-bot:") && plan.native == "" {
         request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,project_tools()],"")?

@@ -62,26 +62,38 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLit
           FROM orchestration_v2_projection_turn_items i WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id
             AND i.type='assistant_message' AND i.payload_json->>'status'='completed'
             AND coalesce(i.payload_json->>'phase','final_answer')='final_answer'
-          ORDER BY i.ordinal DESC LIMIT 1),'')
+          ORDER BY i.ordinal DESC LIMIT 1),''),p.workspace_root
         FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run
         LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
         JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
         JOIN projection_projects p ON p.project_id=t.project_id
-        JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run AND b.project_id=t.project_id
-        WHERE w.chat_thread=?1 AND w.epoch=?2 AND w.message_id IS NULL AND d.environment_id=?3 AND b.environment_id=?3
+        LEFT JOIN tot_project_chat b ON b.thread_id=d.parent_thread AND b.run_id=d.parent_run AND b.project_id=t.project_id
+        WHERE w.chat_thread=?1 AND w.epoch=?2 AND w.message_id IS NULL AND d.environment_id=?3
+          AND d.binding->>'parentThreadId'=d.parent_thread AND d.binding->>'parentRunId'=d.parent_run
+          AND ((d.parent_thread!=?1 AND b.environment_id=?3 AND d.binding->>'originId'=b.source_id
+              AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
+              AND t.payload_json->>'$.lineage.relationshipToParent'='subagent')
+            OR (d.parent_thread=?1 AND d.binding->>'dispatch'='worker_t3_thread_launch'
+              AND d.binding->>'route'='worker' AND t.payload_json->>'$.lineage.parentThreadId' IS NULL
+              AND t.project_id!='tot-chat-project:'||?3
+              AND EXISTS(SELECT 1 FROM tot_chat_origin o
+                JOIN orchestration_v2_projection_threads lead ON lead.thread_id=o.thread_id
+                JOIN orchestration_v2_projection_runs parent ON parent.thread_id=o.thread_id
+                WHERE o.thread_id=?1 AND o.epoch=?2 AND o.environment_id=?3 AND o.session_id=?4
+                  AND o.thread_id='tot-chat:'||o.session_id AND lead.project_id='tot-chat-project:'||?3
+                  AND lead.deleted_at IS NULL AND lead.archived_at IS NULL
+                  AND parent.run_id=d.parent_run AND parent.status='completed')))
           AND NOT EXISTS(SELECT 1 FROM tot_codex_starts WHERE run_id=d.parent_run)
           AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE run_id=d.parent_run)
           AND d.binding->>'threadId'=t.thread_id AND d.binding->>'runId'=d.run_id AND d.binding->>'environmentId'=?3
-          AND d.binding->>'originId'=b.source_id AND d.binding->>'projectId'=t.project_id
+          AND d.binding->>'projectId'=t.project_id
           AND (c.worker_run IS NULL OR (c.binding->>'runId'=r.run_id AND c.binding->>'threadId'=t.thread_id
-            AND c.binding->>'environmentId'=?3 AND c.binding->>'originId'=b.source_id AND c.binding->>'projectId'=t.project_id
+            AND c.binding->>'environmentId'=?3 AND c.binding->>'originId'=d.binding->>'originId' AND c.binding->>'projectId'=t.project_id
             AND c.binding->>'parentThreadId'=d.parent_thread AND c.binding->>'parentRunId'=d.parent_run))
-          AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
-          AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
           AND r.status IN ('completed','failed') ORDER BY r.completed_at,r.run_id"#,
-        [attr(session,"threadId"),attr(session,"epoch"),env.clone()])?
+        [attr(session,"threadId"),attr(session,"epoch"),env.clone(),attr(session,"id")])?
     defer { let _ = SQLite.finish(rows) }
     let batch = "[]"
     let count = 0u64
@@ -93,8 +105,16 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value) -> str needs { SQLit
         let run = attr(entry,"runId")
         if setting(host,"acting-for:$env:$thread:run:$run","")? != binding || marked(host,"stop:$origin")? ||
            marked(host,"closed-worker:$env:$thread")? || marked(host,"stopped-run:$run")? ||
-           !authorized(host,attr(entry,"projectId"))? ||
-           !project_conversation(host,tx,env,attr(entry,"projectId"),attr(entry,"parentThreadId"))? { continue }
+           !authorized(host,attr(entry,"projectId"))? { continue }
+        let parent = attr(entry,"parentThreadId")
+        let project = attr(entry,"projectId")
+        if parent == attr(session,"threadId") {
+            // Notification turns also have delivery receipts. Only a human
+            // starting input can own a direct worker, including after resume.
+            if origin == "" || main_human_input(tx,parent,attr(entry,"parentRunId"))? != origin { continue }
+            let registered = chat_project(host,env,bot_id(host,env,project)?)?
+            if registered == "" || scalar(host,"SELECT ?->>'workspaceRoot'",registered,"")? != column(rows,5)? { continue }
+        } else if !project_conversation(host,tx,env,project,parent)? { continue }
         batch = first(host,r#"SELECT json_insert(?1,'$[#]',json_object('key','worker:'||(?2->>'runId'),
           'environmentId',?2->>'environmentId','threadId',?2->>'threadId','runId',?2->>'runId',
           'projectId',?2->>'projectId','workId',?2->>'originId','parentThreadId',?2->>'parentThreadId',

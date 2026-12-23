@@ -1,0 +1,64 @@
+namespace tot
+
+test "main tool request requires the active human delivery and its original workspace" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let plan = CodexStart { thread: "tot-chat:s", run: "run", message: "msg", instance: "codex",
+            binding: "binding", model: "offline", native: "", cwd: "/chat", effort: "", mode: "approval-required",
+            interaction: "default", text: "request plus quoted context" }
+        let selection = r#"{"modelId":"offline","providerId":"codex"}"#
+        let session = r#"{"backend":"tot-t3","id":"s","epoch":"epoch","environmentId":"env",
+            "threadId":"tot-chat:s","projectId":"tot-chat-project:env","selection":{"modelId":"offline","providerId":"codex"}}"#
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+        save_setting(tx,"chat-access-ceiling",std.json.encode("approval-required"))?
+        save_setting(tx,"chat-selection",selection)?
+        save_setting(tx,"chat-session:s",session)?
+        save_setting(tx,"chat-current-session",std.json.encode("s"))?
+        save_setting(tx,"coordinator-backend",std.json.encode("tot-t3"))?
+        save_setting(tx,"chat-handoff",r#"{"epoch":"epoch","phase":"active","to":{"threadId":"tot-chat:s"}}"#)?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','s','epoch','tot-chat:s',?,'now')",[selection])?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('tot-chat-project:env','Tot','/chat','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('tot-chat:s','tot-chat-project:env',
+            'Tot','codex','approval-required','default','binding','now','now',NULL,NULL,'{"modelSelection":{"model":"offline"}}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('run','tot-chat:s',1,'codex','codex',
+            'binding','running','now',NULL,'{"rootNodeId":"root","userMessageId":"msg"}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('scope','tot-chat:s','run',
+            'root',NULL,'binding','root',1,1,'now','{"cwd":"/chat"}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('msg','tot-chat:s','run','root','user',
+            0,'now','now','{"createdBy":"user","creationSource":"web","text":"request"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('msg','tot-chat:s','run','hash','')",[])?
+        sync_chat(tx,tx,std.json.decode<std.json.Value>(session)?)?
+        assert main_tool_request(tx,tx,plan)?=="request"
+        for key in ["stop:msg","stopped-run:run"] {
+            save_setting(tx,key,"true")?
+            assert main_tool_request(tx,tx,plan)?==""
+            run_sql(tx,"DELETE FROM settings WHERE key=?",[key.clone()])?
+        }
+        for edit in [
+            "UPDATE settings SET value=json_set(value,'$.activeInputId','other') WHERE key='chat-session:s'",
+            "UPDATE settings SET value=json_set(value,'$.activeRunId','other') WHERE key='chat-session:s'",
+            "UPDATE settings SET value=json_set(value,'$.epoch','other') WHERE key='work-source:msg'",
+            "UPDATE settings SET value=json_set(value,'$.kind','tool-result') WHERE key='provider-input:msg'",
+            "UPDATE tot_environment SET id='other'",
+            "UPDATE orchestration_v2_projection_checkpoint_scopes SET payload_json='{}'",
+            "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.notification',json('{}'))",
+            "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent')",
+            "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text','changed')",
+            "UPDATE orchestration_v2_projection_runs SET status='completed'",
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES('item','tot-chat:s','run','root','binding',NULL,NULL,1,'run_interrupt_request','running','now','{}')"
+        ] {
+            run_sql(tx,"SAVEPOINT edit",[])?
+            run_sql(tx,edit,[])?
+            assert main_tool_request(tx,tx,plan)?==""
+            run_sql(tx,"ROLLBACK TO edit",[])?
+            run_sql(tx,"RELEASE edit",[])?
+        }
+    }
+}

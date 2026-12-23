@@ -1,0 +1,50 @@
+namespace tot
+
+test "main tools expose only current local projects and keep checkout paths out of the catalog" {
+    provide { SQLite } {
+        let settings = SQLite.open(c":memory:")
+        let execution = SQLite.open(c":memory:")
+        assert settings != 0 && execution != 0
+        defer { let _ = SQLite.close(settings) }
+        defer { let _ = SQLite.close(execution) }
+        init_execution(execution)?
+        let host = Tx { db: settings }
+        let tx = Tx { db: execution }
+        run_sql(host,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'local')",[])?
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"local"}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"local","baseDir":"/tot","workspace":"/tot/chat"}"#)?
+        save_setting(host,"tot-project-tombstones",r#"["retired"]"#)?
+        let inventory = r#"{"environmentId":"local","projects":[
+            {"id":"p","workspaceRoot":"/repo","title":"Old"},
+            {"id":"stale","workspaceRoot":"/old"},
+            {"id":"deleted","workspaceRoot":"/deleted"},
+            {"id":"retired","workspaceRoot":"/retired"},
+            {"id":"other","workspaceRoot":"/other","environmentId":"foreign"},
+            {"id":"__workspace__","workspaceRoot":"/private"},
+            {"id":"tot-chat-project:local","workspaceRoot":"/internal"},
+            {"id":"chat","workspaceRoot":"/tot/chat"},
+            {"id":"scratch","workspaceRoot":"/tot/scratch"},
+            {"id":"relative","workspaceRoot":"relative"}]}"#
+        save_setting(host,"discovery",inventory)?
+        run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at,deleted_at)
+            SELECT value->>'id','Local',CASE WHEN value->>'id'='stale' THEN '/new' ELSE value->>'workspaceRoot' END,
+            '[]','now','now',CASE WHEN value->>'id'='deleted' THEN 'now' END FROM json_each(?,'$.projects')"#,[inventory.clone()])?
+        assert main_projects(host,tx)? == r#"[{"projectId":"p","title":"Local"}]"#
+        assert main_project_root(host,tx,"p")? == "/repo"
+        for id in ["","stale","deleted","retired","other","__workspace__","tot-chat-project:local","chat","scratch","relative","missing"] {
+            assert main_project_root(host,tx,id)? == ""
+        }
+        save_setting(host,"discovery",inventory.replace("stale","p"))?
+        assert main_projects(host,tx)? == "[]"
+        assert main_project_root(host,tx,"p")? == ""
+        save_setting(host,"discovery",inventory.replace("local","foreign"))?
+        assert main_projects(host,tx)? == "[]"
+        save_setting(host,"discovery",inventory)?
+        run_sql(tx,"UPDATE tot_environment SET id='foreign'",[])?
+        assert main_project_root(host,tx,"p")? == ""
+        run_sql(tx,"UPDATE tot_environment SET id='local'",[])?
+        save_setting(host,"connection",r#"{"owner":"external","environmentId":"local"}"#)?
+        assert main_projects(host,tx)? == "[]"
+    }
+}
