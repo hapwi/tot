@@ -1,0 +1,96 @@
+namespace tot
+
+// Keep the indexed columns and the encoded V2 records together, as in
+// ProjectionStoreSql. Read receipts replace the record without advancing updatedAt.
+const THREAD_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads (
+  thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+  default_provider TEXT NOT NULL, runtime_mode TEXT NOT NULL, interaction_mode TEXT NOT NULL,
+  active_provider_thread_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL, provider_instance_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_threads_project_updated_idx
+  ON orchestration_v2_projection_threads(project_id,updated_at);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_threads (
+  provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, owner_node_id TEXT, provider TEXT NOT NULL,
+  provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER,
+  updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, driver TEXT NOT NULL, provider_instance_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_thread_idx
+  ON orchestration_v2_projection_provider_threads(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_session_idx
+  ON orchestration_v2_projection_provider_threads(provider_session_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_threads_node_idx
+  ON orchestration_v2_projection_provider_threads(owner_node_id);
+"#
+
+fn thread_record(tx: Tx, id: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?",id,"")?
+}
+
+fn project_provider_thread(tx: Tx, stream: str, data: str) needs { SQLite } fails { DbError } {
+    let written = scalar(tx,r#"INSERT INTO orchestration_v2_projection_provider_threads
+        (provider_thread_id,thread_id,owner_node_id,provider,driver,provider_instance_id,provider_session_id,status,
+         first_run_ordinal,last_run_ordinal,updated_at,payload_json)
+        VALUES(?1->>'id',?1->>'appThreadId',?1->>'ownerNodeId',?1->>'providerInstanceId',?1->>'driver',
+         ?1->>'providerInstanceId',?1->>'providerSessionId',?1->>'status',?1->>'firstRunOrdinal',?1->>'lastRunOrdinal',
+         ?1->>'updatedAt',?1)
+        ON CONFLICT(provider_thread_id) DO UPDATE SET thread_id=excluded.thread_id,owner_node_id=excluded.owner_node_id,
+         provider=excluded.provider,driver=excluded.driver,provider_instance_id=excluded.provider_instance_id,
+         provider_session_id=excluded.provider_session_id,status=excluded.status,first_run_ordinal=excluded.first_run_ordinal,
+         last_run_ordinal=excluded.last_run_ordinal,updated_at=excluded.updated_at,payload_json=excluded.payload_json
+        WHERE thread_id IS NULL OR thread_id=excluded.thread_id RETURNING thread_id"#,data,"")?
+    if written != stream { fail DbError { code: 19 } }
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET active_provider_thread_id=?1->>'id',
+        updated_at=?1->>'updatedAt',payload_json=json_set(payload_json,'$.activeProviderThreadId',?1->>'id',
+        '$.updatedAt',?1->>'updatedAt') WHERE thread_id=?1->>'appThreadId'
+        AND NOT (?1->>'status'='not_loaded' AND ?1->>'firstRunOrdinal' IS NULL
+          AND ?1->>'nativeThreadRef' IS NULL AND ?1->>'providerSessionId' IS NULL)"#,[data.clone()])?
+}
+
+fn apply_thread(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
+    if event.kind != "thread" { fail DbError { code: 20 } }
+    let data = std.json.encode(event.payload)
+    match event.event_type {
+        "provider-thread.updated" => { project_provider_thread(tx,event.stream,data)?; return },
+        "thread.created" | "thread.visited" | "thread.marked-unread" | "thread.deleted" |
+        "thread.archived" | "thread.unarchived" | "thread.settled" | "thread.unsettled" |
+        "thread.snoozed" | "thread.unsnoozed" | "thread.auto-settle-set" | "thread.pinned" |
+        "thread.unpinned" | "thread.pin-reordered" | "thread.active-reordered" |
+        "thread.metadata-updated" | "thread.pull-request-synced" | "thread.runtime-mode-updated" |
+        "thread.interaction-mode-updated" | "thread.model-selection-updated" | "thread.provider-switched" => {},
+        _ => fail DbError { code: 20 }
+    }
+    if attr(event.payload,"id") != event.stream { fail DbError { code: 20 } }
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+        provider_instance_id,runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,
+        archived_at,deleted_at,payload_json) VALUES(?1->>'id',?1->>'projectId',?1->>'title',?1->>'providerInstanceId',
+        ?1->>'providerInstanceId',?1->>'runtimeMode',?1->>'interactionMode',?1->>'activeProviderThreadId',
+        ?1->>'createdAt',?1->>'updatedAt',?1->>'archivedAt',?1->>'deletedAt',?1)
+        ON CONFLICT(thread_id) DO UPDATE SET project_id=excluded.project_id,title=excluded.title,
+        default_provider=excluded.default_provider,provider_instance_id=excluded.provider_instance_id,
+        runtime_mode=excluded.runtime_mode,interaction_mode=excluded.interaction_mode,
+        active_provider_thread_id=excluded.active_provider_thread_id,created_at=excluded.created_at,
+        updated_at=excluded.updated_at,archived_at=excluded.archived_at,deleted_at=excluded.deleted_at,
+        payload_json=excluded.payload_json"#,[data])?
+}
+
+// Fail atomically if this version cannot reconstruct the entire stream.
+fn replay_thread(db: u64, id: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    if id == "" { fail DbError { code: 20 } }
+    transaction(db,true,|mut tx: Tx| -> () {
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_provider_threads WHERE thread_id=?",[id.clone()])?
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_threads WHERE thread_id=?",[id.clone()])?
+        let cursor = 0i64
+        loop {
+            let batch = read_events(tx,EventFilter { after: cursor, threads_only: true, stream: id.clone() })?
+            if batch.len() == 0 { break }
+            for row in batch {
+                if cursor == 0 && row.event.event_type != "thread.created" { fail DbError { code: 20 } }
+                apply_thread(tx,row.event)?
+                cursor = row.sequence
+            }
+        }
+        if cursor == 0 { fail DbError { code: 12 } }
+    })?
+}

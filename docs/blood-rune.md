@@ -24,6 +24,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Project limit recovery | Signed gateway callback | Loopback callback with exact owner, project, stop and hold checks |
 | Execution storage | Orchestrator V2 application log | Event and receipt storage connected to project registration |
 | Project commands | ProjectService and ProjectStore | Create, edit and soft delete in SQLite. Five accepted events reproduced two rows with one active workspace after replay. |
+| Thread records | Orchestrator V2 thread and provider tables | Internal creation, native binding, visits and interaction mode. Seven events across a project and two threads survived replay and a duplicate create. |
 | Workspace registration | Project add and create-workspace | Canonical paths, private directories, deterministic IDs and context seeds. Two registrations produced two events after alias and restart retries. |
 | POST /api/projects/context | Project instructions and documents | Control-only reads and revision-checked edits, including document validation and restart persistence |
 | Remaining routes and execution | Existing host and bundled server | Unimplemented |
@@ -38,6 +39,7 @@ blood build -o ./tot
 node compare.mjs ./tot
 blood test --release -k "event store"
 blood test --release -k "project dispatch"
+blood test --release -k "thread dispatch"
 ```
 
 The comparison starts the Blood process in a temporary directory and uses the original TypeScript store as the reference. It checks response data, opens a full database backup from a fresh TypeScript store, restarts the process, and compares the final stored JSON including deletion history. It also checks local pairing, revocation, memory views, redaction, profile corrections and export. It exercises recovery with synthetic keys, checks pins against SQLite and compares project-scoped conversation searches with the original host. It does not launch the desktop or measure performance.
@@ -45,6 +47,8 @@ The comparison starts the Blood process in a temporary directory and uses the or
 The native event test uses an in-memory database. The project test reopens a temporary database, retries accepted and rejected commands, forces a projection failure and verifies rollback, then rebuilds the projection. The host dispatches creation. Editing and deletion still need service integration, including child-thread deletion. Blood 0.0.19's default test link failed on a thread-local arena symbol on Linux. Release mode passed. The development host uses tot-dev.execution.sqlite and tot-dev.execution for project state. A new host initializes a local environment. Registration refuses mismatched restored environments. Repository enrichment, discovery notifications and thread execution remain outstanding.
 
 For manual development, run the binary from a disposable directory. It prints the local origin (set TOT_BLOOD_PORT for a stable loopback port), creates tot-dev.sqlite in its working directory and accepts writes with a matching Origin and X-Tot-Request set to 1. Use synthetic data only. Local processes are trusted. Bearer grants are scoped to the exact loopback endpoint and instance. Invitations expire after five minutes or at shutdown. Remote origins and forwarding headers are refused. Do not expose it remotely or use a live database. Recovery is disabled without a development-only tot-dev.gateway.key in the working directory. The harness creates that file in its temporary directory. Recovery currently requires an exact stored binding, refuses legacy unbound owners and keeps manual holds in force even for bounded changes.
+
+The thread check uses synthetic native IDs and no provider connection. It exercises atomic rollback when the same provider thread is claimed twice, timestamp ordering and a per-thread replay. The dispatcher is internal. It still needs the chat launch path, rejected-command receipts, runs, messages, provider effects and broader replay support. Unsupported event types abort the replay transaction.
 
 ## Remaining migration
 

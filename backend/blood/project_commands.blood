@@ -4,6 +4,9 @@ namespace tot
 // belong to the calling service, before dispatching a ProjectCommand.
 fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     init_events(db)?
+    provide { std.mem.Arena } {
+        check_db(SQLite.exec(db, std.ffi.CStr.from_str(THREAD_SCHEMA)?))?
+    }
     run_sql(Tx { db }, r#"CREATE TABLE IF NOT EXISTS projection_projects (
         project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
         default_model_selection_json TEXT, default_thread_env_mode TEXT, auto_pull INTEGER NOT NULL DEFAULT 0,

@@ -1,0 +1,130 @@
+namespace tot
+
+// IdAllocator.joinId uses JavaScript encodeURIComponent, which leaves five
+// punctuation characters unescaped in addition to the RFC 3986 set.
+fn provider_component(part: str) -> str {
+    let encoded = ""
+    std.enc.push_percent(mut encoded,part,.Component)
+    encoded = std.text.replace(encoded,"%21","!")
+    encoded = std.text.replace(encoded,"%27","'")
+    encoded = std.text.replace(encoded,"%28","(")
+    encoded = std.text.replace(encoded,"%29",")")
+    std.text.replace(encoded,"%2A","*")
+}
+
+fn provider_slug(part: str) -> bool {
+    if part.len == 0 || part.len > 64 { return false }
+    let first_byte = true
+    for b in std.bytes.of_str(part) {
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if !letter && (first_byte || (b != 45 && b != 95 && (b < 48 || b > 57))) { return false }
+        first_byte = false
+    }
+    true
+}
+
+fn emit_thread(tx: Tx, cmd: std.json.Value, name: str, data: str, provider: str, driver: str, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let metadata = std.json.object()
+    metadata.push("providerInstanceId",.Str(provider.clone()))
+    if driver != "" { metadata.push("driver",.Str(driver.clone())) }
+    let event = Event {
+        id: std.Uuid.v4()?.text(), kind: "thread", stream: attr(cmd,"threadId"), event_type: name.clone(),
+        occurred: now.clone(), actor: "server", command: .Some(attr(cmd,"commandId")), correlation: .Some(attr(cmd,"commandId")),
+        payload: std.json.decode<std.json.Value>(data)?, metadata: std.json.ObjectBuilder.finish(move metadata)
+    }
+    let sequence = append_event(tx,event)?
+    apply_thread(tx,event)?
+    sequence
+}
+
+fn create_thread(tx: Tx, cmd: std.json.Value, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let id = attr(cmd,"threadId")
+    let project = attr(cmd,"projectId")
+    let model = cmd.get("modelSelection") ?? std.json.Value.Null
+    let provider = attr(model,"instanceId")
+    if !provider_slug(provider) || std.text.trim(attr(model,"model")) == "" || std.text.trim(attr(cmd,"title")) == "" {
+        fail DbError { code: 20 }
+    }
+    if thread_record(tx,id)? != "" || scalar(tx,"SELECT project_id FROM projection_projects WHERE project_id=? AND deleted_at IS NULL",project,"")? == "" {
+        fail DbError { code: 19 }
+    }
+    let data = first(tx,r#"SELECT json_object(
+        'createdBy',?1->>'createdBy','creationSource',?1->>'creationSource','id',?1->>'threadId','projectId',?1->>'projectId',
+        'title',?1->>'title','providerInstanceId',?1->>'$.modelSelection.instanceId','modelSelection',json(?1->'modelSelection'),
+        'runtimeMode',?1->>'runtimeMode','interactionMode',?1->>'interactionMode','branch',?1->>'branch',
+        'worktreePath',?1->>'worktreePath','activeProviderThreadId',NULL,
+        'lineage',json_object('parentThreadId',NULL,'relationshipToParent',NULL,'rootThreadId',?1->>'threadId'),
+        'forkedFrom',NULL,'createdAt',?2,'updatedAt',?2,'archivedAt',NULL,'settledOverride',NULL,'settledAt',NULL,
+        'snoozedUntil',NULL,'snoozedAt',NULL,'lastVisitedAt',NULL,'deletedAt',NULL)
+        WHERE ?1->>'createdBy' IN ('user','agent','system') AND ?1->>'creationSource' IN ('web','mobile','mcp','provider','server')
+          AND ?1->>'runtimeMode' IN ('approval-required','auto-accept-edits','auto','full-access')
+          AND ?1->>'interactionMode' IN ('default','plan')
+          AND json_type(?1,'$.branch') IN ('null','text') AND json_type(?1,'$.worktreePath') IN ('null','text')"#,
+        [std.json.encode(cmd),now.clone()],"")?
+    if data == "" { fail DbError { code: 20 } }
+    let sequence = emit_thread(tx,cmd,"thread.created",data,provider,"",now)?
+    let .Ok(native) = try cmd.get("importedNativeThread") else { return sequence }
+    let reference = native.get("ref") ?? std.json.Value.Null
+    let driver = attr(reference,"driver")
+    let native_id = attr(reference,"nativeId")
+    if attr(reference,"strength") != "strong" || !provider_slug(driver) || std.text.trim(native_id) == "" {
+        fail DbError { code: 20 }
+    }
+    let key = "provider-thread:provider:$driver:provider-instance:$provider:native-thread:${provider_component(native_id)}"
+    let binding = first(tx,r#"SELECT json_object('id',?1,'driver',?2->>'$.ref.driver','providerInstanceId',?3,
+        'providerSessionId',NULL,'appThreadId',?4,'ownerNodeId',NULL,'nativeThreadRef',json(?2->'ref'),
+        'nativeConversationHeadRef',NULL,'status','not_loaded','firstRunOrdinal',NULL,'lastRunOrdinal',NULL,
+        'handoffIds',json_array(),'forkedFrom',NULL,'contextUsage',NULL,'nativeMetadata',json(?2->'metadata'),
+        'createdAt',?5,'updatedAt',?5)"#,[key,std.json.encode(native),provider.clone(),id,now.clone()],"")?
+    emit_thread(tx,cmd,"provider-thread.updated",binding,provider,driver,now)?
+}
+
+fn change_thread(tx: Tx, cmd: std.json.Value, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.Malformed } {
+    let current = thread_record(tx,attr(cmd,"threadId"))?
+    if current == "" { fail DbError { code: 12 } }
+    let thread = std.json.decode<std.json.Value>(current)?
+    if attr(thread,"deletedAt") != "" { fail DbError { code: 19 } }
+    let provider = attr(thread,"providerInstanceId")
+    match attr(cmd,"type") {
+        "thread.visit" => {
+            let visit = std.time.parse_rfc3339(attr(cmd,"visitedAt"))?
+            let last = attr(thread,"lastVisitedAt")
+            let data = current.clone()
+            if last == "" || visit.ns / 1000000 > std.time.parse_rfc3339(last)?.ns / 1000000 {
+                let millis = visit.ns / 1000000
+                data = first(tx,"SELECT json_set(?1,'$.lastVisitedAt',strftime('%Y-%m-%dT%H:%M:%fZ',?2/1000.0,'unixepoch'))",
+                    [current,"$millis"],"")?
+            }
+            emit_thread(tx,cmd,"thread.visited",data,provider,"",now)?
+        },
+        "thread.interaction-mode.set" => {
+            let mode = attr(cmd,"interactionMode")
+            if mode != "default" && mode != "plan" { fail DbError { code: 20 } }
+            let data = first(tx,"SELECT json_set(?,'$.interactionMode',?,'$.updatedAt',?)",[current,mode,now.clone()],"")?
+            emit_thread(tx,cmd,"thread.interaction-mode-updated",data,provider,"",now)?
+        },
+        _ => fail DbError { code: 20 }
+    }
+}
+
+fn dispatch_thread(db: u64, cmd: std.json.Value, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.Malformed } {
+    let key = attr(cmd,"commandId")
+    let id = attr(cmd,"threadId")
+    let op = attr(cmd,"type")
+    if key == "" || id == "" { fail DbError { code: 20 } }
+    transaction(db,true,|mut tx: Tx| -> Receipt {
+        if read_receipt(tx,key)? is .Some(old) {
+            if old.kind != "thread" || old.target != id || old.command_type != op { fail DbError { code: 19 } }
+            return old
+        }
+        let sequence = if op == "thread.create" { create_thread(tx,cmd,now)? } else { change_thread(tx,cmd,now)? }
+        let receipt = Receipt { command: key.clone(), kind: "thread", target: id.clone(), command_type: op.clone(),
+            accepted: now.clone(), sequence, status: "accepted", error: .None }
+        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+        receipt
+    })?
+}
