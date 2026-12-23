@@ -1,6 +1,15 @@
 namespace tot
 
 const EFFECT_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_photos (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, uploaded INTEGER NOT NULL, meta TEXT NOT NULL, data TEXT NOT NULL,
+    thread_id TEXT, message_id TEXT, position INTEGER, UNIQUE(thread_id,message_id,position)
+);
+CREATE INDEX IF NOT EXISTS tot_pending_photos ON tot_photos(uploaded) WHERE message_id IS NULL;
+CREATE VIEW IF NOT EXISTS tot_photo_sets AS
+    SELECT thread_id,message_id,json_group_array(json(meta) ORDER BY position) AS attachments,
+        json_group_array(json_set(meta,'$.url','/api/photo?id='||id) ORDER BY position) AS previews
+    FROM tot_photos WHERE message_id IS NOT NULL GROUP BY thread_id,message_id;
 CREATE TABLE IF NOT EXISTS tot_chat_origin (
     environment_id TEXT PRIMARY KEY, session_id TEXT UNIQUE NOT NULL, epoch TEXT UNIQUE NOT NULL,
     thread_id TEXT UNIQUE NOT NULL, selection_json TEXT NOT NULL, created_at TEXT NOT NULL

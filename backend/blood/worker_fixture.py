@@ -56,7 +56,9 @@ if Path("hold-thread-start").exists():
     sys.exit(0)
 send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
-scenario = turn["params"]["input"][0]["text"]
+inputs = turn["params"]["input"]
+image = {"type": "image", "url": "data:image/png;base64,iVBORw0KGgoA/w=="}
+scenario = "image-check" if inputs == [image] else inputs[0]["text"]
 if Path("project-chat").exists():
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
@@ -73,12 +75,14 @@ if (main_chat and scenario.startswith("quick")) or (Path("project-chat").exists(
     else:
         assert reference["messageId"].startswith("turn-item:")
         assert reference["truncated"] and reference["excerpt"] == "x" + "🩸" * 799
+if Path("project-chat").exists() and scenario == "/third":
+    assert inputs[1:] == [image]
 if scenario == "/third":
     scenario = "third"
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -158,7 +162,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

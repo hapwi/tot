@@ -5,7 +5,7 @@ namespace tot
 @derive(std.Json)
 struct CodexStart {
     thread: str, run: str, binding: str, native: str, model: str, cwd: str,
-    mode: str, interaction: str, text: str, instance: str
+    message: str, mode: str, interaction: str, text: str, instance: str
 }
 
 struct CodexStarted { native_thread: str, native_turn: str }
@@ -22,7 +22,7 @@ fn codex_command(executable: str, cwd: str) -> std.sys.Command {
 fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
     let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
-        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',input.prompt,
+        'cwd',s.payload_json->>'cwd','mode',t.runtime_mode,'interaction',t.interaction_mode,'text',input.prompt,'message',m.message_id,
         'instance',p.provider_instance_id)
         FROM orchestration_v2_effect_outbox e
         JOIN orchestration_v2_projection_threads t ON t.thread_id=e.thread_id
@@ -65,7 +65,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
             AND t.runtime_mode='approval-required' AND t.interaction_mode='default'
             AND r.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
             AND e.command_id IN ('tot-chat:'||d.message_id,'command:system:start-queued:'||d.run_id)))
-          AND m.role='user' AND json_array_length(m.payload_json,'$.attachments')=0
+          AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
+            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
           AND ((m.payload_json->>'context' IS NULL AND t.thread_id NOT GLOB 'tot-project-bot:*')
             OR (b.message_id IS NOT NULL AND t.thread_id GLOB 'tot-project-bot:*'
               AND t.runtime_mode='approval-required' AND e.command_id IN ('act-as:'||b.message_id,'command:system:start-queued:'||b.run_id)
@@ -128,8 +129,11 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
     // No transaction spans a pipe read. Recheck cancellation and policy before delivery.
 
     let turn = first(tx,r#"SELECT json_set(?1,'$.threadId',?2,'$.cwd',?3,'$.model',?4,'$.summary','detailed',
-        '$.input',json_array(json_object('type','text','text',?5,'text_elements',json_array())))"#,
-        [policy,native.clone(),plan.cwd.clone(),plan.model.clone(),plan.text.clone()],"")?
+        '$.input',json((SELECT json_group_array(json(item) ORDER BY pos) FROM (
+            SELECT -1 pos,json_object('type','text','text',?5,'text_elements',json_array()) item WHERE ?5!=''
+            UNION ALL SELECT position,json_object('type','image','url','data:'||(meta->>'mimeType')||';base64,'||data)
+              FROM tot_photos WHERE thread_id=?6 AND message_id=?7))))"#,
+        [policy,native.clone(),plan.cwd.clone(),plan.model.clone(),plan.text.clone(),plan.thread.clone(),plan.message.clone()],"")?
     if plan.interaction == "plan" {
         turn = first(tx,r#"SELECT json_set(?1,'$.collaborationMode',json_object('mode','plan','settings',
             json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?

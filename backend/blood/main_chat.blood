@@ -44,10 +44,11 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         let text = field(input,"text").trim()
         let after = field(input,"afterMessageId")
         let raw = std.json.encode(input.to_value())
+        let ids = photo_ids(host,raw)?
         let reply = field(input,"replyTo")
         let alias = field(input,"replyToMessageId")
         if reply == "" { reply = alias.clone() }
-        if !intake_id(id) || text == "" || units(text)>20000 || units(reply)>300 ||
+        if !intake_id(id) || ids == "" || (text == "" && ids == "[]") || units(text)>20000 || units(reply)>300 ||
            (alias != "" && alias != reply) ||
            (input.get("afterMessageId").is_some() && (!intake_id(after) || after == id ||
              scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) ||
@@ -55,13 +56,13 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
                'afterMessageId','clientBrowser','photos','replyTo','replyToMessageId')
                OR (key IN ('replyTo','replyToMessageId') AND type!='null' AND (type!='text' OR value=''))
                OR (key='clientBrowser' AND value IS NOT 'none')
-               OR (key='photos' AND (type!='array' OR json_array_length(?1,'$.photos')>0))
                OR (key='orderedDelivery' AND type NOT IN ('true','false')) LIMIT 1"#,raw,"")? != "" {
-            return denied(400,"Choose a valid plain text message without attachments or window access.")
+            return denied(400,"Choose a valid message without window access.")
         }
         let device = chat_device(host,req)?
         let base = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
-            [session,device.clone(),id.clone(),text.clone(),after.clone()],"")?
+            [session.clone(),device.clone(),id.clone(),text.clone(),after.clone()],"")?
+        if ids != "[]" { base = first(host,"SELECT json_insert(?,'$[#]',json(?))",[base,ids.clone()],"")? }
         // Keep the existing digest for retries of messages without a reply.
         let identity = if reply == "" { digest(base) } else {
             digest(first(host,"SELECT json_insert(?,'$[#]',?)",[base,reply.clone()],"")?)
@@ -93,10 +94,12 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
                       AND a.status IN ('starting','running','preparing')))) LIMIT 1"#,thread,"")? != "" {
                 return denied(409,"Resolve the current turn before sending another message.")
             }
+            let attachments = pending_photos(tx,ids,session,device)?
+            if attachments == "" { return denied(409,"Choose available uploads from this session.") }
             let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,'messageId',?1,
-                'threadId',?2,'text',?3,'attachments',json_array(),'createdBy','user','creationSource','web',
+                'threadId',?2,'text',?3,'attachments',json(?5),'createdBy','user','creationSource','web',
                 'dispatchMode',json_object('type',?4))"#,[id.clone(),thread.clone(),text,
-                if active == "" { "start_immediately" } else { "queue_after_active" }],"")?
+                if active == "" { "start_immediately" } else { "queue_after_active" },attachments],"")?
             let cmd = std.json.decode<std.json.Value>(command)?
             let now = worker_now(tx)?
             let steered = steer_chat(tx,cmd,active,now)?
@@ -110,6 +113,7 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             let table = if steered { "tot_chat_steers" } else { "tot_chat_delivery" }
             if first(tx,"INSERT INTO $table SELECT message_id,thread_id,run_id,?1,?2 FROM orchestration_v2_projection_messages WHERE thread_id=?3 AND message_id=?4 RETURNING run_id",
                 [identity,device,thread.clone(),id.clone()],"")? == "" { fail DbError { code: 19 } }
+            claim_photos(tx,ids,thread,id)?
             save_reference(tx,thread,id,reference)?
         }
         sync_chat(host,tx,record)?
@@ -191,6 +195,11 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
             VALUES(?1,'__workspace__','user',?2,?1,?3) ON CONFLICT(id) DO UPDATE SET text=excluded.text
             WHERE messages.work_id=?1 AND messages.text=?2 AND messages.role='user' RETURNING id"#,
             [id.clone(),text,created.clone()],"")? == "" { fail DbError { code: 19 } }
+        let previews = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),id.clone()],"")?
+        if previews != "" {
+            save_setting(host,"message-photos:$id",scalar(tx,"SELECT json_group_array(value->>'id') FROM json_each(?)",previews,"[]")?)?
+            save_setting(host,"native-photo-previews:$id",previews)?
+        }
         let target = column(rows,11)?
         if target != "" {
             save_setting(host,"message-reply:$id",std.json.encode(target))?

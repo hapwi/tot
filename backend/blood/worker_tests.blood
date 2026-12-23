@@ -817,18 +817,24 @@ test "compiled project chat accepts direct and ordered messages once" {
             assert std.sys.Fs.read_text("$dir/steers")? == "adjust\nwrong ack\n"
             assert attr(stored_json(local,"act-as-delivered:request-00000009")?,"observedRunId") ==
                 scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
-            assert post_fixture(origin,path,follow,"","")?.ends_with("200")
+            let photo = upload_fixture(tx,origin,dir)?
+            let photo_path = "project-chat/photo-message"
+            follow = first(tx,"SELECT json_set(?,'$.photos',json_array(?))",[follow,photo.clone()],"")?
+            assert post_fixture(origin,photo_path,follow,instance,token)?.ends_with("409")
+            assert post_fixture(origin,photo_path,follow,"","")?.ends_with("200")
             assert attr(stored_json(local,"act-as-delivered:request-00000002")?,"observedRunId") ==
                 scalar(tx,"SELECT run_id FROM tot_project_chat WHERE source_id=?",source,"")?
             let next = first(tx,"SELECT message_id FROM tot_project_chat WHERE source_id='request-00000002'",[],"")?
             assert scalar(tx,status,next,"")? == "queued"
             let pending = transcript(origin,"threadId=$thread&window=recent")?
+            assert pending.contains("/api/photo?id=$photo")
             assert pending.contains("adjust") && pending.contains(r#""clientRequestId":"request-00000009""#)
             assert pending.contains(r#""queueStatus":"queued""#) && pending.contains(r#""clientRequestId":"request-00000002""#)
             assert !pending.contains("totProjectContext")
             std.sys.write_text("$dir/release-fourth","ok")?
             wait_record(tx,status,next,"completed")?
-            assert post_fixture(origin,path,follow,"","")?.contains("already_replied")
+            assert post_fixture(origin,photo_path,follow,"","")?.contains("already_replied")
+            assert transcript(origin,"threadId=$thread")?.contains("/api/photo?id=$photo")
             let unconfirmed = post_fixture(origin,path,missed,"","")?
             assert unconfirmed.contains(r#""delivered":false"#) && unconfirmed.contains("unconfirmed")
             assert post_fixture(origin,path,steer,"","")?.contains("already_replied")
@@ -1057,4 +1063,65 @@ test "compiled main chat recovers deliveries and pages native replies" {
             assert transcript(origin,"threadId=$thread")?.ends_with("403")
         })?
     }
+}
+
+test "compiled chat attachments preserve bytes and reject reuse" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-photo", |dir: str| -> () {
+            let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert settings != 0
+            defer { let _ = SQLite.close(settings) }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let tx = Tx { db }
+            let local = Tx { db: settings }
+            let _ = worker_environment(local,tx)?
+            let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+            assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
+            let fixture = "iVBORw0KGgoA/w=="
+            let removed = upload_fixture(tx,origin,dir)?
+            let remove = scalar(tx,"SELECT json_object('id',?)",removed,"")?
+            assert post_fixture(origin,"photo/discard",remove,"","")?.ends_with("200")
+            assert post_fixture(origin,"photo/discard",remove,"","")?.ends_with("200")
+            assert scalar(tx,"SELECT count(*) FROM tot_photos WHERE id=?",removed,"")? == "0"
+            let id = upload_fixture(tx,origin,dir)?
+            let url = "/api/photo?id=$id"
+            let download = std.sys.command("curl")
+            for arg in ["--max-time","2","--noproxy","*","-o","$dir/output","$origin$url"] { std.sys.arg(mut download,arg) }
+            let _ = std.sys.run_bytes(download,10000)?
+            assert std.enc.base64_str(std.sys.Fs.read("$dir/output")?,.Standard) == fixture
+            let body = scalar(tx,"SELECT json_object('id','request-00000001','text','','photos',json_array(?))",id,"")?
+            let discard = scalar(tx,"SELECT json_object('id',?)",id,"")?
+            let duplicate = scalar(tx,"SELECT json_insert(?1,'$.photos[#]',?1->>'$.photos[0]')",body,"")?
+            assert post_fixture(origin,"message",duplicate,"","")?.ends_with("400")
+            assert post_fixture(origin,"message",body,"","")?.ends_with("202")
+            assert post_fixture(origin,"message",body,"","")?.ends_with("202")
+            assert post_fixture(origin,"message",scalar(tx,"SELECT json_set(?,'$.text','changed')",body,"")?,"","")?.ends_with("409")
+            assert post_fixture(origin,"message",std.text.replace(body,"00000001","00000002"),"","")?.ends_with("409")
+            assert post_fixture(origin,"photo/discard",discard,"","")?.ends_with("409")
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?","request-00000001","completed")?
+            let history = activity_fixture(origin,"messages?view=native","","")?
+            assert history.contains(url) && !history.contains(fixture)
+            assert std.sys.Fs.read_text("$dir/tot-dev.execution/workspace/deliveries")? == "image-check\n"
+        })?
+    }
+}
+
+priv fn upload_fixture(tx: Tx, origin: str, dir: str) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.sys.IoError, std.Malformed } {
+    let fixture = "iVBORw0KGgoA/w=="
+    std.sys.Fs.write("$dir/input",std.enc.base64_decode_vec(std.bytes.of_str(fixture),.Standard)?)?
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","2","--noproxy","*","-H","Origin: $origin","-H","X-Tot-Request: 1",
+        "-H","Content-Type: image/png","-H","X-Tot-File-Name: a%2Fb%20c.png","--data-binary","@$dir/input","$origin/api/photos"] {
+        std.sys.arg(mut curl,arg)
+    }
+    let upload = std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+    assert upload.contains("a_b c.png")
+    scalar(tx,"SELECT ?->>'id'",upload,"")?
 }

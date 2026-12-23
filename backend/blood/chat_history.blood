@@ -39,7 +39,7 @@ fn chat_page(host: Tx, req: http.Request, thread: str) -> http.Response needs { 
             WHERE input.key='provider-input:'||shown.id AND input.value->>'phase'='uncertain'
               AND input.value->>'delivery'='steer')
             THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END,
-        'photos',json_array(),'artifacts',json_array()) ORDER BY created_at,pos),
+        'photos',json(coalesce((SELECT value FROM settings WHERE key='native-photo-previews:'||shown.id AND shown.role='user'),'[]')),'artifacts',json_array()) ORDER BY created_at,pos),
         'hasOlder',json(CASE WHEN (SELECT count(*) FROM window)>count(*) THEN 'true' ELSE 'false' END),
         'cursor',NULL) FROM shown"#,[boundary,"$count","$limit"],"")?
     let next = scalar(host,r#"SELECT json_array(?1->>'$.messages[0].created_at',?1->>'$.messages[0].position')

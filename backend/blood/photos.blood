@@ -1,0 +1,90 @@
+namespace tot
+
+// The bytes and the message claim share the execution transaction. Host
+// receipts can be rebuilt after a crash without making an image reusable.
+priv fn image_type(bytes: [u8], mime: str) -> bool {
+    if bytes.len < 3 { return false }
+    let head = std.enc.hex_str(bytes[0..std.num.min(bytes.len,12)])
+    match mime {
+        "image/png" => head.starts_with("89504e470d0a1a0a"),
+        "image/jpeg" => head.starts_with("ffd8ff"),
+        "image/gif" => head.starts_with("474946383761") || head.starts_with("474946383961"),
+        "image/webp" => bytes.len >= 12 && head.starts_with("52494646") && head.ends_with("57454250"),
+        _ => false,
+    }
+}
+
+fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let device = chat_device(host,req)?
+    transaction(execution,req.route_id()!=39,|mut tx: Tx| -> http.Response {
+        let session = chat_owner(host,tx)?
+        if session == "" { return denied(409,"Reconnect to the original Tot Chat session.") }
+        let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2)",[session,device.clone()],"")?
+        if req.route_id() == 38 {
+            let bytes = req.body_bytes()
+            let size = bytes.len
+            if size == 0 || size > 10485760 { return denied(413,"Choose an image up to 10 MiB.") }
+            let mime = req.header("Content-Type") ?? ""
+            if !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
+            let name = ""
+            let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {
+                return denied(400,"Invalid file name.")
+            }
+            name = std.text.replace(std.text.replace(name.trim(),"/","_"),"\\","_")
+            for c in std.bytes.of_str(name) {
+                if c < 32 || c == 127 { return denied(400,"Invalid file name.") }
+            }
+            if name == "" { name = "photo" }
+            let id = std.Uuid.v4()?.text()
+            let meta = first(tx,r#"SELECT json_object('id',?1,'type','image','name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))"#,
+                [id.clone(),reply_excerpt(name,180),mime,"$size"],"")?
+            run_sql(tx,"DELETE FROM tot_photos WHERE message_id IS NULL AND uploaded<=unixepoch()-82800",[])?
+            run_sql(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,?,unixepoch(),?,?)",
+                [id,owner,meta.clone(),std.enc.base64_str(bytes,.Standard)])?
+            let view = scalar(tx,"SELECT json_set(?1,'$.url','/api/photo?id='||(?1->>'id'))",meta,"")?
+            return http.Response.json(201,std.json.decode<std.json.Value>(view)?)
+        }
+        if req.route_id() == 40 {
+            let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+            let id = field(doc.root(),"id")
+            if id == "" { return denied(400,"Missing photo ID.") }
+            if first(tx,"SELECT 1 FROM tot_photos WHERE id=? AND (owner!=? OR message_id IS NOT NULL)",[id.clone(),owner],"")? != "" {
+                return denied(409,"This upload cannot be discarded.")
+            }
+            run_sql(tx,"DELETE FROM tot_photos WHERE id=?",[id])?
+            return http.Response.json(200,Done { ok: true })
+        }
+        let id = query_arg(req,"id","")
+        let stmt = statement(tx,r#"SELECT meta->>'mimeType',data FROM tot_photos WHERE id=? AND
+            (message_id IS NOT NULL OR (owner=? AND uploaded>unixepoch()-82800))"#,[id,owner])?
+        defer { let _ = SQLite.finish(stmt) }
+        if !next_row(stmt)? { return http.Response.status(404) }
+        let mime = column(stmt,0)?
+        let .Ok(bytes) = try std.enc.base64_decode_vec(std.bytes.of_str(column(stmt,1)?),.Standard) else { fail DbError { code: 11 } }
+        if !image_type(bytes.view_of(),mime) { fail DbError { code: 11 } }
+        http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+    })?
+}
+
+fn photo_ids(tx: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT coalesce(?1->'photos','[]') WHERE coalesce(json_type(?1,'$.text'),'text')='text' AND (json_type(?1,'$.photos') IS NULL OR
+        (json_type(?1,'$.photos')='array' AND json_array_length(?1,'$.photos')<=100
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.photos') WHERE type!='text' OR length(value)!=36)
+        AND json_array_length(?1,'$.photos')=(SELECT count(DISTINCT value) FROM json_each(?1,'$.photos'))))"#,raw,"")?
+}
+
+fn pending_photos(tx: Tx, ids: str, session: str, device: str) -> str needs { SQLite } fails { DbError } {
+    if ids == "[]" { return ids.clone() }
+    first(tx,r#"SELECT json_group_array(json(p.meta) ORDER BY i.key) FROM json_each(?1) i JOIN tot_photos p ON i.value=p.id
+        WHERE p.message_id IS NULL AND p.uploaded>unixepoch()-82800
+        AND p.owner=json_array(?2->>'id',?2->>'epoch',?2->>'environmentId',?3)
+        HAVING count(*)=json_array_length(?1) AND sum(p.meta->>'sizeBytes')<=83886080"#,[ids.clone(),session.clone(),device.clone()],"")?
+}
+
+fn claim_photos(tx: Tx, ids: str, thread: str, message: str) needs { SQLite } fails { DbError } {
+    if ids == "[]" { return }
+    run_sql(tx,r#"UPDATE tot_photos SET thread_id=?2,message_id=?3,position=i.key FROM json_each(?1) i
+        WHERE tot_photos.id=i.value AND message_id IS NULL"#,[ids.clone(),thread.clone(),message.clone()])?
+    if scalar(tx,"SELECT changes()=json_array_length(?)",ids,"")? != "1" { fail DbError { code: 19 } }
+}

@@ -2,7 +2,7 @@ namespace tot
 
 // Rune sends opaque message IDs. Resolve the excerpt from the active native
 // thread, never from the request or a similarly named external conversation.
-priv fn reply_excerpt(text: str, limit: u64) -> str {
+fn reply_excerpt(text: str, limit: u64) -> str {
     let chars = std.utf16.utf8_to_utf16(text)
     if chars.len() <= limit { return text.clone() }
     // Keep the UTF-16 budget without splitting a surrogate pair.

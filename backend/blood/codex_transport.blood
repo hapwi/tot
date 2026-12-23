@@ -35,7 +35,7 @@ priv fn time_left(deadline: u64) -> u64 needs { std.sys.Clock } fails { CodexErr
 
 fn codex_send(mut child: std.sys.IoChild, frame: str, deadline: u64)
     needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
-    if frame.len() > 16777216 || frame.contains("\n") { fail CodexError { reason: "invalid outbound frame" } }
+    if frame.len() > 134217728 || frame.contains("\n") { fail CodexError { reason: "invalid outbound frame" } }
     let bytes = std.bytes.of_str("$frame\n")
     let at = 0u64
     while at < bytes.len() {
