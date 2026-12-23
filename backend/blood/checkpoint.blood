@@ -2,12 +2,12 @@ namespace tot
 
 @derive(std.Json)
 struct Capture {
-    scope: str, ordinal: i64, cwd: str, created: str, instance: str, run: str, node: str
+    scope: str, ordinal: i64, cwd: str, created: str, instance: str, driver: str, run: str, node: str
 }
 
 priv fn capture_context(tx: Tx, job: EffectClaim) -> str needs { SQLite } fails { DbError } {
     first(tx,r#"SELECT json_object('scope',s.scope_id,'ordinal',i.ordinal/1000000,'cwd',s.payload_json->>'cwd',
-        'created',s.created_at,'instance',r.provider_instance_id,'run',r.payload_json,'node',n.payload_json)
+        'created',s.created_at,'instance',r.provider_instance_id,'driver',p.driver,'run',r.payload_json,'node',n.payload_json)
         FROM orchestration_v2_effect_outbox e JOIN tot_local_captures l USING(effect_id,thread_id)
         JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=l.thread_id
         JOIN orchestration_v2_projection_turn_items i ON i.run_id=r.run_id AND i.thread_id=r.thread_id
@@ -17,7 +17,7 @@ priv fn capture_context(tx: Tx, job: EffectClaim) -> str needs { SQLite } fails 
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.scope_id=n.checkpoint_scope_id
           AND s.thread_id=n.thread_id AND s.run_id=r.run_id AND s.node_id=n.node_id
         JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
-          AND p.thread_id=r.thread_id AND p.provider_instance_id=r.provider_instance_id AND p.driver='codex'
+          AND p.thread_id=r.thread_id AND p.provider_instance_id=r.provider_instance_id AND p.driver IN ('codex','claudeAgent')
         WHERE e.effect_id=?1 AND e.thread_id=?2 AND e.command_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
           AND e.status='running' AND e.effect_type='checkpoint.capture' AND e.payload_json->>'scopeId'=s.scope_id
           AND e.payload_json->>'runId'=r.run_id AND r.ordinal>0 AND r.status IN ('waiting','interrupted','cancelled')
@@ -56,14 +56,14 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
                 'parentCheckpointId',NULL,'ordinalWithinScope',CAST(?5 AS INTEGER),'appRunOrdinal',NULL,'ref',?6,
                 'status',?7,'files',json_array(),'capturedAt',?8)"#,[parent.clone(),job.thread.clone(),context.scope.clone(),
                 context.node.clone(),"$previous",base.clone(),if baseline { "ready" } else { "missing" },context.created.clone()],"")?
-            let _ = emit_thread(t,cmd,"checkpoint.captured",prior,context.instance,"codex",now)?
+            let _ = emit_thread(t,cmd,"checkpoint.captured",prior,context.instance,context.driver,now)?
         }
         let checkpoint = first(t,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','scopeId',?3,'runId',?2->>'id',
             'nodeId',?2->>'rootNodeId','parentCheckpointId',?4,'ordinalWithinScope',CAST(?9 AS INTEGER),
             'appRunOrdinal',?2->>'ordinal','ref',?5,'status',?6,'files',json(?7),'capturedAt',?8)"#,
             [id.clone(),context.run.clone(),context.scope.clone(),parent,target.clone(),result.clone(),files.clone(),now.clone(),"${context.ordinal}"],"")?
-        let _ = emit_thread(t,cmd,"checkpoint.captured",checkpoint,context.instance,"codex",now)?
-        let item_id = "turn-item:provider:codex:native-item:${provider_component("checkpoint:$id")}"
+        let _ = emit_thread(t,cmd,"checkpoint.captured",checkpoint,context.instance,context.driver,now)?
+        let item_id = "turn-item:provider:${context.driver}:native-item:${provider_component("checkpoint:$id")}"
         // The checkpoint closes this execution block, even when a manual
         // continuation ran before lower-numbered queued submissions.
         let position = first(t,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
@@ -76,7 +76,7 @@ fn capture_checkpoint(db: u64, job: EffectClaim)
             'parentItemId',NULL,'ordinal',CAST(?8 AS INTEGER),'status','completed','title',NULL,'startedAt',?4,
             'completedAt',?4,'updatedAt',?4,'type','checkpoint','checkpointId',?5,'scopeId',?6,'files',json(?7))"#,
             [item_id,context.run.clone(),context.node.clone(),now.clone(),id.clone(),context.scope.clone(),files.clone(),position],"")?
-        let _ = emit_thread(t,cmd,"turn-item.updated",item,context.instance,"codex",now)?
+        let _ = emit_thread(t,cmd,"turn-item.updated",item,context.instance,context.driver,now)?
         let waiting = scalar(t,"SELECT ?->>'status'",context.run,"")? == "waiting"
         let run = first(t,r#"SELECT json_set(json_remove(?1,'$.delegatedCompletion'),'$.checkpointId',?2,
             '$.status',CASE WHEN ?1->>'status'='waiting' THEN 'completed' ELSE ?1->>'status' END,

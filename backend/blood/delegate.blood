@@ -11,7 +11,7 @@ fn delegate_schema() -> str {
             "readOnly":{"type":"boolean","description":"Defaults to true. Request false only for user-authorized edits with worktree isolation. Requires an explicit edit grant."},
             "target":{"type":"object","additionalProperties":false,"required":["model"],
               "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
-                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"}}}}}}}}]"#
+                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thinking":{"type":"boolean"}}}}}}}}]"#
 }
 
 fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
@@ -133,8 +133,9 @@ priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStart
         'senderThreadId',?4,'dispatchMode',json_object('type','start_immediately'))"#,
         [message.clone(),thread.clone(),task.clone(),plan.thread.clone()],"")?
     let worker_inst = scalar(host,"SELECT coalesce(?->>'instanceId','codex')",model,"codex")?
+    let worker_drv = host_provider_driver(host,worker_inst)?
     let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(command)?,
-        AdapterTarget { driver: "codex", instance: worker_inst, shared_session: true },now)?
+        AdapterTarget { driver: worker_drv, instance: worker_inst, shared_session: true },now)?
     let run = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")?
     if run == "" { fail DbError { code: 19 } }
     let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route',?10,

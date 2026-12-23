@@ -29,7 +29,7 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
             JOIN orchestration_v2_effect_outbox e ON e.thread_id=l.thread_id AND e.effect_id=l.effect_id
               AND e.effect_type='provider-turn.start' AND e.payload_json->>'runId'=l.run_id
             WHERE l.thread_id=? AND l.run_id=? AND l.attempt_id=r.payload_json->>'activeAttemptId'
-              AND p.driver='codex' AND p.owner_node_id IS NULL AND a.provider_turn_id IS NULL
+              AND p.driver IN ('codex','claudeAgent') AND p.owner_node_id IS NULL AND a.provider_turn_id IS NULL
               AND n.provider_turn_id IS NULL AND (
                 (r.status='starting' AND a.status='pending' AND n.status='pending' AND e.status IN ('pending','running'))
                 OR (r.status='running' AND a.status='running' AND n.status='running' AND e.status='running'))"#,
@@ -77,6 +77,7 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
 // The task owning the provider pipe is the only consumer of this effect.
 // Check the durable provider binding again before writing native IDs.
 fn claim_interrupt(tx: Tx, plan: CodexStart, started: CodexStarted) -> bool needs { SQLite } fails { DbError } {
+    if started.provider_turn == "" && started.native_turn == "" { return false }
     let command = interrupt_command(tx,plan.thread,plan.run)?
     if scalar(tx,"SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=? AND status='pending'",command,"")? == "" {
         return false
@@ -88,11 +89,13 @@ fn claim_interrupt(tx: Tx, plan: CodexStart, started: CodexStarted) -> bool need
           JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=l.thread_id AND v.run_attempt_id=l.attempt_id
           JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=v.provider_thread_id AND p.thread_id=l.thread_id
           WHERE l.run_id=?1 AND l.thread_id=?2 AND p.provider_thread_id=?4 AND v.status='running'
-            AND p.payload_json->>'$.nativeThreadRef.nativeId'=?5 AND v.payload_json->>'$.nativeTurnRef.nativeId'=?6
+            AND p.payload_json->>'$.nativeThreadRef.nativeId'=?5
+            AND (?7='' OR v.provider_turn_id=?7)
+            AND (?6='' OR v.payload_json->>'$.nativeTurnRef.nativeId'=?6)
             AND v.provider_turn_id=orchestration_v2_effect_outbox.payload_json->>'providerTurnId'
             AND p.provider_thread_id=orchestration_v2_effect_outbox.payload_json->>'providerThreadId'
             AND p.provider_session_id=orchestration_v2_effect_outbox.payload_json->>'providerSessionId') RETURNING 1"#,
-        [plan.run.clone(),plan.thread.clone(),command,plan.binding.clone(),started.native_thread.clone(),started.native_turn.clone()],"")? == "1"
+        [plan.run.clone(),plan.thread.clone(),command,plan.binding.clone(),started.native_thread.clone(),started.native_turn.clone(),started.provider_turn.clone()],"")? == "1"
 }
 
 fn finish_interrupt(tx: Tx, thread: str, run: str, status: str, now: str) needs { SQLite } fails { DbError } {
@@ -158,7 +161,7 @@ fn active_turn_binding(tx: Tx, thread: str, run: str) -> str needs { SQLite } fa
         JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=l.thread_id AND v.run_attempt_id=l.attempt_id
           AND v.provider_turn_id=a.provider_turn_id AND v.provider_thread_id=p.provider_thread_id
         WHERE l.thread_id=?1 AND l.run_id=?2 AND l.attempt_id=r.payload_json->>'activeAttemptId'
-          AND r.status='running' AND a.status='running' AND v.status='running' AND p.driver='codex'
+          AND r.status='running' AND a.status='running' AND v.status='running' AND p.driver IN ('codex','claudeAgent')
           AND p.provider_session_id IS NOT NULL AND p.owner_node_id IS NULL AND v.node_id=r.payload_json->>'rootNodeId'
           AND a.provider_thread_id=p.provider_thread_id AND p.provider_instance_id=r.provider_instance_id"#,
         [thread.clone(),run.clone()],"")?

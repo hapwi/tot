@@ -10,6 +10,7 @@ const WORKER_PREVIEW: str = r#"CASE
         WHEN type='error' AND payload_json->>'$.failure.class'='transport_error'
           THEN CASE WHEN payload_json->>'$.failure.message' IN ('Codex process I/O failed.',
             'Codex returned invalid UTF-8.','Codex returned invalid JSON.',
+            'Provider process I/O failed.','Provider returned invalid UTF-8.','Provider returned invalid JSON.',
             'The previous host stopped. The original message was not resent.')
             THEN payload_json->>'$.failure.message' ELSE 'Provider connection failed' END
         END"#

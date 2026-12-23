@@ -305,7 +305,10 @@ fn delete_project(host: Tx, tx: Tx, req: http.Request) -> http.Response
             'detachedAt',?2,'reason','Thread deleted.') FROM orchestration_v2_projection_provider_session_bindings
             WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:'||?3||':shared'"#,
             [tid.clone(), now.clone(), provider.clone()], "")?
-        if detach != "" { sequence = emit_thread(tx, command, "provider-session.detached", detach, provider, "codex", now)? }
+        if detach != "" {
+            let drv = execution_thread_driver(tx, tid, provider)?
+            sequence = emit_thread(tx, command, "provider-session.detached", detach, provider, drv, now)?
+        }
         let receipt = Receipt { command: key, kind: "thread", target: tid, command_type: "thread.delete",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         let _ = write_receipt(tx, receipt, false)?

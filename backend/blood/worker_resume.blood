@@ -153,7 +153,8 @@ fn resume_worker(host: Tx, tx: Tx, target: WorkerTarget, record: std.json.Value,
         if queued == "" { break }
         let _ = emit_thread(tx,cmd,"run.updated",queued,instance,"",now)?
     }
-    let _ = emit_thread(tx,cmd,"provider-thread.updated",next,instance,"codex",now)?
+    let drv = execution_thread_driver(tx,thread,instance)?
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",next,instance,drv,now)?
     let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
     let sequence = append_message(tx,cmd,instance,binding,false,scope,cwd,now)?
     register_codex_start(tx,command,thread)?

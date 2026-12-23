@@ -42,11 +42,16 @@ priv fn worker_request_text(request: str) -> str fails { DbError } {
     text
 }
 
-// Only Codex has a native execution adapter. Reject a request to dispatch
-// another provider before applying any tool-supplied or saved default.
+// Codex and Claude Agent have native execution adapters. Reject a request to
+// dispatch an unsupported provider (or Claude when no ready claudeAgent exists)
+// before applying any tool-supplied or saved default.
 // A location ("in Cursor") or mention of a provider API is not a dispatch.
-priv fn unavailable_worker(text: str, codex: bool) -> bool fails { DbError } {
-    let names = r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|grok|xai|cursor|opencode|antigravity|gemini|muse|pi\s+agent)"#
+priv fn unavailable_worker(text: str, codex: bool, has_claude: bool) -> bool fails { DbError } {
+    let names = if has_claude {
+        r#"(?:grok|xai|cursor|opencode|antigravity|gemini|muse|pi\s+agent)"#
+    } else {
+        r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable|grok|xai|cursor|opencode|antigravity|gemini|muse|pi\s+agent)"#
+    }
     let action = r#"\b(?:ask|use|using|switch\s+to|via|have|get|let|try|keep|with|run\s+(?:it|this)\s+(?:on|in|with))\s+(?:the\s+)?"#
     let .Ok(dispatch) = try regex.Matcher.compile("$action$names\\b",.{}) else { fail DbError { code: 20 } }
     let .Ok(reference) = try regex.Matcher.compile(r#"^(?:\.md\b|['’]s\b|\s+(?:as\s+(?:a\s+)?(?:reference|example)|api|sdk|cli|docs|documentation|integration|plugin|extension|settings|output|response|transcript|example|reference|style|icon|logo|pagination|position|pointer|animation|theme)\b)"#,.{}) else { fail DbError { code: 20 } }
@@ -60,18 +65,47 @@ priv fn unavailable_worker(text: str, codex: bool) -> bool fails { DbError } {
     }
     if codex { return false }
     let .Ok(subject) = try regex.Matcher.compile("\\bwhy did you stop\\s+(?:opus|sonnet|haiku)\\b|\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+    if has_claude {
+        let .Ok(subject_other) = try regex.Matcher.compile("\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+        return regex.is_match(subject_other,text)
+    }
     regex.is_match(subject,text)
 }
 
-priv fn requested_worker(host: Tx, text: str, asked: bool) -> str needs { SQLite } fails { DbError } {
-    let .Ok(verb) = try regex.Matcher.compile(r#"\b(?:use|using|switch to|with)\s+"#,.{}) else { fail DbError { code: 20 } }
+priv fn requested_claude_dispatch(text: str, codex: bool) -> bool fails { DbError } {
+    let names = r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable)"#
+    let action = r#"\b(?:ask|use|using|switch\s+to|via|have|get|let|try|keep|with|run\s+(?:it|this)\s+(?:on|in|with))\s+(?:the\s+)?"#
+    let .Ok(dispatch) = try regex.Matcher.compile("$action$names\\b",.{}) else { fail DbError { code: 20 } }
+    let .Ok(reference) = try regex.Matcher.compile(r#"^(?:\.md\b|['’]s\b|\s+(?:as\s+(?:a\s+)?(?:reference|example)|api|sdk|cli|docs|documentation|integration|plugin|extension|settings|output|response|transcript|example|reference|style|icon|logo|pagination|position|pointer|animation|theme)\b)"#,.{}) else { fail DbError { code: 20 } }
+    let spans = regex.find_all(dispatch,text)
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        let before = text[0..span.lo]
+        if before.ends_with("how to ") || before.ends_with("instead of ") || before.ends_with("rather than ") { continue }
+        if text[span.lo..span.hi].starts_with("with ") && (codex || before.ends_with("compare ")) { continue }
+        if !regex.is_match(reference,text[span.hi..text.len()]) { return true }
+    }
+    if codex { return false }
+    let .Ok(subject) = try regex.Matcher.compile("\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+    regex.is_match(subject,text)
+}
+
+priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: bool) -> str needs { SQLite } fails { DbError } {
+    let .Ok(verb) = try regex.Matcher.compile(r#"\b(?:use|using|switch to|with|ask|via)\s+"#,.{}) else { fail DbError { code: 20 } }
     let verbs = regex.find_all(verb,text)
+    let asked = asked_codex || asked_claude
     if verbs.len()==0 && !asked { return "" }
-    let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),coalesce(m.value->>'isDefault',0),p.value->>'instanceId'
+    let driver_filter = if asked_claude && !asked_codex { "claudeAgent" }
+        else if asked_codex && !asked_claude { "codex" }
+        else { "" }
+    let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),coalesce(m.value->>'isDefault',0),
+        p.value->>'instanceId',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE 'codex' END),
+        coalesce(m.value->'aliases','[]')
         FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
+          AND (?2='' OR coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE 'codex' END)=?2)
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-        ORDER BY (p.value->>'instanceId'='codex') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?,driver_filter])?
     defer { let _ = SQLite.finish(rows) }
     let direct = ""
     let direct_inst = ""
@@ -84,11 +118,17 @@ priv fn requested_worker(host: Tx, text: str, asked: bool) -> str needs { SQLite
     while next_row(rows)? {
         let id = column(rows,0)?
         let inst = column(rows,3)?
+        let drv = column(rows,4)?
+        let aliases = column(rows,5)?
         let slug = std.text.lower(id)
-        let label = std.text.strip_prefix(slug,"gpt-") ?? slug
+        let label = if drv == "claudeAgent" { std.text.strip_prefix(slug,"claude-") ?? slug } else { std.text.strip_prefix(slug,"gpt-") ?? slug }
         for i in 0..verbs.len() {
             let tail = text[verbs.get(i).hi..text.len()]
-            if matches_slug(tail,label) || ((tail.starts_with("gpt ") || tail.starts_with("gpt-")) && matches_slug(tail[4..tail.len()],label)) {
+            let hit = matches_slug(tail,label)
+                || (drv == "codex" && (tail.starts_with("gpt ") || tail.starts_with("gpt-")) && matches_slug(tail[4..tail.len()],label))
+                || (drv == "claudeAgent" && (tail.starts_with("claude ") || tail.starts_with("claude-")) && matches_slug(tail[7..tail.len()],label))
+                || (drv == "claudeAgent" && matches_slug(tail,slug))
+            if hit {
                 if direct!="" && direct!=id { return "" }
                 if direct=="" { direct = id.clone(); direct_inst = inst.clone() }
                 break
@@ -96,7 +136,9 @@ priv fn requested_worker(host: Tx, text: str, asked: bool) -> str needs { SQLite
         }
         if asked {
             let name = std.text.lower(column(rows,1)?)
-            if named=="" && (text.contains(slug) || (name!="" && text.contains(name))) { named = id.clone(); named_inst = inst.clone() }
+            let alias_hit = drv == "claudeAgent" && first(host, r#"SELECT 1 FROM json_each(?1) a
+                WHERE type='text' AND length(value)>0 AND instr(?2, lower(value))>0 LIMIT 1"#, [aliases, text.clone()], "")? == "1"
+            if named=="" && (text.contains(slug) || (name!="" && text.contains(name)) || alias_hit) { named = id.clone(); named_inst = inst.clone() }
             if preferred=="" && column(rows,2)?=="1" { preferred = id.clone(); preferred_inst = inst.clone() }
             if fallback=="" { fallback = id.clone(); fallback_inst = inst.clone() }
         }
@@ -108,13 +150,13 @@ priv fn requested_worker(host: Tx, text: str, asked: bool) -> str needs { SQLite
     ""
 }
 
-// Follow Tot and remembered models inherit only compatible local Codex options.
+// Follow Tot and remembered models inherit only compatible local provider options.
 priv fn inherited_worker(host: Tx, env: str, provider_id: str, id: str, prior: str) -> str needs { SQLite } fails { DbError } {
     let choice = first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[provider_id.clone(),id.clone()],"")?
-    let effort = first(host,r#"SELECT ?1->>'$.options.reasoningEffort' WHERE ?1->>'providerId'=?2
-        AND json_type(?1,'$.options.reasoningEffort')='text'"#,[prior.clone(),provider_id.clone()],"")?
-    if effort!="" {
-        let inherited = first(host,"SELECT json_set(?,'$.options.reasoningEffort',?)",[choice.clone(),effort],"")?
+    let prior_opts = first(host,r#"SELECT ?1->'options' WHERE ?1->>'providerId'=?2
+        AND json_type(?1,'$.options')='object'"#,[prior.clone(),provider_id.clone()],"")?
+    if prior_opts != "" && prior_opts != "{}" {
+        let inherited = first(host,"SELECT json_set(?1,'$.options',json(?2))",[choice.clone(),prior_opts],"")?
         let model = codex_run_model(host,env,inherited)?
         if model!="" { return model }
     }
@@ -126,9 +168,9 @@ priv fn memory_model(host: Tx, value: str) -> (str, str) needs { SQLite } fails 
     let choice = std.text.strip_prefix(words,"use the ") ?? std.text.strip_prefix(words,"use ") ?? words
     let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),p.value->>'instanceId'
         FROM json_each(?,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-        ORDER BY (p.value->>'instanceId'='codex') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
     defer { let _ = SQLite.finish(rows) }
     let best = ""
     let best_inst = ""
@@ -150,8 +192,13 @@ priv fn memory_model(host: Tx, value: str) -> (str, str) needs { SQLite } fails 
 fn worker_selection(host: Tx, env: str, project: str, target: str, request: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let text = worker_request_text(request)?
     let .Ok(provider) = try regex.Matcher.compile(r#"\b(?:ask|as|use|using|with|via|have|get|let|try|switch to|in|on|by)\s+(?:the\s+)?(?:codex|openai|chatgpt)\b|\b(?:codex|openai|chatgpt)\s+(?:to|should|can|could|for)\b"#,.{}) else { fail DbError { code: 20 } }
-    let asked = regex.is_match(provider,text)
-    if text!="" && unavailable_worker(text,asked)? { return "" }
+    let asked_codex = regex.is_match(provider,text)
+    let has_claude = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='claudeAgent' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    if text!="" && unavailable_worker(text,asked_codex,has_claude)? { return "" }
+    let asked_claude = has_claude && text != "" && requested_claude_dispatch(text,asked_codex)?
     let selection = ""
     if target != "" {
         let default_inst = scalar(host,r#"SELECT coalesce(?->>'providerId','codex')"#,setting(host,"chat-selection","null")?,"codex")?
@@ -160,8 +207,9 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
             AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,
             [target.clone(),default_inst],"")?
     } else {
-        let requested = requested_worker(host,text,asked)?
+        let requested = requested_worker(host,text,asked_codex,asked_claude)?
         if requested!="" { return codex_run_model(host,env,requested)? }
+        if asked_claude || asked_codex { return "" }
         let fact = scalar(host,r#"SELECT json_object('scope',scope,'value',value) FROM memory_facts
             WHERE scope IN (?1,'__workspace__') AND category='preference' AND status='current'
             AND key IN ('project-work.default-model','project-work.model')

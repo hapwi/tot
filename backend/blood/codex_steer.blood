@@ -12,6 +12,7 @@ priv fn waiting_for_decision(tx: Tx, thread: str, run: str) -> bool needs { SQLi
 // A hold anywhere in the queue blocks steering, including later messages.
 fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fails { DbError } {
     if active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return "[]" }
+    if execution_thread_driver(tx,thread,"")? != "codex" { return "[]" }
     if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return "[]" }
     first(tx,r#"SELECT json_group_array(q.run_id) FROM tot_codex_queue l
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
@@ -58,6 +59,7 @@ fn steer_chat(tx: Tx, cmd: std.json.Value, active: str, now: str) -> bool
     let key = attr(cmd,"commandId")
     let id = attr(cmd,"messageId")
     if active == "" || attr(cmd,"text").starts_with("/") || active_turn_binding(tx,thread,active)? == "" || waiting_for_decision(tx,thread,active)? { return false }
+    if execution_thread_driver(tx,thread,"")? != "codex" { return false }
     if thread.starts_with("tot-chat:") && main_continue_mode(tx,thread,active)?=="" { return false }
     let message = first(tx,r#"SELECT json_set(json_remove(?3,'$.commandId','$.type','$.dispatchMode','$.messageId','$.modelSelection'),
         '$.id',?3->>'messageId','$.runId',r.run_id,'$.nodeId',r.payload_json->>'rootNodeId',

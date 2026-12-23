@@ -54,8 +54,9 @@ fn revision_start(host: Tx, tx: Tx, target: str, command: str, reason: str) -> s
         'text',?3,'createdBy','agent','creationSource','mcp','senderThreadId',?4,
         'dispatchMode',json_object('type','start_immediately'),'attachments',json_array())"#,
         [thread.clone(),command.clone(),reason.clone(),attr(info,"parent")],"")?
+    let drv = execution_thread_driver(tx,thread,inst)?
     let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(raw)?,
-        AdapterTarget { driver: "codex", instance: inst, shared_session: true },now)?
+        AdapterTarget { driver: drv, instance: inst, shared_session: true },now)?
     let result = first(tx,r#"INSERT INTO tot_codex_resumes
         SELECT ?1,?2,m.thread_id,m.run_id,?3,json_object('threadId',m.thread_id,'runId',m.run_id,'taskId',?5,
             'messageId',?3,'status','accepted') FROM orchestration_v2_projection_messages m

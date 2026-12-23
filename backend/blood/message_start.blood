@@ -31,7 +31,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
     // Bind the entire wake to its reserved delivery even on receipt replay.
     if (try cmd.get("delegatedCompletion")) is .Ok(completion) {
         if !(completion is .Object { .. }) || !thread.starts_with("tot-project-bot:") ||
-           adapter.driver!="codex" || !provider_slug(adapter.instance) || attr(cmd,"createdBy")!="agent" ||
+           !provider_driver_supported(adapter.driver) || !provider_slug(adapter.instance) || attr(cmd,"createdBy")!="agent" ||
            attr(cmd,"creationSource")!="server" || (try cmd.get("notification")).is_ok() ||
            !review_wake_command(tx,cmd)? { fail DbError { code: 20 } }
     }
@@ -69,7 +69,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
     let binding = if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")? == "" {
         bind_first_turn(tx,cmd,adapter,active,now)?
     } else {
-        if adapter.driver != "codex" { fail DbError { code: 19 } }
+        if !provider_driver_supported(adapter.driver) { fail DbError { code: 19 } }
         let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
         // Only an explicit new chat message may follow a stopped chat turn.
         // Worker resume and queued promotion have separate authorization paths.
@@ -96,7 +96,7 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
     }
     let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
     let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
-    if adapter.driver == "codex" {
+    if provider_driver_supported(adapter.driver) {
         register_codex_start(tx,key,thread)?
     }
     let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
@@ -132,8 +132,8 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status=?7 AND p.provider_thread_id=?3
           AND p.provider_instance_id=?4 AND r.provider_instance_id=?4 AND t.provider_instance_id=?4
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.payload_json->>'cwd'=?5
-          AND p.driver='codex' AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
-          AND p.payload_json->>'$.nativeThreadRef.driver'='codex' AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
+          AND p.driver IN ('codex','claudeAgent') AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
+          AND p.payload_json->>'$.nativeThreadRef.driver'=p.driver AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
           AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
           AND r.payload_json->'modelSelection'=coalesce((SELECT x.selection_json FROM tot_project_models x
             WHERE x.thread_id=t.thread_id AND x.message_id=r.payload_json->>'userMessageId'

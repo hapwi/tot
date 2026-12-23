@@ -147,17 +147,24 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
     }
 }
 
-fn active_codex_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
+fn active_provider_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
+    if started.provider_turn == "" && started.native_turn == "" { fail DbError { code: 19 } }
     let data = first(tx,r#"SELECT r.payload_json FROM orchestration_v2_projection_runs r
         JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id AND p.thread_id=r.thread_id
         JOIN orchestration_v2_projection_provider_turns v ON v.provider_thread_id=p.provider_thread_id
             AND v.run_attempt_id=r.payload_json->>'activeAttemptId' AND v.node_id=r.payload_json->>'rootNodeId'
-        WHERE r.run_id=? AND r.thread_id=? AND p.provider_thread_id=? AND p.provider_instance_id=?
-            AND p.payload_json->>'$.nativeThreadRef.nativeId'=? AND v.payload_json->>'$.nativeTurnRef.nativeId'=?
+        WHERE r.run_id=?1 AND r.thread_id=?2 AND p.provider_thread_id=?3 AND p.provider_instance_id=?4
+            AND p.payload_json->>'$.nativeThreadRef.nativeId'=?5
+            AND (?6='' OR v.provider_turn_id=?6)
+            AND (?7='' OR v.payload_json->>'$.nativeTurnRef.nativeId'=?7)
             AND r.status='running' AND v.status='running'"#,
-        [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),plan.instance.clone(),started.native_thread.clone(),started.native_turn.clone()],"")?
+        [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),plan.instance.clone(),started.native_thread.clone(),started.provider_turn.clone(),started.native_turn.clone()],"")?
     if data == "" { fail DbError { code: 19 } }
     data
+}
+
+fn active_codex_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
+    active_provider_run(tx,plan,started)?
 }
 
 // Repeated provider frames share one stable node and transcript position.
@@ -170,20 +177,24 @@ fn native_item_node(tx: Tx, plan: CodexStart, run: str, suffix: str, turn: str, 
     first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id',
         'rootNodeId',?2->>'rootNodeId','parentNodeId',?2->>'rootNodeId','kind',?8,'status',?3,
         'countsForRun',json('false'),'providerThreadId',?2->>'providerThreadId','providerTurnId',?4,
-        'nativeItemRef',json_object('driver','codex','nativeId',?5,'strength','strong'),'runtimeRequestId',NULL,
+        'nativeItemRef',json_object('driver',?9,'nativeId',?5,'strength','strong'),'runtimeRequestId',NULL,
         'checkpointScopeId',NULL,'startedAt',?6,'completedAt',CASE WHEN ?3!='running' THEN ?7 END)"#,
-        ["node:$suffix",run.clone(),status.clone(),turn.clone(),native.clone(),since.clone(),now.clone(),kind.clone()],"")?
+        ["node:$suffix",run.clone(),status.clone(),turn.clone(),native.clone(),since.clone(),now.clone(),kind.clone(),plan.driver.clone()],"")?
 }
 
-priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, phase: str, method: str)
+fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, phase: str, method: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if native == "" { fail DbError { code: 20 } }
-    let run = active_codex_run(tx,plan,started)?
+    let run = active_provider_run(tx,plan,started)?
     let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
-    let suffix = "provider:codex:native-item:${provider_component(native)}"
+    let suffix = "provider:${plan.driver}:native-item:${provider_component(native)}"
     let item_id = "turn-item:$suffix"
     let message = "message:$suffix"
-    let turn = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+    let turn = if started.provider_turn != "" {
+        started.provider_turn.clone()
+    } else {
+        "provider-turn:provider:${plan.driver}:native-turn:${provider_component(started.native_turn)}"
+    }
     let previous = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?",item_id,"{}")?
     let old = std.json.decode<std.json.Value>(previous)?
     if previous != "{}" {
@@ -209,14 +220,14 @@ priv fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: 
     if label == "commentary" || label == "partial_answer" || label == "final_answer" {
         item = first(tx,"SELECT json_set(?,'$.phase',?)",[item,label],"")?
     }
-    let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,"codex",now)?
-    let _ = emit_thread(tx,cmd,"message.updated",body,plan.instance,"codex",now)?
-    let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,"codex",now)?
+    let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,plan.driver,now)?
+    let _ = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now)?
+    let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now)?
 }
 
-priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str)
+fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let run = active_codex_run(tx,plan,started)?
+    let run = active_provider_run(tx,plan,started)?
     let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
     let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
     let attempt = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?1->>'activeAttemptId'",run,"")?
@@ -225,7 +236,7 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
     let provider = first(tx,"SELECT json_set(payload_json,'$.status','idle','$.updatedAt',?) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?",
         [now.clone(),plan.binding.clone()],"")?
     close_codex_tools(tx,cmd,plan.run,plan.instance,status,now)?
-    close_partial_replies(tx,cmd,plan.run,plan.instance,status,now)?
+    close_partial_replies(tx,cmd,plan.run,plan.instance,plan.driver,status,now)?
     for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
         let payload = match kind {
             "provider-turn.updated" => turn.clone(),
@@ -240,9 +251,9 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
         if status == "completed" && (kind == "node.updated" || kind == "run.updated") {
             data = scalar(tx,"SELECT json_set(?,'$.status','waiting','$.completedAt',NULL)",data,"")?
         }
-        let _ = emit_thread(tx,cmd,kind,data,plan.instance,"codex",now)?
+        let _ = emit_thread(tx,cmd,kind,data,plan.instance,plan.driver,now)?
     }
-    let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,plan.instance,"codex",now)?
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,plan.instance,plan.driver,now)?
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
     finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?
     if status != "failed" {
@@ -258,7 +269,7 @@ priv fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: st
 
 // A provider can disconnect after a delta but before the final item. Preserve
 // the partial transcript and close all three records in the terminal transaction.
-fn close_partial_replies(tx: Tx, cmd: std.json.Value, run: str, provider: str, status: str, now: str)
+fn close_partial_replies(tx: Tx, cmd: std.json.Value, run: str, provider: str, driver: str, status: str, now: str)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     loop {
         let row = first(tx,r#"SELECT json_object(
@@ -276,7 +287,7 @@ fn close_partial_replies(tx: Tx, cmd: std.json.Value, run: str, provider: str, s
         for key in ["node","message","item"] {
             let kind = if key == "item" { "turn-item.updated" } else { "$key.updated" }
             let data = std.json.encode(value.get(key) ?? std.json.Value.Null)
-            let _ = emit_thread(tx,cmd,kind,data,provider,"codex",now)?
+            let _ = emit_thread(tx,cmd,kind,data,provider,driver,now)?
         }
     }
 }

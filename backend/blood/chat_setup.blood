@@ -78,7 +78,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
            FROM json_each(m.value,'$.capabilities.optionDescriptors') d WHERE d.value->>'currentValue' IS NOT NULL))),
         'runtimeMode',coalesce(?2->>'runtimeMode',?4->>'runtimeMode'),'environmentId',?3)
         FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
           AND ?2->>'providerId'=p.value->>'instanceId' AND ?2->>'modelId'=m.value->>'slug'
           AND (json_type(?2,'$.runtimeMode') IS NULL OR json_type(?2,'$.runtimeMode')='text')
@@ -87,16 +87,16 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
         [catalog.clone(),raw.clone(),env.clone(),if current=="" { "null" } else { setting(host,"chat-selection","null")? }],"")?
     if selection == "" {
         let provider_status = first(host,r#"SELECT coalesce(p.value->>'status','') FROM json_each(?1,'$.providers') p
-            WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+            WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
               AND p.value->>'instanceId'=?2->>'providerId'"#,
             [catalog.clone(),raw.clone()],"")?
         if provider_status != "" && provider_status != "ready" {
-            return denied(409,"Sign in to the configured Codex provider first.")
+            return denied(409,"Sign in to the configured provider first.")
         }
-        return denied(400,"Choose a listed Codex model and a supported access mode.")
+        return denied(400,"Choose a listed model and a supported access mode.")
     }
     let model = codex_run_model(host,env,selection)?
-    if model == "" { return denied(400,"Choose a reasoning level offered by this model.") }
+    if model == "" { return denied(400,"Choose options offered by this model.") }
     let tx = Tx { db: execution }
     let project = "tot-chat-project:$env"
     if current != "" {

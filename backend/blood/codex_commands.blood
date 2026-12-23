@@ -52,8 +52,8 @@ fn codex_tool_item(tx: Tx, plan: CodexStart, started: CodexStarted, item: std.js
         '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
         FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
         [record.clone(),id.clone(),now.clone(),kind,fields],"")?
-    let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,"codex",now)?
-    let _ = emit_thread(tx,cmd,"turn-item.updated",data,plan.instance,"codex",now)?
+    let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,plan.driver,now)?
+    let _ = emit_thread(tx,cmd,"turn-item.updated",data,plan.instance,plan.driver,now)?
     if file { return }
     if status == "running" {
         run_sql(tx,"INSERT INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
@@ -79,6 +79,7 @@ fn close_codex_tools(tx: Tx, cmd: std.json.Value, run: str, provider: str, outco
     let status = if outcome == "completed" { "cancelled" } else { outcome.clone() }
     loop {
         let row = first(tx,r#"SELECT json_object('id',i.turn_item_id,
+            'driver',coalesce(i.payload_json->>'$.nativeItemRef.driver','codex'),
             'node',json_set(n.payload_json,'$.status',?3,'$.completedAt',?4),
             'item',json_patch(json_set(i.payload_json,'$.status',?3,'$.completedAt',?4,'$.updatedAt',?4),
               json_object('output',coalesce(o.output,i.payload_json->>'output'),
@@ -87,13 +88,14 @@ fn close_codex_tools(tx: Tx, cmd: std.json.Value, run: str, provider: str, outco
               ON i.turn_item_id=o.item_id AND i.thread_id=o.thread_id AND i.run_id=o.run_id
             JOIN orchestration_v2_projection_nodes n ON n.node_id=i.node_id AND n.run_id=i.run_id AND n.thread_id=i.thread_id
             WHERE i.thread_id=?1 AND i.run_id=?2 AND i.status='running' AND n.kind='tool_call'
-              AND i.payload_json->>'$.nativeItemRef.driver'='codex'
+              AND i.payload_json->>'$.nativeItemRef.driver' IN ('codex','claudeAgent')
               AND (i.type='file_change' OR (i.type='command_execution' AND o.item_id IS NOT NULL))
             ORDER BY i.ordinal LIMIT 1"#,[attr(cmd,"threadId"),run.clone(),status.clone(),now.clone()],"")?
         if row == "" { break }
         let value = std.json.decode<std.json.Value>(row)?
-        let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),provider,"codex",now)?
-        let _ = emit_thread(tx,cmd,"turn-item.updated",std.json.encode(value.get("item") ?? std.json.Value.Null),provider,"codex",now)?
+        let drv = attr(value,"driver")
+        let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),provider,drv,now)?
+        let _ = emit_thread(tx,cmd,"turn-item.updated",std.json.encode(value.get("item") ?? std.json.Value.Null),provider,drv,now)?
         run_sql(tx,"DELETE FROM tot_codex_output WHERE item_id=?",[attr(value,"id")])?
     }
 }

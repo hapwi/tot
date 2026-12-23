@@ -29,7 +29,16 @@ fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fail
                WHERE e.stream_id=t.thread_id AND e.event_type='thread.runtime-mode-updated')))
           AND t.interaction_mode='default'
           AND t.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
-          AND t.payload_json->>'$.modelSelection.options[0].value' IS o.selection_json->>'$.options.reasoningEffort'
+          AND coalesce((SELECT json_group_object(opt.value->>'id',
+              CASE WHEN json_type(opt.value,'$.value')='true' THEN json('true')
+                   WHEN json_type(opt.value,'$.value')='false' THEN json('false')
+                   ELSE opt.value->>'value' END ORDER BY opt.value->>'id')
+              FROM json_each(coalesce(t.payload_json->'$.modelSelection.options','[]')) opt),'{}')
+            = coalesce((SELECT json_group_object(kv.key,
+              CASE WHEN kv.type='true' THEN json('true')
+                   WHEN kv.type='false' THEN json('false')
+                   ELSE kv.value END ORDER BY kv.key)
+              FROM json_each(coalesce(o.selection_json->'options','{}')) kv),'{}')
           AND t.payload_json->>'worktreePath' IS NULL AND p.workspace_root=?5
           AND t.project_id='tot-chat-project:'||?3 AND t.thread_id='tot-chat:'||?2
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
@@ -139,8 +148,9 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             let now = worker_now(tx)?
             let steered = steer_chat(tx,cmd,active,now)?
             let provider_inst = scalar(host,"SELECT coalesce(?->>'$.selection.providerId','codex')",session,"codex")?
+            let provider_drv = host_provider_driver(host,provider_inst)?
             if active == "" {
-                let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: provider_inst, shared_session: true },now)?
+                let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: provider_drv, instance: provider_inst, shared_session: true },now)?
             } else if !steered {
                 let binding = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
                 let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: false },now)?

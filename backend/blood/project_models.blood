@@ -2,27 +2,65 @@ namespace tot
 
 // Check both when saving a preference and when accepting new work. Already
 // accepted runs keep their own selection across catalog and preference changes.
+// Supports both Codex and Claude Agent model option descriptors (select and boolean).
 fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } fails { DbError } {
-    first(host,r#"WITH wanted AS (SELECT ?1->>'providerId' provider,?1->>'modelId' model,?1->>'$.options.reasoningEffort' effort)
-        SELECT json_patch(json_object('instanceId',p.value->>'instanceId','model',model),
-          CASE WHEN effort IS NULL THEN '{}' ELSE json_object('options',json_array(
-            json_object('id','reasoningEffort','value',effort))) END)
-        FROM wanted,settings s,json_each(s.value,'$.providers') p,json_each(p.value,'$.models') m
+    first(host,r#"WITH wanted AS (
+        SELECT ?1->>'providerId' provider, ?1->>'modelId' model,
+               CASE WHEN json_type(?1,'$.options')='object' THEN ?1->'options' ELSE '{}' END opts
+    ), matched AS (
+        SELECT p.value->>'instanceId' AS inst, m.value->>'slug' AS slug,
+               coalesce(m.value->'$.capabilities.optionDescriptors','[]') AS descs,
+               wanted.opts AS opts
+        FROM wanted, settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
         WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?2
-          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-          AND p.value->>'instanceId'=wanted.provider AND m.value->>'slug'=model
+          AND p.value->>'instanceId'=wanted.provider AND m.value->>'slug'=wanted.model
           AND coalesce(json_type(?1,'$.options'),'object')='object'
-          AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.options') WHERE key!='reasoningEffort' OR type!='text')
-          AND (effort IS NULL OR EXISTS(SELECT 1 FROM json_each(m.value,'$.capabilities.optionDescriptors') d,
-            json_each(d.value,'$.options') o WHERE d.value->>'id'='reasoningEffort' AND o.value->>'id'=effort))"#,
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(wanted.opts) kv
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM json_each(coalesce(m.value->'$.capabilities.optionDescriptors','[]')) d
+                  WHERE d.value->>'id'=kv.key AND (
+                      (coalesce(d.value->>'type',d.value->>'kind')='boolean' AND kv.type IN ('true','false'))
+                      OR (coalesce(d.value->>'type',d.value->>'kind','select')='select' AND kv.type='text' AND EXISTS (
+                          SELECT 1 FROM json_each(d.value,'$.options') o WHERE coalesce(o.value->>'id',o.value->>'value')=kv.value
+                      ))
+                  )
+              )
+          )
+        LIMIT 1
+    ), norm_opts AS (
+        SELECT inst, slug, coalesce((
+            SELECT json_group_array(json_object('id', kv.key, 'value',
+                CASE WHEN kv.val_type='true' THEN json('true')
+                     WHEN kv.val_type='false' THEN json('false')
+                     ELSE kv.val_text END) ORDER BY d_ord, kv.key)
+            FROM (
+                SELECT e.key AS key, e.type AS val_type, e.value AS val_text,
+                       coalesce((SELECT min(d.key) FROM json_each(matched.descs) d WHERE d.value->>'id'=e.key), 999) AS d_ord
+                FROM json_each(matched.opts) e
+            ) kv
+        ), '[]') AS opts_arr
+        FROM matched
+    )
+    SELECT json_patch(json_object('instanceId', inst, 'model', slug),
+        CASE WHEN opts_arr='[]' THEN '{}' ELSE json_object('options', json(opts_arr)) END)
+    FROM norm_opts"#,
         [selection.clone(),env.clone()],"")?
 }
 
 fn public_model(host: Tx, model: str) -> str needs { SQLite } fails { DbError } {
     scalar(host,r#"SELECT json_patch(json_object('providerId',coalesce(?1->>'instanceId','codex'),'modelId',?1->>'model'),
-            CASE WHEN ?1->>'options' IS NULL THEN '{}' ELSE json_object('options',
-              json_object('reasoningEffort',?1->>'$.options[0].value')) END)"#,model,"")?
+            CASE WHEN json_type(?1,'$.options')!='array' OR json_array_length(?1,'$.options')=0 THEN '{}'
+                 ELSE json_object('options', json((
+                     SELECT json_group_object(o.value->>'id',
+                         CASE WHEN json_type(o.value,'$.value')='true' THEN json('true')
+                              WHEN json_type(o.value,'$.value')='false' THEN json('false')
+                              ELSE o.value->>'value' END)
+                     FROM json_each(?1,'$.options') o
+                     WHERE o.type='object' AND json_type(o.value,'$.id')='text'
+                 ))) END)"#,model,"")?
 }
 
 fn set_project_model(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
@@ -53,7 +91,8 @@ fn set_project_model(host: Tx, tx: Tx, req: http.Request) -> http.Response needs
 fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     let env = connected_environment(host)?
     let providers = scalar(host,r#"SELECT coalesce(json_group_array(json_object(
-        'providerInstanceId',p.value->>'instanceId','driverKind','codex',
+        'providerInstanceId',p.value->>'instanceId',
+        'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE 'codex' END),
         'displayName',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
         'canRunChildTask',json('true'),'models',json(models_json))),'[]')
         FROM (
@@ -65,7 +104,7 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
             ) AS models_json
             FROM settings s, json_each(s.value,'$.providers') p
             WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?
-              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
               AND coalesce(p.value->>'enabled',1)=1
               AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0
             ORDER BY ord

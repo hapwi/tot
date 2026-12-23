@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
+layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -118,7 +118,8 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
             return try { recovery(db, req, gateway_key)? } catch { _ => http.Response.status(503) }
         }
         let now = std.sys.Clock.wall().ns / 1000000
-        let enabled = executable != ""
+        let enabled = executable != "" || claude_executable != ""
+        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone() }
         let response = try {
             if req.route_id()==6 {
                 let remote = endpoint.starts_with("https://")
@@ -127,13 +128,13 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                 return http.Response.json(200,Access { requires_pairing: remote,paired }).with_header("Cache-Control","private, no-store")
             }
             if req.route_id()>=114 && req.route_id()<=120 {
-                let result = providers_http(db,execution,req,endpoint,instance,now,executable,home,hostname)?
+                let result = providers_http(db,execution,req,endpoint,instance,now,fallbacks,home,hostname)?
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()>=110 && req.route_id()<=113 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-                if !enabled { return denied(409,"No local provider is configured.") }
+                if executable == "" { return denied(409,"No local Codex provider is configured.") }
                 let result = if req.route_id()==113 {
                     let _ = worker_environment(host,Tx { db: execution })?
                     if !usage_ready { return denied(503,"Usage history cache is unavailable.") }
@@ -273,7 +274,7 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
             if req.route_id() == 33 || req.route_id() == 34 || req.route_id() == 79 {
                 let host = Tx { db }
                 if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
-                if !enabled && !provider_has_configured_binary(host,executable,home)? {
+                if !enabled && !provider_has_configured_binary(host,fallbacks,home)? {
                     return denied(409,"No local provider is configured.")
                 }
                 let env = worker_environment(host,Tx { db: execution })?
@@ -283,7 +284,7 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                 }
                 // No host or execution write lock while waiting on the provider.
                 let now_iso = worker_now(host)?
-                let snapshots = probe_catalog_snapshots(host,executable,workspace,home,now_iso,now)?
+                let snapshots = probe_catalog_snapshots(host,fallbacks,workspace,home,now_iso,now)?
                 let any_ok = false
                 for pair in snapshots {
                     if scalar(host,"SELECT coalesce(?->>'status','')",pair.1,"")? == "ready" ||
@@ -292,7 +293,7 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                         any_ok = true
                     }
                 }
-                if !any_ok { return denied(503,"Cannot read the local Codex catalog.") }
+                if !any_ok { return denied(503,"Cannot read the local provider catalog.") }
                 let result = transaction(db,true,|mut tx: Tx| -> http.Response {
                     if guard(tx,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
                     if worker_environment(tx,Tx { db: execution })? != env ||
@@ -416,6 +417,7 @@ pub fn main() -> u8 {
             let controlled = packaged && std.sys.Env.var("TOT_NATIVE_QUIT")==.Some("1")
             let leased = std.sys.Env.var("TOT_APP_SERVICE_LEASE")==.Some("1")
             let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
+            let claude_executable = std.sys.Env.var("TOT_BLOOD_CLAUDE") ?? ""
             let requested = std.num.parse_u16(std.sys.Env.var(if packaged { "TOT_PORT" } else { "TOT_BLOOD_PORT" }) ?? "0")?
             if packaged {
                 if requested==0 || !executable.starts_with("/") || std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS").is_some() {
@@ -461,8 +463,10 @@ pub fn main() -> u8 {
                     id
                 })?
                 let environment = ""
-                if executable != "" {
-                    if !executable.starts_with("/") { fail DbError { code: 14 } }
+                let any_provider = executable != "" || claude_executable != ""
+                if any_provider {
+                    if executable != "" && !executable.starts_with("/") { fail DbError { code: 14 } }
+                    if claude_executable != "" && !claude_executable.starts_with("/") { fail DbError { code: 14 } }
                     environment = worker_environment(Tx { db },Tx { db: execution })?
                     if fresh {
                         let output = prepare_host(Tx { db },release,root,executable,requested,instance,environment)?
@@ -504,15 +508,16 @@ pub fn main() -> u8 {
                     .Some(v) if v != "" => if v.starts_with("/") { v } else { "" },
                     _ => if home.starts_with("/") { "$home/.codex" } else { "" }
                 }
-                provide { Host(db, execution, usage_ready, port, executable.clone(), instance.clone(), move gateway_key, home.clone(), codex_home.clone(), move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
+                provide { Host(db, execution, usage_ready, port, executable.clone(), claude_executable.clone(), instance.clone(), move gateway_key, home.clone(), codex_home.clone(), move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
-                    if executable == "" {
+                    if !any_provider {
                         serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
                     } else {
                         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
                         let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
                         let base_env = std.sys.Env.vars()
                         let sessions_root = if codex_home != "" { "$codex_home/sessions" } else { "" }
+                        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone() }
                         provide { std.tasks.PoolTasks, pty.PtySys } {
                             scope {
                                 let usage = fork { if usage_ready { serve_usage(sessions_root) } }
@@ -525,13 +530,13 @@ pub fn main() -> u8 {
                                 defer std.tasks.Task.cancel(move term2)
                                 let term3 = fork { serve_terminals(environment,"term3",home,path,shell) }
                                 defer std.tasks.Task.cancel(move term3)
-                                let chat = fork { serve_provider_jobs(executable,environment,"chat",home,path,base_env.view_of()) }
+                                let chat = fork { serve_provider_jobs(fallbacks,environment,"chat",home,path,base_env.view_of()) }
                                 defer std.tasks.Task.cancel(move chat)
-                                let shared = fork { serve_provider_jobs(executable,environment,"shared",home,path,base_env.view_of()) }
+                                let shared = fork { serve_provider_jobs(fallbacks,environment,"shared",home,path,base_env.view_of()) }
                                 defer std.tasks.Task.cancel(move shared)
-                                let isolated = fork { serve_provider_jobs(executable,environment,"isolated",home,path,base_env.view_of()) }
+                                let isolated = fork { serve_provider_jobs(fallbacks,environment,"isolated",home,path,base_env.view_of()) }
                                 defer std.tasks.Task.cancel(move isolated)
-                                let second = fork { serve_provider_jobs(executable,environment,"isolated",home,path,base_env.view_of()) }
+                                let second = fork { serve_provider_jobs(fallbacks,environment,"isolated",home,path,base_env.view_of()) }
                                 defer std.tasks.Task.cancel(move second)
                                 serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
                             }

@@ -14,10 +14,14 @@ fn worker_environment(host: Tx, execution: Tx) -> str needs { SQLite } fails { D
     env
 }
 
-priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState)
+priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbacks, host_home: str, path_env: str, base_env: [(str, str)], mut usage: CodexTurnTokenUsageState)
     needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs }
     fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
     let plan = load_codex_start(Tx { db },claim)?
+    if plan.driver == "claudeAgent" {
+        execute_claude(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        return
+    }
     let tx = Tx { db }
     if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") { let _ = authorized_codex_mode(db,claim,plan)? }
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
@@ -25,7 +29,7 @@ priv fn execute_codex(db: u64, claim: EffectClaim, executable: str, host_home: s
     let cmd = {
         let settings = launch_settings()?
         defer { let _ = SQLite.close(settings) }
-        let .Some(spec) = provider_launch_spec_with_path(Tx { db: settings },plan.instance,executable,host_home,path_env)? else {
+        let .Some(spec) = provider_launch_spec_with_fallbacks(Tx { db: settings },plan.instance,fallbacks,host_home,path_env)? else {
             fail CodexError { reason: "Provider instance is not configured." }
         }
         if !spec.enabled { fail CodexError { reason: "Provider instance is disabled." } }
@@ -85,8 +89,9 @@ fn fail_local_start_with_usage(tx: Tx, effect: str, message: str, lost: bool, tu
     let binding = first(tx,r#"SELECT json_set(payload_json,'$.status',CASE WHEN payload_json->>'nativeThreadRef' IS NULL
         THEN 'not_loaded' ELSE 'idle' END,'$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads
         WHERE provider_thread_id=?2->>'providerThreadId' AND thread_id=?2->>'threadId'"#,[now.clone(),run.clone()],"")?
+    let driver = scalar(tx,"SELECT coalesce(?->>'driver','codex')",binding,"codex")?
     close_codex_tools(tx,cmd,id,provider,"failed",now)?
-    close_partial_replies(tx,cmd,id,provider,"failed",now)?
+    close_partial_replies(tx,cmd,id,provider,driver,"failed",now)?
     let item = "turn-item:run:${provider_component(id)}:signal:provider-transport-failure"
     let ordinal = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
         SELECT ?1,?2,coalesce(max(ordinal),0)+1 FROM orchestration_v2_turn_item_positions WHERE thread_id=?1
@@ -112,7 +117,7 @@ fn fail_local_start_with_usage(tx: Tx, effect: str, message: str, lost: bool, tu
         }
         let _ = emit_thread(tx,cmd,kind,failed,provider,"",now)?
     }
-    let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,provider,"codex",now)?
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",binding,provider,driver,now)?
 }
 
 fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
@@ -168,9 +173,9 @@ priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs 
     true
 }
 
-fn serve_provider_jobs(executable: str, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
+fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } {
-    try { worker_loop(executable,environment,lane,host_home,path_env,base_env)? } catch {
+    try { worker_loop(fallbacks,environment,lane,host_home,path_env,base_env)? } catch {
         _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a storage or runtime failure.")
     }
 }
@@ -187,7 +192,7 @@ priv fn sync_turn_after_work(db: u64, thread: str)
     }
 }
 
-fn worker_loop(executable: str, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
+fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     let db = SQLite.open(c"tot-dev.execution.sqlite")
     if db == 0 { fail DbError { code: 14 } }
@@ -240,14 +245,14 @@ fn worker_loop(executable: str, environment: str, lane: str, host_home: str, pat
         }
         let usage = make_codex_turn_token_usage_state()
         let error = try {
-            execute_codex(db,job,executable,host_home,path_env,base_env,mut usage)?
+            execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage)?
             ""
         } catch {
-            CodexError { reason } => "Codex transport: $reason",
-            std.sys.IoError { .. } => "Codex process I/O failed.",
-            std.Malformed { .. } => "Codex returned invalid UTF-8.",
-            std.json.Bad { .. } => "Codex returned invalid JSON.",
-            DbError { code: 19 } => "Codex state conflicts with the recorded turn.",
+            CodexError { reason } => "Provider transport: $reason",
+            std.sys.IoError { .. } => "Provider process I/O failed.",
+            std.Malformed { .. } => "Provider returned invalid UTF-8.",
+            std.json.Bad { .. } => "Provider returned invalid JSON.",
+            DbError { code: 19 } => "Provider state conflicts with the recorded turn.",
             other => fail other
         }
         if error != "" {

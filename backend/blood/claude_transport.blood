@@ -1,0 +1,1015 @@
+namespace tot
+
+// Native Blood Claude Code CLI execution transport for Orchestrator V2.
+// Speaks the supported Claude CLI stream-json stdio protocol
+// (--output-format stream-json --verbose --input-format stream-json) directly,
+// with zero Node host or SDK fallback.
+// Mirrors backend/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts (MIT, backend/LICENSE).
+
+// Only advertise capabilities actually implemented by this native Blood transport.
+const CLAUDE_CAPABILITIES: str = r#"{
+    "sessions":{"supportsMultipleProviderThreadsPerSession":false,"supportsModelSwitchInSession":true,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
+    "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
+    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":false,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
+    "streaming":{"streamsAssistantText":true,"streamsReasoning":false,"streamsToolOutput":false,"streamsPlanText":false,"emitsMessageCompleted":true},
+    "tools":{"exposesToolItemIds":true,"emitsToolStarted":true,"emitsToolCompleted":true,"emitsToolOutput":true,"supportsMcpTools":true,"supportsDynamicToolCallbacks":true},
+    "approvals":{"supportsCommandApproval":false,"supportsFileReadApproval":false,"supportsFileChangeApproval":false,"supportsApplyPatchApproval":false,"approvalsHaveNativeRequestIds":false,"approvalCallbacksAreLiveOnly":false,"approvalsCanOriginateFromSubagents":false},
+    "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":false,"planDeltasHaveItemIds":false},
+    "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
+    "context":{"acceptsSystemContext":true,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":false,"canGenerateSummaries":false,"canConsumeHandoffSummaries":false,"supportsDeltaHandoff":false,"supportsFullThreadHandoff":false,"maxRecommendedHandoffChars":null},
+    "checkpointing":{"appCanCheckpointFilesystem":true,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
+    "identity":{"nativeThreadIds":"strong","nativeTurnIds":"weak","nativeItemIds":"strong","nativeRequestIds":"strong"},
+    "runtimePolicy":{"enforcement":"native"}
+}"#
+
+struct ClaudePendingTool {
+    request_id: str,
+    tool_use_id: str,
+    tool_name: str,
+    input_json: str,
+    is_question: bool
+}
+
+priv fn claude_forbidden_launch_flag(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--permission-mode" || lower.starts_with("--permission-mode=") ||
+    lower == "--dangerously-skip-permissions" || lower == "--allow-dangerously-skip-permissions" ||
+    lower == "--tools" || lower.starts_with("--tools=") ||
+    lower == "--allowedtools" || lower.starts_with("--allowedtools=") ||
+    lower == "--mcp-config" || lower.starts_with("--mcp-config=") ||
+    lower == "--session-id" || lower.starts_with("--session-id=") ||
+    lower == "--resume" || lower.starts_with("--resume=") ||
+    lower == "--output-format" || lower.starts_with("--output-format=") ||
+    lower == "--input-format" || lower.starts_with("--input-format=") ||
+    lower == "--permission-prompt-tool" || lower.starts_with("--permission-prompt-tool=") ||
+    lower == "--model" || lower.starts_with("--model=") ||
+    lower == "--effort" || lower.starts_with("--effort=")
+}
+
+priv fn claude_flag_takes_value(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--permission-mode" || lower == "--tools" || lower == "--allowedtools" ||
+    lower == "--mcp-config" || lower == "--session-id" || lower == "--resume" ||
+    lower == "--output-format" || lower == "--input-format" || lower == "--permission-prompt-tool" ||
+    lower == "--model" || lower == "--effort"
+}
+
+fn claude_permission_mode(mode: str, interaction: str) -> str fails { CodexError } {
+    if interaction == "plan" { return "plan" }
+    if interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
+    match mode {
+        "approval-required" => "default",
+        "auto-accept-edits" => "acceptEdits",
+        "auto" => "auto",
+        "full-access" => "bypassPermissions",
+        _ => fail CodexError { reason: "unknown runtime policy" }
+    }
+}
+
+fn claude_exec_command_with_env(
+    spec: ProviderLaunchSpec,
+    plan: CodexStart,
+    compiled: CompiledClaudeSelection,
+    session_id: str,
+    is_resume: bool,
+    mode: str,
+    has_tot_tools: bool,
+    read_only_tools: bool,
+    project_lead: bool,
+    isolate_settings: bool,
+    attachments_dir: str,
+    host_home: str,
+    base_vars: [(str, str)]
+) -> std.sys.Command needs { std.sys.Fs } fails { std.json.Bad, CodexError } {
+    let cmd = std.sys.command(spec.binary)
+    std.sys.arg(mut cmd, "--output-format")
+    std.sys.arg(mut cmd, "stream-json")
+    std.sys.arg(mut cmd, "--verbose")
+    std.sys.arg(mut cmd, "--input-format")
+    std.sys.arg(mut cmd, "stream-json")
+    std.sys.arg(mut cmd, "--include-partial-messages")
+    std.sys.arg(mut cmd, "--model")
+    std.sys.arg(mut cmd, compiled.api_model_id)
+    if compiled.effort != "" {
+        std.sys.arg(mut cmd, "--effort")
+        std.sys.arg(mut cmd, compiled.effort)
+    }
+    if is_resume {
+        std.sys.arg(mut cmd, "--resume")
+        std.sys.arg(mut cmd, session_id)
+    } else {
+        std.sys.arg(mut cmd, "--session-id")
+        std.sys.arg(mut cmd, session_id)
+    }
+    let perm_mode = claude_permission_mode(mode, plan.interaction)?
+    std.sys.arg(mut cmd, "--permission-mode")
+    std.sys.arg(mut cmd, perm_mode)
+    if perm_mode == "bypassPermissions" {
+        std.sys.arg(mut cmd, "--allow-dangerously-skip-permissions")
+    } else {
+        std.sys.arg(mut cmd, "--permission-prompt-tool=stdio")
+    }
+    if project_lead {
+        std.sys.arg(mut cmd, "--tools")
+        std.sys.arg(mut cmd, "")
+    } else if read_only_tools {
+        std.sys.arg(mut cmd, "--tools")
+        std.sys.arg(mut cmd, "Read,Glob,Grep")
+    } else {
+        std.sys.arg(mut cmd, "--tools=default")
+    }
+    if has_tot_tools {
+        std.sys.arg(mut cmd, "--mcp-config")
+        std.sys.arg(mut cmd, r#"{"mcpServers":{"tot":{"type":"sdk","name":"tot"}}}"#)
+        std.sys.arg(mut cmd, "--allowedTools")
+        std.sys.arg(mut cmd, "mcp__tot__*")
+    }
+    if isolate_settings {
+        std.sys.arg(mut cmd, "--setting-sources=")
+        if !claude_has_managed_mcp_config() {
+            std.sys.arg(mut cmd, "--strict-mcp-config")
+        }
+    }
+    if compiled.settings_json != "" && compiled.settings_json != "{}" {
+        std.sys.arg(mut cmd, "--settings")
+        std.sys.arg(mut cmd, compiled.settings_json)
+    }
+    std.sys.arg(mut cmd, "--add-dir")
+    std.sys.arg(mut cmd, plan.cwd)
+    if attachments_dir != "" {
+        std.sys.arg(mut cmd, "--add-dir")
+        std.sys.arg(mut cmd, attachments_dir)
+    }
+    // Pass through non-escalating user launchArgs without invoking a shell.
+    let raw_tokens = tokenize_cli_args(spec.launch_args)
+    let skip_next = false
+    for tok in raw_tokens {
+        if skip_next { skip_next = false; continue }
+        if claude_forbidden_launch_flag(tok) {
+            if !tok.contains("=") && claude_flag_takes_value(tok) { skip_next = true }
+            continue
+        }
+        std.sys.arg(mut cmd, tok)
+    }
+    cmd.cwd = plan.cwd.clone()
+    let env = claude_build_env(spec.home_path, spec.env_json, host_home, base_vars, isolate_settings)?
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn claude_initialize(
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    has_tot_tools: bool,
+    append_system_prompt: str,
+    deadline: u64
+) needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    wire.serial += 1
+    let rid = "tot-${wire.serial}"
+    let inner = std.json.object()
+    inner.push("subtype", .Str("initialize"))
+    if has_tot_tools {
+        let servers: Vec<std.json.Value> = [.Str("tot")]
+        inner.push("sdkMcpServers", std.json.Value.List { items: servers.items })
+    }
+    if append_system_prompt != "" {
+        inner.push("appendSystemPrompt", .Str(append_system_prompt.clone()))
+    }
+    let req = std.json.object()
+    req.push("type", .Str("control_request"))
+    req.push("request_id", .Str(rid.clone()))
+    req.push("request", std.json.ObjectBuilder.finish(move inner))
+    codex_send(mut child, std.json.encode(std.json.ObjectBuilder.finish(move req)), deadline)?
+    loop {
+        let frame = codex_read(mut child, mut wire, deadline)?
+        if frame.is_null() && wire.startup_db != 0 {
+            if scalar(Tx { db: wire.startup_db }, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", wire.startup_effect, "")? == "" {
+                fail CodexError { reason: "start withdrawn" }
+            }
+            continue
+        }
+        if attr(frame, "type") == "control_response" {
+            let resp = frame.get("response") ?? std.json.Value.Null
+            if attr(resp, "request_id") == rid {
+                if attr(resp, "subtype") != "success" {
+                    fail CodexError { reason: "initialize failed" }
+                }
+                return
+            }
+        }
+        wire.pending_bytes += std.json.encode(frame).len()
+        if wire.pending_bytes > 16777216 || wire.pending.len() >= 4096 {
+            fail CodexError { reason: "notification backlog" }
+        }
+        wire.pending.push(move frame)
+    }
+}
+
+priv fn claude_user_message_json(tx: Tx, plan: CodexStart, prompt_text: str, prompt_effort: str) -> str
+    needs { SQLite } fails { DbError, CodexError } {
+    let final_text = if prompt_effort != "" && prompt_text != "" {
+        "$prompt_effort\n$prompt_text"
+    } else if prompt_effort != "" {
+        prompt_effort.clone()
+    } else {
+        prompt_text.clone()
+    }
+    // Validate supported Claude image MIME types before sending.
+    if first(tx, r#"SELECT 1 FROM tot_photos WHERE thread_id=? AND message_id=? AND meta->>'type'='image'
+        AND meta->>'mimeType' NOT IN ('image/png','image/jpeg','image/webp','image/gif') LIMIT 1"#,
+        [plan.thread.clone(), plan.message.clone()], "")? == "1" {
+        fail CodexError { reason: "Unsupported Claude image attachment type." }
+    }
+    // Images go before text, matching ClaudeAdapterV2.ts.
+    first(tx, r#"SELECT json_object(
+        'type', 'user',
+        'message', json_object(
+            'role', 'user',
+            'content', json((SELECT json_group_array(json(block) ORDER BY ord) FROM (
+                SELECT position AS ord, json_object('type','image','source',json_object(
+                    'type','base64','media_type',meta->>'mimeType','data',data)) AS block
+                FROM tot_photos WHERE thread_id=?1 AND message_id=?2 AND meta->>'type'='image'
+                UNION ALL
+                SELECT 1000000 AS ord, json_object('type','text','text',?3) AS block WHERE ?3!=''
+            )))
+        ),
+        'parent_tool_use_id', NULL
+    )"#, [plan.thread.clone(), plan.message.clone(), final_text], "")?
+}
+
+priv fn claude_send_control_error(mut child: std.sys.IoChild, request_id: str, message: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${std.json.encode(request_id)},\"error\":${std.json.encode(message)}}}"
+    codex_send(mut child, out, deadline)?
+}
+
+priv fn claude_deny_tool_json(tool_use_id: str, message: str, interrupt_flag: bool) -> str {
+    let obj = std.json.object()
+    obj.push("behavior", .Str("deny"))
+    obj.push("message", .Str(message.clone()))
+    obj.push("toolUseID", .Str(tool_use_id.clone()))
+    obj.push("decisionClassification", .Str("user_reject"))
+    if interrupt_flag { obj.push("interrupt", .Bool(true)) }
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+// Handle SDK MCP JSON-RPC requests on server_name="tot" over Claude's stdio control channel.
+priv fn claude_handle_mcp_message(db: u64, plan: CodexStart, started: CodexStarted, req_obj: std.json.Value) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let tx = Tx { db }
+    let server = attr(req_obj, "server_name")
+    let msg = req_obj.get("message") ?? std.json.Value.Null
+    let rpc_id_val = msg.get("id") ?? std.json.Value.Null
+    let rpc_id = std.json.encode(rpc_id_val)
+    let method = attr(msg, "method")
+    if server != "tot" {
+        return "{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"error\":{\"code\":-32601,\"message\":\"Unknown MCP server\"}}}"
+    }
+    if method == "initialize" {
+        return "{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"tot\",\"version\":\"0.1.0\"}}}}"
+    }
+    if method == "notifications/initialized" || method.starts_with("notifications/") {
+        return r#"{"mcp_response":{"jsonrpc":"2.0","id":0,"result":{}}}"#
+    }
+    if method == "tools/list" {
+        let tools_json = if plan.thread.starts_with("tot-chat:") {
+            main_tools(tx)?
+        } else if plan.thread.starts_with("tot-project-bot:") {
+            project_tools(tx)?
+        } else if scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1" {
+            first(tx, "SELECT json_array(json(?))", [WORKER_TERMINAL_TOOL], "[]")?
+        } else { "[]" }
+        let normalized = scalar(tx, r#"SELECT coalesce(json_group_array(json_object(
+            'name', value->>'name',
+            'description', coalesce(value->>'description', ''),
+            'inputSchema', json(value->'inputSchema')
+        )), '[]') FROM json_each(?)"#, tools_json, "[]")?
+        return "{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"result\":{\"tools\":$normalized}}}"
+    }
+    if method == "tools/call" {
+        let params = msg.get("params") ?? std.json.Value.Null
+        let raw_name = attr(params, "name")
+        let tool_name = std.text.strip_prefix(raw_name, "mcp__tot__") ?? raw_name
+        let arguments = params.get("arguments") ?? std.json.decode<std.json.Value>("{}")?
+        let call_id = "claude-mcp-${std.Uuid.v4() catch { std.os.Errno { .. } => std.Uuid.nil() }}"
+        let synth_frame_str = first(tx, r#"SELECT json_object('id', json(?1), 'params', json_object(
+            'tool', ?2, 'arguments', json(?3), 'threadId', ?4, 'turnId', ?5, 'namespace', '', 'callId', ?6))"#,
+            [rpc_id.clone(), tool_name, std.json.encode(arguments), started.native_thread.clone(),
+             started.native_turn.clone(), call_id], "")?
+        let synth_frame = std.json.decode<std.json.Value>(synth_frame_str)?
+        let tool_res_str = tool_response(db, plan, started, synth_frame)?
+        let tool_res = std.json.decode<std.json.Value>(tool_res_str)?
+        let res_inner = tool_res.get("result") ?? std.json.Value.Null
+        let ok = (res_inner.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
+        let text = scalar(tx, "SELECT coalesce(?->>'$.result.contentItems[0].text', '')", tool_res_str, "")?
+        let mcp_res = first(tx, r#"SELECT json_object('mcp_response', json_object(
+            'jsonrpc', '2.0', 'id', json(?1),
+            'result', json_object('content', json_array(json_object('type','text','text',?2)), 'isError', json(?3))))"#,
+            [rpc_id, text, std.json.encode(!ok)], "")?
+        return mcp_res
+    }
+    "{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"id\":$rpc_id,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}}"
+}
+
+priv fn claude_record_tool_start(tx: Tx, plan: CodexStart, started: CodexStarted, tool_use_id: str, tool_name: str, input: std.json.Value)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if tool_use_id == "" { return }
+    let is_cmd = tool_name == "Bash"
+    let is_file = tool_name == "Write" || tool_name == "Edit" || tool_name == "MultiEdit" || tool_name == "NotebookEdit"
+    if !is_cmd && !is_file { return }
+    let run = active_provider_run(tx, plan, started)?
+    let suffix = "provider:claudeAgent:native-item:${provider_component(tool_use_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous != "{}" { return }
+    let kind = if is_file { "file_change" } else { "command_execution" }
+    let fields = if is_cmd {
+        let cmd_str = attr(input, "command")
+        first(tx, "SELECT json_object('input', ?, 'output', NULL)", [cmd_str], "")?
+    } else {
+        let path = attr(input, "file_path")
+        if path == "" { path = attr(input, "notebook_path") }
+        let op = if tool_name == "Write" { "add" } else { "update" }
+        let diff_preview = if tool_name == "Write" {
+            let content = attr(input, "content")
+            if content != "" { patch_section(path, path, "add", content) } else { "" }
+        } else {
+            let old_s = attr(input, "old_string")
+            let new_s = attr(input, "new_string")
+            if old_s != "" || new_s != "" { "--- a/$path\n+++ b/$path\n-$old_s\n+$new_s\n" } else { "" }
+        }
+        first(tx, r#"SELECT json_object('fileName', ?1,
+            'changes', json_array(json_object('operation', ?2, 'path', ?1)),
+            'diffStr', ?3)"#, [path, op, diff_preview], "")?
+    }
+    if fields == "" { return }
+    let now = worker_now(tx)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_use_id, "tool_call", "running", now, now)?
+    let data = first(tx, r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
+        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
+        '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
+        FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
+        [record.clone(), id.clone(), now.clone(), kind, fields], "")?
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "claudeAgent", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", data, plan.instance, "claudeAgent", now)?
+    if is_cmd {
+        run_sql(tx, "INSERT OR IGNORE INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
+            [id, plan.thread.clone(), plan.run.clone()])?
+    }
+}
+
+priv fn claude_record_tool_result(tx: Tx, plan: CodexStart, started: CodexStarted, tool_use_id: str, output_text: str, is_error: bool, non_exec_kind: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if tool_use_id == "" { return }
+    let suffix = "provider:claudeAgent:native-item:${provider_component(tool_use_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous == "{}" { return }
+    let old = std.json.decode<std.json.Value>(previous)?
+    if attr(old, "threadId") != plan.thread || attr(old, "runId") != plan.run || attr(old, "status") != "running" { return }
+    let status = if non_exec_kind == "permission-rule" { "cancelled" } else if is_error { "failed" } else { "completed" }
+    let now = worker_now(tx)?
+    let run = active_provider_run(tx, plan, started)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_use_id, "tool_call", status, attr(old, "startedAt"), now)?
+    let bounded = if output_text.len() > 65536 { "" } else { output_text.clone() }
+    let omitted = output_text.len() > 65536
+    let updated = if attr(old, "type") == "command_execution" {
+        first(tx, r#"SELECT json_patch(json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3),
+            json_object('output', nullif(?4,''), 'outputOmitted', CASE WHEN ?5='true' THEN json('true') END,
+                'toolNonExecutionKind', CASE WHEN ?6='permission-rule' THEN 'declined' END))"#,
+            [previous, status, now.clone(), bounded, "$omitted", non_exec_kind.clone()], "")?
+    } else {
+        first(tx, r#"SELECT json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3)"#,
+            [previous, status, now.clone()], "")?
+    }
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "claudeAgent", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", updated, plan.instance, "claudeAgent", now)?
+    run_sql(tx, "DELETE FROM tot_codex_output WHERE item_id=?", [id])?
+    run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',title=''
+        WHERE thread_id=? AND run_id=? AND item=? AND kind='permission'
+          AND status IN ('pending','answering')"#, [plan.thread.clone(), plan.run.clone(), tool_use_id.clone()])?
+}
+
+// Validate Claude AskUserQuestion input and project it to Tot's pending_questions schema.
+priv fn claude_questions_from_input(tx: Tx, input: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    let raw = std.json.encode(input)
+    if scalar(tx, r#"SELECT 1 WHERE json_type(?1,'$.questions')='array'
+        AND json_array_length(?1,'$.questions') BETWEEN 1 AND 100
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.questions') q WHERE CASE WHEN q.type!='object' THEN 1 ELSE
+            json_type(q.value,'$.question') IS NOT 'text' OR length(trim(q.value->>'question'))=0
+            OR coalesce(json_type(q.value,'$.header'),'text')!='text'
+            OR coalesce(json_type(q.value,'$.multiSelect'),'false') NOT IN ('true','false')
+            OR coalesce(json_type(q.value,'$.options'),'null') NOT IN ('array','null')
+            OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_type(q.value,'$.options')='array' THEN q.value->'options' ELSE '[]' END) o
+                WHERE CASE WHEN o.type!='object' THEN 1 ELSE
+                    json_type(o.value,'$.label') IS NOT 'text' OR length(o.value->>'label')=0
+                    OR coalesce(json_type(o.value,'$.description'),'text')!='text' END)
+            END)"#, raw, "")? == "" {
+        return ""
+    }
+    scalar(tx, r#"SELECT json_group_array(json_object(
+        'id', q.value->>'question',
+        'header', coalesce(nullif(q.value->>'header',''), 'Question'),
+        'question', q.value->>'question',
+        'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
+        'options', json((SELECT json_group_array(json_object(
+            'label', o.value->>'label',
+            'description', coalesce(o.value->>'description', '')
+        )) FROM json_each(CASE WHEN json_type(q.value,'$.options')='array' THEN q.value->'options' ELSE '[]' END) o)),
+        'allowCustomAnswer', json('true')
+    )) FROM json_each(?1,'$.questions') q
+    HAVING count(DISTINCT q.value->>'question')=count(*)"#, raw, "")?
+}
+
+fn claude_worker_file_safe(cwd: str, fpath: str) -> bool needs { std.sys.Fs } {
+    if fpath == "" || fpath.contains("\0") { return false }
+    let root = std.path.normalize(cwd)
+    let resolved_root = std.sys.Fs.resolve(root) ?? ""
+    if resolved_root == "" || resolved_root != root { return false }
+    let path = if fpath.starts_with("/") { fpath.clone() } else { "$root/$fpath" }
+    if !path.starts_with("$root/") || path != std.path.normalize(path) ||
+       path.contains("/.git/") || path.ends_with("/.git") {
+        return false
+    }
+    // Existing paths or symlinks must resolve directly to themselves inside cwd.
+    if (try std.sys.Fs.lstat(path)).is_ok() {
+        return (std.sys.Fs.resolve(path) ?? "") == path
+    }
+    // New files (e.g. Write) must have an existing normalized parent directory inside cwd.
+    let .Ok(parent) = try std.path.parent(path) else { return false }
+    let resolved_parent = std.sys.Fs.resolve(parent) ?? ""
+    resolved_parent == parent && (resolved_parent == root || resolved_parent.starts_with("$root/"))
+}
+
+priv fn claude_receive_can_use_tool(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    request_id: str,
+    tool_name: str,
+    tool_use_id: str,
+    input: std.json.Value,
+    mut pending_tools: Map<str, ClaudePendingTool>
+) -> bool needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    if request_id == "" || !valid_id(tool_use_id) { return false }
+    let is_question = tool_name == "AskUserQuestion"
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    transaction(settings, false, |mut host: Tx| -> bool {
+        transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(host, tx, plan)? { return false }
+            if delegated_permission(plan, !is_question) &&
+               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
+                return false
+            }
+            let _ = active_provider_run(tx, plan, started)?
+            let rpc = std.json.encode(request_id)
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc.clone()], "")?)
+            let questions = "[]"
+            let title = "Question"
+            let choices = "[]"
+            if is_question {
+                questions = claude_questions_from_input(tx, input)?
+                if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
+                title = scalar(tx, "SELECT ?->>'$[0].header'", questions, "")?
+            } else {
+                claude_record_tool_start(tx, plan, started, tool_use_id, tool_name, input)?
+                choices = r#"["accept","decline","cancel"]"#
+                let is_file = tool_name == "Write" || tool_name == "Edit" || tool_name == "MultiEdit" || tool_name == "NotebookEdit"
+                if tool_name == "Bash" {
+                    let cmd_text = attr(input, "command")
+                    if cmd_text.trim() == "" { return false }
+                    title = "Run once in ${plan.cwd}\n$cmd_text"
+                } else if is_file {
+                    let fpath = attr(input, "file_path")
+                    if fpath == "" { fpath = attr(input, "notebook_path") }
+                    if fpath.trim() == "" { return false }
+                    let op = if tool_name == "Write" { "add" } else { "update" }
+                    let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
+                    if !plan.thread.starts_with("tot-chat:") && !claude_worker_file_safe(plan.cwd, fpath) {
+                        return false
+                    }
+                    let item_id = "turn-item:provider:claudeAgent:native-item:${provider_component(tool_use_id)}"
+                    let live = scalar(tx, "SELECT coalesce(payload_json->>'diffStr','') FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", item_id, "")?
+                    title = if live != "" { "Allow a file change in ${plan.cwd}\n$changes\n$live" } else { "Allow a file change in ${plan.cwd}\n$fpath" }
+                } else {
+                    title = "Allow $tool_name in ${plan.cwd}"
+                }
+                if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+            }
+            let hash = digest(questions)
+            let kind = if is_question { "question" } else { "permission" }
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), tool_use_id.clone(), hash, kind, title], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc, kind, tool_use_id.clone(), hash, questions, title,
+                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted && !is_question {
+                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices])?
+            }
+            if inserted {
+                pending_tools.insert(key, ClaudePendingTool {
+                    request_id: request_id.clone(),
+                    tool_use_id: tool_use_id.clone(),
+                    tool_name: tool_name.clone(),
+                    input_json: std.json.encode(input),
+                    is_question
+                })
+            }
+            inserted
+        })?
+    })?
+}
+
+priv fn take_claude_decision(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mut pending_tools: Map<str, ClaudePendingTool>
+) -> Option<(str, str)> needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
+    let key = scalar(Tx { db }, "SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1", plan.run, "")?
+    if key == "" { return .None }
+    let permission = scalar(Tx { db }, "SELECT kind FROM tot_pending_inputs WHERE key=?", key, "")? == "permission"
+    if delegated_permission(plan, permission) && (plan.mode != "auto-accept-edits" || !verify_delegation(Tx { db }, plan)?) {
+        fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
+    }
+    let .Some(meta) = pending_tools.lookup(key) else { return .None }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
+        transaction(db, true, |mut tx: Tx| -> Option<str> {
+            let _ = active_provider_run(tx, plan, started)?
+            if !decision_authorized(host, tx, plan)? { return .None }
+            if delegated_permission(plan, permission) &&
+               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
+                fail DbError { code: 19 }
+            }
+            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+                [key.clone(), if permission { "permission" } else { "question" }], "")?
+            if response == "" { return .None }
+            let wire_payload = if permission {
+                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+                if choice == "accept" {
+                    let is_file = meta.tool_name == "Write" || meta.tool_name == "Edit" || meta.tool_name == "MultiEdit" || meta.tool_name == "NotebookEdit"
+                    if !plan.thread.starts_with("tot-chat:") && is_file {
+                        let fpath = scalar(tx, "SELECT coalesce(?1->>'file_path',?1->>'notebook_path','')", meta.input_json, "")?
+                        if !claude_worker_file_safe(plan.cwd, fpath) { fail DbError { code: 19 } }
+                    }
+                    first(tx, r#"SELECT json_object('behavior','allow','updatedInput',json(?1),
+                        'toolUseID',?2,'decisionClassification','user_temporary')"#,
+                        [meta.input_json.clone(), meta.tool_use_id.clone()], "")?
+                } else if choice == "cancel" {
+                    claude_deny_tool_json(meta.tool_use_id, "User cancelled tool execution.", true)
+                } else {
+                    claude_deny_tool_json(meta.tool_use_id, "User declined tool execution.", false)
+                }
+            } else {
+                // Convert Tot {"answers":{q:{"answers":[...]}}} to Claude AskUserQuestion {questions, answers: {q: joined}}.
+                let flat = scalar(tx, r#"SELECT coalesce(json_group_object(e.key,
+                    coalesce((SELECT group_concat(a.value, ', ') FROM json_each(e.value,'$.answers') a), '')), '{}')
+                    FROM json_each(?1,'$.answers') e"#, response, "{}")?
+                first(tx, r#"SELECT json_object('behavior','allow',
+                    'updatedInput', json_object('questions', json(?1->'questions'), 'answers', json(?2)),
+                    'toolUseID', ?3)"#, [meta.input_json.clone(), flat, meta.tool_use_id.clone()], "")?
+            }
+            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+            if updated != key { return .None }
+            .Some(wire_payload)
+        })?
+    })?
+    let .Some(payload) = payload_opt else { return .None }
+    let _ = pending_tools.remove(key)
+    .Some((meta.request_id, payload))
+}
+
+priv fn record_claude_live_token_usage(tx: Tx, plan: CodexStart, started: CodexStarted, usage: std.json.Value, max_tokens: Option<i64>)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_provider_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let .Some(token_usage) = parse_claude_live_token_usage(usage, max_tokens, now) else { return }
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [started.provider_turn.clone(), plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, "claudeAgent", now)?
+}
+
+priv fn extract_claude_tool_result_text(content: std.json.Value) -> str {
+    if content.as_str() is .Some(s) { return s }
+    if !content.is_array() { return "" }
+    let parts: Vec<str> = Vec.new()
+    for i in 0..content.len() {
+        let .Ok(blk) = try content.at(i) else { continue }
+        let t = attr(blk, "text")
+        if t != "" { parts.push(t) }
+    }
+    std.text.join(parts, "\n")
+}
+
+priv fn claude_commit_assistant(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mid: str,
+    text: str,
+    phase: str,
+    method: str
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        assistant_item(t, plan, started, mid, text, phase, method)?
+    })?
+}
+
+fn claude_stream(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    compiled: CompiledClaudeSelection,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    wire.poll = true
+    let next_poll = 0u64
+    let interrupt_id = ""
+    let interrupt_sent = false
+    let current_msg_id = ""
+    let emitted_text = false
+    let has_subagents = false
+    let pending_tools: Map<str, ClaudePendingTool> = Map.new()
+    let tx = Tx { db }
+    loop {
+        let clock = std.sys.Clock.now()
+        if clock >= next_poll {
+            next_poll = clock + 100_000_000
+            if interrupt_id == "" && claim_interrupt(tx, plan, started)? {
+                wire.serial += 1
+                interrupt_id = "tot-${wire.serial}"
+                interrupt_sent = true
+                let req = "{\"type\":\"control_request\",\"request_id\":${std.json.encode(interrupt_id)},\"request\":{\"subtype\":\"interrupt\"}}"
+                codex_send(mut child, req, deadline)?
+            } else if interrupt_id == "" {
+                if take_claude_decision(db, plan, started, mut pending_tools)? is .Some(reply) {
+                    let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(reply.0)},\"response\":${reply.1}}}"
+                    codex_send(mut child, out, deadline)?
+                }
+            }
+        }
+        let frame_res: Result<std.json.Value, CodexError> = if wire.pending.len() > 0 {
+            let entry = wire.pending.remove(0) ?? std.json.Value.Null
+            wire.pending_bytes -= std.json.encode(entry).len()
+            .Ok(entry)
+        } else {
+            try { .Ok(codex_read(mut child, mut wire, deadline)?) } catch {
+                CodexError { reason } => .Err(CodexError { reason }),
+                other => fail other
+            }
+        }
+        let frame = match frame_res {
+            .Ok(f) => f,
+            .Err(err) => {
+                // Claude CLI may exit cleanly right after acknowledging an interrupt without a result frame.
+                if interrupt_sent && err.reason == "closed stdout" {
+                    let usage_str = unavailable_codex_turn_token_usage(has_subagents)
+                    transaction(db, true, |mut t: Tx| -> () {
+                        settle_codex(t, plan, started, "interrupted", usage_str)?
+                    })?
+                    return "interrupted"
+                }
+                fail err
+            }
+        }
+        if frame.is_null() { continue }
+        let kind = attr(frame, "type")
+        if kind == "control_response" {
+            let resp = frame.get("response") ?? std.json.Value.Null
+            if interrupt_id != "" && attr(resp, "request_id") == interrupt_id {
+                let outcome = if attr(resp, "subtype") == "success" { "succeeded" } else { "failed" }
+                finish_interrupt(tx, plan.thread, plan.run, outcome, worker_now(tx)?)?
+            }
+            continue
+        }
+        if kind == "control_cancel_request" {
+            let cid = attr(frame, "request_id")
+            if cid != "" {
+                run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',questions='[]',title=''
+                    WHERE thread_id=? AND run_id=? AND rpc_id=? AND status IN ('pending','answering')"#,
+                    [plan.thread.clone(), plan.run.clone(), std.json.encode(cid)])?
+            }
+            continue
+        }
+        if kind == "control_request" {
+            let rid = attr(frame, "request_id")
+            let req_obj = frame.get("request") ?? std.json.Value.Null
+            let subtype = attr(req_obj, "subtype")
+            if subtype == "mcp_message" {
+                let mcp_payload = claude_handle_mcp_message(db, plan, started, req_obj)?
+                let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(rid)},\"response\":$mcp_payload}}"
+                codex_send(mut child, out, deadline)?
+                continue
+            }
+            if subtype == "can_use_tool" {
+                let tname = attr(req_obj, "tool_name")
+                let tuid = attr(req_obj, "tool_use_id")
+                let tinput = req_obj.get("input") ?? std.json.Value.Null
+                if tname == "Agent" || tname == "Task" { has_subagents = true }
+                if tname == "ExitPlanMode" {
+                    let deny = claude_deny_tool_json(tuid, "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.", false)
+                    let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(rid)},\"response\":$deny}}"
+                    codex_send(mut child, out, deadline)?
+                    continue
+                }
+                let accepted = claude_receive_can_use_tool(db, plan, started, rid, tname, tuid, tinput, mut pending_tools)?
+                if !accepted {
+                    let deny = claude_deny_tool_json(tuid, "Tool execution is not permitted or invalid.", false)
+                    let out = "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${std.json.encode(rid)},\"response\":$deny}}"
+                    codex_send(mut child, out, deadline)?
+                }
+                continue
+            }
+            if rid != "" {
+                claude_send_control_error(mut child, rid, "Unsupported control request.", deadline)?
+            }
+            continue
+        }
+        let sid = attr(frame, "session_id")
+        if kind == "system" {
+            if attr(frame, "subtype") == "init" {
+                if sid != "" && sid != started.native_thread {
+                    fail CodexError { reason: "native thread mismatch" }
+                }
+            }
+            continue
+        }
+        if sid != "" && sid != started.native_thread { continue }
+        // Ignore subagent-scoped inner frames for root transcript, but record subagent activity.
+        let parent_tuid = attr(frame, "parent_tool_use_id")
+        if parent_tuid != "" {
+            has_subagents = true
+            continue
+        }
+        if kind == "stream_event" {
+            let ev = frame.get("event") ?? std.json.Value.Null
+            let ev_type = attr(ev, "type")
+            if ev_type == "message_start" {
+                let msg = ev.get("message") ?? std.json.Value.Null
+                let mid = attr(msg, "id")
+                if mid != "" { current_msg_id = mid }
+                let u = msg.get("usage") ?? std.json.Value.Null
+                if u.is_object() {
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_claude_live_token_usage(t, plan, started, u, compiled.context_window_tokens)?
+                    })?
+                }
+            } else if ev_type == "content_block_delta" {
+                let delta = ev.get("delta") ?? std.json.Value.Null
+                if attr(delta, "type") == "text_delta" {
+                    let chunk = attr(delta, "text")
+                    if chunk != "" {
+                        let mid = if current_msg_id != "" { current_msg_id.clone() } else { "msg-${plan.run}" }
+                        emitted_text = true
+                        claude_commit_assistant(db, plan, started, mid, chunk, "", "delta")?
+                    }
+                }
+            } else if ev_type == "message_delta" {
+                let u = ev.get("usage") ?? std.json.Value.Null
+                if u.is_object() {
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_claude_live_token_usage(t, plan, started, u, compiled.context_window_tokens)?
+                    })?
+                }
+            }
+            continue
+        }
+        if kind == "assistant" {
+            let msg = frame.get("message") ?? std.json.Value.Null
+            let mid = attr(msg, "id")
+            if mid == "" { mid = attr(frame, "uuid") }
+            if mid == "" { mid = "msg-${plan.run}" }
+            current_msg_id = mid.clone()
+            let u = msg.get("usage") ?? std.json.Value.Null
+            if u.is_object() {
+                transaction(db, true, |mut t: Tx| -> () {
+                    record_claude_live_token_usage(t, plan, started, u, compiled.context_window_tokens)?
+                })?
+            }
+            if (try msg.get("content")) is .Ok(content) && content.is_array() {
+                let text_parts: Vec<str> = Vec.new()
+                for i in 0..content.len() {
+                    let .Ok(blk) = try content.at(i) else { continue }
+                    let btype = attr(blk, "type")
+                    if btype == "text" {
+                        let t = attr(blk, "text")
+                        if t != "" { text_parts.push(t) }
+                    } else if btype == "tool_use" {
+                        let tname = attr(blk, "name")
+                        let tuid = attr(blk, "id")
+                        let tinput = blk.get("input") ?? std.json.Value.Null
+                        if tname == "Agent" || tname == "Task" { has_subagents = true }
+                        transaction(db, true, |mut t: Tx| -> () {
+                            claude_record_tool_start(t, plan, started, tuid, tname, tinput)?
+                        })?
+                    }
+                }
+                let combined = std.text.join(text_parts, "")
+                if combined != "" {
+                    emitted_text = true
+                    claude_commit_assistant(db, plan, started, mid, combined, "final_answer", "item/completed")?
+                }
+            }
+            continue
+        }
+        if kind == "user" {
+            let msg = frame.get("message") ?? std.json.Value.Null
+            let meta_arr = frame.get("tool_result_meta") ?? std.json.Value.Null
+            if (try msg.get("content")) is .Ok(content) && content.is_array() {
+                for i in 0..content.len() {
+                    let .Ok(blk) = try content.at(i) else { continue }
+                    if attr(blk, "type") != "tool_result" { continue }
+                    let tuid = attr(blk, "tool_use_id")
+                    if tuid == "" { continue }
+                    let is_err = (blk.get("is_error") ?? std.json.Value.Null).as_bool() == .Some(true)
+                    let out_txt = extract_claude_tool_result_text(blk.get("content") ?? std.json.Value.Null)
+                    let non_exec = ""
+                    if meta_arr.is_array() {
+                        for j in 0..meta_arr.len() {
+                            if (try meta_arr.at(j)) is .Ok(m) && attr(m, "id") == tuid {
+                                non_exec = attr(m, "non_execution_kind")
+                                break
+                            }
+                        }
+                    }
+                    transaction(db, true, |mut t: Tx| -> () {
+                        claude_record_tool_result(t, plan, started, tuid, out_txt, is_err, non_exec)?
+                    })?
+                }
+            }
+            continue
+        }
+        if kind == "result" {
+            let subtype = attr(frame, "subtype")
+            let is_err = (frame.get("is_error") ?? std.json.Value.Null).as_bool() == .Some(true)
+            let status = if interrupt_sent && (subtype != "success" || is_err) {
+                "interrupted"
+            } else if subtype == "success" && !is_err {
+                "completed"
+            } else {
+                "failed"
+            }
+            let result_text = attr(frame, "result")
+            if status == "completed" && result_text != "" && !emitted_text {
+                let mid = if current_msg_id != "" { current_msg_id.clone() } else { "msg-${plan.run}" }
+                claude_commit_assistant(db, plan, started, mid, result_text, "final_answer", "item/completed")?
+            }
+            let usage_val = frame.get("usage") ?? std.json.Value.Null
+            if (try frame.get("subagent_stats")) is .Ok(ss) && ss.is_object() {
+                if safe_token_count(ss, "spawned") is .Some(n) && n > 0 { has_subagents = true }
+            }
+            let turn_usage = normalize_claude_turn_token_usage(subtype, usage_val, has_subagents, status)
+            transaction(db, true, |mut t: Tx| -> () {
+                settle_codex(t, plan, started, status, turn_usage)?
+            })?
+            return status
+        }
+    }
+}
+
+fn execute_claude(
+    db: u64,
+    claim: EffectClaim,
+    plan: CodexStart,
+    fallbacks: ProviderFallbacks,
+    host_home: str,
+    path_env: str,
+    base_env: [(str, str)]
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    // Persona and voice roots still require the authenticated gateway.
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let main = plan.thread.starts_with("tot-chat:")
+    let project_lead = plan.thread.starts_with("tot-project-bot:")
+    let direct = main || project_lead
+    if direct { let _ = authorized_codex_mode(db, claim, plan)? }
+    else if !verify_delegation(tx, plan)? { fail CodexError { reason: "Project worker ownership changed." } }
+    if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+
+    let human = main && main_human_input(tx, plan.thread, plan.run)? == plan.message
+    let mode = if main && !human { "approval-required" } else { plan.mode.clone() }
+    if !direct && plan.mode == "auto-accept-edits" && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker edit access changed." }
+    }
+
+    let spec = {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+            fail CodexError { reason: "Provider instance is not configured." }
+        }
+        if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+        if s.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
+        s
+    }
+
+    let files = codex_files(tx, plan)?
+    if files.audio != "[]" { fail CodexError { reason: "model does not accept audio" } }
+    let attachments_dir = if first(tx, "SELECT 1 FROM tot_photos WHERE thread_id=? AND message_id=? AND meta->>'type'='file' LIMIT 1",
+        [plan.thread.clone(), plan.message.clone()], "")? == "1" {
+        "${std.sys.Fs.resolve("tot-dev.execution")?}/attachments"
+    } else { "" }
+
+    let compiled = compile_claude_model_selection(tx, plan.model, plan.options)?
+    let is_resume = plan.native != ""
+    let session_id = if is_resume { plan.native.clone() } else { std.Uuid.v4()?.text() }
+    let is_delegated = !direct && scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1"
+    let has_tot_tools = main || project_lead || is_delegated
+    let read_only_tools = (!direct && mode == "approval-required") || (main && !human)
+    let isolate_settings = main || project_lead
+
+    let cmd = claude_exec_command_with_env(
+        spec, plan, compiled, session_id, is_resume, mode,
+        has_tot_tools, read_only_tools, project_lead, isolate_settings,
+        attachments_dir, host_home, base_env
+    )?
+    if direct && authorized_codex_mode(db, claim, plan)? != mode {
+        fail CodexError { reason: "Chat access changed before thread open." }
+    }
+    if !direct && is_resume && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker continuation access changed before thread resume." }
+    }
+    let scope = first(tx, r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
+          AND sc.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(), plan.run.clone(), plan.cwd.clone()], "")?
+    if scope == "" { fail DbError { code: 19 } }
+    let ordinal = std.text.parse_i64(scalar(tx, "SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message' AND payload_json->>'inputIntent'='turn_start'", plan.run, "")?) ?? 0i64
+    if ordinal < 1 { fail DbError { code: 19 } }
+    let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+
+    let child = codex_spawn(cmd)?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    wire.startup_db = db
+    wire.startup_effect = claim.id.clone()
+    wire.poll = true
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+
+    let append_sys = if main {
+        "You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence."
+    } else { "" }
+    claude_initialize(mut child, mut wire, has_tot_tools, append_sys, deadline)?
+
+    let user_frame = claude_user_message_json(tx, plan, files.prompt, compiled.prompt_effort)?
+    // Delivery boundary commit before writing the prompt to stdin.
+    if direct {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        commit_direct_codex(settings, db, claim, plan, mode, session_id)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_id)?
+    }
+    wire.poll = false
+    wire.startup_db = 0
+    wire.startup_effect = ""
+
+    let provider_turn_id = "provider-turn:provider:claudeAgent:run:${provider_component(plan.run)}:attempt:1"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+    codex_send(mut child, user_frame, deadline)?
+
+    let started = CodexStarted {
+        native_thread: session_id,
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+    let _ = claude_stream(db, plan, started, compiled, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000)?
+}

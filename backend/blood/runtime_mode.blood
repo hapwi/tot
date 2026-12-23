@@ -46,10 +46,12 @@ fn set_runtime_mode(tx: Tx, thread: str, cid: str, mode: str, now: str) -> bool
     let payload = std.json.decode<std.json.Value>(snapshot)?
     let inst = attr(payload,"providerInstanceId")
     let detach_id = ""
+    let detach_driver = "codex"
     while next_row(sessions)? {
         detach_id = column(sessions,0)?
-        if detach_id!="provider-session:provider-instance:$inst:shared" ||
-            column(sessions,1)?!="codex" || column(sessions,2)?!=inst { return false }
+        if detach_id!="provider-session:provider-instance:$inst:shared" { return false }
+        detach_driver = column(sessions,1)?
+        if !provider_driver_supported(detach_driver) || column(sessions,2)?!=inst { return false }
     }
     let metadata = std.json.object()
     metadata.push("providerInstanceId",.Str(inst.clone()))
@@ -61,13 +63,13 @@ fn set_runtime_mode(tx: Tx, thread: str, cid: str, mode: str, now: str) -> bool
     apply_thread(tx,event)?
 
     // A local process ends with its turn. Retire unsupported bindings only
-    // for this thread and preserve its native conversation for thread/resume.
+    // for this thread and preserve its native conversation for resume.
     if detach_id!="" {
         let body = first(tx,r#"SELECT json_object('providerSessionId',?,'detachedAt',?,'reason','Runtime mode changed.')"#,
             [detach_id,now.clone()],"")?
         let dmeta = std.json.object()
         dmeta.push("providerInstanceId",.Str(inst))
-        dmeta.push("driver",.Str("codex"))
+        dmeta.push("driver",.Str(detach_driver))
         let detach = Event { id: "runtime-detach:${digest(cid)}", kind: "thread", stream: thread.clone(),
             event_type: "provider-session.detached", occurred: now.clone(), actor: "server",
             command: .Some(cid.clone()), correlation: .Some(cid.clone()), payload: std.json.decode<std.json.Value>(body)?,

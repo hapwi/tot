@@ -120,10 +120,10 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
                     "displayName": "Codex Work",
                     "config": {"homePath": "/data/work"}
                 },
-                "claudeAgent": {
-                    "driver": "claudeAgent",
+                "cursor": {
+                    "driver": "cursor",
                     "enabled": true,
-                    "config": {"binaryPath": "claude"}
+                    "config": {"binaryPath": "cursor-agent"}
                 }
             }
         }"#)?
@@ -164,9 +164,11 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
         assert !view_str.contains("Should Be Redacted")
         assert scalar(host, "SELECT ?->>'$.host.name'", view_str, "")? == "test-host"
         assert scalar(host, "SELECT ?->>'$.updateChecks'", view_str, "")? == "0"
-        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "1"
-        assert scalar(host, "SELECT ?->>'$.drivers[0]'", view_str, "")? == "codex"
+        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "2"
+        assert scalar(host, "SELECT ?->>'$.drivers[0]'", view_str, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'$.drivers[1]'", view_str, "")? == "codex"
         assert scalar(host, "SELECT ?->>'$.providers[0].instanceId'", view_str, "")? == "codex"
+        assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view_str, "")? == "claudeAgent"
         assert scalar(host, "SELECT ?->>'$.providers[0].config.customModels'", view_str, "")? == "1"
         assert scalar(host, "SELECT ?->>'$.providers[0].config.environment[0]'", view_str, "")? == "API_SECRET"
         assert scalar(host, "SELECT ?->>'$.providers[0].inUse'", view_str, "")? == "0"
@@ -177,10 +179,10 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
         assert scalar(host, "SELECT coalesce(json_type(p.value,'$.authLabel'),'null') FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='codex-work'", view_str, "")? == "null"
 
         // Preserved unknown driver is honestly reported as error/uninstalled
-        assert scalar(host, "SELECT p.value->>'status' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='claudeAgent'", view_str, "")? == "error"
-        assert scalar(host, "SELECT p.value->>'installed' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='claudeAgent'", view_str, "")? == "0"
+        assert scalar(host, "SELECT p.value->>'status' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='cursor'", view_str, "")? == "error"
+        assert scalar(host, "SELECT p.value->>'installed' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='cursor'", view_str, "")? == "0"
 
-        // Catalog sync exposes both codex instances to native_state and omits claudeAgent
+        // Catalog sync exposes both ready codex instances to native_state and omits unprobed claudeAgent & unknown cursor
         let _ = sync_chat_catalog(host, exec_tx, "env-1", "2026-12-23T00:00:00.000Z")?
         let state = native_state(host, r#"{"messages":[]}"#, "")?
         assert !state.contains("super-secret-value")
@@ -211,15 +213,22 @@ test "provider cold probe save and view path" {
         save_setting(host, "chat-t3-runtime", first(host, "SELECT json_object('environmentId','env-cold','workspace',?)", [ws.clone()], "{}")?)?
         let env = provider_env_id(host, exec_tx)?
         assert env == "env-cold"
-        let missing = collect_probe_specs(host, "", ws, true, "")?
-        assert missing.len() == 1
+        let missing = collect_probe_specs(host, ProviderFallbacks { codex: "", claude: "" }, ws, true, "")?
+        assert missing.len() == 2
         let now_iso = worker_now(host)?
-        let snap = probe_codex_instance(host, missing[0], ws, ws, now_iso, 1798000000000i64)?
-        save_provider_snapshots(host, [("codex", snap)])?
+        let snaps: Vec<(str, str)> = []
+        for s in missing {
+            let snap = probe_provider_instance(host, s, ws, ws, now_iso, 1798000000000i64)?
+            snaps.push((s.instance_id.clone(), snap))
+        }
+        save_provider_snapshots(host, snaps)?
         let _ = sync_chat_catalog(host, exec_tx, env, now_iso)?
         let view = provider_maintenance_view(host, exec_tx, "h", env, "")?
         assert scalar(host, "SELECT ?->>'$.providers[0].installed'", view, "")? == "0"
         assert scalar(host, "SELECT ?->>'$.providers[0].status'", view, "")? == "error"
+        assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'$.providers[1].installed'", view, "")? == "0"
+        assert scalar(host, "SELECT ?->>'$.providers[1].status'", view, "")? == "error"
         let _ = std.json.decode<std.json.Value>(view)?
     }
 }

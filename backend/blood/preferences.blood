@@ -58,20 +58,32 @@ fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fa
         // Worker defaults prefer high reasoning where the provider advertises it.
         choice = first(host,r#"
             SELECT CASE WHEN json_type(?1,'$.options')='array' THEN json_set(?1,'$.options',json((
-                SELECT json_group_object(value->>'id',value->>'value') FROM json_each(?1,'$.options'))))
+                SELECT json_group_object(value->>'id',
+                    CASE WHEN json_type(value,'$.value')='true' THEN json('true')
+                         WHEN json_type(value,'$.value')='false' THEN json('false')
+                         ELSE value->>'value' END)
+                FROM json_each(?1,'$.options'))))
               ELSE ?1 END WHERE NOT EXISTS(SELECT 1 FROM json_each(?1,'$.options') opt WHERE json_type(?1,'$.options')='array'
                 AND CASE WHEN opt.type!='object' THEN 1 ELSE json_type(opt.value,'$.id') IS NOT 'text'
-                  OR json_type(opt.value,'$.value') IS NOT 'text' OR (SELECT count(*) FROM json_each(opt.value))!=2 END)
-              AND coalesce(json_array_length(?1,'$.options'),0)<=1"#,[choice],"")?
+                  OR json_type(opt.value,'$.value') NOT IN ('text','true','false')
+                  OR (SELECT count(*) FROM json_each(opt.value))!=2 END)
+              AND coalesce(json_array_length(?1,'$.options'),0)<=8"#,[choice],"")?
         if choice == "" { return "" }
-        choice = scalar(host,r#"WITH effort AS (SELECT coalesce((SELECT 'high' FROM json_each(d.value,'$.options') WHERE value->>'id'='high'),
-            d.value->>'currentValue') val FROM settings s,json_each(s.value,'$.providers') p,json_each(p.value,'$.models') m,
-            json_each(m.value,'$.capabilities.optionDescriptors') d WHERE s.key='chat-catalog'
-            AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' ELSE '' END)='codex'
-            AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-            AND p.value->>'instanceId'=?1->>'providerId' AND m.value->>'slug'=?1->>'modelId' AND d.value->>'id'='reasoningEffort')
-            SELECT CASE WHEN coalesce(?1->'options','{}')='{}' AND (SELECT val FROM effort) IS NOT NULL
-              THEN json_set(?1,'$.options',json_object('reasoningEffort',(SELECT val FROM effort))) ELSE ?1 END"#,choice,"")?
+        choice = scalar(host,r#"WITH effort AS (
+            SELECT d.value->>'id' AS opt_id,
+                coalesce((SELECT 'high' FROM json_each(d.value,'$.options') WHERE value->>'id'='high'),
+                    d.value->>'currentValue') AS val
+            FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m,
+                json_each(m.value,'$.capabilities.optionDescriptors') d
+            WHERE s.key='chat-catalog'
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' ELSE '' END) IN ('codex','claudeAgent')
+              AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+              AND p.value->>'instanceId'=?1->>'providerId' AND m.value->>'slug'=?1->>'modelId'
+              AND d.value->>'id' IN ('reasoningEffort','effort')
+            LIMIT 1
+        )
+        SELECT CASE WHEN coalesce(?1->'options','{}')='{}' AND (SELECT val FROM effort) IS NOT NULL
+          THEN json_set(?1,'$.options',json_object((SELECT opt_id FROM effort),(SELECT val FROM effort))) ELSE ?1 END"#,choice,"")?
     }
     let model = codex_run_model(host,env,choice)?
     if model == "" { return "" }

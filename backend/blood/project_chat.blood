@@ -154,9 +154,10 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     let model = codex_run_model(host,send.env,selection)?
     let mode = chat_access_mode(host)?
     if model == "" || mode == "" {
-        return denied(409,"Choose an available local Codex model and access policy.")
+        return denied(409,"Choose an available local model and access policy.")
     }
     let provider_inst = scalar(host,"SELECT coalesce(?->>'instanceId','codex')",model,"codex")?
+    let provider_drv = host_provider_driver(host,provider_inst)?
     if !accepts_recordings(host,attachments,provider_inst,scalar(host,"SELECT ?->>'model'",model,"")?)? {
         return denied(409,"Choose a model that accepts audio or remove the recording.")
     }
@@ -234,7 +235,7 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
             [thread.clone(),message.clone(),model])?
     }
     if active == "" {
-        let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: "codex", instance: provider_inst, shared_session: true },now)?
+        let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: provider_drv, instance: provider_inst, shared_session: true },now)?
     } else if !steered {
         let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: parked },now)?
         if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE message_id=?",message,"")? != "1" { fail DbError { code: 19 } }

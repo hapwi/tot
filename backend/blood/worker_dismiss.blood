@@ -71,7 +71,10 @@ fn dismiss_worker(host: Tx, tx: Tx, req: http.Request) -> http.Response
             'detachedAt',?2,'reason','Thread deleted.') FROM orchestration_v2_projection_provider_session_bindings
             WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:'||?3||':shared'"#,
             [thread.clone(),now.clone(),inst.clone()],"")?
-        if detach != "" { sequence = emit_thread(tx,command,"provider-session.detached",detach,inst,"codex",now)? }
+        if detach != "" {
+            let drv = execution_thread_driver(tx,thread,inst)?
+            sequence = emit_thread(tx,command,"provider-session.detached",detach,inst,drv,now)?
+        }
         let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.delete",
             accepted: now.clone(), sequence, status: "accepted", error: .None }
         if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }

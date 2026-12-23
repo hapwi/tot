@@ -53,7 +53,7 @@ fn promote_codex_queue(tx: Tx, thread: str, prior: Capture, now: str)
     let key = "command:system:start-queued:$run"
     let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('commandId',?,'threadId',?,'messageId',?)",
         [key.clone(),thread.clone(),attr(record,"userMessageId")],"")?)?
-    let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,prior.instance,"codex",now)?
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,prior.instance,prior.driver,now)?
     let _ = emit_thread(tx,cmd,"run.updated",std.json.encode(record),prior.instance,"",now)?
     let _ = emit_thread(tx,cmd,"node.updated",std.json.encode(value.get("node") ?? std.json.Value.Null),prior.instance,"",now)?
     emit_scope(tx,cmd,thread,prior.scope,run,attr(record,"rootNodeId"),binding,prior.instance,prior.cwd,now)?

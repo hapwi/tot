@@ -75,7 +75,8 @@ priv fn start_review_wake(tx: Tx, thread: str, parent: str, task: str, source: s
         VALUES(?1,?2,?3,?4,?6->>'$.delegatedCompletion.generation',?5,?5,?6)"#,
         [task.clone(),source.clone(),thread.clone(),parent.clone(),id.clone(),std.json.encode(cmd)])?
     let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
-    let _ = start_native_turn(tx,cmd,AdapterTarget { driver: "codex", instance: inst, shared_session: true },now)?
+    let drv = execution_thread_driver(tx,thread,inst)?
+    let _ = start_native_turn(tx,cmd,AdapterTarget { driver: drv, instance: inst, shared_session: true },now)?
     let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
         [thread.clone(),id],"")?
     if run=="" { fail DbError { code: 19 } }

@@ -73,7 +73,16 @@ fn apply_chat_model(host: Tx, tx: Tx)
           AND ?1->'selection'=?3 AND ?3->>'runtimeMode' IN ('approval-required','auto-accept-edits','auto','full-access') AND ?3->'runtimeMode'=?4 AND ?3->>'providerId'=?2->>'$.selection.providerId'
           AND ?3->>'environmentId'=?2->>'environmentId' AND ?1->>'$.modelSelection.instanceId'=?3->>'providerId'
           AND ?1->>'$.modelSelection.model'=?3->>'modelId'
-          AND ?1->>'$.modelSelection.options[0].value' IS ?3->>'$.options.reasoningEffort'
+          AND coalesce((SELECT json_group_object(o.value->>'id',
+              CASE WHEN json_type(o.value,'$.value')='true' THEN json('true')
+                   WHEN json_type(o.value,'$.value')='false' THEN json('false')
+                   ELSE o.value->>'value' END ORDER BY o.value->>'id')
+              FROM json_each(coalesce(?1->'$.modelSelection.options','[]')) o),'{}')
+            = coalesce((SELECT json_group_object(kv.key,
+              CASE WHEN kv.type='true' THEN json('true')
+                   WHEN kv.type='false' THEN json('false')
+                   ELSE kv.value END ORDER BY kv.key)
+              FROM json_each(coalesce(?3->'options','{}')) kv),'{}')
           AND length(?1->>'commandId')=36"#,
         [pending.clone(),session.clone(),selection.clone(),setting(host,"chat-access-ceiling","null")?],"")?
     if command == "" { return }
