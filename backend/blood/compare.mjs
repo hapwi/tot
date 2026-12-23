@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, symlinkSync, statSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +15,7 @@ import { memoryPage } from "../../src/memory-settings.ts";
 import { correctFact, rememberedOwnerName, listMemory, exportPersonalMemory, forgetFromSettings, forgetJournalEntry } from "../../src/personal-memory.ts";
 import { PromptStash } from "../../src/prompt-stash.ts";
 import { hostIdentityView, hostUpdateBoundaryView } from "../../src/host-update-boundary.ts";
+import { seedProjectContext } from "../../src/project-context.ts";
 import { Store } from "../../src/store.ts";
 
 let url, headers;
@@ -57,6 +58,8 @@ async function compareViews() {
   if (!store.get("pairing:instanceId")) {
     assert.match(identity.instanceId, /^[0-9a-f-]{36}$/);
     store.set("pairing:instanceId", identity.instanceId);
+    assert.match(identity.chatEnvironmentId, /^[0-9a-f-]{36}$/);
+    store.set("chat-t3-runtime", { environmentId: identity.chatEnvironmentId });
   }
   assert.deepEqual(identity, hostIdentityView(store, {
     version: "0.1.0-dev", sourceCommit: null, workerEnvironmentId: null, projectExecution: null,
@@ -93,6 +96,7 @@ async function comparePairing() {
     const auth = { ...instance, Authorization: "Bearer " + device.accessToken };
     const read = () => fetch(url, { headers: { ...headers, ...auth } });
     assert.equal((await read()).status, 200);
+    assert.equal((await post("/api/projects/add", { workspaceRoot: directory }, auth)).status, access === "control" ? 409 : 403);
     assert.equal((await post("/api/prompt-stash", {}, auth)).status, access === "control" ? 200 : 403);
     assert.equal((await fetch(url + "?credential=test", { headers: { ...headers, ...auth } })).status, 400);
     assert.equal((await post("/pairing/revoke", {}, auth)).status, 200);
@@ -103,10 +107,58 @@ async function comparePairing() {
   }
   console.log("pairing and revocation passed");
 }
+async function compareRegistration() {
+  const post = (action, body) => fetch(new URL("/api/projects/" + action, url), {
+    method: "POST", headers, body: JSON.stringify(body),
+  });
+  const add = (workspaceRoot, title) => post("add", { workspaceRoot, title });
+  const privateRoot = join(directory, "tot-dev.execution", "workspace");
+  const alias = join(directory, "alias");
+  const root = realpathSync(mkdtempSync(join(directory, "project-")));
+  symlinkSync(root, alias);
+  for (const path of ["relative", privateRoot, file, join(directory, "missing")])
+    assert.equal((await add(path)).status, 400, path);
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const id = "tot-project:" + hash(root).slice(0,32);
+  const project = await (await add(alias, "  First  ")).json();
+  assert.equal(project.id, id, JSON.stringify(project));
+  assert.equal(project.workspaceRoot, root);
+  assert.equal(project.title, "First");
+  assert.deepEqual(await (await add(root, "Second")).json(), project);
+  const requestId = "AA123456-1234-1234-1234-123456789012";
+  const create = requestId => post("create-workspace", { title: "Second", requestId });
+  assert.equal((await create("../outside")).status, 400);
+  const second = await (await create(requestId)).json();
+  assert.equal(second.workspaceRoot, join(realpathSync(directory), "tot-dev.execution","project-workspaces", requestId.toLowerCase()));
+  assert.equal(statSync(second.workspaceRoot).mode & 0o777, 0o700);
+  const env = store.get("chat-t3-runtime").environmentId;
+  seedProjectContext(store, env, id);
+  const key = "project-context:" + JSON.stringify([env,id]);
+  await stop();
+  const host = new DatabaseSync(file);
+  assert.deepEqual(JSON.parse(host.prepare("SELECT value FROM settings WHERE key=?").get(key).value), store.get(key));
+  host.prepare("UPDATE settings SET value=json_set(value,'$.instructions','edited') WHERE key=?").run(key);
+  host.exec("DELETE FROM settings WHERE key='discovery'");
+  host.close();
+  await start();
+  const restored = await (await fetch(new URL("/api/projects", url), { headers })).json();
+  assert.deepEqual(restored.projects, [project, second]);
+  assert.deepEqual(await (await add(alias)).json(), project);
+  assert.deepEqual(await (await create(requestId.toLowerCase())).json(), second);
+  const saved = new DatabaseSync(file, { readOnly: true });
+  assert.equal(JSON.parse(saved.prepare("SELECT value FROM settings WHERE key=?").get(key).value).instructions, "edited");
+  saved.close();
+  const execution = new DatabaseSync(join(directory,"tot-dev.execution.sqlite"), { readOnly: true });
+  const events = execution.prepare("SELECT command_id FROM orchestration_events ORDER BY sequence").all();
+  assert.deepEqual(events.map(e => e.command_id), [id, second.id].map(value => "tot-project-create:" + hash(value)));
+  execution.close();
+  console.log("two registrations, two creation events after retries and restart");
+}
 async function compareProjects() {
   const request = async (path, data) => fetch(new URL("/api/" + path, url), data
     ? { method: "POST", headers, body: JSON.stringify(data) }
     : { headers });
+  assert.equal((await request("projects/add", { workspaceRoot: directory })).status, 409);
   const index = await (await request("projects")).json();
   assert.deepEqual(index.projects, store.get("discovery").projects);
   assert.equal(index.ready, true);
@@ -209,6 +261,7 @@ try {
   await start();
   await compare("empty");
   await compareViews();
+  await compareRegistration();
   assert.equal((await fetch(url, { method: "POST", body: "{}" })).status, 403);
   assert.equal((await fetch(url, { headers: { Origin: "https://example.org" } })).status, 403);
   await stop();

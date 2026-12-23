@@ -1,0 +1,121 @@
+namespace tot
+
+const PROJECT_VIEW: str = r#"SELECT json_object('id',project_id,'title',title,'workspaceRoot',workspace_root,
+    'repositoryIdentity',NULL,'faviconPath',favicon_path,'defaultModelSelection',json(default_model_selection_json),
+    'defaultThreadEnvMode',default_thread_env_mode,'autoPull',json(CASE auto_pull WHEN 1 THEN 'true' ELSE 'false' END),
+    'projectIcon',json(project_icon_json),'scripts',json(scripts_json),'createdAt',created_at,'updatedAt',updated_at,
+    'deletedAt',deleted_at) AS project FROM projection_projects WHERE deleted_at IS NULL"#
+
+fn private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 448u32)? }
+    if std.sys.Fs.stat(path)?.kind != .Dir { fail DbError { code: 14 } }
+}
+
+fn local_execution(host: Tx, execution: u64)
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.sys.IoError } {
+    let tx = Tx { db: execution }
+    check_db(SQLite.exec(execution, c"PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)"))?
+    let env = first(tx,"SELECT id FROM tot_environment",[],"")?
+    // Never bind a restored host to a newly allocated execution environment.
+    if setting(host,"chat-t3-runtime","")? == "" && setting(host,"connection","")? == "" && setting(host,"discovery","")? == "" {
+        if env == "" {
+            env = std.Uuid.v4()?.text()
+            run_sql(tx,"INSERT INTO tot_environment VALUES(1,?)",[env.clone()])?
+        }
+        private_dir("tot-dev.execution")?
+        let base = std.sys.Fs.resolve("tot-dev.execution")?
+        private_dir("$base/workspace")?
+        save_setting(host,"chat-t3-runtime",first(host,"SELECT json_object('environmentId',?,'baseDir',?,'workspace',?)",
+            [env.clone(),base.clone(),"$base/workspace"],"")?)?
+        save_setting(host,"connection",scalar(host,"SELECT json_object('environmentId',?,'owner','tot')",env,"")?)?
+    }
+    if env != "" && connected_environment(host)? == env && attr(stored_json(host,"chat-t3-runtime")?,"environmentId") == env {
+        refresh_projects(host,tx,env)?
+    }
+}
+
+// A crash between commits leaves the execution log authoritative. Rebuild the
+// cache and fill only missing context on reopen, preserving user edits.
+fn refresh_projects(host: Tx, tx: Tx, env: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = prepare(tx,"$PROJECT_VIEW ORDER BY created_at,project_id")?
+    defer { let _ = SQLite.finish(rows) }
+    let list: Vec<std.json.Value> = Vec.new()
+    while next_row(rows)? {
+        let project = std.json.decode<std.json.Value>(column(rows,0)?)?
+        let pair = first(host,"SELECT json_array(?,?)",[env.clone(),attr(project,"id")],"")?
+        let key = "project-context:$pair"
+        if setting(host,key,"")? == "" {
+            save_setting(host,key,r#"{"revision":0,"instructions":"The project lead coordinates work in this project and delegates independent tasks to workers. Follow the project's existing conventions and use its documents as reference. Report what changed, what was verified, and what still needs attention.","documents":[]}"#)?
+        }
+        list.push(move project)
+    }
+    let discovery = first(host,r#"SELECT json_set(?1,'$.projects',json(?2),'$.projectsNextCursor',NULL,
+        '$.environmentId',?3,'$.checkedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'))"#,
+        [setting(host,"discovery","{}")?,std.json.encode(list),env.clone()],"")?
+    save_setting(host,"discovery",discovery)?
+}
+
+fn register_project(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, std.sys.IoError, regex.Refused } {
+    let tx = Tx { db: execution }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if env == "" || attr(runtime,"environmentId") != env || first(tx,"SELECT id FROM tot_environment",[],"")? != env {
+        return denied(409,"Tot project execution is not ready yet.")
+    }
+    let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch { _ => return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    let title = std.text.trim(field(input,"title"))
+    let path = field(input,"workspaceRoot")
+    if req.route_id() == 25 {
+        let request = scalar(host,"SELECT lower(?)",field(input,"requestId"),"")?
+        let pattern = regex.Matcher.compile("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", .{})?
+        if title == "" || std.utf16.utf8_to_utf16(title).len() > 160 || request.len != 36 || !regex.is_match(pattern,request) {
+            return denied(400,"Choose a project name of up to 160 characters.")
+        }
+        let base = std.sys.Fs.resolve("tot-dev.execution")?
+        if base != attr(runtime,"baseDir") { return denied(409,"The hosting environment is unavailable.") }
+        private_dir("$base/project-workspaces")?
+        path = "$base/project-workspaces/$request"
+        private_dir(path)?
+    }
+    if !path.starts_with("/") { return denied(400,"Choose an absolute folder on the Tot host.") }
+    let root = std.sys.Fs.resolve(path) ?? ""
+    if root == "" || !is_folder(root) { return denied(400,"Choose a project folder.") }
+    if root == std.sys.Fs.resolve(attr(runtime,"workspace"))? {
+        return denied(400,"Tot's private conversation workspace cannot be a project.")
+    }
+    if title == "" { title = std.path.file_name_in(.Posix,root) ?? "" }
+    let units = std.utf16.utf8_to_utf16(title)
+    if units.len() > 160 {
+        units.truncate(160)
+        title = std.utf16.utf16_to_utf8_lossy(units.view_of())
+    }
+    let lookup = "$PROJECT_VIEW AND workspace_root=?"
+    let project = scalar(tx,lookup,root,"")?
+    if project == "" {
+        let tombstones = setting(host,"tot-project-tombstones","[]")?
+        for generation in 0..64 {
+            let seed = root.clone()
+            if generation != 0 { seed.push_byte(0u8); seed.push("$generation") }
+            let id = scalar(tx,"SELECT 'tot-project:' || substr(?,1,32)",digest(seed),"")?
+            if scalar(tx,"SELECT project_id FROM projection_projects WHERE project_id=?",id,"")? != "" ||
+               first(host,"SELECT value FROM json_each(?) WHERE value=?",[tombstones.clone(),id.clone()],"")? != "" { continue }
+            let key = "tot-project-create:${digest(id)}"
+            let raw = first(tx,r#"SELECT json_object('type','project.create','commandId',?,'projectId',?,'title',?,'workspaceRoot',?)"#,
+                [key,id,title.clone(),root.clone()],"")?
+            let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+            let result = dispatch_project(execution,std.json.decode<std.json.Value>(raw)?,std.Uuid.v4()?.text(),now)?
+            if result.status != "accepted" { return denied(409,"Project registration conflicted with an existing project.") }
+            project = scalar(tx,lookup,root,"")?
+            break
+        }
+    }
+    if project == "" { return denied(409,"Tot could not find a free project identifier for this folder.") }
+    refresh_projects(host,tx,env)?
+    http.Response.json(200,std.json.decode<std.json.Value>(project)?)
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { _ => false }
+}
