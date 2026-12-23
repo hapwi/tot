@@ -82,7 +82,9 @@ The fixture starts the executable from the staged directory with a fixed loopbac
 
 Staged mode requires `TOT_HOST_RELEASE=1`, `TOT_PORT`, an absolute `TOT_BLOOD_CODEX` and an absolute `TOT_DATA_DIR`. With `TOT_APP_SERVICE_LEASE=1`, EOF on stdin ends the service. The private directory retains the development filenames `tot-dev.sqlite` and `tot-dev.execution.sqlite`. Use only disposable native data. There is no installed-store migration here. Native chat setup reports null for the separate service unit, endpoint and upstream revision. Rune installation, update and quit paths still require integration.
 
-At that revision, 69 of 206 distinct literal `/api/` paths compared with `url.pathname ===` in `src/server.ts` also appeared in Blood router registrations. This inventory excludes dynamic paths and does not measure method, authorization or response parity.
+Rune’s supervisor recognizes a released `tot-local.service` with the single absolute command `<cwd>/bin/tot-host`. It closes the lease on normal stop and retains the existing 30-second fallback for a stuck child. A stale PID and shared executable path cannot identify a specific native data directory, so startup relies on the native state lock. The isolated Rust supervisor test `native_host_reopens_under_rune` uses `TOT_TEST_BLOOD_BUNDLE="$stage/host"` and starts and stops the staged host twice through the supervisor socket. Both launches returned the same identity on Linux x64. This covers the supervisor only. The installer and busy-work check before quitting still use Node.
+
+At revision `eace7ca81`, 69 of 206 distinct literal `/api/` paths compared with `url.pathname ===` in `src/server.ts` also appeared in Blood router registrations. This inventory excludes dynamic paths and does not measure method, authorization or response parity.
 
 ### Reproduce the comparison
 
