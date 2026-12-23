@@ -2,7 +2,7 @@ namespace tot
 
 // Native Blood provider inventory, checks, and durable configuration.
 // Mirrors ProviderMaintenance (src/provider-maintenance.ts) and the V2
-// ProviderInstanceRegistry contracts for locally supported drivers (codex, claudeAgent, opencode).
+// ProviderInstanceRegistry contracts for locally supported drivers (codex, claudeAgent, cursor, opencode).
 // Unknown drivers preserved in stored config remain unavailable without data loss.
 
 const AUTOMATIC_PROVIDER_CHECK_MS: i64 = 21600000
@@ -11,7 +11,8 @@ const MANUAL_PROVIDER_CHECK_MS: i64 = 30000
 struct ProviderFallbacks {
     codex: str,
     claude: str,
-    opencode: str = ""
+    opencode: str = "",
+    cursor: str = ""
 }
 
 struct ProviderLaunchSpec {
@@ -29,7 +30,7 @@ struct ProviderLaunchSpec {
 }
 
 fn provider_driver_supported(driver: str) -> bool {
-    driver == "codex" || driver == "claudeAgent" || driver == "opencode"
+    driver == "codex" || driver == "claudeAgent" || driver == "opencode" || driver == "cursor"
 }
 
 // Port of backend/packages/shared/src/cliArgs.ts tokenizeCliArgs.
@@ -253,7 +254,7 @@ fn codex_launch_command(binary: str, cwd: str, home_path: str, launch_args: str,
     codex_launch_command_with_env(binary, cwd, home_path, launch_args, env_json, host_home, base_vars.view_of())?
 }
 
-// Always guarantee built-in "codex", "claudeAgent", and "opencode" are present
+// Always guarantee built-in "codex", "claudeAgent", "opencode", and "cursor" are present
 // in the logical registry view while preserving any user-added instances,
 // customModels, environment entries, unknown config fields, and unknown-driver entries verbatim.
 fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
@@ -273,17 +274,22 @@ fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
             WHEN json_type(insts,'$.claudeAgent')='object' THEN insts
             ELSE json_set(insts, '$.claudeAgent', json('{"driver":"claudeAgent","enabled":true,"config":{}}'))
         END AS insts FROM with_codex
-    ), with_builtins AS (
+    ), with_opencode AS (
         SELECT doc, CASE
             WHEN json_type(insts,'$.opencode')='object' THEN insts
             ELSE json_set(insts, '$.opencode', json('{"driver":"opencode","enabled":true,"config":{}}'))
         END AS insts FROM with_claude
+    ), with_builtins AS (
+        SELECT doc, CASE
+            WHEN json_type(insts,'$.cursor')='object' THEN insts
+            ELSE json_set(insts, '$.cursor', json('{"driver":"cursor","enabled":true,"config":{}}'))
+        END AS insts FROM with_opencode
     )
     SELECT json_object(
         'enableProviderUpdateChecks', json(CASE WHEN json_type(doc,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END),
         'revision', coalesce(CAST(doc->>'revision' AS INTEGER), 0),
         'providerInstances', json(insts)
-    ) FROM with_builtins"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}},"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{}},"opencode":{"driver":"opencode","enabled":true,"config":{}}}}"#)?
+    ) FROM with_builtins"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}},"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{}},"opencode":{"driver":"opencode","enabled":true,"config":{}},"cursor":{"driver":"cursor","enabled":true,"config":{}}}}"#)?
 }
 
 // Resolve the driver kind for a provider instance from host settings (provider-registry or chat-catalog).
@@ -298,6 +304,7 @@ fn host_provider_driver(host: Tx, instance_id: str) -> str needs { SQLite } fail
     if from_cat != "" { return from_cat }
     if instance_id == "claudeAgent" { return "claudeAgent" }
     if instance_id == "opencode" { return "opencode" }
+    if instance_id == "cursor" { return "cursor" }
     "codex"
 }
 
@@ -313,6 +320,7 @@ fn execution_thread_driver(tx: Tx, thread_id: str, instance_id: str) -> str need
     if from_any != "" { return from_any }
     if instance_id == "claudeAgent" { return "claudeAgent" }
     if instance_id == "opencode" { return "opencode" }
+    if instance_id == "cursor" { return "cursor" }
     "codex"
 }
 
@@ -333,14 +341,14 @@ fn provider_launch_spec_with_fallbacks(host: Tx, instance_id: str, fallbacks: Pr
     if !provider_driver_supported(driver) { return .None }
     let enabled = instance_is_enabled(host, inst)?
     let display_name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
-        CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
+        CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' WHEN ?2='cursor' THEN 'Cursor' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
     let configured_binary = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END,'')", inst, "")?
     let home_path = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END,'')", inst, "")?
     let launch_args = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.launchArgs')='text' THEN ?1->>'$.config.launchArgs' END,'')", inst, "")?
     let server_url = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverUrl')='text' THEN ?1->>'$.config.serverUrl' END,'')", inst, "")?
     let server_password = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverPassword')='text' THEN ?1->>'$.config.serverPassword' END,'')", inst, "")?
     let env_json = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.environment')='array' THEN ?1->'environment' END,'[]')", inst, "[]")?
-    let fallback_exec = if driver == "claudeAgent" { fallbacks.claude } else if driver == "opencode" { fallbacks.opencode } else { fallbacks.codex }
+    let fallback_exec = if driver == "claudeAgent" { fallbacks.claude } else if driver == "opencode" { fallbacks.opencode } else if driver == "cursor" { fallbacks.cursor } else { fallbacks.codex }
     let binary = if enabled { resolve_codex_binary_with_path(configured_binary, fallback_exec, host_home, path_env) } else { "" }
     .Some(ProviderLaunchSpec {
         driver,
@@ -369,10 +377,10 @@ fn provider_launch_spec(host: Tx, instance_id: str, fallback_exec: str, host_hom
 
 fn provider_has_configured_binary(host: Tx, fallbacks: ProviderFallbacks, host_home: str) -> bool
     needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
-    if executable_file(fallbacks.codex) != "" || executable_file(fallbacks.claude) != "" || executable_file(fallbacks.opencode) != "" { return true }
+    if executable_file(fallbacks.codex) != "" || executable_file(fallbacks.claude) != "" || executable_file(fallbacks.opencode) != "" || executable_file(fallbacks.cursor) != "" { return true }
     let registry = read_provider_registry(host)?
     let path_env = std.sys.Env.var("PATH") ?? ""
-    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver' IN ('codex','claudeAgent','opencode')"#, [registry])?
+    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver' IN ('codex','claudeAgent','opencode','cursor')"#, [registry])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let id = column(rows, 0)?
@@ -528,6 +536,9 @@ fn probe_provider_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, h
     if spec.driver == "opencode" {
         return probe_opencode_instance(host, spec, workspace, host_home, now_iso, now_ms)?
     }
+    if spec.driver == "cursor" {
+        return probe_cursor_instance(host, spec, workspace, host_home, now_iso, now_ms)?
+    }
     probe_codex_instance(host, spec, workspace, host_home, now_iso, now_ms)?
 }
 
@@ -541,8 +552,8 @@ priv fn collect_probe_specs(host: Tx, fallbacks: ProviderFallbacks, host_home: s
         ids.push(target_id.clone())
     } else {
         let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances')
-            WHERE value->>'driver' IN ('codex','claudeAgent','opencode')
-            ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, key ASC"#, [registry])?
+            WHERE value->>'driver' IN ('codex','claudeAgent','opencode','cursor')
+            ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, (key='cursor') DESC, key ASC"#, [registry])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? { ids.push(column(rows, 0)?) }
     }
@@ -577,13 +588,13 @@ fn sync_chat_catalog(host: Tx, execution: Tx, env: str, now_iso: str) -> str nee
             CASE WHEN instr(p.key,'"')=0 AND json_type(?2, '$."' || p.key || '"')='object'
               THEN json_extract(?2, '$."' || p.key || '"') END AS snap
         FROM json_each(?1,'$.providerInstances') p
-        WHERE p.value->>'driver' IN ('codex','claudeAgent','opencode')
-        ORDER BY (p.key='codex') DESC, (p.key='claudeAgent') DESC, (p.key='opencode') DESC, p.key ASC
+        WHERE p.value->>'driver' IN ('codex','claudeAgent','opencode','cursor')
+        ORDER BY (p.key='codex') DESC, (p.key='claudeAgent') DESC, (p.key='opencode') DESC, (p.key='cursor') DESC, p.key ASC
     ), built AS (
         SELECT instance_id, driver,
             CASE WHEN json_type(inst,'$.enabled')='false' OR json_type(inst,'$.config.enabled')='false' THEN 0 ELSE 1 END AS is_enabled,
             coalesce(nullif(trim(inst->>'displayName'),''),
-                CASE WHEN instance_id='codex' THEN 'Codex' WHEN instance_id='claudeAgent' THEN 'Claude' WHEN instance_id='opencode' THEN 'OpenCode' ELSE instance_id END) AS display_name,
+                CASE WHEN instance_id='codex' THEN 'Codex' WHEN instance_id='claudeAgent' THEN 'Claude' WHEN instance_id='opencode' THEN 'OpenCode' WHEN instance_id='cursor' THEN 'Cursor' ELSE instance_id END) AS display_name,
             snap
         FROM ordered
     )
@@ -650,7 +661,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
     let update_checks = scalar(host, "SELECT CASE WHEN json_type(?,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END", registry, "true")?
     let last_checked = scalar(host, "SELECT coalesce(?->>'checkedAt','')", setting(host, "provider-update-check", "null")?, "")?
     let rows_stmt = statement(host, r#"SELECT key, value FROM json_each(?1,'$.providerInstances')
-        ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, key ASC"#, [registry])?
+        ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, (key='cursor') DESC, key ASC"#, [registry])?
     defer { let _ = SQLite.finish(rows_stmt) }
     let items: Vec<str> = Vec.new()
     while next_row(rows_stmt)? {
@@ -662,7 +673,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
         let snap = first(host, "SELECT CASE WHEN json_type(?1, '$.\"' || ?2 || '\"')='object' THEN json_extract(?1, '$.\"' || ?2 || '\"') ELSE 'null' END",
             [snapshots.clone(), id.clone()], "null")?
         let name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
-            CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
+            CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' WHEN ?2='cursor' THEN 'Cursor' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
         let config_json = first(host, r#"SELECT json_object(
             'binaryPath', coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END, ''),
             'homePath', coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END, ''),
@@ -674,7 +685,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
                 WHERE e.type='object' AND json_type(e.value,'$.name')='text' AND length(e.value->>'name')>0
             ), '[]'))
         )"#, [inst.clone()], "{}")?
-        let driver_label = if driver == "claudeAgent" { "Claude" } else if driver == "opencode" { "OpenCode" } else { "Codex" }
+        let driver_label = if driver == "claudeAgent" { "Claude" } else if driver == "opencode" { "OpenCode" } else if driver == "cursor" { "Cursor" } else { "Codex" }
         let row = if !provider_driver_supported(driver) {
             let msg = if is_enabled {
                 "Driver '$driver' is not supported in this native Tot build."
@@ -749,7 +760,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
         'host', json_object('name', ?1, 'environmentId', ?2),
         'updateChecks', json(?3),
         'lastCheckedAt', nullif(?4,''),
-        'drivers', json_array('claudeAgent','codex','opencode'),
+        'drivers', json_array('claudeAgent','codex','cursor','opencode'),
         'providers', json(?5)
     )"#, [hostname.clone(), env.clone(), update_checks, last_checked, providers_arr], "")?
     if refresh_error != "" {

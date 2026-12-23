@@ -166,7 +166,7 @@ fn opencode_v2_permission_rules(mode: str, interaction: str, role: OpenCodePermi
     "[${std.text.join(rules, ",")}]"
 }
 
-priv fn opencode_start_mcp_server(thread_id: str) -> OpenCodeMcpServer
+fn opencode_start_mcp_server(thread_id: str) -> OpenCodeMcpServer
     needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     errdefer std.sys.Net.close_quiet(move listener)
@@ -183,7 +183,7 @@ priv fn opencode_start_mcp_server(thread_id: str) -> OpenCodeMcpServer
     }
 }
 
-priv fn opencode_close_mcp_server(move server: OpenCodeMcpServer) needs { std.sys.Net } {
+fn opencode_close_mcp_server(move server: OpenCodeMcpServer) needs { std.sys.Net } {
     let OpenCodeMcpServer { listener, .. } = server
     match listener {
         .Some(fd) => std.sys.Net.close_quiet(move fd),
@@ -255,7 +255,8 @@ priv fn opencode_mcp_handle_rpc(
         }
         let params = msg.get("params") ?? std.json.Value.Null
         let raw_name = attr(params, "name")
-        let tool_name = std.text.strip_prefix(raw_name, "${mcp_name}_")
+        let tool_name = std.text.strip_prefix(raw_name, "mcp__${mcp_name}__")
+            ?? std.text.strip_prefix(raw_name, "${mcp_name}_")
             ?? std.text.strip_prefix(raw_name, "mcp__tot__")
             ?? raw_name
         let arguments = params.get("arguments") ?? std.json.decode<std.json.Value>("{}")?
@@ -280,7 +281,7 @@ priv fn opencode_mcp_handle_rpc(
 }
 
 // Non-blocking accept and serve any waiting loopback HTTP MCP JSON-RPC requests.
-priv fn opencode_mcp_poll(
+fn opencode_mcp_poll(
     db: u64,
     plan: CodexStart,
     started: Option<CodexStarted>,

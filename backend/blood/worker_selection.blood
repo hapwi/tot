@@ -42,15 +42,16 @@ priv fn worker_request_text(request: str) -> str fails { DbError } {
     text
 }
 
-// Codex, Claude Agent, and OpenCode have native execution adapters. Reject a request to
-// dispatch an unsupported provider (or Claude/OpenCode when no ready instance exists)
+// Codex, Claude Agent, OpenCode, and Cursor have native execution adapters. Reject a request to
+// dispatch an unsupported provider (or Claude/OpenCode/Cursor when no ready instance exists)
 // before applying any tool-supplied or saved default.
 // A location ("in Cursor") or mention of a provider API is not a dispatch.
-priv fn unavailable_worker(text: str, codex: bool, has_claude: bool, has_opencode: bool) -> bool fails { DbError } {
+priv fn unavailable_worker(text: str, codex: bool, has_claude: bool, has_opencode: bool, has_cursor: bool) -> bool fails { DbError } {
     let parts: Vec<str> = []
     if !has_claude { parts.push(r#"claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable"#) }
     if !has_opencode { parts.push("opencode") }
-    parts.push(r#"grok|xai|cursor|antigravity|gemini|muse|pi\s+agent"#)
+    if !has_cursor { parts.push("cursor") }
+    parts.push(r#"grok|xai|antigravity|gemini|muse|pi\s+agent"#)
     let names = "(?:${std.text.join(parts, "|")})"
     let action = r#"\b(?:ask|use|using|switch\s+to|via|have|get|let|try|keep|with|run\s+(?:it|this)\s+(?:on|in|with))\s+(?:the\s+)?"#
     let .Ok(dispatch) = try regex.Matcher.compile("$action$names\\b",.{}) else { fail DbError { code: 20 } }
@@ -89,23 +90,24 @@ priv fn requested_driver_dispatch(text: str, codex: bool, names: str) -> bool fa
     regex.is_match(subject,text)
 }
 
-priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: bool, asked_opencode: bool) -> str needs { SQLite } fails { DbError } {
+priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: bool, asked_opencode: bool, asked_cursor: bool) -> str needs { SQLite } fails { DbError } {
     let .Ok(verb) = try regex.Matcher.compile(r#"\b(?:use|using|switch to|with|ask|via)\s+"#,.{}) else { fail DbError { code: 20 } }
     let verbs = regex.find_all(verb,text)
-    let asked = asked_codex || asked_claude || asked_opencode
+    let asked = asked_codex || asked_claude || asked_opencode || asked_cursor
     if verbs.len()==0 && !asked { return "" }
-    let driver_filter = if asked_opencode && !asked_codex && !asked_claude { "opencode" }
-        else if asked_claude && !asked_codex && !asked_opencode { "claudeAgent" }
-        else if asked_codex && !asked_claude && !asked_opencode { "codex" }
+    let driver_filter = if asked_cursor && !asked_codex && !asked_claude && !asked_opencode { "cursor" }
+        else if asked_opencode && !asked_codex && !asked_claude && !asked_cursor { "opencode" }
+        else if asked_claude && !asked_codex && !asked_opencode && !asked_cursor { "claudeAgent" }
+        else if asked_codex && !asked_claude && !asked_opencode && !asked_cursor { "codex" }
         else { "" }
     let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),coalesce(m.value->>'isDefault',0),
-        p.value->>'instanceId',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE 'codex' END),
+        p.value->>'instanceId',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' ELSE 'codex' END),
         coalesce(m.value->'aliases','[]')
         FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE '' END) IN ('codex','claudeAgent','opencode')
-          AND (?2='' OR coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE 'codex' END)=?2)
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor')
+          AND (?2='' OR coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' ELSE 'codex' END)=?2)
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?,driver_filter])?
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='cursor') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?,driver_filter])?
     defer { let _ = SQLite.finish(rows) }
     let direct = ""
     let direct_inst = ""
@@ -121,14 +123,14 @@ priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: b
         let drv = column(rows,4)?
         let aliases = column(rows,5)?
         let slug = std.text.lower(id)
-        let label = if drv == "claudeAgent" { std.text.strip_prefix(slug,"claude-") ?? slug } else if drv == "opencode" { slug.clone() } else { std.text.strip_prefix(slug,"gpt-") ?? slug }
+        let label = if drv == "claudeAgent" { std.text.strip_prefix(slug,"claude-") ?? slug } else if drv == "opencode" || drv == "cursor" { slug.clone() } else { std.text.strip_prefix(slug,"gpt-") ?? slug }
         for i in 0..verbs.len() {
             let tail = text[verbs.get(i).hi..text.len()]
             let hit = matches_slug(tail,label)
                 || (drv == "codex" && (tail.starts_with("gpt ") || tail.starts_with("gpt-")) && matches_slug(tail[4..tail.len()],label))
                 || (drv == "claudeAgent" && (tail.starts_with("claude ") || tail.starts_with("claude-")) && matches_slug(tail[7..tail.len()],label))
                 || (drv == "claudeAgent" && matches_slug(tail,slug))
-                || (drv == "opencode" && matches_slug(tail,slug))
+                || ((drv == "opencode" || drv == "cursor") && matches_slug(tail,slug))
             if hit {
                 if direct!="" && direct!=id { return "" }
                 if direct=="" { direct = id.clone(); direct_inst = inst.clone() }
@@ -169,9 +171,9 @@ priv fn memory_model(host: Tx, value: str) -> (str, str) needs { SQLite } fails 
     let choice = std.text.strip_prefix(words,"use the ") ?? std.text.strip_prefix(words,"use ") ?? words
     let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),p.value->>'instanceId'
         FROM json_each(?,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE '' END) IN ('codex','claudeAgent','opencode')
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='cursor') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
     defer { let _ = SQLite.finish(rows) }
     let best = ""
     let best_inst = ""
@@ -202,9 +204,14 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
         WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
           AND p.value->>'driver'='opencode' AND coalesce(p.value->>'enabled',1)=1
           AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
-    if text!="" && unavailable_worker(text,asked_codex,has_claude,has_opencode)? { return "" }
+    let has_cursor = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='cursor' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    if text!="" && unavailable_worker(text,asked_codex,has_claude,has_opencode,has_cursor)? { return "" }
     let asked_claude = has_claude && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable)"#)?
     let asked_opencode = has_opencode && text != "" && requested_driver_dispatch(text,asked_codex,"opencode")?
+    let asked_cursor = has_cursor && text != "" && requested_driver_dispatch(text,asked_codex,"cursor")?
     let selection = ""
     if target != "" {
         let default_inst = scalar(host,r#"SELECT coalesce(?->>'providerId','codex')"#,setting(host,"chat-selection","null")?,"codex")?
@@ -213,9 +220,9 @@ fn worker_selection(host: Tx, env: str, project: str, target: str, request: str)
             AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,
             [target.clone(),default_inst],"")?
     } else {
-        let requested = requested_worker(host,text,asked_codex,asked_claude,asked_opencode)?
+        let requested = requested_worker(host,text,asked_codex,asked_claude,asked_opencode,asked_cursor)?
         if requested!="" { return codex_run_model(host,env,requested)? }
-        if asked_claude || asked_codex || asked_opencode { return "" }
+        if asked_claude || asked_codex || asked_opencode || asked_cursor { return "" }
         let fact = scalar(host,r#"SELECT json_object('scope',scope,'value',value) FROM memory_facts
             WHERE scope IN (?1,'__workspace__') AND category='preference' AND status='current'
             AND key IN ('project-work.default-model','project-work.model')

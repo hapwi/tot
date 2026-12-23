@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net } {
+layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move cursor_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -118,8 +118,8 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
             return try { recovery(db, req, gateway_key)? } catch { _ => http.Response.status(503) }
         }
         let now = std.sys.Clock.wall().ns / 1000000
-        let enabled = executable != "" || claude_executable != "" || opencode_executable != ""
-        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone() }
+        let enabled = executable != "" || claude_executable != "" || opencode_executable != "" || cursor_executable != ""
+        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone(), cursor: cursor_executable.clone() }
         let response = try {
             if req.route_id()==6 {
                 let remote = endpoint.starts_with("https://")
@@ -419,6 +419,7 @@ pub fn main() -> u8 {
             let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
             let claude_executable = std.sys.Env.var("TOT_BLOOD_CLAUDE") ?? ""
             let opencode_executable = std.sys.Env.var("TOT_BLOOD_OPENCODE") ?? ""
+            let cursor_executable = std.sys.Env.var("TOT_BLOOD_CURSOR") ?? ""
             let requested = std.num.parse_u16(std.sys.Env.var(if packaged { "TOT_PORT" } else { "TOT_BLOOD_PORT" }) ?? "0")?
             if packaged {
                 if requested==0 || !executable.starts_with("/") || std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS").is_some() {
@@ -464,11 +465,12 @@ pub fn main() -> u8 {
                     id
                 })?
                 let environment = ""
-                let any_provider = executable != "" || claude_executable != "" || opencode_executable != ""
+                let any_provider = executable != "" || claude_executable != "" || opencode_executable != "" || cursor_executable != ""
                 if any_provider {
                     if executable != "" && !executable.starts_with("/") { fail DbError { code: 14 } }
                     if claude_executable != "" && !claude_executable.starts_with("/") { fail DbError { code: 14 } }
                     if opencode_executable != "" && !opencode_executable.starts_with("/") { fail DbError { code: 14 } }
+                    if cursor_executable != "" && !cursor_executable.starts_with("/") { fail DbError { code: 14 } }
                     environment = worker_environment(Tx { db },Tx { db: execution })?
                     if fresh {
                         let output = prepare_host(Tx { db },release,root,executable,requested,instance,environment)?
@@ -510,7 +512,7 @@ pub fn main() -> u8 {
                     .Some(v) if v != "" => if v.starts_with("/") { v } else { "" },
                     _ => if home.starts_with("/") { "$home/.codex" } else { "" }
                 }
-                provide { Host(db, execution, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), instance.clone(), move gateway_key, home.clone(), codex_home.clone(), move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
+                provide { Host(db, execution, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), cursor_executable.clone(), instance.clone(), move gateway_key, home.clone(), codex_home.clone(), move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if !any_provider {
                         serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
@@ -519,7 +521,7 @@ pub fn main() -> u8 {
                         let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
                         let base_env = std.sys.Env.vars()
                         let sessions_root = if codex_home != "" { "$codex_home/sessions" } else { "" }
-                        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone() }
+                        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone(), cursor: cursor_executable.clone() }
                         provide { std.tasks.PoolTasks, pty.PtySys } {
                             scope {
                                 let usage = fork { if usage_ready { serve_usage(sessions_root) } }

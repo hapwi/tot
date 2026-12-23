@@ -12,7 +12,7 @@ fn accepts_recordings(host: Tx, attachments: str, provider: str, model: str) -> 
         AND value->>'name' GLOB '*.wav' LIMIT 1"#,attachments,"")? == "" { return true }
     let models = first(host,r#"SELECT coalesce(p.value->'models','[]') FROM settings s, json_each(s.value,'$.providers') p
         WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?
-          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' ELSE '' END) IN ('codex','claudeAgent','opencode')
+          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor')
           AND p.value->>'status'='ready' LIMIT 1"#,
         [provider.clone()],"[]")?
     model_audio(host,models,model)?

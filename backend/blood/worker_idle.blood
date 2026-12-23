@@ -36,7 +36,7 @@ fn worker_turn_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbErro
         LEFT JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
         WHERE b.thread_id=? AND coalesce(s.status,'unknown') NOT IN ('stopped','error')
           AND (b.provider_session_id!='provider-session:provider-instance:'||coalesce(t.provider_instance_id,'codex')||':shared'
-            OR s.driver NOT IN ('codex','claudeAgent','opencode') OR s.provider_instance_id IS NOT coalesce(t.provider_instance_id,'codex')) LIMIT 1"#,thread,"")? != "" {
+            OR s.driver NOT IN ('codex','claudeAgent','opencode','cursor') OR s.provider_instance_id IS NOT coalesce(t.provider_instance_id,'codex')) LIMIT 1"#,thread,"")? != "" {
         return "This worker still has a connected provider session."
     }
     let requests = "orchestration_v2_projection_runtime_requests"

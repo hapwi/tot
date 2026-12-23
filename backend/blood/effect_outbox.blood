@@ -316,7 +316,7 @@ fn preservable_local_start(tx: Tx, effect: str) -> bool needs { SQLite } fails {
           AND a.payload_json->>'completedAt' IS NULL AND a.payload_json->>'nativeThreadId' IS NULL
           AND n.status='pending' AND n.provider_turn_id IS NULL
           AND n.started_at IS NULL AND n.completed_at IS NULL
-          AND p.provider_instance_id=r.provider_instance_id AND p.driver IN ('codex','claudeAgent','opencode')
+          AND p.provider_instance_id=r.provider_instance_id AND p.driver IN ('codex','claudeAgent','opencode','cursor')
           AND p.owner_node_id IS NULL AND p.status IN ('not_loaded','idle')
           AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'=p.driver
             AND p.payload_json->>'$.nativeThreadRef.strength'='strong'

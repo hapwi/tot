@@ -58,7 +58,7 @@ fn settle_snapshot(tx: Tx, thread: str, snapshot: str, now: str, key: str) -> bo
           'reason','Thread settled.') FROM orchestration_v2_projection_provider_session_bindings b
         JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
         WHERE b.thread_id=?1 AND b.provider_session_id='provider-session:provider-instance:'||?3||':shared'
-          AND s.driver IN ('codex','claudeAgent','opencode') AND s.status NOT IN ('stopped','error')"#,[thread.clone(),now.clone(),provider.clone()],"")?
+          AND s.driver IN ('codex','claudeAgent','opencode','cursor') AND s.status NOT IN ('stopped','error')"#,[thread.clone(),now.clone(),provider.clone()],"")?
     if detach!="" {
         let drv = execution_thread_driver(tx,thread,provider)?
         sequence = emit_thread(tx,command,"provider-session.detached",detach,provider,drv,now)?

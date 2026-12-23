@@ -64,7 +64,7 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
         if std.json.encode(load_codex_start(tx,claim)?) != std.json.encode(plan) { fail CodexError { reason: "start changed" } }
         let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
         let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
-        let capabilities = if plan.driver == "claudeAgent" { CLAUDE_CAPABILITIES } else if plan.driver == "opencode" { OPENCODE_CAPABILITIES } else { CODEX_CAPABILITIES }
+        let capabilities = if plan.driver == "claudeAgent" { CLAUDE_CAPABILITIES } else if plan.driver == "opencode" { OPENCODE_CAPABILITIES } else if plan.driver == "cursor" { CURSOR_CAPABILITIES } else { CODEX_CAPABILITIES }
         let main = plan.thread.starts_with("tot-chat:")
         let interactive = main && plan.mode!="" && main_continue_mode(tx,plan.thread,plan.run)?==plan.mode
         if interactive || plan.thread.starts_with("tot-project-bot:") ||
