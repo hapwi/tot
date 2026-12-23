@@ -1,0 +1,64 @@
+namespace tot
+
+struct CodexFiles { prompt: str, audio: str }
+
+fn model_audio(tx: Tx, models: str, model: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM json_each(?1) WHERE value->>'slug'=?2
+        AND json_type(value,'$.supportsAudioInput')='true'"#,[models.clone(),model.clone()],"")? == "1"
+}
+
+fn accepts_recordings(host: Tx, attachments: str, model: str) -> bool needs { SQLite } fails { DbError } {
+    if attachments == "[]" || scalar(host,r#"SELECT 1 FROM json_each(?) WHERE value->>'mimeType'='audio/wav'
+        AND value->>'name' GLOB '*.wav' LIMIT 1"#,attachments,"")? == "" { return true }
+    let models = scalar(host,"SELECT ?->'$.providers[0].models'",setting(host,"chat-catalog","{}")?,"[]")?
+    model_audio(host,models,model)?
+}
+
+// SQLite owns the bytes. Give the provider a private copy only for a
+// claimed message, with a stable path independent of the supplied name.
+priv fn provider_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = std.sys.AtomicFile.create(path,384u32)?
+    let err: Option<std.sys.IoError> = try {
+        std.sys.AtomicFile.write_all(staged,bytes)?
+        .None
+    } catch { e => .Some(e) }
+    match err {
+        .Some(e) => { std.sys.AtomicFile.abort(move staged); fail e },
+        .None => std.sys.AtomicFile.commit(move staged)?,
+    }
+}
+
+fn codex_files(tx: Tx, plan: CodexStart) -> CodexFiles needs { SQLite, std.sys.Fs }
+    fails { DbError, std.sys.IoError, std.Malformed, CodexError } {
+    let rows = statement(tx,r#"SELECT id,meta->>'name',meta->>'mimeType',data FROM tot_photos
+        WHERE thread_id=? AND message_id=? AND meta->>'type'='file' ORDER BY position"#,
+        [plan.thread.clone(),plan.message.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let prompt = plan.text.clone()
+    let audio = "[]"
+    let root = ""
+    while next_row(rows)? {
+        if root == "" {
+            let base = std.sys.Fs.resolve("tot-dev.execution")?
+            root = "$base/attachments"
+            private_dir(root)?
+            if std.sys.Fs.lstat(root)?.kind != .Dir || (std.sys.Fs.stat(root)?.mode & 63u16) != 0 {
+                fail CodexError { reason: "attachment directory is not private" }
+            }
+        }
+        let id = std.Uuid.parse(column(rows,0)?)?.text()
+        let name = column(rows,1)?
+        let recording = column(rows,2)? == "audio/wav" && name.ends_with(".wav")
+        let path = if recording { "$root/$id.wav" } else { "$root/$id.bin" }
+        let bytes = file_bytes(rows,3)?
+        provider_file(path,bytes.view_of())?
+        if recording {
+            audio = first(tx,"SELECT json_insert(?,'$[#]',json_object('type','localAudio','path',?))",[audio,path],"")?
+        } else {
+            if prompt != "" { prompt.push("\n\n") }
+            prompt.push("[Attached file ${std.json.encode(name)} is saved at: $path]")
+            if units(prompt) > 120000 { fail CodexError { reason: "file context too long" } }
+        }
+    }
+    CodexFiles { prompt, audio }
+}

@@ -7,6 +7,7 @@ shareable extern service SQLite {
     fn exec(db: u64, sql: std.ffi.CStr) -> i32 = "tot_exec";
     fn prepare(db: u64, sql: [u8]) -> u64 = "tot_prepare";
     fn bind(stmt: u64, index: i32, value: [u8]) -> i32 = "tot_bind";
+    fn bind_blob(stmt: u64, index: i32, value: [u8]) -> i32 = "tot_bind_blob";
     fn count(stmt: u64) -> i32 = "sqlite3_bind_parameter_count";
     fn step(stmt: u64) -> i32 = "sqlite3_step";
     fn size(stmt: u64, column: i32) -> i32 = "sqlite3_column_bytes";

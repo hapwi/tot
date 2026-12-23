@@ -96,6 +96,9 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             }
             let attachments = pending_photos(tx,ids,session,device)?
             if attachments == "" { return denied(409,"Choose available uploads from this session.") }
+            if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'$.selection.modelId'",session,"")?)? {
+                return denied(409,"Choose a model that accepts audio or remove the recording.")
+            }
             let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,'messageId',?1,
                 'threadId',?2,'text',?3,'attachments',json(?5),'createdBy','user','creationSource','web',
                 'dispatchMode',json_object('type',?4))"#,[id.clone(),thread.clone(),text,

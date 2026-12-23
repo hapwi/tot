@@ -1107,21 +1107,55 @@ test "compiled chat attachments preserve bytes and reject reuse" {
             wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?","request-00000001","completed")?
             let history = activity_fixture(origin,"messages?view=native","","")?
             assert history.contains(url) && !history.contains(fixture)
-            assert std.sys.Fs.read_text("$dir/tot-dev.execution/workspace/deliveries")? == "image-check\n"
+            let workspace = "$dir/tot-dev.execution/workspace"
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "image-check\n"
+            let binary = "AP8BAg=="
+            let file = upload_bytes_fixture(origin,dir,binary,"application/octet-stream","..%2Fnotes.dat")?
+            let fid = scalar(tx,"SELECT ?->>'id'",file,"")?
+            assert file.contains(r#""type":"file""#)
+            let fetch = std.sys.command("curl")
+            for arg in ["--max-time","2","--noproxy","*","-D","$dir/headers","-o","$dir/binary","$origin/api/photo?id=$fid"] {
+                std.sys.arg(mut fetch,arg)
+            }
+            let _ = std.sys.run_bytes(fetch,10000)?
+            assert std.enc.base64_str(std.sys.Fs.read("$dir/binary")?,.Standard) == binary
+            let headers = std.sys.Fs.read_text("$dir/headers")?
+            assert headers.contains("Content-Disposition: attachment; filename*=UTF-8''.._notes.dat")
+            assert headers.contains("X-Content-Type-Options: nosniff") && headers.contains("default-src 'none'; sandbox")
+            assert upload_bytes_fixture(origin,dir,binary,"audio/wav","bad.wav")?.contains("Invalid WAV")
+            let wav = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAA/w=="
+            let audio = upload_bytes_fixture(origin,dir,wav,"audio/wav","voice.wav")?
+            let aid = scalar(tx,"SELECT ?->>'id'",audio,"")?
+            let mixed = first(tx,r#"SELECT json_object('id','request-00000002','text','file-check',
+                'photos',json_array(?,?))"#,[fid.clone(),aid.clone()],"")?
+            assert post_fixture(origin,"message",mixed,"","")?.contains("accepts audio")
+            assert scalar(tx,"SELECT count(*) FROM tot_photos WHERE message_id IS NULL AND owner!='' AND id IN (SELECT value FROM json_each(?,'$.photos'))",mixed,"")? == "2"
+            std.sys.write_text("$workspace/audio-enabled","yes")?
+            assert post_fixture(origin,"chat/catalog","{}","","")?.contains(r#""supportsAudioInput":true"#)
+            assert post_fixture(origin,"message",mixed,"","")?.ends_with("202")
+            wait_record(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?","request-00000002","completed")?
+            assert post_fixture(origin,"message",mixed,"","")?.ends_with("202")
+            assert std.sys.Fs.read_text("$workspace/deliveries")? == "image-check\nfile-check\n"
+            let updated = activity_fixture(origin,"messages?view=native","","")?
+            assert updated.contains(fid) && updated.contains(aid) && !updated.contains("$dir/") && !updated.contains(wav)
         })?
     }
 }
 
 priv fn upload_fixture(tx: Tx, origin: str, dir: str) -> str
     needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.sys.IoError, std.Malformed } {
-    let fixture = "iVBORw0KGgoA/w=="
+    let upload = upload_bytes_fixture(origin,dir,"iVBORw0KGgoA/w==","image/png","a%2Fb%20c.png")?
+    assert upload.contains("a_b c.png")
+    scalar(tx,"SELECT ?->>'id'",upload,"")?
+}
+
+priv fn upload_bytes_fixture(origin: str, dir: str, fixture: str, mime: str, name: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.write("$dir/input",std.enc.base64_decode_vec(std.bytes.of_str(fixture),.Standard)?)?
     let curl = std.sys.command("curl")
     for arg in ["--max-time","2","--noproxy","*","-H","Origin: $origin","-H","X-Tot-Request: 1",
-        "-H","Content-Type: image/png","-H","X-Tot-File-Name: a%2Fb%20c.png","--data-binary","@$dir/input","$origin/api/photos"] {
+        "-H","Content-Type: $mime","-H","X-Tot-File-Name: $name","--data-binary","@$dir/input","$origin/api/photos"] {
         std.sys.arg(mut curl,arg)
     }
-    let upload = std.sys.run_bytes(curl,10000)?.stdout.to_str()?
-    assert upload.contains("a_b c.png")
-    scalar(tx,"SELECT ?->>'id'",upload,"")?
+    std.sys.run_bytes(curl,10000)?.stdout.to_str()?
 }

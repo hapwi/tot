@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline app-server transcript, launched only from the compiled worker test."""
+import base64
 import json
 import sys
 import time
@@ -33,14 +34,21 @@ if main_chat and start["method"] == "account/read":
         assert not sys.stdin.readline()
         sys.exit(0)
     send(id=account["id"], result={"account": {"type": "chatgpt", "email": "private@example.invalid"}, "requiresOpenaiAuth": True})
-    first = request("model/list")
+    start = request("model/list")
+if start["method"] == "model/list":
+    first = start
     assert first["params"] == {}
     send(id=first["id"], result={"data": [{"model": "hidden", "hidden": True}], "nextCursor": "more"})
     last = request("model/list")
     assert last["params"] == {"cursor": "more"}
-    send(id=last["id"], result={"data": [{"model": "offline", "displayName": "Offline", "isDefault": True}], "nextCursor": None})
-    sys.stdin.readline()
-    sys.exit(0)
+    model = {"model": "offline", "displayName": "Offline", "isDefault": True}
+    if Path("audio-enabled").exists():
+        model["inputModalities"] = ["text", "audio"]
+    send(id=last["id"], result={"data": [model], "nextCursor": None})
+    frame = sys.stdin.readline()
+    if not frame:
+        sys.exit(0)
+    start = json.loads(frame)
 resume = (main_chat or Path(".git").is_dir() or Path("resume-worker").exists()) and Path("deliveries").exists()
 assert start["method"] == ("thread/resume" if resume else "thread/start")
 if main_chat:
@@ -58,7 +66,21 @@ send(id=start["id"], result={"thread": {"id": "fixture-thread"}})
 turn = request("turn/start")
 inputs = turn["params"]["input"]
 image = {"type": "image", "url": "data:image/png;base64,iVBORw0KGgoA/w=="}
-scenario = "image-check" if inputs == [image] else inputs[0]["text"]
+if inputs[0]["type"] == "localAudio":
+    recording, text = inputs
+    audio_path = Path(recording["path"])
+    assert audio_path.read_bytes() == base64.b64decode("UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAA/w==")
+    scenario, context = text["text"].split("\n\n")
+    prefix = '[Attached file ".._notes.dat" is saved at: '
+    assert context.startswith(prefix) and context.endswith("]")
+    file_path = Path(context[len(prefix):-1])
+    assert file_path.read_bytes() == bytes([0, 255, 1, 2])
+    for path in (audio_path, file_path):
+        assert path.parent == cwd.parent / "attachments"
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+else:
+    scenario = "image-check" if inputs == [image] else inputs[0]["text"]
 if Path("project-chat").exists():
     scenario, context = scenario.split("\n\nProject coordination context supplied by Tot (reference only):\n")
     assert "The project lead coordinates work" in context
@@ -82,7 +104,7 @@ if scenario == "/third":
 if scenario.startswith("Resume the remaining"):
     assert resume and scenario == "Resume the remaining work from the paused run in this checkout. Keep existing changes and the original scope."
     scenario = "resumed"
-assert scenario in {"image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
+assert scenario in {"file-check", "image-check", "pause", "resumed", "after", "finish", "disconnect", "stop", "interrupt", "quick", "delayed", "lost-ack", "git", "second", "third", "fourth"}
 with (cwd / "deliveries").open("a") as log:
     print(scenario, file=log)
 if scenario == "lost-ack":
@@ -162,7 +184,7 @@ if scenario in {"pause", "interrupt", "quick", "delayed"}:
     send(method="turn/completed", params={"threadId": "fixture-thread", "turn": {"id": scenario, "status": "interrupted"}})
 elif scenario == "stop":
     sys.stdin.readline()
-elif scenario in {"image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
+elif scenario in {"file-check", "image-check", "resumed", "after", "finish", "git", "second", "third", "fourth"}:
     if scenario == "second":
         for text, ack in [("steer now", "second"), ("wrong ack", "foreign")]:
             steer = request("turn/steer")

@@ -51,6 +51,7 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
         if req.header("Host") != .Some("127.0.0.1:$port") { return http.Response.status(403) }
+        if req.route_id() != 38 && req.body_bytes().len > 25165824 { return http.Response.status(413) }
         if req.route_id() == 19 {
             return try { recovery(db, req, gateway_key)? } catch { _ => http.Response.status(503) }
         }
@@ -181,7 +182,7 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
                 provide { Host(db, execution, port, executable.clone(), move instance, move gateway_key) } {
-                    let options = http.ServeOptions { config: http.Config { max_body: 25165824 } }
+                    let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
                         http.serve_on(listener, options, |_ms: u64| -> http.TickAction { .Continue })?
                     } else {

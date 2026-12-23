@@ -13,10 +13,22 @@ fn chat_catalog(host: Tx, executable: str, workspace: str, env: str) -> str
     let auth = scalar(host,r#"SELECT CASE WHEN json_type(?1,'$.account')='object' THEN 'authenticated'
         WHEN json_type(?1,'$.account')='null' AND json_type(?1,'$.requiresOpenaiAuth')='false' THEN 'unknown'
         ELSE 'unauthenticated' END"#,std.json.encode(account),"")?
+    let models = if auth == "unauthenticated" { "[]" } else { codex_models(host,mut child,mut wire,deadline)? }
+    first(host,r#"SELECT json_object('environmentId',?1,'checkedAt',?2,'sourceError',NULL,'hostSetupNotice',NULL,
+        'providers',json_array(json_object('instanceId','codex','driver','codex','displayName','Codex',
+        'enabled',json('true'),'installed',json('true'),'version',NULL,'checkedAt',?2,
+        'status',CASE WHEN ?4='unauthenticated' THEN 'error' ELSE 'ready' END,
+        'auth',json_object('status',?4),'slashCommands',json_array(),'skills',json_array(),
+        'supportedRuntimeModes',json_array('approval-required'),'models',json(?3))))"#,
+        [env.clone(),worker_now(host)?,models,auth],"")?
+}
+
+fn codex_models(host: Tx, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> str
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
     let cursor = ""
     let models = "[]"
     let pages = 0u32
-    while auth != "unauthenticated" {
+    loop {
         pages += 1
         if pages > 32 { fail CodexError { reason: "too many catalog pages" } }
         let request = if cursor == "" { "{}" } else { scalar(host,"SELECT json_object('cursor',?)",cursor,"")? }
@@ -26,8 +38,10 @@ fn chat_catalog(host: Tx, executable: str, workspace: str, env: str) -> str
             SELECT value AS item FROM json_each(?1)
             UNION ALL
             SELECT json_object('slug',value->>'model','name',coalesce(value->>'displayName',value->>'model'),
+                'supportsAudioInput',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(model.value,'$.inputModalities') m
+                    WHERE m.value='audio') THEN 'true' ELSE 'false' END),
                 'capabilities',NULL,'isCustom',json('false'),'isDefault',json(CASE WHEN value->>'isDefault'=1 THEN 'true' ELSE 'false' END))
-            FROM json_each(?2,'$.data') WHERE json_type(value,'$.model')='text'
+            FROM json_each(?2,'$.data') model WHERE json_type(value,'$.model')='text'
               AND length(trim(value->>'model'))>0 AND coalesce(value->>'hidden',0)=0
         ) HAVING json_type(?2,'$.data')='array' AND count(*)=count(DISTINCT item->>'slug')
             AND coalesce(json_type(?2,'$.nextCursor'),'null') IN ('null','text')"#,[models,raw],"")?
@@ -35,13 +49,7 @@ fn chat_catalog(host: Tx, executable: str, workspace: str, env: str) -> str
         cursor = attr(page,"nextCursor")
         if cursor == "" { break }
     }
-    first(host,r#"SELECT json_object('environmentId',?1,'checkedAt',?2,'sourceError',NULL,'hostSetupNotice',NULL,
-        'providers',json_array(json_object('instanceId','codex','driver','codex','displayName','Codex',
-        'enabled',json('true'),'installed',json('true'),'version',NULL,'checkedAt',?2,
-        'status',CASE WHEN ?4='unauthenticated' THEN 'error' ELSE 'ready' END,
-        'auth',json_object('status',?4),'slashCommands',json_array(),'skills',json_array(),
-        'supportedRuntimeModes',json_array('approval-required'),'models',json(?3))))"#,
-        [env.clone(),worker_now(host)?,models,auth],"")?
+    models
 }
 
 // A first selection may create a conversation only on an unclaimed host.

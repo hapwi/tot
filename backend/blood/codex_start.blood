@@ -98,7 +98,7 @@ priv fn codex_policy(mode: str) -> str fails { CodexError } {
 }
 
 fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> CodexStarted
-    needs { SQLite, std.sys.Clock, std.sys.Random } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
     let tx = Tx { db }
     let plan = load_codex_start(tx,claim)?
     // Private roots require an exact direct delivery receipt and read-only policy.
@@ -107,6 +107,11 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
         fail CodexError { reason: "Tot gateway required" }
     }
     let policy = codex_policy(plan.mode)?
+    let files = codex_files(tx,plan)?
+    if files.audio != "[]" {
+        let models = codex_models(tx,mut child,mut wire,deadline)?
+        if !model_audio(tx,models,plan.model)? { fail CodexError { reason: "model does not accept audio" } }
+    }
     let request = first(tx,r#"SELECT json_object('cwd',?1,'model',?2,'approvalPolicy',?3->>'approvalPolicy',
         'sandbox',CASE ?3->>'$.sandboxPolicy.type' WHEN 'readOnly' THEN 'read-only'
           WHEN 'workspaceWrite' THEN 'workspace-write' ELSE 'danger-full-access' END,
@@ -130,10 +135,11 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
 
     let turn = first(tx,r#"SELECT json_set(?1,'$.threadId',?2,'$.cwd',?3,'$.model',?4,'$.summary','detailed',
         '$.input',json((SELECT json_group_array(json(item) ORDER BY pos) FROM (
-            SELECT -1 pos,json_object('type','text','text',?5,'text_elements',json_array()) item WHERE ?5!=''
+            SELECT key-101 pos,value item FROM json_each(?8)
+            UNION ALL SELECT -1 pos,json_object('type','text','text',?5,'text_elements',json_array()) item WHERE ?5!=''
             UNION ALL SELECT position,json_object('type','image','url','data:'||(meta->>'mimeType')||';base64,'||data)
-              FROM tot_photos WHERE thread_id=?6 AND message_id=?7))))"#,
-        [policy,native.clone(),plan.cwd.clone(),plan.model.clone(),plan.text.clone(),plan.thread.clone(),plan.message.clone()],"")?
+              FROM tot_photos WHERE thread_id=?6 AND message_id=?7 AND meta->>'type'='image'))))"#,
+        [policy,native.clone(),plan.cwd.clone(),plan.model.clone(),files.prompt,plan.thread.clone(),plan.message.clone(),files.audio],"")?
     if plan.interaction == "plan" {
         turn = first(tx,r#"SELECT json_set(?1,'$.collaborationMode',json_object('mode','plan','settings',
             json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?

@@ -39,9 +39,14 @@ int tot_bind(uintptr_t stmt, int index, const unsigned char *s, size_t n) {
     return sqlite3_bind_text64((sqlite3_stmt *)stmt, index, n ? (const char *)s : "", n, SQLITE_TRANSIENT, SQLITE_UTF8);
 }
 
+int tot_bind_blob(uintptr_t stmt, int index, const unsigned char *s, size_t n) {
+    return sqlite3_bind_blob64((sqlite3_stmt *)stmt, index, s, n, SQLITE_TRANSIENT);
+}
+
 int tot_copy(uintptr_t handle, int column, unsigned char *out, size_t len) {
     sqlite3_stmt *stmt = (sqlite3_stmt *)handle;
-    const unsigned char *s = sqlite3_column_text(stmt, column);
+    const void *s = sqlite3_column_type(stmt, column) == SQLITE_BLOB
+        ? sqlite3_column_blob(stmt, column) : sqlite3_column_text(stmt, column);
     if (!s || (size_t)sqlite3_column_bytes(stmt, column) != len) return SQLITE_ERROR;
     if (len) memcpy(out, s, len);
     return SQLITE_OK;

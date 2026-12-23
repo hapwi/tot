@@ -154,6 +154,9 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
     if model == "" || mode != "approval-required" {
         return denied(409,"Choose a local Codex model with approval required and default options.")
     }
+    if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'model'",model,"")?)? {
+        return denied(409,"Choose a model that accepts audio or remove the recording.")
+    }
     let now = worker_now(tx)?
     let thread = target.clone()
     let active = ""

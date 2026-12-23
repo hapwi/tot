@@ -1,7 +1,7 @@
 namespace tot
 
 // The bytes and the message claim share the execution transaction. Host
-// receipts can be rebuilt after a crash without making an image reusable.
+// receipts can be rebuilt after a crash without making an attachment reusable.
 priv fn image_type(bytes: [u8], mime: str) -> bool {
     if bytes.len < 3 { return false }
     let head = std.enc.hex_str(bytes[0..std.num.min(bytes.len,12)])
@@ -24,9 +24,15 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
         if req.route_id() == 38 {
             let bytes = req.body_bytes()
             let size = bytes.len
-            if size == 0 || size > 10485760 { return denied(413,"Choose an image up to 10 MiB.") }
-            let mime = req.header("Content-Type") ?? ""
-            if !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
+            let mime = req.header("Content-Type") ?? "application/octet-stream"
+            if !upload_mime(mime) { return denied(415,"Invalid attachment type.") }
+            let image = mime.starts_with("image/")
+            if size == 0 || size > 52428800 || (image && size > 10485760) {
+                return denied(413,"Choose an image up to 10 MiB or a file up to 50 MiB.")
+            }
+            if image && !image_type(bytes,mime) { return denied(415,"Choose a PNG, JPEG, GIF or WebP image.") }
+            if mime == "audio/wav" && (size <= 44 || std.enc.hex_str(bytes[0..4]) != "52494646" ||
+                std.enc.hex_str(bytes[8..12]) != "57415645") { return denied(415,"Invalid WAV recording.") }
             let name = ""
             let .Ok(_) = try std.enc.push_percent_decode(mut name,req.header("X-Tot-File-Name") ?? "photo") else {
                 return denied(400,"Invalid file name.")
@@ -37,11 +43,20 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
             }
             if name == "" { name = "photo" }
             let id = std.Uuid.v4()?.text()
-            let meta = first(tx,r#"SELECT json_object('id',?1,'type','image','name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))"#,
-                [id.clone(),reply_excerpt(name,180),mime,"$size"],"")?
+            let meta = first(tx,r#"SELECT json_object('id',?1,'type',?5,'name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))"#,
+                [id.clone(),reply_excerpt(name,180),mime,"$size",if image { "image" } else { "file" }],"")?
             run_sql(tx,"DELETE FROM tot_photos WHERE message_id IS NULL AND uploaded<=unixepoch()-82800",[])?
-            run_sql(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,?,unixepoch(),?,?)",
-                [id,owner,meta.clone(),std.enc.base64_str(bytes,.Standard)])?
+            let insert = prepare(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,?,unixepoch(),?,?)")?
+            defer { let _ = SQLite.finish(insert) }
+            check_db(SQLite.bind(insert,1,std.bytes.of_str(id)))?
+            check_db(SQLite.bind(insert,2,std.bytes.of_str(owner)))?
+            check_db(SQLite.bind(insert,3,std.bytes.of_str(meta)))?
+            if image {
+                check_db(SQLite.bind(insert,4,std.bytes.of_str(std.enc.base64_str(bytes,.Standard))))?
+            } else {
+                check_db(SQLite.bind_blob(insert,4,bytes))?
+            }
+            if next_row(insert)? { fail DbError { code: 19 } }
             let view = scalar(tx,"SELECT json_set(?1,'$.url','/api/photo?id='||(?1->>'id'))",meta,"")?
             return http.Response.json(201,std.json.decode<std.json.Value>(view)?)
         }
@@ -56,11 +71,21 @@ fn photo_request(host: Tx, execution: u64, req: http.Request) -> http.Response
             return http.Response.json(200,Done { ok: true })
         }
         let id = query_arg(req,"id","")
-        let stmt = statement(tx,r#"SELECT meta->>'mimeType',data FROM tot_photos WHERE id=? AND
+        let stmt = statement(tx,r#"SELECT meta->>'mimeType',data,typeof(data),meta->>'name' FROM tot_photos WHERE id=? AND
             (message_id IS NOT NULL OR (owner=? AND uploaded>unixepoch()-82800))"#,[id,owner])?
         defer { let _ = SQLite.finish(stmt) }
         if !next_row(stmt)? { return http.Response.status(404) }
+        if req.header("X-Tot-Document-Preview") == .Some("1") { return denied(404,"Preview unavailable.") }
         let mime = column(stmt,0)?
+        if column(stmt,2)? == "blob" {
+            if !upload_mime(mime) || mime.starts_with("image/") { fail DbError { code: 11 } }
+            let filename = provider_component(column(stmt,3)?)
+            let file = file_bytes(stmt,1)?
+            return http.Response.bytes(200,move file).with_content_type(mime)
+                .with_header("Content-Disposition","attachment; filename*=UTF-8''$filename")
+                .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+                .with_header("X-Content-Type-Options","nosniff")
+        }
         let .Ok(bytes) = try std.enc.base64_decode_vec(std.bytes.of_str(column(stmt,1)?),.Standard) else { fail DbError { code: 11 } }
         if !image_type(bytes.view_of(),mime) { fail DbError { code: 11 } }
         http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
@@ -79,7 +104,9 @@ fn pending_photos(tx: Tx, ids: str, session: str, device: str) -> str needs { SQ
     first(tx,r#"SELECT json_group_array(json(p.meta) ORDER BY i.key) FROM json_each(?1) i JOIN tot_photos p ON i.value=p.id
         WHERE p.message_id IS NULL AND p.uploaded>unixepoch()-82800
         AND p.owner=json_array(?2->>'id',?2->>'epoch',?2->>'environmentId',?3)
-        HAVING count(*)=json_array_length(?1) AND sum(p.meta->>'sizeBytes')<=83886080"#,[ids.clone(),session.clone(),device.clone()],"")?
+        HAVING count(*)=json_array_length(?1) AND sum(CASE WHEN p.meta->>'type'='image' THEN p.meta->>'sizeBytes' ELSE 0 END)<=83886080
+          AND sum(CASE WHEN p.meta->>'mimeType'='audio/wav' AND p.meta->>'name' GLOB '*.wav'
+            THEN p.meta->>'sizeBytes' ELSE 0 END)<=52428800"#,[ids.clone(),session.clone(),device.clone()],"")?
 }
 
 fn claim_photos(tx: Tx, ids: str, thread: str, message: str) needs { SQLite } fails { DbError } {
@@ -87,4 +114,24 @@ fn claim_photos(tx: Tx, ids: str, thread: str, message: str) needs { SQLite } fa
     run_sql(tx,r#"UPDATE tot_photos SET thread_id=?2,message_id=?3,position=i.key FROM json_each(?1) i
         WHERE tot_photos.id=i.value AND message_id IS NULL"#,[ids.clone(),thread.clone(),message.clone()])?
     if scalar(tx,"SELECT changes()=json_array_length(?)",ids,"")? != "1" { fail DbError { code: 19 } }
+}
+
+priv fn upload_mime(mime: str) -> bool {
+    if mime.len < 3 || mime.len > 127 || mime.starts_with("/") || mime.ends_with("/") { return false }
+    let slash = false
+    for c in std.bytes.of_str(mime) {
+        if c == '/' && !slash { slash = true; continue }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '.' || c == '+' || c == '-' || c == '_' { continue }
+        return false
+    }
+    slash
+}
+
+fn file_bytes(stmt: u64, index: i32) -> Vec<u8> needs { SQLite } fails { DbError } {
+    let size = SQLite.size(stmt,index)
+    if size <= 0 || size > 52428800 { fail DbError { code: 11 } }
+    let bytes = Vec.filled<u8>(size.to_u64(),0u8)
+    check_db(SQLite.copy(stmt,index,mut bytes))?
+    bytes
 }
