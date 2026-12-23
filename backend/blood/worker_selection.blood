@@ -25,10 +25,10 @@ priv fn matches_slug(text: str, label: str) -> bool {
     !(b>=97 && b<=122 || b>=48 && b<=57 || b==95)
 }
 
-priv fn requested_worker(host: Tx, request: str) -> str needs { SQLite } fails { DbError } {
+priv fn worker_request_text(request: str) -> str fails { DbError } {
     if request.trim()=="" { return "" }
     let lower = std.text.lower(request)
-    let .Ok(rejected) = try regex.Matcher.compile(r#"\b(?:don['’]?t|do not|never)\s+(?:use|ask|keep)\s+[\w.-]+"#,.{}) else { fail DbError { code: 20 } }
+    let .Ok(rejected) = try regex.Matcher.compile(r#"\b(?:don['’]?t|do\s+not|never|not|avoid)\s+(?:(?:use|using|ask|asking|keep|have|get|let|try|switch(?:ing)?\s+to|with|via)\s+)?(?:the\s+)?[\w.-]+"#,.{}) else { fail DbError { code: 20 } }
     let spans = regex.find_all(rejected,lower)
     let text = ""
     let start = 0u64
@@ -39,10 +39,33 @@ priv fn requested_worker(host: Tx, request: str) -> str needs { SQLite } fails {
         start = span.hi
     }
     text.push(lower[start..lower.len()])
+    text
+}
+
+// Only Codex has a native execution adapter. Reject a request to dispatch
+// another provider before applying any tool-supplied or saved default.
+// A location ("in Cursor") or mention of a provider API is not a dispatch.
+priv fn unavailable_worker(text: str, codex: bool) -> bool fails { DbError } {
+    let names = r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|grok|xai|cursor|opencode|antigravity|gemini|muse|pi\s+agent)"#
+    let action = r#"\b(?:ask|use|using|switch\s+to|via|have|get|let|try|keep|with|run\s+(?:it|this)\s+(?:on|in|with))\s+(?:the\s+)?"#
+    let .Ok(dispatch) = try regex.Matcher.compile("$action$names\\b",.{}) else { fail DbError { code: 20 } }
+    let .Ok(reference) = try regex.Matcher.compile(r#"^(?:\.md\b|['’]s\b|\s+(?:as\s+(?:a\s+)?(?:reference|example)|api|sdk|cli|docs|documentation|integration|plugin|extension|settings|output|response|transcript|example|reference|style|icon|logo|pagination|position|pointer|animation|theme)\b)"#,.{}) else { fail DbError { code: 20 } }
+    let spans = regex.find_all(dispatch,text)
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        let before = text[0..span.lo]
+        if before.ends_with("how to ") || before.ends_with("instead of ") || before.ends_with("rather than ") { continue }
+        if text[span.lo..span.hi].starts_with("with ") && (codex || before.ends_with("compare ")) { continue }
+        if !regex.is_match(reference,text[span.hi..text.len()]) { return true }
+    }
+    if codex { return false }
+    let .Ok(subject) = try regex.Matcher.compile("\\bwhy did you stop\\s+(?:opus|sonnet|haiku)\\b|\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+    regex.is_match(subject,text)
+}
+
+priv fn requested_worker(host: Tx, text: str, asked: bool) -> str needs { SQLite } fails { DbError } {
     let .Ok(verb) = try regex.Matcher.compile(r#"\b(?:use|using|switch to|with)\s+"#,.{}) else { fail DbError { code: 20 } }
-    let .Ok(provider) = try regex.Matcher.compile(r#"\b(?:ask|as|use|using|with|via|have|get|let|try|switch to|in|on|by)\s+(?:the\s+)?(?:codex|openai|chatgpt)\b|\b(?:codex|openai|chatgpt)\s+(?:to|should|can|could|for)\b"#,.{}) else { fail DbError { code: 20 } }
     let verbs = regex.find_all(verb,text)
-    let asked = regex.is_match(provider,text)
     if verbs.len()==0 && !asked { return "" }
     let rows = statement(host,r#"SELECT value->>'slug',coalesce(value->>'name',''),coalesce(value->>'isDefault',0)
         FROM json_each(?1,'$.providers[0].models') WHERE ?1->>'$.providers[0].enabled'=1
@@ -112,13 +135,17 @@ priv fn memory_model(host: Tx, value: str) -> str needs { SQLite } fails { DbErr
 }
 
 fn worker_selection(host: Tx, env: str, project: str, target: str, request: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let text = worker_request_text(request)?
+    let .Ok(provider) = try regex.Matcher.compile(r#"\b(?:ask|as|use|using|with|via|have|get|let|try|switch to|in|on|by)\s+(?:the\s+)?(?:codex|openai|chatgpt)\b|\b(?:codex|openai|chatgpt)\s+(?:to|should|can|could|for)\b"#,.{}) else { fail DbError { code: 20 } }
+    let asked = regex.is_match(provider,text)
+    if text!="" && unavailable_worker(text,asked)? { return "" }
     let selection = ""
     if target != "" {
         selection = scalar(host,r#"SELECT json_remove(json_set(?1,'$.providerId','codex','$.modelId',?1->>'model'),'$.model','$.providerInstanceId')
             WHERE json_type(?1,'$.model')='text' AND coalesce(?1->>'providerInstanceId','codex')='codex'
             AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,target,"")?
     } else {
-        let requested = requested_worker(host,request)?
+        let requested = requested_worker(host,text,asked)?
         if requested!="" { return codex_run_model(host,env,requested)? }
         let fact = scalar(host,r#"SELECT json_object('scope',scope,'value',value) FROM memory_facts
             WHERE scope IN (?1,'__workspace__') AND category='preference' AND status='current'

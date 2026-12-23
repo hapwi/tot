@@ -25,6 +25,25 @@ test "worker model request overrides saved defaults and retains compatible inher
             assert worker_selection(host,"env","p","",request)?.contains("base")
         }
         assert worker_selection(host,"env","p",r#"{"model":"base"}"#,"use 6.2 sol")?.contains("base")
+        // A tool-supplied target cannot substitute Codex for a named provider.
+        for request in ["ask Claude to fix the UI","use Claude Code","as claude to fix the ui please",
+            "have Grok try this","keep Sonnet working","use claude-opus-4","why did you stop Opus",
+            "ask Cursor to do it","run this with Gemini","switch to OpenCode","use Pi Agent",
+            "try antigravity","via Anthropic","ask xAI","let Muse handle this","Claude should fix it",
+            "don’t ask Codex, ask Claude instead"] {
+            assert worker_selection(host,"env","p","",request)?==""
+            assert worker_selection(host,"env","p",r#"{"providerInstanceId":"codex","model":"base"}"#,request)?==""
+        }
+        for request in ["fix the UI in Cursor","compare with Claude","use cursor pagination","keep the cursor position",
+            "the Claude API returns 500","explain how to use Claude","use CLAUDE.md as context","never ask the Claude agent",
+            "don't use Claude","do not switch to Grok","avoid using Haiku"] {
+            assert worker_selection(host,"env","p","",request)?.contains("base")
+        }
+        for request in ["Don’t ask Claude, ask Codex instead","ask Codex to compare with Claude",
+            "use Codex to review the Claude API","ask Codex to use Claude’s output as a reference",
+            "use Codex rather than using Claude","do not use Sonnet, use GPT-6.2-Sol"] {
+            assert worker_selection(host,"env","p","",request)?.contains("gpt-6.2-sol")
+        }
         save_setting(host,"chat-selection",r#"{"providerId":"codex","modelId":"base","options":{"reasoningEffort":"low"}}"#)?
         run_sql(host,"INSERT INTO memory_facts(scope,key,category,value,source,created_at,updated_at) VALUES(?,'project-work.model','preference','Use Solar','fixture','now','now')",["p"])?
         assert worker_selection(host,"env","p","","")?.contains("low")
