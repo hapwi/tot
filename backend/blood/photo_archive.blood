@@ -79,6 +79,7 @@ fn import_photos(db: u64) -> u8 needs { SQLite, std.sys.Fs, std.sys.Stdio }
     fails { DbError, std.json.Bad, std.sys.IoError, std.Malformed } {
     if std.sys.Fs.lstat("photos")?.kind != .Dir { fail DbError { code: 14 } }
     let result = transaction(db,true,|mut tx: Tx| -> ArchiveResult {
+        check_host_reader(tx)?
         init_photo_archive(tx.db)?
         let added = 0u64
         let retained = 0u64

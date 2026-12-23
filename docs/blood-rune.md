@@ -432,13 +432,17 @@ The importer checks both sides of the message claim and reads only canonical UUI
 
 The offline comparison uses the TypeScript upload function and Store backup, exercises recovery of a missing file and forces an insert failure after one row. It checks rollback, retry, a stale claim and a symlink. The restored external session produced zero provider effects and zero new runs. Unsent drafts, project and group history, assistant-generated media and provider session handoff still need their own migration paths.
 
-### Execution store upgrades
+### Host and V2 store upgrades
 
-Before this change, opening the legacy TypeScript version 54 fixture failed on the missing `application_event_version` column. The compiled Blood host now brings that fixture’s migration ledger to 72. The TypeScript manifest checker accepted the result. The check preserved the environment, project, event and receipt identities and a legacy turn. It did not run the full TypeScript server against the upgraded store.
+The Blood host now records its own schema and minimum reader versions, initially 1 and 1. In a disposable startup check, an unversioned host kept its external environment, thread and run references and gained empty knowledge details. Restarting with schema 3 and minimum reader 1 preserved the added column and version. Raising the minimum reader to 2 stopped startup before pending wakes moved.
 
-Run `blood test --release execution_migrations_tests.blood` from `backend/blood`. Four disposable tests exercise legacy upgrades, preview reconciliation, transactional rollback and compatibility with future versions. The job table test retained row ID 73 across the cancellation constraint upgrade. It refused a custom trigger and an extra data column before replacing the table. Pending jobs use row order to break ties.
+Previously the migration could convert a pre-V2 TypeScript ledger at 54 to 72. Blood now refuses pre-V2 execution stores before initializing host data. Fresh stores, native Blood V2 stores and TypeScript ledgers with OrchestrationV2 at 55 or its preview positions 53 and 54 remain supported. Shared event and receipt tables are retained. There is no automatic installed cutover.
 
-The migration runs inside the execution database only. TypeScript ledgers below 52 are refused. The desktop still refuses automatic cutover of legacy installations. Full rollback through the legacy runtime and upgrades of installed host data remain unverified.
+Run `blood test --release host_store_tests.blood execution_migrations_tests.blood` from `backend/blood` for disposable upgrade, refusal and rollback checks. Installed data and rollback through the TypeScript runtime remain unverified.
+
+### SQLite engine compatibility
+
+Blood owns the store logic and uses the SQLite library through `sqlite.c`. We built the [pure Blood bsqlite CLI](https://github.com/anomalyco/blood/tree/b834134105379987514955195bc19143b2fcd19a/pkg/bsqlite) and compared reads on SQLite backups from the stopped disposable host. Both engines returned the same V2 environment ID. SQLite read the seeded knowledge text, while bsqlite reported an unsupported feature. On fresh in-memory databases bsqlite evaluated `SELECT 1+2` but rejected all three probes for wake key matching (`GLOB`), channel traversal (`WITH RECURSIVE`) and memory search (`CREATE VIRTUAL TABLE ... USING fts5`). A successful V2 read does not establish write or recovery compatibility.
 
 ## Remaining migration
 

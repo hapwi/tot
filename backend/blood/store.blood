@@ -34,10 +34,23 @@ fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails 
     out
 }
 
+// The host and V2 execution store have independent reader versions.
+// Unversioned Tot host stores are upgraded in place inside initialize.
+fn check_host_reader(tx: Tx) needs { SQLite } fails { DbError } {
+    if first(tx,"SELECT 1 FROM sqlite_schema WHERE name='tot_host_schema'",[],"")?=="" { return }
+    if first(tx,r#"SELECT 1 FROM tot_host_schema WHERE singleton=1
+        AND typeof(schema_version)='integer' AND typeof(min_reader_version)='integer'
+        AND schema_version>=min_reader_version AND min_reader_version=1
+        AND (SELECT count(*) FROM tot_host_schema)=1"#,[],"")?=="" { fail DbError { code: 26 } }
+}
+
 fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
-    check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON"))?
+    check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000"))?
+    check_host_reader(Tx { db })?
+    check_db(SQLite.exec(db, c"PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON"))?
     check_db(SQLite.exec(db, c"CREATE TEMP TABLE invitations(hash TEXT PRIMARY KEY, expires INTEGER, grant_json TEXT NOT NULL)"))?
     transaction(db, true, |mut tx: Tx| -> () {
+        check_host_reader(tx)?
         provide { std.mem.Arena } {
             check_db(SQLite.exec(tx.db, std.ffi.CStr.from_str(SCHEMA)?))?
         }
@@ -45,6 +58,10 @@ fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
         if first(tx, "SELECT name FROM pragma_table_info('knowledge') WHERE name='details'", [], "")? == "" {
             check_db(SQLite.exec(tx.db, c"ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"))?
         }
+        run_sql(tx,r#"CREATE TABLE IF NOT EXISTS tot_host_schema (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            schema_version INTEGER NOT NULL, min_reader_version INTEGER NOT NULL)"#,[])?
+        run_sql(tx,"INSERT INTO tot_host_schema(singleton,schema_version,min_reader_version) SELECT 1,1,1 WHERE NOT EXISTS (SELECT 1 FROM tot_host_schema)",[])?
         check_db(SQLite.exec(tx.db, c"INSERT OR IGNORE INTO worker_wakes(key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*'; DELETE FROM settings WHERE key GLOB 'worker-wake:*'"))?
     })?
 }

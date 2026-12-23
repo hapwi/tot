@@ -33,98 +33,24 @@ priv fn seed_ts_ledger(tx: Tx, through: i64) needs { SQLite } fails { DbError } 
     }
 }
 
-priv fn seed_pre_v2_tables(tx: Tx) needs { SQLite } fails { DbError } {
-    run_sql(tx, r#"CREATE TABLE orchestration_events (
-        sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
-        aggregate_kind TEXT NOT NULL, stream_id TEXT NOT NULL, stream_version INTEGER NOT NULL,
-        event_type TEXT NOT NULL, occurred_at TEXT NOT NULL, command_id TEXT,
-        causation_event_id TEXT, correlation_id TEXT, actor_kind TEXT NOT NULL,
-        payload_json TEXT NOT NULL, metadata_json TEXT NOT NULL
-    )"#, [])?
-    run_sql(tx, r#"CREATE TABLE orchestration_command_receipts (
-        command_id TEXT PRIMARY KEY, aggregate_kind TEXT NOT NULL, aggregate_id TEXT NOT NULL,
-        accepted_at TEXT NOT NULL, result_sequence INTEGER NOT NULL, status TEXT NOT NULL, error TEXT
-    )"#, [])?
-    run_sql(tx, r#"CREATE TABLE projection_projects (
-        project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL,
-        default_model TEXT, scripts_json TEXT NOT NULL,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
-    )"#, [])?
-    run_sql(tx, r#"CREATE TABLE projection_threads (
-        thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
-        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
-    )"#, [])?
-    run_sql(tx, "CREATE TABLE projection_turns (row_id INTEGER PRIMARY KEY, thread_id TEXT NOT NULL)", [])?
-    run_sql(tx, "CREATE TABLE projection_state (projector TEXT PRIMARY KEY, last_applied_sequence INTEGER NOT NULL, updated_at TEXT NOT NULL)", [])?
-}
-
-test "execution migration upgrades legacy pre-V2 store non-destructively and replays projects" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
-        std.r#test.with_temp_dir("mig-pre-v2", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
-            let db = SQLite.open(path)
+test "execution migration refuses pre-V2 stores without changing their data or ledger" {
+    provide { SQLite } {
+        for version in [0i64,52i64,53i64,54i64] {
+            let db = SQLite.open(c":memory:")
             assert db != 0
+            defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
-            seed_ts_ledger(tx, 54)?
-            seed_pre_v2_tables(tx)?
-            run_sql(tx, "CREATE TABLE tot_environment (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)", [])?
-            run_sql(tx, "INSERT INTO tot_environment VALUES (1, 'env-exact-identity')", [])?
-            run_sql(tx, r#"INSERT INTO orchestration_events (
-                event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
-                command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json
-            ) VALUES (
-                'ev-v1-proj', 'project', 'proj:alpha', 0, 'project.created', '2026-06-01T00:00:00.000Z',
-                'cmd-v1-proj', NULL, 'cmd-v1-proj', 'client',
-                '{"projectId":"proj:alpha","title":"Alpha","workspaceRoot":"/work/alpha","defaultModel":"claude-sonnet-4","scripts":[],"createdAt":"2026-06-01T00:00:00.000Z","updatedAt":"2026-06-01T00:00:00.000Z"}',
-                '{}'
-            )"#, [])?
-            run_sql(tx, r#"INSERT INTO orchestration_command_receipts
-                (command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error)
-                VALUES ('cmd-v1-proj', 'project', 'proj:alpha', '2026-06-01T00:00:00.000Z', 1, 'accepted', NULL)"#, [])?
-            run_sql(tx, r#"INSERT INTO projection_projects
-                (project_id, title, workspace_root, default_model, scripts_json, created_at, updated_at, deleted_at)
-                VALUES ('proj:alpha', 'Alpha', '/work/alpha', 'claude-sonnet-4', '[{"id":"test","name":"Test","command":"echo ok"}]',
-                        '2026-06-01T00:00:00.000Z', '2026-06-02T00:00:00.000Z', NULL)"#, [])?
-            run_sql(tx, r#"INSERT INTO projection_projects
-                (project_id, title, workspace_root, default_model, scripts_json, created_at, updated_at, deleted_at)
-                VALUES ('proj:gone', 'Gone', '/work/gone', NULL, '[]',
-                        '2026-06-01T00:00:00.000Z', '2026-06-03T00:00:00.000Z', '2026-06-03T00:00:00.000Z')"#, [])?
-            run_sql(tx, "INSERT INTO projection_turns VALUES (1, 'v1-thread')", [])?
-            run_sql(tx, "INSERT INTO projection_state VALUES ('legacy', 1, '2026-06-01T00:00:00.000Z')", [])?
-
-            init_execution(db)?
-            // Idempotent repeat open on disk.
-            assert SQLite.close(db) == 0
-            let reopened = SQLite.open(path)
-            assert reopened != 0
-            defer { let _ = SQLite.close(reopened) }
-            init_execution(reopened)?
-            let rtx = Tx { db: reopened }
-
-            // Exact identities preserved.
-            assert first(rtx, "SELECT id FROM tot_environment", [], "")? == "env-exact-identity"
-            assert first(rtx, "SELECT application_event_version FROM orchestration_events WHERE event_id='ev-v1-proj'", [], "")? == "1"
-            assert first(rtx, "SELECT command_type FROM orchestration_command_receipts WHERE command_id='cmd-v1-proj'", [], "")? == "legacy"
-            assert first(rtx, "SELECT default_model FROM projection_projects WHERE project_id='proj:alpha'", [], "")? == "claude-sonnet-4"
-            assert first(rtx, "SELECT default_model_selection_json->>'provider' || ':' || (default_model_selection_json->>'model') FROM projection_projects WHERE project_id='proj:alpha'", [], "")? == "claudeAgent:claude-sonnet-4"
-
-            // Non-destructive: legacy V1 tables retained for safe rollback.
-            assert first(rtx, "SELECT count(*) FROM projection_turns", [], "")? == "1"
-            assert first(rtx, "SELECT projector FROM projection_state", [], "")? == "legacy"
-
-            // TS ledger upgraded contiguously through 72 without duplicates.
-            assert first(rtx, "SELECT count(*) || ':' || max(migration_id) FROM effect_sql_migrations", [], "")? == "72:72"
-            assert first(rtx, "SELECT name FROM effect_sql_migrations WHERE migration_id=55", [], "")? == "OrchestrationV2"
-            assert first(rtx, "SELECT name FROM effect_sql_migrations WHERE migration_id=72", [], "")? == "MessageSearch"
-            assert first(rtx, "SELECT schema_version || ':' || min_reader_version FROM tot_execution_schema WHERE singleton=1", [], "")? == "1:1"
-
-            // Project baseline events allow exact full replay (including V1 + baseline project.created).
-            assert first(rtx, "SELECT count(*) FROM orchestration_events WHERE event_id='migration:39:project:proj:alpha:baseline'", [], "")? == "1"
-            assert first(rtx, "SELECT count(*) FROM orchestration_events WHERE event_id='migration:39:project:proj:gone:deleted'", [], "")? == "1"
-            rebuild_projects(reopened)?
-            assert first(rtx, "SELECT title || '|' || workspace_root || '|' || (default_model_selection_json->>'model') FROM projection_projects WHERE project_id='proj:alpha' AND deleted_at IS NULL", [], "")? == "Alpha|/work/alpha|claude-sonnet-4"
-            assert first(rtx, "SELECT deleted_at FROM projection_projects WHERE project_id='proj:gone'", [], "")? == "2026-06-03T00:00:00.000Z"
-        })?
+            if version>0 { seed_ts_ledger(tx,version)? }
+            run_sql(tx,"CREATE TABLE projection_threads(thread_id TEXT PRIMARY KEY)",[])?
+            run_sql(tx,"INSERT INTO projection_threads VALUES('keep')",[])?
+            let schema = first(tx,"SELECT schema_version FROM pragma_schema_version",[],"")?
+            assert init_error_code(db)==26
+            assert first(tx,"SELECT schema_version FROM pragma_schema_version",[],"")?==schema
+            assert first(tx,"SELECT thread_id FROM projection_threads",[],"")?=="keep"
+            if version>0 {
+                assert first(tx,"SELECT max(migration_id) FROM effect_sql_migrations",[],"")?=="$version"
+            }
+        }
     }
 }
 
@@ -134,7 +60,6 @@ test "execution migration upgrades pre-foundation V2 tables, legacy V2 log, outb
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
-        seed_pre_v2_tables(tx)?
         // Legacy pre-Foundation V2 schema: no provider_instance_id/driver, no 'cancelled' outbox status,
         // separate orchestration_v2_events & orchestration_v2_command_receipts, no turn_item_positions.
         run_sql(tx, r#"CREATE TABLE orchestration_v2_events (
@@ -284,7 +209,7 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         seed_ts_ledger(tx, 52)?
-        seed_pre_v2_tables(tx)?
+        run_sql(tx,"CREATE TABLE projection_threads(thread_id TEXT PRIMARY KEY)",[])?
         run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, created_at, name) VALUES (53, '2026-09-15 00:00:00', 'OrchestrationV2')", [])?
         run_sql(tx, r#"CREATE TABLE orchestration_v2_legacy_imports (
             thread_id TEXT PRIMARY KEY, source_updated_at TEXT NOT NULL, shell_imported_at TEXT NOT NULL,
@@ -315,7 +240,6 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         defer { let _ = SQLite.close(db54) }
         let tx54 = Tx { db: db54 }
         seed_ts_ledger(tx54, 53)?
-        seed_pre_v2_tables(tx54)?
         run_sql(tx54, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (54, 'OrchestrationV2'), (55, 'RemoveRedundantProjectionIndexes')", [])?
         init_execution(db54)?
         assert first(tx54, "SELECT count(*) || ':' || max(migration_id) FROM effect_sql_migrations", [], "")? == "72:72"
@@ -362,17 +286,6 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         assert init_error_code(ancient) == 26
         assert first(atx, "SELECT max(migration_id) FROM effect_sql_migrations", [], "")? == "49"
 
-        // 7. Site-local pre-V2 migration name at 54 is tolerated and upgrades cleanly.
-        let local = SQLite.open(c":memory:")
-        assert local != 0
-        defer { let _ = SQLite.close(local) }
-        let ltx = Tx { db: local }
-        seed_ts_ledger(ltx, 54)?
-        seed_pre_v2_tables(ltx)?
-        run_sql(ltx, "UPDATE effect_sql_migrations SET name='SiteLocalMigration' WHERE migration_id=54", [])?
-        init_execution(local)?
-        assert first(ltx, "SELECT name FROM effect_sql_migrations WHERE migration_id=54", [], "")? == "SiteLocalMigration"
-        assert first(ltx, "SELECT max(migration_id) FROM effect_sql_migrations", [], "")? == "72"
     }
 }
 
@@ -383,10 +296,9 @@ test "execution migration handles additive rollback safely and refuses breaking 
             let db = SQLite.open(path)
             assert db != 0
             let tx = Tx { db }
-            // Upgrade a TS-54 database through 72, then simulate a newer additive TS migration 73
+            // Upgrade a V2 TS-55 database through 72, then simulate a newer additive TS migration 73
             // plus a newer additive Blood schema v3 (min_reader=1).
-            seed_ts_ledger(tx, 54)?
-            seed_pre_v2_tables(tx)?
+            seed_ts_ledger(tx, 55)?
             init_execution(db)?
             assert first(tx, "SELECT max(migration_id) FROM effect_sql_migrations", [], "")? == "72"
             run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (73, 'NewerAdditiveV2Migration')", [])?

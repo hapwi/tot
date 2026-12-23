@@ -401,6 +401,7 @@ pub fn main() -> u8 {
                     std.sys.Stdio.eprintln("The installed Tot host identity changed.")
                     return 1u8
                 }
+                require_v2_store(Tx { db: execution })?
                 initialize(db)?
                 init_execution(execution)?
                 transaction(execution,true,|mut tx: Tx| -> () { terminal_init(tx)? })?
