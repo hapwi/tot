@@ -91,7 +91,7 @@ fn project_rejection(tx: Tx, cmd: std.json.Value) -> Option<str> needs { SQLite 
     .None
 }
 
-fn dispatch_project(db: u64, cmd: std.json.Value, event_id: str, now: str) -> Receipt
+fn dispatch_project_tx(tx: Tx, cmd: std.json.Value, event_id: str, now: str) -> Receipt
     needs { SQLite } fails { DbError, std.json.Bad } {
     let id = attr(cmd,"projectId")
     let key = attr(cmd,"commandId")
@@ -99,50 +99,55 @@ fn dispatch_project(db: u64, cmd: std.json.Value, event_id: str, now: str) -> Re
     if key == "" || id == "" || (op != "project.create" && op != "project.meta.update" && op != "project.delete") {
         fail DbError { code: 20 }
     }
-    transaction(db, true, |mut tx: Tx| -> Receipt {
-        if read_receipt(tx,key)? is .Some(old) {
-            if old.target != id || old.kind != "project" || old.command_type != op { fail DbError { code: 19 } }
-            return old
-        }
-        let rejection = project_rejection(tx,cmd)?
-        let sequence = 0i64
-        if rejection.is_none() {
-            let payload = std.json.object()
-            payload.push("projectId", .Str(id.clone()))
-            let name = "project.meta-updated"
-            if op == "project.delete" {
-                name = "project.deleted"
-                payload.push("deletedAt", .Str(now.clone()))
+    if read_receipt(tx,key)? is .Some(old) {
+        if old.target != id || old.kind != "project" || old.command_type != op { fail DbError { code: 19 } }
+        return old
+    }
+    let rejection = project_rejection(tx,cmd)?
+    let sequence = 0i64
+    if rejection.is_none() {
+        let payload = std.json.object()
+        payload.push("projectId", .Str(id.clone()))
+        let name = "project.meta-updated"
+        if op == "project.delete" {
+            name = "project.deleted"
+            payload.push("deletedAt", .Str(now.clone()))
+        } else {
+            payload.push("updatedAt", .Str(now.clone()))
+            if op == "project.create" {
+                name = "project.created"
+                payload.push("createdAt", .Str(now.clone()))
+                payload.push("title", .Str(attr(cmd,"title")))
+                payload.push("workspaceRoot", .Str(attr(cmd,"workspaceRoot")))
+                payload.push("defaultModelSelection", .Null)
+                payload.push("faviconPath", .Null)
+                payload.push("projectIcon", .Null)
+                payload.push("scripts", cmd.get("scripts") ?? std.json.decode<std.json.Value>("[]")?)
             } else {
-                payload.push("updatedAt", .Str(now.clone()))
-                if op == "project.create" {
-                    name = "project.created"
-                    payload.push("createdAt", .Str(now.clone()))
-                    payload.push("title", .Str(attr(cmd,"title")))
-                    payload.push("workspaceRoot", .Str(attr(cmd,"workspaceRoot")))
-                    payload.push("defaultModelSelection", .Null)
-                    payload.push("faviconPath", .Null)
-                    payload.push("projectIcon", .Null)
-                    payload.push("scripts", cmd.get("scripts") ?? std.json.decode<std.json.Value>("[]")?)
-                } else {
-                    for field in ["title","workspaceRoot","defaultModelSelection","defaultThreadEnvMode","autoPull","faviconPath","projectIcon","scripts"] {
-                        if (try cmd.get(field)) is .Ok(value) { payload.push(field, value) }
-                    }
+                for field in ["title","workspaceRoot","defaultModelSelection","defaultThreadEnvMode","autoPull","faviconPath","projectIcon","scripts"] {
+                    if (try cmd.get(field)) is .Ok(value) { payload.push(field, value) }
                 }
             }
-            let actor = if key.starts_with("server:") { "server" } else if key.starts_with("provider:") { "provider" } else { "client" }
-            let event = Event { id: event_id.clone(), kind: "project", stream: id.clone(), event_type: name,
-                occurred: now.clone(), actor, command: .Some(key.clone()), correlation: .Some(key.clone()),
-                payload: std.json.ObjectBuilder.finish(move payload), metadata: std.json.decode<std.json.Value>("{}")? }
-            sequence = append_event(tx,event)?
-            apply_project(tx,event)?
-        } else {
-            let latest = first(tx, "SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2)", [], "")?
-            sequence = try { std.text.parse_i64(latest)? } catch { _ => fail DbError { code: 20 } }
         }
-        let receipt = Receipt { command: key.clone(), kind: "project", target: id.clone(), command_type: op.clone(),
-            accepted: now.clone(), sequence, status: if rejection.is_none() { "accepted" } else { "rejected" }, error: rejection }
-        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
-        receipt
+        let actor = if key.starts_with("server:") { "server" } else if key.starts_with("provider:") { "provider" } else { "client" }
+        let event = Event { id: event_id.clone(), kind: "project", stream: id.clone(), event_type: name,
+            occurred: now.clone(), actor, command: .Some(key.clone()), correlation: .Some(key.clone()),
+            payload: std.json.ObjectBuilder.finish(move payload), metadata: std.json.decode<std.json.Value>("{}")? }
+        sequence = append_event(tx,event)?
+        apply_project(tx,event)?
+    } else {
+        let latest = first(tx, "SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2)", [], "")?
+        sequence = try { std.text.parse_i64(latest)? } catch { _ => fail DbError { code: 20 } }
+    }
+    let receipt = Receipt { command: key.clone(), kind: "project", target: id.clone(), command_type: op.clone(),
+        accepted: now.clone(), sequence, status: if rejection.is_none() { "accepted" } else { "rejected" }, error: rejection }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    receipt
+}
+
+fn dispatch_project(db: u64, cmd: std.json.Value, event_id: str, now: str) -> Receipt
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, true, |mut tx: Tx| -> Receipt {
+        dispatch_project_tx(tx, cmd, event_id, now)?
     })?
 }

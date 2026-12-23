@@ -87,6 +87,12 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
         b.add(.Post, "/api/agent/native-control", 28u32)?
         b.add(.Post, "/api/agent/stop", 29u32)?
         b.add(.Get, "/api/agent/stop", 30u32)?
+        b.add(.Post, "/api/projects/preferences", 100u32)?
+        b.add(.Post, "/api/projects/delete", 101u32)?
+        b.add(.Post, "/api/projects/group", 102u32)?
+        b.add(.Get, "/api/project-icon", 103u32)?
+        b.add(.Post, "/api/projects/import/disconnect", 104u32)?
+        b.add(.Get, "/api/workbench/brief", 105u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -106,6 +112,46 @@ layer Host(db: u64, execution: u64, port: u16, move executable: str, move instan
                 if req.header("Origin") is .Some(origin) && origin!=endpoint { return http.Response.status(403) }
                 let paired = remote && browser_session(Tx { db },req,endpoint,instance,now)?!=""
                 return http.Response.json(200,Access { requires_pairing: remote,paired }).with_header("Cache-Control","private, no-store")
+            }
+            if req.route_id()==100 || req.route_id()==101 {
+                let write = req.route_id()==101 || (try { std.json.Doc.parse_bytes(req.body_bytes())?.root().get("change").is_some() } catch { std.json.Bad { .. } => false })
+                let result = transaction(db,write,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    transaction(execution,write,|mut tx: Tx| -> http.Response {
+                        if req.route_id()==101 { return delete_project(host,tx,req)? }
+                        project_preferences(host,tx,req)?
+                    })?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==102 {
+                let result = group_projects_http(db,execution,req,endpoint,instance,now)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==103 {
+                return transaction(db,false,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) {
+                        return rejected.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+                    }
+                    transaction(execution,false,|mut tx: Tx| -> http.Response {
+                        project_icon_http(host,tx,req,instance)?
+                    })?
+                })?
+            }
+            if req.route_id()==104 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    disconnect_project_import(host,now)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==105 {
+                let result = transaction(db,false,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if !verified_origin(req,endpoint) { return http.Response.status(403) }
+                    project_brief_http(host,req,now)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()==5 || (req.route_id()>=80 && req.route_id()<=83) {
                 let result = transaction(db,req.method()==.Post,|mut host: Tx| -> http.Response {

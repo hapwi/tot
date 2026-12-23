@@ -330,6 +330,12 @@ The native channel catalog reads registered project roots and current run state 
 
 This covers native project channels. The catalog still needs custom personas, group rooms, teams, startup pull events, image generation activity and full task history. The worker test seeded lineage in SQLite. It did not exercise live worker delegation. Rune itself was not launched.
 
+### Rune project management
+
+The Blood host registered 82 routes before this change and 88 afterward. The six new routes cover project preferences, repository groups, deletion, import disconnection, icons and the workbench brief. Route counts measure registration only.
+
+Run `python3 backend/blood/project_manage_fixture.py /absolute/path/to/tot-host` with a disposable compiled host. The fixture exercises read and control permissions, revision conflicts, repository grouping, icon caching and persistence after restart. A matching icon ETag returns 304 with the host identity. Project deletion requires an exact title and refuses active runs or retained external thread history. The fixture soft-deletes two local threads, including an archived one, and a retry deletes zero. It leaves the workspace on disk. This check uses HTTP requests without launching Rune.
+
 ### Project browser
 
 The compiled host and TypeScript workbench functions used the same disposable Git repository. Fourteen JSON responses matched after excluding observation and generation times. The comparison fixes file modification times and includes revision fields. It covers checkout targets, two directories, text, binary and image metadata, a changelog with its file, two Git scopes with lists and patches, change totals and two HTML previews. The raw SVG bytes, MIME type and sandbox policy matched. Eleven requests were denied, including path escapes, hidden files, an unknown thread, a different environment, a foreign origin and invalid credentials.

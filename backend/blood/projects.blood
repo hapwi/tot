@@ -18,6 +18,31 @@ struct ProjectIndex {
     @std.Json(rename: "importSource") source: std.json.Value
 }
 
+// Only return the public connection summary. The stored import credential stays private.
+fn import_source_json(tx: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
+    scalar(tx, r#"WITH state AS (SELECT
+      (SELECT value FROM settings WHERE key='tot-project-import-connection') c,
+      (SELECT value FROM settings WHERE key='tot-project-import-source') s,
+      (SELECT value FROM settings WHERE key='tot-project-import-completed') l,
+      (SELECT value FROM settings WHERE key='tot-project-import-pending-auth') p)
+      SELECT json_object('connected',json(CASE WHEN json_extract(c,'$.expiresAt')>CAST(?1 AS INTEGER) THEN 'true' ELSE 'false' END),
+        'endpoint',json_extract(c,'$.endpoint'),'projectCount',coalesce(json_array_length(s,'$.projects'),0),
+        'state',CASE WHEN json_extract(c,'$.expiresAt')>CAST(?1 AS INTEGER) THEN 'connected'
+          WHEN json_type(c)='object' THEN 'expired' WHEN json_type(p)='object' THEN 'pending'
+          WHEN json_type(s)='object' OR json_type(l)='object' THEN 'disconnected' ELSE 'never' END,
+        'lastImport',json(CASE WHEN json_type(l)='object' THEN json_object('at',json_extract(l,'$.at'),
+          'endpoint',json_extract(l,'$.endpoint'),'imported',json_array_length(l,'$.imported'),
+          'unavailable',json_extract(l,'$.unavailable')) END)) FROM state"#, "$now", "{}")?
+}
+
+// Forget Tot's read-only T3 Code grant while retaining imported projects,
+// the cached folder list, and all external environment/thread/run history.
+fn disconnect_project_import(tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    save_setting(tx, "tot-project-import-connection", "null")?
+    save_setting(tx, "tot-project-import-pending-auth", "null")?
+    http.Response.json(200, std.json.decode<std.json.Value>(import_source_json(tx, now)?)?)
+}
+
 fn project_index(tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
     let env = connected_environment(tx)?
     let runtime = stored_json(tx, "chat-t3-runtime")?
@@ -38,20 +63,7 @@ fn project_index(tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbE
             projects.push(move project)
         }
     }
-    // Only return the public connection summary. The stored import credential stays private.
-    let source = scalar(tx, r#"WITH state AS (SELECT
-      (SELECT value FROM settings WHERE key='tot-project-import-connection') c,
-      (SELECT value FROM settings WHERE key='tot-project-import-source') s,
-      (SELECT value FROM settings WHERE key='tot-project-import-completed') l,
-      (SELECT value FROM settings WHERE key='tot-project-import-pending-auth') p)
-      SELECT json_object('connected',json(CASE WHEN json_extract(c,'$.expiresAt')>CAST(?1 AS INTEGER) THEN 'true' ELSE 'false' END),
-        'endpoint',json_extract(c,'$.endpoint'),'projectCount',coalesce(json_array_length(s,'$.projects'),0),
-        'state',CASE WHEN json_extract(c,'$.expiresAt')>CAST(?1 AS INTEGER) THEN 'connected'
-          WHEN json_type(c)='object' THEN 'expired' WHEN json_type(p)='object' THEN 'pending'
-          WHEN json_type(s)='object' OR json_type(l)='object' THEN 'disconnected' ELSE 'never' END,
-        'lastImport',json(CASE WHEN json_type(l)='object' THEN json_object('at',json_extract(l,'$.at'),
-          'endpoint',json_extract(l,'$.endpoint'),'imported',json_array_length(l,'$.imported'),
-          'unavailable',json_extract(l,'$.unavailable')) END)) FROM state"#, "$now", "{}")?
+    let source = import_source_json(tx, now)?
     http.Response.json(200, ProjectIndex { ready: env != "", error: stored_json(tx, "tot-project-error")?, projects,
         result: stored_json(tx, "tot-project-import-completed")?, source: std.json.decode<std.json.Value>(source)? })
 }

@@ -1,0 +1,321 @@
+namespace tot
+
+@derive(std.Json)
+priv struct ProjectDeleteResult {
+    @std.Json(rename: "projectId") project_id: str,
+    @std.Json(rename: "deletedThreads") deleted_threads: i64
+}
+
+@derive(std.Json)
+priv struct OwnedProjectRow {
+    id: str,
+    title: str,
+    root: str,
+    favicon: Option<str>,
+    scripts: std.json.Value
+}
+
+priv fn owned_project_row(host: Tx, tx: Tx, project_id: str) -> Result<OwnedProjectRow, http.Response>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if project_id == "" { return .Err(denied(400, "Choose a project.")) }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host, "chat-t3-runtime")?
+    if env == "" || attr(runtime, "environmentId") != env || first(tx, "SELECT id FROM tot_environment", [], "")? != env {
+        return .Err(denied(400, "Tot project execution is not ready yet."))
+    }
+    let raw = scalar(tx, r#"SELECT json_object('id',project_id,'title',title,'root',workspace_root,
+        'favicon',favicon_path,'scripts',json(scripts_json))
+        FROM projection_projects WHERE project_id=? AND deleted_at IS NULL"#, project_id, "")?
+    if raw == "" { return .Err(denied(404, "This project is no longer registered in Tot.")) }
+    let row = std.json.decode<OwnedProjectRow>(raw)?
+    let base = attr(runtime, "baseDir")
+    if std.path.normalize(row.root) == std.path.normalize(attr(runtime, "workspace")) ||
+       (base != "" && std.path.normalize(row.root) == std.path.normalize("$base/scratch")) {
+        return .Err(denied(403, "Tot's private workspace is not a project and cannot be changed here."))
+    }
+    .Ok(row)
+}
+
+// Safely extract a single key from a JSON object map without interpolating keys into JSON paths.
+priv fn map_entry_json(host: Tx, map_json: str, key: str, fallback: str) -> str needs { SQLite } fails { DbError } {
+    first(host, r#"SELECT CASE WHEN type='object' OR type='array' THEN value
+        WHEN type='text' THEN json_quote(value) WHEN type='null' THEN 'null'
+        WHEN type IN ('true','false') THEN type ELSE CAST(value AS TEXT) END
+        FROM json_each(?1) WHERE key=?2 LIMIT 1"#, [map_json.clone(), key.clone()], fallback)?
+}
+
+priv fn save_project_override(host: Tx, project_id: str, override_json: str) needs { SQLite } fails { DbError } {
+    let raw = setting(host, "project-settings-overrides", "{}")?
+    let empty = scalar(host, "SELECT count(*)=0 FROM json_each(?)", override_json, "1")? == "1"
+    let updated = if empty {
+        first(host, r#"SELECT coalesce(json_group_object(key, json(CASE
+            WHEN type='object' OR type='array' THEN value
+            WHEN type='text' THEN json_quote(value) WHEN type='null' THEN 'null'
+            WHEN type='true' THEN 'true' WHEN type='false' THEN 'false'
+            ELSE CAST(value AS TEXT) END)), '{}')
+            FROM json_each(?1) WHERE key!=?2"#, [raw, project_id.clone()], "{}")?
+    } else {
+        first(host, r#"SELECT json_group_object(k, json(v)) FROM (
+            SELECT key k, CASE WHEN type='object' OR type='array' THEN value
+                WHEN type='text' THEN json_quote(value) WHEN type='null' THEN 'null'
+                WHEN type='true' THEN 'true' WHEN type='false' THEN 'false'
+                ELSE CAST(value AS TEXT) END v
+            FROM json_each(?1) WHERE key!=?2
+            UNION ALL SELECT ?2, ?3)"#, [raw, project_id.clone(), override_json.clone()], "{}")?
+    }
+    save_setting(host, "project-settings-overrides", updated)?
+}
+
+priv fn project_profile_json(host: Tx, row: OwnedProjectRow) -> str needs { SQLite } fails { DbError } {
+    let overrides = setting(host, "project-settings-overrides", "{}")?
+    let override_json = map_entry_json(host, overrides, row.id, "{}")?
+    if scalar(host, "SELECT json_type(?)", override_json, "")? != "object" { override_json = "{}" }
+    let defaults = setting(host, "default-project-scripts", "[]")?
+    let legacy_map = setting(host, "project-script-overrides", "{}")?
+    let legacy_entry = map_entry_json(host, legacy_map, row.id, "")?
+    let actions = first(host, r#"SELECT CASE
+        WHEN json_type(?1,'$.defaultProjectScripts')='array' THEN ?1->'defaultProjectScripts'
+        WHEN ?4='null' THEN ?3
+        WHEN ?4<>'' AND json_valid(?4) AND json_type(?4)='array' THEN ?4
+        WHEN json_array_length(?2)>0 THEN ?2
+        ELSE ?3 END"#, [override_json.clone(), std.json.encode(row.scripts), defaults, legacy_entry], "[]")?
+    let favicon = (row.favicon ?? "").clone()
+    let revision_source = first(host, r#"SELECT json_array(?1, CASE WHEN ?2='' THEN NULL ELSE ?2 END, json(?3), json(?4))"#,
+        [row.title.clone(), favicon.clone(), override_json.clone(), actions.clone()], "[]")?
+    let revision = digest(revision_source)
+    first(host, r#"SELECT json_object('projectId',?1,'title',?2,'icon',?3,
+        'checkout',coalesce(?4->>'defaultThreadEnvMode','inherit'),
+        'pull',CASE json_type(?4,'$.defaultAutoPull') WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') ELSE NULL END,
+        'actions',json(?5),'revision',?6)"#,
+        [row.id.clone(), row.title.clone(), favicon, override_json, actions, revision], "{}")?
+}
+
+// Read or update a registered project's title, icon path, checkout policy,
+// auto-pull default and quick actions under optimistic revision locking.
+fn project_preferences(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let input = doc.root()
+    let id = field(input, "projectId")
+    let row = match owned_project_row(host, tx, id)? {
+        .Ok(r) => r,
+        .Err(rejected) => return rejected
+    }
+    let profile = project_profile_json(host, row)?
+    let .Some(change) = input.get("change") else {
+        return http.Response.json(200, std.json.decode<std.json.Value>(profile)?)
+    }
+    if !change.is_object() { return denied(400, "Invalid project change.") }
+    let current_rev = attr(std.json.decode<std.json.Value>(profile)?, "revision")
+    let req_rev: Option<str> = if change.get("revision") is .Some(v) { v.as_str() } else { .None }
+    if req_rev != .Some(current_rev) {
+        return denied(400, "Project settings changed. Reopen the project to edit the latest values.")
+    }
+    let env = connected_environment(host)?
+    let kind = field(change, "kind")
+    if kind == "identity" {
+        let title_opt: Option<str> = if change.get("title") is .Some(v) { v.as_str() } else { .None }
+        let icon_opt: Option<str> = if change.get("icon") is .Some(v) { v.as_str() } else { .None }
+        let raw_title = title_opt ?? ""
+        let raw_icon = icon_opt ?? ""
+        let trimmed_title = std.text.trim(raw_title)
+        if title_opt.is_none() || icon_opt.is_none() || trimmed_title == "" || units(raw_title) > 160 || units(raw_icon) > 4096 {
+            return denied(400, "Enter a project name and an optional image path.")
+        }
+        let icon = std.text.trim(raw_icon)
+        let current_icon = row.favicon ?? ""
+        if icon != "" && icon != current_icon {
+            let resolved_root = std.sys.Fs.resolve(row.root) ?? ""
+            if resolved_root == "" || safe_project_icon(resolved_root, icon).is_none() {
+                return denied(400, "Choose an image file inside this repository.")
+            }
+        }
+        let cmd_obj = std.json.object()
+        cmd_obj.push("type", .Str("project.meta.update"))
+        cmd_obj.push("commandId", .Str(std.Uuid.v4()?.text()))
+        cmd_obj.push("projectId", .Str(id.clone()))
+        cmd_obj.push("title", .Str(trimmed_title))
+        if icon == "" { cmd_obj.push("faviconPath", .Null) } else { cmd_obj.push("faviconPath", .Str(icon)) }
+        let now = first(tx, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], "")?
+        let receipt = dispatch_project_tx(tx, std.json.ObjectBuilder.finish(move cmd_obj), std.Uuid.v4()?.text(), now)?
+        if receipt.status != "accepted" { return denied(400, "Project settings could not be updated.") }
+        refresh_projects(host, tx, env)?
+    } else {
+        let overrides = setting(host, "project-settings-overrides", "{}")?
+        let next = map_entry_json(host, overrides, id, "{}")?
+        if scalar(host, "SELECT json_type(?)", next, "")? != "object" { next = "{}" }
+        if kind == "checkout" {
+            let value = field(change, "value")
+            if value == "inherit" {
+                next = scalar(host, "SELECT json_remove(?,'$.defaultThreadEnvMode')", next, "{}")?
+            } else if value == "local" || value == "worktree" {
+                next = first(host, "SELECT json_set(?,'$.defaultThreadEnvMode',?)", [next, value], "{}")?
+            } else {
+                return denied(400, "Choose a supported checkout.")
+            }
+        } else if kind == "pull" {
+            let .Some(val_node) = change.get("value") else { return denied(400, "Choose an automatic pull setting.") }
+            if val_node.is_null() {
+                next = scalar(host, "SELECT json_remove(?,'$.defaultAutoPull')", next, "{}")?
+            } else if val_node.to_value().as_bool() is .Some(flag) {
+                next = first(host, "SELECT json_set(?,'$.defaultAutoPull',json(?))", [next, if flag { "true" } else { "false" }], "{}")?
+            } else {
+                return denied(400, "Choose an automatic pull setting.")
+            }
+        } else if kind == "inheritActions" {
+            next = scalar(host, "SELECT json_remove(?,'$.defaultProjectScripts')", next, "{}")?
+        } else if kind == "addAction" {
+            let name_opt: Option<str> = if change.get("name") is .Some(v) { v.as_str() } else { .None }
+            let cmd_opt: Option<str> = if change.get("command") is .Some(v) { v.as_str() } else { .None }
+            let raw_name = name_opt ?? ""
+            let raw_cmd = cmd_opt ?? ""
+            let trimmed_name = std.text.trim(raw_name)
+            let trimmed_cmd = std.text.trim(raw_cmd)
+            if name_opt.is_none() || cmd_opt.is_none() || trimmed_name == "" || units(raw_name) > 160 ||
+               trimmed_cmd == "" || units(raw_cmd) > 8192 {
+                return denied(400, "Enter an action name and command.")
+            }
+            let current_actions = scalar(host, "SELECT ?->'actions'", profile, "[]")?
+            let action_id = std.Uuid.v4()?.text()
+            let updated_actions = first(host, r#"SELECT json_insert(?1,'$[#]',json_object(
+                'id',?2,'name',?3,'command',?4,'icon','play','runOnWorktreeCreate',json('false')))"#,
+                [current_actions, action_id, trimmed_name, trimmed_cmd], "[]")?
+            next = first(host, "SELECT json_set(?,'$.defaultProjectScripts',json(?))", [next, updated_actions], "{}")?
+        } else if kind == "removeAction" {
+            let target = field(change, "id")
+            let current_actions = scalar(host, "SELECT ?->'actions'", profile, "[]")?
+            if target == "" || first(host, "SELECT 1 FROM json_each(?) WHERE value->>'id'=? LIMIT 1",
+                [current_actions.clone(), target.clone()], "")? != "1" {
+                return denied(400, "Unknown project setting.")
+            }
+            let filtered = first(host, r#"SELECT coalesce(json_group_array(json(value)), '[]')
+                FROM json_each(?1) WHERE value->>'id'<>?2"#, [current_actions, target], "[]")?
+            next = first(host, "SELECT json_set(?,'$.defaultProjectScripts',json(?))", [next, filtered], "{}")?
+        } else {
+            return denied(400, "Unknown project setting.")
+        }
+        save_project_override(host, id, next)?
+    }
+    let refreshed = match owned_project_row(host, tx, id)? {
+        .Ok(r) => r,
+        .Err(rejected) => return rejected
+    }
+    http.Response.json(200, std.json.decode<std.json.Value>(project_profile_json(host, refreshed)?)?)
+}
+
+priv fn record_project_tombstone(host: Tx, project_id: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let existing = std.json.decode<Vec<str>>(setting(host, "tot-project-tombstones", "[]")?)?
+    if existing.contains(project_id) { return }
+    existing.push(project_id.clone())
+    if existing.len() > 1000 {
+        let start = existing.len() - 1000
+        let trimmed: Vec<str> = Vec.new()
+        for i in start..existing.len() { trimmed.push(existing[i].clone()) }
+        save_setting(host, "tot-project-tombstones", std.json.encode(trimmed))?
+    } else {
+        save_setting(host, "tot-project-tombstones", std.json.encode(existing))?
+    }
+}
+
+priv fn unpin_project(host: Tx, env: str, project_id: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let key = "project-pins:$env"
+    let saved = std.json.decode<Vec<str>>(setting(host, key, "[]")?)?
+    if !saved.contains(project_id) { return }
+    let next: Vec<str> = Vec.new()
+    for id in saved { if id != project_id { next.push(id.clone()) } }
+    save_setting(host, key, std.json.encode(next))?
+}
+
+// Delete a registered project and soft-delete all of its local execution threads.
+// Folders on disk and external environment/thread/run references stay untouched.
+fn delete_project(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let input = doc.root()
+    let id = field(input, "projectId")
+    let confirm = field(input, "confirmTitle")
+    if id == "" || confirm == "" { return denied(400, "Choose a project and confirm its name.") }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host, "chat-t3-runtime")?
+    if env == "" || attr(runtime, "environmentId") != env || first(tx, "SELECT id FROM tot_environment", [], "")? != env {
+        return denied(400, "Tot project execution is not ready yet.")
+    }
+    let raw = scalar(tx, r#"SELECT json_object('id',project_id,'title',title,'root',workspace_root,
+        'favicon',favicon_path,'scripts',json(scripts_json))
+        FROM projection_projects WHERE project_id=? AND deleted_at IS NULL"#, id, "")?
+    if raw == "" {
+        let tombstones = setting(host, "tot-project-tombstones", "[]")?
+        if first(host, "SELECT 1 FROM json_each(?) WHERE value=? LIMIT 1", [tombstones, id.clone()], "")? == "1" {
+            refresh_projects(host, tx, env)?
+            return http.Response.json(200, ProjectDeleteResult { project_id: id, deleted_threads: 0 })
+        }
+        return denied(404, "This project is no longer registered in Tot.")
+    }
+    let row = std.json.decode<OwnedProjectRow>(raw)?
+    let base = attr(runtime, "baseDir")
+    if std.path.normalize(row.root) == std.path.normalize(attr(runtime, "workspace")) ||
+       (base != "" && std.path.normalize(row.root) == std.path.normalize("$base/scratch")) {
+        return denied(403, "Tot's private workspace is not a project and cannot be changed here.")
+    }
+    if confirm != row.title {
+        return denied(400, "Type “${row.title}” exactly to delete this project.")
+    }
+    let active_host = first(host, r#"SELECT count(*) FROM work w JOIN settings s ON s.key='workers:'||w.id,
+        json_each(s.value) worker WHERE worker.value->>'projectId'=?1
+        AND coalesce(worker.value->>'environmentId','') IN ('',?2)
+        AND worker.value->>'status' IN ('preparing','queued','starting','running','waiting')"#, [id.clone(), env.clone()], "0")?
+    let active_exec = first(tx, r#"SELECT count(*) FROM orchestration_v2_projection_threads t
+        WHERE t.project_id=?1 AND t.deleted_at IS NULL AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id=t.thread_id AND r.status IN ('preparing','queued','starting','running','waiting'))"#,
+        [id.clone()], "0")?
+    if active_host != "0" || active_exec != "0" {
+        return denied(409, "Work is still running in this project. Stop it before deleting the project. Nothing was deleted.")
+    }
+    if scalar(tx, r#"SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE project_id=? AND deleted_at IS NULL AND payload_json->>'historyOrigin'='external' LIMIT 1"#, id, "")? == "1" {
+        return denied(409, "This project still references external thread history.")
+    }
+    // Record tombstone first so a later re-add never reuses this project id.
+    record_project_tombstone(host, id)?
+    let now = first(tx, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], "")?
+    let thread_ids: Vec<str> = Vec.new()
+    let thread_bodies: Vec<str> = Vec.new()
+    let rows = statement(tx, r#"SELECT thread_id, payload_json FROM orchestration_v2_projection_threads
+        WHERE project_id=? AND deleted_at IS NULL ORDER BY created_at, thread_id"#, [id.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        thread_ids.push(column(rows, 0)?)
+        thread_bodies.push(column(rows, 1)?)
+    }
+    let deleted_threads = thread_ids.len().to_i64()
+    for i in 0..thread_ids.len() {
+        let tid = thread_ids[i].clone()
+        let current = thread_bodies[i].clone()
+        let record = std.json.decode<std.json.Value>(current)?
+        let key = "tot-project-delete-thread:${digest("$id:$tid")}"
+        let cmd = first(tx, "SELECT json_object('commandId',?,'threadId',?)", [key.clone(), tid.clone()], "")?
+        let data = first(tx, "SELECT json_set(?1,'$.deletedAt',?2,'$.titleRegeneration',NULL,'$.updatedAt',?2)",
+            [current, now.clone()], "")?
+        let command = std.json.decode<std.json.Value>(cmd)?
+        let provider = attr(record, "providerInstanceId")
+        if provider == "" { provider = "codex" }
+        let sequence = emit_thread(tx, command, "thread.deleted", data, provider, "", now)?
+        let detach = first(tx, r#"SELECT json_object('providerSessionId',provider_session_id,
+            'detachedAt',?2,'reason','Thread deleted.') FROM orchestration_v2_projection_provider_session_bindings
+            WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:codex:shared'"#,
+            [tid.clone(), now.clone()], "")?
+        if detach != "" { sequence = emit_thread(tx, command, "provider-session.detached", detach, "codex", "codex", now)? }
+        let receipt = Receipt { command: key, kind: "thread", target: tid, command_type: "thread.delete",
+            accepted: now.clone(), sequence, status: "accepted", error: .None }
+        let _ = write_receipt(tx, receipt, false)?
+    }
+    let delete_cmd = first(tx, r#"SELECT json_object('type','project.delete','commandId',?,'projectId',?)"#,
+        ["tot-project-delete:${digest(id)}", id.clone()], "")?
+    let receipt = dispatch_project_tx(tx, std.json.decode<std.json.Value>(delete_cmd)?, std.Uuid.v4()?.text(), now)?
+    if receipt.status != "accepted" { return denied(400, "This project could not be deleted.") }
+    save_project_override(host, id, "{}")?
+    unpin_project(host, env, id)?
+    refresh_projects(host, tx, env)?
+    http.Response.json(200, ProjectDeleteResult { project_id: id, deleted_threads })
+}
