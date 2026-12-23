@@ -81,7 +81,14 @@ fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std
         let params = frame.get("params") ?? std.json.Value.Null
         if attr(params,"threadId") != started.native_thread { continue }
         if method == "thread/tokenUsage/updated" {
-            accumulate_codex_turn_token_usage(mut usage,attr(params,"turnId"),params.get("tokenUsage") ?? std.json.Value.Null)
+            let turn_id = attr(params,"turnId")
+            let token_usage = params.get("tokenUsage") ?? std.json.Value.Null
+            accumulate_codex_turn_token_usage(mut usage,turn_id,token_usage)
+            if turn_id == started.native_turn {
+                transaction(db,true,|mut tx: Tx| -> () {
+                    record_codex_live_token_usage(tx,plan,started,token_usage)?
+                })?
+            }
             continue
         }
         if method=="serverRequest/resolved" {

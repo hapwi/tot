@@ -1,0 +1,1177 @@
+namespace tot
+
+// Context-window usage reports and native Codex rollout breakdown.
+// Mirrors src/chat/context-usage.ts, src/chat/context-details.ts, and src/chat/codex-context.ts.
+// Only fixed labels, counts, and numeric token totals leave the host.
+
+struct ContextDetail {
+    label: str,
+    count: i64,
+    chars: i64
+}
+
+struct ContextSizes {
+    sizes: Map<str, i64>,
+    details: Map<str, Map<str, ContextDetail>>
+}
+
+fn make_context_sizes() -> ContextSizes {
+    ContextSizes {
+        sizes: Map.new(),
+        details: Map.new()
+    }
+}
+
+priv fn context_add_size(mut report: ContextSizes, label: str, part: str, chars: i64, count: i64) {
+    if chars == 0 && count == 0 { return }
+    let prev_size = report.sizes.lookup(label) ?? 0i64
+    report.sizes.insert(label.clone(), prev_size + chars)
+    let group = report.details.remove(label) ?? Map.new<str, ContextDetail>()
+    let next = if group.lookup(part) is .Some(prev) {
+        ContextDetail { label: part.clone(), count: prev.count + count, chars: prev.chars + chars }
+    } else {
+        ContextDetail { label: part.clone(), count, chars }
+    }
+    group.insert(part.clone(), next)
+    report.details.insert(label.clone(), group)
+}
+
+priv fn context_add_str(mut report: ContextSizes, label: str, part: str, text: str, count: i64) {
+    let chars = units(text).to_i64()
+    if chars > 0 || count == 0 {
+        context_add_size(mut report, label, part, chars, count)
+    }
+}
+
+priv fn context_add_opt_value(mut report: ContextSizes, label: str, part: str, value: Option<std.json.Value>, count: i64) {
+    let .Some(val) = value else { return }
+    let chars = if val.as_str() is .Some(s) {
+        units(s).to_i64()
+    } else {
+        units(std.json.encode(val)).to_i64()
+    }
+    if chars > 0 || count == 0 {
+        context_add_size(mut report, label, part, chars, count)
+    }
+}
+
+priv fn opt_field(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    if !obj.is_object() { return .None }
+    let .Ok(val) = try obj.get(key) else { return .None }
+    .Some(val)
+}
+
+priv fn opt_str(obj: std.json.Value, key: str) -> Option<str> {
+    let .Some(val) = opt_field(obj, key) else { return .None }
+    val.as_str()
+}
+
+priv fn json_list(move items: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.List { items: items.items }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv fn word_prefixed(name: str, needle: str) -> bool {
+    let .Ok(idx) = try name.find(needle) else { return false }
+    for i in 0..idx {
+        if !is_word_byte(name.byte(i)) { return false }
+    }
+    true
+}
+
+fn context_tool_group(name: str) -> str {
+    if name.starts_with("tot_browser_") || name.starts_with("preview_") { return "Browser" }
+    if name.starts_with("tot_worker_") || name.starts_with("tot_thread_") ||
+       name.starts_with("tot_project_assignment") || name.starts_with("tot_agent_control") ||
+       name.starts_with("tot_act_as") || name.starts_with("delegate_task") || name.starts_with("task_") {
+        return "Coordination"
+    }
+    if name.starts_with("tot_pr_") || name.starts_with("tot_pull_requests") ||
+       word_prefixed(name, "pull_request") || word_prefixed(name, "issue") {
+        return "Code review"
+    }
+    if name.starts_with("tot_project_") || name.starts_with("tot_worktree_") { return "Projects" }
+    if name.starts_with("html_") || name.starts_with("tot_attach_") || name.starts_with("device_") {
+        return "Media & devices"
+    }
+    if name.starts_with("tot_terminal") || name.starts_with("tot_process") || name == "tot_run" {
+        return "Commands"
+    }
+    if name.starts_with("tot_routine") || word_prefixed(name, "scheduled_task") { return "Routines" }
+    if name.starts_with("tot_remember") || name.starts_with("tot_skills") ||
+       name.starts_with("tot_shadcn_") || name.starts_with("tot_context") {
+        return "Knowledge"
+    }
+    "Other tools"
+}
+
+priv struct ToolCatalogEntry {
+    group: str,
+    chars: i64
+}
+
+priv struct ContextToolCatalog {
+    entries: Map<str, ToolCatalogEntry>
+}
+
+priv fn make_tool_catalog() -> ContextToolCatalog {
+    ContextToolCatalog { entries: Map.new() }
+}
+
+priv fn tool_catalog_insert(mut catalog: ContextToolCatalog, ns_opt: Option<str>, tool: std.json.Value) {
+    if !tool.is_object() { return }
+    let name = opt_str(tool, "name") ?? (opt_str(tool, "type") ?? "")
+    let group = match ns_opt {
+        .Some(ns) if ns == "mcp__tot" || ns == "mcp__tot_direct" => context_tool_group(name),
+        .Some(ns) if ns == "mcp__cua_repl" => "Computer use",
+        .Some(ns) if ns.starts_with("mcp__") => "Connected apps",
+        _ => "Provider tools"
+    }
+    let key_items: Vec<std.json.Value> = Vec.new()
+    match ns_opt {
+        .Some(ns) => key_items.push(.Str(ns.clone())),
+        .None => key_items.push(std.json.Value.Null)
+    }
+    key_items.push(.Str(name.clone()))
+    let key = std.json.encode(json_list(move key_items))
+    let chars = units(std.json.encode(tool)).to_i64()
+    catalog.entries.insert(key, ToolCatalogEntry { group, chars })
+}
+
+priv fn tool_catalog_update(mut catalog: ContextToolCatalog, tools: std.json.Value) {
+    if !tools.is_array() { return }
+    let n = tools.len()
+    for i in 0..n {
+        let .Ok(entry) = try tools.at(i) else { continue }
+        if !entry.is_object() { continue }
+        if opt_field(entry, "tools") is .Some(arr) && arr.is_array() {
+            let ns_opt = opt_str(entry, "name")
+            for j in 0..arr.len() {
+                let .Ok(tool) = try arr.at(j) else { continue }
+                tool_catalog_insert(mut catalog, ns_opt, tool)
+            }
+        } else {
+            tool_catalog_insert(mut catalog, .None, entry)
+        }
+    }
+}
+
+priv fn tool_catalog_include(catalog: ContextToolCatalog, mut report: ContextSizes) {
+    let keys = catalog.entries.keys_view()
+    for k in keys {
+        if catalog.entries.lookup(k) is .Some(item) {
+            context_add_size(mut report, "Tool catalog", item.group, item.chars, 1)
+        }
+    }
+}
+
+// Match JavaScript Math.round(a * b / den) for non-negative integers.
+priv fn round_mul_div(a: i64, b: i64, den: i64) -> i64 {
+    if a <= 0 || b <= 0 || den <= 0 { return 0 }
+    if b > 9000000000000000000 / a {
+        let f = (a.to_f64() * b.to_f64()) / den.to_f64()
+        return (f + 0.5).to_i64()
+    }
+    let prod = a * b
+    let q = prod / den
+    let r = prod % den
+    if r * 2 >= den { q + 1 } else { q }
+}
+
+priv struct ContextPartItem {
+    label: str,
+    count: i64,
+    tokens: i64,
+    chars: i64,
+    order: u64
+}
+
+priv struct ContextCategoryItem {
+    label: str,
+    tokens: i64,
+    estimated: bool,
+    has_details: bool,
+    details: Vec<ContextPartItem>,
+    order: u64
+}
+
+fn context_breakdown_json(used: Option<i64>, report: ContextSizes, thinking: Option<i64>, estimated: bool) -> std.json.Value {
+    let cats: Vec<ContextCategoryItem> = Vec.new()
+    if used is .Some(total_used) {
+        let reported = std.num.min(total_used, thinking ?? 0i64)
+        let order = 0u64
+        if reported > 0 {
+            cats.push(ContextCategoryItem {
+                label: "Thinking", tokens: reported, estimated,
+                has_details: false, details: Vec.new(), order
+            })
+            order += 1
+        }
+        let keys = report.sizes.keys_view()
+        let chars = 0i64
+        for k in keys {
+            chars += report.sizes.lookup(k) ?? 0i64
+        }
+        let budget = std.num.min(round_mul_div(chars, 1, 4), total_used - reported)
+        let left = total_used - reported
+        let through = 0i64
+        for k in keys {
+            let size = report.sizes.lookup(k) ?? 0i64
+            let start = through
+            through += size
+            let tokens = if chars > 0 && size > 0 {
+                round_mul_div(through, budget, chars) - round_mul_div(start, budget, chars)
+            } else { 0i64 }
+            if tokens > 0 {
+                let raw_parts: Vec<ContextPartItem> = Vec.new()
+                if report.details.get_view(k) is .Some(group) {
+                    let pkeys = group.keys_view()
+                    let pord = 0u64
+                    for pk in pkeys {
+                        if group.lookup(pk) is .Some(part) {
+                            raw_parts.push(ContextPartItem {
+                                label: part.label, count: part.count, tokens: 0, chars: part.chars, order: pord
+                            })
+                            pord += 1
+                        }
+                    }
+                }
+                raw_parts.sort_by { a, b =>
+                    if a.chars > b.chars { .Less }
+                    else if a.chars < b.chars { .Greater }
+                    else if a.order < b.order { .Less }
+                    else if a.order > b.order { .Greater }
+                    else { .Equal }
+                }
+                let offset = 0i64
+                let final_parts: Vec<ContextPartItem> = Vec.new()
+                for p in raw_parts {
+                    let before = round_mul_div(tokens, offset, size)
+                    offset += p.chars
+                    let after = round_mul_div(tokens, offset, size)
+                    final_parts.push(ContextPartItem {
+                        label: p.label.clone(), count: p.count, tokens: after - before, chars: p.chars, order: p.order
+                    })
+                }
+                cats.push(ContextCategoryItem {
+                    label: k.clone(), tokens, estimated: true,
+                    has_details: true, details: final_parts, order
+                })
+                order += 1
+            }
+            left -= tokens
+        }
+        if left > 0 {
+            cats.push(ContextCategoryItem {
+                label: "Unattributed", tokens: left, estimated: true,
+                has_details: false, details: Vec.new(), order
+            })
+        }
+        cats.sort_by { a, b =>
+            if a.tokens > b.tokens { .Less }
+            else if a.tokens < b.tokens { .Greater }
+            else if a.order < b.order { .Less }
+            else if a.order > b.order { .Greater }
+            else { .Equal }
+        }
+    }
+    let arr: Vec<std.json.Value> = Vec.new()
+    for c in cats {
+        let obj = std.json.object()
+        obj.push("label", .Str(c.label.clone()))
+        obj.push("tokens", std.json.Value.from_i64(c.tokens))
+        obj.push("estimated", .Bool(c.estimated))
+        if c.has_details {
+            let darr: Vec<std.json.Value> = Vec.new()
+            for p in c.details {
+                let pobj = std.json.object()
+                pobj.push("label", .Str(p.label.clone()))
+                pobj.push("count", std.json.Value.from_i64(p.count))
+                pobj.push("tokens", std.json.Value.from_i64(p.tokens))
+                darr.push(std.json.ObjectBuilder.finish(move pobj))
+            }
+            obj.push("details", json_list(move darr))
+        }
+        arr.push(std.json.ObjectBuilder.finish(move obj))
+    }
+    json_list(move arr)
+}
+
+priv fn hex_val(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u64()) }
+    if b >= 97 && b <= 102 { return .Some((b - 87).to_u64()) }
+    if b >= 65 && b <= 70 { return .Some((b - 55).to_u64()) }
+    .None
+}
+
+// Validate UUIDv7 and extract its 48-bit millisecond timestamp.
+fn parse_uuid_v7_ms(id: str) -> Option<i64> {
+    if id.len() != 36 { return .None }
+    for i in 0..36u64 {
+        let b = id.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return .None }
+            continue
+        }
+        let .Some(_) = hex_val(b) else { return .None }
+        if i == 14 && b != 55 { return .None }
+        if i == 19 && b != 56 && b != 57 && b != 97 && b != 98 && b != 65 && b != 66 { return .None }
+    }
+    let ms = 0u64
+    for i in 0..13u64 {
+        if i == 8 { continue }
+        let .Some(d) = hex_val(id.byte(i)) else { return .None }
+        ms = ms * 16 + d
+    }
+    .Some(ms.to_i64())
+}
+
+priv fn parse_digits(s: str, start: u64, count: u64) -> Option<i64> {
+    if start + count > s.len() { return .None }
+    let n = 0i64
+    for i in start..(start + count) {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        n = n * 10 + (b - 48).to_i64()
+    }
+    .Some(n)
+}
+
+// Civil date to days since 1970-01-01 (Howard Hinnant algorithm).
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let m = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * m + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+// Parse ISO-8601 / RFC3339 date or datetime to epoch milliseconds.
+fn parse_iso_ms(s: str) -> Option<i64> {
+    if s.len() < 10 { return .None }
+    if s.byte(4) != 45 || s.byte(7) != 45 { return .None }
+    let .Some(year) = parse_digits(s, 0, 4) else { return .None }
+    let .Some(month) = parse_digits(s, 5, 2) else { return .None }
+    let .Some(day) = parse_digits(s, 8, 2) else { return .None }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let days = days_from_civil(year, month, day)
+    if s.len() == 10 { return .Some(days * 86400000) }
+    let sep = s.byte(10)
+    if sep != 84 && sep != 116 && sep != 32 { return .None }
+    if s.len() < 19 || s.byte(13) != 58 || s.byte(16) != 58 { return .None }
+    let .Some(hour) = parse_digits(s, 11, 2) else { return .None }
+    let .Some(minute) = parse_digits(s, 14, 2) else { return .None }
+    let .Some(second) = parse_digits(s, 17, 2) else { return .None }
+    if hour > 23 || minute > 59 || second > 60 { return .None }
+    let idx = 19u64
+    let ms = 0i64
+    if idx < s.len() && s.byte(idx) == 46 {
+        idx += 1
+        let scale = 100i64
+        let saw = false
+        while idx < s.len() {
+            let b = s.byte(idx)
+            if b < 48 || b > 57 { break }
+            saw = true
+            if scale > 0 {
+                ms += (b - 48).to_i64() * scale
+                scale /= 10
+            }
+            idx += 1
+        }
+        if !saw { return .None }
+    }
+    let offset_ms = 0i64
+    if idx < s.len() {
+        let tz = s.byte(idx)
+        if tz == 90 || tz == 122 {
+            if idx + 1 != s.len() { return .None }
+        } else if tz == 43 || tz == 45 {
+            if idx + 6 != s.len() || s.byte(idx + 3) != 58 { return .None }
+            let .Some(oh) = parse_digits(s, idx + 1, 2) else { return .None }
+            let .Some(om) = parse_digits(s, idx + 4, 2) else { return .None }
+            if oh > 23 || om > 59 { return .None }
+            let total_off = (oh * 60 + om) * 60000
+            offset_ms = if tz == 43 { -total_off } else { total_off }
+        } else {
+            return .None
+        }
+    }
+    .Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + ms + offset_ms)
+}
+
+struct ContextReading {
+    used: i64,
+    input: i64,
+    cached: Option<i64>,
+    output: i64,
+    reasoning: Option<i64>,
+    updated: str
+}
+
+struct NativeContextResult {
+    report: ContextSizes,
+    thinking: i64
+}
+
+priv fn find_rollout_path(home: str, id: str, dates: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    if !home.starts_with("/") { return .None }
+    let suffix = "-$id.jsonl"
+    for date in dates {
+        if date.len() != 10 || date.byte(4) != 45 || date.byte(7) != 45 { continue }
+        let folder = "$home/sessions/${date[0..4]}/${date[5..7]}/${date[8..10]}"
+        let .Ok(entries) = try std.sys.Fs.list(folder) else { continue }
+        for entry in entries {
+            if entry.kind == .File && entry.name.starts_with("rollout-") && entry.name.ends_with(suffix) {
+                return .Some("$folder/${entry.name}")
+            }
+        }
+    }
+    .None
+}
+
+// Match /^\{"timestamp":"([^"]+)",(?:"ordinal":\d+,)?"type":"compacted",/
+priv fn match_compacted_header_ms(header: str) -> Option<i64> {
+    if !header.starts_with("{\"timestamp\":\"") { return .None }
+    let rest = header[14..header.len()]
+    let .Ok(q) = try rest.find("\"") else { return .None }
+    let ts = rest[0..q]
+    let after = rest[(q + 1)..rest.len()]
+    if !after.starts_with(",") { return .None }
+    let pos = 15u64 + q + 1u64
+    if pos >= header.len() { return .None }
+    if header[pos..header.len()].starts_with("\"ordinal\":") {
+        pos += 10u64
+        let start_digits = pos
+        while pos < header.len() && header.byte(pos) >= 48 && header.byte(pos) <= 57 { pos += 1 }
+        if pos == start_digits || pos >= header.len() || header.byte(pos) != 44 { return .None }
+        pos += 1
+    }
+    if pos >= header.len() || !header[pos..header.len()].starts_with("\"type\":\"compacted\",") { return .None }
+    parse_iso_ms(ts)
+}
+
+// Search backwards in bounded blocks (up to 64 MiB) for the last compacted
+// replacement boundary at or before `at`.
+priv fn find_replay_start(fd: std.os.Fd, size: u64, at: i64) -> Option<u64> needs { std.sys.Fs } {
+    let replay_limit = 67108864u64
+    if size <= replay_limit { return .Some(0u64) }
+    let block = 1048576u64
+    let floor = size - replay_limit
+    let end = size
+    let buf = std.bytes.Bytes.new()
+    while end > floor {
+        let start = if end - floor > block { end - block } else { floor }
+        let read_end = if size - end > 256 { end + 256 } else { size }
+        let length = read_end - start
+        buf.clear()
+        let .Ok(n) = try std.sys.Fs.read_at(fd, start, length, mut buf) else { return .None }
+        if n != length { return .None }
+        let data = buf.view_of()
+        let search_limit = end - start
+        if search_limit >= 1 && n >= 2 {
+            let pos = std.num.min(search_limit - 1, n - 2)
+            loop {
+                if data[pos] == 10 && data[pos + 1] == 123 {
+                    let h_start = pos + 1
+                    let h_end = if h_start + 256 < n { h_start + 256 } else { n }
+                    if (try std.text.from_utf8_slice(data[h_start..h_end])) is .Ok(header) {
+                        if match_compacted_header_ms(header) is .Some(ms) && ms <= at {
+                            return .Some(start + pos + 1)
+                        }
+                    }
+                }
+                if pos == 0 { break }
+                pos -= 1
+            }
+        }
+        end = start
+    }
+    .None
+}
+
+priv fn add_codex_rollout_item(
+    mut report: ContextSizes,
+    mut calls: Map<str, str>,
+    mut catalog: ContextToolCatalog,
+    base: str,
+    mut base_seen: bool,
+    item: std.json.Value
+) -> bool {
+    if !item.is_object() { return base_seen }
+    let kind = attr(item, "type")
+    if kind == "additional_tools" || kind == "tool_search_output" {
+        if opt_field(item, "tools") is .Some(tools) && tools.is_array() {
+            tool_catalog_update(mut catalog, tools)
+        }
+    } else if kind == "tool_search_call" {
+        context_add_opt_value(mut report, "Tools", "Tool discovery", opt_field(item, "arguments"), 1)
+    } else if kind == "web_search_call" {
+        context_add_opt_value(mut report, "Tools", "Web searches", opt_field(item, "action"), 1)
+    } else if kind == "message" {
+        let role = attr(item, "role")
+        let setup = role == "developer" || role == "system"
+        if opt_field(item, "content") is .Some(content) && content.is_array() {
+            let n = content.len()
+            for i in 0..n {
+                let .Ok(chunk) = try content.at(i) else { continue }
+                let text = attr(chunk, "text")
+                if text == "" { continue }
+                if setup && text == base {
+                    if base_seen { continue }
+                    base_seen = true
+                }
+                let trimmed = text.trim()
+                let label = if setup && trimmed.starts_with("<skills_instructions>") { "Skills" }
+                    else if setup { "System" }
+                    else if text.starts_with("# AGENTS.md instructions") { "Project context" }
+                    else { "Messages" }
+                let part = if label == "Messages" {
+                    if role == "assistant" { "Assistant" } else { "User" }
+                } else if label == "Skills" {
+                    "Skill instructions"
+                } else if label == "Project context" {
+                    "Workspace rules"
+                } else if text == base {
+                    "Base instructions"
+                } else if role == "developer" {
+                    "Developer instructions"
+                } else {
+                    "System instructions"
+                }
+                context_add_str(mut report, label, part, text, 1)
+            }
+        }
+    } else if kind == "function_call" || kind == "custom_tool_call" {
+        let name = attr(item, "name")
+        let label = if name == "exec_command" || name == "write_stdin" || name == "shell" || name == "shell_command" {
+            "Shell"
+        } else if name == "apply_patch" {
+            "Files"
+        } else if name == "exec" {
+            "Code Mode"
+        } else {
+            "Tools"
+        }
+        let part = if label == "Tools" {
+            context_tool_group(name)
+        } else if label == "Code Mode" {
+            "Code cells"
+        } else if label == "Files" {
+            "Patches"
+        } else if name == "write_stdin" {
+            "Process input"
+        } else {
+            "Commands"
+        }
+        let call_id = attr(item, "call_id")
+        if call_id != "" {
+            calls.insert(call_id, "$label\t$part")
+        }
+        let val: Option<std.json.Value> = match opt_field(item, "arguments") {
+            .Some(v) if !v.is_null() => .Some(v),
+            _ => match opt_field(item, "input") {
+                .Some(v) if !v.is_null() => .Some(v),
+                _ => .Some(.Str("{}"))
+            }
+        }
+        context_add_opt_value(mut report, label, part, val, 1)
+    } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+        let call_id = attr(item, "call_id")
+        let mapped = calls.lookup(call_id) ?? "Tools\tOther results"
+        let parts = std.text.splitn(mapped, "\t", 2)
+        let label = if parts.len() == 2 { parts[0].clone() } else { "Tools" }
+        let part = if parts.len() == 2 { parts[1].clone() } else { "Other results" }
+        context_add_opt_value(mut report, label, part, opt_field(item, "output"), 0)
+    }
+    base_seen
+}
+
+priv fn extract_base_instructions(payload: std.json.Value) -> str {
+    let .Some(bi) = opt_field(payload, "base_instructions") else { return "" }
+    attr(bi, "text")
+}
+
+// Replay only the matching active Codex session rollout up to the exact measured token_count.
+// Refuses symlinks, foreign session IDs, mismatched turns, and timestamps outside +/-5s.
+fn codex_context(id: str, reading: ContextReading, home: str, turn_id: Option<str>, dates: Vec<str>) -> Option<NativeContextResult>
+    needs { std.sys.Fs } {
+    let .Some(at) = parse_iso_ms(reading.updated) else { return .None }
+    let .Some(_) = parse_uuid_v7_ms(id) else { return .None }
+    let .Some(target) = find_rollout_path(home, id, dates) else { return .None }
+    let .Ok(before) = try std.sys.Fs.lstat(target) else { return .None }
+    if before.kind != .File || before.len == 0 { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(target, .ReadNonBlockNoFollow) else { return .None }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    if !bench_pinned(fd, target) { return .None }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if info != before || info.len == 0 { return .None }
+    let .Some(start) = find_replay_start(fd, info.len, at) else { return .None }
+
+    let base = ""
+    let verified = false
+    if start > 0 {
+        let hlen = if start < 1048576u64 { start } else { 1048576u64 }
+        let hbuf = std.bytes.Bytes.new()
+        let .Ok(n) = try std.sys.Fs.read_at(fd, 0, hlen, mut hbuf) else { return .None }
+        let bytes = hbuf.view_of()
+        let nl = 0u64
+        while nl < n && bytes[nl] != 10 { nl += 1 }
+        if nl >= n { return .None }
+        let .Ok(first_line) = try std.text.from_utf8_slice(bytes[0..nl]) else { return .None }
+        let .Ok(meta) = try std.json.decode<std.json.Value>(first_line) else { return .None }
+        if attr(meta, "type") != "session_meta" { return .None }
+        let .Some(mp) = opt_field(meta, "payload") else { return .None }
+        if attr(mp, "id") != id { return .None }
+        base = extract_base_instructions(mp)
+        verified = true
+    }
+
+    let report = make_context_sizes()
+    let calls = Map.new<str, str>()
+    let base_seen = false
+    let catalog = make_tool_catalog()
+    let thinking = 0i64
+    let previous_total = 0i64
+    let current_turn: Option<str> = .None
+
+    let offset = start
+    let line_buf = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let skip_line = false
+    while offset < info.len {
+        chunk.clear()
+        let want = if info.len - offset > 262144u64 { 262144u64 } else { info.len - offset }
+        let .Ok(n) = try std.sys.Fs.read_at(fd, offset, want, mut chunk) else { return .None }
+        if n == 0 { break }
+        offset += n
+        let bytes = chunk.view_of()
+        let pos = 0u64
+        while pos < n {
+            let end = pos
+            while end < n && bytes[end] != 10 { end += 1 }
+            if line_buf.len() + (end - pos) > 16777216u64 { skip_line = true }
+            if !skip_line { line_buf.push_bytes(bytes[pos..end]) }
+            if end < n || offset == info.len {
+                if !skip_line {
+                    let .Ok(raw_line) = try line_buf.to_str() else { return .None }
+                    if raw_line.trim() != "" {
+                        let .Ok(entry) = try std.json.decode<std.json.Value>(raw_line) else { return .None }
+                        let kind = attr(entry, "type")
+                        let payload = opt_field(entry, "payload") ?? std.json.Value.Null
+                        let timestamp = attr(entry, "timestamp")
+                        if !verified {
+                            if kind != "session_meta" || attr(payload, "id") != id { return .None }
+                            verified = true
+                            base = extract_base_instructions(payload)
+                        } else if kind == "turn_context" || (kind == "event_msg" && attr(payload, "type") == "task_started") {
+                            let tid = attr(payload, "turn_id")
+                            current_turn = if tid != "" { .Some(tid) } else { .None }
+                        } else if kind == "compacted" {
+                            report = make_context_sizes()
+                            calls.clear()
+                            base_seen = false
+                            thinking = 0
+                            if opt_field(payload, "replacement_history") is .Some(rh) && rh.is_array() && rh.len() > 0 {
+                                for k in 0..rh.len() {
+                                    if (try rh.at(k)) is .Ok(rh_item) {
+                                        base_seen = add_codex_rollout_item(mut report, mut calls, mut catalog, base, mut base_seen, rh_item)
+                                    }
+                                }
+                            } else {
+                                context_add_opt_value(mut report, "Summary", "Compacted history", opt_field(payload, "message"), 1)
+                            }
+                        } else if kind == "response_item" {
+                            base_seen = add_codex_rollout_item(mut report, mut calls, mut catalog, base, mut base_seen, payload)
+                        } else if kind == "event_msg" && attr(payload, "type") == "token_count" {
+                            if opt_field(payload, "info") is .Some(info_obj) && info_obj.is_object() {
+                                if opt_field(info_obj, "last_token_usage") is .Some(u) && u.is_object() {
+                                    let total_n = match opt_field(info_obj, "total_token_usage") {
+                                        .Some(tot_obj) => safe_token_count(tot_obj, "total_tokens") ?? -1i64,
+                                        .None => -1i64
+                                    }
+                                    if total_n > previous_total {
+                                        if safe_token_count(u, "reasoning_output_tokens") is .Some(rt) {
+                                            thinking += rt
+                                            previous_total = total_n
+                                        }
+                                    }
+                                    let turn_ok = match (turn_id, current_turn) {
+                                        (.Some(want_t), .Some(curr_t)) => want_t == curr_t,
+                                        _ => true
+                                    }
+                                    let ts_ok = match parse_iso_ms(timestamp) {
+                                        .Some(ev_ms) => (ev_ms - at) >= -5000 && (ev_ms - at) <= 5000,
+                                        .None => false
+                                    }
+                                    let used_ok = safe_token_count(u, "total_tokens") == .Some(reading.used)
+                                    let in_ok = safe_token_count(u, "input_tokens") == .Some(reading.input)
+                                    let out_ok = safe_token_count(u, "output_tokens") == .Some(reading.output)
+                                    let cached_ok = match reading.cached {
+                                        .Some(c) => safe_token_count(u, "cached_input_tokens") == .Some(c),
+                                        .None => true
+                                    }
+                                    let reason_ok = match reading.reasoning {
+                                        .Some(r) => safe_token_count(u, "reasoning_output_tokens") == .Some(r),
+                                        .None => true
+                                    }
+                                    if turn_ok && ts_ok && used_ok && in_ok && out_ok && cached_ok && reason_ok {
+                                        if !base_seen {
+                                            context_add_str(mut report, "System", "Base instructions", base, 1)
+                                        }
+                                        tool_catalog_include(catalog, mut report)
+                                        if report.sizes.len() > 0 {
+                                            return .Some(NativeContextResult {
+                                                report,
+                                                thinking: std.num.max(thinking, reading.reasoning ?? 0i64)
+                                            })
+                                        }
+                                        return .None
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                line_buf.clear()
+                skip_line = false
+            }
+            pos = end + 1
+        }
+    }
+    .None
+}
+
+priv struct NativeCandidate {
+    native_id: str,
+    turn_id: Option<str>,
+    reading: ContextReading,
+    dates: Vec<str>
+}
+
+priv struct ContextSnapshot {
+    used: Option<i64>,
+    limit: Option<i64>,
+    input: Option<i64>,
+    cached: Option<i64>,
+    categories: std.json.Value,
+    turns: std.json.Value,
+    native: Option<NativeCandidate>
+}
+
+priv fn json_opt_i64(v: Option<i64>) -> std.json.Value {
+    match v {
+        .Some(n) => std.json.Value.from_i64(n),
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn snapshot_response(snap: ContextSnapshot, meter_only: bool) -> http.Response {
+    let obj = std.json.object()
+    obj.push("used", json_opt_i64(snap.used))
+    obj.push("limit", json_opt_i64(snap.limit))
+    if !meter_only {
+        obj.push("input", json_opt_i64(snap.input))
+        obj.push("cached", json_opt_i64(snap.cached))
+        obj.push("categories", snap.categories)
+        obj.push("turns", snap.turns)
+    }
+    http.Response.json(200, std.json.ObjectBuilder.finish(move obj))
+}
+
+// Compute context usage from V2 thread projections, matching src/chat/context-usage.ts.
+// Meter-only requests read only provider threads and provider turns.
+fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnapshot
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let pt_count = 0i64
+    let active_id = ""
+    let history_origin = "native"
+    {
+        let stmt = statement(tx, r#"SELECT coalesce(t.active_provider_thread_id, ''),
+            coalesce(t.payload_json->>'historyOrigin', 'native'),
+            (SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id = t.thread_id)
+            FROM orchestration_v2_projection_threads t WHERE t.thread_id = ?"#, [thread.clone()])?
+        defer { let _ = SQLite.finish(stmt) }
+        if next_row(stmt)? {
+            active_id = column(stmt, 0)?
+            history_origin = column(stmt, 1)?
+            pt_count = std.text.parse_i64(column(stmt, 2)?) ?? 0i64
+        }
+    }
+    if active_id == "" && pt_count == 1 {
+        active_id = scalar(tx, "SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads WHERE thread_id = ? LIMIT 1", thread, "")?
+    }
+    let provider_json = if active_id != "" {
+        first(tx, "SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id = ? AND provider_thread_id = ?",
+            [thread.clone(), active_id.clone()], "")?
+    } else { "" }
+    let provider = if provider_json != "" {
+        std.json.decode<std.json.Value>(provider_json)?
+    } else { std.json.Value.Null }
+    let snapshot_val = opt_field(provider, "contextUsage") ?? std.json.Value.Null
+
+    let turns_arr: Vec<std.json.Value> = Vec.new()
+    let has_latest = false
+    let latest_used = 0i64
+    let latest_limit: Option<i64> = .None
+    let latest_input: Option<i64> = .None
+    let latest_cached: Option<i64> = .None
+    let latest_output: Option<i64> = .None
+    let latest_reasoning: Option<i64> = .None
+    let latest_updated = ""
+    let latest_turn_ref: Option<str> = .None
+    let active_nodes = Set.new<str>()
+
+    if active_id != "" {
+        let rows = statement(tx, r#"SELECT ordinal, coalesce(node_id, ''), payload_json
+            FROM orchestration_v2_projection_provider_turns
+            WHERE thread_id = ? AND provider_thread_id = ?
+            ORDER BY ordinal ASC"#, [thread.clone(), active_id.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let ordinal = std.text.parse_i64(column(rows, 0)?) ?? 0i64
+            let node_id = column(rows, 1)?
+            if !meter_only && node_id != "" {
+                let _ = active_nodes.insert(node_id)
+            }
+            let payload = std.json.decode<std.json.Value>(column(rows, 2)?)?
+            let .Some(u) = opt_field(payload, "tokenUsage") else { continue }
+            if !u.is_object() { continue }
+            let .Some(used_n) = safe_token_count(u, "usedTokens") else { continue }
+            let limit_n = safe_token_count(u, "maxTokens")
+            let input_n = safe_token_count(u, "inputTokens")
+            let cached_n = safe_token_count(u, "cachedInputTokens")
+            let output_n = safe_token_count(u, "outputTokens")
+            let reason_n = safe_token_count(u, "reasoningOutputTokens")
+            let updated_s = attr(u, "updatedAt")
+
+            has_latest = true
+            latest_used = used_n
+            latest_limit = limit_n
+            latest_input = input_n
+            latest_cached = cached_n
+            latest_output = output_n
+            latest_reasoning = reason_n
+            latest_updated = updated_s.clone()
+            latest_turn_ref = match opt_field(payload, "nativeTurnRef") {
+                .Some(tr) if tr.is_object() && attr(tr, "driver") == "codex" && attr(tr, "strength") == "strong" => {
+                    let nid = attr(tr, "nativeId")
+                    if nid != "" { .Some(nid) } else { .None }
+                },
+                _ => .None
+            }
+
+            if !meter_only {
+                let tobj = std.json.object()
+                tobj.push("ordinal", std.json.Value.from_i64(ordinal))
+                tobj.push("used", std.json.Value.from_i64(used_n))
+                tobj.push("limit", json_opt_i64(limit_n))
+                tobj.push("input", json_opt_i64(input_n))
+                tobj.push("cached", json_opt_i64(cached_n))
+                tobj.push("output", json_opt_i64(output_n))
+                tobj.push("reasoning", json_opt_i64(reason_n))
+                tobj.push("updated", .Str(updated_s))
+                turns_arr.push(std.json.ObjectBuilder.finish(move tobj))
+            }
+        }
+    }
+
+    let snap_used: Option<i64> = if snapshot_val.is_object() { safe_token_count(snapshot_val, "usedTokens") } else { .None }
+    let snap_limit: Option<i64> = if snapshot_val.is_object() { safe_token_count(snapshot_val, "maxTokens") } else { .None }
+    let snap_input: Option<i64> = if snapshot_val.is_object() { safe_token_count(snapshot_val, "inputTokens") } else { .None }
+    let snap_cached: Option<i64> = if snapshot_val.is_object() { safe_token_count(snapshot_val, "cachedInputTokens") } else { .None }
+    let snap_reason: Option<i64> = if snapshot_val.is_object() { safe_token_count(snapshot_val, "reasoningOutputTokens") } else { .None }
+
+    let used: Option<i64> = if has_latest { .Some(latest_used) } else { snap_used }
+    let limit: Option<i64> = if has_latest {
+        if latest_limit.is_some() { latest_limit } else { snap_limit }
+    } else { snap_limit }
+    let input: Option<i64> = if has_latest { latest_input } else { snap_input }
+    let cached: Option<i64> = if has_latest { latest_cached } else { snap_cached }
+    let thinking: Option<i64> = if has_latest { latest_reasoning } else { snap_reason }
+
+    let turns_json = json_list(move turns_arr)
+    if meter_only {
+        let empty: Vec<std.json.Value> = Vec.new()
+        return ContextSnapshot {
+            used, limit, input, cached,
+            categories: json_list(move empty),
+            turns: turns_json,
+            native: .None
+        }
+    }
+
+    // Transcript fallback estimate since latest completed compaction.
+    let items: Vec<std.json.Value> = Vec.new()
+    if active_id != "" {
+        let irows = statement(tx, r#"SELECT payload_json FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ? AND provider_thread_id = ? ORDER BY ordinal ASC, turn_item_id ASC"#,
+            [thread.clone(), active_id.clone()])?
+        defer { let _ = SQLite.finish(irows) }
+        while next_row(irows)? {
+            items.push(std.json.decode<std.json.Value>(column(irows, 0)?)?)
+        }
+    }
+
+    let compact: Option<str> = .None
+    let compact_summary: Option<std.json.Value> = .None
+    for item in items {
+        if attr(item, "type") != "compaction" || attr(item, "status") != "completed" { continue }
+        let comp_at = opt_str(item, "completedAt")
+        let end_opt: Option<str> = if comp_at.is_some() { comp_at } else { opt_str(item, "updatedAt") }
+        let .Some(end_ts) = end_opt else { continue }
+        if has_latest && end_ts > latest_updated { continue }
+        if compact is .Some(prev_c) && prev_c >= end_ts { continue }
+        compact = .Some(end_ts)
+        compact_summary = opt_field(item, "summary")
+    }
+
+    let report = make_context_sizes()
+    context_add_opt_value(mut report, "Summary", "Compacted history", compact_summary, 1)
+    let seen_messages = Set.new<str>()
+    {
+        let mrows = statement(tx, r#"SELECT message_id, coalesce(node_id, ''), payload_json
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ? ORDER BY created_at ASC, message_id ASC"#, [thread.clone()])?
+        defer { let _ = SQLite.finish(mrows) }
+        while next_row(mrows)? {
+            let mid = column(mrows, 0)?
+            let node_id = column(mrows, 1)?
+            let m = std.json.decode<std.json.Value>(column(mrows, 2)?)?
+            let created_opt = opt_str(m, "createdAt")
+            let .Some(created_at) = created_opt else { continue }
+            if compact is .Some(c) && created_at <= c { continue }
+            if has_latest && created_at > latest_updated { continue }
+            if pt_count > 1 && (node_id == "" || !active_nodes.contains(node_id)) { continue }
+            let _ = seen_messages.insert(mid)
+            let role = attr(m, "role")
+            let mlabel = if role == "system" { "System" } else { "Messages" }
+            let mpart = if role == "assistant" { "Assistant" } else if role == "user" { "User" } else { "System instructions" }
+            context_add_opt_value(mut report, mlabel, mpart, opt_field(m, "text"), 1)
+            if opt_field(m, "context") is .Some(ctx) && ctx.is_object() {
+                context_add_opt_value(mut report, "Project context", "Workspace context", opt_field(ctx, "totProjectContext"), 1)
+            }
+        }
+    }
+
+    for item in items {
+        let start_at = opt_str(item, "startedAt")
+        let at_opt: Option<str> = if start_at.is_some() { start_at } else { opt_str(item, "updatedAt") }
+        let .Some(at_ts) = at_opt else { continue }
+        if compact is .Some(c) && at_ts <= c { continue }
+        if has_latest && at_ts > latest_updated { continue }
+        let kind = attr(item, "type")
+        if kind == "user_message" || kind == "assistant_message" {
+            let mid_opt = opt_str(item, "messageId")
+            if mid_opt is .Some(mid) && seen_messages.contains(mid) { continue }
+            if mid_opt is .Some(mid) { let _ = seen_messages.insert(mid) }
+            let part = if kind == "user_message" { "User" } else { "Assistant" }
+            context_add_opt_value(mut report, "Messages", part, opt_field(item, "text"), 1)
+            if kind == "user_message" && opt_field(item, "context") is .Some(ctx) && ctx.is_object() {
+                context_add_opt_value(mut report, "Project context", "Workspace context", opt_field(ctx, "totProjectContext"), 1)
+            }
+        } else if kind == "handoff" {
+            context_add_opt_value(mut report, "Summary", "Compacted history", opt_field(item, "summary"), 1)
+        } else if kind == "proposed_plan" {
+            context_add_opt_value(mut report, "Messages", "Plans", opt_field(item, "markdown"), 1)
+        } else if kind == "subagent" {
+            context_add_opt_value(mut report, "Tools", "Agents", opt_field(item, "prompt"), 1)
+            context_add_opt_value(mut report, "Tools", "Agents", opt_field(item, "result"), 0)
+        } else if kind == "web_search" {
+            context_add_opt_value(mut report, "Tools", "Web searches", opt_field(item, "patterns"), 1)
+            context_add_opt_value(mut report, "Tools", "Web searches", opt_field(item, "results"), 0)
+        } else if kind == "file_search" {
+            context_add_opt_value(mut report, "Files", "File searches", opt_field(item, "pattern"), 1)
+            context_add_opt_value(mut report, "Files", "File searches", opt_field(item, "results"), 0)
+        } else if kind == "command_execution" {
+            context_add_opt_value(mut report, "Shell", "Commands", opt_field(item, "input"), 1)
+            context_add_opt_value(mut report, "Shell", "Commands", opt_field(item, "output"), 0)
+        } else if kind == "file_change" {
+            let diff_val: Option<std.json.Value> = match opt_field(item, "diffStr") {
+                .Some(v) if !v.is_null() => .Some(v),
+                _ => opt_field(item, "newStr")
+            }
+            context_add_opt_value(mut report, "Files", "Changes", diff_val, 1)
+        } else if kind == "dynamic_tool" {
+            context_add_opt_value(mut report, "Tools", "Tool calls", opt_field(item, "input"), 1)
+            context_add_opt_value(mut report, "Tools", "Tool calls", opt_field(item, "output"), 0)
+        }
+    }
+
+    let categories = context_breakdown_json(used, report, thinking, false)
+
+    // Eligible for native Codex rollout breakdown only for local native Codex instance
+    // with strong UUIDv7 ref, matching appThreadId, and measured input + output tokens.
+    let native: Option<NativeCandidate> = .None
+    if history_origin == "native" && has_latest && provider.is_object() &&
+       attr(provider, "driver") == "codex" && attr(provider, "providerInstanceId") == "codex" &&
+       latest_input is .Some(in_tok) && latest_output is .Some(out_tok) {
+        let app_tid = attr(provider, "appThreadId")
+        if app_tid == "" || app_tid == thread {
+            if opt_field(provider, "nativeThreadRef") is .Some(nref) && nref.is_object() &&
+               attr(nref, "driver") == "codex" && attr(nref, "strength") == "strong" {
+                let nid = attr(nref, "nativeId")
+                if parse_uuid_v7_ms(nid) is .Some(ms) {
+                    let dates: Vec<str> = Vec.new()
+                    let d_local = scalar(tx, "SELECT date(?/1000.0,'unixepoch','localtime')", "$ms", "")?
+                    let d_utc = scalar(tx, "SELECT date(?/1000.0,'unixepoch')", "$ms", "")?
+                    if d_local != "" { dates.push(d_local.clone()) }
+                    if d_utc != "" && d_utc != d_local { dates.push(d_utc) }
+                    native = .Some(NativeCandidate {
+                        native_id: nid,
+                        turn_id: latest_turn_ref,
+                        reading: ContextReading {
+                            used: latest_used,
+                            input: in_tok,
+                            cached: latest_cached,
+                            output: out_tok,
+                            reasoning: latest_reasoning,
+                            updated: latest_updated
+                        },
+                        dates
+                    })
+                }
+            }
+        }
+    }
+
+    ContextSnapshot { used, limit, input, cached, categories, turns: turns_json, native }
+}
+
+priv enum ContextAccess {
+    Denied(http.Response),
+    Main(str, str, str, ContextSnapshot),
+    Agent(str, str, str, ContextSnapshot)
+}
+
+priv fn check_agent_context_access(host: Tx, tx: Tx, req: http.Request, thread: str) -> Option<http.Response>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    if env == "" || query_arg(req, "environmentId", env) != env ||
+       attr(stored_json(host, "chat-t3-runtime")?, "environmentId") != env ||
+       first(tx, "SELECT id FROM tot_environment", [], "")? != env {
+        return .Some(denied(403, "This worker computer is no longer connected."))
+    }
+    if !valid_id(thread) || thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
+       thread.starts_with("tot-voice-call:") ||
+       scalar(host, "SELECT 1 FROM coordinators WHERE thread_id=?", thread, "")? != "" {
+        return .Some(denied(403, "Choose a worker thread from the agents list."))
+    }
+    if query_arg(req, "itemId", "") != "" || query_arg(req, "attachmentId", "") != "" || query_arg(req, "stream", "") != "" {
+        return .Some(denied(400, "Choose a valid context request."))
+    }
+    let project = scalar(tx, r#"SELECT t.project_id FROM orchestration_v2_projection_threads t
+        JOIN projection_projects p USING(project_id)
+        WHERE t.thread_id=? AND t.deleted_at IS NULL AND p.deleted_at IS NULL"#, thread, "")?
+    if project == "" { return .Some(denied(404, "This thread is no longer available.")) }
+    if first(host, r#"SELECT 1 FROM settings s,json_each(s.value,'$.projects') p
+        WHERE s.key='discovery' AND s.value->>'environmentId'=? AND p.value->>'id'=?"#,
+        [env.clone(), project.clone()], "")? != "1" {
+        return .Some(denied(403, "This conversation is no longer available."))
+    }
+    if thread.starts_with("tot-project-bot:") && !project_conversation(host, tx, env, project, thread)? {
+        return .Some(denied(403, "This conversation is no longer available."))
+    }
+    .None
+}
+
+// Serve GET /api/messages?view=context[&meter=1] and GET /api/agent?view=context&threadId=...[&meter=1].
+// Never holds database locks across filesystem rollout reads; re-verifies auth and
+// conversation ownership afterward so switching conversations or revoking access cannot leak stale data.
+fn context_usage_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64, codex_home: str) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let meter_only = query_arg(req, "meter", "") == "1"
+    let is_main = req.route_id() == 36
+    let access = transaction(db, false, |mut host: Tx| -> ContextAccess {
+        if guard(host, req, endpoint, instance, now)? is .Some(rejected) {
+            return .Denied(rejected)
+        }
+        transaction(execution, false, |mut tx: Tx| -> ContextAccess {
+            if is_main {
+                let current_id = stored_json(host, "chat-current-session")?.as_str() ?? ""
+                if current_id == "" {
+                    return .Denied(denied(404, "Start a chat to see context."))
+                }
+                let session = chat_owner(host, tx)?
+                if session == "" {
+                    let raw_session = setting(host, "chat-session:$current_id", "null")?
+                    let tid = scalar(host, "SELECT coalesce(?->>'threadId','')", raw_session, "")?
+                    if tid == "" { return .Denied(denied(404, "Start a chat to see context.")) }
+                    return .Denied(denied(409, "Reconnect to the original Tot Chat session."))
+                }
+                let record = std.json.decode<std.json.Value>(session)?
+                let thread = attr(record, "threadId")
+                let epoch = attr(record, "epoch")
+                if thread == "" { return .Denied(denied(404, "Start a chat to see context.")) }
+                let snap = build_context_snapshot(tx, thread, meter_only)?
+                return .Main(current_id, thread, epoch, snap)
+            }
+            let thread = query_arg(req, "threadId", "")
+            if check_agent_context_access(host, tx, req, thread)? is .Some(err_res) {
+                return .Denied(err_res)
+            }
+            let env = connected_environment(host)?
+            let snap = build_context_snapshot(tx, thread, meter_only)?
+            .Agent(env, thread, "", snap)
+        })?
+    })?
+
+    match access {
+        .Denied(res) => res,
+        .Main(sid, thread, epoch, snap) => {
+            if !meter_only && codex_home != "" && snap.native is .Some(cand) {
+                let native = codex_context(cand.native_id, cand.reading, codex_home, cand.turn_id, cand.dates)
+                let still_ok = transaction(db, false, |mut host: Tx| -> Option<http.Response> {
+                    let check_now = std.sys.Clock.wall().ns / 1000000
+                    if guard(host, req, endpoint, instance, check_now)? is .Some(rejected) {
+                        return .Some(rejected)
+                    }
+                    transaction(execution, false, |mut tx: Tx| -> Option<http.Response> {
+                        let current = chat_owner(host, tx)?
+                        if current == "" { return .Some(denied(409, "The active conversation changed.")) }
+                        let rec = std.json.decode<std.json.Value>(current)?
+                        if attr(rec, "id") != sid || attr(rec, "threadId") != thread || attr(rec, "epoch") != epoch {
+                            return .Some(denied(409, "The active conversation changed."))
+                        }
+                        .None
+                    })?
+                })?
+                if still_ok is .Some(err_res) { return err_res }
+                if native is .Some(res) {
+                    snap.categories = context_breakdown_json(snap.used, res.report, .Some(res.thinking), true)
+                }
+            }
+            snapshot_response(snap, meter_only)
+        },
+        .Agent(env, thread, _, snap) => {
+            if !meter_only && codex_home != "" && snap.native is .Some(cand) {
+                let native = codex_context(cand.native_id, cand.reading, codex_home, cand.turn_id, cand.dates)
+                let still_ok = transaction(db, false, |mut host: Tx| -> Option<http.Response> {
+                    let check_now = std.sys.Clock.wall().ns / 1000000
+                    if guard(host, req, endpoint, instance, check_now)? is .Some(rejected) {
+                        return .Some(rejected)
+                    }
+                    transaction(execution, false, |mut tx: Tx| -> Option<http.Response> {
+                        if connected_environment(host)? != env {
+                            return .Some(denied(403, "This conversation is no longer available."))
+                        }
+                        if check_agent_context_access(host, tx, req, thread)? is .Some(_) {
+                            return .Some(denied(403, "This conversation is no longer available."))
+                        }
+                        .None
+                    })?
+                })?
+                if still_ok is .Some(err_res) { return err_res }
+                if native is .Some(res) {
+                    snap.categories = context_breakdown_json(snap.used, res.report, .Some(res.thinking), true)
+                }
+            }
+            snapshot_response(snap, meter_only)
+        }
+    }
+}

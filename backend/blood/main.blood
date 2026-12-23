@@ -3,7 +3,7 @@ namespace tot
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -246,6 +246,10 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                 if result.status==202 { result = await_question(Tx { db: execution },req)? }
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
+            if (req.route_id() == 36 || req.route_id() == 27) && query_arg(req,"view","") == "context" {
+                let result = context_usage_http(db,execution,req,endpoint,instance,now,codex_home)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
             if (req.route_id() >= 35 && req.route_id() <= 40) || req.route_id() == 45 || req.route_id() == 106 {
                 let result = transaction(db,true,|mut host: Tx| -> http.Response {
                     if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
@@ -477,18 +481,22 @@ pub fn main() -> u8 {
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
                 let usage_ready = executable!="" && (try sidebar_init()) is .Ok
-                provide { Host(db, execution, usage_ready, port, executable.clone(), instance.clone(), move gateway_key, std.sys.Env.var("HOME") ?? "", move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
+                let home = std.sys.Env.var("HOME") ?? ""
+                let codex_home = match std.sys.Env.var("CODEX_HOME") {
+                    .Some(v) if v != "" => if v.starts_with("/") { v } else { "" },
+                    _ => if home.starts_with("/") { "$home/.codex" } else { "" }
+                }
+                provide { Host(db, execution, usage_ready, port, executable.clone(), instance.clone(), move gateway_key, home.clone(), codex_home.clone(), move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
                     let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
                     if executable == "" {
                         serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
                     } else {
-                        let home = std.sys.Env.var("HOME") ?? ""
                         let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
                         let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
-                        let codex_home = std.sys.Env.var("CODEX_HOME") ?? "$home/.codex"
+                        let sessions_root = if codex_home != "" { "$codex_home/sessions" } else { "" }
                         provide { std.tasks.PoolTasks, pty.PtySys } {
                             scope {
-                                let usage = fork { if usage_ready { serve_usage("$codex_home/sessions") } }
+                                let usage = fork { if usage_ready { serve_usage(sessions_root) } }
                                 defer std.tasks.Task.cancel(move usage)
                                 let term0 = fork { serve_terminals(environment,"term0",home,path,shell) }
                                 defer std.tasks.Task.cancel(move term0)

@@ -243,6 +243,58 @@ fn complete_active_codex_turn_token_usage(mut state: CodexTurnTokenUsageState) -
     complete_codex_turn_token_usage(mut state, active, false)
 }
 
+@derive(std.Json)
+priv struct LiveProviderTurnTokenUsage {
+    @std.Json(rename: "usedTokens") used_tokens: i64,
+    @std.Json(rename: "maxTokens") max_tokens: Option<i64>,
+    @std.Json(rename: "inputTokens") input_tokens: i64,
+    @std.Json(rename: "cachedInputTokens") cached_input_tokens: i64,
+    @std.Json(rename: "outputTokens") output_tokens: i64,
+    @std.Json(rename: "reasoningOutputTokens") reasoning_output_tokens: i64,
+    @std.Json(rename: "updatedAt") updated_at: str
+}
+
+// Mirror of codexProviderTurnTokenUsage in CodexAdapterV2.ts (MIT, backend/LICENSE).
+// Uses the latest call window (`last`), never the cumulative thread total.
+// Missing, null, or invalid modelContextWindow remains null (unavailable limit).
+fn parse_codex_live_token_usage(usage: std.json.Value, now: str) -> Option<str> {
+    if !usage.is_object() { return .None }
+    let .Ok(last) = try usage.get("last") else { return .None }
+    if !last.is_object() { return .None }
+    let .Some(used_tokens) = safe_token_count(last, "totalTokens") else { return .None }
+    let .Some(input_tokens) = safe_token_count(last, "inputTokens") else { return .None }
+    let .Some(cached_input_tokens) = safe_token_count(last, "cachedInputTokens") else { return .None }
+    let .Some(output_tokens) = safe_token_count(last, "outputTokens") else { return .None }
+    let .Some(reasoning_output_tokens) = safe_token_count(last, "reasoningOutputTokens") else { return .None }
+    let max_tokens = safe_token_count(usage, "modelContextWindow")
+    .Some(std.json.encode(LiveProviderTurnTokenUsage {
+        used_tokens,
+        max_tokens,
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        reasoning_output_tokens,
+        updated_at: now.clone()
+    }))
+}
+
+fn record_codex_live_token_usage(tx: Tx, plan: CodexStart, started: CodexStarted, usage: std.json.Value)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_codex_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let .Some(token_usage) = parse_codex_live_token_usage(usage, now) else { return }
+    let turn_id = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [turn_id, plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, "codex", now)?
+}
+
 struct RunUsageBinding {
     environment_id: str,
     thread_id: str,

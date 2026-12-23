@@ -64,6 +64,7 @@ Tot's [workspace view](../apps/rune/src/workspace_view.rs) returns a Rune `El` f
 | Worker activity | Rune reads `/api/agent?view=worker-progress` and `/api/worker-activity` | Blood previously rejected the activity view. The offline host now returns local message and activity windows, plus details for commands, file edits, checkpoint files, stop requests, steering notices and transport errors. |
 | Codex stdio | CodexAdapterV2 | Text, file, image and audio inputs over a child process. New and resumed threads each replayed a corrected final answer. A third scenario refused a mismatched native thread. |
 | Per-run Codex token accounting | CodexTurnTokenUsage and run-usage receipts | Blood previously discarded `thread/tokenUsage/updated` frames and wrote zero `run-usage:*` receipts. Terminal `provider-turn.updated` events now persist `turnTokenUsage` (`complete`, `partial`, `unavailable`) and sync exact idempotent `run-usage:<sha256>` receipts into the host across main chat, project chat and delegated workers with restart recovery. |
+| Live Codex context-window usage | `src/chat/context-usage.ts` and Rune context meter / tab (`/api/messages?view=context`, `/api/agent?view=context`) | Blood previously rejected `view=context` on both routes and never persisted live `tokenUsage` on running provider turns. Active `thread/tokenUsage/updated` frames now update `tokenUsage` live (preserving per-run `turnTokenUsage`), serve Rune’s lightweight `meter=1` and full breakdown reports with native Codex rollout replay and symlink-safe fallback, handle unavailable limits and conversation switches, and keep external identities untouched. |
 | First turn | OrchestratorMessageDispatch and EffectOutbox | Seven events and one pending provider start. A failed outbox insert left zero command events. A retry after reopening created no duplicate start. |
 | Queued follow-up | OrchestratorMessageDispatch and indexed projections | The compiled worker delivered two queued messages in order after an immediate follow-up. The final message stayed held. The previous Blood worker only executed the first turn. |
 | Workspace registration | Project add and create-workspace | Canonical paths, private directories, deterministic IDs and context seeds. Two registrations produced two events after alias and restart retries. |
@@ -494,4 +495,28 @@ rm -rf "$tmp"
 
 The compiled-host comparison exercised seven local turns across main chat, a delegated worker and project chat (multi-step summed completion with prior-turn baseline exclusion and duplicate suppression, compaction reset with cache-write tokens and `hasSubagents`, real `/api/chat/interrupt` partial usage, mid-turn disconnect partial usage, missing-telemetry unavailable usage, and mid-turn host-crash recovery plus recovery of a deleted host receipt across restart). All `turnTokenUsage` payloads, `run-usage:<sha256>` keys and records, `usageSummary` totals (`tot` vs `workers`, including undated legacy turns), and `taskRunReceipt` usage views matched TypeScript while preserving external threads and external `run-usage:*` receipts.
 
-Remaining gaps: live context-window `tokenUsage` updates on running turns (`src/chat/context-usage.ts`), the main-chat `tot_usage` / coordinator usage query tool, non-Codex providers, remote/external environment turn ingestion, and live provider verification remain open.
+Remaining gaps: the main-chat `tot_usage` / coordinator usage query tool, non-Codex providers, remote/external environment turn ingestion, and live provider verification remain open.
+
+### Live Codex context-window usage
+
+Blood previously rejected `view=context` on `/api/messages` and `/api/agent` and did not record live `tokenUsage` snapshots on running provider turns. `codex_usage.blood` and `codex_stream.blood` now persist `codexProviderTurnTokenUsage` (`usedTokens`, `maxTokens`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningOutputTokens`, `updatedAt`) from each `thread/tokenUsage/updated` notification matching the exact active local turn (`last` call window, never cumulative totals) while preserving per-run `turnTokenUsage` accumulation and `run-usage:*` host receipts. Stale updates for prior turns still advance the per-run baseline without overwriting the active turn's live context reading, and foreign thread notifications are ignored. `project_turn` preserves existing `tokenUsage` when a terminal `provider-turn.updated` event omits it, including across `replay_thread`.
+
+`context_usage.blood` mirrors `src/chat/context-usage.ts`, `src/chat/context-details.ts`, and `src/chat/codex-context.ts` for Rune's `GET /api/messages?view=context[&meter=1]` and `GET /api/agent?view=context&threadId=...[&environmentId=...][&meter=1]` endpoints:
+
+- Read-only SQLite transactions serve `meter=1` from `provider_threads` and `provider_turns` alone without hydrating messages, turn items, or filesystem logs. Unavailable limits (`modelContextWindow` null, omitted, or invalid) return `limit: null` without carrying over an earlier turn's window, matching Rune's `context_meter` and `Report` contracts.
+- Full reports compute the compaction-bounded transcript estimate and, for local native Codex threads with a strong UUIDv7 reference and configured `CODEX_HOME`, replay the matching rollout log outside DB locks (`O_NOFOLLOW`, `lstat`/`stat_fd` pinning, 64 MiB backwards `compacted` window search, `session_meta.id` and `turn_id` verification, ±5 s timestamp and exact token match, and fixed-label allowlist with zero raw content leakage). Before responding, the host re-verifies device authorization and exact conversation ownership (returning `409` on main session switches, `403` on unavailable/foreign agent conversations, and `401` on revoked credentials).
+
+Reproduce the unit tests and compiled-host comparison from `backend/blood` with an offline peer and disposable stores:
+
+```sh
+blood test --release context_usage_tests.blood codex_usage_tests.blood codex_tests.blood
+tmp=$(mktemp -d)
+blood build --release -o "$tmp/tot"
+node compare-context-usage.mjs "$tmp/tot"
+node compare-run-usage.mjs "$tmp/tot"
+rm -rf "$tmp"
+```
+
+The disposable compiled-host comparison verified fresh pre-selection `404`, live mid-turn meter and full report updates while a turn remained `running` (`12000/200000`), rejection of stale `turnId` and foreign `threadId` frames, post-compaction live drop (`4500/200000`) alongside exact summed per-run `turnTokenUsage` (`13800/5200/2700/450`) and `usageSummary` totals, unavailable `modelContextWindow: null` and omitted limits (`limit: null`), exact `deepEqual` parity with TypeScript `contextReport` on a native Codex rollout (including `Tool catalog`, `Skills`, `Shell`, `System`, `Messages`, `Thinking`, `Unattributed` with zero secret leakage) and clean symlink refusal fallback to `contextUsage`, conversation switching across main chat, project chat (`tot-project-bot:*`), delegated workers, `activeProviderThreadId` swaps, and unowned external sessions (`409`), paired read-only access and revocation (`401`), foreign environment and private-root denials (`403`), untouched external threads and `run-usage:*` receipts, and persistence across host restart.
+
+Remaining gaps: live SSE push triggers for context updates, non-Codex providers, custom persona roots on `/api/agent?view=context`, remote/external environment context reads, and live provider verification remain open.

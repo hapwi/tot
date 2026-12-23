@@ -34,7 +34,12 @@ fn project_turn(tx: Tx, thread: str, data: str) needs { SQLite } fails { DbError
         VALUES(?1->>'id',?2,?1->>'providerThreadId',?1->>'nodeId',?1->>'runAttemptId',?1->>'ordinal',
             ?1->>'status',?1->>'startedAt',?1->>'completedAt',?1)
         ON CONFLICT(provider_turn_id) DO UPDATE SET status=excluded.status,started_at=excluded.started_at,
-            completed_at=excluded.completed_at,payload_json=excluded.payload_json
+            completed_at=excluded.completed_at,
+            payload_json=CASE WHEN coalesce(json_type(excluded.payload_json,'$.tokenUsage'),'null')='null'
+              AND json_type(orchestration_v2_projection_provider_turns.payload_json,'$.tokenUsage')='object'
+              THEN json_set(excluded.payload_json,'$.tokenUsage',
+                json(orchestration_v2_projection_provider_turns.payload_json->'$.tokenUsage'))
+              ELSE excluded.payload_json END
         WHERE thread_id=excluded.thread_id AND provider_thread_id=excluded.provider_thread_id
           AND node_id=excluded.node_id AND run_attempt_id IS excluded.run_attempt_id RETURNING thread_id"#,
         [data.clone(),thread.clone()],"")?
