@@ -9,7 +9,7 @@ priv fn waiting_for_decision(tx: Tx, thread: str, run: str) -> bool needs { SQLi
 }
 
 fn driver_supports_active_steering(driver: str) -> bool {
-    driver == "codex" || driver == "opencode"
+    driver == "codex" || driver == "opencode" || driver == "pi"
 }
 
 struct SteerClaim {
@@ -188,6 +188,10 @@ fn claim_opencode_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Opti
     claim_steer_row(tx,plan,started)?
 }
 
+fn claim_pi_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim> needs { SQLite } fails { DbError } {
+    claim_steer_row(tx,plan,started)?
+}
+
 fn claim_steer(tx: Tx, plan: CodexStart, started: CodexStarted, id: str) -> str needs { SQLite } fails { DbError } {
     let .Some(claim) = claim_steer_row(tx,plan,started)? else { return "" }
     let request = first(tx,r#"SELECT json_object('effect',?1,'request',json_object('id',?2,'method','turn/steer',
@@ -290,6 +294,11 @@ priv fn claim_project_steer_row(execution: Tx, plan: CodexStart, started: CodexS
 }
 
 fn claim_opencode_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    claim_project_steer_row(execution,plan,started)?
+}
+
+fn claim_pi_project_steer(execution: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     claim_project_steer_row(execution,plan,started)?
 }

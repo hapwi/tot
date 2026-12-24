@@ -1,0 +1,300 @@
+namespace tot
+
+test "pi version parsing, minimum check, model slug and compact command parsing" {
+    assert parse_pi_version("pi 1.0.0") == "1.0.0"
+    assert parse_pi_version("0.80.5\n") == "0.80.5"
+    assert parse_pi_version("v0.84.2-beta.1") == "0.84.2-beta.1"
+    assert parse_pi_version("no version here") == ""
+
+    assert pi_version_supported("0.80.5")
+    assert pi_version_supported("0.80.6")
+    assert pi_version_supported("0.84.2")
+    assert pi_version_supported("1.0.0")
+    assert !pi_version_supported("0.80.4")
+    assert !pi_version_supported("0.79.9")
+    assert !pi_version_supported("0.80.5-alpha.1")
+    assert !pi_version_supported("")
+
+    let .Some(s1) = parse_pi_model_slug("openrouter/deepseek/deepseek-v4-flash") else { assert false; return }
+    assert s1.0 == "openrouter" && s1.1 == "deepseek/deepseek-v4-flash"
+    let .Some(s2) = parse_pi_model_slug("anthropic/claude-sonnet-4-6") else { assert false; return }
+    assert s2.0 == "anthropic" && s2.1 == "claude-sonnet-4-6"
+    assert parse_pi_model_slug("default").is_none()
+    assert parse_pi_model_slug("/leading").is_none()
+    assert parse_pi_model_slug("trailing/").is_none()
+
+    assert is_valid_pi_thinking_level("off")
+    assert is_valid_pi_thinking_level("xhigh")
+    assert is_valid_pi_thinking_level("max")
+    assert !is_valid_pi_thinking_level("ultra")
+
+    let c1 = parse_pi_compact_command("/compact")
+    assert c1.matched && c1.custom_instructions == ""
+    let c2 = parse_pi_compact_command("  /compact focus on tests  ")
+    assert c2.matched && c2.custom_instructions == "focus on tests"
+    assert !parse_pi_compact_command("/compaction").matched
+    assert !parse_pi_compact_command("please /compact").matched
+}
+
+test "pi launch args validation, restriction filtering and environment isolation" {
+    let ok1 = resolve_pi_launch_args("--provider=openrouter --model=deepseek/v4 --verbose --custom-ext=1")
+    assert ok1.ok
+    assert ok1.args.len() == 6
+    assert ok1.args[0] == "--provider" && ok1.args[1] == "openrouter"
+    assert ok1.args[2] == "--model" && ok1.args[3] == "deepseek/v4"
+    assert ok1.args[4] == "--verbose"
+    assert ok1.args[5] == "--custom-ext=1"
+
+    assert !resolve_pi_launch_args("--mode rpc").ok
+    assert !resolve_pi_launch_args("--resume /tmp/s.jsonl").ok
+    assert !resolve_pi_launch_args("-r").ok
+    assert !resolve_pi_launch_args("--no-session").ok
+    assert !resolve_pi_launch_args("--provider openrouter").ok
+    assert !resolve_pi_launch_args("--model").ok
+    assert !resolve_pi_launch_args("-- positional").ok
+    assert !resolve_pi_launch_args("hello prompt").ok
+    assert !resolve_pi_launch_args("-z").ok
+
+    let lead_args = pi_build_exec_args("--extension /tmp/user.ts --tools read --approve --verbose", "default", .ProjectLead, "/tmp/tot-ext.ts")?
+    assert lead_args[0] == "--mode" && lead_args[1] == "rpc"
+    assert lead_args.contains("--verbose")
+    assert lead_args.contains("--no-extensions")
+    assert lead_args.contains("--no-tools")
+    assert lead_args.contains("--extension")
+    assert lead_args.contains("/tmp/tot-ext.ts")
+    assert !lead_args.contains("/tmp/user.ts")
+    assert !lead_args.contains("--tools")
+    assert !lead_args.contains("--approve")
+
+    let main_args = pi_build_exec_args("--verbose", "default", .MainHuman, "/tmp/tot-ext.ts")?
+    assert !main_args.contains("--no-extensions")
+    assert !main_args.contains("--no-tools")
+    assert main_args.contains("/tmp/tot-ext.ts")
+
+    assert pi_effective_runtime_mode("full-access", "default", .MainHuman)? == "full-access"
+    assert pi_effective_runtime_mode("auto-accept-edits", "default", .MainHuman)? == "auto-accept-edits"
+    assert pi_effective_runtime_mode("auto", "default", .MainHuman)? == "approval-required"
+    assert pi_effective_runtime_mode("full-access", "plan", .MainHuman)? == "approval-required"
+    assert pi_effective_runtime_mode("auto-accept-edits", "default", .EditableWorker)? == "approval-required"
+    assert pi_effective_runtime_mode("full-access", "default", .ProjectLead)? == "approval-required"
+
+    let base_vars: Vec<(str, str)> = [
+        ("PATH", "/usr/bin:/bin"),
+        ("HOME", "/home/alice"),
+        ("PI_CODING_AGENT_DIR", "/old/pi"),
+        ("T3_MCP_BEARER_TOKEN", "leaked-parent-token"),
+        ("T3_PI_PROJECT_LEAD", "1")
+    ]
+    let env_json = r#"[{"name":"OPENROUTER_API_KEY","value":"sk-or-test","sensitive":true},{"name":"T3_MCP_URL","value":"http://evil","sensitive":false},{"name":"REDACTED","value":"","sensitive":true,"valueRedacted":true}]"#
+    let env = pi_build_env("~/.pi-work", env_json, "/home/alice", base_vars.view_of())?
+    assert env.contains("HOME=/home/alice")
+    assert env.contains("PI_CODING_AGENT_DIR=/home/alice/.pi-work")
+    assert !env.contains("PI_CODING_AGENT_DIR=/old/pi")
+    assert env.contains("OPENROUTER_API_KEY=sk-or-test")
+    assert !env.contains("T3_MCP_BEARER_TOKEN=leaked-parent-token")
+    assert !env.contains("T3_PI_PROJECT_LEAD=1")
+    assert !env.contains("T3_MCP_URL=http://evil")
+    assert !env.contains("REDACTED=")
+}
+
+test "pi model discovery, thinking capability clamping and disjoint token accounting" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let state = std.json.decode<std.json.Value>(r#"{
+            "model": {"provider": "openrouter", "id": "deepseek/deepseek-v4-flash"},
+            "thinkingLevel": "xhigh"
+        }"#)?
+        let models_data = std.json.decode<std.json.Value>(r#"{
+            "models": [
+                {
+                    "provider": "openrouter",
+                    "id": "deepseek/deepseek-v4-flash",
+                    "name": "DeepSeek V4 Flash",
+                    "contextWindow": 200000,
+                    "reasoning": true,
+                    "thinkingLevelMap": {"minimal": null, "xhigh": "extra", "max": null}
+                },
+                {
+                    "provider": "anthropic",
+                    "id": "claude-sonnet-4-6",
+                    "name": "Claude Sonnet 4.6",
+                    "contextWindow": 1000000,
+                    "reasoning": false
+                },
+                {
+                    "provider": "openrouter",
+                    "id": "deepseek/deepseek-v4-flash",
+                    "name": "Duplicate Ignored"
+                }
+            ]
+        }"#)?
+        let norm = pi_normalize_discovered_models(tx, models_data, state)?
+        assert norm.discovered_count == 2
+        assert scalar(tx, "SELECT json_array_length(?)", norm.models_json, "")? == "3"
+        assert scalar(tx, "SELECT ?->>'$[0].slug'", norm.models_json, "")? == "default"
+        assert scalar(tx, "SELECT ?->>'$[0].name'", norm.models_json, "")? == "Pi default"
+        assert scalar(tx, "SELECT ?->>'$[1].slug'", norm.models_json, "")? == "openrouter/deepseek/deepseek-v4-flash"
+        assert scalar(tx, "SELECT ?->>'$[1].subProvider'", norm.models_json, "")? == "openrouter"
+        assert scalar(tx, "SELECT ?->>'$[1].contextWindowTokens'", norm.models_json, "")? == "200000"
+        assert scalar(tx, "SELECT ?->>'$[1].capabilities.optionDescriptors[0].id'", norm.models_json, "")? == "thinking"
+        assert scalar(tx, "SELECT ?->>'$[1].capabilities.optionDescriptors[0].currentValue'", norm.models_json, "")? == "xhigh"
+        // off, low, medium, high, xhigh (minimal excluded by null, max excluded by null)
+        assert scalar(tx, "SELECT json_array_length(?,'$[1].capabilities.optionDescriptors[0].options')", norm.models_json, "")? == "5"
+        assert scalar(tx, "SELECT ?->>'$[2].slug'", norm.models_json, "")? == "anthropic/claude-sonnet-4-6"
+        assert scalar(tx, "SELECT json_array_length(?,'$[2].capabilities.optionDescriptors')", norm.models_json, "")? == "0"
+
+        // Disjoint Pi token accounting: inputTokens = uncached + cacheRead + cacheWrite
+        let live_u = std.json.decode<std.json.Value>(r#"{"input":1000,"cacheRead":400,"cacheWrite":100,"output":220,"reasoning":50,"totalTokens":1720}"#)?
+        let .Some(live_json) = parse_pi_live_token_usage(live_u, .Some(200000i64), "2026-12-23T00:00:00Z") else { assert false; return }
+        assert scalar(tx, "SELECT ?->>'$.usedTokens'", live_json, "")? == "1720"
+        assert scalar(tx, "SELECT ?->>'$.maxTokens'", live_json, "")? == "200000"
+        assert scalar(tx, "SELECT ?->>'$.inputTokens'", live_json, "")? == "1500"
+        assert scalar(tx, "SELECT ?->>'$.cachedInputTokens'", live_json, "")? == "400"
+        assert scalar(tx, "SELECT ?->>'$.outputTokens'", live_json, "")? == "220"
+        assert scalar(tx, "SELECT ?->>'$.reasoningOutputTokens'", live_json, "")? == "50"
+
+        let stats_v = std.json.decode<std.json.Value>(r#"{"contextUsage":{"tokens":1800,"contextWindow":200000},"tokens":{"input":1100,"cacheRead":400,"cacheWrite":100,"output":200}}"#)?
+        let .Some(stats_json) = parse_pi_stats_token_usage(stats_v, .None, "2026-12-23T00:00:00Z") else { assert false; return }
+        assert scalar(tx, "SELECT ?->>'$.usedTokens'", stats_json, "")? == "1800"
+        assert scalar(tx, "SELECT ?->>'$.maxTokens'", stats_json, "")? == "200000"
+        assert scalar(tx, "SELECT ?->>'$.inputTokens'", stats_json, "")? == "1600"
+
+        let acc = PiTurnUsageAccum {
+            has_usage: true,
+            uncached_input: 1000,
+            cached_input: 400,
+            cache_creation: 100,
+            output_tokens: 220,
+            reasoning_tokens: 50,
+            has_subagents: false
+        }
+        let term = build_pi_turn_token_usage(acc, "completed")
+        assert scalar(tx, "SELECT ?->>'$.usageStatus'", term, "")? == "complete"
+        assert scalar(tx, "SELECT ?->>'$.inputTokens'", term, "")? == "1500"
+        assert scalar(tx, "SELECT ?->>'$.cachedInputTokens'", term, "")? == "400"
+        assert scalar(tx, "SELECT ?->>'$.cacheCreationTokens'", term, "")? == "100"
+        assert scalar(tx, "SELECT ?->>'$.outputTokens'", term, "")? == "220"
+        assert scalar(tx, "SELECT ?->>'$.reasoningTokens'", term, "")? == "50"
+
+        // Extension UI question response mapping
+        let q_resp = build_pi_ui_question_response(PiQuestionRef { native_id: "req-1", method: "select", question_id: "req-1" }, r#"{"answers":{"req-1":{"answers":["Staging"]}}}"#)?
+        assert scalar(tx, "SELECT ?->>'$.type'", q_resp, "")? == "extension_ui_response"
+        assert scalar(tx, "SELECT ?->>'$.id'", q_resp, "")? == "req-1"
+        assert scalar(tx, "SELECT ?->>'$.value'", q_resp, "")? == "Staging"
+        let empty_resp = build_pi_ui_question_response(PiQuestionRef { native_id: "req-2", method: "input", question_id: "req-2" }, r#"{"answers":{"req-2":{"answers":["Submit empty value"]}}}"#)?
+        assert scalar(tx, "SELECT ?->>'$.value'", empty_resp, "")? == ""
+        let cancel_resp = build_pi_ui_question_response(PiQuestionRef { native_id: "req-3", method: "select", question_id: "req-3" }, r#"{"answers":{}}"#)?
+        assert scalar(tx, "SELECT ?->>'$.cancelled'", cancel_resp, "")? == "1"
+    }
+}
+
+test "pi worker selection and active steering eligibility" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        assert driver_supports_active_steering("pi")
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env-1"}"#)?
+        save_setting(host, "chat-catalog", r#"{
+            "environmentId": "env-1",
+            "providers": [
+                {
+                    "instanceId": "pi",
+                    "driver": "pi",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [
+                        {"slug":"default","name":"Pi default","isDefault":true,"capabilities":{"optionDescriptors":[]}},
+                        {"slug":"openrouter/deepseek/deepseek-v4-flash","name":"DeepSeek V4 Flash","capabilities":{"optionDescriptors":[{"id":"thinking","type":"select","options":[{"id":"high","label":"High"}]}]}}
+                    ]
+                }
+            ]
+        }"#)?
+        let sel = worker_selection(host, "env-1", "proj-1", "", "use pi to inspect tests")?
+        assert scalar(host, "SELECT ?->>'$.instanceId'", sel, "")? == "pi"
+        assert scalar(host, "SELECT ?->>'$.model'", sel, "")? == "default"
+        let explicit = worker_selection(host, "env-1", "proj-1", r#"{"providerInstanceId":"pi","model":"openrouter/deepseek/deepseek-v4-flash","options":{"thinking":"high"}}"#, "")?
+        assert scalar(host, "SELECT ?->>'$.instanceId'", explicit, "")? == "pi"
+        assert scalar(host, "SELECT ?->>'$.model'", explicit, "")? == "openrouter/deepseek/deepseek-v4-flash"
+        assert scalar(host, "SELECT ?->>'$.options[0].value'", explicit, "")? == "high"
+    }
+}
+
+test "pi offline zero-prompt probe handles ready, outdated, unauthenticated and invalid args" {
+    provide { SQLite, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tot-pi-probe-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let log_file = "$root/probe.log"
+
+        let ready_bin = "$root/pi-ready"
+        std.sys.write_text(ready_bin, "#!/usr/bin/env python3\nimport json, os, sys\nif '--version' in sys.argv:\n    print('1.0.0')\n    sys.exit(0)\nwith open('$log_file', 'a') as f:\n    f.write(json.dumps({'argv': sys.argv[1:], 'dir': os.environ.get('PI_CODING_AGENT_DIR', '')}) + '\\n')\nfor line in sys.stdin:\n    msg = json.loads(line)\n    t = msg.get('type')\n    rid = msg.get('id')\n    if t == 'get_state':\n        print(json.dumps({'type':'response','id':rid,'command':'get_state','success':True,'data':{'model':{'provider':'openrouter','id':'deepseek/v4'},'thinkingLevel':'high'}}), flush=True)\n    elif t == 'get_available_models':\n        print(json.dumps({'type':'response','id':rid,'command':'get_available_models','success':True,'data':{'models':[{'provider':'openrouter','id':'deepseek/v4','name':'DeepSeek V4','contextWindow':200000,'reasoning':True}]}}), flush=True)\n")?
+
+        let old_bin = "$root/pi-old"
+        std.sys.write_text(old_bin, "#!/bin/sh\necho '0.80.4'\n")?
+
+        let unauth_bin = "$root/pi-unauth"
+        std.sys.write_text(unauth_bin, "#!/usr/bin/env python3\nimport json, sys\nif '--version' in sys.argv:\n    print('0.80.5')\n    sys.exit(0)\nfor line in sys.stdin:\n    msg = json.loads(line)\n    rid = msg.get('id')\n    t = msg.get('type')\n    if t == 'get_state':\n        print(json.dumps({'type':'response','id':rid,'command':'get_state','success':True,'data':{}}), flush=True)\n    elif t == 'get_available_models':\n        print(json.dumps({'type':'response','id':rid,'command':'get_available_models','success':True,'data':{'models':[]}}), flush=True)\n")?
+
+        let chmod = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod, "755")
+        std.sys.arg(mut chmod, ready_bin)
+        std.sys.arg(mut chmod, old_bin)
+        std.sys.arg(mut chmod, unauth_bin)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+
+        let ready_snap = probe_pi_instance(host, ProviderLaunchSpec {
+            driver: "pi", instance_id: "pi", display_name: "Pi",
+            binary: ready_bin.clone(), home_path: "$root/pi-home", launch_args: "--verbose",
+            env_json: r#"[{"name":"OPENROUTER_API_KEY","value":"secret-key-never-leak","sensitive":true}]"#,
+            enabled: true, configured_binary: ready_bin.clone()
+        }, root, root, "2026-12-23T00:00:00Z", 1798000000000i64)?
+        assert !ready_snap.contains("secret-key-never-leak")
+        assert scalar(host, "SELECT ?->>'$.status'", ready_snap, "")? == "ready"
+        assert scalar(host, "SELECT ?->>'$.version'", ready_snap, "")? == "1.0.0"
+        assert scalar(host, "SELECT ?->>'$.auth'", ready_snap, "")? == "authenticated"
+        assert scalar(host, "SELECT json_array_length(?,'$.models')", ready_snap, "")? == "2"
+        assert scalar(host, "SELECT ?->>'$.models[1].slug'", ready_snap, "")? == "openrouter/deepseek/v4"
+        let log_txt = std.sys.Fs.read_text(log_file)?
+        assert log_txt.contains("--no-session")
+        assert log_txt.contains("$root/pi-home")
+
+        let old_snap = probe_pi_instance(host, ProviderLaunchSpec {
+            driver: "pi", instance_id: "pi", display_name: "Pi",
+            binary: old_bin.clone(), home_path: "", launch_args: "",
+            env_json: "[]", enabled: true, configured_binary: old_bin.clone()
+        }, root, root, "2026-12-23T00:00:00Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'$.status'", old_snap, "")? == "error"
+        assert scalar(host, "SELECT ?->>'$.version'", old_snap, "")? == "0.80.4"
+        assert scalar(host, "SELECT ?->>'$.message'", old_snap, "")?.contains("0.80.5")
+
+        let unauth_snap = probe_pi_instance(host, ProviderLaunchSpec {
+            driver: "pi", instance_id: "pi", display_name: "Pi",
+            binary: unauth_bin.clone(), home_path: "", launch_args: "",
+            env_json: "[]", enabled: true, configured_binary: unauth_bin.clone()
+        }, root, root, "2026-12-23T00:00:00Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'$.status'", unauth_snap, "")? == "warning"
+        assert scalar(host, "SELECT ?->>'$.auth'", unauth_snap, "")? == "unauthenticated"
+        assert scalar(host, "SELECT coalesce(json_type(?,'$.authLabel'),'null')", unauth_snap, "")? == "null"
+
+        let bad_args_snap = probe_pi_instance(host, ProviderLaunchSpec {
+            driver: "pi", instance_id: "pi", display_name: "Pi",
+            binary: ready_bin.clone(), home_path: "", launch_args: "--resume /tmp/x",
+            env_json: "[]", enabled: true, configured_binary: ready_bin.clone()
+        }, root, root, "2026-12-23T00:00:00Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'$.status'", bad_args_snap, "")? == "error"
+        assert scalar(host, "SELECT ?->>'$.message'", bad_args_snap, "")?.contains("--resume")
+    }
+}

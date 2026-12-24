@@ -569,7 +569,7 @@ def run_checks(binary: Path):
             # 1. Probing built-in Claude + Codex without prompts or email leakage
             status, _, view = call("/api/providers")
             assert status == 200
-            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode"]
+            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode", "pi"]
             by_id = {p["instanceId"]: p for p in view["providers"]}
             assert by_id["claudeAgent"]["status"] == "ready"
             assert by_id["claudeAgent"]["version"] == "2.1.284"

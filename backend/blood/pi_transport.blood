@@ -1,0 +1,1496 @@
+namespace tot
+
+// Native Blood Pi CLI JSONL RPC execution transport for Orchestrator V2.
+// Speaks `pi --mode rpc` over LF-delimited stdio with an injected Tot permission/MCP
+// extension connected to Blood's ephemeral loopback HTTP MCP server, live `extension_ui_request`
+// permissions and questions, `switch_session` continuity, `set_model`/`set_thinking_level`
+// selection, native active steering (`streamingBehavior: "steer"`), `/compact`, `abort`
+// interrupts, and disjoint token accounting for context meter and `run-usage:*` receipts.
+// Zero Node host or legacy backend fallback.
+// Mirrors backend/packages/provider-pi (MIT, backend/LICENSE).
+
+// Only advertise capabilities genuinely implemented by this native Blood transport.
+const PI_CAPABILITIES: str = r#"{
+    "sessions":{"supportsMultipleProviderThreadsPerSession":false,"supportsModelSwitchInSession":true,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":false,"pendingRequestsSurviveRestart":false},
+    "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
+    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":true,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
+    "streaming":{"streamsAssistantText":true,"streamsReasoning":true,"streamsToolOutput":true,"streamsPlanText":false,"emitsMessageCompleted":true},
+    "tools":{"exposesToolItemIds":true,"emitsToolStarted":true,"emitsToolCompleted":true,"emitsToolOutput":true,"supportsMcpTools":true,"supportsDynamicToolCallbacks":false},
+    "approvals":{"supportsCommandApproval":true,"supportsFileReadApproval":false,"supportsFileChangeApproval":true,"supportsApplyPatchApproval":false,"approvalsHaveNativeRequestIds":true,"approvalCallbacksAreLiveOnly":true,"approvalsCanOriginateFromSubagents":false},
+    "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":true,"planDeltasHaveItemIds":false},
+    "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
+    "context":{"acceptsSystemContext":false,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":true,"canGenerateSummaries":false,"canConsumeHandoffSummaries":false,"supportsDeltaHandoff":false,"supportsFullThreadHandoff":false,"maxRecommendedHandoffChars":null},
+    "checkpointing":{"appCanCheckpointFilesystem":true,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
+    "identity":{"nativeThreadIds":"strong","nativeTurnIds":"weak","nativeItemIds":"strong","nativeRequestIds":"strong"},
+    "runtimePolicy":{"enforcement":"client-boundary"}
+}"#
+
+// Compact self-contained Pi extension bridging Tot's permission hook and loopback HTTP MCP.
+// Mirrors backend/packages/provider-pi/src/server/mcpExtensionSource.ts.
+const PI_TOT_EXTENSION_SOURCE: str = r#"import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+const PROTOCOL = "2025-06-18";
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "tool_search"]);
+const FILE_CHANGE_TOOLS = new Set(["edit", "write"]);
+
+function env(name: string): string | undefined {
+  const value = process.env[name];
+  return value && value.length > 0 ? value : undefined;
+}
+
+function runtimeMode(): string {
+  const value = env("T3_PI_RUNTIME_MODE");
+  return value === "approval-required" || value === "auto-accept-edits" || value === "full-access"
+    ? value
+    : "approval-required";
+}
+
+function createMcpClient(endpoint: string, token: string) {
+  let nextId = 1;
+  const headers = (): Record<string, string> => ({
+    accept: "application/json",
+    authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}`,
+    "content-type": "application/json",
+    "mcp-protocol-version": PROTOCOL,
+  });
+  const request = async (method: string, params?: unknown, signal?: AbortSignal) => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params }),
+      signal,
+    });
+    const body = await response.text();
+    if (!response.ok) throw new Error(`MCP ${method} failed (${response.status})`);
+    if (body.length === 0) return undefined;
+    const parsed = JSON.parse(body) as { result?: unknown; error?: { message?: string } };
+    if (parsed.error) throw new Error(parsed.error.message ?? `MCP ${method} failed`);
+    return parsed.result;
+  };
+  return {
+    async connect(signal?: AbortSignal) {
+      await request("initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "tot-pi-mcp", version: "1.0.0" } }, signal);
+      await fetch(endpoint, { method: "POST", headers: headers(), body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }), signal }).catch(() => undefined);
+    },
+    async listTools(signal?: AbortSignal) {
+      const res = (await request("tools/list", {}, signal)) as { tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> } | undefined;
+      return res?.tools ?? [];
+    },
+    async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+      return request("tools/call", { name, arguments: args }, signal);
+    },
+  };
+}
+
+export default async function totPiExtension(pi: ExtensionAPI) {
+  const projectLead = env("T3_PI_PROJECT_LEAD") === "1";
+  pi.on("tool_call", async (event, ctx) => {
+    if (projectLead && !event.toolName.startsWith("mcp__tot__")) {
+      return { block: true, reason: "Delegate project execution to the owning worker." };
+    }
+    if (event.toolName.startsWith("mcp__tot__")) return;
+    const mode = runtimeMode();
+    if (mode === "full-access") return;
+    if (READ_ONLY_TOOLS.has(event.toolName)) return;
+    if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) return;
+    const summary = (() => {
+      try { return JSON.stringify(event.input ?? {}, null, 2).slice(0, 4000); }
+      catch { return String(event.input ?? "").slice(0, 4000); }
+    })();
+    const approved = await ctx.ui.confirm(`Allow ${event.toolName}?`, summary, { signal: ctx.signal });
+    if (!approved) return { block: true, reason: `${event.toolName} was declined in Tot.` };
+  });
+
+  const endpoint = env("T3_MCP_URL");
+  const token = env("T3_MCP_BEARER_TOKEN");
+  if (!endpoint || !token) return;
+  const client = createMcpClient(endpoint, token);
+  const unsafe = (Type as { Unsafe?: (v: unknown) => unknown }).Unsafe;
+  let catalog: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }> = [];
+  try {
+    const signal = AbortSignal.timeout(10000);
+    await client.connect(signal);
+    catalog = await client.listTools(signal);
+    for (const tool of catalog) {
+      const fullName = `mcp__tot__${tool.name}`;
+      pi.registerTool({
+        name: fullName,
+        label: tool.name,
+        description: tool.description ?? tool.name,
+        parameters: typeof unsafe === "function" && tool.inputSchema ? unsafe(tool.inputSchema) : Type.Object({}, { additionalProperties: true }),
+        async execute(_id, params, sig) {
+          const result = (await client.callTool(tool.name, (params ?? {}) as Record<string, unknown>, sig)) as { content?: Array<{ type: string; text?: string }>; isError?: boolean } | undefined;
+          return {
+            content: Array.isArray(result?.content) ? result.content : [{ type: "text", text: JSON.stringify(result ?? {}) }],
+            details: { server: "tot", tool: tool.name },
+            ...(result?.isError ? { isError: true } : {}),
+          };
+        },
+      });
+    }
+  } catch {
+    return;
+  }
+  if (projectLead && typeof pi.setActiveTools === "function") {
+    const names = catalog.map((t) => `mcp__tot__${t.name}`);
+    pi.on("session_start", () => { pi.setActiveTools(names); });
+    pi.on("before_agent_start", () => { pi.setActiveTools(names); });
+  }
+}
+"#
+
+@derive(Copy)
+enum PiExecutionRole {
+    MainHuman,
+    MainBackground,
+    ProjectLead,
+    ReadOnlyWorker,
+    EditableWorker
+}
+
+struct PiPendingPrompt {
+    native_id: str,
+    method: str,
+    is_question: bool,
+    is_file: bool,
+    file_paths: Vec<str>,
+    question_id: str
+}
+
+struct PiPendingOutgoingPrompt {
+    effect: str,
+    kind: str
+}
+
+struct PiQuestionRef {
+    native_id: str,
+    method: str,
+    question_id: str
+}
+
+struct PiAssistantUpdate {
+    mid: str,
+    text: str,
+    phase: str,
+    method: str
+}
+
+struct PiCompactSpec {
+    matched: bool,
+    custom_instructions: str
+}
+
+// Mirror commands.ts:parsePiCompactCommand.
+fn parse_pi_compact_command(text: str) -> PiCompactSpec {
+    let trimmed = text.trim()
+    if trimmed == "/compact" {
+        return PiCompactSpec { matched: true, custom_instructions: "" }
+    }
+    if !trimmed.starts_with("/compact") {
+        return PiCompactSpec { matched: false, custom_instructions: "" }
+    }
+    let rest = trimmed[8..trimmed.len()]
+    if rest.len() == 0 {
+        return PiCompactSpec { matched: true, custom_instructions: "" }
+    }
+    let b0 = rest.byte(0)
+    if b0 != 32 && b0 != 9 && b0 != 10 && b0 != 13 {
+        return PiCompactSpec { matched: false, custom_instructions: "" }
+    }
+    PiCompactSpec { matched: true, custom_instructions: rest.trim() }
+}
+
+// Strictly LF-delimited JSONL reader matching rpc.ts: never splits on U+2028/U+2029,
+// strips trailing '\r', skips blank lines, and drops non-JSON/non-object lines safely.
+fn pi_read_frame(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> std.json.Value
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.Malformed } {
+    loop {
+        let remaining = time_left(deadline)?
+        if wire.offset == wire.input.len() {
+            wire.input.clear()
+            wire.offset = 0
+            let wait = if wire.poll && remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+            let n = try {
+                child.read_stdout_within(mut wire.input, wait)?
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => {
+                    if wire.poll { return std.json.Value.Null }
+                    fail CodexError { reason: "timeout" }
+                },
+                other => fail other
+            }
+            if n == 0 { fail CodexError { reason: "closed stdout" } }
+        }
+        let start = wire.offset
+        let bytes = wire.input.view_of()
+        let end = start
+        while end < bytes.len && bytes[end] != '\n' { end += 1 }
+        if wire.line.len() + (end - start) > 16777216 { fail CodexError { reason: "frame too large" } }
+        wire.line.push_bytes(bytes[start..end])
+        wire.offset = end
+        if end == bytes.len { continue }
+        wire.offset += 1
+        if wire.line.len() == 0 { continue }
+        let raw_line = wire.line.to_str()?
+        wire.line.clear()
+        let trimmed = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        if trimmed.trim() == "" { continue }
+        let .Ok(frame) = try std.json.decode<std.json.Value>(trimmed) else { continue }
+        if !frame.is_object() { continue }
+        return frame
+    }
+}
+
+priv fn materialize_pi_mcp_extension() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("tot-dev.execution")?
+    let rel = "tot-dev.execution/pi-t3-mcp-extension.ts"
+    let existing = std.sys.Fs.read_text(rel) ?? ""
+    if existing != PI_TOT_EXTENSION_SOURCE {
+        std.sys.write_text(rel, PI_TOT_EXTENSION_SOURCE)?
+    }
+    std.sys.Fs.resolve(rel)?
+}
+
+fn pi_effective_runtime_mode(mode: str, interaction: str, role: PiExecutionRole) -> str fails { CodexError } {
+    if interaction != "default" && interaction != "plan" {
+        fail CodexError { reason: "unknown interaction mode" }
+    }
+    if mode != "approval-required" && mode != "auto-accept-edits" && mode != "auto" && mode != "full-access" {
+        fail CodexError { reason: "unknown runtime policy" }
+    }
+    if interaction == "plan" || !(role is .MainHuman) {
+        return "approval-required"
+    }
+    if mode == "auto" { "approval-required" } else { mode.clone() }
+}
+
+fn pi_build_exec_args(
+    launch_args: str,
+    interaction: str,
+    role: PiExecutionRole,
+    extension_path: str
+) -> Vec<str> fails { CodexError } {
+    let resolved = resolve_pi_launch_args(launch_args)
+    if !resolved.ok {
+        fail CodexError { reason: resolved.message }
+    }
+    let restrict_extensions = (role is .ProjectLead) || (role is .ReadOnlyWorker) || (role is .MainBackground) || interaction == "plan"
+    let restrict_tools = role is .ProjectLead
+    let filtered = if restrict_extensions {
+        pi_without_approve_args(pi_without_explicit_extensions(resolved.args.view_of()).view_of())
+    } else {
+        resolved.args
+    }
+    if restrict_tools {
+        filtered = pi_without_tool_selection_args(filtered.view_of())
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("--mode")
+    args.push("rpc")
+    for tok in filtered {
+        args.push(tok.clone())
+    }
+    if role is .ProjectLead {
+        args.push("--append-system-prompt")
+        args.push("You are the project lead for this repository. Delegate implementation and file inspection via Tot MCP tools.")
+    }
+    if restrict_extensions {
+        args.push("--no-extensions")
+    }
+    if restrict_tools {
+        args.push("--no-tools")
+    }
+    if extension_path != "" {
+        args.push("--extension")
+        args.push(extension_path.clone())
+    }
+    args
+}
+
+fn pi_exec_command_with_env(
+    spec: ProviderLaunchSpec,
+    plan: CodexStart,
+    mode: str,
+    role: PiExecutionRole,
+    extension_path: str,
+    mcp: OpenCodeMcpServer,
+    host_home: str,
+    base_vars: [(str, str)]
+) -> std.sys.Command fails { CodexError, std.json.Bad } {
+    let cmd = std.sys.command(spec.binary)
+    for a in pi_build_exec_args(spec.launch_args, plan.interaction, role, extension_path)? {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd.cwd = plan.cwd.clone()
+    let env = pi_build_env(spec.home_path, spec.env_json, host_home, base_vars)?
+    let eff_mode = pi_effective_runtime_mode(mode, plan.interaction, role)?
+    if role is .ProjectLead {
+        env.push("T3_PI_PROJECT_LEAD=1")
+    }
+    if extension_path != "" {
+        env.push("T3_PI_MCP_EXTENSION_PATH=$extension_path")
+        env.push("T3_PI_RUNTIME_MODE=$eff_mode")
+    }
+    if mcp.active {
+        let token = std.text.strip_prefix(mcp.auth_header, "Bearer ") ?? mcp.auth_header
+        env.push("T3_MCP_URL=http://127.0.0.1:${mcp.port}/mcp")
+        env.push("T3_MCP_SERVER_NAME=tot")
+        env.push("T3_MCP_BEARER_TOKEN=$token")
+    }
+    cmd.env = .Some(env)
+    cmd
+}
+
+// Send a correlated Pi JSONL RPC request while polling the loopback HTTP MCP server
+// and checking for startup cancellation. Buffers interleaved events in `wire.pending`.
+priv fn pi_rpc_call_with_mcp(
+    db: u64,
+    plan: CodexStart,
+    started: Option<CodexStarted>,
+    mcp: OpenCodeMcpServer,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    body_without_id_json: str,
+    deadline: u64
+) -> Result<std.json.Value, str>
+    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { DbError, CodexError, std.sys.IoError, std.Malformed } {
+    wire.serial += 1
+    let rid = "tot-${wire.serial}"
+    let req = first(Tx { db }, "SELECT json_set(?1, '$.id', ?2)", [body_without_id_json.clone(), rid.clone()], "")?
+    if req == "" { fail CodexError { reason: "invalid Pi RPC request" } }
+    codex_send(mut child, req, deadline)?
+    let prev_poll = wire.poll
+    wire.poll = true
+    defer { wire.poll = prev_poll }
+    loop {
+        opencode_mcp_poll(db, plan, started, mcp)
+        let frame = pi_read_frame(mut child, mut wire, deadline)?
+        if frame.is_null() {
+            if wire.startup_db != 0 {
+                if scalar(Tx { db: wire.startup_db }, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", wire.startup_effect, "")? == "" {
+                    fail CodexError { reason: "start withdrawn" }
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        if attr(frame, "type") == "response" && attr(frame, "id") == rid {
+            if (frame.get("success") ?? std.json.Value.Null).as_bool() == .Some(true) {
+                return .Ok(frame.get("data") ?? std.json.Value.Null)
+            }
+            let err_msg = attr(frame, "error")
+            return .Err(if err_msg != "" { err_msg } else { "Pi RPC request failed." })
+        }
+        if wire.pending_bytes < 16777216 && wire.pending.len() < 4096 {
+            wire.pending_bytes += std.json.encode(frame).len()
+            wire.pending.push(move frame)
+        }
+    }
+}
+
+priv fn pi_prompt_images_json(tx: Tx, plan: CodexStart) -> str
+    needs { SQLite } fails { DbError, CodexError } {
+    if first(tx, r#"SELECT 1 FROM tot_photos WHERE thread_id=? AND message_id=? AND meta->>'type'='image'
+        AND meta->>'mimeType' NOT IN ('image/png','image/jpeg','image/webp','image/gif') LIMIT 1"#,
+        [plan.thread.clone(), plan.message.clone()], "")? == "1" {
+        fail CodexError { reason: "Unsupported Pi image attachment type." }
+    }
+    first(tx, r#"SELECT coalesce(json_group_array(json_object(
+        'type','image','data',data,'mimeType',meta->>'mimeType') ORDER BY position), '[]')
+        FROM tot_photos WHERE thread_id=?1 AND message_id=?2 AND meta->>'type'='image'"#,
+        [plan.thread.clone(), plan.message.clone()], "[]")?
+}
+
+priv fn pi_content_text(content: std.json.Value) -> str {
+    if content.as_str() is .Some(s) { return s }
+    if !content.is_array() { return "" }
+    let parts: Vec<str> = Vec.new()
+    for i in 0..content.len() {
+        let .Ok(blk) = try content.at(i) else { continue }
+        if blk.is_object() && attr(blk, "type") == "text" {
+            let t = attr(blk, "text")
+            if t != "" { parts.push(t) }
+        }
+    }
+    std.text.join(parts, "")
+}
+
+priv fn pi_extract_tool_name_from_confirm(title: str) -> str {
+    let trimmed = title.trim()
+    if trimmed.starts_with("Allow ") && trimmed.ends_with("?") && trimmed.len() > 7 {
+        return trimmed[6..trimmed.len() - 1].trim()
+    }
+    ""
+}
+
+priv fn pi_extract_paths_from_message(message: str) -> Vec<str> {
+    let paths: Vec<str> = Vec.new()
+    let .Ok(val) = try std.json.decode<std.json.Value>(message) else { return paths }
+    if !val.is_object() { return paths }
+    for key in ["path", "file_path", "filePath", "target_file"] {
+        let p = attr(val, key).trim()
+        if p != "" {
+            let dup = for e in paths { if e == p { break true } } else { false }
+            if !dup { paths.push(p) }
+        }
+    }
+    paths
+}
+
+priv fn pi_extract_command_from_message(message: str) -> str {
+    let .Ok(val) = try std.json.decode<std.json.Value>(message) else { return message.trim() }
+    if val.is_object() {
+        let cmd = attr(val, "command").trim()
+        if cmd != "" { return cmd }
+    }
+    message.trim()
+}
+
+priv fn pi_record_tool_start(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    event: std.json.Value
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tool_call_id = attr(event, "toolCallId")
+    let tool_name = attr(event, "toolName")
+    if tool_call_id == "" { return }
+    let is_cmd = tool_name == "bash" || tool_name == "powershell"
+    let is_file = tool_name == "edit" || tool_name == "write"
+    if !is_cmd && !is_file { return }
+    let run = active_provider_run(tx, plan, started)?
+    let suffix = "provider:pi:native-item:${provider_component(tool_call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous != "{}" { return }
+    let args = event.get("args") ?? std.json.Value.Null
+    let item_type = if is_file { "file_change" } else { "command_execution" }
+    let fields = if is_cmd {
+        let cmd_str = if args.is_object() { attr(args, "command") } else { "" }
+        first(tx, "SELECT json_object('input', ?, 'output', NULL)", [cmd_str], "")?
+    } else {
+        let fpath = if args.is_object() {
+            let p = attr(args, "path")
+            if p != "" { p } else { attr(args, "file_path") }
+        } else { "" }
+        if fpath == "" { fpath = "file" }
+        first(tx, r#"SELECT json_object('fileName', ?1,
+            'changes', json_array(json_object('operation', 'update', 'path', ?1)),
+            'diffStr', '')"#, [fpath], "")?
+    }
+    if fields == "" { return }
+    let now = worker_now(tx)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_call_id, "tool_call", "running", now, now)?
+    let data = first(tx, r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
+        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
+        '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
+        FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
+        [record.clone(), id.clone(), now.clone(), item_type, fields], "")?
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "pi", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", data, plan.instance, "pi", now)?
+    if is_cmd {
+        run_sql(tx, "INSERT OR IGNORE INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
+            [id, plan.thread.clone(), plan.run.clone()])?
+    }
+}
+
+priv fn pi_record_tool_update(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    event: std.json.Value,
+    completed: bool,
+    interrupted: bool
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tool_call_id = attr(event, "toolCallId")
+    if tool_call_id == "" { return }
+    let suffix = "provider:pi:native-item:${provider_component(tool_call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous == "{}" { return }
+    let old = std.json.decode<std.json.Value>(previous)?
+    if attr(old, "threadId") != plan.thread || attr(old, "runId") != plan.run || attr(old, "status") != "running" { return }
+    let result_obj = if completed { event.get("result") ?? std.json.Value.Null } else { event.get("partialResult") ?? std.json.Value.Null }
+    let out_txt = if result_obj.is_object() { pi_content_text(result_obj.get("content") ?? std.json.Value.Null) } else { "" }
+    if !completed {
+        if attr(old, "type") == "command_execution" && out_txt != "" {
+            command_delta(tx, plan, started, tool_call_id, out_txt)?
+        }
+        return
+    }
+    let is_error = (event.get("isError") ?? std.json.Value.Null).as_bool() == .Some(true)
+    let status = if is_error { if interrupted { "interrupted" } else { "failed" } } else { "completed" }
+    let now = worker_now(tx)?
+    let run = active_provider_run(tx, plan, started)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_call_id, "tool_call", status, attr(old, "startedAt"), now)?
+    let bounded = if out_txt.len() > 65536 { "" } else { out_txt.clone() }
+    let omitted = out_txt.len() > 65536
+    let updated = if attr(old, "type") == "command_execution" {
+        first(tx, r#"SELECT json_patch(json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3),
+            json_object('output', nullif(?4,''), 'outputOmitted', CASE WHEN ?5='true' THEN json('true') END))"#,
+            [previous, status, now.clone(), bounded, "$omitted"], "")?
+    } else {
+        first(tx, "SELECT json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3)",
+            [previous, status, now.clone()], "")?
+    }
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "pi", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", updated, plan.instance, "pi", now)?
+    run_sql(tx, "DELETE FROM tot_codex_output WHERE item_id=?", [id])?
+    run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',title=''
+        WHERE thread_id=? AND run_id=? AND item=? AND kind='permission'
+          AND status IN ('pending','answering')"#, [plan.thread.clone(), plan.run.clone(), tool_call_id.clone()])?
+}
+
+priv fn pi_ui_confirm_json(native_id: str, confirmed: bool) -> str {
+    "{\"type\":\"extension_ui_response\",\"id\":${std.json.encode(native_id)},\"confirmed\":${if confirmed { "true" } else { "false" }}}"
+}
+
+priv fn pi_ui_cancel_json(native_id: str) -> str {
+    "{\"type\":\"extension_ui_response\",\"id\":${std.json.encode(native_id)},\"cancelled\":true}"
+}
+
+priv fn pi_ui_value_json(native_id: str, value: str) -> str {
+    "{\"type\":\"extension_ui_response\",\"id\":${std.json.encode(native_id)},\"value\":${std.json.encode(value)}}"
+}
+
+// Map Tot's question answer payload back to Pi's `extension_ui_response` frame.
+// Mirrors adapter.ts:piUiResponse.
+fn build_pi_ui_question_response(qref: PiQuestionRef, response: str) -> str
+    fails { std.json.Bad } {
+    let resp_val = std.json.decode<std.json.Value>(response)?
+    let answers_obj = resp_val.get("answers") ?? std.json.Value.Null
+    if !answers_obj.is_object() { return pi_ui_cancel_json(qref.native_id) }
+    let entry = match (try answers_obj.get(qref.question_id)) {
+        .Ok(v) if !v.is_null() => v,
+        _ => return pi_ui_cancel_json(qref.native_id)
+    }
+    let ans_list = entry.get("answers") ?? std.json.Value.Null
+    if !ans_list.is_array() || ans_list.len() == 0 { return pi_ui_cancel_json(qref.native_id) }
+    let .Ok(first_v) = try ans_list.at(0) else { return pi_ui_cancel_json(qref.native_id) }
+    let .Some(ans_str) = first_v.as_str() else { return pi_ui_cancel_json(qref.native_id) }
+    if (qref.method == "input" || qref.method == "editor") && ans_str == "Submit empty value" {
+        return pi_ui_value_json(qref.native_id, "")
+    }
+    pi_ui_value_json(qref.native_id, ans_str)
+}
+
+// Evaluate an incoming Pi `extension_ui_request` (`confirm`, `select`, `input`, `editor`).
+// Returns .Some(immediate_wire_json) if auto-decided, or .None if queued in `tot_pending_inputs`.
+priv fn pi_receive_ui_request(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mode: str,
+    role: PiExecutionRole,
+    event: std.json.Value,
+    mut pending: Map<str, PiPendingPrompt>
+) -> Option<str> needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let method = attr(event, "method")
+    let native_id = attr(event, "id")
+    if method != "confirm" && method != "select" && method != "input" && method != "editor" {
+        return .None
+    }
+    if native_id == "" { return .None }
+    let title_raw = attr(event, "title").trim()
+    let message_raw = attr(event, "message")
+    let is_main = match role { .MainHuman | .MainBackground => true, _ => false }
+
+    if method == "confirm" {
+        let tool_name = pi_extract_tool_name_from_confirm(title_raw)
+        let is_own_mcp = tool_name.starts_with("mcp__tot__")
+        let is_read_only = tool_name == "read" || tool_name == "grep" || tool_name == "find" || tool_name == "ls" || tool_name == "tool_search"
+        let is_file = tool_name == "edit" || tool_name == "write"
+        let is_cmd = tool_name == "bash" || tool_name == "powershell"
+        let file_paths = pi_extract_paths_from_message(message_raw)
+
+        if is_own_mcp {
+            return .Some(pi_ui_confirm_json(native_id, true))
+        }
+        if role is .ProjectLead {
+            return .Some(pi_ui_confirm_json(native_id, false))
+        }
+        if (role is .ReadOnlyWorker) || (role is .MainBackground) || plan.interaction == "plan" {
+            if is_read_only { return .Some(pi_ui_confirm_json(native_id, true)) }
+            return .Some(pi_ui_confirm_json(native_id, false))
+        }
+        if (role is .MainHuman) && mode == "full-access" {
+            return .Some(pi_ui_confirm_json(native_id, true))
+        }
+        if is_read_only {
+            return .Some(pi_ui_confirm_json(native_id, true))
+        }
+        if (role is .MainHuman) && mode == "auto-accept-edits" && is_file {
+            return .Some(pi_ui_confirm_json(native_id, true))
+        }
+        // Validate file paths against isolated worktree root before prompting on workers.
+        if is_file && !is_main {
+            if file_paths.len() == 0 {
+                return .Some(pi_ui_confirm_json(native_id, false))
+            }
+            for p in file_paths {
+                if !claude_worker_file_safe(plan.cwd, p) {
+                    return .Some(pi_ui_confirm_json(native_id, false))
+                }
+            }
+        }
+
+        let item_id = if valid_id(native_id) { native_id.clone() } else { "pi-perm-${digest(native_id)[0..16]}" }
+        let rpc_id_json = std.json.encode(native_id)
+        let settings = SQLite.open(c"tot-dev.sqlite")
+        if settings == 0 { fail DbError { code: 14 } }
+        defer { let _ = SQLite.close(settings) }
+        check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+
+        let queued = transaction(settings, false, |mut host: Tx| -> bool {
+            transaction(db, true, |mut tx: Tx| -> bool {
+                if !decision_authorized(host, tx, plan)? { return false }
+                if delegated_permission(plan, true) &&
+                   (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
+                    return false
+                }
+                let _ = active_provider_run(tx, plan, started)?
+                let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                    [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+                let title = if is_cmd {
+                    let cmd_text = pi_extract_command_from_message(message_raw)
+                    if cmd_text == "" { return false }
+                    "Run once in ${plan.cwd}\n$cmd_text"
+                } else if is_file {
+                    let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
+                    if fpath == "" { return false }
+                    let changes = first(tx, "SELECT json_array(json_object('operation','update','path',?))", [fpath.clone()], "[]")?
+                    "Allow a file change in ${plan.cwd}\n$changes"
+                } else {
+                    let label = if title_raw != "" { title_raw.clone() } else { "tool action" }
+                    "Allow $label in ${plan.cwd}"
+                }
+                if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+                let hash = digest("[]")
+                let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+                if existing != "" {
+                    return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
+                        AND status IN ('pending','answering','sent')"#,
+                        [key.clone(), item_id.clone(), hash, title], "")? == "1"
+                }
+                let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                    schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                    SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
+                    WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                      AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                    [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
+                     worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+                if inserted {
+                    run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), r#"["accept","decline","cancel"]"#])?
+                    pending.insert(key, PiPendingPrompt {
+                        native_id: native_id.clone(),
+                        method: "confirm",
+                        is_question: false,
+                        is_file,
+                        file_paths: file_paths.clone(),
+                        question_id: native_id.clone()
+                    })
+                }
+                inserted
+            })?
+        })?
+        return if queued { .None } else { .Some(pi_ui_confirm_json(native_id, false)) }
+    }
+
+    // select / input / editor -> structured question in tot_pending_inputs
+    let raw_event = std.json.encode(event)
+    let rpc_id_json = std.json.encode(native_id)
+    let item_id = if valid_id(native_id) { native_id.clone() } else { "pi-ask-${digest(native_id)[0..16]}" }
+    let header = if title_raw != "" { title_raw.clone() } else { method.clone() }
+    let question_text = if message_raw.trim() != "" {
+        message_raw.trim()
+    } else if attr(event, "placeholder").trim() != "" {
+        attr(event, "placeholder").trim()
+    } else {
+        header.clone()
+    }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+
+    let queued = transaction(settings, false, |mut host: Tx| -> bool {
+        transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(host, tx, plan)? { return false }
+            let _ = active_provider_run(tx, plan, started)?
+            let options_json = if method == "select" {
+                first(tx, r#"SELECT coalesce(json_group_array(json_object(
+                    'label', CASE WHEN length(o.value)>0 THEN o.value ELSE 'Empty value' END,
+                    'description', o.value
+                )), '[]') FROM json_each(?1,'$.options') o WHERE o.type='text'"#, [raw_event.clone()], "[]")?
+            } else {
+                r#"[{"label":"Submit empty value","description":"Send an empty string to the extension."}]"#
+            }
+            let allow_custom = method != "select" || options_json == "[]"
+            if options_json == "[]" {
+                options_json = r#"[{"label":"OK","description":"Continue"}]"#
+            }
+            let questions = first(tx, r#"SELECT json_array(json_object(
+                'id', ?1,
+                'header', ?2,
+                'question', ?3,
+                'multiSelect', json('false'),
+                'options', json(?4),
+                'allowCustomAnswer', json(?5)
+            ))"#, [native_id.clone(), header.clone(), question_text.clone(), options_json, std.json.encode(allow_custom)], "")?
+            if questions == "" || questions.len() > 131072 { return false }
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+            let hash = digest(questions)
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), item_id.clone(), hash], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
+                 questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted {
+                pending.insert(key, PiPendingPrompt {
+                    native_id: native_id.clone(),
+                    method: method.clone(),
+                    is_question: true,
+                    is_file: false,
+                    file_paths: Vec.new(),
+                    question_id: native_id.clone()
+                })
+            }
+            inserted
+        })?
+    })?
+    if queued { .None } else { .Some(pi_ui_cancel_json(native_id)) }
+}
+
+priv fn take_pi_decision(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mut pending: Map<str, PiPendingPrompt>
+) -> Option<str> needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
+    let key = scalar(Tx { db }, "SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1", plan.run, "")?
+    if key == "" { return .None }
+    let permission = scalar(Tx { db }, "SELECT kind FROM tot_pending_inputs WHERE key=?", key, "")? == "permission"
+    if delegated_permission(plan, permission) && (plan.mode != "auto-accept-edits" || !verify_delegation(Tx { db }, plan)?) {
+        fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
+    }
+    let .Some(meta) = pending.lookup(key) else { return .None }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
+        transaction(db, true, |mut tx: Tx| -> Option<str> {
+            let _ = active_provider_run(tx, plan, started)?
+            if !decision_authorized(host, tx, plan)? { return .None }
+            if delegated_permission(plan, permission) &&
+               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
+                fail DbError { code: 19 }
+            }
+            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+                [key.clone(), if permission { "permission" } else { "question" }], "")?
+            if response == "" { return .None }
+            let wire_frame = if permission {
+                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+                if choice == "accept" {
+                    if !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                        if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
+                        for p in meta.file_paths {
+                            if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
+                        }
+                    }
+                    pi_ui_confirm_json(meta.native_id, true)
+                } else if choice == "cancel" {
+                    pi_ui_cancel_json(meta.native_id)
+                } else {
+                    pi_ui_confirm_json(meta.native_id, false)
+                }
+            } else {
+                build_pi_ui_question_response(PiQuestionRef {
+                    native_id: meta.native_id.clone(),
+                    method: meta.method.clone(),
+                    question_id: meta.question_id.clone()
+                }, response)?
+            }
+            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+            if updated != key { return .None }
+            .Some(wire_frame)
+        })?
+    })?
+    let .Some(wire_frame) = payload_opt else { return .None }
+    let _ = pending.remove(key)
+    .Some(wire_frame)
+}
+
+priv fn record_pi_live_token_usage_json(tx: Tx, plan: CodexStart, started: CodexStarted, token_usage: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if token_usage == "" { return }
+    let run = active_provider_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [started.provider_turn.clone(), plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage.clone()], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, "pi", now)?
+}
+
+priv fn pi_add_message_usage(mut acc: PiTurnUsageAccum, usage: std.json.Value) {
+    if !usage.is_object() { return }
+    let u_opt = safe_token_count(usage, "input")
+    let c_opt = safe_token_count(usage, "cacheRead")
+    let cw_opt = safe_token_count(usage, "cacheWrite")
+    let o_opt = safe_token_count(usage, "output")
+    if u_opt.is_none() && c_opt.is_none() && cw_opt.is_none() && o_opt.is_none() { return }
+    let r = safe_token_count(usage, "reasoning") ?? 0i64
+    acc.has_usage = true
+    acc.uncached_input += u_opt ?? 0i64
+    acc.cached_input += c_opt ?? 0i64
+    acc.cache_creation += cw_opt ?? 0i64
+    acc.output_tokens += o_opt ?? 0i64
+    acc.reasoning_tokens += r
+}
+
+priv fn pi_claim_active_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if plan.thread.starts_with("tot-project-bot:") {
+        claim_pi_project_steer(tx, plan, started)?
+    } else {
+        claim_pi_steer(tx, plan, started)?
+    }
+}
+
+priv fn pi_finish_steer_effect(db: u64, plan: CodexStart, effect: str, status: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if effect == "" { return }
+    transaction(db, true, |mut t: Tx| -> () {
+        finish_steers(t, plan.thread, plan.run, effect, status, worker_now(t)?)?
+    })?
+}
+
+priv fn pi_commit_assistant(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    update: PiAssistantUpdate
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        assistant_item(t, plan, started, update.mid, update.text, update.phase, update.method)?
+    })?
+}
+
+priv fn pi_cancel_all_pending_prompts(
+    mut child: std.sys.IoChild,
+    mut pending: Map<str, PiPendingPrompt>,
+    deadline: u64
+) needs { std.sys.Clock } {
+    let keys: Vec<str> = Vec.new()
+    for k in pending.keys_view() { keys.push(k.clone()) }
+    for k in keys {
+        if pending.remove(k) is .Some(p) {
+            let sent = try { codex_send(mut child, pi_ui_cancel_json(p.native_id), deadline)?; true } catch {
+                CodexError { .. } | std.sys.IoError { .. } => false
+            }
+            if !sent { break }
+        }
+    }
+}
+
+priv fn pi_settle_terminal(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    msg_id: str,
+    assistant_text: str,
+    usage_acc: PiTurnUsageAccum,
+    turn_failure: str,
+    is_interrupted: bool
+) -> str needs { SQLite, std.sys.Random } fails { CodexError, DbError, std.json.Bad, std.os.Errno } {
+    if is_interrupted {
+        let turn_usage = build_pi_turn_token_usage(usage_acc, "interrupted")
+        transaction(db, true, |mut t: Tx| -> () {
+            settle_codex(t, plan, started, "interrupted", turn_usage)?
+        })?
+        return "interrupted"
+    }
+    if turn_failure != "" {
+        fail CodexError { reason: turn_failure.clone() }
+    }
+    if assistant_text != "" {
+        pi_commit_assistant(db, plan, started, PiAssistantUpdate {
+            mid: msg_id.clone(), text: assistant_text.clone(), phase: "final_answer", method: "item/completed"
+        })?
+    }
+    let turn_usage = build_pi_turn_token_usage(usage_acc, "completed")
+    transaction(db, true, |mut t: Tx| -> () {
+        settle_codex(t, plan, started, "completed", turn_usage)?
+    })?
+    "completed"
+}
+
+priv fn pi_stream(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mode: str,
+    role: PiExecutionRole,
+    model_ctx_window: Option<i64>,
+    is_manual_compact: bool,
+    mcp: OpenCodeMcpServer,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Net }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    wire.poll = true
+    let next_poll = 0u64
+    let interrupt_sent = false
+    let interrupt_deadline = 0u64
+    let msg_id = "msg-${plan.run}"
+    let assistant_text = ""
+    let turn_failure = ""
+    let saw_compaction = false
+    let compact_after_tokens: Option<i64> = .None
+    let active_msg_usage: Option<std.json.Value> = .None
+    let usage_acc = PiTurnUsageAccum {
+        has_usage: false,
+        uncached_input: 0,
+        cached_input: 0,
+        cache_creation: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        has_subagents: false
+    }
+    let pending_prompts: Map<str, PiPendingPrompt> = Map.new()
+    let outgoing_prompts: Vec<PiPendingOutgoingPrompt> = Vec.new()
+    if !is_manual_compact {
+        outgoing_prompts.push(PiPendingOutgoingPrompt { effect: "", kind: "turn_start" })
+    }
+    let pending_idx: u64 = 0
+    let tx = Tx { db }
+
+    loop {
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        let clock = std.sys.Clock.now()
+        if interrupt_sent && clock >= interrupt_deadline {
+            if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
+                pi_add_message_usage(mut usage_acc, u)
+            }
+            return pi_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, "", true)?
+        }
+        if clock >= next_poll {
+            next_poll = clock + 50_000_000
+            if !interrupt_sent && claim_interrupt(tx, plan, started)? {
+                interrupt_sent = true
+                interrupt_deadline = clock + 5_000_000_000
+                pi_cancel_all_pending_prompts(mut child, mut pending_prompts, deadline)
+                wire.serial += 1
+                let abort_id = "tot-${wire.serial}"
+                codex_send(mut child, "{\"id\":${std.json.encode(abort_id)},\"type\":\"abort\"}", deadline)?
+                finish_interrupt(tx, plan.thread, plan.run, "succeeded", worker_now(tx)?)?
+            } else if !interrupt_sent {
+                if take_pi_decision(db, plan, started, mut pending_prompts)? is .Some(ui_frame) {
+                    codex_send(mut child, ui_frame, deadline)?
+                } else if !is_manual_compact {
+                    if pi_claim_active_steer(tx, plan, started)? is .Some(steer) {
+                        let steer_frame = first(tx, r#"SELECT json_object(
+                            'type','prompt','message',?1,'streamingBehavior','steer')"#,
+                            [steer.prompt.clone()], "")?
+                        codex_send(mut child, steer_frame, deadline)?
+                        outgoing_prompts.push(PiPendingOutgoingPrompt {
+                            effect: steer.effect.clone(),
+                            kind: "steer"
+                        })
+                    }
+                }
+            }
+        }
+        let frame_res: Result<std.json.Value, CodexError> = if pending_idx < wire.pending.len() {
+            let entry = wire.pending.get_cloned(pending_idx) ?? std.json.Value.Null
+            pending_idx += 1
+            if pending_idx >= wire.pending.len() {
+                wire.pending.clear()
+                wire.pending_bytes = 0
+                pending_idx = 0
+            }
+            .Ok(entry)
+        } else {
+            try { .Ok(pi_read_frame(mut child, mut wire, deadline)?) } catch {
+                CodexError { reason } => .Err(CodexError { reason }),
+                other => fail other
+            }
+        }
+        let frame = match frame_res {
+            .Ok(f) => f,
+            .Err(err) => {
+                if interrupt_sent && err.reason == "closed stdout" {
+                    if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
+                        pi_add_message_usage(mut usage_acc, u)
+                    }
+                    return pi_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, "", true)?
+                }
+                fail err
+            }
+        }
+        if frame.is_null() {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+
+        let etype = attr(frame, "type")
+        if etype == "message_start" {
+            let m = frame.get("message") ?? std.json.Value.Null
+            if m.is_object() && attr(m, "role") == "assistant" {
+                active_msg_usage = .None
+            }
+            continue
+        }
+        if etype == "message_update" {
+            let u = frame.get("usage") ?? std.json.Value.Null
+            if u.is_object() {
+                active_msg_usage = .Some(u.clone())
+                let now_iso = worker_now(tx)?
+                if parse_pi_live_token_usage(u, model_ctx_window, now_iso) is .Some(tu_json) {
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_pi_live_token_usage_json(t, plan, started, tu_json)?
+                    })?
+                }
+            }
+            let delta = frame.get("assistantMessageEvent") ?? std.json.Value.Null
+            if delta.is_object() {
+                let dtype = attr(delta, "type")
+                if dtype == "text_delta" {
+                    let chunk = attr(delta, "delta")
+                    if chunk != "" {
+                        assistant_text.push(chunk)
+                        pi_commit_assistant(db, plan, started, PiAssistantUpdate {
+                            mid: msg_id.clone(), text: chunk, phase: "", method: "delta"
+                        })?
+                    }
+                } else if dtype == "text_end" {
+                    let full = attr(delta, "content")
+                    if full != "" && assistant_text == "" {
+                        assistant_text = full.clone()
+                        pi_commit_assistant(db, plan, started, PiAssistantUpdate {
+                            mid: msg_id.clone(), text: full, phase: "", method: "delta"
+                        })?
+                    }
+                }
+            }
+            continue
+        }
+        if etype == "message_end" {
+            let m = frame.get("message") ?? std.json.Value.Null
+            if m.is_object() && attr(m, "role") == "assistant" {
+                let mu = m.get("usage") ?? std.json.Value.Null
+                if mu.is_object() {
+                    pi_add_message_usage(mut usage_acc, mu)
+                    active_msg_usage = .None
+                    let now_iso = worker_now(tx)?
+                    if parse_pi_live_token_usage(mu, model_ctx_window, now_iso) is .Some(tu_json) {
+                        transaction(db, true, |mut t: Tx| -> () {
+                            record_pi_live_token_usage_json(t, plan, started, tu_json)?
+                        })?
+                    }
+                } else if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
+                    pi_add_message_usage(mut usage_acc, u)
+                }
+                if attr(m, "stopReason") == "error" && turn_failure == "" {
+                    let em = attr(m, "errorMessage").trim()
+                    turn_failure = if em != "" { em } else { "Pi reported a model error." }
+                }
+            }
+            continue
+        }
+        if etype == "tool_execution_start" {
+            if attr(frame, "toolName") == "subagent" {
+                usage_acc.has_subagents = true
+            }
+            transaction(db, true, |mut t: Tx| -> () {
+                pi_record_tool_start(t, plan, started, frame)?
+            })?
+            continue
+        }
+        if etype == "tool_execution_update" {
+            transaction(db, true, |mut t: Tx| -> () {
+                pi_record_tool_update(t, plan, started, frame, false, interrupt_sent)?
+            })?
+            continue
+        }
+        if etype == "tool_execution_end" {
+            transaction(db, true, |mut t: Tx| -> () {
+                pi_record_tool_update(t, plan, started, frame, true, interrupt_sent)?
+            })?
+            continue
+        }
+        if etype == "auto_retry_end" {
+            if (frame.get("success") ?? std.json.Value.Null).as_bool() == .Some(true) {
+                turn_failure = ""
+            } else {
+                let fe = attr(frame, "finalError").trim()
+                turn_failure = if fe != "" { fe } else { "Pi auto-retry failed." }
+            }
+            continue
+        }
+        if etype == "compaction_start" {
+            saw_compaction = true
+            continue
+        }
+        if etype == "compaction_end" {
+            saw_compaction = true
+            let res = frame.get("result") ?? std.json.Value.Null
+            if res.is_object() {
+                if (frame.get("willRetry") ?? std.json.Value.Null).as_bool() == .Some(true) {
+                    turn_failure = ""
+                }
+                if safe_token_count(res, "estimatedTokensAfter") is .Some(after_t) {
+                    compact_after_tokens = .Some(after_t)
+                }
+            }
+            continue
+        }
+        if etype == "extension_ui_request" {
+            if pi_receive_ui_request(db, plan, started, mode, role, frame, mut pending_prompts)? is .Some(immediate) {
+                codex_send(mut child, immediate, deadline)?
+            }
+            continue
+        }
+        if etype == "response" {
+            let cmd_name = attr(frame, "command")
+            let ok = (frame.get("success") ?? std.json.Value.Null).as_bool() == .Some(true)
+            let is_err = (frame.get("success") ?? std.json.Value.Null).as_bool() == .Some(false)
+            if cmd_name == "compact" && is_manual_compact {
+                if ok {
+                    let stats_deadline = std.sys.Clock.now() + 2_000_000_000
+                    let stats_opt: Option<Result<std.json.Value, str>> = try pi_rpc_call_with_mcp(db, plan, .Some(started.clone()), mcp, mut child, mut wire, r#"{"type":"get_session_stats"}"#, stats_deadline)
+                    if stats_opt is .Some(.Ok(stats_v)) {
+                        let now_iso = worker_now(tx)?
+                        if parse_pi_stats_token_usage(stats_v, compact_after_tokens, now_iso) is .Some(tu_json) {
+                            transaction(db, true, |mut t: Tx| -> () {
+                                record_pi_live_token_usage_json(t, plan, started, tu_json)?
+                            })?
+                        }
+                    }
+                    return pi_settle_terminal(db, plan, started, msg_id, "", usage_acc, "", false)?
+                }
+                if is_err && !saw_compaction {
+                    let err_msg = attr(frame, "error").trim()
+                    fail CodexError { reason: if err_msg != "" { err_msg } else { "Pi compact failed." } }
+                }
+                continue
+            }
+            if cmd_name == "prompt" || cmd_name == "steer" {
+                let matched_kind = ""
+                let matched_effect = ""
+                if outgoing_prompts.len() > 0 {
+                    let head = outgoing_prompts[0]
+                    matched_kind = head.kind.clone()
+                    matched_effect = head.effect.clone()
+                    let rest: Vec<PiPendingOutgoingPrompt> = Vec.new()
+                    let ri: u64 = 1
+                    while ri < outgoing_prompts.len() {
+                        rest.push(outgoing_prompts[ri].clone())
+                        ri += 1
+                    }
+                    outgoing_prompts = rest
+                }
+                if matched_kind == "steer" || cmd_name == "steer" {
+                    if ok {
+                        pi_finish_steer_effect(db, plan, matched_effect, "succeeded")?
+                    } else if is_err {
+                        pi_finish_steer_effect(db, plan, matched_effect, "failed")?
+                    }
+                    continue
+                }
+                if is_err && matched_kind == "turn_start" {
+                    let err_msg = attr(frame, "error").trim()
+                    fail CodexError { reason: if err_msg != "" { err_msg } else { "Pi rejected the prompt." } }
+                }
+            }
+            continue
+        }
+        if etype == "agent_settled" {
+            let native_aborted = (frame.get("aborted") ?? std.json.Value.Null).as_bool() == .Some(true)
+            let is_interrupted = interrupt_sent || native_aborted
+            if std.mem.replace(mut active_msg_usage, .None) is .Some(u) {
+                pi_add_message_usage(mut usage_acc, u)
+            }
+            // Best-effort final context window reading via get_session_stats.
+            let stats_deadline = std.sys.Clock.now() + 2_000_000_000
+            let stats_opt: Option<Result<std.json.Value, str>> = try pi_rpc_call_with_mcp(db, plan, .Some(started.clone()), mcp, mut child, mut wire, r#"{"type":"get_session_stats"}"#, stats_deadline)
+            if stats_opt is .Some(.Ok(stats_v)) {
+                let now_iso = worker_now(tx)?
+                if parse_pi_stats_token_usage(stats_v, compact_after_tokens, now_iso) is .Some(tu_json) {
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_pi_live_token_usage_json(t, plan, started, tu_json)?
+                    })?
+                }
+            }
+            return pi_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, turn_failure, is_interrupted)?
+        }
+    }
+}
+
+priv fn pi_catalog_model_context_window(instance_id: str, model_slug: str) -> Option<i64>
+    needs { SQLite } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { return .None }
+    defer { let _ = SQLite.close(settings) }
+    let _ = SQLite.exec(settings, c"PRAGMA busy_timeout=3000")
+    let raw = first(Tx { db: settings }, r#"SELECT coalesce(m.value->>'contextWindowTokens','')
+        FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
+        [instance_id.clone(), model_slug.clone()], "") ?? ""
+    if raw == "" { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(raw)
+    match parsed {
+        .Some(v) if v > 0 => .Some(v),
+        _ => .None
+    }
+}
+
+priv fn pi_extract_requested_thinking(options_json: str) -> str fails { std.json.Bad } {
+    if options_json == "" || options_json == "[]" || options_json == "null" { return "" }
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(options_json))?
+    let root = doc.root()
+    if !root.is_array() { return "" }
+    let it = root.elems()
+    while it.next(root) is .Some(entry) {
+        if !entry.is_object() { continue }
+        if field(entry, "id").trim() != "thinking" { continue }
+        let val = field(entry, "value").trim()
+        if is_valid_pi_thinking_level(val) { return val }
+    }
+    ""
+}
+
+fn execute_pi(
+    db: u64,
+    claim: EffectClaim,
+    plan: CodexStart,
+    fallbacks: ProviderFallbacks,
+    host_home: str,
+    path_env: str,
+    base_env: [(str, str)]
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    // Persona and voice roots still require the authenticated gateway.
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let main = plan.thread.starts_with("tot-chat:")
+    let project_lead = plan.thread.starts_with("tot-project-bot:")
+    let direct = main || project_lead
+    if direct { let _ = authorized_codex_mode(db, claim, plan)? }
+    else if !verify_delegation(tx, plan)? { fail CodexError { reason: "Project worker ownership changed." } }
+    if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+
+    let human = main && main_human_input(tx, plan.thread, plan.run)? == plan.message
+    let mode = if main && !human { "approval-required" } else { plan.mode.clone() }
+    if !direct && plan.mode == "auto-accept-edits" && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker edit access changed." }
+    }
+
+    let spec = {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+            fail CodexError { reason: "Provider instance is not configured." }
+        }
+        if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+        if s.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
+        s
+    }
+
+    let files = codex_files(tx, plan)?
+    if files.audio != "[]" { fail CodexError { reason: "model does not accept audio" } }
+
+    let is_resume = plan.native != ""
+    let is_delegated = !direct && scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1"
+    let has_tot_tools = main || project_lead || is_delegated
+    let role: PiExecutionRole = if main {
+        if human { .MainHuman } else { .MainBackground }
+    } else if project_lead {
+        .ProjectLead
+    } else if mode == "approval-required" {
+        .ReadOnlyWorker
+    } else {
+        .EditableWorker
+    }
+
+    let ext_path = materialize_pi_mcp_extension()?
+    if direct && authorized_codex_mode(db, claim, plan)? != mode {
+        fail CodexError { reason: "Chat access changed before thread open." }
+    }
+    if !direct && is_resume && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker continuation access changed before thread resume." }
+    }
+
+    let scope = first(tx, r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
+          AND sc.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(), plan.run.clone(), plan.cwd.clone()], "")?
+    if scope == "" { fail DbError { code: 19 } }
+    let ordinal = std.text.parse_i64(scalar(tx, "SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message' AND payload_json->>'inputIntent'='turn_start'", plan.run, "")?) ?? 0i64
+    if ordinal < 1 { fail DbError { code: 19 } }
+    let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+
+    let mcp = if has_tot_tools {
+        opencode_start_mcp_server(plan.thread)?
+    } else {
+        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    }
+    defer opencode_close_mcp_server(move mcp)
+
+    let cmd = pi_exec_command_with_env(spec, plan, mode, role, ext_path, mcp, host_home, base_env)?
+    let child = codex_spawn(cmd)?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    wire.startup_db = db
+    wire.startup_effect = claim.id.clone()
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+
+    // Resume an existing Pi session file via `switch_session`.
+    if is_resume {
+        let sw_body = first(tx, "SELECT json_object('type','switch_session','sessionPath',?1)", [plan.native.clone()], "")?
+        let sw_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, sw_body, deadline)?
+        let .Ok(sw_val) = sw_res else {
+            fail CodexError { reason: "Pi switch_session failed." }
+        }
+        if (sw_val.get("cancelled") ?? std.json.Value.Null).as_bool() == .Some(true) {
+            fail CodexError { reason: "A Pi extension cancelled the session switch." }
+        }
+    }
+
+    // Read sessionFile, active model, thinkingLevel and contextWindow from `get_state`.
+    let state_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, r#"{"type":"get_state"}"#, deadline)?
+    let .Ok(state_val) = state_res else {
+        fail CodexError { reason: "Pi get_state failed." }
+    }
+    let session_file = attr(state_val, "sessionFile").trim()
+    if session_file == "" {
+        fail CodexError { reason: "Pi get_state returned no persisted sessionFile." }
+    }
+    if is_resume && session_file != plan.native {
+        fail CodexError { reason: "Pi switch_session returned mismatched sessionFile." }
+    }
+
+    let state_model = state_val.get("model") ?? std.json.Value.Null
+    let cur_provider = if state_model.is_object() { attr(state_model, "provider").trim() } else { "" }
+    let cur_model_id = if state_model.is_object() { attr(state_model, "id").trim() } else { "" }
+    let cur_slug = if cur_provider != "" && cur_model_id != "" { "$cur_provider/$cur_model_id" } else { "" }
+    let cur_thinking = attr(state_val, "thinkingLevel").trim()
+    let ctx_window: Option<i64> = if state_model.is_object() {
+        match safe_token_count(state_model, "contextWindow") {
+            .Some(cw) if cw > 0 => .Some(cw),
+            _ => pi_catalog_model_context_window(plan.instance, plan.model)
+        }
+    } else {
+        pi_catalog_model_context_window(plan.instance, plan.model)
+    }
+
+    // Apply model selection (skipping "default" sentinel which inherits Pi's settings.json default).
+    let requested_model = plan.model.trim()
+    if requested_model != "" && requested_model != PI_DEFAULT_MODEL_SLUG && requested_model != cur_slug {
+        let .Some(parsed_slug) = parse_pi_model_slug(requested_model) else {
+            fail CodexError { reason: "Pi model '$requested_model' must use provider/model format." }
+        }
+        let set_body = first(tx, "SELECT json_object('type','set_model','provider',?1,'modelId',?2)",
+            [parsed_slug.0, parsed_slug.1], "")?
+        let set_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, set_body, deadline)?
+        let .Ok(set_val) = set_res else {
+            fail CodexError { reason: "Pi set_model failed." }
+        }
+        if set_val.is_object() {
+            if safe_token_count(set_val, "contextWindow") is .Some(cw) && cw > 0 {
+                ctx_window = .Some(cw)
+            }
+        }
+    }
+
+    // Apply thinking level option if requested and different from current state.
+    let requested_thinking = pi_extract_requested_thinking(plan.options)?
+    if requested_thinking != "" && requested_thinking != cur_thinking {
+        let th_body = first(tx, "SELECT json_object('type','set_thinking_level','level',?1)", [requested_thinking], "")?
+        let th_res = pi_rpc_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, th_body, deadline)?
+        if th_res.is_err() {
+            fail CodexError { reason: "Pi set_thinking_level failed." }
+        }
+    }
+
+    let compact_spec = parse_pi_compact_command(files.prompt)
+    let prompt_images = if compact_spec.matched { "[]" } else { pi_prompt_images_json(tx, plan)? }
+    // Prepend coordinator harness instructions on the first turn of main chat (unless a slash command).
+    let prompt_text = if !compact_spec.matched && main && !is_resume && !files.prompt.trim_start().starts_with("/") {
+        let intro = "You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence."
+        if files.prompt != "" { "$intro\n\n${files.prompt}" } else { intro }
+    } else {
+        files.prompt.clone()
+    }
+
+    // Delivery boundary commit before sending `prompt` / `compact`.
+    if direct {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        commit_direct_codex(settings, db, claim, plan, mode, session_file)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_file)?
+    }
+    wire.startup_db = 0
+    wire.startup_effect = ""
+
+    let provider_turn_id = "provider-turn:provider:pi:run:${provider_component(plan.run)}:attempt:1"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+
+    if compact_spec.matched {
+        let compact_req = if compact_spec.custom_instructions != "" {
+            first(tx, "SELECT json_object('type','compact','customInstructions',?1)", [compact_spec.custom_instructions], "")?
+        } else {
+            r#"{"type":"compact"}"#
+        }
+        codex_send(mut child, compact_req, deadline)?
+    } else {
+        let prompt_req = if prompt_images != "[]" {
+            first(tx, r#"SELECT json_object('type','prompt','message',?1,'streamingBehavior','steer','images',json(?2))"#,
+                [prompt_text, prompt_images], "")?
+        } else {
+            first(tx, r#"SELECT json_object('type','prompt','message',?1,'streamingBehavior','steer')"#,
+                [prompt_text], "")?
+        }
+        codex_send(mut child, prompt_req, deadline)?
+    }
+
+    let started = CodexStarted {
+        native_thread: session_file,
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+    let _ = pi_stream(
+        db, plan, started, mode, role, ctx_window, compact_spec.matched,
+        mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+    )?
+}

@@ -710,7 +710,7 @@ def main() -> None:
             instance_id = hdrs.get("X-Tot-Instance") or hdrs.get("x-tot-instance")
             assert instance_id, hdrs
             env_id = view["host"]["environmentId"]
-            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode"], view["drivers"]
+            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode", "pi"], view["drivers"]
             by_id = {p["instanceId"]: p for p in view["providers"]}
             assert by_id["cursor"]["status"] == "ready", by_id["cursor"]
             assert by_id["cursor"]["installed"] is True

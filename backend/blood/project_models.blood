@@ -13,7 +13,7 @@ fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } f
                wanted.opts AS opts
         FROM wanted, settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
         WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?2
-          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok')
+          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
           AND p.value->>'instanceId'=wanted.provider AND m.value->>'slug'=wanted.model
           AND coalesce(json_type(?1,'$.options'),'object')='object'
@@ -92,7 +92,7 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
     let env = connected_environment(host)?
     let providers = scalar(host,r#"SELECT coalesce(json_group_array(json_object(
         'providerInstanceId',p.value->>'instanceId',
-        'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' ELSE 'codex' END),
+        'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' ELSE 'codex' END),
         'displayName',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
         'canRunChildTask',json('true'),'models',json(models_json))),'[]')
         FROM (
@@ -106,7 +106,7 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
             ) AS models_json
             FROM settings s, json_each(s.value,'$.providers') p
             WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?
-              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok')
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi')
               AND coalesce(p.value->>'enabled',1)=1
               AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0
             ORDER BY ord
