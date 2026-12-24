@@ -1,0 +1,422 @@
+namespace tot
+
+test "grok version parsing, reasoning effort tokens and slug display names" {
+    assert parse_grok_version("grok 1.0.41\n") == "1.0.41"
+    assert parse_grok_version("grok-cli v0.2.15-beta.1 (linux)") == "0.2.15-beta.1"
+    assert parse_grok_version("no version") == ""
+
+    assert is_valid_grok_reasoning_effort_token("xhigh")
+    assert is_valid_grok_reasoning_effort_token("turbo_v2")
+    assert is_valid_grok_reasoning_effort_token("low.1-a")
+    assert !is_valid_grok_reasoning_effort_token("")
+    assert !is_valid_grok_reasoning_effort_token("not a token")
+    assert !is_valid_grok_reasoning_effort_token("-leading-dash")
+    assert !is_valid_grok_reasoning_effort_token("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+    assert display_name_from_grok_slug("grok-4.6") == "Grok 4.6"
+    assert display_name_from_grok_slug("grok_code_fast") == "Grok code fast"
+}
+
+test "grok launch flag sanitization and environment isolation" {
+    let args = grok_sanitize_launch_args(
+        "--always-approve -y --yolo --permission-mode auto --permission-mode=default --tools '' --model bad --api-key secret --resume r1 --continue --session-id s1 --mcp-config /tmp/m.json --output-format json --cwd / --verbose --custom 'ok val'"
+    )
+    assert args.len() == 3
+    assert args[0] == "--verbose"
+    assert args[1] == "--custom"
+    assert args[2] == "ok val"
+
+    let base: Vec<(str, str)> = [
+        ("HOME", "/home/alice"),
+        ("GROK_HOME", "/old/grok"),
+        ("GROK_OAUTH2_REFERRER", "other-client"),
+        ("KEEP_ME", "yes")
+    ]
+    let env_json = r#"[
+        {"name":"XAI_API_KEY","value":"xai-secret-fixture-key"},
+        {"name":"REDACTED_SECRET","value":"ignored","valueRedacted":true},
+        {"name":"GROK_HOME","value":"/should/not/override/homepath"}
+    ]"#
+    let probe_env = grok_build_env("~/isolated-grok", env_json, "/home/alice", base.view_of(), true)?
+    let has_home = false
+    let has_grok_home = false
+    let has_ref = false
+    let has_no_upd = false
+    let has_keep = false
+    let has_redacted = false
+    for entry in probe_env {
+        if entry == "HOME=/home/alice" { has_home = true }
+        if entry == "GROK_HOME=/home/alice/isolated-grok" { has_grok_home = true }
+        if entry == "GROK_OAUTH2_REFERRER=t3code" { has_ref = true }
+        if entry == "GROK_DISABLE_AUTOUPDATER=1" { has_no_upd = true }
+        if entry == "KEEP_ME=yes" { has_keep = true }
+        if entry.starts_with("REDACTED_SECRET=") { has_redacted = true }
+        assert entry != "GROK_HOME=/old/grok"
+        assert entry != "GROK_HOME=/should/not/override/homepath"
+        assert entry != "GROK_OAUTH2_REFERRER=other-client"
+    }
+    assert has_home && has_grok_home && has_ref && has_no_upd && has_keep && !has_redacted
+    assert grok_has_api_key_in_env(probe_env.view_of())
+
+    // Execution sessions preserve caller's auto-updater setting (do NOT inject GROK_DISABLE_AUTOUPDATER=1).
+    let run_env = grok_build_env("", "[]", "/home/alice", base.view_of(), false)?
+    let has_run_ref = false
+    let has_run_no_upd = false
+    for entry in run_env {
+        if entry == "GROK_OAUTH2_REFERRER=t3code" { has_run_ref = true }
+        if entry == "GROK_DISABLE_AUTOUPDATER=1" { has_run_no_upd = true }
+    }
+    assert has_run_ref && !has_run_no_upd
+}
+
+test "grok CLI models parsing and ACP modelState reasoning effort normalization" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let logged_in = parse_grok_models_cli_output(tx, "You are logged in as fixture@example.invalid\n- grok-4.6 (default)\n* grok-4-fast\n- grok-4.6\n")?
+        assert logged_in.authenticated == .Some(true)
+        assert scalar(tx, "SELECT json_array_length(?)", logged_in.models_json, "")? == "2"
+        assert scalar(tx, "SELECT ?->>'$[0].slug'", logged_in.models_json, "")? == "grok-4.6"
+        assert scalar(tx, "SELECT ?->>'$[0].name'", logged_in.models_json, "")? == "Grok 4.6"
+        assert scalar(tx, "SELECT ?->>'$[0].isDefault'", logged_in.models_json, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'$[0].supportsAudioInput'", logged_in.models_json, "")? == "0"
+        assert scalar(tx, "SELECT ?->>'$[1].slug'", logged_in.models_json, "")? == "grok-4-fast"
+        assert scalar(tx, "SELECT ?->>'$[1].isDefault'", logged_in.models_json, "")? == "0"
+
+        let logged_out = parse_grok_models_cli_output(tx, "Not logged in. Run grok login.\n")?
+        assert logged_out.authenticated == .Some(false)
+        assert logged_out.models_json == "[]"
+
+        let model_state = std.json.decode<std.json.Value>(r#"{
+            "currentModelId": "grok-4.6",
+            "availableModels": [
+                {
+                    "modelId": "grok-4.6",
+                    "name": "Grok 4.6",
+                    "_meta": {
+                        "contextWindowTokens": 256000,
+                        "reasoningEffort": "high",
+                        "reasoningEfforts": [
+                            {"value": "low", "label": "Low"},
+                            {"value": "high", "label": "High", "default": true, "description": "Deep reasoning"},
+                            {"value": "xhigh", "label": "Max"},
+                            {"value": "bad token!", "label": "Ignored"}
+                        ]
+                    }
+                },
+                {
+                    "modelId": "grok-4.6",
+                    "name": "Duplicate Ignored"
+                },
+                {
+                    "modelId": "grok-mini",
+                    "name": "Grok Mini",
+                    "_meta": {
+                        "supportsReasoningEffort": false,
+                        "reasoningEfforts": [{"value": "high", "label": "High"}]
+                    }
+                }
+            ]
+        }"#)?
+        let norm = grok_normalize_acp_models(tx, model_state)?
+        assert scalar(tx, "SELECT json_array_length(?)", norm, "")? == "2"
+        assert scalar(tx, "SELECT ?->>'$[0].slug'", norm, "")? == "grok-4.6"
+        assert scalar(tx, "SELECT ?->>'$[0].isDefault'", norm, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'$[0].contextWindowTokens'", norm, "")? == "256000"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].id'", norm, "")? == "reasoningEffort"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].currentValue'", norm, "")? == "high"
+        assert scalar(tx, "SELECT json_array_length(?,'$[0].capabilities.optionDescriptors[0].options')", norm, "")? == "3"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].options[1].isDefault'", norm, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'$[1].slug'", norm, "")? == "grok-mini"
+        assert scalar(tx, "SELECT json_array_length(?,'$[1].capabilities.optionDescriptors')", norm, "")? == "0"
+    }
+}
+
+test "grok spawn args, ask_user_question response mapping and inclusive token accounting" {
+    let lead_args = grok_acp_spawn_args("full-access", "default", .ProjectLead)?
+    assert lead_args.len() == 6
+    assert lead_args[0] == "--tools" && lead_args[1] == "" && lead_args[2] == "--permission-mode" && lead_args[3] == "default"
+
+    let auto_args = grok_acp_spawn_args("auto", "default", .MainHuman)?
+    assert auto_args.len() == 4 && auto_args[0] == "--permission-mode" && auto_args[1] == "auto"
+
+    let full_args = grok_acp_spawn_args("full-access", "default", .MainHuman)?
+    assert full_args.len() == 3 && full_args[0] == "agent" && full_args[1] == "--always-approve"
+
+    let worker_args = grok_acp_spawn_args("auto-accept-edits", "default", .EditableWorker)?
+    assert worker_args.len() == 4 && worker_args[0] == "--permission-mode" && worker_args[1] == "default"
+
+    let plan_args = grok_acp_spawn_args("full-access", "plan", .MainHuman)?
+    assert plan_args.len() == 4 && plan_args[0] == "--permission-mode" && plan_args[1] == "default"
+
+    assert (try grok_acp_spawn_args("bogus", "default", .MainHuman)).is_err()
+    assert (try grok_acp_spawn_args("approval-required", "bogus", .MainHuman)).is_err()
+
+    // Grok inputTokens is INCLUSIVE of cachedReadTokens + cacheCreationTokens (matching usage.ts).
+    let usage_val = std.json.decode<std.json.Value>(
+        r#"{"inputTokens":1600,"cachedReadTokens":300,"cacheCreationTokens":100,"outputTokens":250,"reasoningTokens":60}"#
+    )?
+    let live = parse_grok_live_token_usage(usage_val, .Some(256000i64), "2026-12-23T00:00:00.000Z") ?? ""
+    assert live != ""
+
+    let compact_usage = std.json.decode<std.json.Value>(r#"{"used":4200,"size":256000}"#)?
+    let live_compact = parse_grok_live_token_usage(compact_usage, .None, "2026-12-23T00:00:00.000Z") ?? ""
+    assert live_compact != ""
+
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        assert scalar(tx, "SELECT ?->>'usedTokens'", live, "")? == "1850"
+        assert scalar(tx, "SELECT ?->>'maxTokens'", live, "")? == "256000"
+        assert scalar(tx, "SELECT ?->>'inputTokens'", live, "")? == "1600"
+        assert scalar(tx, "SELECT ?->>'cachedInputTokens'", live, "")? == "300"
+        assert scalar(tx, "SELECT ?->>'outputTokens'", live, "")? == "250"
+        assert scalar(tx, "SELECT ?->>'reasoningOutputTokens'", live, "")? == "60"
+
+        assert scalar(tx, "SELECT ?->>'usedTokens'", live_compact, "")? == "4200"
+        assert scalar(tx, "SELECT ?->>'maxTokens'", live_compact, "")? == "256000"
+
+        let acc = GrokTurnUsageAccum {
+            has_usage: true,
+            input_tokens: 1600,
+            cached_input: 300,
+            cache_creation: 100,
+            output_tokens: 250,
+            reasoning_tokens: 60,
+            has_subagents: false
+        }
+        let complete = build_grok_turn_token_usage(acc, "completed")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", complete, "")? == "complete"
+        assert scalar(tx, "SELECT ?->>'inputTokens'", complete, "")? == "1600"
+        assert scalar(tx, "SELECT ?->>'cachedInputTokens'", complete, "")? == "300"
+        assert scalar(tx, "SELECT ?->>'cacheCreationTokens'", complete, "")? == "100"
+        assert scalar(tx, "SELECT ?->>'outputTokens'", complete, "")? == "250"
+        assert scalar(tx, "SELECT ?->>'reasoningTokens'", complete, "")? == "60"
+
+        let partial = build_grok_turn_token_usage(acc, "interrupted")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", partial, "")? == "partial"
+
+        let unavail = build_grok_turn_token_usage(GrokTurnUsageAccum {
+            has_usage: false, input_tokens: 0, cached_input: 0, cache_creation: 0,
+            output_tokens: 0, reasoning_tokens: 0, has_subagents: true
+        }, "completed")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", unavail, "")? == "unavailable"
+        assert scalar(tx, "SELECT ?->>'hasSubagents'", unavail, "")? == "1"
+
+        // x.ai/ask_user_question answer mapping with preview + custom note annotations
+        let q_meta = r#"[
+            {"id":"q1","question":"Pick target","multiSelect":false,"options":[{"label":"Staging","preview":"stage-env"},{"label":"Prod","preview":null}]},
+            {"id":"q2","question":"Custom step?","multiSelect":false,"options":[{"label":"Yes","preview":null}]}
+        ]"#
+        let resp = r#"{"answers":{"q1":{"answers":["Staging"]},"q2":{"answers":["Run smoke test first"]}}}"#
+        let mapped = build_grok_ask_question_response(q_meta, resp)?
+        assert scalar(tx, "SELECT ?->>'outcome'", mapped, "")? == "accepted"
+        assert scalar(tx, r#"SELECT ?->>'$.answers."Pick target"[0]'"#, mapped, "")? == "Staging"
+        assert scalar(tx, r#"SELECT ?->>'$.annotations."Pick target".preview'"#, mapped, "")? == "stage-env"
+        assert scalar(tx, r#"SELECT ?->>'$.answers."Custom step?"[0]'"#, mapped, "")? == "Other"
+        assert scalar(tx, r#"SELECT ?->>'$.annotations."Custom step?".notes'"#, mapped, "")? == "Run smoke test first"
+    }
+}
+
+test "grok worker selection resolves ready grok provider and rejects unsupported providers" {
+    provide { SQLite } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+        save_setting(host, "chat-catalog", r#"{
+            "environmentId": "env-grok",
+            "providers": [
+                {
+                    "instanceId": "codex",
+                    "driver": "codex",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [{"slug":"gpt-5.4","name":"GPT-5.4","isDefault":true,"capabilities":{"optionDescriptors":[]}}]
+                },
+                {
+                    "instanceId": "grok",
+                    "driver": "grok",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [
+                        {"slug":"grok-4.6","name":"Grok 4.6","isDefault":true,"capabilities":{"optionDescriptors":[
+                            {"id":"reasoningEffort","label":"Reasoning","type":"select","currentValue":"high","options":[{"id":"low","label":"Low"},{"id":"high","label":"High","isDefault":true},{"id":"xhigh","label":"Max"}]}
+                        ]}},
+                        {"slug":"grok-4-fast","name":"Grok 4 Fast","isDefault":false,"capabilities":{"optionDescriptors":[]}}
+                    ]
+                }
+            ]
+        }"#)?
+        save_setting(host, "chat-selection", r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required","environmentId":"env-grok"}"#)?
+
+        let by_driver = worker_selection(host, "env-grok", "p1", "", "Have Grok check the repo")?
+        assert scalar(host, "SELECT ?->>'instanceId'", by_driver, "")? == "grok"
+        assert scalar(host, "SELECT ?->>'model'", by_driver, "")? == "grok-4.6"
+
+        let by_xai = worker_selection(host, "env-grok", "p1", "", "Ask xAI to verify this")?
+        assert scalar(host, "SELECT ?->>'instanceId'", by_xai, "")? == "grok"
+        assert scalar(host, "SELECT ?->>'model'", by_xai, "")? == "grok-4.6"
+
+        let by_slug = worker_selection(host, "env-grok", "p1", "", "Use grok-4-fast for this task")?
+        assert scalar(host, "SELECT ?->>'instanceId'", by_slug, "")? == "grok"
+        assert scalar(host, "SELECT ?->>'model'", by_slug, "")? == "grok-4-fast"
+
+        // Negations do not dispatch Grok
+        let negated = worker_selection(host, "env-grok", "p1", "", "do not switch to Grok")?
+        assert scalar(host, "SELECT ?->>'instanceId'", negated, "")? == "codex"
+
+        // Still-unsupported provider is rejected
+        assert worker_selection(host, "env-grok", "p1", "", "Use antigravity to check this")? == ""
+        assert worker_selection(host, "env-grok", "p1", "", "Use pi agent for this")? == ""
+    }
+}
+
+test "grok offline probe handles ready, unauthenticated, ACP fallback, and zero-prompt checks" {
+    provide { SQLite, std.sys.Host } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        let dir = std.r#test.TempDir.with_prefix("tot-grok-probe-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = dir.path()
+        let log_file = "$root/probe.log"
+        let script = "$root/fake-grok"
+        let grok_home = "$root/grok-home"
+        let py = r#"#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["PROBE_LOG"], "a") as lf:
+    lf.write(json.dumps({
+        "argv": args,
+        "grok_home": os.environ.get("GROK_HOME", ""),
+        "referrer": os.environ.get("GROK_OAUTH2_REFERRER", ""),
+        "disable_upd": os.environ.get("GROK_DISABLE_AUTOUPDATER", ""),
+        "has_key": bool(os.environ.get("XAI_API_KEY", ""))
+    }) + "\n")
+if "--version" in args:
+    print("grok 1.0.41", flush=True)
+    sys.exit(0)
+if args and args[0] == "models":
+    if os.environ.get("FAKE_UNAUTH") == "1":
+        print("Not logged in. Run grok login.", flush=True)
+    else:
+        print("You are logged in as secret-user@example.invalid\n- grok-4.6 (default)\n- grok-4-fast", flush=True)
+    sys.exit(0)
+assert args[:2] == ["agent", "stdio"], args
+if os.environ.get("FAKE_ACP_FAIL") == "1":
+    sys.exit(1)
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    m = msg.get("method", "")
+    rid = msg.get("id")
+    assert m == "initialize", f"probe must only call initialize, got {m}"
+    print(json.dumps({
+        "jsonrpc": "2.0",
+        "id": rid,
+        "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}},
+            "_meta": {
+                "modelState": {
+                    "currentModelId": "grok-4.6",
+                    "availableModels": [
+                        {
+                            "modelId": "grok-4.6",
+                            "name": "Grok 4.6",
+                            "_meta": {
+                                "contextWindowTokens": 256000,
+                                "reasoningEffort": "high",
+                                "reasoningEfforts": [
+                                    {"value": "low", "label": "Low"},
+                                    {"value": "high", "label": "High", "default": True},
+                                    {"value": "xhigh", "label": "Max"}
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    }), flush=True)
+"#
+        std.sys.Fs.write(script, std.bytes.of_str(py))?
+        let chmod_cmd = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod_cmd, "755")
+        std.sys.arg(mut chmod_cmd, script)
+        let _ = std.sys.run_bytes(chmod_cmd, 4096u64)?
+
+        // 1. Authenticated API-key probe with GROK_HOME isolation and sanitized launchArgs
+        let env_ready = first(host, r#"SELECT json_array(
+            json_object('name','PROBE_LOG','value',?1),
+            json_object('name','XAI_API_KEY','value','xai-secret-key-xyz')
+        )"#, [log_file.clone()], "[]")?
+        let spec_ready = ProviderLaunchSpec {
+            driver: "grok", instance_id: "grok", display_name: "Grok",
+            binary: script.clone(), home_path: grok_home.clone(), launch_args: "--always-approve --verbose",
+            env_json: env_ready, enabled: true, configured_binary: script.clone()
+        }
+        let snap1 = probe_grok_instance(host, spec_ready, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert !snap1.contains("xai-secret-key-xyz")
+        assert !snap1.contains("secret-user@example.invalid")
+        assert scalar(host, "SELECT ?->>'status'", snap1, "")? == "ready"
+        assert scalar(host, "SELECT ?->>'installed'", snap1, "")? == "1"
+        assert scalar(host, "SELECT ?->>'version'", snap1, "")? == "1.0.41"
+        assert scalar(host, "SELECT ?->>'auth'", snap1, "")? == "authenticated"
+        assert scalar(host, "SELECT ?->>'authType'", snap1, "")? == "api_key"
+        assert scalar(host, "SELECT ?->>'authLabel'", snap1, "")? == "xAI API key"
+        assert scalar(host, "SELECT ?->>'$.models[0].slug'", snap1, "")? == "grok-4.6"
+        assert scalar(host, "SELECT ?->>'$.models[0].capabilities.optionDescriptors[0].id'", snap1, "")? == "reasoningEffort"
+
+        let logged = std.sys.Fs.read_text(log_file)?
+        assert logged.contains(grok_home)
+        assert logged.contains("\"referrer\": \"t3code\"")
+        assert logged.contains("\"disable_upd\": \"1\"")
+        assert logged.contains("--verbose")
+        assert !logged.contains("--always-approve")
+
+        // 2. Unauthenticated cached-token probe returns error + auth=unauthenticated without calling authenticate
+        let env_unauth = first(host, r#"SELECT json_array(
+            json_object('name','PROBE_LOG','value',?1),
+            json_object('name','FAKE_UNAUTH','value','1')
+        )"#, [log_file.clone()], "[]")?
+        let spec_unauth = ProviderLaunchSpec {
+            driver: "grok", instance_id: "grok", display_name: "Grok",
+            binary: script.clone(), home_path: "", launch_args: "",
+            env_json: env_unauth, enabled: true, configured_binary: script.clone()
+        }
+        let snap2 = probe_grok_instance(host, spec_unauth, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", snap2, "")? == "error"
+        assert scalar(host, "SELECT ?->>'installed'", snap2, "")? == "1"
+        assert scalar(host, "SELECT ?->>'auth'", snap2, "")? == "unauthenticated"
+        assert scalar(host, "SELECT coalesce(json_type(?,'$.authLabel'),'null')", snap2, "")? == "null"
+
+        // 3. ACP initialize failure falls back cleanly to CLI models with warning status
+        let env_acp_fail = first(host, r#"SELECT json_array(
+            json_object('name','PROBE_LOG','value',?1),
+            json_object('name','FAKE_ACP_FAIL','value','1')
+        )"#, [log_file.clone()], "[]")?
+        let spec_acp_fail = ProviderLaunchSpec {
+            driver: "grok", instance_id: "grok", display_name: "Grok",
+            binary: script.clone(), home_path: "", launch_args: "",
+            env_json: env_acp_fail, enabled: true, configured_binary: script.clone()
+        }
+        let snap3 = probe_grok_instance(host, spec_acp_fail, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", snap3, "")? == "warning"
+        assert scalar(host, "SELECT ?->>'auth'", snap3, "")? == "authenticated"
+        assert scalar(host, "SELECT ?->>'authType'", snap3, "")? == "cached_token"
+        assert scalar(host, "SELECT ?->>'authLabel'", snap3, "")? == "Grok account"
+        assert scalar(host, "SELECT ?->>'$.models[0].slug'", snap3, "")? == "grok-4.6"
+    }
+}

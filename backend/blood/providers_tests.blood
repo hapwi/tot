@@ -120,10 +120,10 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
                     "displayName": "Codex Work",
                     "config": {"homePath": "/data/work"}
                 },
-                "grok": {
-                    "driver": "grok",
+                "pi": {
+                    "driver": "pi",
                     "enabled": true,
-                    "config": {"binaryPath": "grok-cli"}
+                    "config": {"binaryPath": "pi-cli"}
                 }
             }
         }"#)?
@@ -164,15 +164,17 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
         assert !view_str.contains("Should Be Redacted")
         assert scalar(host, "SELECT ?->>'$.host.name'", view_str, "")? == "test-host"
         assert scalar(host, "SELECT ?->>'$.updateChecks'", view_str, "")? == "0"
-        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "4"
+        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "5"
         assert scalar(host, "SELECT ?->>'$.drivers[0]'", view_str, "")? == "claudeAgent"
         assert scalar(host, "SELECT ?->>'$.drivers[1]'", view_str, "")? == "codex"
         assert scalar(host, "SELECT ?->>'$.drivers[2]'", view_str, "")? == "cursor"
-        assert scalar(host, "SELECT ?->>'$.drivers[3]'", view_str, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'$.drivers[3]'", view_str, "")? == "grok"
+        assert scalar(host, "SELECT ?->>'$.drivers[4]'", view_str, "")? == "opencode"
         assert scalar(host, "SELECT ?->>'$.providers[0].instanceId'", view_str, "")? == "codex"
         assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view_str, "")? == "claudeAgent"
         assert scalar(host, "SELECT ?->>'$.providers[2].instanceId'", view_str, "")? == "opencode"
         assert scalar(host, "SELECT ?->>'$.providers[3].instanceId'", view_str, "")? == "cursor"
+        assert scalar(host, "SELECT ?->>'$.providers[4].instanceId'", view_str, "")? == "grok"
         assert scalar(host, "SELECT ?->>'$.providers[0].config.customModels'", view_str, "")? == "1"
         assert scalar(host, "SELECT ?->>'$.providers[0].config.environment[0]'", view_str, "")? == "API_SECRET"
         assert scalar(host, "SELECT ?->>'$.providers[0].inUse'", view_str, "")? == "0"
@@ -183,10 +185,10 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
         assert scalar(host, "SELECT coalesce(json_type(p.value,'$.authLabel'),'null') FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='codex-work'", view_str, "")? == "null"
 
         // Preserved unknown driver is honestly reported as error/uninstalled
-        assert scalar(host, "SELECT p.value->>'status' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='grok'", view_str, "")? == "error"
-        assert scalar(host, "SELECT p.value->>'installed' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='grok'", view_str, "")? == "0"
+        assert scalar(host, "SELECT p.value->>'status' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='pi'", view_str, "")? == "error"
+        assert scalar(host, "SELECT p.value->>'installed' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='pi'", view_str, "")? == "0"
 
-        // Catalog sync exposes both ready codex instances to native_state and omits unprobed claudeAgent/opencode/cursor & unknown grok
+        // Catalog sync exposes both ready codex instances to native_state and omits unprobed claudeAgent/opencode/cursor/grok & unknown pi
         let _ = sync_chat_catalog(host, exec_tx, "env-1", "2026-12-23T00:00:00.000Z")?
         let state = native_state(host, r#"{"messages":[]}"#, "")?
         assert !state.contains("super-secret-value")
@@ -217,8 +219,8 @@ test "provider cold probe save and view path" {
         save_setting(host, "chat-t3-runtime", first(host, "SELECT json_object('environmentId','env-cold','workspace',?)", [ws.clone()], "{}")?)?
         let env = provider_env_id(host, exec_tx)?
         assert env == "env-cold"
-        let missing = collect_probe_specs(host, ProviderFallbacks { codex: "", claude: "", opencode: "", cursor: "" }, ws, true, "")?
-        assert missing.len() == 4
+        let missing = collect_probe_specs(host, ProviderFallbacks { codex: "", claude: "", opencode: "", cursor: "", grok: "" }, ws, true, "")?
+        assert missing.len() == 5
         let now_iso = worker_now(host)?
         let snaps: Vec<(str, str)> = []
         for s in missing {

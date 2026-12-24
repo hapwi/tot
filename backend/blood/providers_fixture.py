@@ -242,12 +242,13 @@ def run_checks(binary: Path):
             assert view["host"]["environmentId"] == env_id
             assert view["updateChecks"] is True
             assert view["lastCheckedAt"] is None
-            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "opencode"]
-            assert len(view["providers"]) == 4
+            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode"]
+            assert len(view["providers"]) == 5
             codex_row = next(p for p in view["providers"] if p["instanceId"] == "codex")
             claude_default_row = next(p for p in view["providers"] if p["instanceId"] == "claudeAgent")
             opencode_default_row = next(p for p in view["providers"] if p["instanceId"] == "opencode")
             cursor_default_row = next(p for p in view["providers"] if p["instanceId"] == "cursor")
+            grok_default_row = next(p for p in view["providers"] if p["instanceId"] == "grok")
             assert claude_default_row["driver"] == "claudeAgent"
             assert claude_default_row["installed"] is False
             assert claude_default_row["status"] == "error"
@@ -257,6 +258,9 @@ def run_checks(binary: Path):
             assert cursor_default_row["driver"] == "cursor"
             assert cursor_default_row["installed"] is False
             assert cursor_default_row["status"] == "error"
+            assert grok_default_row["driver"] == "grok"
+            assert grok_default_row["installed"] is False
+            assert grok_default_row["status"] == "error"
             assert codex_row["instanceId"] == "codex"
             assert codex_row["driver"] == "codex"
             assert codex_row["name"] == "Codex"
@@ -382,7 +386,7 @@ def run_checks(binary: Path):
             # 4. Create provider validation and hyphenated custom instance
             for bad_id in ["9bad", "bad id", "a" * 65, ""]:
                 expect_err("/api/providers/create", 400, {"instanceId": bad_id, "driver": "codex"})
-            expect_err("/api/providers/create", 400, {"instanceId": "grok_1", "driver": "grok"})
+            expect_err("/api/providers/create", 400, {"instanceId": "pi_1", "driver": "pi"})
             expect_err("/api/providers/create", 409, {"instanceId": "codex", "driver": "codex"})
             expect_err("/api/providers/create", 409, {"instanceId": "claudeAgent", "driver": "claudeAgent"})
 
@@ -391,7 +395,7 @@ def run_checks(binary: Path):
                 {"instanceId": "codex-work", "driver": "codex", "displayName": "Codex Work"},
                 auth=control_auth,
             )
-            assert [p["instanceId"] for p in created["providers"]] == ["codex", "claudeAgent", "opencode", "cursor", "codex-work"]
+            assert [p["instanceId"] for p in created["providers"]] == ["codex", "claudeAgent", "opencode", "cursor", "grok", "codex-work"]
 
             # 5. Configure codex-work with custom binaryPath, homePath, and quoted launchArgs
             expect_err("/api/providers/settings", 400, {"instanceId": "codex-work", "displayName": "line1\nline2"})
@@ -443,10 +447,10 @@ def run_checks(binary: Path):
             reg["providerInstances"]["codex-work"]["environment"] = [
                 {"name": "FIXTURE_ENV", "value": "secret-env-token", "sensitive": True}
             ]
-            reg["providerInstances"]["grok"] = {
-                "driver": "grok",
+            reg["providerInstances"]["pi"] = {
+                "driver": "pi",
                 "enabled": True,
-                "config": {"binaryPath": "grok-cli"},
+                "config": {"binaryPath": "pi-cli"},
             }
             host_db.execute("UPDATE settings SET value=? WHERE key='provider-registry'", (json.dumps(reg),))
             host_db.commit()
@@ -459,9 +463,9 @@ def run_checks(binary: Path):
             assert work_row["name"] == "Codex Work 2"
             assert work_row["config"]["customModels"] == 1
             assert work_row["config"]["environment"] == ["FIXTURE_ENV"]
-            grok_row = next(p for p in preserved["providers"] if p["instanceId"] == "grok")
-            assert grok_row["status"] == "error" and grok_row["installed"] is False and grok_row["canUpdate"] is False
-            assert preserved["drivers"] == ["claudeAgent", "codex", "cursor", "opencode"]
+            pi_row = next(p for p in preserved["providers"] if p["instanceId"] == "pi")
+            assert pi_row["status"] == "error" and pi_row["installed"] is False and pi_row["canUpdate"] is False
+            assert preserved["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode"]
 
             # Verify built-in removal refused
             expect_err("/api/providers/remove", 409, {"instanceId": "codex"})
@@ -598,7 +602,7 @@ def run_checks(binary: Path):
         try:
             _, _, view2 = call("/api/providers", cur_origin=origin2)
             ids = [p["instanceId"] for p in view2["providers"]]
-            assert "codex" in ids and "codex-work" in ids and "claudeAgent" in ids and "opencode" in ids and "cursor" in ids and "grok" in ids
+            assert "codex" in ids and "codex-work" in ids and "claudeAgent" in ids and "opencode" in ids and "cursor" in ids and "grok" in ids and "pi" in ids
             assert "codex_temp" not in ids
             work2 = next(p for p in view2["providers"] if p["instanceId"] == "codex-work")
             assert work2["name"] == "Codex Work 2"

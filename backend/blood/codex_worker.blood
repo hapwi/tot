@@ -30,6 +30,10 @@ priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbac
         execute_cursor(db,claim,plan,fallbacks,host_home,path_env,base_env)?
         return
     }
+    if plan.driver == "grok" {
+        execute_grok(db,claim,plan,fallbacks,host_home,path_env,base_env)?
+        return
+    }
     let tx = Tx { db }
     if plan.thread.starts_with("tot-chat:") || plan.thread.starts_with("tot-project-bot:") { let _ = authorized_codex_mode(db,claim,plan)? }
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }

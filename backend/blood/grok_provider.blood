@@ -1,0 +1,733 @@
+namespace tot
+
+// Native Blood Grok provider probing, CLI/ACP model & reasoning-effort normalization,
+// environment isolation (`GROK_HOME`, `GROK_OAUTH2_REFERRER`, `GROK_DISABLE_AUTOUPDATER`),
+// launch-flag sanitization, and token accounting over Grok CLI's ACP stdio protocol
+// (`grok agent stdio`).
+// Mirrors backend/packages/provider-grok (MIT, backend/LICENSE) without Node or SDK fallback.
+
+const GROK_DEFAULT_MODEL_SLUG: str = "grok-build"
+const GROK_OAUTH2_REFERRER_VALUE: str = "t3code"
+const GROK_FALLBACK_MODELS_JSON: str = r#"[{"slug":"grok-build","name":"Grok Build","isCustom":false,"isDefault":true,"supportsAudioInput":false,"capabilities":{"optionDescriptors":[]}}]"#
+
+// Parse a semver version (X.Y.Z[-prerelease]) from `grok --version` output.
+fn parse_grok_version(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] >= 48 && bytes[i] <= 57 {
+            let start = i
+            let dots: u64 = 0
+            let digits_in_seg: u64 = 0
+            let valid = true
+            let j = i
+            while j < n {
+                let b = bytes[j]
+                if b >= 48 && b <= 57 {
+                    digits_in_seg += 1
+                    j += 1
+                } else if b == 46 {
+                    if digits_in_seg == 0 || dots >= 2 { valid = false; break }
+                    dots += 1
+                    digits_in_seg = 0
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if valid && dots == 2 && digits_in_seg > 0 {
+                let end = j
+                if end < n && bytes[end] == 45 {
+                    let k = end + 1
+                    while k < n && k - start < 64 {
+                        let b = bytes[k]
+                        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95
+                        if !ok { break }
+                        k += 1
+                    }
+                    if k > end + 1 { end = k }
+                }
+                return raw[start..end].clone()
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+// Mirror acpSupport.ts: `/^[a-z0-9][a-z0-9._-]{0,31}$/i`.
+fn is_valid_grok_reasoning_effort_token(value: str) -> bool {
+    let bytes = std.bytes.of_str(value)
+    let n = bytes.len()
+    if n == 0 || n > 32 { return false }
+    let first_b = bytes[0]
+    let first_ok = (first_b >= 48 && first_b <= 57) || (first_b >= 65 && first_b <= 90) || (first_b >= 97 && first_b <= 122)
+    if !first_ok { return false }
+    let i: u64 = 1
+    while i < n {
+        let b = bytes[i]
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 95 || b == 45
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+// Security- and protocol-sensitive CLI flags that user launchArgs must not inject.
+fn grok_forbidden_launch_flag(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--always-approve" || lower == "-y" || lower == "--yolo" ||
+    lower == "--permission-mode" || lower.starts_with("--permission-mode=") ||
+    lower == "--tools" || lower.starts_with("--tools=") ||
+    lower == "--model" || lower.starts_with("--model=") ||
+    lower == "--api-key" || lower.starts_with("--api-key=") ||
+    lower == "--resume" || lower.starts_with("--resume=") ||
+    lower == "--continue" ||
+    lower == "--session-id" || lower.starts_with("--session-id=") ||
+    lower == "--mcp-config" || lower.starts_with("--mcp-config=") ||
+    lower == "--output-format" || lower.starts_with("--output-format=") ||
+    lower == "--cwd" || lower.starts_with("--cwd=")
+}
+
+fn grok_flag_takes_value(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--permission-mode" || lower == "--tools" || lower == "--model" ||
+    lower == "--api-key" || lower == "--resume" || lower == "--session-id" ||
+    lower == "--mcp-config" || lower == "--output-format" || lower == "--cwd"
+}
+
+fn grok_sanitize_launch_args(launch_args: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let raw = tokenize_cli_args(launch_args)
+    let skip_next = false
+    for tok in raw {
+        if skip_next { skip_next = false; continue }
+        if grok_forbidden_launch_flag(tok) {
+            if !tok.contains("=") && grok_flag_takes_value(tok) { skip_next = true }
+            continue
+        }
+        out.push(tok.clone())
+    }
+    out
+}
+
+// Build isolated child environment for Grok CLI.
+// homePath sets GROK_HOME without altering HOME.
+// Instance environment entries override inherited values; redacted entries are skipped.
+// Always sets GROK_OAUTH2_REFERRER=t3code; probes also set GROK_DISABLE_AUTOUPDATER=1.
+fn grok_build_env(
+    home_path: str,
+    env_json: str,
+    host_home: str,
+    base_vars: [(str, str)],
+    for_probe: bool
+) -> Vec<str> fails { std.json.Bad } {
+    let expanded_home = if home_path.trim() != "" { expand_home_path(home_path, host_home) } else { "" }
+    let extra_keys: Vec<str> = Vec.new()
+    let extra_vals: Vec<str> = Vec.new()
+    if env_json != "" && env_json != "[]" && env_json != "null" {
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(env_json))?
+        let root = doc.root()
+        if root.is_array() {
+            let it = root.elems()
+            while it.next(root) is .Some(item) {
+                if !item.is_object() { continue }
+                let name = field(item, "name")
+                let redacted = if item.get("valueRedacted") is .Some(v) { v.to_value().as_bool() == .Some(true) } else { false }
+                if redacted || !valid_env_var_name(name) { continue }
+                let val = field(item, "value")
+                if val.contains("\0") { continue }
+                extra_keys.push(name)
+                extra_vals.push(val)
+            }
+        }
+    }
+    let entries: Vec<str> = Vec.new()
+    for pair in base_vars {
+        let k = pair.0
+        let v = pair.1
+        if k == "GROK_OAUTH2_REFERRER" { continue }
+        if for_probe && k == "GROK_DISABLE_AUTOUPDATER" { continue }
+        if expanded_home != "" && k == "GROK_HOME" { continue }
+        let overridden = for ek in extra_keys {
+            if ek == k { break true }
+        } else { false }
+        if !overridden {
+            entries.push("$k=$v")
+        }
+    }
+    let idx: u64 = 0
+    while idx < extra_keys.len() {
+        let ek = extra_keys[idx]
+        if ek != "GROK_OAUTH2_REFERRER" &&
+           (!for_probe || ek != "GROK_DISABLE_AUTOUPDATER") &&
+           (expanded_home == "" || ek != "GROK_HOME") {
+            entries.push("$ek=${extra_vals[idx]}")
+        }
+        idx += 1
+    }
+    if expanded_home != "" {
+        entries.push("GROK_HOME=$expanded_home")
+    }
+    entries.push("GROK_OAUTH2_REFERRER=$GROK_OAUTH2_REFERRER_VALUE")
+    if for_probe {
+        entries.push("GROK_DISABLE_AUTOUPDATER=1")
+    }
+    entries
+}
+
+fn grok_has_api_key_in_env(env_entries: [str]) -> bool {
+    for entry in env_entries {
+        if entry.starts_with("XAI_API_KEY=") && entry.len() > 12 {
+            if entry[12..entry.len()].trim() != "" { return true }
+        }
+    }
+    false
+}
+
+fn display_name_from_grok_slug(slug: str) -> str {
+    let parts: Vec<str> = Vec.new()
+    let current = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(slug) {
+        if b == 45 || b == 95 {
+            let piece = current.to_str() ?? ""
+            parts.push(if std.text.lower(piece) == "grok" { "Grok" } else { piece })
+            current.clear()
+        } else {
+            current.push_byte(b)
+        }
+    }
+    let last = current.to_str() ?? ""
+    parts.push(if std.text.lower(last) == "grok" { "Grok" } else { last })
+    std.text.join(parts, " ")
+}
+
+struct GrokCliModelsParsed {
+    authenticated: Option<bool>,
+    models_json: str
+}
+
+// Mirror status.ts:parseGrokModelsCliOutput.
+fn parse_grok_models_cli_output(tx: Tx, output: str) -> GrokCliModelsParsed needs { SQLite } fails { DbError } {
+    let lower_all = std.text.lower(output)
+    let auth: Option<bool> = if lower_all.contains("you are logged in") {
+        .Some(true)
+    } else if lower_all.contains("not authenticated") || lower_all.contains("not logged in") {
+        .Some(false)
+    } else {
+        .None
+    }
+    let seen: Map<str, bool> = Map.new()
+    let out_models: Vec<str> = Vec.new()
+    for raw_line in output.split("\n") {
+        let trimmed = raw_line.trim()
+        if trimmed.len() < 3 { continue }
+        let b0 = trimmed.byte(0)
+        if b0 != 42 && b0 != 45 { continue }
+        let b1 = trimmed.byte(1)
+        if b1 != 32 && b1 != 9 { continue }
+        let rest = trimmed[1..trimmed.len()].trim_start()
+        if rest == "" { continue }
+        let sp: u64 = 0
+        while sp < rest.len() {
+            let ch = rest.byte(sp)
+            if ch == 32 || ch == 9 || ch == 13 { break }
+            sp += 1
+        }
+        let slug = rest[0..sp].trim()
+        if slug == "" || seen.lookup(slug).is_some() { continue }
+        seen.insert(slug.clone(), true)
+        let tail = std.text.lower(rest[sp..rest.len()])
+        let is_default = tail.contains("(default)")
+        let name = display_name_from_grok_slug(slug)
+        let row = first(tx, r#"SELECT json_object(
+            'slug', ?1, 'name', ?2, 'isCustom', json('false'), 'isDefault', json(?3),
+            'supportsAudioInput', json('false'),
+            'capabilities', json_object('optionDescriptors', json_array()))"#,
+            [slug, name, std.json.encode(is_default)], "")?
+        out_models.push(row)
+    }
+    GrokCliModelsParsed {
+        authenticated: auth,
+        models_json: "[${std.text.join(out_models, ",")}]"
+    }
+}
+
+// Normalize Grok ACP `initialize` `_meta.modelState` into Tot/Rune ServerProviderModel JSON array.
+// Mirrors status.ts:buildGrokModelsFromSessionModelState and buildGrokModelCapabilities.
+fn grok_normalize_acp_models(tx: Tx, model_state: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    if !model_state.is_object() { return "[]" }
+    let .Ok(avail) = try model_state.get("availableModels") else { return "[]" }
+    if !avail.is_array() || avail.len() == 0 { return "[]" }
+    let current_model_id = attr(model_state, "currentModelId").trim()
+    let seen: Map<str, bool> = Map.new()
+    let out_models: Vec<str> = Vec.new()
+
+    for idx in 0..avail.len() {
+        let .Ok(m) = try avail.at(idx) else { continue }
+        if !m.is_object() { continue }
+        let raw_id = attr(m, "modelId").trim()
+        if raw_id == "" || seen.lookup(raw_id).is_some() { continue }
+        seen.insert(raw_id.clone(), true)
+        let name = attr(m, "name").trim()
+        if name == "" { name = raw_id.clone() }
+        let is_default = raw_id == current_model_id
+
+        let meta = m.get("_meta") ?? std.json.Value.Null
+        let supports_re = if meta.is_object() {
+            (meta.get("supportsReasoningEffort") ?? std.json.Value.Null).as_bool() != .Some(false)
+        } else { true }
+
+        let opt_descs = "[]"
+        if meta.is_object() && supports_re {
+            let current_effort = attr(meta, "reasoningEffort").trim()
+            if (try meta.get("reasoningEfforts")) is .Ok(efforts) && efforts.is_array() {
+                let seen_eff: Map<str, bool> = Map.new()
+                let vals: Vec<(str, str, str, bool)> = Vec.new()
+                for ei in 0..efforts.len() {
+                    let .Ok(entry) = try efforts.at(ei) else { continue }
+                    if !entry.is_object() { continue }
+                    let raw_v = attr(entry, "value").trim()
+                    let raw_i = attr(entry, "id").trim()
+                    let tok = if is_valid_grok_reasoning_effort_token(raw_v) {
+                        raw_v
+                    } else if is_valid_grok_reasoning_effort_token(raw_i) {
+                        raw_i
+                    } else { "" }
+                    if tok == "" || seen_eff.lookup(tok).is_some() { continue }
+                    seen_eff.insert(tok.clone(), true)
+                    let label = attr(entry, "label").trim()
+                    if label == "" { label = tok.clone() }
+                    let desc = attr(entry, "description").trim()
+                    let adv_def = (entry.get("default") ?? std.json.Value.Null).as_bool() == .Some(true) ||
+                                  (entry.get("isDefault") ?? std.json.Value.Null).as_bool() == .Some(true)
+                    vals.push((tok, label, desc, adv_def))
+                }
+                if vals.len() > 0 {
+                    let cur_val = if current_effort != "" {
+                        let matched = for v in vals {
+                            if v.0 == current_effort { break true }
+                        } else { false }
+                        if matched { current_effort.clone() } else { "" }
+                    } else { "" }
+                    let selected_def = ""
+                    for v in vals {
+                        if v.3 && v.0 == cur_val && cur_val != "" {
+                            selected_def = v.0.clone()
+                            break
+                        }
+                    }
+                    if selected_def == "" {
+                        for v in vals {
+                            if v.3 { selected_def = v.0.clone(); break }
+                        }
+                    }
+                    let effective_cur = if cur_val != "" { cur_val } else { selected_def.clone() }
+                    let choice_items: Vec<str> = Vec.new()
+                    for v in vals {
+                        let is_def = selected_def != "" && v.0 == selected_def
+                        let c = if v.2 != "" && is_def {
+                            first(tx, "SELECT json_object('id',?1,'label',?2,'description',?3,'isDefault',json('true'))",
+                                [v.0.clone(), v.1.clone(), v.2.clone()], "")?
+                        } else if v.2 != "" {
+                            first(tx, "SELECT json_object('id',?1,'label',?2,'description',?3)",
+                                [v.0.clone(), v.1.clone(), v.2.clone()], "")?
+                        } else if is_def {
+                            first(tx, "SELECT json_object('id',?1,'label',?2,'isDefault',json('true'))",
+                                [v.0.clone(), v.1.clone()], "")?
+                        } else {
+                            first(tx, "SELECT json_object('id',?1,'label',?2)",
+                                [v.0.clone(), v.1.clone()], "")?
+                        }
+                        choice_items.push(c)
+                    }
+                    let choices_arr = "[${std.text.join(choice_items, ",")}]"
+                    opt_descs = if effective_cur != "" {
+                        first(tx, r#"SELECT json_array(json_object(
+                            'id','reasoningEffort','label','Reasoning','type','select',
+                            'currentValue',?1,'options',json(?2)))"#,
+                            [effective_cur, choices_arr], "[]")?
+                    } else {
+                        first(tx, r#"SELECT json_array(json_object(
+                            'id','reasoningEffort','label','Reasoning','type','select',
+                            'options',json(?1)))"#,
+                            [choices_arr], "[]")?
+                    }
+                }
+            }
+        }
+
+        let ctx_tokens: Option<i64> = match safe_token_count(m, "contextWindowTokens") {
+            .Some(cw) if cw > 0 => .Some(cw),
+            _ => if meta.is_object() {
+                match safe_token_count(meta, "contextWindowTokens") {
+                    .Some(cw) if cw > 0 => .Some(cw),
+                    _ => .None
+                }
+            } else { .None }
+        }
+        let model_json = match ctx_tokens {
+            .Some(cw) => first(tx, r#"SELECT json_object(
+                'slug', ?1, 'name', ?2, 'isCustom', json('false'), 'isDefault', json(?3),
+                'supportsAudioInput', json('false'),
+                'contextWindowTokens', CAST(?4 AS INTEGER),
+                'capabilities', json_object('optionDescriptors', json(?5)))"#,
+                [raw_id, name, std.json.encode(is_default), "$cw", opt_descs], "")?,
+            .None => first(tx, r#"SELECT json_object(
+                'slug', ?1, 'name', ?2, 'isCustom', json('false'), 'isDefault', json(?3),
+                'supportsAudioInput', json('false'),
+                'capabilities', json_object('optionDescriptors', json(?4)))"#,
+                [raw_id, name, std.json.encode(is_default), opt_descs], "")?
+        }
+        out_models.push(model_json)
+    }
+
+    "[${std.text.join(out_models, ",")}]"
+}
+
+// Check whether a JSON-RPC error object indicates unauthenticated Grok state.
+fn grok_is_auth_error(err_obj: std.json.Value) -> bool {
+    let code = (err_obj.get("code") ?? std.json.Value.Null).as_i64() ?? 0i64
+    let msg = std.text.lower(attr(err_obj, "message"))
+    if code == -32000 && (msg == "" || msg.contains("auth") || msg.contains("login") || msg.contains("sign in")) {
+        return true
+    }
+    msg.contains("authentication required") || msg.contains("not authenticated") ||
+    msg.contains("not logged in") || msg.contains("unauthorized") || msg.contains("invalid api key")
+}
+
+// Normalize Grok usage payloads into live context tokenUsage JSON.
+// Supports both ACP `usage_update` ({ used, size }) and detailed Grok usage
+// ({ inputTokens, outputTokens, cachedReadTokens, cacheCreationTokens, reasoningTokens })
+// where inputTokens is INCLUSIVE of cachedReadTokens and cacheCreationTokens (matching usage.ts).
+fn parse_grok_live_token_usage(usage: std.json.Value, max_tokens: Option<i64>, now_iso: str) -> Option<str> {
+    if !usage.is_object() { return .None }
+    let used_opt = safe_token_count(usage, "used")
+    let inp_opt: Option<i64> = match safe_token_count(usage, "inputTokens") {
+        .Some(v) => .Some(v),
+        .None => safe_token_count(usage, "input_tokens")
+    }
+    let ctx_from_usage: Option<i64> = match safe_token_count(usage, "size") {
+        .Some(v) if v > 0 => .Some(v),
+        _ => match safe_token_count(usage, "contextWindow") {
+            .Some(v) if v > 0 => .Some(v),
+            _ => .None
+        }
+    }
+    let limit: Option<i64> = match ctx_from_usage {
+        .Some(s) => .Some(s),
+        .None => match max_tokens {
+            .Some(m) if m > 0 => .Some(m),
+            _ => .None
+        }
+    }
+    match inp_opt {
+        .Some(inp) => {
+            let out = safe_token_count(usage, "outputTokens") ?? safe_token_count(usage, "output_tokens") ?? 0i64
+            let cached = safe_token_count(usage, "cachedReadTokens") ?? safe_token_count(usage, "cache_read_input_tokens") ?? 0i64
+            let cache_write = safe_token_count(usage, "cacheCreationTokens") ?? safe_token_count(usage, "cachedWriteTokens") ?? 0i64
+            let reasoning = safe_token_count(usage, "reasoningTokens") ?? safe_token_count(usage, "thoughtTokens") ?? 0i64
+            // Grok reports inputTokens inclusive of cachedReadTokens + cacheCreationTokens.
+            let total_input = if inp >= cached + cache_write { inp } else { cached + cache_write }
+            let clamped_cached = if cached > total_input { total_input } else { cached }
+            let clamped_reasoning = if reasoning > out { out } else { reasoning }
+            let used = match used_opt {
+                .Some(u) => u,
+                .None => safe_token_count(usage, "totalTokens") ?? (total_input + out)
+            }
+            let obj = std.json.object()
+            obj.push("usedTokens", std.json.Value.from_i64(used))
+            match limit {
+                .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+                .None => obj.push("maxTokens", .Null)
+            }
+            obj.push("inputTokens", std.json.Value.from_i64(total_input))
+            obj.push("cachedInputTokens", std.json.Value.from_i64(clamped_cached))
+            obj.push("outputTokens", std.json.Value.from_i64(out))
+            obj.push("reasoningOutputTokens", std.json.Value.from_i64(clamped_reasoning))
+            obj.push("updatedAt", .Str(now_iso.clone()))
+            .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+        },
+        .None => match used_opt {
+            .Some(used) => {
+                let obj = std.json.object()
+                obj.push("usedTokens", std.json.Value.from_i64(used))
+                match limit {
+                    .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+                    .None => obj.push("maxTokens", .Null)
+                }
+                obj.push("updatedAt", .Str(now_iso.clone()))
+                .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+            },
+            .None => .None
+        }
+    }
+}
+
+@derive(Copy)
+struct GrokTurnUsageAccum {
+    has_usage: bool,
+    input_tokens: i64,
+    cached_input: i64,
+    cache_creation: i64,
+    output_tokens: i64,
+    reasoning_tokens: i64,
+    has_subagents: bool
+}
+
+// Build terminal turnTokenUsage JSON for run-usage:* receipts.
+// Mirrors usage.ts: inputTokens is already inclusive of cachedReadTokens & cacheCreationTokens.
+fn build_grok_turn_token_usage(acc: GrokTurnUsageAccum, terminal_status: str) -> str {
+    if !acc.has_usage {
+        return unavailable_codex_turn_token_usage(acc.has_subagents)
+    }
+    let total_input = if acc.input_tokens >= acc.cached_input + acc.cache_creation {
+        acc.input_tokens
+    } else {
+        acc.cached_input + acc.cache_creation
+    }
+    let clamped_cached = if acc.cached_input > total_input { total_input } else { acc.cached_input }
+    let clamped_reasoning = if acc.reasoning_tokens > acc.output_tokens { acc.output_tokens } else { acc.reasoning_tokens }
+    let status_label = if terminal_status == "completed" { "complete" } else { "partial" }
+    let obj = std.json.object()
+    obj.push("usageStatus", .Str(status_label))
+    obj.push("usageScope", .Str("main_agent"))
+    obj.push("inputTokens", std.json.Value.from_i64(total_input))
+    obj.push("cachedInputTokens", std.json.Value.from_i64(clamped_cached))
+    if acc.cache_creation > 0 { obj.push("cacheCreationTokens", std.json.Value.from_i64(acc.cache_creation)) }
+    obj.push("outputTokens", std.json.Value.from_i64(acc.output_tokens))
+    if clamped_reasoning > 0 { obj.push("reasoningTokens", std.json.Value.from_i64(clamped_reasoning)) }
+    obj.push("hasSubagents", .Bool(acc.has_subagents))
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+struct GrokCliOutput {
+    spawned: bool,
+    timed_out: bool,
+    exit_code: i64,
+    stdout: str,
+    stderr: str
+}
+
+// Run a short-lived Grok CLI probe command (`--version` or `models`) outside DB locks.
+priv fn grok_run_cli_probe(
+    binary: str,
+    args: [str],
+    workspace: str,
+    env_entries: [str],
+    timeout_ns: u64
+) -> GrokCliOutput needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(binary)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = workspace.clone()
+    let env_copy: Vec<str> = Vec.new()
+    for e in env_entries { env_copy.push(e.clone()) }
+    cmd.env = .Some(env_copy)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Capture
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else {
+        return GrokCliOutput { spawned: false, timed_out: false, exit_code: -1, stdout: "", stderr: "" }
+    }
+    let deadline = std.sys.Clock.now() + timeout_ns
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let timed_out = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            timed_out = true
+            break
+        }
+        let rem = deadline - now
+        let wait = if rem > 150_000_000 { 150_000_000u64 } else { rem }
+        let n_out = try { child.read_stdout_within(mut out, wait)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1u64,
+            std.sys.IoError { .. } => 0u64
+        }
+        let _ = try { child.read_stderr_within(mut err, 5_000_000u64)? } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if n_out == 0 || out.len() >= 65536 { break }
+    }
+    if timed_out {
+        std.sys.IoChild.abort(move child)
+        return GrokCliOutput { spawned: true, timed_out: true, exit_code: -1, stdout: "", stderr: "" }
+    }
+    // Drain any remaining stderr quickly before waiting for exit status.
+    let _ = try { child.read_stderr_within(mut err, 50_000_000u64)? } catch {
+        std.sys.IoError { .. } => 0u64
+    }
+    let wait_res = try std.sys.IoChild.wait(move child)
+    let code: i64 = match wait_res {
+        .Ok(st) => match st {
+            .Code { code } => code.to_i64(),
+            _ => -1i64
+        },
+        .Err(_) => -1i64
+    }
+    GrokCliOutput {
+        spawned: true,
+        timed_out: false,
+        exit_code: code,
+        stdout: out.to_str() ?? "",
+        stderr: err.to_str() ?? ""
+    }
+}
+
+// Probe a Grok provider instance via:
+//   1. `<binary> --version`
+//   2. `<binary> models` (auth verdict + fallback model slugs)
+//   3. `<binary> agent stdio` ACP `initialize` (`_meta.modelState` + reasoning efforts)
+// Runs outside DB write locks, sets GROK_DISABLE_AUTOUPDATER=1 and GROK_OAUTH2_REFERRER=t3code,
+// never calls `authenticate` or `session/new`, sends zero user prompts, and never stores
+// or returns emails, API keys, account IDs, or raw stderr.
+fn probe_grok_instance(
+    host: Tx,
+    spec: ProviderLaunchSpec,
+    workspace: str,
+    host_home: str,
+    now_iso: str,
+    now_ms: i64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env } fails { DbError } {
+    if !spec.enabled {
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('false'),'installed',json('false'),
+            'version',NULL,'status','disabled','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Grok is disabled in Tot settings.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    if spec.binary == "" {
+        let msg = if spec.configured_binary.trim() == "" {
+            "No local Grok CLI executable is configured. Set Binary path in Providers or configure TOT_BLOOD_GROK."
+        } else {
+            "Could not start Grok CLI. Check Binary path in Providers settings and make sure the executable exists and can be run."
+        }
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [msg, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    let base_vars = std.sys.Env.vars()
+    let .Ok(env_entries) = try grok_build_env(spec.home_path, spec.env_json, host_home, base_vars.view_of(), true) else {
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Invalid Grok provider environment configuration.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    let uses_api_key = grok_has_api_key_in_env(env_entries.view_of())
+
+    // Step 1: `<binary> --version`
+    let ver_out = grok_run_cli_probe(spec.binary, ["--version"], workspace, env_entries.view_of(), 4_000_000_000)
+    if !ver_out.spawned {
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Could not start Grok CLI. Check Binary path in Providers settings and make sure the executable exists and can be run.',
+            'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+            [now_iso.clone(), "$now_ms"], "")?
+    }
+    if ver_out.timed_out {
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('true'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Grok CLI is installed but timed out while running `grok --version`.',
+            'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+            [now_iso.clone(), "$now_ms"], "")?
+    }
+    let version = parse_grok_version("${ver_out.stdout}\n${ver_out.stderr}")
+    if ver_out.exit_code != 0 {
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Grok CLI is installed but failed to run.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [version, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    // Step 2: `<binary> models` (only parsed when exit_code == 0)
+    let models_out = grok_run_cli_probe(spec.binary, ["models"], workspace, env_entries.view_of(), 4_000_000_000)
+    let cli_parsed = if models_out.spawned && !models_out.timed_out && models_out.exit_code == 0 {
+        parse_grok_models_cli_output(host, "${models_out.stdout}\n${models_out.stderr}")?
+    } else {
+        GrokCliModelsParsed { authenticated: .None, models_json: "[]" }
+    }
+
+    let auth_status = if uses_api_key {
+        "authenticated"
+    } else {
+        match cli_parsed.authenticated {
+            .Some(true) => "authenticated",
+            .Some(false) => "unauthenticated",
+            .None => "unknown"
+        }
+    }
+    let auth_type = if uses_api_key {
+        "api_key"
+    } else if auth_status == "authenticated" {
+        "cached_token"
+    } else { "" }
+    let auth_label = if uses_api_key {
+        "xAI API key"
+    } else if auth_status == "authenticated" {
+        "Grok account"
+    } else { "" }
+
+    // Step 3: `<binary> agent stdio` ACP `initialize` (never calls authenticate or session/new)
+    let acp_models = "[]"
+    let acp_failed = true
+    let acp_cmd = std.sys.command(spec.binary)
+    std.sys.arg(mut acp_cmd, "agent")
+    std.sys.arg(mut acp_cmd, "stdio")
+    for tok in grok_sanitize_launch_args(spec.launch_args) {
+        std.sys.arg(mut acp_cmd, tok)
+    }
+    acp_cmd.cwd = workspace.clone()
+    acp_cmd.env = .Some(env_entries)
+    if (try codex_spawn(acp_cmd)) is .Ok(child) {
+        defer std.sys.IoChild.abort(move child)
+        let wire = codex_wire()
+        let deadline = std.sys.Clock.now() + 8_000_000_000
+        let init_params = r#"{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"tot","version":"0.1.0"},"_meta":{"clientType":"extension"}}"#
+        let init_res: Option<std.json.Value> = try {
+            match cursor_acp_call(mut child, mut wire, "initialize", init_params, deadline)? {
+                .Ok(val) if val.is_object() => .Some(val),
+                _ => .None
+            }
+        } catch {
+            CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } | DbError { .. } => .None
+        }
+        if init_res is .Some(init_val) {
+            acp_failed = false
+            let meta = init_val.get("_meta") ?? std.json.Value.Null
+            if meta.is_object() {
+                let model_state = meta.get("modelState") ?? std.json.Value.Null
+                if model_state.is_object() {
+                    acp_models = grok_normalize_acp_models(host, model_state)?
+                }
+            }
+        }
+    }
+
+    let final_models = if acp_models != "[]" {
+        acp_models
+    } else if cli_parsed.models_json != "[]" {
+        cli_parsed.models_json
+    } else {
+        GROK_FALLBACK_MODELS_JSON.clone()
+    }
+
+    if auth_status == "unauthenticated" {
+        return first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','error','auth','unauthenticated','authType',NULL,'authLabel',NULL,
+            'message','Grok CLI is installed but not logged in. Run `grok login`.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json(?4))"#,
+            [version, now_iso.clone(), "$now_ms", final_models], "")?
+    }
+
+    let status = if acp_failed { "warning" } else { "ready" }
+    let msg = if acp_failed {
+        "Grok CLI is installed but ACP initialize failed. Model options may be incomplete."
+    } else { "" }
+    first(host, r#"SELECT json_object('driver','grok','enabled',json('true'),'installed',json('true'),
+        'version',nullif(?1,''),'status',?2,'auth',?3,'authType',nullif(?4,''),'authLabel',nullif(?5,''),
+        'message',nullif(?6,''),'checkedAt',?7,'checkedAtMs',CAST(?8 AS INTEGER),'models',json(?9))"#,
+        [version, status, auth_status, auth_type, auth_label, msg, now_iso.clone(), "$now_ms", final_models], "")?
+}

@@ -1,0 +1,1460 @@
+namespace tot
+
+// Native Blood Grok CLI ACP execution transport for Orchestrator V2.
+// Speaks `grok agent stdio` JSON-RPC 2.0 over stdio with an ephemeral loopback
+// HTTP MCP server for native Tot tools, live permission and `x.ai/ask_user_question`
+// gates, `x.ai/exit_plan_mode` capture, `session/load` continuity,
+// `session/set_model` reasoning-effort updates, `x.ai/session/prompt_complete` /
+// `turn_completed` settlement, and `session/cancel` (`cancelTrigger: "ctrl_c"`) interrupts.
+// Zero Node host or SDK fallback.
+// Mirrors backend/packages/provider-grok and backend/packages/provider-acp (MIT, backend/LICENSE).
+
+// Only advertise capabilities genuinely implemented by this native Blood transport.
+const GROK_CAPABILITIES: str = r#"{
+    "sessions":{"supportsMultipleProviderThreadsPerSession":false,"supportsModelSwitchInSession":true,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":false,"pendingRequestsSurviveRestart":false},
+    "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
+    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":false,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
+    "streaming":{"streamsAssistantText":true,"streamsReasoning":true,"streamsToolOutput":true,"streamsPlanText":false,"emitsMessageCompleted":true},
+    "tools":{"exposesToolItemIds":true,"emitsToolStarted":true,"emitsToolCompleted":true,"emitsToolOutput":true,"supportsMcpTools":true,"supportsDynamicToolCallbacks":false},
+    "approvals":{"supportsCommandApproval":true,"supportsFileReadApproval":true,"supportsFileChangeApproval":true,"supportsApplyPatchApproval":true,"approvalsHaveNativeRequestIds":true,"approvalCallbacksAreLiveOnly":true,"approvalsCanOriginateFromSubagents":false},
+    "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":true,"planDeltasHaveItemIds":false},
+    "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
+    "context":{"acceptsSystemContext":false,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":true,"canGenerateSummaries":false,"canConsumeHandoffSummaries":false,"supportsDeltaHandoff":false,"supportsFullThreadHandoff":false,"maxRecommendedHandoffChars":null},
+    "checkpointing":{"appCanCheckpointFilesystem":true,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
+    "identity":{"nativeThreadIds":"strong","nativeTurnIds":"weak","nativeItemIds":"strong","nativeRequestIds":"strong"},
+    "runtimePolicy":{"enforcement":"native"}
+}"#
+
+struct GrokPendingDecision {
+    rpc_id_json: str,
+    is_question: bool,
+    is_file: bool,
+    file_paths: Vec<str>,
+    allow_option_id: str,
+    reject_option_id: str,
+    // For x.ai/ask_user_question: JSON array of {id, question, multiSelect, options: [{label, preview}]} in order.
+    question_meta: str
+}
+
+@derive(Copy)
+enum GrokExecutionRole {
+    MainHuman,
+    MainBackground,
+    ProjectLead,
+    ReadOnlyWorker,
+    EditableWorker
+}
+
+struct GrokAssistantUpdate {
+    mid: str,
+    text: str,
+    phase: str,
+    method: str
+}
+
+// Mirror acpSupport.ts:grokAcpSpawnArgs and buildGrokAcpSpawnInput.
+// Project leads disable built-in tools (`--tools ""`) and use `--permission-mode default`.
+// Read-only workers, editable worktree workers (`auto-accept-edits`), plan mode, and
+// background wakes launch with `--permission-mode default` so every mutating action
+// goes through Tot's live permission and worktree/symlink safety checks.
+fn grok_acp_spawn_args(mode: str, interaction: str, role: GrokExecutionRole) -> Vec<str>
+    fails { CodexError } {
+    if interaction != "default" && interaction != "plan" {
+        fail CodexError { reason: "unknown interaction mode" }
+    }
+    if mode != "approval-required" && mode != "auto-accept-edits" && mode != "auto" && mode != "full-access" {
+        fail CodexError { reason: "unknown runtime policy" }
+    }
+    let args: Vec<str> = Vec.new()
+    if role is .ProjectLead {
+        args.push("--tools")
+        args.push("")
+        args.push("--permission-mode")
+        args.push("default")
+        args.push("agent")
+        args.push("stdio")
+        return args
+    }
+    if interaction == "plan" || !(role is .MainHuman) {
+        args.push("--permission-mode")
+        args.push("default")
+        args.push("agent")
+        args.push("stdio")
+        return args
+    }
+    if mode == "auto" {
+        args.push("--permission-mode")
+        args.push("auto")
+        args.push("agent")
+        args.push("stdio")
+    } else if mode == "full-access" {
+        args.push("agent")
+        args.push("--always-approve")
+        args.push("stdio")
+    } else {
+        args.push("--permission-mode")
+        args.push("default")
+        args.push("agent")
+        args.push("stdio")
+    }
+    args
+}
+
+fn grok_exec_command_with_env(
+    spec: ProviderLaunchSpec,
+    plan: CodexStart,
+    mode: str,
+    role: GrokExecutionRole,
+    host_home: str,
+    base_vars: [(str, str)]
+) -> std.sys.Command fails { CodexError, std.json.Bad } {
+    let cmd = std.sys.command(spec.binary)
+    for a in grok_acp_spawn_args(mode, plan.interaction, role)? {
+        std.sys.arg(mut cmd, a)
+    }
+    for tok in grok_sanitize_launch_args(spec.launch_args) {
+        std.sys.arg(mut cmd, tok)
+    }
+    cmd.cwd = plan.cwd.clone()
+    let env = grok_build_env(spec.home_path, spec.env_json, host_home, base_vars, false)?
+    cmd.env = .Some(env)
+    cmd
+}
+
+priv fn grok_send_rpc_result(mut child: std.sys.IoChild, rpc_id_json: str, result_json: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id_json,\"result\":$result_json}", deadline)?
+}
+
+priv fn grok_send_rpc_error(mut child: std.sys.IoChild, rpc_id_json: str, code: i64, message: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id_json,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}", deadline)?
+}
+
+priv fn grok_send_notification(mut child: std.sys.IoChild, method: str, params_json: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":${std.json.encode(method)},\"params\":$params_json}", deadline)?
+}
+
+// Send an ACP JSON-RPC request while polling the loopback HTTP MCP server
+// and checking for startup cancellation. Optionally discards `session/update`
+// replay frames (used during `session/load`).
+priv fn grok_acp_call_with_mcp(
+    db: u64,
+    plan: CodexStart,
+    started: Option<CodexStarted>,
+    mcp: OpenCodeMcpServer,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    method: str,
+    params_json: str,
+    discard_updates: bool,
+    deadline: u64
+) -> Result<std.json.Value, std.json.Value>
+    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    wire.serial += 1
+    let rid = wire.serial
+    let req = "{\"jsonrpc\":\"2.0\",\"id\":$rid,\"method\":${std.json.encode(method)},\"params\":$params_json}"
+    codex_send(mut child, req, deadline)?
+    let prev_poll = wire.poll
+    wire.poll = true
+    defer { wire.poll = prev_poll }
+    loop {
+        opencode_mcp_poll(db, plan, started, mcp)
+        let frame = codex_read(mut child, mut wire, deadline)?
+        if frame.is_null() {
+            if wire.startup_db != 0 {
+                if scalar(Tx { db: wire.startup_db }, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", wire.startup_effect, "")? == "" {
+                    fail CodexError { reason: "start withdrawn" }
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let frame_method = attr(frame, "method")
+        let id_val = frame.get("id") ?? std.json.Value.Null
+        let id_matches = (id_val.as_i64() ?? -1i64) == rid.to_i64() || attr(frame, "id") == "$rid"
+        if frame_method == "" && id_matches {
+            if (try frame.get("error")) is .Ok(err_v) && !err_v.is_null() {
+                return .Err(err_v)
+            }
+            return .Ok(frame.get("result") ?? std.json.Value.Null)
+        }
+        if discard_updates && frame_method == "session/update" {
+            continue
+        }
+        if wire.pending_bytes < 16777216 && wire.pending.len() < 4096 {
+            wire.pending_bytes += std.json.encode(frame).len()
+            wire.pending.push(move frame)
+        }
+    }
+}
+
+priv fn grok_mcp_servers_json(tx: Tx, mcp: OpenCodeMcpServer) -> str needs { SQLite } fails { DbError } {
+    if !mcp.active { return "[]" }
+    let url = "http://127.0.0.1:${mcp.port}/mcp"
+    first(tx, r#"SELECT json_array(json_object(
+        'type', 'http',
+        'name', ?1,
+        'url', ?2,
+        'headers', json_array(json_object('name', 'Authorization', 'value', ?3))
+    ))"#, [mcp.name.clone(), url, mcp.auth_header.clone()], "[]")?
+}
+
+priv fn grok_prompt_blocks_json(tx: Tx, plan: CodexStart, prompt_text: str) -> str
+    needs { SQLite } fails { DbError, CodexError } {
+    if first(tx, r#"SELECT 1 FROM tot_photos WHERE thread_id=? AND message_id=? AND meta->>'type'='image'
+        AND meta->>'mimeType' NOT IN ('image/png','image/jpeg','image/webp','image/gif') LIMIT 1"#,
+        [plan.thread.clone(), plan.message.clone()], "")? == "1" {
+        fail CodexError { reason: "Unsupported Grok image attachment type." }
+    }
+    first(tx, r#"SELECT coalesce(json_group_array(json(block) ORDER BY ord), '[]') FROM (
+        SELECT 0 AS ord, json_object('type','text','text',?3) AS block WHERE ?3!=''
+        UNION ALL
+        SELECT position + 1 AS ord, json_object('type','image','data',data,'mimeType',meta->>'mimeType') AS block
+        FROM tot_photos WHERE thread_id=?1 AND message_id=?2 AND meta->>'type'='image'
+    )"#, [plan.thread.clone(), plan.message.clone(), prompt_text.clone()], "[]")?
+}
+
+priv fn grok_extract_tool_paths(tool_call: std.json.Value) -> Vec<str> {
+    let paths: Vec<str> = Vec.new()
+    if (try tool_call.get("locations")) is .Ok(locs) && locs.is_array() {
+        for i in 0..locs.len() {
+            if (try locs.at(i)) is .Ok(loc) && loc.is_object() {
+                let p = attr(loc, "path").trim()
+                if p != "" { paths.push(p) }
+            }
+        }
+    }
+    let raw_in = tool_call.get("rawInput") ?? std.json.Value.Null
+    if raw_in.is_object() {
+        for key in ["path", "file_path", "filePath", "target_file"] {
+            let p = attr(raw_in, key).trim()
+            if p != "" {
+                let exists = for e in paths { if e == p { break true } } else { false }
+                if !exists { paths.push(p) }
+            }
+        }
+    }
+    paths
+}
+
+priv fn grok_extract_command_text(tool_call: std.json.Value) -> str {
+    let raw_in = tool_call.get("rawInput") ?? std.json.Value.Null
+    if raw_in.is_object() {
+        let cmd = attr(raw_in, "command").trim()
+        if cmd != "" { return cmd }
+    }
+    attr(tool_call, "title").trim()
+}
+
+priv fn grok_extract_content_text(tool_call: std.json.Value) -> str {
+    let raw_out = tool_call.get("rawOutput") ?? std.json.Value.Null
+    if raw_out.as_str() is .Some(s) && s != "" { return s }
+    if raw_out.is_object() {
+        let out = attr(raw_out, "stdout")
+        let err = attr(raw_out, "stderr")
+        if out != "" && err != "" { return "$out\n$err" }
+        if out != "" { return out }
+        if err != "" { return err }
+        let msg = attr(raw_out, "output")
+        if msg != "" { return msg }
+        let txt = attr(raw_out, "text")
+        if txt != "" { return txt }
+    }
+    if (try tool_call.get("content")) is .Ok(content) && content.is_array() {
+        let parts: Vec<str> = Vec.new()
+        for i in 0..content.len() {
+            let .Ok(item) = try content.at(i) else { continue }
+            if item.is_object() {
+                let t = attr(item, "text")
+                if t != "" { parts.push(t); continue }
+                let inner = item.get("content") ?? std.json.Value.Null
+                if inner.is_object() {
+                    let itxt = attr(inner, "text")
+                    if itxt != "" { parts.push(itxt) }
+                }
+            }
+        }
+        return std.text.join(parts, "\n")
+    }
+    ""
+}
+
+priv fn grok_is_own_mcp_tool(tool_call: std.json.Value, mcp_name: str) -> bool {
+    if mcp_name == "" { return false }
+    let title = attr(tool_call, "title")
+    if title.contains(mcp_name) { return true }
+    let raw_in = tool_call.get("rawInput") ?? std.json.Value.Null
+    if raw_in.is_object() {
+        let prov = attr(raw_in, "providerIdentifier")
+        let srv = attr(raw_in, "server")
+        let srv_name = attr(raw_in, "serverName")
+        if prov == mcp_name || srv == mcp_name || srv_name == mcp_name { return true }
+    }
+    false
+}
+
+priv fn grok_record_tool_start(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    tool_call_id: str,
+    kind: str,
+    tool_call: std.json.Value
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if tool_call_id == "" { return }
+    let is_cmd = kind == "execute"
+    let is_file = kind == "edit" || kind == "delete" || kind == "move"
+    if !is_cmd && !is_file { return }
+    let run = active_provider_run(tx, plan, started)?
+    let suffix = "provider:grok:native-item:${provider_component(tool_call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous != "{}" { return }
+    let item_type = if is_file { "file_change" } else { "command_execution" }
+    let fields = if is_cmd {
+        let cmd_str = grok_extract_command_text(tool_call)
+        first(tx, "SELECT json_object('input', ?, 'output', NULL)", [cmd_str], "")?
+    } else {
+        let paths = grok_extract_tool_paths(tool_call)
+        let fpath = if paths.len() > 0 { paths[0].clone() } else { attr(tool_call, "title").trim() }
+        if fpath == "" { fpath = "file" }
+        let op = if kind == "delete" { "delete" } else { "update" }
+        first(tx, r#"SELECT json_object('fileName', ?1,
+            'changes', json_array(json_object('operation', ?2, 'path', ?1)),
+            'diffStr', '')"#, [fpath, op], "")?
+    }
+    if fields == "" { return }
+    let now = worker_now(tx)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_call_id, "tool_call", "running", now, now)?
+    let data = first(tx, r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
+        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
+        '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
+        FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
+        [record.clone(), id.clone(), now.clone(), item_type, fields], "")?
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "grok", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", data, plan.instance, "grok", now)?
+    if is_cmd {
+        run_sql(tx, "INSERT OR IGNORE INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
+            [id, plan.thread.clone(), plan.run.clone()])?
+    }
+}
+
+priv fn grok_record_tool_update(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    tool_call_id: str,
+    acp_status: str,
+    tool_call: std.json.Value
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if tool_call_id == "" { return }
+    let suffix = "provider:grok:native-item:${provider_component(tool_call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous == "{}" {
+        let k = attr(tool_call, "kind")
+        if k == "execute" || k == "edit" || k == "delete" || k == "move" {
+            grok_record_tool_start(tx, plan, started, tool_call_id, k, tool_call)?
+            previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+        }
+    }
+    if previous == "{}" { return }
+    let old = std.json.decode<std.json.Value>(previous)?
+    if attr(old, "threadId") != plan.thread || attr(old, "runId") != plan.run || attr(old, "status") != "running" { return }
+    let out_txt = grok_extract_content_text(tool_call)
+    let is_terminal = acp_status == "completed" || acp_status == "failed" || acp_status == "cancelled"
+    if !is_terminal {
+        if attr(old, "type") == "command_execution" && out_txt != "" {
+            command_delta(tx, plan, started, tool_call_id, out_txt)?
+        }
+        return
+    }
+    let status = if acp_status == "failed" { "failed" } else if acp_status == "cancelled" { "cancelled" } else { "completed" }
+    let now = worker_now(tx)?
+    let run = active_provider_run(tx, plan, started)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_call_id, "tool_call", status, attr(old, "startedAt"), now)?
+    let bounded = if out_txt.len() > 65536 { "" } else { out_txt.clone() }
+    let omitted = out_txt.len() > 65536
+    let updated = if attr(old, "type") == "command_execution" {
+        first(tx, r#"SELECT json_patch(json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3),
+            json_object('output', nullif(?4,''), 'outputOmitted', CASE WHEN ?5='true' THEN json('true') END))"#,
+            [previous, status, now.clone(), bounded, "$omitted"], "")?
+    } else {
+        first(tx, "SELECT json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3)",
+            [previous, status, now.clone()], "")?
+    }
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "grok", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", updated, plan.instance, "grok", now)?
+    run_sql(tx, "DELETE FROM tot_codex_output WHERE item_id=?", [id])?
+    run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',title=''
+        WHERE thread_id=? AND run_id=? AND item=? AND kind='permission'
+          AND status IN ('pending','answering')"#, [plan.thread.clone(), plan.run.clone(), tool_call_id.clone()])?
+}
+
+priv fn grok_find_permission_options(params: std.json.Value) -> (str, str) {
+    let allow_id = ""
+    let reject_id = ""
+    if (try params.get("options")) is .Ok(opts) && opts.is_array() {
+        for i in 0..opts.len() {
+            let .Ok(opt) = try opts.at(i) else { continue }
+            if !opt.is_object() { continue }
+            let oid = attr(opt, "optionId")
+            let kind = attr(opt, "kind")
+            if oid == "" { continue }
+            if kind == "allow_once" && allow_id == "" { allow_id = oid.clone() }
+            else if kind == "allow_always" && allow_id == "" { allow_id = oid.clone() }
+            else if kind == "reject_once" && reject_id == "" { reject_id = oid.clone() }
+            else if kind == "reject_always" && reject_id == "" { reject_id = oid.clone() }
+        }
+    }
+    if allow_id == "" { allow_id = "allow-once" }
+    if reject_id == "" { reject_id = "reject-once" }
+    (allow_id, reject_id)
+}
+
+priv fn grok_permission_selected_json(option_id: str) -> str {
+    "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${std.json.encode(option_id)}}}"
+}
+
+priv fn grok_permission_cancelled_json() -> str {
+    r#"{"outcome":{"outcome":"cancelled"}}"#
+}
+
+// Evaluate an incoming ACP `session/request_permission`.
+// Returns .Some(immediate_result_json) if auto-decided (allow or reject),
+// or .None if queued in `tot_pending_inputs` for live user approval.
+priv fn grok_receive_permission(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mode: str,
+    role: GrokExecutionRole,
+    mcp_name: str,
+    rpc_id_json: str,
+    params: std.json.Value,
+    mut pending: Map<str, GrokPendingDecision>
+) -> Option<str> needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let opt_pair = grok_find_permission_options(params)
+    let allow_id = opt_pair.0
+    let reject_id = opt_pair.1
+    let tool_call = params.get("toolCall") ?? std.json.Value.Null
+    let tool_call_id = attr(tool_call, "toolCallId")
+    let kind = attr(tool_call, "kind")
+    let title_raw = attr(tool_call, "title").trim()
+    let is_own_mcp = grok_is_own_mcp_tool(tool_call, mcp_name)
+    let is_read_only_kind = kind == "read" || kind == "search" || kind == "think"
+    let is_file = kind == "edit" || kind == "delete" || kind == "move"
+    let is_cmd = kind == "execute"
+    let file_paths = grok_extract_tool_paths(tool_call)
+    let is_main = match role { .MainHuman | .MainBackground => true, _ => false }
+
+    // Own Tot MCP tools have their own strict host-side authorization checks.
+    if is_own_mcp {
+        return .Some(grok_permission_selected_json(allow_id))
+    }
+    // Project leads may only use Tot MCP tools.
+    if role is .ProjectLead {
+        return .Some(grok_permission_selected_json(reject_id))
+    }
+    // Read-only workers, plan mode, and non-human wakes reject destructive/exec actions immediately.
+    if (role is .ReadOnlyWorker) || (role is .MainBackground) || plan.interaction == "plan" {
+        if is_read_only_kind { return .Some(grok_permission_selected_json(allow_id)) }
+        return .Some(grok_permission_selected_json(reject_id))
+    }
+    // Main human full-access auto-approves.
+    if (role is .MainHuman) && mode == "full-access" {
+        return .Some(grok_permission_selected_json(allow_id))
+    }
+    // In Grok's Auto mode, Grok decides routine actions itself and only asks about
+    // what its classifier blocked, so every non-read-only prompt it sends goes to the user.
+    if is_read_only_kind && !((role is .MainHuman) && mode == "auto") {
+        return .Some(grok_permission_selected_json(allow_id))
+    }
+    // Validate file paths against worktree/checkout root before prompting on workers.
+    if is_file && !is_main {
+        if file_paths.len() == 0 {
+            return .Some(grok_permission_selected_json(reject_id))
+        }
+        for p in file_paths {
+            if !claude_worker_file_safe(plan.cwd, p) {
+                return .Some(grok_permission_selected_json(reject_id))
+            }
+        }
+    }
+
+    // Queue live decision in tot_pending_inputs.
+    let item_id = if valid_id(tool_call_id) { tool_call_id.clone() } else { "grok-perm-${digest(rpc_id_json)[0..16]}" }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+
+    let queued = transaction(settings, false, |mut host: Tx| -> bool {
+        transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(host, tx, plan)? { return false }
+            if delegated_permission(plan, true) &&
+               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
+                return false
+            }
+            let _ = active_provider_run(tx, plan, started)?
+            if is_cmd || is_file {
+                grok_record_tool_start(tx, plan, started, item_id, kind, tool_call)?
+            }
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+            let title = if is_cmd {
+                let cmd_text = grok_extract_command_text(tool_call)
+                if cmd_text == "" { return false }
+                "Run once in ${plan.cwd}\n$cmd_text"
+            } else if is_file {
+                let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
+                if fpath == "" { return false }
+                let op = if kind == "delete" { "delete" } else { "update" }
+                let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
+                "Allow a file change in ${plan.cwd}\n$changes"
+            } else {
+                let label = if title_raw != "" { title_raw.clone() } else { kind.clone() }
+                if label == "" { "Allow tool action in ${plan.cwd}" } else { "Allow $label in ${plan.cwd}" }
+            }
+            if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+            let hash = digest("[]")
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), item_id.clone(), hash, title], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
+                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted {
+                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), r#"["accept","decline","cancel"]"#])?
+                pending.insert(key, GrokPendingDecision {
+                    rpc_id_json: rpc_id_json.clone(),
+                    is_question: false,
+                    is_file,
+                    file_paths: file_paths.clone(),
+                    allow_option_id: allow_id.clone(),
+                    reject_option_id: reject_id.clone(),
+                    question_meta: "[]"
+                })
+            }
+            inserted
+        })?
+    })?
+
+    if queued { .None } else { .Some(grok_permission_selected_json(reject_id)) }
+}
+
+// Unwrap either direct XAiAskUserQuestionParams or wrapped `{ method, params }`.
+priv fn grok_unwrap_ask_params(params: std.json.Value) -> std.json.Value {
+    if (try params.get("params")) is .Ok(inner) && inner.is_object() {
+        return inner
+    }
+    params.clone()
+}
+
+// Validate and queue Grok ACP `x.ai/ask_user_question` / `_x.ai/ask_user_question`
+// into `tot_pending_inputs`. Mirrors xaiAcpExtension.ts.
+priv fn grok_receive_ask_question(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    rpc_id_json: str,
+    params: std.json.Value,
+    mut pending: Map<str, GrokPendingDecision>
+) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let unwrapped = grok_unwrap_ask_params(params)
+    let raw = std.json.encode(unwrapped)
+    let tool_call_id = attr(unwrapped, "toolCallId")
+    let item_id = if valid_id(tool_call_id) { tool_call_id } else { "grok-ask-${digest(rpc_id_json)[0..16]}" }
+
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+
+    transaction(settings, false, |mut host: Tx| -> bool {
+        transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(host, tx, plan)? { return false }
+            let _ = active_provider_run(tx, plan, started)?
+            if scalar(tx, r#"SELECT 1 WHERE json_type(?1,'$.questions')='array'
+                AND json_array_length(?1,'$.questions') BETWEEN 1 AND 50
+                AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.questions') q WHERE CASE WHEN q.type!='object' THEN 1 ELSE
+                    json_type(q.value,'$.question')!='text' OR length(trim(q.value->>'question'))=0
+                    OR coalesce(json_type(q.value,'$.options'),'null')!='array'
+                    OR EXISTS(SELECT 1 FROM json_each(q.value,'$.options') o WHERE CASE WHEN o.type!='object' THEN 1 ELSE
+                        json_type(o.value,'$.label')!='text' OR length(trim(o.value->>'label'))=0 END)
+                END)"#, raw, "")? == "" {
+                return false
+            }
+            let questions = first(tx, r#"SELECT json_group_array(json_object(
+                'id', coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'),
+                'header', 'Question',
+                'question', q.value->>'question',
+                'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
+                'options', json(CASE WHEN json_array_length(q.value,'$.options')>0 THEN (
+                    SELECT json_group_array(json_object(
+                        'label', o.value->>'label',
+                        'description', coalesce(nullif(trim(o.value->>'description'),''), o.value->>'label')
+                    )) FROM json_each(q.value,'$.options') o
+                ) ELSE '[{"label":"OK","description":"Continue"}]' END),
+                'allowCustomAnswer', json('true')
+            )) FROM json_each(?1,'$.questions') q
+            HAVING count(DISTINCT coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'))=count(*)"#,
+            [raw.clone()], "")?
+            if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
+            let meta = first(tx, r#"SELECT json_group_array(json_object(
+                'id', coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'),
+                'question', q.value->>'question',
+                'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
+                'options', json((SELECT coalesce(json_group_array(json_object(
+                    'label', o.value->>'label',
+                    'preview', nullif(trim(coalesce(o.value->>'preview','')),'')
+                )), '[]') FROM json_each(q.value,'$.options') o))
+            )) FROM json_each(?1,'$.questions') q"#, [raw.clone()], "[]")?
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+            let hash = digest(questions)
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), item_id.clone(), hash], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
+                 questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted {
+                pending.insert(key, GrokPendingDecision {
+                    rpc_id_json: rpc_id_json.clone(),
+                    is_question: true,
+                    is_file: false,
+                    file_paths: Vec.new(),
+                    allow_option_id: "",
+                    reject_option_id: "",
+                    question_meta: meta
+                })
+            }
+            inserted
+        })?
+    })?
+}
+
+// Map Tot {"answers": {qid: {"answers": [val, ...]}}} back to Grok's
+// makeXAiAskUserQuestionResponse shape:
+// {"outcome":"accepted","answers":{questionText:[selectedLabels...]},"annotations"?:{...}}
+fn build_grok_ask_question_response(question_meta: str, response: str) -> str
+    fails { std.json.Bad } {
+    let meta_doc = std.json.Doc.parse_bytes(std.bytes.of_str(question_meta))?
+    let meta_root = meta_doc.root()
+    if !meta_root.is_array() { return r#"{"outcome":"cancelled"}"# }
+    let resp_val = std.json.decode<std.json.Value>(response)?
+    let answers_obj = resp_val.get("answers") ?? std.json.Value.Null
+    if !answers_obj.is_object() { return r#"{"outcome":"cancelled"}"# }
+
+    let out_answers = std.json.object()
+    let out_annotations = std.json.object()
+    let has_annotations = false
+
+    let it = meta_root.elems()
+    while it.next(meta_root) is .Some(q) {
+        if !q.is_object() { continue }
+        let qid = field(q, "id")
+        let qtext = field(q, "question")
+        let multi = if q.get("multiSelect") is .Some(mv) { mv.to_value().as_bool() == .Some(true) } else { false }
+        let entry = match (try answers_obj.get(qid)) {
+            .Ok(v) if !v.is_null() => v,
+            _ => match (try answers_obj.get(qtext)) {
+                .Ok(v) if !v.is_null() => v,
+                _ => continue
+            }
+        }
+        let ans_list = entry.get("answers") ?? std.json.Value.Null
+        if !ans_list.is_array() || ans_list.len() == 0 { continue }
+
+        // Build option lookup: label -> preview
+        let opt_labels: Vec<str> = Vec.new()
+        let opt_previews: Vec<str> = Vec.new()
+        if q.get("options") is .Some(opts) && opts.is_array() {
+            let oit = opts.elems()
+            while oit.next(opts) is .Some(o) {
+                if !o.is_object() { continue }
+                let lbl = field(o, "label")
+                if lbl == "" { continue }
+                opt_labels.push(lbl)
+                opt_previews.push(field(o, "preview"))
+            }
+        }
+
+        let selected: Vec<str> = Vec.new()
+        let notes: Vec<str> = Vec.new()
+        let preview = ""
+        for ai in 0..ans_list.len() {
+            let .Ok(av) = try ans_list.at(ai) else { continue }
+            let .Some(raw_s) = av.as_str() else { continue }
+            let trimmed = raw_s.trim()
+            if trimmed == "" { continue }
+            let matched_idx: Option<u64> = .None
+            let oi: u64 = 0
+            while oi < opt_labels.len() {
+                if opt_labels[oi] == trimmed { matched_idx = .Some(oi); break }
+                oi += 1
+            }
+            match matched_idx {
+                .Some(mi) => {
+                    selected.push(opt_labels[mi].clone())
+                    if !multi && preview == "" && opt_previews[mi] != "" {
+                        preview = opt_previews[mi].clone()
+                    }
+                },
+                .None => {
+                    notes.push(trimmed)
+                }
+            }
+        }
+        if selected.len() == 0 && notes.len() == 0 { continue }
+        if selected.len() == 0 {
+            selected.push("Other")
+        }
+        out_answers.push(qtext.clone(), std.json.decode<std.json.Value>(std.json.encode(selected))?)
+        if preview != "" || notes.len() > 0 {
+            let ann = std.json.object()
+            if preview != "" { ann.push("preview", .Str(preview)) }
+            if notes.len() > 0 { ann.push("notes", .Str(std.text.join(notes, "\n"))) }
+            out_annotations.push(qtext, std.json.ObjectBuilder.finish(move ann))
+            has_annotations = true
+        }
+    }
+
+    let root_out = std.json.object()
+    root_out.push("outcome", .Str("accepted"))
+    root_out.push("answers", std.json.ObjectBuilder.finish(move out_answers))
+    if has_annotations {
+        root_out.push("annotations", std.json.ObjectBuilder.finish(move out_annotations))
+    }
+    std.json.encode(std.json.ObjectBuilder.finish(move root_out))
+}
+
+// Poll for an answered pending permission or question and build its ACP JSON-RPC response.
+priv fn take_grok_decision(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mut pending: Map<str, GrokPendingDecision>
+) -> Option<(str, str)> needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
+    let key = scalar(Tx { db }, "SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1", plan.run, "")?
+    if key == "" { return .None }
+    let permission = scalar(Tx { db }, "SELECT kind FROM tot_pending_inputs WHERE key=?", key, "")? == "permission"
+    if delegated_permission(plan, permission) && (plan.mode != "auto-accept-edits" || !verify_delegation(Tx { db }, plan)?) {
+        fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
+    }
+    let .Some(meta) = pending.lookup(key) else { return .None }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
+        transaction(db, true, |mut tx: Tx| -> Option<str> {
+            let _ = active_provider_run(tx, plan, started)?
+            if !decision_authorized(host, tx, plan)? { return .None }
+            if delegated_permission(plan, permission) &&
+               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
+                fail DbError { code: 19 }
+            }
+            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+                [key.clone(), if permission { "permission" } else { "question" }], "")?
+            if response == "" { return .None }
+            let wire_result = if permission {
+                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+                if choice == "accept" {
+                    if !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                        if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
+                        for p in meta.file_paths {
+                            if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
+                        }
+                    }
+                    grok_permission_selected_json(meta.allow_option_id)
+                } else if choice == "cancel" {
+                    grok_permission_cancelled_json()
+                } else {
+                    grok_permission_selected_json(meta.reject_option_id)
+                }
+            } else {
+                build_grok_ask_question_response(meta.question_meta, response)?
+            }
+            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+            if updated != key { return .None }
+            .Some(wire_result)
+        })?
+    })?
+    let .Some(result_json) = payload_opt else { return .None }
+    let _ = pending.remove(key)
+    .Some((meta.rpc_id_json, result_json))
+}
+
+priv fn record_grok_live_token_usage(tx: Tx, plan: CodexStart, started: CodexStarted, usage: std.json.Value, max_tokens: Option<i64>)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_provider_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let .Some(token_usage) = parse_grok_live_token_usage(usage, max_tokens, now) else { return }
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [started.provider_turn.clone(), plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, "grok", now)?
+}
+
+priv fn grok_accumulate_usage(mut acc: GrokTurnUsageAccum, usage: std.json.Value) {
+    if !usage.is_object() { return }
+    let inp_opt: Option<i64> = match safe_token_count(usage, "inputTokens") {
+        .Some(v) => .Some(v),
+        .None => safe_token_count(usage, "input_tokens")
+    }
+    let .Some(inp) = inp_opt else { return }
+    let out = safe_token_count(usage, "outputTokens") ?? safe_token_count(usage, "output_tokens") ?? 0i64
+    let cached = safe_token_count(usage, "cachedReadTokens") ?? safe_token_count(usage, "cache_read_input_tokens") ?? 0i64
+    let cache_w = safe_token_count(usage, "cacheCreationTokens") ?? safe_token_count(usage, "cachedWriteTokens") ?? 0i64
+    let reason = safe_token_count(usage, "reasoningTokens") ?? safe_token_count(usage, "thoughtTokens") ?? 0i64
+    acc.has_usage = true
+    acc.input_tokens = inp
+    acc.cached_input = cached
+    acc.cache_creation = cache_w
+    acc.output_tokens = out
+    acc.reasoning_tokens = reason
+}
+
+priv fn grok_commit_assistant(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    update: GrokAssistantUpdate
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        assistant_item(t, plan, started, update.mid, update.text, update.phase, update.method)?
+    })?
+}
+
+priv fn grok_is_task_completed_wake(params: std.json.Value) -> bool {
+    let meta = params.get("_meta") ?? std.json.Value.Null
+    if !meta.is_object() { return false }
+    attr(meta, "promptId").starts_with("task-completed-")
+}
+
+priv fn grok_settle_terminal(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    msg_id: str,
+    assistant_text: str,
+    usage_acc: GrokTurnUsageAccum,
+    stop_reason: str,
+    agent_result: str,
+    interrupt_sent: bool
+) -> str needs { SQLite, std.sys.Random } fails { CodexError, DbError, std.json.Bad, std.os.Errno } {
+    if interrupt_sent || stop_reason == "cancelled" {
+        let turn_usage = build_grok_turn_token_usage(usage_acc, "interrupted")
+        transaction(db, true, |mut t: Tx| -> () {
+            settle_codex(t, plan, started, "interrupted", turn_usage)?
+        })?
+        return "interrupted"
+    }
+    if stop_reason == "rate_limit" {
+        fail CodexError { reason: "Grok usage limit reached. Try again later." }
+    }
+    if stop_reason == "error" {
+        let reason = if agent_result.trim() != "" { agent_result.trim() } else { "Grok ended the turn with an error." }
+        fail CodexError { reason }
+    }
+    if assistant_text != "" {
+        grok_commit_assistant(db, plan, started, GrokAssistantUpdate {
+            mid: msg_id.clone(), text: assistant_text.clone(), phase: "final_answer", method: "item/completed"
+        })?
+    }
+    let turn_usage = build_grok_turn_token_usage(usage_acc, "completed")
+    transaction(db, true, |mut t: Tx| -> () {
+        settle_codex(t, plan, started, "completed", turn_usage)?
+    })?
+    "completed"
+}
+
+priv fn grok_stream(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    prompt_rpc_id: u64,
+    prompt_id: str,
+    mode: str,
+    role: GrokExecutionRole,
+    model_ctx_window: Option<i64>,
+    mcp: OpenCodeMcpServer,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Net }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    wire.poll = true
+    let next_poll = 0u64
+    let interrupt_sent = false
+    let interrupt_deadline = 0u64
+    let msg_id = "msg-${plan.run}"
+    let assistant_text = ""
+    let usage_acc = GrokTurnUsageAccum {
+        has_usage: false,
+        input_tokens: 0,
+        cached_input: 0,
+        cache_creation: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        has_subagents: false
+    }
+    let pending: Map<str, GrokPendingDecision> = Map.new()
+    let pending_idx: u64 = 0
+    let tx = Tx { db }
+    loop {
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        let clock = std.sys.Clock.now()
+        if interrupt_sent && clock >= interrupt_deadline {
+            let turn_usage = build_grok_turn_token_usage(usage_acc, "interrupted")
+            transaction(db, true, |mut t: Tx| -> () {
+                settle_codex(t, plan, started, "interrupted", turn_usage)?
+            })?
+            return "interrupted"
+        }
+        if clock >= next_poll {
+            next_poll = clock + 50_000_000
+            if !interrupt_sent && claim_interrupt(tx, plan, started)? {
+                interrupt_sent = true
+                interrupt_deadline = clock + 5_000_000_000
+                let cancel_params = "{\"sessionId\":${std.json.encode(started.native_thread)},\"_meta\":{\"cancelTrigger\":\"ctrl_c\"}}"
+                grok_send_notification(mut child, "session/cancel", cancel_params, deadline)?
+                finish_interrupt(tx, plan.thread, plan.run, "succeeded", worker_now(tx)?)?
+            } else if !interrupt_sent {
+                if take_grok_decision(db, plan, started, mut pending)? is .Some(reply) {
+                    grok_send_rpc_result(mut child, reply.0, reply.1, deadline)?
+                }
+            }
+        }
+        let frame_res: Result<std.json.Value, CodexError> = if pending_idx < wire.pending.len() {
+            let entry = wire.pending.get_cloned(pending_idx) ?? std.json.Value.Null
+            pending_idx += 1
+            if pending_idx >= wire.pending.len() {
+                wire.pending.clear()
+                wire.pending_bytes = 0
+                pending_idx = 0
+            }
+            .Ok(entry)
+        } else {
+            try { .Ok(codex_read(mut child, mut wire, deadline)?) } catch {
+                CodexError { reason } => .Err(CodexError { reason }),
+                other => fail other
+            }
+        }
+        let frame = match frame_res {
+            .Ok(f) => f,
+            .Err(err) => {
+                if interrupt_sent && err.reason == "closed stdout" {
+                    let turn_usage = build_grok_turn_token_usage(usage_acc, "interrupted")
+                    transaction(db, true, |mut t: Tx| -> () {
+                        settle_codex(t, plan, started, "interrupted", turn_usage)?
+                    })?
+                    return "interrupted"
+                }
+                fail err
+            }
+        }
+        if frame.is_null() {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let method = attr(frame, "method")
+        let has_id = frame.get_view("id").is_some()
+        let id_val = frame.get("id") ?? std.json.Value.Null
+        let id_matches_prompt = (id_val.as_i64() ?? -1i64) == prompt_rpc_id.to_i64() || attr(frame, "id") == "$prompt_rpc_id"
+
+        // Response to our `session/prompt` request -> terminal turn settlement.
+        if method == "" && id_matches_prompt {
+            let is_rpc_err = (try frame.get("error")) is .Ok(ev) && !ev.is_null()
+            if is_rpc_err && !interrupt_sent {
+                let err_obj = frame.get("error") ?? std.json.Value.Null
+                let err_code = (err_obj.get("code") ?? std.json.Value.Null).as_i64() ?? 0i64
+                if err_code == -32003 {
+                    fail CodexError { reason: "Grok usage limit reached. Try again later." }
+                }
+                let err_msg = attr(err_obj, "message")
+                if err_msg == "" { err_msg = "Grok prompt failed." }
+                fail CodexError { reason: err_msg }
+            }
+            let res_obj = frame.get("result") ?? std.json.Value.Null
+            let stop_reason = attr(res_obj, "stopReason")
+            let res_usage = res_obj.get("usage") ?? std.json.Value.Null
+            if res_usage.is_object() {
+                grok_accumulate_usage(mut usage_acc, res_usage)
+                transaction(db, true, |mut t: Tx| -> () {
+                    record_grok_live_token_usage(t, plan, started, res_usage, model_ctx_window)?
+                })?
+            }
+            return grok_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, stop_reason, "", interrupt_sent)?
+        }
+
+        let params = frame.get("params") ?? std.json.Value.Null
+        // Server-initiated ACP requests from grok agent.
+        if has_id && method != "" {
+            let rpc_id_json = std.json.encode(id_val)
+            let req_sid = attr(grok_unwrap_ask_params(params), "sessionId")
+            if req_sid != "" && req_sid != started.native_thread {
+                grok_send_rpc_error(mut child, rpc_id_json, -32602, "Session mismatch", deadline)?
+                continue
+            }
+            if method == "session/request_permission" {
+                if grok_receive_permission(
+                    db, plan, started, mode, role,
+                    mcp.name, rpc_id_json, params, mut pending
+                )? is .Some(immediate) {
+                    grok_send_rpc_result(mut child, rpc_id_json, immediate, deadline)?
+                }
+                continue
+            }
+            if method == "x.ai/ask_user_question" || method == "_x.ai/ask_user_question" {
+                let queued = grok_receive_ask_question(db, plan, started, rpc_id_json, params, mut pending)?
+                if !queued {
+                    grok_send_rpc_result(mut child, rpc_id_json, r#"{"outcome":"cancelled"}"#, deadline)?
+                }
+                continue
+            }
+            if method == "x.ai/exit_plan_mode" || method == "_x.ai/exit_plan_mode" {
+                grok_send_rpc_result(mut child, rpc_id_json,
+                    r#"{"outcome":"abandoned","feedback":"The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn."}"#,
+                    deadline)?
+                continue
+            }
+            grok_send_rpc_error(mut child, rpc_id_json, -32601, "Method not supported", deadline)?
+            continue
+        }
+
+        // Grok extension prompt completion notifications.
+        if method == "x.ai/session/prompt_complete" || method == "_x.ai/session/prompt_complete" {
+            let n_sid = attr(params, "sessionId")
+            if n_sid != "" && n_sid != started.native_thread { continue }
+            let n_pid = attr(params, "promptId")
+            if n_pid.starts_with("task-completed-") { continue }
+            if n_pid != "" && n_pid != prompt_id { continue }
+            let stop_reason = attr(params, "stopReason")
+            let agent_res = attr(params, "agentResult")
+            return grok_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, stop_reason, agent_res, interrupt_sent)?
+        }
+
+        if method == "x.ai/session_notification" || method == "_x.ai/session_notification" || method == "_x.ai/session/update" {
+            let n_sid = attr(params, "sessionId")
+            if n_sid != "" && n_sid != started.native_thread { continue }
+            let upd = params.get("update") ?? std.json.Value.Null
+            if attr(upd, "sessionUpdate") == "turn_completed" {
+                let n_pid = attr(upd, "prompt_id")
+                if n_pid == "" { n_pid = attr(upd, "promptId") }
+                if n_pid == "" || n_pid.starts_with("task-completed-") || n_pid != prompt_id { continue }
+                let u = upd.get("usage") ?? std.json.Value.Null
+                if u.is_object() {
+                    grok_accumulate_usage(mut usage_acc, u)
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_grok_live_token_usage(t, plan, started, u, model_ctx_window)?
+                    })?
+                }
+                let stop_reason = attr(upd, "stop_reason")
+                if stop_reason == "" { stop_reason = attr(upd, "stopReason") }
+                let agent_res = attr(upd, "agent_result")
+                return grok_settle_terminal(db, plan, started, msg_id, assistant_text, usage_acc, stop_reason, agent_res, interrupt_sent)?
+            }
+            continue
+        }
+
+        // Streaming ACP notifications (`session/update`).
+        if method == "session/update" {
+            if grok_is_task_completed_wake(params) { continue }
+            let upd_sid = attr(params, "sessionId")
+            if upd_sid != "" && upd_sid != started.native_thread { continue }
+            let upd = params.get("update") ?? std.json.Value.Null
+            let kind = attr(upd, "sessionUpdate")
+            if kind == "agent_message_chunk" {
+                let content = upd.get("content") ?? std.json.Value.Null
+                if attr(content, "type") == "text" {
+                    let chunk = attr(content, "text")
+                    if chunk != "" {
+                        assistant_text.push(chunk)
+                        grok_commit_assistant(db, plan, started, GrokAssistantUpdate {
+                            mid: msg_id.clone(), text: chunk, phase: "", method: "delta"
+                        })?
+                    }
+                }
+                continue
+            }
+            if kind == "agent_thought_chunk" {
+                continue
+            }
+            if kind == "tool_call" {
+                let tcid = attr(upd, "toolCallId")
+                let tkind = attr(upd, "kind")
+                let title_l = std.text.lower(attr(upd, "title"))
+                if tkind == "task" || title_l == "task" || title_l == "spawn_subagent" {
+                    usage_acc.has_subagents = true
+                }
+                transaction(db, true, |mut t: Tx| -> () {
+                    grok_record_tool_start(t, plan, started, tcid, tkind, upd)?
+                })?
+                continue
+            }
+            if kind == "tool_call_update" {
+                let tcid = attr(upd, "toolCallId")
+                let tstatus = attr(upd, "status")
+                transaction(db, true, |mut t: Tx| -> () {
+                    grok_record_tool_update(t, plan, started, tcid, tstatus, upd)?
+                })?
+                continue
+            }
+            if kind == "usage_update" {
+                let u = if (try upd.get("usage")) is .Ok(uv) && uv.is_object() { uv } else { upd }
+                grok_accumulate_usage(mut usage_acc, u)
+                transaction(db, true, |mut t: Tx| -> () {
+                    record_grok_live_token_usage(t, plan, started, u, model_ctx_window)?
+                })?
+                continue
+            }
+            if kind == "state_update" && attr(upd, "state") == "idle" {
+                let u = upd.get("usage") ?? std.json.Value.Null
+                if u.is_object() {
+                    grok_accumulate_usage(mut usage_acc, u)
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_grok_live_token_usage(t, plan, started, u, model_ctx_window)?
+                    })?
+                }
+                continue
+            }
+        }
+    }
+}
+
+priv fn grok_catalog_model_context_window(instance_id: str, model_slug: str) -> Option<i64>
+    needs { SQLite } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { return .None }
+    defer { let _ = SQLite.close(settings) }
+    let _ = SQLite.exec(settings, c"PRAGMA busy_timeout=3000")
+    let raw = first(Tx { db: settings }, r#"SELECT coalesce(m.value->>'contextWindowTokens','')
+        FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
+        [instance_id.clone(), model_slug.clone()], "") ?? ""
+    if raw == "" { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(raw)
+    match parsed {
+        .Some(v) if v > 0 => .Some(v),
+        _ => .None
+    }
+}
+
+priv fn grok_extract_requested_reasoning_effort(options_json: str) -> str fails { std.json.Bad } {
+    if options_json == "" || options_json == "[]" || options_json == "null" { return "" }
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(options_json))?
+    let root = doc.root()
+    if !root.is_array() { return "" }
+    let it = root.elems()
+    while it.next(root) is .Some(entry) {
+        if !entry.is_object() { continue }
+        if field(entry, "id").trim() != "reasoningEffort" { continue }
+        let val = field(entry, "value").trim()
+        if is_valid_grok_reasoning_effort_token(val) { return val }
+    }
+    ""
+}
+
+priv fn grok_session_current_model_and_effort(setup_val: std.json.Value) -> (str, str, str) {
+    let cur_model = ""
+    let cur_effort = ""
+    let model_config_id = ""
+    if (try setup_val.get("models")) is .Ok(models) && models.is_object() {
+        cur_model = attr(models, "currentModelId").trim()
+        if cur_model != "" && (try models.get("availableModels")) is .Ok(avail) && avail.is_array() {
+            for i in 0..avail.len() {
+                let .Ok(m) = try avail.at(i) else { continue }
+                if attr(m, "modelId").trim() == cur_model {
+                    let meta = m.get("_meta") ?? std.json.Value.Null
+                    if meta.is_object() {
+                        let re = attr(meta, "reasoningEffort").trim()
+                        if is_valid_grok_reasoning_effort_token(re) { cur_effort = re }
+                    }
+                    break
+                }
+            }
+        }
+    }
+    if (try setup_val.get("configOptions")) is .Ok(opts) && opts.is_array() {
+        for i in 0..opts.len() {
+            let .Ok(o) = try opts.at(i) else { continue }
+            if attr(o, "category") == "model" {
+                let cid = attr(o, "id").trim()
+                if cid != "" { model_config_id = cid }
+                if cur_model == "" { cur_model = attr(o, "currentValue").trim() }
+                break
+            }
+        }
+    }
+    (cur_model, cur_effort, model_config_id)
+}
+
+fn execute_grok(
+    db: u64,
+    claim: EffectClaim,
+    plan: CodexStart,
+    fallbacks: ProviderFallbacks,
+    host_home: str,
+    path_env: str,
+    base_env: [(str, str)]
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    // Persona and voice roots still require the authenticated gateway.
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let main = plan.thread.starts_with("tot-chat:")
+    let project_lead = plan.thread.starts_with("tot-project-bot:")
+    let direct = main || project_lead
+    if direct { let _ = authorized_codex_mode(db, claim, plan)? }
+    else if !verify_delegation(tx, plan)? { fail CodexError { reason: "Project worker ownership changed." } }
+    if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+
+    let human = main && main_human_input(tx, plan.thread, plan.run)? == plan.message
+    let mode = if main && !human { "approval-required" } else { plan.mode.clone() }
+    if !direct && plan.mode == "auto-accept-edits" && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker edit access changed." }
+    }
+
+    let spec = {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+            fail CodexError { reason: "Provider instance is not configured." }
+        }
+        if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+        if s.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
+        s
+    }
+
+    let files = codex_files(tx, plan)?
+    if files.audio != "[]" { fail CodexError { reason: "model does not accept audio" } }
+
+    let is_resume = plan.native != ""
+    let is_delegated = !direct && scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1"
+    let has_tot_tools = main || project_lead || is_delegated
+    let role: GrokExecutionRole = if main {
+        if human { .MainHuman } else { .MainBackground }
+    } else if project_lead {
+        .ProjectLead
+    } else if mode == "approval-required" {
+        .ReadOnlyWorker
+    } else {
+        .EditableWorker
+    }
+
+    let cmd = grok_exec_command_with_env(spec, plan, mode, role, host_home, base_env)?
+    let uses_api_key = match cmd.env {
+        .Some(ev) => grok_has_api_key_in_env(ev.view_of()),
+        .None => false
+    }
+    if direct && authorized_codex_mode(db, claim, plan)? != mode {
+        fail CodexError { reason: "Chat access changed before thread open." }
+    }
+    if !direct && is_resume && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker continuation access changed before thread resume." }
+    }
+
+    let scope = first(tx, r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
+          AND sc.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(), plan.run.clone(), plan.cwd.clone()], "")?
+    if scope == "" { fail DbError { code: 19 } }
+    let ordinal = std.text.parse_i64(scalar(tx, "SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message' AND payload_json->>'inputIntent'='turn_start'", plan.run, "")?) ?? 0i64
+    if ordinal < 1 { fail DbError { code: 19 } }
+    let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+
+    let mcp = if has_tot_tools {
+        opencode_start_mcp_server(plan.thread)?
+    } else {
+        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    }
+    defer opencode_close_mcp_server(move mcp)
+
+    let child = codex_spawn(cmd)?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    wire.startup_db = db
+    wire.startup_effect = claim.id.clone()
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+
+    let init_params = r#"{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"tot","version":"0.1.0"},"_meta":{"clientType":"extension"}}"#
+    let init_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
+    let .Ok(init_val) = init_res else {
+        fail CodexError { reason: "Grok ACP initialize failed." }
+    }
+    let protocol_version = (init_val.get("protocolVersion") ?? std.json.Value.Null).as_i64() ?? 1i64
+    let http_mcp_ok = {
+        let caps = init_val.get("agentCapabilities") ?? std.json.Value.Null
+        let mcaps = caps.get("mcpCapabilities") ?? std.json.Value.Null
+        (mcaps.get("http") ?? std.json.Value.Null).as_bool() == .Some(true)
+    }
+    let mcp_servers_json = if mcp.active && http_mcp_ok {
+        grok_mcp_servers_json(tx, mcp)?
+    } else { "[]" }
+
+    // Create or resume the native Grok ACP session, authenticating on auth-required (-32000).
+    let auth_method = if uses_api_key { "xai.api_key" } else { "cached_token" }
+    let setup_method = if is_resume { "session/load" } else { "session/new" }
+    let setup_params = if is_resume {
+        first(tx, "SELECT json_object('sessionId',?1,'cwd',?2,'mcpServers',json(?3))",
+            [plan.native.clone(), plan.cwd.clone(), mcp_servers_json.clone()], "")?
+    } else {
+        first(tx, "SELECT json_object('cwd',?1,'mcpServers',json(?2))",
+            [plan.cwd.clone(), mcp_servers_json.clone()], "")?
+    }
+    let setup_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
+    let setup_val = match setup_res {
+        .Ok(v) => v,
+        .Err(err_v) => {
+            if !grok_is_auth_error(err_v) {
+                fail CodexError { reason: if is_resume { "Grok session/load failed." } else { "Grok session/new failed." } }
+            }
+            let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
+            let auth_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
+            if auth_res.is_err() {
+                fail CodexError { reason: "Grok authentication failed." }
+            }
+            let retry_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, setup_method, setup_params, is_resume, deadline)?
+            let .Ok(v2) = retry_res else {
+                fail CodexError { reason: if is_resume { "Grok session/load failed." } else { "Grok session/new failed." } }
+            }
+            v2
+        }
+    }
+
+    let session_id = if is_resume {
+        let returned_sid = attr(setup_val, "sessionId")
+        if returned_sid != "" && returned_sid != plan.native {
+            fail CodexError { reason: "Grok session/load returned mismatched sessionId." }
+        }
+        plan.native.clone()
+    } else {
+        let sid = attr(setup_val, "sessionId")
+        if sid == "" { fail CodexError { reason: "Grok session/new returned no sessionId." } }
+        sid
+    }
+
+    // Apply model and reasoningEffort selection (mirroring acpSupport.ts:applyGrokAcpModelSelection).
+    // "grok-build" is the product slug, not an ACP model ID; it keeps the session's current model.
+    let session_model_info = grok_session_current_model_and_effort(setup_val)
+    let current_model_id = session_model_info.0
+    let current_effort = session_model_info.1
+    let model_config_id = session_model_info.2
+    let requested_model_id = if plan.model.trim() == "" || plan.model.trim() == GROK_DEFAULT_MODEL_SLUG {
+        ""
+    } else {
+        plan.model.trim()
+    }
+    let requested_effort = grok_extract_requested_reasoning_effort(plan.options)?
+    let model_changed = requested_model_id != "" && requested_model_id != current_model_id
+    let effort_changed = requested_effort != "" && requested_effort != current_effort
+    let target_model_id = if requested_model_id != "" { requested_model_id } else { current_model_id }
+    if (model_changed || effort_changed) && target_model_id != "" {
+        if protocol_version >= 2 && model_config_id != "" && !effort_changed {
+            let cfg_params = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
+                [session_id.clone(), model_config_id, target_model_id.clone()], "")?
+            let cfg_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_config_option", cfg_params, false, deadline)?
+            if cfg_res.is_err() {
+                fail CodexError { reason: "Grok model selection failed." }
+            }
+        } else {
+            let model_params = if requested_effort != "" {
+                first(tx, "SELECT json_object('sessionId',?1,'modelId',?2,'_meta',json_object('reasoningEffort',?3))",
+                    [session_id.clone(), target_model_id.clone(), requested_effort.clone()], "")?
+            } else {
+                first(tx, "SELECT json_object('sessionId',?1,'modelId',?2)",
+                    [session_id.clone(), target_model_id.clone()], "")?
+            }
+            let model_res = grok_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_model", model_params, false, deadline)?
+            if model_res.is_err() {
+                fail CodexError { reason: "Grok model selection failed." }
+            }
+        }
+    }
+
+    // Prepend coordinator harness instructions on the first turn of main chat.
+    let prompt_text = if main && !is_resume {
+        let intro = "You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence."
+        if files.prompt != "" { "$intro\n\n${files.prompt}" } else { intro }
+    } else {
+        files.prompt.clone()
+    }
+    let prompt_blocks = grok_prompt_blocks_json(tx, plan, prompt_text)?
+
+    // Delivery boundary commit before sending `session/prompt`.
+    if direct {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        commit_direct_codex(settings, db, claim, plan, mode, session_id)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_id)?
+    }
+    wire.startup_db = 0
+    wire.startup_effect = ""
+
+    let provider_turn_id = "provider-turn:provider:grok:run:${provider_component(plan.run)}:attempt:1"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+
+    let prompt_id = "tot-xai-prompt-${plan.run}"
+    wire.serial += 1
+    let prompt_rpc_id = wire.serial
+    let prompt_req = first(tx, r#"SELECT json_object(
+        'jsonrpc', '2.0',
+        'id', CAST(?1 AS INTEGER),
+        'method', 'session/prompt',
+        'params', json_object(
+            'sessionId', ?2,
+            'prompt', json(?3),
+            '_meta', json_object('promptId', ?4, 'requestId', ?4)
+        )
+    )"#, ["$prompt_rpc_id", session_id.clone(), prompt_blocks, prompt_id.clone()], "")?
+    codex_send(mut child, prompt_req, deadline)?
+
+    let started = CodexStarted {
+        native_thread: session_id,
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+    let ctx_window = grok_catalog_model_context_window(plan.instance, plan.model)
+    let _ = grok_stream(
+        db, plan, started, prompt_rpc_id, prompt_id, mode, role,
+        ctx_window, mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+    )?
+}

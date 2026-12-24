@@ -65,7 +65,7 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
           AND coalesce(t.payload_json->>'historyOrigin','native')='native'
           AND t.active_provider_thread_id=p.provider_thread_id
           AND t.provider_instance_id=p.provider_instance_id AND r.provider_instance_id=p.provider_instance_id
-          AND p.driver IN ('codex','claudeAgent','opencode','cursor') AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
+          AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok') AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
           AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'=p.driver
             AND p.payload_json->>'$.nativeThreadRef.strength'='strong' AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
           AND (r.ordinal=1 OR EXISTS (

@@ -915,7 +915,7 @@ def main():
             assert st == 200, (st, view)
             instance_id = hdrs.get("X-Tot-Instance") or hdrs.get("x-tot-instance")
             assert instance_id
-            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "opencode"], view["drivers"]
+            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode"], view["drivers"]
             by_id = {p["instanceId"]: p for p in view["providers"]}
             assert by_id["opencode"]["status"] == "ready", by_id["opencode"]
             assert by_id["opencode"]["version"] == "1.18.32"
