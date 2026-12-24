@@ -858,12 +858,13 @@ def main():
             wait_until(lambda: any(e.get("event") == "abort_received" for e in read_log(pi_log)), "abort sent")
             wait_until(lambda: call("/api/state?native=1&messages=1")[2]["coordinator"]["session"]["state"] == "idle", "idle after interrupt")
 
-            # 9. Cross-provider switch refusal (409) and mode switch preserving continuity
-            expect_err("/api/chat/selection", 409, {
+            # 9. Cross-provider handoff on idle conversation succeeds (200) and switches back preserving continuity
+            _, _, xsw_codex = call("/api/chat/selection", {
                 "providerId": "codex",
                 "modelId": "gpt-5.4",
                 "runtimeMode": "approval-required",
             })
+            assert xsw_codex["providerId"] == "codex"
             call("/api/chat/selection", {
                 "providerId": "pi",
                 "modelId": "openrouter/deepseek/deepseek-v4-flash",

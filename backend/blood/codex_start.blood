@@ -25,7 +25,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
         'cwd',s.payload_json->>'cwd','mode',CASE WHEN wake.run_id IS NULL THEN t.runtime_mode ELSE 'approval-required' END,
         'interaction',t.interaction_mode,'text',CASE WHEN wake.run_id IS NOT NULL THEN m.payload_json->>'text'
-          ELSE input.prompt||coalesce(char(10,10)||'Saved user preferences (no additional permissions):'||char(10)||g.preferences,'') END,
+          ELSE coalesce(CASE WHEN h.context_handoff_id IS NOT NULL THEN 'Context handoff ('||h.strategy||'):'||char(10)||(h.payload_json->>'summaryText')||char(10,10)||'User message:'||char(10) END,'')||
+            input.prompt||coalesce(char(10,10)||'Saved user preferences (no additional permissions):'||char(10)||g.preferences,'') END,
         'message',m.message_id,
         'instance',p.provider_instance_id,'driver',p.driver,
         'options',coalesce(r.payload_json->>'$.modelSelection.options','[]'),
@@ -51,6 +52,9 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
               AND t.payload_json->>'$.lineage.parentThreadId' IS NULL))
         LEFT JOIN tot_turn_guidance v ON v.message_id=d.message_id
         LEFT JOIN tot_chat_guidance g ON g.id=v.guidance_id
+        LEFT JOIN orchestration_v2_projection_context_handoffs h
+          ON h.context_handoff_id=r.payload_json->>'contextHandoffId'
+         AND h.thread_id=t.thread_id AND h.target_run_id=r.run_id AND h.to_provider_thread_id=p.provider_thread_id
         WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
           AND e.attempt_count=1 AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
           AND EXISTS (SELECT 1 FROM tot_codex_starts z WHERE z.effect_id=e.effect_id
@@ -68,6 +72,8 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
           AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity') AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
           AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'=p.driver
             AND p.payload_json->>'$.nativeThreadRef.strength'='strong' AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
+          AND (r.payload_json->>'contextHandoffId' IS NULL OR (h.context_handoff_id IS NOT NULL
+            AND h.status='ready' AND coalesce(h.payload_json->>'$.delivery.status','')!='inline'))
           AND (r.ordinal=1 OR EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs prev JOIN orchestration_v2_projection_run_attempts old
               ON old.run_id=prev.run_id AND old.thread_id=prev.thread_id AND old.attempt_id=prev.payload_json->>'activeAttemptId'
@@ -76,7 +82,22 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
                 WHERE x.thread_id=t.thread_id AND x.run_id!=r.run_id AND x.status!='queued'
                   AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
                 ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
-              AND ((prev.status='completed' AND (child.thread_id IS NULL OR EXISTS (
+              AND (
+                (r.payload_json->>'contextHandoffId' IS NOT NULL AND h.context_handoff_id IS NOT NULL
+                  AND (t.thread_id GLOB 'tot-chat:*' OR t.thread_id GLOB 'tot-project-bot:*')
+                  AND prev.status IN ('completed','interrupted','failed')
+                  AND (prev.status!='interrupted' OR prev.payload_json->>'checkpointId' IS NOT NULL)
+                  AND ((p.payload_json->>'nativeThreadRef' IS NULL AND p.status='not_loaded')
+                    OR (p.payload_json->>'nativeThreadRef' IS NOT NULL AND p.status='idle'
+                      AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs pr
+                        JOIN orchestration_v2_projection_run_attempts pa ON pa.thread_id=pr.thread_id
+                          AND pa.run_id=pr.run_id AND pa.attempt_id=pr.payload_json->>'activeAttemptId'
+                        WHERE pr.thread_id=t.thread_id AND pr.provider_thread_id=p.provider_thread_id
+                          AND pr.status IN ('completed','interrupted')
+                          AND pa.provider_thread_id=p.provider_thread_id AND pa.status=pr.status
+                          AND pa.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))))
+                OR
+                (((prev.status='completed' AND (child.thread_id IS NULL OR EXISTS (
                   SELECT 1 FROM tot_review_revisions v
                   JOIN tot_codex_resumes l ON l.run_id=v.run_id AND l.source_run_id=v.source_run
                   JOIN tot_review_tasks q ON q.task_id=v.task_id AND q.worker_run=child.run_id
@@ -102,7 +123,7 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
                   WHERE link.thread_id=r.thread_id AND link.run_id=r.run_id AND link.source_run_id=prev.run_id
                     AND link.command_id=e.command_id AND link.command_id=m.message_id))))
               AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
-              AND old.status=prev.status AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
+              AND old.status=prev.status AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))))
           AND (t.thread_id NOT GLOB 'tot-chat:*' OR (d.message_id IS NOT NULL
             AND t.project_id='tot-chat-project:'||o.environment_id AND t.thread_id='tot-chat:'||o.session_id
             AND t.runtime_mode=o.selection_json->>'runtimeMode' AND t.interaction_mode='default'

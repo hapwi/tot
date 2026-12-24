@@ -1,0 +1,389 @@
+namespace tot
+
+priv fn seed_handoff_test_db() -> u64 needs { SQLite } fails { DbError, std.Malformed } {
+    let db = SQLite.open(c":memory:")
+    if db == 0 { fail DbError { code: 14 } }
+    initialize(db)?
+    init_execution(db)?
+    db
+}
+
+test "context handoff full summary, delta return, and replay" {
+    provide { std.sys.Host, SQLite } {
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let now = "2026-12-23T12:00:00.000Z"
+        let thread = "tot-chat:sess-1"
+        let project = "tot-chat-project:env-1"
+        let cwd = "/tmp/tot-handoff-unit"
+
+        transaction(db, true, |mut tx: Tx| -> () {
+            run_sql(tx, "INSERT INTO tot_environment VALUES(1,'env-1')", [])?
+            let pcmd = std.json.decode<std.json.Value>(first(tx,
+                "SELECT json_object('type','project.create','commandId','p1','projectId',?1,'title','Tot Chat','workspaceRoot',?2)",
+                [project.clone(), cwd.clone()], "")?)?
+            let _ = dispatch_project_tx(tx, pcmd, "ev-p1", now)?
+
+            let tcmd = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','thread.create','commandId','t1','threadId',?1,'projectId',?2,'title','Tot',
+                'createdBy','user','creationSource','web',
+                'modelSelection',json_object('instanceId','codex','model','gpt-5.4'),
+                'interactionMode','default','runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
+                [thread.clone(), project.clone()], "")?)?
+            let _ = create_thread(tx, tcmd, now)?
+
+            // Turn 1 on codex
+            let m1 = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','message.dispatch','commandId','tot-chat:msg-1','messageId','msg-1','threadId',?1,
+                'text','Remember secret token OMEGA-99','attachments',json_array(),
+                'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+                [thread.clone()], "")?)?
+            let _ = start_turn_tx(tx, m1, AdapterTarget { driver: "codex", instance: "codex", shared_session: true }, now)?
+            let run1 = "run:thread:${provider_component(thread)}:ordinal:1"
+            let pt1 = scalar(tx, "SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?", thread, "")?
+            let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
+
+            // Complete turn 1 with strong native ref, assistant reply, and checkpoint
+            let pt1_done = first(tx, r#"SELECT json_set(payload_json,'$.nativeThreadRef',
+                json_object('driver','codex','nativeId','codex-native-1','strength','strong'),
+                '$.status','idle','$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?2"#,
+                [now.clone(), pt1.clone()], "")?
+            let a1_done = first(tx, r#"SELECT json_set(payload_json,'$.status','completed','$.completedAt',?1,'$.nativeThreadId','codex-native-1')
+                FROM orchestration_v2_projection_run_attempts WHERE run_id=?2"#, [now.clone(), run1.clone()], "")?
+            let cp1 = first(tx, r#"SELECT json_object('id','cp-1','threadId',?1,'scopeId',?2,'runId',?3,
+                'nodeId','node:run:'||?4||':root','parentCheckpointId',NULL,'ordinalWithinScope',1,
+                'appRunOrdinal',1,'ref','ref-1','status','ready','files',json_array(),'capturedAt',?5)"#,
+                [thread.clone(), scope.clone(), run1.clone(), provider_component(run1), now.clone()], "")?
+            let r1_done = first(tx, r#"SELECT json_set(payload_json,'$.status','completed','$.completedAt',?1,'$.checkpointId','cp-1')
+                FROM orchestration_v2_projection_runs WHERE run_id=?2"#, [now.clone(), run1.clone()], "")?
+            let asst1 = first(tx, r#"SELECT json_object('id','turn-item:asst-1','threadId',?1,'runId',?2,
+                'nodeId','node:run:'||?3||':root','providerThreadId',?4,'providerTurnId',NULL,'nativeItemRef',NULL,
+                'parentItemId',NULL,'ordinal',1000002,'status','completed','title',NULL,'startedAt',?5,'completedAt',?5,
+                'updatedAt',?5,'type','assistant_message','messageId','msg-asst-1','text','Stored OMEGA-99 safely.','streaming',json('false'))"#,
+                [thread.clone(), run1.clone(), provider_component(run1), pt1.clone(), now.clone()], "")?
+            let ev_cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", thread, "")?)?
+            let _ = emit_thread(tx, ev_cmd, "provider-thread.updated", pt1_done, "codex", "codex", now)?
+            let _ = emit_thread(tx, ev_cmd, "run-attempt.updated", a1_done, "codex", "", now)?
+            let _ = emit_thread(tx, ev_cmd, "checkpoint.captured", cp1, "codex", "codex", now)?
+            let _ = emit_thread(tx, ev_cmd, "turn-item.updated", asst1, "codex", "codex", now)?
+            run_sql(tx, "INSERT INTO orchestration_v2_turn_item_positions VALUES(?1,'turn-item:asst-1',1000002)", [thread.clone()])?
+            let _ = emit_thread(tx, ev_cmd, "run.updated", r1_done, "codex", "", now)?
+
+            // Switch thread to claudeAgent
+            let sw1 = first(tx, r#"SELECT json_set(payload_json,'$.providerInstanceId','claudeAgent',
+                '$.modelSelection',json_object('instanceId','claudeAgent','model','claude-opus-4-6'),'$.updatedAt',?1)
+                FROM orchestration_v2_projection_threads WHERE thread_id=?2"#, [now.clone(), thread.clone()], "")?
+            let _ = emit_thread(tx, ev_cmd, "thread.provider-switched", sw1, "claudeAgent", "", now)?
+
+            // Turn 2 on claudeAgent -> triggers full_thread_summary handoff
+            let m2 = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','message.dispatch','commandId','tot-chat:msg-2','messageId','msg-2','threadId',?1,
+                'text','Repeat the secret token','attachments',json_array(),
+                'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+                [thread.clone()], "")?)?
+            let _ = start_turn_tx(tx, m2, AdapterTarget { driver: "claudeAgent", instance: "claudeAgent", shared_session: true }, now)?
+
+            let run2 = "run:thread:${provider_component(thread)}:ordinal:2"
+            let h2_strat = scalar(tx, "SELECT strategy FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run2, "")?
+            let h2_text = scalar(tx, "SELECT payload_json->>'summaryText' FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run2, "")?
+            assert h2_strat == "full_thread_summary"
+            assert h2_text.contains("OMEGA-99")
+            assert h2_text.contains("Stored OMEGA-99 safely.")
+            // Handoff turn item sits right before user_message (preserving block ordinal 2)
+            let handoff_ord = scalar(tx, "SELECT CAST(ordinal AS TEXT) FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='handoff'", run2, "")?
+            let user2_ord = scalar(tx, "SELECT CAST(ordinal AS TEXT) FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message'", run2, "")?
+            assert handoff_ord == "2000000" && user2_ord == "2000001"
+
+            // Complete turn 2 on claudeAgent with delivery transitions pending -> inline
+            let pt2 = scalar(tx, "SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?", thread, "")?
+            assert pt2 != pt1
+            update_handoff_delivery(tx, HandoffDeliveryUpdate { thread: thread.clone(), run_id: run2.clone(), native_thread: "claude-sess-1", status: "pending", now: now.clone() })?
+            assert scalar(tx, "SELECT payload_json->>'$.delivery.status' FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run2, "")? == "pending"
+            update_handoff_delivery(tx, HandoffDeliveryUpdate { thread: thread.clone(), run_id: run2.clone(), native_thread: "claude-sess-1", status: "inline", now: now.clone() })?
+            assert scalar(tx, "SELECT payload_json->>'$.delivery.status' FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run2, "")? == "inline"
+
+            let pt2_done = first(tx, r#"SELECT json_set(payload_json,'$.nativeThreadRef',
+                json_object('driver','claudeAgent','nativeId','claude-sess-1','strength','strong'),
+                '$.status','idle','$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?2"#,
+                [now.clone(), pt2.clone()], "")?
+            let a2_done = first(tx, r#"SELECT json_set(payload_json,'$.status','completed','$.completedAt',?1,'$.nativeThreadId','claude-sess-1')
+                FROM orchestration_v2_projection_run_attempts WHERE run_id=?2"#, [now.clone(), run2.clone()], "")?
+            let cp2 = first(tx, r#"SELECT json_object('id','cp-2','threadId',?1,'scopeId',?2,'runId',?3,
+                'nodeId','node:run:'||?4||':root','parentCheckpointId','cp-1','ordinalWithinScope',2,
+                'appRunOrdinal',2,'ref','ref-2','status','ready','files',json_array(),'capturedAt',?5)"#,
+                [thread.clone(), scope.clone(), run2.clone(), provider_component(run2), now.clone()], "")?
+            let r2_done = first(tx, r#"SELECT json_set(payload_json,'$.status','completed','$.completedAt',?1,'$.checkpointId','cp-2')
+                FROM orchestration_v2_projection_runs WHERE run_id=?2"#, [now.clone(), run2.clone()], "")?
+            let asst2 = first(tx, r#"SELECT json_object('id','turn-item:asst-2','threadId',?1,'runId',?2,
+                'nodeId','node:run:'||?3||':root','providerThreadId',?4,'providerTurnId',NULL,'nativeItemRef',NULL,
+                'parentItemId',NULL,'ordinal',2000002,'status','completed','title',NULL,'startedAt',?5,'completedAt',?5,
+                'updatedAt',?5,'type','assistant_message','messageId','msg-asst-2','text','Claude confirms OMEGA-99.','streaming',json('false'))"#,
+                [thread.clone(), run2.clone(), provider_component(run2), pt2.clone(), now.clone()], "")?
+            let _ = emit_thread(tx, ev_cmd, "provider-thread.updated", pt2_done, "claudeAgent", "claudeAgent", now)?
+            let _ = emit_thread(tx, ev_cmd, "run-attempt.updated", a2_done, "claudeAgent", "", now)?
+            let _ = emit_thread(tx, ev_cmd, "checkpoint.captured", cp2, "claudeAgent", "claudeAgent", now)?
+            let _ = emit_thread(tx, ev_cmd, "turn-item.updated", asst2, "claudeAgent", "claudeAgent", now)?
+            run_sql(tx, "INSERT INTO orchestration_v2_turn_item_positions VALUES(?1,'turn-item:asst-2',2000002)", [thread.clone()])?
+            let _ = emit_thread(tx, ev_cmd, "run.updated", r2_done, "claudeAgent", "", now)?
+
+            // Switch BACK to codex -> should reuse pt1 with delta_since_target_last_seen covering ONLY run 2!
+            let sw2 = first(tx, r#"SELECT json_set(payload_json,'$.providerInstanceId','codex',
+                '$.modelSelection',json_object('instanceId','codex','model','gpt-5.4'),'$.updatedAt',?1)
+                FROM orchestration_v2_projection_threads WHERE thread_id=?2"#, [now.clone(), thread.clone()], "")?
+            let _ = emit_thread(tx, ev_cmd, "thread.provider-switched", sw2, "codex", "", now)?
+
+            let m3 = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','message.dispatch','commandId','tot-chat:msg-3','messageId','msg-3','threadId',?1,
+                'text','Back on Codex','attachments',json_array(),
+                'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+                [thread.clone()], "")?)?
+            let _ = start_turn_tx(tx, m3, AdapterTarget { driver: "codex", instance: "codex", shared_session: true }, now)?
+
+            let run3 = "run:thread:${provider_component(thread)}:ordinal:3"
+            let active_after = scalar(tx, "SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?", thread, "")?
+            assert active_after == pt1
+            let h3_strat = scalar(tx, "SELECT strategy FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run3, "")?
+            let h3_text = scalar(tx, "SELECT payload_json->>'summaryText' FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run3, "")?
+            assert h3_strat == "delta_since_target_last_seen"
+            assert h3_text.contains("Claude confirms OMEGA-99.")
+            assert !h3_text.contains("Stored OMEGA-99 safely.")
+        })?
+
+        // Verify full deterministic event-log replay reconstructs context_handoffs & context_transfers!
+        replay_thread(db, thread)?
+        let tx = Tx { db }
+        assert scalar(tx, "SELECT count(*) FROM orchestration_v2_projection_context_handoffs WHERE thread_id=?", thread, "0")? == "2"
+        assert scalar(tx, "SELECT count(*) FROM orchestration_v2_projection_context_transfers WHERE target_thread_id=?", thread, "0")? == "2"
+        assert scalar(tx, "SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id=?", thread, "0")? == "2"
+    }
+}
+
+test "context handoff uncertain pending delivery forces fresh native thread" {
+    provide { std.sys.Host, SQLite } {
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let now = "2026-12-23T12:00:00.000Z"
+        let thread = "tot-chat:sess-2"
+        let project = "tot-chat-project:env-2"
+        let cwd = "/tmp/tot-handoff-uncertain"
+
+        transaction(db, true, |mut tx: Tx| -> () {
+            run_sql(tx, "INSERT INTO tot_environment VALUES(1,'env-2')", [])?
+            let pcmd = std.json.decode<std.json.Value>(first(tx,
+                "SELECT json_object('type','project.create','commandId','p2','projectId',?1,'title','Tot Chat','workspaceRoot',?2)",
+                [project.clone(), cwd.clone()], "")?)?
+            let _ = dispatch_project_tx(tx, pcmd, "ev-p2", now)?
+            let tcmd = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','thread.create','commandId','t2','threadId',?1,'projectId',?2,'title','Tot',
+                'createdBy','user','creationSource','web',
+                'modelSelection',json_object('instanceId','claudeAgent','model','claude-opus-4-6'),
+                'interactionMode','default','runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
+                [thread.clone(), project.clone()], "")?)?
+            let _ = create_thread(tx, tcmd, now)?
+            let m1 = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','message.dispatch','commandId','tot-chat:u1','messageId','u1','threadId',?1,
+                'text','First message','attachments',json_array(),
+                'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+                [thread.clone()], "")?)?
+            let _ = start_turn_tx(tx, m1, AdapterTarget { driver: "claudeAgent", instance: "claudeAgent", shared_session: true }, now)?
+            let run1 = "run:thread:${provider_component(thread)}:ordinal:1"
+            let pt1 = scalar(tx, "SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?", thread, "")?
+            let ev_cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", thread, "")?)?
+            let pt1_idle = first(tx, r#"SELECT json_set(payload_json,'$.nativeThreadRef',
+                json_object('driver','claudeAgent','nativeId','claude-ambig-1','strength','strong'),
+                '$.status','idle','$.updatedAt',?1) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?2"#,
+                [now.clone(), pt1.clone()], "")?
+            let a1_done = first(tx, r#"SELECT json_set(payload_json,'$.status','failed','$.completedAt',?1,'$.nativeThreadId','claude-ambig-1')
+                FROM orchestration_v2_projection_run_attempts WHERE run_id=?2"#, [now.clone(), run1.clone()], "")?
+            let r1_done = first(tx, r#"SELECT json_set(payload_json,'$.status','failed','$.completedAt',?1)
+                FROM orchestration_v2_projection_runs WHERE run_id=?2"#, [now.clone(), run1.clone()], "")?
+            let _ = emit_thread(tx, ev_cmd, "provider-thread.updated", pt1_idle, "claudeAgent", "claudeAgent", now)?
+            let _ = emit_thread(tx, ev_cmd, "run-attempt.updated", a1_done, "claudeAgent", "", now)?
+            let _ = emit_thread(tx, ev_cmd, "run.updated", r1_done, "claudeAgent", "", now)?
+
+            // Insert an ambiguous pending delivery on claude-ambig-1
+            let pending_h = first(tx, r#"SELECT json_object('id','ch-ambig','transferId',NULL,'threadId',?1,
+                'targetRunId',?2,'fromProviderThreadIds',json_array(),'toProviderThreadId',?3,
+                'coveredRunOrdinals',json_object('from',1,'to',1),'strategy','full_thread_summary',
+                'status','ready','summaryMessageId',NULL,'summaryText','prior',
+                'delivery',json_object('nativeThreadId','claude-ambig-1','status','pending','itemIds',json_array(),'omittedItemIds',json_array()),
+                'createdByProviderInstanceId',NULL,'createdAt',?4,'updatedAt',?4)"#,
+                [thread.clone(), run1.clone(), pt1.clone(), now.clone()], "")?
+            let _ = emit_thread(tx, ev_cmd, "context-handoff.updated", pending_h, "claudeAgent", "", now)?
+
+            // Next turn on claudeAgent must NOT reuse pt1; it must allocate a fresh provider_thread_id!
+            let m2 = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','message.dispatch','commandId','tot-chat:u2','messageId','u2','threadId',?1,
+                'text','Retry after crash','attachments',json_array(),
+                'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+                [thread.clone()], "")?)?
+            let _ = start_turn_tx(tx, m2, AdapterTarget { driver: "claudeAgent", instance: "claudeAgent", shared_session: true }, now)?
+            let pt2 = scalar(tx, "SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?", thread, "")?
+            assert pt2 != pt1
+            let run2 = "run:thread:${provider_component(thread)}:ordinal:2"
+            assert scalar(tx, "SELECT strategy FROM orchestration_v2_projection_context_handoffs WHERE target_run_id=?", run2, "")? == "full_thread_summary"
+        })?
+    }
+}
+
+test "host handoff pause, resume, epoch fencing, and legacy refusal" {
+    provide { std.sys.Host, SQLite } {
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let now = "2026-12-23T12:00:00.000Z"
+        let env = "env-life-1"
+        let sid = "sid-life-1"
+        let epoch = "epoch-life-1"
+        let thread = "tot-chat:$sid"
+        let project = "tot-chat-project:$env"
+        let cwd = "/tmp/tot-handoff-life"
+
+        transaction(db, true, |mut tx: Tx| -> () {
+            run_sql(tx, "INSERT INTO tot_environment VALUES(1,?1)", [env.clone()])?
+            save_setting(tx, "connection", first(tx, "SELECT json_object('environmentId',?1,'owner','tot')", [env.clone()], "{}")?)?
+            save_setting(tx, "chat-t3-runtime", first(tx, "SELECT json_object('environmentId',?1,'workspace',?2)", [env.clone(), cwd.clone()], "{}")?)?
+
+            // Legacy Node backend state must be refused honestly on prepare (no fallback!)
+            save_setting(tx, "coordinator-backend", std.json.encode("tot-provider"))?
+            let legacy_res = handoff_prepare(tx, tx)?
+            assert legacy_res.status == 409
+
+            // Set up active native Tot Chat session
+            let pcmd = std.json.decode<std.json.Value>(first(tx,
+                "SELECT json_object('type','project.create','commandId','p-life','projectId',?1,'title','Tot Chat','workspaceRoot',?2)",
+                [project.clone(), cwd.clone()], "")?)?
+            let _ = dispatch_project_tx(tx, pcmd, "ev-plife", now)?
+            let tcmd = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','thread.create','commandId','t-life','threadId',?1,'projectId',?2,'title','Tot',
+                'createdBy','user','creationSource','web',
+                'modelSelection',json_object('instanceId','codex','model','gpt-5.4'),
+                'interactionMode','default','runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
+                [thread.clone(), project.clone()], "")?)?
+            let _ = create_thread(tx, tcmd, now)?
+            let sel = first(tx, r#"SELECT json_object('providerId','codex','modelId','gpt-5.4','runtimeMode','approval-required','environmentId',?1,'options',json_object())"#, [env.clone()], "{}")?
+            run_sql(tx, "INSERT INTO tot_chat_origin VALUES(?,?,?,?,?,?)", [env.clone(), sid.clone(), epoch.clone(), thread.clone(), sel.clone(), now.clone()])?
+            save_setting(tx, "chat-selection", sel)?
+            save_setting(tx, "chat-access-ceiling", std.json.encode("approval-required"))?
+            save_setting(tx, "chat-current-session", std.json.encode(sid))?
+            save_setting(tx, "coordinator-backend", std.json.encode("tot-t3"))?
+            save_setting(tx, "chat-session:$sid", first(tx, r#"SELECT json_object('id',?1,'backend','tot-t3','epoch',?2,
+                'environmentId',?3,'threadId',?4,'projectId',?5,'selection',json(?6),'state','idle',
+                'activeInputId',NULL,'activeRunId',NULL,'createdAt',?7,'updatedAt',?7)"#,
+                [sid.clone(), epoch.clone(), env.clone(), thread.clone(), project.clone(), sel.clone(), now.clone()], "{}")?)?
+            save_setting(tx, "chat-handoff", first(tx, r#"SELECT json_object('epoch',?1,'phase','active','createdAt',?6,
+                'from',json_object('backend','legacy-t3'),
+                'to',json_object('backend','tot-t3','sessionId',?2,'coordinatorId','tot-t3:'||?2,
+                    'environmentId',?3,'projectId',?4,'threadId',?5))"#,
+                [epoch.clone(), sid.clone(), env.clone(), project.clone(), thread.clone(), now.clone()], "{}")?)?
+
+            // Wrong epoch pause is refused (409)
+            let bad_doc = std.json.Doc.parse_bytes(std.bytes.of_str(r#"{"epoch":"wrong-epoch"}"#))?
+            assert handoff_pause(tx, tx, bad_doc.root(), r#"{"epoch":"wrong-epoch"}"#)?.status == 409
+
+            // Valid pause succeeds and fences coordinator-backend
+            let ok_raw = first(tx, "SELECT json_object('epoch',?1)", [epoch.clone()], "{}")?
+            let ok_doc = std.json.Doc.parse_bytes(std.bytes.of_str(ok_raw))?
+            let paused_res = handoff_pause(tx, tx, ok_doc.root(), ok_raw)?
+            assert paused_res.status == 200
+            assert stored_json(tx, "coordinator-backend")?.as_str() == .Some("paused")
+            let h_paused = setting(tx, "chat-handoff", "null")?
+            let pause_id = scalar(tx, "SELECT ?->>'pauseId'", h_paused, "")?
+            assert pause_id != ""
+            assert scalar(tx, "SELECT ?->>'$.queueHolds[0].state'", h_paused, "")? == "held"
+
+            // Wrong pauseId resume is refused (409)
+            let wrong_res_raw = first(tx, "SELECT json_object('epoch',?1,'pauseId','stale-pause')", [epoch.clone()], "{}")?
+            let wrong_res_doc = std.json.Doc.parse_bytes(std.bytes.of_str(wrong_res_raw))?
+            assert handoff_resume(tx, tx, wrong_res_doc.root(), wrong_res_raw)?.status == 409
+
+            // Simulate crash leaving queueHolds[0].state = 'pending', verify recover_chat_handoff reconciles it
+            save_setting(tx, "chat-handoff", scalar(tx, "SELECT json_set(?,'$.queueHolds[0].state','pending')", h_paused, "")?)?
+            recover_chat_handoff(tx, tx)?
+            assert scalar(tx, "SELECT ?->>'$.queueHolds[0].state'", setting(tx, "chat-handoff", "null")?, "")? == "held"
+
+            // Exact resume restores active backend idempotently
+            let res_raw = first(tx, "SELECT json_object('epoch',?1,'pauseId',?2)", [epoch.clone(), pause_id.clone()], "{}")?
+            let res_doc = std.json.Doc.parse_bytes(std.bytes.of_str(res_raw))?
+            assert handoff_resume(tx, tx, res_doc.root(), res_raw)?.status == 200
+            assert stored_json(tx, "coordinator-backend")?.as_str() == .Some("tot-t3")
+            assert scalar(tx, "SELECT ?->>'phase'", setting(tx, "chat-handoff", "null")?, "")? == "active"
+            // Repeated resume for same pauseId is idempotent (200)
+            let res_doc2 = std.json.Doc.parse_bytes(std.bytes.of_str(res_raw))?
+            assert handoff_resume(tx, tx, res_doc2.root(), res_raw)?.status == 200
+        })?
+    }
+}
+
+test "context handoff bounded budget preserves earliest user, latest user, and latest assistant" {
+    provide { std.sys.Host, SQLite } {
+        let db = seed_handoff_test_db()?
+        defer { let _ = SQLite.close(db) }
+        let now = "2026-12-23T12:00:00.000Z"
+        let thread = "tot-chat:sess-budget"
+        let project = "tot-chat-project:env-budget"
+        let cwd = "/tmp/tot-handoff-budget"
+
+        transaction(db, true, |mut tx: Tx| -> () {
+            run_sql(tx, "INSERT INTO tot_environment VALUES(1,'env-budget')", [])?
+            let pcmd = std.json.decode<std.json.Value>(first(tx,
+                "SELECT json_object('type','project.create','commandId','pb','projectId',?1,'title','Tot Chat','workspaceRoot',?2)",
+                [project.clone(), cwd.clone()], "")?)?
+            let _ = dispatch_project_tx(tx, pcmd, "ev-pb", now)?
+            let tcmd = std.json.decode<std.json.Value>(first(tx, r#"SELECT json_object(
+                'type','thread.create','commandId','tb','threadId',?1,'projectId',?2,'title','Tot',
+                'createdBy','user','creationSource','web',
+                'modelSelection',json_object('instanceId','codex','model','gpt-5.4'),
+                'interactionMode','default','runtimeMode','approval-required','branch',NULL,'worktreePath',NULL)"#,
+                [thread.clone(), project.clone()], "")?)?
+            let _ = create_thread(tx, tcmd, now)?
+
+            // Insert 6 completed runs with large payloads (> 16 KiB total)
+            let filler = first(tx, "SELECT replace(hex(zeroblob(2000)),'00','X')", [], "")?
+            let ev_cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", thread, "")?)?
+            let i: i64 = 1
+            while i <= 6 {
+                let run_id = "run:thread:${provider_component(thread)}:ordinal:$i"
+                let run_j = first(tx, r#"SELECT json_object('id',?1,'threadId',?2,'ordinal',CAST(?3 AS INTEGER),
+                    'providerInstanceId','codex','modelSelection',json_object('instanceId','codex','model','gpt-5.4'),
+                    'providerThreadId','pt-codex-b','userMessageId','um-'||?3,'rootNodeId','rn-'||?3,
+                    'activeAttemptId','att-'||?3,'status','completed','queuePosition',NULL,
+                    'requestedAt',?4,'startedAt',?4,'completedAt',?4,'checkpointId','cp-'||?3,'contextHandoffId',NULL)"#,
+                    [run_id.clone(), thread.clone(), "$i", now.clone()], "")?
+                let _ = emit_thread(tx, ev_cmd, "run.created", run_j, "codex", "", now)?
+                let u_ord = i * 1000000 + 1
+                let a_ord = i * 1000000 + 2
+                let u_txt = if i == 1 { "FIRST-USER-MARKER" } else if i == 6 { "LAST-USER-MARKER" } else { "MID-USER-$i $filler" }
+                let a_txt = if i == 6 { "LAST-ASST-MARKER" } else { "MID-ASST-$i $filler" }
+                let u_item = first(tx, r#"SELECT json_object('id','ui-'||?1,'threadId',?2,'runId',?3,'nodeId','rn-'||?1,
+                    'providerThreadId','pt-codex-b','providerTurnId',NULL,'nativeItemRef',NULL,'parentItemId',NULL,
+                    'ordinal',CAST(?4 AS INTEGER),'status','completed','title',NULL,'startedAt',?5,'completedAt',?5,
+                    'updatedAt',?5,'type','user_message','messageId','um-'||?1,'inputIntent','turn_start','text',?6)"#,
+                    ["$i", thread.clone(), run_id.clone(), "$u_ord", now.clone(), u_txt], "")?
+                let a_item = first(tx, r#"SELECT json_object('id','ai-'||?1,'threadId',?2,'runId',?3,'nodeId','rn-'||?1,
+                    'providerThreadId','pt-codex-b','providerTurnId',NULL,'nativeItemRef',NULL,'parentItemId',NULL,
+                    'ordinal',CAST(?4 AS INTEGER),'status','completed','title',NULL,'startedAt',?5,'completedAt',?5,
+                    'updatedAt',?5,'type','assistant_message','messageId','am-'||?1,'text',?6,'streaming',json('false'))"#,
+                    ["$i", thread.clone(), run_id.clone(), "$a_ord", now.clone(), a_txt], "")?
+                let _ = emit_thread(tx, ev_cmd, "turn-item.updated", u_item, "codex", "codex", now)?
+                let _ = emit_thread(tx, ev_cmd, "turn-item.updated", a_item, "codex", "codex", now)?
+                i += 1
+            }
+
+            let prep = prepare_provider_handoff(tx, thread, "run:thread:${provider_component(thread)}:ordinal:7", 7,
+                AdapterTarget { driver: "claudeAgent", instance: "claudeAgent", shared_session: true }, cwd, now)?
+            assert prep.strategy == "full_thread_summary"
+            assert prep.summary_text.contains("FIRST-USER-MARKER")
+            assert prep.summary_text.contains("LAST-USER-MARKER")
+            assert prep.summary_text.contains("LAST-ASST-MARKER")
+            // Chronological order: FIRST-USER appears before LAST-USER which appears before LAST-ASST
+            let p_first = (try prep.summary_text.find("FIRST-USER-MARKER")).ok() ?? 999999u64
+            let p_last_u = (try prep.summary_text.find("LAST-USER-MARKER")).ok() ?? 999999u64
+            let p_last_a = (try prep.summary_text.find("LAST-ASST-MARKER")).ok() ?? 999999u64
+            assert p_first < p_last_u && p_last_u < p_last_a
+            // Budget kept bounded and omissions tracked
+            assert prep.summary_text.len().to_i64() <= HANDOFF_TOKEN_CAP + 512
+            let omitted = std.text.parse_i64(scalar(tx, "SELECT CAST(?->>'$.history.omittedItems' AS TEXT)", prep.handoff_json, "0")?) ?? 0i64
+            assert omitted > 0
+        })?
+    }
+}

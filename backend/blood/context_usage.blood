@@ -790,21 +790,33 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
     needs { SQLite } fails { DbError, std.json.Bad } {
     let pt_count = 0i64
     let active_id = ""
+    let thread_provider = ""
     let history_origin = "native"
     {
         let stmt = statement(tx, r#"SELECT coalesce(t.active_provider_thread_id, ''),
             coalesce(t.payload_json->>'historyOrigin', 'native'),
-            (SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id = t.thread_id)
+            (SELECT count(*) FROM orchestration_v2_projection_provider_threads WHERE thread_id = t.thread_id),
+            coalesce(t.provider_instance_id, '')
             FROM orchestration_v2_projection_threads t WHERE t.thread_id = ?"#, [thread.clone()])?
         defer { let _ = SQLite.finish(stmt) }
         if next_row(stmt)? {
             active_id = column(stmt, 0)?
             history_origin = column(stmt, 1)?
             pt_count = std.text.parse_i64(column(stmt, 2)?) ?? 0i64
+            thread_provider = column(stmt, 3)?
         }
     }
     if active_id == "" && pt_count == 1 {
         active_id = scalar(tx, "SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads WHERE thread_id = ? LIMIT 1", thread, "")?
+    }
+    if active_id != "" && thread_provider != "" {
+        let pt_provider = first(tx, "SELECT coalesce(provider_instance_id,'') FROM orchestration_v2_projection_provider_threads WHERE thread_id=? AND provider_thread_id=?",
+            [thread.clone(), active_id.clone()], "")?
+        if pt_provider != "" && pt_provider != thread_provider {
+            active_id = first(tx, r#"SELECT provider_thread_id FROM orchestration_v2_projection_provider_threads
+                WHERE thread_id=?1 AND provider_instance_id=?2 AND owner_node_id IS NULL
+                ORDER BY updated_at DESC, rowid DESC LIMIT 1"#, [thread.clone(), thread_provider.clone()], "")?
+        }
     }
     let provider_json = if active_id != "" {
         first(tx, "SELECT payload_json FROM orchestration_v2_projection_provider_threads WHERE thread_id = ? AND provider_thread_id = ?",

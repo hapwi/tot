@@ -69,6 +69,11 @@ fn queue_message_tx(tx: Tx, cmd: std.json.Value, target: QueueTarget, now: str) 
 // An immediate start also owns a checkpoint scope, transcript item and outbox request.
 fn append_message(tx: Tx, cmd: std.json.Value, provider: str, binding: str, held: bool, scope: str, cwd: str, now: str) -> i64
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    append_message_with_handoff(tx,cmd,provider,binding,held,scope,cwd,now,.None)?
+}
+
+fn append_message_with_handoff(tx: Tx, cmd: std.json.Value, provider: str, binding: str, held: bool, scope: str, cwd: str, now: str, handoff: Option<HandoffPrep>) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let id = attr(cmd,"threadId")
     let message = attr(cmd,"messageId")
     let raw = std.json.encode(cmd)
@@ -80,12 +85,16 @@ fn append_message(tx: Tx, cmd: std.json.Value, provider: str, binding: str, held
     let encoded = provider_component(run)
     let attempt = "run-attempt:run:$encoded:attempt:1"
     let node = "node:run:$encoded:root"
+    let handoff_id = match handoff {
+        .Some(prep) => prep.handoff_id.clone(),
+        .None => ""
+    }
     let record = first(tx,r#"SELECT json_object('id',?1,'threadId',?2,'ordinal',CAST(?3 AS INTEGER),
         'providerInstanceId',?4,'modelSelection',json(?5),'providerThreadId',?6,'userMessageId',?7,'rootNodeId',?8,
         'activeAttemptId',?9,'status','queued','queuePosition',coalesce(max(coalesce(payload_json->>'queuePosition',ordinal)),0)+1,
-        'requestedAt',?10,'startedAt',NULL,'completedAt',NULL,'checkpointId',NULL,'contextHandoffId',NULL)
+        'requestedAt',?10,'startedAt',NULL,'completedAt',NULL,'checkpointId',NULL,'contextHandoffId',nullif(?11,''))
         FROM orchestration_v2_projection_runs WHERE thread_id=?2 AND status='queued'"#,
-        [run.clone(),id.clone(),ordinal,provider.clone(),model,binding.clone(),message.clone(),node.clone(),attempt.clone(),now.clone()],"")?
+        [run.clone(),id.clone(),ordinal,provider.clone(),model,binding.clone(),message.clone(),node.clone(),attempt.clone(),now.clone(),handoff_id],"")?
     if scope != "" {
         record = scalar(tx,"SELECT json_set(?,'$.status','starting','$.queuePosition',NULL)",record,"")?
     } else if held || scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' AND payload_json->>'queueHeld'=1 LIMIT 1",id,"")? == "1" {
@@ -121,7 +130,7 @@ fn append_message(tx: Tx, cmd: std.json.Value, provider: str, binding: str, held
     }
     let sequence = emit_thread(tx,cmd,"message.updated",body,provider,"",now)?
     if scope == "" { return sequence }
-    finish_start(tx,cmd,body,provider,binding,run,now)?
+    finish_start_with_handoff(tx,cmd,body,provider,binding,run,now,handoff)?
 }
 
 fn emit_scope(tx: Tx, cmd: std.json.Value, id: str, scope: str, run: str, node: str, binding: str, provider: str, cwd: str, now: str)

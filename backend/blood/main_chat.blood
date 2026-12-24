@@ -55,9 +55,10 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
         if changing { apply_chat_model(host,tx)? }
         let session = chat_owner(host,tx)?
         if session == "" {
-            // A restored host with no native chat origin can serve its saved
-            // transcript without interpreting an external run as local work.
-            if !write && (!marked(host,"chat-current-session")? ||
+            // A restored host with no native chat origin or a paused host can serve its saved
+            // transcript and state without interpreting an external run as local work.
+            let paused = stored_json(host,"coordinator-backend")?.as_str() == .Some("paused")
+            if !write && (paused || !marked(host,"chat-current-session")? ||
                 first(tx,"SELECT 1 FROM tot_chat_origin LIMIT 1",[],"")? == "") {
                 return chat_page(host,req,"")?
             }
@@ -123,7 +124,9 @@ fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http
             let active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
                 AND status IN ('starting','running','preparing') LIMIT 1"#,thread,"")?
             if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE thread_id=?1
-                AND (status='waiting' OR ((status='failed' OR (status='interrupted' AND payload_json->>'checkpointId' IS NULL)) AND ordinal=(
+                AND (status='waiting' OR (((status='failed' AND r.provider_instance_id=(SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id=?1)
+                  AND r.payload_json->>'contextHandoffId' IS NULL)
+                  OR (status='interrupted' AND payload_json->>'checkpointId' IS NULL)) AND ordinal=(
                 SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))
                 OR (status='queued' AND coalesce(payload_json->>'queueHeld',0)=0 AND NOT EXISTS(
                     SELECT 1 FROM orchestration_v2_projection_runs a WHERE a.thread_id=?1

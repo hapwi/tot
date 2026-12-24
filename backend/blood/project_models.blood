@@ -94,7 +94,9 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
         'providerInstanceId',p.value->>'instanceId',
         'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END),
         'displayName',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
-        'canRunChildTask',json('true'),'models',json(models_json))),'[]')
+        'canRunChildTask',json('true'),
+        'runtimeModes',json(coalesce(p.value->'supportedRuntimeModes',json_array('approval-required','auto-accept-edits','auto','full-access'))),
+        'models',json(models_json))),'[]')
         FROM (
             SELECT p.key AS ord, p.value, (
                 SELECT json_group_array(json_patch(json_object('id',m.value->>'slug','label',m.value->>'name',
@@ -111,22 +113,27 @@ fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails 
               AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0
             ORDER BY ord
         ) p"#,env,"[]")?
-    let session = if thread == "" { "null" } else {
+    let backend = stored_json(host,"coordinator-backend")?.as_str() ?? ""
+    let session = if thread == "" && backend != "paused" { "null" } else {
         let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
-        setting(host,"chat-session:$id","null")?
+        if id == "" { "null" } else { setting(host,"chat-session:$id","null")? }
     }
+    let handoff_view = scalar(host,r#"SELECT CASE WHEN json_type(?1)='object' THEN json_object(
+        'epoch',?1->>'epoch','phase',?1->>'phase','pauseId',?1->>'pauseId') ELSE 'null' END"#,
+        setting(host,"chat-handoff","null")?,"null")?
     first(host,r#"SELECT json_set(?1,'$.instanceId',?5,'$.selection',CASE WHEN ?2!='null' THEN json(?6) END,
         '$.discovery',json_object('providers',json(?3)),
-        '$.coordinator',json_object('backend',CASE WHEN ?2!='null' THEN 'tot-t3' END,
+        '$.coordinator',json_object('backend',CASE WHEN ?2!='null' THEN coalesce(nullif(?8,''),'tot-t3') END,
           'selection',json(?2->'selection'),'session',CASE WHEN ?2!='null' THEN json_object('id',?2->>'id',
           'state',?2->>'state','epoch',?2->>'epoch','environmentId',?2->>'environmentId','threadId',?2->>'threadId','activeRunId',?2->>'activeRunId') END,
+          'handoff',json(?9),
           'composerCatalog',json_object('providers',json(?3)),
           'acceptsAudio',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(?3) p, json_each(p.value,'$.models') m
               WHERE p.value->>'providerInstanceId'=?2->>'$.selection.providerId'
                 AND m.value->>'id'=?2->>'$.selection.modelId' AND m.value->>'supportsAudioInput'=1)
               THEN 'true' ELSE 'false' END)),
         '$.companionChoices',json(?7),'$.preferences',json(?4))"#,
-        [page.clone(),session,providers,model_preferences(host)?,stored_json(host,"pairing:instanceId")?.as_str() ?? "",setting(host,"chat-selection","null")?,companion_choices()],"")?
+        [page.clone(),session,providers,model_preferences(host)?,stored_json(host,"pairing:instanceId")?.as_str() ?? "",setting(host,"chat-selection","null")?,companion_choices(),backend,handoff_view],"")?
 }
 
 fn model_preferences(host: Tx) -> str needs { SQLite } fails { DbError } {

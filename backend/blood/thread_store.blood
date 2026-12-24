@@ -132,9 +132,10 @@ fn apply_thread_snapshot(tx: Tx, event: Event, data: str) needs { SQLite } fails
 fn replay_thread(db: u64, id: str) needs { SQLite } fails { DbError, std.json.Bad } {
     if id == "" { fail DbError { code: 20 } }
     transaction(db,true,|mut tx: Tx| -> () {
-        for table in ["provider_session_bindings","provider_turns","turn_items","checkpoints","checkpoint_scopes","messages","nodes","run_attempts","runs","provider_threads"] {
+        for table in ["provider_session_bindings","provider_turns","turn_items","checkpoints","checkpoint_scopes","context_handoffs","messages","nodes","run_attempts","runs","provider_threads"] {
             run_sql(tx,"DELETE FROM orchestration_v2_projection_$table WHERE thread_id=?",[id.clone()])?
         }
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_context_transfers WHERE target_thread_id=?",[id.clone()])?
         run_sql(tx,"DELETE FROM orchestration_v2_projection_threads WHERE thread_id=?",[id.clone()])?
         let cursor = 0i64
         loop {

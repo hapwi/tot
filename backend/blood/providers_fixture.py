@@ -549,14 +549,18 @@ def run_checks(binary: Path):
             assert "not supported" in err_upd_idle["error"]
             expect_err("/api/providers/update", 404, {"instanceId": "does-not-exist", "version": "1.0.0"}, auth=control_auth)
 
-            # Re-enable built-in codex and verify cross-instance switch on active main conversation is refused with 409
+            # Re-enable built-in codex and verify cross-instance handoff on idle main conversation succeeds (200) and switches back cleanly
             _, _, reenabled_codex = call("/api/providers/settings", {"instanceId": "codex", "enabled": True})
             assert next(p for p in reenabled_codex["providers"] if p["instanceId"] == "codex")["status"] == "ready"
-            expect_err(
-                "/api/chat/selection",
-                409,
-                {"providerId": "codex", "modelId": "gpt-5.4"},
-            )
+            _, _, sw_codex = call("/api/chat/selection", {"providerId": "codex", "modelId": "gpt-5.4"})
+            assert sw_codex["providerId"] == "codex"
+            _, _, sw_back = call("/api/chat/selection", {
+                "providerId": "codex-work",
+                "modelId": "gpt-5.4-work",
+                "options": {"reasoningEffort": "high"},
+                "runtimeMode": "approval-required",
+            })
+            assert sw_back["providerId"] == "codex-work"
 
             # Verify preferences integrate with custom codex-work instance (workerModel + projectBotModel)
             _, _, pref_reply = call(

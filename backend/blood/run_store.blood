@@ -110,6 +110,35 @@ CREATE TABLE IF NOT EXISTS orchestration_v2_projection_checkpoint_scopes (
     );
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_checkpoint_scopes_thread_idx ON orchestration_v2_projection_checkpoint_scopes(thread_id);
 CREATE INDEX IF NOT EXISTS orchestration_v2_projection_checkpoint_scopes_parent_idx ON orchestration_v2_projection_checkpoint_scopes(parent_scope_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_handoffs (
+  context_handoff_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  target_run_id TEXT NOT NULL,
+  to_provider_thread_id TEXT NOT NULL,
+  strategy TEXT NOT NULL,
+  status TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_handoffs_thread_idx ON orchestration_v2_projection_context_handoffs(thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_handoffs_target_run_idx ON orchestration_v2_projection_context_handoffs(target_run_id);
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers (
+  context_transfer_id TEXT PRIMARY KEY,
+  source_thread_id TEXT NOT NULL,
+  target_thread_id TEXT NOT NULL,
+  target_run_id TEXT,
+  type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  source_provider TEXT,
+  source_provider_instance_id TEXT,
+  target_provider TEXT,
+  target_provider_instance_id TEXT,
+  updated_at TEXT NOT NULL,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_source_thread_idx ON orchestration_v2_projection_context_transfers(source_thread_id);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_target_thread_idx ON orchestration_v2_projection_context_transfers(target_thread_id, status);
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_context_transfers_target_run_idx ON orchestration_v2_projection_context_transfers(target_run_id);
 "#
 
 fn apply_run_record(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
@@ -119,6 +148,30 @@ fn apply_run_record(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
         run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,
             '$.restartCancelledBackgroundWork',json(?1->'restartCancelledBackgroundWork'))
             WHERE run_id=?1->>'runId' AND thread_id=?2"#,[data,stream.clone()])?
+        return
+    }
+    if event.event_type == "context-transfer.created" || event.event_type == "context-transfer.updated" {
+        if attr(event.payload,"targetThreadId") != stream || attr(event.payload,"id") == "" {
+            fail DbError { code: 20 }
+        }
+        let written = first(tx,r#"INSERT INTO orchestration_v2_projection_context_transfers (
+            context_transfer_id, source_thread_id, target_thread_id, target_run_id, type, status,
+            source_provider, source_provider_instance_id, target_provider, target_provider_instance_id,
+            updated_at, payload_json)
+            VALUES(?1->>'id', ?1->>'sourceThreadId', ?1->>'targetThreadId', ?1->>'targetRunId',
+            ?1->>'type', ?1->>'status', ?1->>'sourceProviderInstanceId', ?1->>'sourceProviderInstanceId',
+            ?1->>'targetProviderInstanceId', ?1->>'targetProviderInstanceId', ?1->>'updatedAt', ?1)
+            ON CONFLICT(context_transfer_id) DO UPDATE SET
+            source_thread_id=excluded.source_thread_id, target_run_id=excluded.target_run_id,
+            type=excluded.type, status=excluded.status,
+            source_provider=excluded.source_provider,
+            source_provider_instance_id=excluded.source_provider_instance_id,
+            target_provider=excluded.target_provider,
+            target_provider_instance_id=excluded.target_provider_instance_id,
+            updated_at=excluded.updated_at, payload_json=excluded.payload_json
+            WHERE target_thread_id=excluded.target_thread_id RETURNING target_thread_id"#,
+            [data],"")?
+        if written != stream { fail DbError { code: 19 } }
         return
     }
     if !event.event_type.starts_with("run-attempt.") && attr(event.payload,"threadId") != stream {
@@ -204,6 +257,16 @@ fn apply_run_record(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
             runtime_request_id=excluded.runtime_request_id,
             checkpoint_scope_id=excluded.checkpoint_scope_id, started_at=excluded.started_at,
             completed_at=excluded.completed_at, payload_json=excluded.payload_json
+            WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
+        "context-handoff.updated" => r#"INSERT INTO orchestration_v2_projection_context_handoffs (
+            context_handoff_id, thread_id, target_run_id, to_provider_thread_id, strategy, status,
+            updated_at, payload_json)
+            VALUES(?1->>'id', ?2, ?1->>'targetRunId', ?1->>'toProviderThreadId', ?1->>'strategy',
+            ?1->>'status', ?1->>'updatedAt', ?1)
+            ON CONFLICT(context_handoff_id) DO UPDATE SET
+            target_run_id=excluded.target_run_id, to_provider_thread_id=excluded.to_provider_thread_id,
+            strategy=excluded.strategy, status=excluded.status, updated_at=excluded.updated_at,
+            payload_json=excluded.payload_json
             WHERE thread_id=excluded.thread_id RETURNING thread_id"#,
         "message.updated" => r#"INSERT INTO orchestration_v2_projection_messages (
             message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)

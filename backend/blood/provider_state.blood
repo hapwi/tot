@@ -2,7 +2,7 @@ namespace tot
 
 // Only advertise capabilities enabled in this transport.
 const CODEX_CAPABILITIES: str = r#"{
-    "sessions":{"supportsMultipleProviderThreadsPerSession":true,"supportsModelSwitchInSession":false,"supportsProviderSwitchingViaHandoff":false,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
+    "sessions":{"supportsMultipleProviderThreadsPerSession":true,"supportsModelSwitchInSession":false,"supportsProviderSwitchingViaHandoff":true,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
     "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
     "turns":{"exposesNativeTurnId":true,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":false,"supportsActiveSteering":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":false,"terminalStatusQuality":"strong"},
     "streaming":{"streamsAssistantText":true,"streamsReasoning":false,"streamsToolOutput":false,"streamsPlanText":false,"emitsMessageCompleted":true},
@@ -10,7 +10,7 @@ const CODEX_CAPABILITIES: str = r#"{
     "approvals":{"supportsCommandApproval":false,"supportsFileReadApproval":false,"supportsFileChangeApproval":false,"supportsApplyPatchApproval":false,"approvalsHaveNativeRequestIds":false,"approvalCallbacksAreLiveOnly":false,"approvalsCanOriginateFromSubagents":false},
     "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":false,"planDeltasHaveItemIds":false},
     "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
-    "context":{"acceptsSystemContext":false,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":false,"canGenerateSummaries":false,"canConsumeHandoffSummaries":false,"supportsDeltaHandoff":false,"supportsFullThreadHandoff":false,"maxRecommendedHandoffChars":null},
+    "context":{"acceptsSystemContext":false,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":false,"canGenerateSummaries":false,"canConsumeHandoffSummaries":true,"supportsDeltaHandoff":true,"supportsFullThreadHandoff":true,"maxRecommendedHandoffChars":null},
     "checkpointing":{"appCanCheckpointFilesystem":false,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
     "identity":{"nativeThreadIds":"strong","nativeTurnIds":"strong","nativeItemIds":"strong","nativeRequestIds":"strong"},
     "runtimePolicy":{"enforcement":"native"}
@@ -101,6 +101,7 @@ fn commit_codex_running(db: u64, claim: EffectClaim, plan: CodexStart, native: s
         let _ = emit_thread(tx,cmd,"run.updated",run,plan.instance,"",now)?
         let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?
         let _ = emit_thread(tx,cmd,"node.updated",node,plan.instance,"",now)?
+        update_handoff_delivery(tx, HandoffDeliveryUpdate { thread: plan.thread.clone(), run_id: plan.run.clone(), native_thread: native.clone(), status: "pending", now: now.clone() })?
     })?
 }
 
@@ -135,6 +136,8 @@ fn commit_provider_turn(db: u64, claim: EffectClaim, plan: CodexStart, native_tu
         let _ = emit_thread(tx,cmd,"provider-turn.updated",turn,plan.instance,plan.driver,now)?
         let _ = emit_thread(tx,cmd,"run-attempt.updated",attempt,plan.instance,"",now)?
         let _ = emit_thread(tx,cmd,"node.updated",node,plan.instance,"",now)?
+        let native_id = first(tx,"SELECT coalesce(payload_json->>'$.nativeThreadRef.nativeId','') FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=? AND thread_id=?",[plan.binding.clone(),plan.thread.clone()],"")?
+        update_handoff_delivery(tx, HandoffDeliveryUpdate { thread: plan.thread.clone(), run_id: plan.run.clone(), native_thread: native_id, status: "inline", now: now.clone() })?
         bind_pending_interrupt(tx,plan,id,now)?
     })?
 }

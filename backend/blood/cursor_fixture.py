@@ -942,9 +942,9 @@ def main() -> None:
             wait_for(lambda: any(e["event"] == "session_cancel_received" for e in read_log(cur_log)), desc="ACP session/cancel")
             wait_for(lambda: ((http_req(origin, "/api/state?native=1&messages=1")[1] or {}).get("coordinator") or {}).get("session", {}).get("state") == "idle", desc="idle after interrupt")
 
-            # 7. Cross-provider switch on active Cursor conversation refused with 409
+            # 7. Cross-provider handoff on idle Cursor conversation succeeds (200)
             st, xsw, _ = http_req(origin, "/api/chat/selection", "POST", {"providerId": "codex", "modelId": "gpt-5.4", "runtimeMode": "approval-required"})
-            assert st == 409, (st, xsw)
+            assert st == 200 and xsw["providerId"] == "codex", (st, xsw)
 
             # 9. Register Git project, delegate isolated editable Cursor worker via loopback HTTP MCP,
             #    verify ../escape.txt auto-rejected & created.txt approved via /api/worker-permission/answer

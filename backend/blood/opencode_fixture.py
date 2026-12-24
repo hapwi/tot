@@ -1219,14 +1219,14 @@ def main():
             assert st == 200, (st, intr)
             wait_until(lambda: http_req(base, "/api/state?native=1&messages=1")[1]["coordinator"]["session"]["state"] == "idle", desc="interrupted turn idle")
 
-            # 8. Cross-provider switch on active main session returns 409
-            st, cross_err, _ = http_req(base, "/api/chat/selection", "POST", {
+            # 8. Cross-provider handoff on idle main session succeeds (200)
+            st, cross_ok, _ = http_req(base, "/api/chat/selection", "POST", {
                 "providerId": "codex",
                 "modelId": "gpt-5.4",
                 "options": {"reasoningEffort": "high"},
                 "runtimeMode": "approval-required",
             })
-            assert st == 409, (st, cross_err)
+            assert st == 200 and cross_ok["providerId"] == "codex", (st, cross_ok)
 
             # 9. Switch main chat to auto-accept-edits so editable worktree workers are permitted,
             #    then delegate an OpenCode worker via Blood's native loopback HTTP MCP server!

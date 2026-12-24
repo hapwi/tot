@@ -56,7 +56,7 @@ fn project_message(host: Tx, execution: u64, req: http.Request, enabled: bool) -
     let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
     let session = setting(host,"chat-session:$current","null")?
     let runtime = stored_json(host,"chat-t3-runtime")?
-    if env == "" || current == "" || attr(runtime,"environmentId") != env ||
+    if env == "" || current == "" || stored_json(host,"coordinator-backend")?.as_str() != .Some("tot-t3") || attr(runtime,"environmentId") != env ||
        first(host,r#"SELECT 1 WHERE ?1->>'id'=?2 AND ?1->>'environmentId'=?3
          AND json_type(?1,'$.epoch') IN ('integer','text') AND length(?1->>'epoch')>0"#,
         [session.clone(),current,env.clone()],"")? != "1" {
@@ -187,35 +187,80 @@ priv fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: boo
             return denied(403,"The conversation owner changed.")
         }
         let previous_mode = scalar(tx,"SELECT runtime_mode FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
-        binding = first(tx,r#"SELECT t.active_provider_thread_id FROM orchestration_v2_projection_threads t
-            WHERE t.thread_id=?1 AND t.project_id=?2 AND t.runtime_mode=?3 AND t.interaction_mode='default'
-              AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
-              AND t.payload_json->>'worktreePath' IS NULL AND t.provider_instance_id=?4->>'instanceId'
-              AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
-              AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
-                AND (r.status='failed' OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
-                  AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))"#,
-            [thread.clone(),send.project.clone(),previous_mode.clone(),model.clone(),bot.clone()],"")?
-        if binding == "" { return denied(409,"The project model, checkout or conversation state changed.") }
-        active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
-            AND status IN ('starting','running','waiting','preparing') LIMIT 1"#,thread,"")?
-        if active == "" && scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")? != "" {
-            // Project delivery follows queue order even after an interrupt.
-            // Only append behind a hold owned by this local project conversation.
-            active = first(tx,r#"SELECT r.run_id FROM orchestration_v2_projection_runs r
-                JOIN tot_project_chat b USING(thread_id,run_id)
-                JOIN tot_codex_queue q USING(thread_id,run_id,message_id)
-                WHERE r.thread_id=?1 AND r.provider_thread_id=?2 AND r.status='queued'
-                  AND b.bot_id=?3 AND b.environment_id=?4 AND b.message_id=r.payload_json->>'userMessageId'
-                  AND r.payload_json->>'queueHeld'=1 AND q.runtime_mode=?5 AND q.interaction_mode='default'
-                  AND r.ordinal=(SELECT min(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued')"#,
-                [thread.clone(),binding.clone(),bot.clone(),send.env.clone(),mode.clone()],"")?
-            if active == "" { return denied(409,"The project queue needs attention.") }
-            parked = true
-        }
-        if !bind_window(host,source,send.raw,window_device(send.device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
-        if previous_mode!=mode && !set_runtime_mode(tx,thread,"project-bot-access:$message",mode,now)? {
-            return denied(409,"Finish the current project work before changing access.")
+        let previous_provider = scalar(tx,"SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+        let cross_provider = previous_provider != "" && previous_provider != provider_inst
+        if cross_provider {
+            let mode_ok = first(host,r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+                WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1 AND p.value->>'instanceId'=?2
+                  AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+                  AND EXISTS (SELECT 1 FROM json_each(coalesce(p.value->'supportedRuntimeModes',
+                      json_array('approval-required','auto-accept-edits','auto','full-access'))) rm WHERE rm.value=?3) LIMIT 1"#,
+                [send.env.clone(),provider_inst.clone(),mode.clone()],"")? == "1"
+            if !mode_ok { return denied(409,"Choose a provider that supports the current access policy.") }
+            if !thread_idle_for_provider_switch(tx,thread)? ||
+               scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")? != "" {
+                return denied(409,"Finish the current project turn and decisions before switching providers.")
+            }
+            binding = first(tx,r#"SELECT coalesce(t.active_provider_thread_id,'') FROM orchestration_v2_projection_threads t
+                WHERE t.thread_id=?1 AND t.project_id=?2 AND t.runtime_mode=?3 AND t.interaction_mode='default'
+                  AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+                  AND t.payload_json->>'worktreePath' IS NULL AND t.provider_instance_id=?4
+                  AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+                    AND r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL
+                    AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))"#,
+                [thread.clone(),send.project.clone(),previous_mode.clone(),previous_provider.clone(),bot.clone()],"")?
+            if binding == "" { return denied(409,"The project model, checkout or conversation state changed.") }
+            if !bind_window(host,source,send.raw,window_device(send.device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
+            let switch_cid = "project-bot-provider:$message"
+            let switch_cmd = std.json.decode<std.json.Value>(first(tx,
+                r#"SELECT json_object('type','thread.model-selection.set','commandId',?1,'threadId',?2,'modelSelection',json(?3))"#,
+                [switch_cid.clone(),thread.clone(),model.clone()],"")?)?
+            let sw_data = first(tx,r#"SELECT json_set(payload_json,'$.providerInstanceId',?2,
+                '$.modelSelection',json(?3),'$.updatedAt',?4)
+                FROM orchestration_v2_projection_threads WHERE thread_id=?1"#,
+                [thread.clone(),provider_inst.clone(),model.clone(),now.clone()],"")?
+            let seq = emit_thread(tx,switch_cmd,"thread.provider-switched",sw_data,provider_inst,"",now)?
+            let dseq = detach_old_provider_session(tx, ProviderSessionDetach { thread: thread.clone(), old_inst: previous_provider.clone(), cid: switch_cid.clone(), now: now.clone() })?
+            if dseq > seq { seq = dseq }
+            let receipt = Receipt { command: switch_cid, kind: "thread", target: thread.clone(),
+                command_type: "thread.model-selection.set", accepted: now.clone(), sequence: seq, status: "accepted", error: .None }
+            if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+            if previous_mode!=mode && !set_runtime_mode(tx,thread,"project-bot-access:$message",mode,now)? {
+                return denied(409,"Finish the current project work before changing access.")
+            }
+        } else {
+            binding = first(tx,r#"SELECT t.active_provider_thread_id FROM orchestration_v2_projection_threads t
+                WHERE t.thread_id=?1 AND t.project_id=?2 AND t.runtime_mode=?3 AND t.interaction_mode='default'
+                  AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+                  AND t.payload_json->>'worktreePath' IS NULL AND t.provider_instance_id=?4->>'instanceId'
+                  AND EXISTS (SELECT 1 FROM tot_project_chat b WHERE b.thread_id=t.thread_id AND b.bot_id=?5)
+                  AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+                    AND ((r.status='failed' AND r.payload_json->>'contextHandoffId' IS NULL)
+                      OR (r.status='interrupted' AND r.payload_json->>'checkpointId' IS NULL))
+                      AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))"#,
+                [thread.clone(),send.project.clone(),previous_mode.clone(),model.clone(),bot.clone()],"")?
+            if binding == "" { return denied(409,"The project model, checkout or conversation state changed.") }
+            active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
+                AND status IN ('starting','running','waiting','preparing') LIMIT 1"#,thread,"")?
+            if active == "" && scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")? != "" {
+                // Project delivery follows queue order even after an interrupt.
+                // Only append behind a hold owned by this local project conversation.
+                active = first(tx,r#"SELECT r.run_id FROM orchestration_v2_projection_runs r
+                    JOIN tot_project_chat b USING(thread_id,run_id)
+                    JOIN tot_codex_queue q USING(thread_id,run_id,message_id)
+                    WHERE r.thread_id=?1 AND r.provider_thread_id=?2 AND r.status='queued'
+                      AND b.bot_id=?3 AND b.environment_id=?4 AND b.message_id=r.payload_json->>'userMessageId'
+                      AND r.payload_json->>'queueHeld'=1 AND q.runtime_mode=?5 AND q.interaction_mode='default'
+                      AND r.ordinal=(SELECT min(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status='queued')"#,
+                    [thread.clone(),binding.clone(),bot.clone(),send.env.clone(),mode.clone()],"")?
+                if active == "" { return denied(409,"The project queue needs attention.") }
+                parked = true
+            }
+            if !bind_window(host,source,send.raw,window_device(send.device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
+            if previous_mode!=mode && !set_runtime_mode(tx,thread,"project-bot-access:$message",mode,now)? {
+                return denied(409,"Finish the current project work before changing access.")
+            }
         }
     }
     run_sql(tx,r#"INSERT INTO tot_project_grants(thread_id,message_id,mode,session_id,epoch)

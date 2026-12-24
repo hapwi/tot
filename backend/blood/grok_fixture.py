@@ -1001,9 +1001,9 @@ def main():
             assert (cancel_ev.get("meta") or {}).get("cancelTrigger") == "ctrl_c", cancel_ev
             wait_for(lambda: ((http_req(origin, "/api/state?native=1&messages=1")[1] or {}).get("coordinator") or {}).get("session", {}).get("state") == "idle", desc="idle after interrupt")
 
-            # 9. Cross-provider switch on active Grok conversation refused with 409
+            # 9. Cross-provider handoff on idle Grok conversation succeeds (200)
             st, xsw, _ = http_req(origin, "/api/chat/selection", "POST", {"providerId": "codex", "modelId": "gpt-5.4", "runtimeMode": "approval-required"})
-            assert st == 409, (st, xsw)
+            assert st == 200 and xsw["providerId"] == "codex", (st, xsw)
 
             # 10. Register Git project, switch Grok main chat to "auto" (detaches shared session while
             #     preserving grok-sess-1), and delegate isolated editable Grok worker via loopback HTTP MCP!

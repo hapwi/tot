@@ -335,14 +335,24 @@ fn host_provider_driver(host: Tx, instance_id: str) -> str needs { SQLite } fail
 
 // Resolve the driver kind for an existing execution thread (from provider threads, runs, or default_provider).
 fn execution_thread_driver(tx: Tx, thread_id: str, instance_id: str) -> str needs { SQLite } fails { DbError } {
-    let from_pt = first(tx, r#"SELECT p.driver FROM orchestration_v2_projection_threads t
-        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=t.thread_id
-          AND p.provider_thread_id=t.active_provider_thread_id
-        WHERE t.thread_id=?1 LIMIT 1"#, [thread_id.clone()], "")?
-    if from_pt != "" { return from_pt }
-    let from_any = first(tx, r#"SELECT driver FROM orchestration_v2_projection_provider_threads
-        WHERE thread_id=?1 AND owner_node_id IS NULL ORDER BY updated_at DESC LIMIT 1"#, [thread_id.clone()], "")?
-    if from_any != "" { return from_any }
+    if instance_id != "" {
+        let exact = first(tx, r#"SELECT driver FROM orchestration_v2_projection_provider_threads
+            WHERE thread_id=?1 AND provider_instance_id=?2 AND owner_node_id IS NULL
+            ORDER BY updated_at DESC LIMIT 1"#, [thread_id.clone(), instance_id.clone()], "")?
+        if exact != "" { return exact }
+        let global_exact = first(tx, r#"SELECT driver FROM orchestration_v2_projection_provider_threads
+            WHERE provider_instance_id=?1 ORDER BY updated_at DESC LIMIT 1"#, [instance_id.clone()], "")?
+        if global_exact != "" { return global_exact }
+    } else {
+        let from_pt = first(tx, r#"SELECT p.driver FROM orchestration_v2_projection_threads t
+            JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=t.thread_id
+              AND p.provider_thread_id=t.active_provider_thread_id
+            WHERE t.thread_id=?1 LIMIT 1"#, [thread_id.clone()], "")?
+        if from_pt != "" { return from_pt }
+        let from_any = first(tx, r#"SELECT driver FROM orchestration_v2_projection_provider_threads
+            WHERE thread_id=?1 AND owner_node_id IS NULL ORDER BY updated_at DESC LIMIT 1"#, [thread_id.clone()], "")?
+        if from_any != "" { return from_any }
+    }
     if instance_id == "claudeAgent" { return "claudeAgent" }
     if instance_id == "opencode" { return "opencode" }
     if instance_id == "cursor" { return "cursor" }

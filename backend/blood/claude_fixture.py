@@ -922,8 +922,16 @@ def run_checks(binary: Path):
                 desc="Claude project chat completion",
             )
 
-            # Verify cross-provider switch on active Claude main chat to Codex is refused with 409
-            expect_err("/api/chat/selection", 409, {"providerId": "codex", "modelId": "gpt-5.4"})
+            # Verify cross-provider handoff on idle Claude main chat to Codex succeeds (200) and switches back cleanly
+            _, _, xsw_codex = call("/api/chat/selection", {"providerId": "codex", "modelId": "gpt-5.4"})
+            assert xsw_codex["providerId"] == "codex"
+            _, _, xsw_back = call("/api/chat/selection", {
+                "providerId": "claudeAgent",
+                "modelId": "claude-opus-4-6",
+                "options": {"effort": "high", "contextWindow": "1m", "fastMode": True},
+                "runtimeMode": "auto-accept-edits",
+            })
+            assert xsw_back["providerId"] == "claudeAgent"
 
             # Verify /api/usage/limits stays Codex-only
             _, _, limits = call("/api/usage/limits")

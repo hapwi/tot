@@ -66,36 +66,77 @@ fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: s
         if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
     }
     let active = attr(snapshot,"activeProviderThreadId")
+    let handoff: Option<HandoffPrep> = .None
     let binding = if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")? == "" {
         bind_first_turn(tx,cmd,adapter,active,now)?
     } else {
         if !provider_driver_supported(adapter.driver) { fail DbError { code: 19 } }
-        let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
-        // Only an explicit new chat message may follow a stopped chat turn.
-        // Worker resume and queued promotion have separate authorization paths.
-        let status = "completed"
-        if thread.starts_with("tot-chat:") && key == "tot-chat:$message" {
-            if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
-                WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
-                  AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
-                status = "interrupted"
+        let active_inst = if active != "" {
+            first(tx,"SELECT coalesce(provider_instance_id,'') FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=? AND thread_id=?",[active.clone(),thread.clone()],"")?
+        } else { "" }
+        let active_native = if active != "" {
+            first(tx,"SELECT coalesce(payload_json->>'$.nativeThreadRef.nativeId','') FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=? AND thread_id=?",[active.clone(),thread.clone()],"")?
+        } else { "" }
+        let uncertain_handoff = active != "" && active_native != "" && first(tx,
+            r#"SELECT 1 FROM orchestration_v2_projection_context_handoffs
+               WHERE thread_id=?1 AND to_provider_thread_id=?2
+                 AND payload_json->>'$.delivery.nativeThreadId'=?3
+                 AND payload_json->>'$.delivery.status'='pending' LIMIT 1"#,
+            [thread.clone(),active.clone(),active_native.clone()],"")? == "1"
+        let is_handoff = (thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:")) &&
+            (active == "" || active_inst != adapter.instance || active_native == "" || uncertain_handoff)
+        if is_handoff {
+            let prior_status = scalar(tx,r#"SELECT status FROM orchestration_v2_projection_runs
+                WHERE thread_id=?1 AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
+                ORDER BY ordinal DESC LIMIT 1"#,thread,"")?
+            if prior_status != "completed" && prior_status != "failed" && prior_status != "interrupted" {
+                fail DbError { code: 19 }
             }
-        } else if thread.starts_with("tot-project-bot:") && key == "act-as:$message" {
-            if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
-                JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id)
-                WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
-                  AND i.type='run_interrupt_request' AND i.node_id=r.payload_json->>'rootNodeId'
-                  AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
-                status = "interrupted"
+            if prior_status == "interrupted" && first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs
+                WHERE thread_id=?1 AND status='interrupted' AND payload_json->>'checkpointId' IS NOT NULL
+                ORDER BY ordinal DESC LIMIT 1"#, [thread.clone()], "")? != "1" {
+                fail DbError { code: 19 }
             }
+            let next_ord_str = scalar(tx,"SELECT coalesce(max(ordinal),0)+1 FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"1")?
+            let next_ord = std.text.parse_i64(next_ord_str) ?? 1i64
+            let next_run = "run:thread:${provider_component(thread)}:ordinal:$next_ord"
+            let prep = prepare_provider_handoff(tx,thread,next_run,next_ord,adapter,cwd,now)?
+            let _ = emit_thread(tx,cmd,"provider-thread.updated",prep.provider_thread_json,adapter.instance,adapter.driver,now)?
+            if prep.handoff_id != "" {
+                let _ = emit_thread(tx,cmd,"context-transfer.created",prep.transfer_json,adapter.instance,"",now)?
+                let _ = emit_thread(tx,cmd,"context-handoff.updated",prep.handoff_json,adapter.instance,"",now)?
+            }
+            let bound = prep.binding.clone()
+            handoff = .Some(prep)
+            bound
+        } else {
+            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
+            // Only an explicit new chat message may follow a stopped chat turn.
+            // Worker resume and queued promotion have separate authorization paths.
+            let status = "completed"
+            if thread.starts_with("tot-chat:") && key == "tot-chat:$message" {
+                if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
+                    WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
+                      AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                    status = "interrupted"
+                }
+            } else if thread.starts_with("tot-project-bot:") && key == "act-as:$message" {
+                if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
+                    JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id)
+                    WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
+                      AND i.type='run_interrupt_request' AND i.node_id=r.payload_json->>'rootNodeId'
+                      AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                    status = "interrupted"
+                }
+            }
+            let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,status,"")?
+            if next == "" { fail DbError { code: 19 } }
+            let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
+            active.clone()
         }
-        let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,status,"")?
-        if next == "" { fail DbError { code: 19 } }
-        let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
-        active.clone()
     }
     let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
-    let sequence = append_message(tx,cmd,adapter.instance,binding,false,scope,cwd,now)?
+    let sequence = append_message_with_handoff(tx,cmd,adapter.instance,binding,false,scope,cwd,now,handoff)?
     if provider_driver_supported(adapter.driver) {
         register_codex_start(tx,key,thread)?
     }
@@ -171,6 +212,11 @@ fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: 
 
 fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str) -> i64
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    finish_start_with_handoff(tx,cmd,body,provider,binding,run,now,.None)?
+}
+
+fn finish_start_with_handoff(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str, handoff: Option<HandoffPrep>) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let key = attr(cmd,"commandId")
     let thread = attr(cmd,"threadId")
     let item = "turn-item:message:${provider_component(attr(cmd,"messageId"))}"
@@ -184,6 +230,12 @@ fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: 
           ON i.thread_id=r.thread_id
         WHERE r.thread_id=?1 AND r.run_id=?3 GROUP BY r.ordinal RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
     if position == "" { fail DbError { code: 19 } }
+    if handoff is .Some(prep) {
+        if prep.handoff_id != "" {
+            let user_ord = std.text.parse_i64(position) ?? 1000001i64
+            let _ = emit_handoff_turn_item(tx,cmd,prep,run,user_ord,provider,now)?
+        }
+    }
     let turn = first(tx,r#"SELECT json_set(json_remove(?1,'$.role','$.streaming','$.createdAt'),
         '$.id',?2,'$.messageId',?1->>'id','$.providerThreadId',?3,'$.providerTurnId',NULL,'$.nativeItemRef',NULL,
         '$.parentItemId',NULL,'$.ordinal',CAST(?4 AS INTEGER),'$.status','completed','$.title',NULL,

@@ -108,6 +108,12 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
         b.add(.Post, "/api/providers/update", 120u32)?
         b.add(.Get, "/api/providers/antigravity", 121u32)?
         b.add(.Post, "/api/providers/antigravity", 122u32)?
+        b.add(.Post, "/api/chat/prepare", 123u32)?
+        b.add(.Post, "/api/chat/request-acknowledgement", 124u32)?
+        b.add(.Post, "/api/chat/activate", 125u32)?
+        b.add(.Post, "/api/chat/cancel", 126u32)?
+        b.add(.Post, "/api/chat/pause", 127u32)?
+        b.add(.Post, "/api/chat/resume", 128u32)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -128,6 +134,13 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                 if req.header("Origin") is .Some(origin) && origin!=endpoint { return http.Response.status(403) }
                 let paired = remote && browser_session(Tx { db },req,endpoint,instance,now)?!=""
                 return http.Response.json(200,Access { requires_pairing: remote,paired }).with_header("Cache-Control","private, no-store")
+            }
+            if req.route_id()>=123 && req.route_id()<=128 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    chat_handoff_http(host,execution,req)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
             if req.route_id()>=114 && req.route_id()<=122 {
                 let result = providers_http(db,execution,req,endpoint,instance,now,fallbacks,home,hostname)?
@@ -495,14 +508,7 @@ pub fn main() -> u8 {
                     }
                 }
                 if environment!="" {
-                    recover_local_starts(execution)?
-                    transaction(db,true,|mut host: Tx| -> () {
-                        transaction(execution,false,|mut tx: Tx| -> () {
-                            sync_run_usage(host,tx,"")?
-                        })?
-                    })?
-                    let root = scalar(Tx { db: execution },"SELECT thread_id FROM tot_chat_origin WHERE environment_id=?",environment,"")?
-                    if root != "" { sync_main_turn(execution,root)? }
+                    startup_reconcile(db,execution,environment)?
                 }
                 let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
                 defer { std.sys.Net.close(move listener) ?? () }
