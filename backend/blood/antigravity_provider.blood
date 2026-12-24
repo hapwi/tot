@@ -1,0 +1,1212 @@
+namespace tot
+
+// Native Blood Antigravity provider probing, settings validation, profile &
+// environment isolation (`GEMINI_HOME`, `settings.json`, ambient credential
+// stripping, keyring isolation), CLI vs legacy harness detection, launch-flag
+// sanitization, per-model `thought_level` discovery, token accounting, and
+// `/api/providers/antigravity` setup endpoints over Antigravity's ACP stdio protocol.
+// Mirrors backend/apps/server/src/provider/{AntigravityDriver,AntigravityProvider,
+// AntigravityInstallation,antigravityAuthSupport}.ts (MIT, backend/LICENSE)
+// without Node or legacy backend fallback.
+
+const ANTIGRAVITY_DEFAULT_MODEL_SLUG: str = "antigravity-default"
+const ANTIGRAVITY_AUTH_STDOUT_PREFIX: str = "Open the following link to authenticate the ACP server: "
+const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE: str = "Sign in to Antigravity in Settings before you continue."
+const ANTIGRAVITY_SIGN_IN_PROMPT_MESSAGE: str = "Sign in with Google to use Antigravity."
+const ANTIGRAVITY_NO_BROWSER_PREFIX: str = "No browser is available here"
+const ANTIGRAVITY_MAX_MODEL_SAMPLES: u64 = 24
+
+fn antigravity_valid_auth_method(method: str) -> bool {
+    method == "oauth-personal" || method == "oauth-business" ||
+    method == "gemini-api-key" || method == "agent-platform"
+}
+
+fn antigravity_effective_auth_method(raw: str) -> str {
+    let trimmed = raw.trim()
+    if antigravity_valid_auth_method(trimmed) { trimmed } else { "oauth-personal" }
+}
+
+fn antigravity_auth_uses_browser(auth_method: str) -> bool {
+    auth_method == "oauth-personal" || auth_method == "oauth-business"
+}
+
+fn antigravity_auth_label(auth_method: str) -> str {
+    match auth_method {
+        "oauth-personal" => "Google account",
+        "oauth-business" => "Gemini Enterprise",
+        "gemini-api-key" => "Gemini API key",
+        "agent-platform" => "Agent Platform",
+        _ => "Google account"
+    }
+}
+
+struct AntigravityAuthConfig {
+    auth_method: str,
+    api_key: str,
+    gcp_project: str,
+    gcp_location: str
+}
+
+// Mirror antigravityAuthSupport.ts:antigravityAuthConfigIssue.
+fn antigravity_auth_config_issue(auth: AntigravityAuthConfig) -> str {
+    let method = antigravity_effective_auth_method(auth.auth_method)
+    if method == "oauth-personal" { return "" }
+    if method == "oauth-business" {
+        if auth.gcp_project.trim() != "" && auth.gcp_location.trim() != "" { return "" }
+        return "Gemini Enterprise needs a GCP project and location in the Antigravity provider settings."
+    }
+    if method == "gemini-api-key" {
+        if auth.api_key.trim() != "" { return "" }
+        return "Enter a Gemini API key in the Antigravity provider settings."
+    }
+    if method == "agent-platform" {
+        if auth.api_key.trim() != "" || (auth.gcp_project.trim() != "" && auth.gcp_location.trim() != "") { return "" }
+        return "Agent Platform needs an API key, or a GCP project and location, in the Antigravity provider settings."
+    }
+    ""
+}
+
+// Parse semver (X.Y.Z) from Antigravity version strings such as:
+// "1.5.22", "v1.5.22", "agy 1.5.22", "agy_acp_server_1.1.1".
+fn parse_antigravity_semver(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        if bytes[i] >= 48 && bytes[i] <= 57 {
+            let start = i
+            let dots: u64 = 0
+            let digits_in_seg: u64 = 0
+            let valid = true
+            let j = i
+            while j < n {
+                let b = bytes[j]
+                if b >= 48 && b <= 57 {
+                    digits_in_seg += 1
+                    j += 1
+                } else if b == 46 {
+                    if digits_in_seg == 0 || dots >= 2 { valid = false; break }
+                    dots += 1
+                    digits_in_seg = 0
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if valid && dots == 2 && digits_in_seg > 0 {
+                return raw[start..j].clone()
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+// Compare Antigravity semver prefix against a minimum (e.g. "1.5.0").
+fn antigravity_version_gte(raw_version: str, min_version: str) -> bool {
+    let semver = parse_antigravity_semver(raw_version)
+    if semver == "" { return false }
+    cursor_version_gte(semver, min_version)
+}
+
+// Mirror AntigravityAdapterV2.ts:steersWithPrompt.
+// Antigravity CLI >= 1.5.0 on protocolVersion 1 accepts concurrent session/prompt steering.
+fn antigravity_steers_with_prompt(protocol_version: i64, agent_version: str) -> bool {
+    protocol_version == 1 && antigravity_version_gte(agent_version, "1.5.0")
+}
+
+// Mirror AntigravityInstallation.ts:isAntigravityCli.
+fn is_antigravity_cli_name(path: str) -> bool {
+    let base = path.clone()
+    let bytes = std.bytes.of_str(path)
+    let last_slash: Option<u64> = .None
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 47 || bytes[i] == 92 { last_slash = .Some(i) }
+        i += 1
+    }
+    if last_slash is .Some(pos) && pos + 1 < path.len() {
+        base = path[pos + 1..path.len()].clone()
+    }
+    let lower = std.text.lower(base)
+    lower == "agy" || lower == "antigravity" ||
+    lower == "agy.exe" || lower == "antigravity.exe" ||
+    lower == "agy.cmd" || lower == "antigravity.cmd" ||
+    lower == "agy.bat" || lower == "antigravity.bat"
+}
+
+struct AntigravityResolvedExec {
+    executable_path: str,
+    harness_path: str
+}
+
+// Mirror AntigravityInstallation.ts:fromExternal.
+// Returns .Some(exec) when binary is either the `agy`/`antigravity` CLI (harness_path == "")
+// or a legacy `agy_acp_server*` executable with an adjacent executable `localharness_external`.
+fn resolve_antigravity_executable(binary_path: str) -> Option<AntigravityResolvedExec>
+    needs { std.sys.Fs } {
+    if executable_file(binary_path) == "" { return .None }
+    let real_path = (try std.sys.Fs.resolve(binary_path)).ok() ?? binary_path.clone()
+    if is_antigravity_cli_name(binary_path) || is_antigravity_cli_name(real_path) {
+        return .Some(AntigravityResolvedExec {
+            executable_path: binary_path.clone(),
+            harness_path: ""
+        })
+    }
+    let .Ok(parent) = try std.path.parent(real_path) else { return .None }
+    let harness = executable_file("$parent/localharness_external")
+    if harness == "" { return .None }
+    .Some(AntigravityResolvedExec {
+        executable_path: real_path,
+        harness_path: harness
+    })
+}
+
+// Security- and protocol-sensitive CLI flags that user launchArgs must not inject.
+fn antigravity_forbidden_launch_flag(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--gemini-dir" || lower.starts_with("--gemini-dir=") ||
+    lower == "--app-data-dir" || lower.starts_with("--app-data-dir=") ||
+    lower == "--login" ||
+    lower == "--uid" || lower.starts_with("--uid=") ||
+    lower == "--yolo" || lower == "-y" ||
+    lower == "--approval-mode" || lower.starts_with("--approval-mode=") ||
+    lower == "--permission-mode" || lower.starts_with("--permission-mode=") ||
+    lower == "--model" || lower.starts_with("--model=") ||
+    lower == "--api-key" || lower.starts_with("--api-key=") ||
+    lower == "--resume" || lower.starts_with("--resume=") ||
+    lower == "--continue" ||
+    lower == "--session-id" || lower.starts_with("--session-id=") ||
+    lower == "--mcp-config" || lower.starts_with("--mcp-config=") ||
+    lower == "--cwd" || lower.starts_with("--cwd=")
+}
+
+fn antigravity_flag_takes_value(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--gemini-dir" || lower == "--app-data-dir" || lower == "--uid" ||
+    lower == "--approval-mode" || lower == "--permission-mode" || lower == "--model" ||
+    lower == "--api-key" || lower == "--resume" || lower == "--session-id" ||
+    lower == "--mcp-config" || lower == "--cwd"
+}
+
+fn antigravity_sanitize_launch_args(launch_args: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let raw = tokenize_cli_args(launch_args)
+    let skip_next = false
+    for tok in raw {
+        if skip_next { skip_next = false; continue }
+        if antigravity_forbidden_launch_flag(tok) {
+            if !tok.contains("=") && antigravity_flag_takes_value(tok) { skip_next = true }
+            continue
+        }
+        out.push(tok.clone())
+    }
+    out
+}
+
+// Ambient keys stripped before constructing isolated Antigravity child env.
+// Mirrors antigravityAuthSupport.ts:removedEnvironmentKeys.
+fn antigravity_is_stripped_env_key(key: str) -> bool {
+    let u = std.text.upper(key)
+    u == "GEMINI_API_KEY" || u == "GOOGLE_API_KEY" || u == "GOOGLE_APPLICATION_CREDENTIALS" ||
+    u == "GOOGLE_CLOUD_PROJECT" || u == "GOOGLE_CLOUD_LOCATION" || u == "GOOGLE_CLOUD_QUOTA_PROJECT" ||
+    u == "GOOGLE_GENAI_USE_VERTEXAI" || u == "GCLOUD_PROJECT" || u == "CLOUDSDK_CORE_PROJECT" ||
+    u == "AGY_ACP_CCPA_PROJECT" || u == "AGY_ACP_ENABLE_OAUTH" || u == "GEMINI_HOME" ||
+    u == "AGY_ACP_FORCE_FILE_STORAGE" || u == "AGY_CLI_DISABLE_AUTO_UPDATE" ||
+    u == "ANTIGRAVITY_HARNESS_PATH" || u == "BROWSER" || u == "PYTHONUNBUFFERED" ||
+    u == "ELECTRON_RUN_AS_NODE" || u == "CHROME_CRASHPAD_PIPE_NAME" ||
+    u == "DISPLAY" || u == "WAYLAND_DISPLAY"
+}
+
+// Deterministic per-instance profile directory (matching resolveAntigravityInstanceDirectories).
+fn antigravity_profile_dir(instance_id: str, home_path: str, host_home: str) -> str needs { std.sys.Fs } {
+    if home_path.trim() != "" {
+        return expand_home_path(home_path, host_home)
+    }
+    let key = digest(instance_id)
+    let base = (try std.sys.Fs.resolve("tot-dev.execution")).ok() ?? "."
+    "$base/providers/antigravity/$key"
+}
+
+// Serialize Antigravity profile settings.json (never holds credentials).
+fn antigravity_profile_settings_json(auth_method: str, gcp_project: str, gcp_location: str) -> str {
+    let method = antigravity_effective_auth_method(auth_method)
+    let root = std.json.object()
+    let auth_obj = std.json.object()
+    auth_obj.push("type", .Str(method))
+    root.push("auth", std.json.ObjectBuilder.finish(move auth_obj))
+    let proj = gcp_project.trim()
+    let loc = gcp_location.trim()
+    if proj != "" || loc != "" {
+        let gcp = std.json.object()
+        if proj != "" { gcp.push("project", .Str(proj)) }
+        if loc != "" { gcp.push("location", .Str(loc)) }
+        root.push("gcp", std.json.ObjectBuilder.finish(move gcp))
+    }
+    "${std.json.encode(std.json.ObjectBuilder.finish(move root))}\n"
+}
+
+// Prepare private 0700 profile & settings.json without leaking credentials.
+fn prepare_antigravity_profile_dir(profile_dir: str, auth: AntigravityAuthConfig)
+    needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    if (try std.path.parent(profile_dir)) is .Ok(parent) && parent != "" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let acp_dir = "$profile_dir/antigravity-acp"
+    private_dir(profile_dir)?
+    private_dir(acp_dir)?
+    let settings_content = antigravity_profile_settings_json(auth.auth_method, auth.gcp_project, auth.gcp_location)
+    let staged = std.sys.AtomicFile.create("$acp_dir/settings.json", 384u32)?
+    let err: Option<std.sys.IoError> = try {
+        std.sys.AtomicFile.write_all(staged, std.bytes.of_str(settings_content).view_of())?
+        .None
+    } catch { e => .Some(e) }
+    match err {
+        .Some(e) => { std.sys.AtomicFile.abort(move staged); fail e },
+        .None => std.sys.AtomicFile.commit(move staged)?,
+    }
+}
+
+struct AntigravityEnvOptions {
+    instance_id: str,
+    profile_dir: str,
+    harness_path: str,
+    auth_method: str,
+    api_key: str,
+    env_json: str,
+    isolate_keyring: bool
+}
+
+// Build isolated child environment for Antigravity ACP.
+// Strips ambient Google/Gemini/Antigravity vars and browser display vars, injects
+// GEMINI_HOME, AGY_ACP_FORCE_FILE_STORAGE, optional credential from settings,
+// optional SSH_CONNECTION keyring isolation, and optional ANTIGRAVITY_HARNESS_PATH.
+fn antigravity_build_env(opts: AntigravityEnvOptions, base_vars: [(str, str)]) -> Vec<str>
+    fails { std.json.Bad } {
+    let method = antigravity_effective_auth_method(opts.auth_method)
+    let use_cli = opts.harness_path == ""
+    let extra_keys: Vec<str> = Vec.new()
+    let extra_vals: Vec<str> = Vec.new()
+    if opts.env_json != "" && opts.env_json != "[]" && opts.env_json != "null" {
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(opts.env_json))?
+        let root = doc.root()
+        if root.is_array() {
+            let it = root.elems()
+            while it.next(root) is .Some(item) {
+                if !item.is_object() { continue }
+                let name = field(item, "name")
+                let redacted = if item.get("valueRedacted") is .Some(v) { v.to_value().as_bool() == .Some(true) } else { false }
+                if redacted || !valid_env_var_name(name) { continue }
+                let val = field(item, "value")
+                if val.contains("\0") { continue }
+                if antigravity_is_stripped_env_key(name) { continue }
+                extra_keys.push(name)
+                extra_vals.push(val)
+            }
+        }
+    }
+    let entries: Vec<str> = Vec.new()
+    let existing_ssh = ""
+    for pair in base_vars {
+        let k = pair.0
+        let v = pair.1
+        if antigravity_is_stripped_env_key(k) { continue }
+        if k == "SSH_CONNECTION" { existing_ssh = v.clone() }
+        let overridden = for ek in extra_keys {
+            if ek == k { break true }
+        } else { false }
+        if !overridden {
+            entries.push("$k=$v")
+        }
+    }
+    let idx: u64 = 0
+    while idx < extra_keys.len() {
+        let ek = extra_keys[idx]
+        if ek == "SSH_CONNECTION" { existing_ssh = extra_vals[idx].clone() }
+        entries.push("$ek=${extra_vals[idx]}")
+        idx += 1
+    }
+    if method == "gemini-api-key" && opts.api_key.trim() != "" {
+        entries.push("GEMINI_API_KEY=${opts.api_key.trim()}")
+    } else if method == "agent-platform" && opts.api_key.trim() != "" {
+        entries.push("GOOGLE_API_KEY=${opts.api_key.trim()}")
+    }
+    if use_cli && method == "oauth-personal" && opts.isolate_keyring && existing_ssh == "" {
+        entries.push("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0")
+    }
+    entries.push("GEMINI_HOME=${opts.profile_dir}")
+    entries.push("AGY_ACP_FORCE_FILE_STORAGE=1")
+    if use_cli {
+        entries.push("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+    } else {
+        entries.push("ANTIGRAVITY_HARNESS_PATH=${opts.harness_path}")
+    }
+    entries.push("BROWSER=/bin/false")
+    entries.push("PYTHONUNBUFFERED=1")
+    entries
+}
+
+fn antigravity_should_isolate_keyring(instance_id: str, auth_method: str, profile_dir: str) -> bool
+    needs { std.sys.Fs } {
+    if antigravity_effective_auth_method(auth_method) != "oauth-personal" { return false }
+    if instance_id != "antigravity" { return true }
+    std.sys.Fs.exists("$profile_dir/antigravity-acp/antigravity-oauth-token") ?? false
+}
+
+fn antigravity_spawn_command(
+    exec_info: AntigravityResolvedExec,
+    profile_dir: str,
+    cwd: str,
+    launch_args: str,
+    env_entries: Vec<str>
+) -> std.sys.Command {
+    let cmd = std.sys.command(exec_info.executable_path)
+    if exec_info.harness_path == "" {
+        std.sys.arg(mut cmd, "acp")
+        std.sys.arg(mut cmd, "--gemini-dir")
+        std.sys.arg(mut cmd, profile_dir)
+        std.sys.arg(mut cmd, "--app-data-dir")
+        std.sys.arg(mut cmd, "antigravity-acp")
+    } else {
+        std.sys.arg(mut cmd, "--uid=")
+    }
+    for tok in antigravity_sanitize_launch_args(launch_args) {
+        std.sys.arg(mut cmd, tok)
+    }
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env_entries.clone())
+    cmd
+}
+
+// Read one JSON-RPC line from Antigravity stdout, intercepting the non-JSON
+// sign-in URL stdout line without ever exposing the URL or failing with Bad JSON.
+fn antigravity_read_frame(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> std.json.Value
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail CodexError { reason: "timeout" } }
+        let remaining = deadline - now
+        if wire.offset == wire.input.len() {
+            wire.input.clear()
+            wire.offset = 0
+            let wait = if wire.poll && remaining > 150_000_000 { 150_000_000u64 } else { remaining }
+            let n = try {
+                child.read_stdout_within(mut wire.input, wait)?
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => {
+                    if wire.poll { return std.json.Value.Null }
+                    fail CodexError { reason: "timeout" }
+                },
+                other => fail other
+            }
+            if n == 0 { fail CodexError { reason: "closed stdout" } }
+        }
+        let start = wire.offset
+        let bytes = wire.input.view_of()
+        let end = start
+        while end < bytes.len && bytes[end] != '\n' { end += 1 }
+        if wire.line.len() + (end - start) > 16777216 { fail CodexError { reason: "frame too large" } }
+        wire.line.push_bytes(bytes[start..end])
+        wire.offset = end
+        if end == bytes.len { continue }
+        wire.offset += 1
+        if wire.line.len() == 0 { continue }
+        let text = wire.line.to_str()?
+        wire.line.clear()
+        let trimmed = text.trim()
+        if trimmed == "" { continue }
+        if trimmed.starts_with(ANTIGRAVITY_AUTH_STDOUT_PREFIX) {
+            fail CodexError { reason: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE.clone() }
+        }
+        let frame = std.json.decode<std.json.Value>(trimmed)?
+        if !frame.is_object() { fail CodexError { reason: "invalid envelope" } }
+        return frame
+    }
+}
+
+// Check whether a JSON-RPC error object indicates unauthenticated Antigravity state.
+// Mirrors antigravityAuthSupport.ts:isAntigravitySignInRequiredError.
+fn antigravity_is_sign_in_error(err_obj: std.json.Value) -> bool {
+    let code = (err_obj.get("code") ?? std.json.Value.Null).as_i64() ?? 0i64
+    let msg = attr(err_obj, "message")
+    if code == -32000 { return true }
+    if code == -32603 && msg.starts_with(ANTIGRAVITY_NO_BROWSER_PREFIX) { return true }
+    let lower = std.text.lower(msg)
+    lower.contains("authentication required") || lower.contains("not authenticated") ||
+    lower.contains("not logged in") || lower.contains("sign in")
+}
+
+// Mirror AntigravityAuth.ts:safeAuthFailure for probe/setup error reporting.
+fn antigravity_safe_auth_failure(err_obj: std.json.Value, auth_method: str) -> str {
+    let code = (err_obj.get("code") ?? std.json.Value.Null).as_i64() ?? 0i64
+    let msg = attr(err_obj, "message")
+    if msg.contains("SUBSCRIPTION_REQUIRED") {
+        return "Google requires an eligible Antigravity subscription for this account."
+    }
+    if antigravity_is_sign_in_error(err_obj) {
+        return ANTIGRAVITY_SIGN_IN_PROMPT_MESSAGE.clone()
+    }
+    if !antigravity_auth_uses_browser(auth_method) && code == -32602 {
+        return "Antigravity rejected the configured credentials. Check the provider settings."
+    }
+    if antigravity_auth_uses_browser(auth_method) {
+        ANTIGRAVITY_SIGN_IN_PROMPT_MESSAGE.clone()
+    } else {
+        "Antigravity could not authenticate with the configured credentials."
+    }
+}
+
+// Extract the config option identifier (ACP v1 uses `id`, ACP v2 uses `configId`).
+fn antigravity_config_opt_id(opt: std.json.Value) -> str {
+    let cid = attr(opt, "configId").trim()
+    if cid != "" { return cid }
+    attr(opt, "id").trim()
+}
+
+// Extract the `thought_level` ProviderOptionDescriptor JSON array (0 or 1 element)
+// from a session's `configOptions` array.
+// Mirrors AntigravityProvider.ts:buildAntigravityModelsFromSession + sessionConfig.ts.
+fn antigravity_extract_thought_level_descriptors(tx: Tx, config_options: std.json.Value) -> str
+    needs { SQLite } fails { DbError } {
+    if !config_options.is_array() { return "[]" }
+    for i in 0..config_options.len() {
+        let .Ok(opt) = try config_options.at(i) else { continue }
+        if !opt.is_object() { continue }
+        let opt_type = attr(opt, "type")
+        let cat = attr(opt, "category")
+        let opt_id = antigravity_config_opt_id(opt)
+        if opt_type != "select" || (cat != "thought_level" && opt_id != "thought_level") { continue }
+        if opt_id == "" { continue }
+        let label = attr(opt, "name").trim()
+        if label == "" { label = opt_id.clone() }
+        let cur_val = attr(opt, "currentValue").trim()
+        let .Ok(raw_opts) = try opt.get("options") else { continue }
+        if !raw_opts.is_array() { continue }
+        let seen: Map<str, bool> = Map.new()
+        let choices: Vec<str> = Vec.new()
+        let has_cur = false
+        for oi in 0..raw_opts.len() {
+            let .Ok(entry) = try raw_opts.at(oi) else { continue }
+            if !entry.is_object() { continue }
+            // Support both flat options ({value, name}) and grouped options ({options: [...]})
+            if (try entry.get("options")) is .Ok(sub_opts) && sub_opts.is_array() {
+                for si in 0..sub_opts.len() {
+                    let .Ok(se) = try sub_opts.at(si) else { continue }
+                    if !se.is_object() { continue }
+                    let v = attr(se, "value").trim()
+                    if v == "" || seen.lookup(v).is_some() { continue }
+                    seen.insert(v.clone(), true)
+                    let lbl = attr(se, "name").trim()
+                    if lbl == "" { lbl = v.clone() }
+                    let desc = attr(se, "description").trim()
+                    if v == cur_val { has_cur = true }
+                    let c = if desc != "" {
+                        first(tx, "SELECT json_object('id',?1,'label',?2,'description',?3)", [v, lbl, desc], "")?
+                    } else {
+                        first(tx, "SELECT json_object('id',?1,'label',?2)", [v, lbl], "")?
+                    }
+                    choices.push(c)
+                }
+            } else {
+                let v = attr(entry, "value").trim()
+                if v == "" || seen.lookup(v).is_some() { continue }
+                seen.insert(v.clone(), true)
+                let lbl = attr(entry, "name").trim()
+                if lbl == "" { lbl = v.clone() }
+                let desc = attr(entry, "description").trim()
+                if v == cur_val { has_cur = true }
+                let c = if desc != "" {
+                    first(tx, "SELECT json_object('id',?1,'label',?2,'description',?3)", [v, lbl, desc], "")?
+                } else {
+                    first(tx, "SELECT json_object('id',?1,'label',?2)", [v, lbl], "")?
+                }
+                choices.push(c)
+            }
+        }
+        if choices.len() == 0 { return "[]" }
+        let choices_arr = "[${std.text.join(choices, ",")}]"
+        return if has_cur && cur_val != "" {
+            first(tx, r#"SELECT json_array(json_object(
+                'id', ?1, 'label', ?2, 'type', 'select',
+                'currentValue', ?3, 'options', json(?4)))"#,
+                [opt_id, label, cur_val, choices_arr], "[]")?
+        } else {
+            first(tx, r#"SELECT json_array(json_object(
+                'id', ?1, 'label', ?2, 'type', 'select',
+                'options', json(?3)))"#,
+                [opt_id, label, choices_arr], "[]")?
+        }
+    }
+    "[]"
+}
+
+struct AntigravityParsedModelEntry {
+    slug: str,
+    name: str,
+    is_default: bool,
+    option_descriptors_json: str
+}
+
+// Parse available models and current model's thought_level descriptors from a
+// session/new or session/resume result.
+// Mirrors AntigravityProvider.ts:buildAntigravityModelsFromSession.
+fn antigravity_parse_session_models(tx: Tx, setup_val: std.json.Value) -> (str, str, Vec<AntigravityParsedModelEntry>)
+    needs { SQLite } fails { DbError } {
+    let entries: Vec<AntigravityParsedModelEntry> = Vec.new()
+    if !setup_val.is_object() { return ("", "", entries) }
+    let config_options = setup_val.get("configOptions") ?? std.json.Value.Null
+    let current_descs = antigravity_extract_thought_level_descriptors(tx, config_options)?
+    let model_config_id = ""
+    let current_model = ""
+    let seen: Map<str, bool> = Map.new()
+
+    if config_options.is_array() {
+        for i in 0..config_options.len() {
+            let .Ok(opt) = try config_options.at(i) else { continue }
+            if !opt.is_object() { continue }
+            let oid = antigravity_config_opt_id(opt)
+            let cat = attr(opt, "category")
+            if oid != "model" && cat != "model" { continue }
+            if attr(opt, "type") != "select" { continue }
+            model_config_id = oid
+            current_model = attr(opt, "currentValue").trim()
+            if (try opt.get("options")) is .Ok(raw_opts) && raw_opts.is_array() {
+                for oi in 0..raw_opts.len() {
+                    let .Ok(entry) = try raw_opts.at(oi) else { continue }
+                    if !entry.is_object() { continue }
+                    if (try entry.get("options")) is .Ok(sub_opts) && sub_opts.is_array() {
+                        for si in 0..sub_opts.len() {
+                            let .Ok(se) = try sub_opts.at(si) else { continue }
+                            let v = attr(se, "value").trim()
+                            if v == "" || seen.lookup(v).is_some() { continue }
+                            seen.insert(v.clone(), true)
+                            let n = attr(se, "name").trim()
+                            if n == "" { n = v.clone() }
+                            let is_def = v == current_model
+                            entries.push(AntigravityParsedModelEntry {
+                                slug: v,
+                                name: n,
+                                is_default: is_def,
+                                option_descriptors_json: if is_def { current_descs.clone() } else { "[]" }
+                            })
+                        }
+                    } else {
+                        let v = attr(entry, "value").trim()
+                        if v == "" || seen.lookup(v).is_some() { continue }
+                        seen.insert(v.clone(), true)
+                        let n = attr(entry, "name").trim()
+                        if n == "" { n = v.clone() }
+                        let is_def = v == current_model
+                        entries.push(AntigravityParsedModelEntry {
+                            slug: v,
+                            name: n,
+                            is_default: is_def,
+                            option_descriptors_json: if is_def { current_descs.clone() } else { "[]" }
+                        })
+                    }
+                }
+            }
+            break
+        }
+    }
+
+    // Fallback to `models.availableModels` if no `model` configOption was advertised.
+    if entries.len() == 0 {
+        let models_obj = setup_val.get("models") ?? std.json.Value.Null
+        if models_obj.is_object() {
+            if current_model == "" { current_model = attr(models_obj, "currentModelId").trim() }
+            if (try models_obj.get("availableModels")) is .Ok(avail) && avail.is_array() {
+                for i in 0..avail.len() {
+                    let .Ok(m) = try avail.at(i) else { continue }
+                    if !m.is_object() { continue }
+                    let v = attr(m, "modelId").trim()
+                    if v == "" || seen.lookup(v).is_some() { continue }
+                    seen.insert(v.clone(), true)
+                    let n = attr(m, "name").trim()
+                    if n == "" { n = v.clone() }
+                    let is_def = v == current_model
+                    entries.push(AntigravityParsedModelEntry {
+                        slug: v,
+                        name: n,
+                        is_default: is_def,
+                        option_descriptors_json: if is_def { current_descs.clone() } else { "[]" }
+                    })
+                }
+            }
+        }
+    }
+
+    (model_config_id, current_model, entries)
+}
+
+fn antigravity_encode_models_json(tx: Tx, entries: [AntigravityParsedModelEntry], supports_audio: bool) -> str
+    needs { SQLite } fails { DbError } {
+    let out: Vec<str> = Vec.new()
+    for e in entries {
+        let row = if e.is_default {
+            first(tx, r#"SELECT json_object(
+                'slug', ?1, 'name', ?2, 'isCustom', json('false'), 'isDefault', json('true'),
+                'aliases', json_array(?3),
+                'supportsAudioInput', json(?4),
+                'capabilities', json_object('optionDescriptors', json(?5)))"#,
+                [e.slug.clone(), e.name.clone(), ANTIGRAVITY_DEFAULT_MODEL_SLUG.clone(),
+                 std.json.encode(supports_audio), e.option_descriptors_json.clone()], "")?
+        } else {
+            first(tx, r#"SELECT json_object(
+                'slug', ?1, 'name', ?2, 'isCustom', json('false'), 'isDefault', json('false'),
+                'supportsAudioInput', json(?3),
+                'capabilities', json_object('optionDescriptors', json(?4)))"#,
+                [e.slug.clone(), e.name.clone(), std.json.encode(supports_audio),
+                 e.option_descriptors_json.clone()], "")?
+        }
+        out.push(row)
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+// Synchronous ACP JSON-RPC call helper for Antigravity probes.
+priv fn antigravity_probe_acp_call(
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    method: str,
+    params_json: str,
+    deadline: u64
+) -> Result<std.json.Value, std.json.Value>
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    wire.serial += 1
+    let rid = wire.serial
+    let req = "{\"jsonrpc\":\"2.0\",\"id\":$rid,\"method\":${std.json.encode(method)},\"params\":$params_json}"
+    codex_send(mut child, req, deadline)?
+    loop {
+        let frame = antigravity_read_frame(mut child, mut wire, deadline)?
+        if frame.is_null() { continue }
+        let frame_method = attr(frame, "method")
+        let id_val = frame.get("id") ?? std.json.Value.Null
+        let id_matches = (id_val.as_i64() ?? -1i64) == rid.to_i64() || attr(frame, "id") == "$rid"
+        if frame_method == "" && id_matches {
+            if (try frame.get("error")) is .Ok(err_v) && !err_v.is_null() {
+                return .Err(err_v)
+            }
+            return .Ok(frame.get("result") ?? std.json.Value.Null)
+        }
+        // Answer server-initiated requests during probe cleanly with method-not-found.
+        if frame_method != "" && frame.get_view("id").is_some() {
+            let rpc_id_json = std.json.encode(id_val)
+            codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id_json,\"error\":{\"code\":-32601,\"message\":\"Method not supported during probe\"}}", deadline)?
+        }
+    }
+}
+
+// Clean up any disposable session DB files created during probing.
+priv fn antigravity_cleanup_disposable_session(profile_dir: str, session_id: str) needs { std.sys.Fs } {
+    if session_id == "" || !valid_id(session_id) { return }
+    let base = "$profile_dir/antigravity-acp/conversations/$session_id.db"
+    std.sys.Fs.remove(base) ?? ()
+    std.sys.Fs.remove("$base-wal") ?? ()
+    std.sys.Fs.remove("$base-shm") ?? ()
+}
+
+// Parse Antigravity ACP usage payloads into live context tokenUsage JSON.
+fn parse_antigravity_live_token_usage(usage: std.json.Value, max_tokens: Option<i64>, now_iso: str) -> Option<str> {
+    if !usage.is_object() { return .None }
+    let used_opt = safe_token_count(usage, "used")
+    let inp_opt: Option<i64> = match safe_token_count(usage, "inputTokens") {
+        .Some(v) => .Some(v),
+        .None => safe_token_count(usage, "input_tokens")
+    }
+    let ctx_from_usage: Option<i64> = match safe_token_count(usage, "size") {
+        .Some(v) if v > 0 => .Some(v),
+        _ => match safe_token_count(usage, "contextWindow") {
+            .Some(v) if v > 0 => .Some(v),
+            _ => .None
+        }
+    }
+    let limit: Option<i64> = match ctx_from_usage {
+        .Some(s) => .Some(s),
+        .None => match max_tokens {
+            .Some(m) if m > 0 => .Some(m),
+            _ => .None
+        }
+    }
+    match inp_opt {
+        .Some(inp) => {
+            let out = safe_token_count(usage, "outputTokens") ?? safe_token_count(usage, "output_tokens") ?? 0i64
+            let cached = safe_token_count(usage, "cachedReadTokens") ?? safe_token_count(usage, "cache_read_input_tokens") ?? 0i64
+            let cache_write = safe_token_count(usage, "cacheCreationTokens") ?? safe_token_count(usage, "cachedWriteTokens") ?? 0i64
+            let reasoning = safe_token_count(usage, "reasoningTokens") ?? safe_token_count(usage, "thoughtTokens") ?? 0i64
+            let total_input = if inp >= cached + cache_write { inp } else { cached + cache_write }
+            let clamped_cached = if cached > total_input { total_input } else { cached }
+            let clamped_reasoning = if reasoning > out { out } else { reasoning }
+            let used = match used_opt {
+                .Some(u) => u,
+                .None => safe_token_count(usage, "totalTokens") ?? (total_input + out)
+            }
+            let obj = std.json.object()
+            obj.push("usedTokens", std.json.Value.from_i64(used))
+            match limit {
+                .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+                .None => obj.push("maxTokens", .Null)
+            }
+            obj.push("inputTokens", std.json.Value.from_i64(total_input))
+            obj.push("cachedInputTokens", std.json.Value.from_i64(clamped_cached))
+            obj.push("outputTokens", std.json.Value.from_i64(out))
+            obj.push("reasoningOutputTokens", std.json.Value.from_i64(clamped_reasoning))
+            obj.push("updatedAt", .Str(now_iso.clone()))
+            .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+        },
+        .None => match used_opt {
+            .Some(used) => {
+                let obj = std.json.object()
+                obj.push("usedTokens", std.json.Value.from_i64(used))
+                match limit {
+                    .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+                    .None => obj.push("maxTokens", .Null)
+                }
+                obj.push("updatedAt", .Str(now_iso.clone()))
+                .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+            },
+            .None => .None
+        }
+    }
+}
+
+@derive(Copy)
+struct AntigravityTurnUsageAccum {
+    has_usage: bool,
+    input_tokens: i64,
+    cached_input: i64,
+    cache_creation: i64,
+    output_tokens: i64,
+    reasoning_tokens: i64,
+    has_subagents: bool
+}
+
+fn build_antigravity_turn_token_usage(acc: AntigravityTurnUsageAccum, terminal_status: str) -> str {
+    if !acc.has_usage {
+        return unavailable_codex_turn_token_usage(acc.has_subagents)
+    }
+    let total_input = if acc.input_tokens >= acc.cached_input + acc.cache_creation {
+        acc.input_tokens
+    } else {
+        acc.cached_input + acc.cache_creation
+    }
+    let clamped_cached = if acc.cached_input > total_input { total_input } else { acc.cached_input }
+    let clamped_reasoning = if acc.reasoning_tokens > acc.output_tokens { acc.output_tokens } else { acc.reasoning_tokens }
+    let status_label = if terminal_status == "completed" { "complete" } else { "partial" }
+    let obj = std.json.object()
+    obj.push("usageStatus", .Str(status_label))
+    obj.push("usageScope", .Str("main_agent"))
+    obj.push("inputTokens", std.json.Value.from_i64(total_input))
+    obj.push("cachedInputTokens", std.json.Value.from_i64(clamped_cached))
+    if acc.cache_creation > 0 { obj.push("cacheCreationTokens", std.json.Value.from_i64(acc.cache_creation)) }
+    obj.push("outputTokens", std.json.Value.from_i64(acc.output_tokens))
+    if clamped_reasoning > 0 { obj.push("reasoningTokens", std.json.Value.from_i64(clamped_reasoning)) }
+    obj.push("hasSubagents", .Bool(acc.has_subagents))
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+// Probe an Antigravity provider instance outside any DB write lock:
+//   1. Validate enabled state, auth config, and executable (+ localharness_external for legacy server)
+//   2. Prepare private GEMINI_HOME profile & settings.json
+//   3. Spawn ACP (`agy acp --gemini-dir ... --app-data-dir antigravity-acp` or legacy `--uid=`)
+//   4. Send `initialize` + eager `authenticate`
+//   5. Open disposable `session/new` to read live models and sample per-model `thought_level` options
+//      without sending any user prompt or copying one model's choices onto another
+//   6. Never store or expose API keys, OAuth tokens, emails, or raw stderr.
+fn probe_antigravity_instance(
+    host: Tx,
+    spec: ProviderLaunchSpec,
+    workspace: str,
+    host_home: str,
+    now_iso: str,
+    now_ms: i64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let auth_method = antigravity_effective_auth_method(spec.auth_method)
+    if !spec.enabled {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('false'),'installed',json('false'),
+            'version',NULL,'status','disabled','auth','unknown','authType',?1,'authLabel',NULL,
+            'message','Antigravity is disabled in Tot settings.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),
+            'models',json_array())"#, [auth_method, now_iso.clone(), "$now_ms"], "")?
+    }
+    let auth_cfg = AntigravityAuthConfig {
+        auth_method: auth_method.clone(),
+        api_key: spec.api_key.clone(),
+        gcp_project: spec.gcp_project.clone(),
+        gcp_location: spec.gcp_location.clone()
+    }
+    let config_issue = antigravity_auth_config_issue(auth_cfg)
+    if config_issue != "" {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+            [auth_method, config_issue, now_iso.clone(), "$now_ms"], "")?
+    }
+    if spec.binary == "" {
+        let msg = if spec.configured_binary.trim() == "" {
+            "No local Antigravity executable is configured. Set Binary path in Providers or configure TOT_BLOOD_ANTIGRAVITY."
+        } else {
+            "The custom Antigravity executable is missing or not executable, or it needs a localharness_external sibling. The agy CLI does not."
+        }
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+            [auth_method, msg, now_iso.clone(), "$now_ms"], "")?
+    }
+    let .Some(exec_info) = resolve_antigravity_executable(spec.binary) else {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+            'message','The custom Antigravity executable is missing or not executable, or it needs a localharness_external sibling. The agy CLI does not.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [auth_method, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    let profile_dir = antigravity_profile_dir(spec.instance_id, spec.home_path, host_home)
+    let prep_opt: Option<()> = try prepare_antigravity_profile_dir(profile_dir, auth_cfg)
+    if prep_opt.is_none() {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+            'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+            'message','The Antigravity profile directory could not be prepared.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [auth_method, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    let isolate_keyring = antigravity_should_isolate_keyring(spec.instance_id, auth_method, profile_dir)
+    let base_vars = std.sys.Env.vars()
+    let env_opts = AntigravityEnvOptions {
+        instance_id: spec.instance_id.clone(),
+        profile_dir: profile_dir.clone(),
+        harness_path: exec_info.harness_path.clone(),
+        auth_method: auth_method.clone(),
+        api_key: spec.api_key.clone(),
+        env_json: spec.env_json.clone(),
+        isolate_keyring
+    }
+    let .Ok(env_entries) = try antigravity_build_env(env_opts, base_vars.view_of()) else {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+            'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+            'message','Invalid Antigravity provider environment configuration.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [auth_method, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    let cmd = antigravity_spawn_command(exec_info, profile_dir, workspace, spec.launch_args, env_entries)
+    let .Ok(child) = try codex_spawn(cmd) else {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+            'message','Could not start Antigravity. Check Binary path in Providers settings and make sure the executable exists and can be run.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [auth_method, now_iso.clone(), "$now_ms"], "")?
+    }
+    defer std.sys.IoChild.abort(move child)
+
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 12_000_000_000
+    let init_params = r#"{"protocolVersion":2,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"tot","version":"0.1.0"}}"#
+    let init_res: Result<std.json.Value, str> = try {
+        match antigravity_probe_acp_call(mut child, mut wire, "initialize", init_params, deadline)? {
+            .Ok(v) if v.is_object() => .Ok(v),
+            .Err(_) => .Err("Antigravity ACP initialize failed."),
+            _ => .Err("Antigravity returned an invalid initialize response.")
+        }
+    } catch {
+        CodexError { reason } => .Err(reason),
+        std.sys.IoError { .. } => .Err("Antigravity closed unexpectedly during provider check."),
+        std.Malformed { .. } => .Err("Antigravity returned invalid UTF-8 during provider check."),
+        std.json.Bad { .. } => .Err("Antigravity returned invalid JSON during provider check.")
+    }
+    let init_val = match init_res {
+        .Ok(v) => v,
+        .Err(err_msg) => {
+            return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+                'version',NULL,'status','error','auth','unknown','authType',?1,'authLabel',NULL,
+                'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+                [auth_method, err_msg, now_iso.clone(), "$now_ms"], "")?
+        }
+    }
+
+    let agent_info = init_val.get("agentInfo") ?? std.json.Value.Null
+    let version = if agent_info.is_object() { attr(agent_info, "version").trim() } else { "" }
+    if version == "unknown" { version = "" }
+    let supports_audio = {
+        let caps = init_val.get("agentCapabilities") ?? std.json.Value.Null
+        let pcaps = caps.get("promptCapabilities") ?? std.json.Value.Null
+        (pcaps.get("audio") ?? std.json.Value.Null).as_bool() == .Some(true)
+    }
+
+    // Step 2: Eager `authenticate` with the configured methodId.
+    let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
+    let auth_outcome: Result<bool, (bool, str)> = try {
+        match antigravity_probe_acp_call(mut child, mut wire, "authenticate", auth_params, deadline)? {
+            .Ok(_) => .Ok(true),
+            .Err(err_obj) => {
+                let is_sign_in = antigravity_is_sign_in_error(err_obj)
+                let msg = antigravity_safe_auth_failure(err_obj, auth_method)
+                .Err((is_sign_in, msg))
+            }
+        }
+    } catch {
+        CodexError { reason } => {
+            if reason == ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE {
+                .Err((true, ANTIGRAVITY_SIGN_IN_PROMPT_MESSAGE.clone()))
+            } else {
+                .Err((false, "Antigravity authentication check failed or timed out."))
+            }
+        },
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } =>
+            .Err((false, "Antigravity authentication check failed."))
+    }
+    match auth_outcome {
+        .Err(pair) => {
+            let status = if pair.0 || antigravity_auth_uses_browser(auth_method) { "warning" } else { "error" }
+            return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+                'version',nullif(?1,''),'status',?2,'auth','unauthenticated','authType',?3,'authLabel',NULL,
+                'message',?4,'checkedAt',?5,'checkedAtMs',CAST(?6 AS INTEGER),'models',json_array())"#,
+                [version, status, auth_method, pair.1, now_iso.clone(), "$now_ms"], "")?
+        },
+        .Ok(_) => ()
+    }
+
+    // Step 3: Zero-prompt disposable `session/new` to discover models and per-model thought_level choices.
+    let new_params = first(host, "SELECT json_object('cwd',?1,'mcpServers',json_array())", [workspace.clone()], "")?
+    let session_outcome: Result<std.json.Value, (bool, str)> = try {
+        match antigravity_probe_acp_call(mut child, mut wire, "session/new", new_params, deadline)? {
+            .Ok(v) if v.is_object() => .Ok(v),
+            .Err(err_obj) => {
+                if antigravity_is_sign_in_error(err_obj) {
+                    .Err((true, ANTIGRAVITY_SIGN_IN_PROMPT_MESSAGE.clone()))
+                } else {
+                    .Err((false, "Antigravity authenticated, but could not initialize a session or load models."))
+                }
+            },
+            _ => .Err((false, "Antigravity returned an invalid session/new response."))
+        }
+    } catch {
+        CodexError { reason } => {
+            if reason == ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE {
+                .Err((true, ANTIGRAVITY_SIGN_IN_PROMPT_MESSAGE.clone()))
+            } else {
+                .Err((false, "Antigravity session check failed or timed out."))
+            }
+        },
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } =>
+            .Err((false, "Antigravity session check failed."))
+    }
+    let session_val = match session_outcome {
+        .Ok(v) => v,
+        .Err(pair) => {
+            let status = if pair.0 { "warning" } else { "error" }
+            let auth_st = if pair.0 { "unauthenticated" } else { "authenticated" }
+            return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+                'version',nullif(?1,''),'status',?2,'auth',?3,'authType',?4,'authLabel',NULL,
+                'message',?5,'checkedAt',?6,'checkedAtMs',CAST(?7 AS INTEGER),'models',json_array())"#,
+                [version, status, auth_st, auth_method, pair.1, now_iso.clone(), "$now_ms"], "")?
+        }
+    }
+
+    let session_id = attr(session_val, "sessionId")
+    defer antigravity_cleanup_disposable_session(profile_dir, session_id)
+
+    let parsed = antigravity_parse_session_models(host, session_val)?
+    let model_config_id = parsed.0
+    let entries = parsed.2
+
+    // Sample per-model thought_level descriptors in this disposable session without
+    // sending any prompt. Never copy one model's choices onto another model.
+    if session_id != "" && entries.len() > 1 {
+        let sampled: u64 = 0
+        let idx: u64 = 0
+        while idx < entries.len() && sampled < ANTIGRAVITY_MAX_MODEL_SAMPLES {
+            if !entries[idx].is_default {
+                sampled += 1
+                let slug = entries[idx].slug.clone()
+                let switch_res: Option<std.json.Value> = try {
+                    if model_config_id != "" {
+                        let p = first(host, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
+                            [session_id.clone(), model_config_id.clone(), slug.clone()], "")?
+                        match antigravity_probe_acp_call(mut child, mut wire, "session/set_config_option", p, deadline)? {
+                            .Ok(v) => .Some(v),
+                            .Err(_) => .None
+                        }
+                    } else {
+                        let p = first(host, "SELECT json_object('sessionId',?1,'modelId',?2)",
+                            [session_id.clone(), slug.clone()], "")?
+                        match antigravity_probe_acp_call(mut child, mut wire, "session/set_model", p, deadline)? {
+                            .Ok(v) => .Some(v),
+                            .Err(_) => .None
+                        }
+                    }
+                } catch {
+                    CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } | DbError { .. } => .None
+                }
+                if switch_res is .Some(sv) && sv.is_object() {
+                    let next_cfg = sv.get("configOptions") ?? std.json.Value.Null
+                    if next_cfg.is_array() {
+                        // Only attach thought_level if configOptions confirms this exact model is active.
+                        let active_model = ""
+                        for ci in 0..next_cfg.len() {
+                            let .Ok(co) = try next_cfg.at(ci) else { continue }
+                            if antigravity_config_opt_id(co) == "model" || attr(co, "category") == "model" {
+                                active_model = attr(co, "currentValue").trim()
+                                break
+                            }
+                        }
+                        if active_model == "" || active_model == slug {
+                            let tl = antigravity_extract_thought_level_descriptors(host, next_cfg)?
+                            entries[idx] = AntigravityParsedModelEntry {
+                                slug: entries[idx].slug.clone(),
+                                name: entries[idx].name.clone(),
+                                is_default: false,
+                                option_descriptors_json: tl
+                            }
+                        }
+                    }
+                }
+            }
+            idx += 1
+        }
+    }
+
+    let models_json = antigravity_encode_models_json(host, entries.view_of(), supports_audio)?
+    let auth_label = antigravity_auth_label(auth_method)
+    if models_json == "[]" {
+        return first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','warning','auth','authenticated','authType',?2,'authLabel',?3,
+            'message','Antigravity connected, but reported no available models.',
+            'checkedAt',?4,'checkedAtMs',CAST(?5 AS INTEGER),'models',json_array())"#,
+            [version, auth_method, auth_label, now_iso.clone(), "$now_ms"], "")?
+    }
+    first(host, r#"SELECT json_object('driver','antigravity','enabled',json('true'),'installed',json('true'),
+        'version',nullif(?1,''),'status','ready','auth','authenticated','authType',?2,'authLabel',?3,
+        'message',NULL,'checkedAt',?4,'checkedAtMs',CAST(?5 AS INTEGER),'models',json(?6))"#,
+        [version, auth_method, auth_label, now_iso.clone(), "$now_ms", models_json], "")?
+}
+
+// Native `/api/providers/antigravity` setup endpoint (full-control scope enforced by guard).
+// Mirrors src/server.ts:1355 contract honestly without fabricated 202 acceptances or Node fallback.
+fn handle_providers_antigravity(
+    db: u64,
+    execution: u64,
+    req: http.Request,
+    endpoint: str,
+    instance: str,
+    now: i64,
+    fallbacks: ProviderFallbacks,
+    home: str
+) -> http.Response
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    let exec_tx = Tx { db: execution }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    if !terminal_control(host, request_hash(req))? {
+        return denied(403, "Antigravity setup requires full control of this Tot host.")
+    }
+    let is_get = req.route_id() == 121u32
+    let inst_id = ""
+    let action = ""
+    if is_get {
+        inst_id = query_arg(req, "instanceId", "")
+        action = query_arg(req, "action", "")
+    } else {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+        if !doc.root().is_object() { return denied(400, "Invalid JSON.") }
+        inst_id = field(doc.root(), "instanceId")
+        action = field(doc.root(), "action")
+    }
+    if inst_id == "" || inst_id.contains("\"") || inst_id.contains("\0") {
+        return denied(404, "Choose an enabled Antigravity instance on this host.")
+    }
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    let .Some(spec) = provider_launch_spec_with_fallbacks(host, inst_id, fallbacks, home, path_env)? else {
+        return denied(404, "Choose an enabled Antigravity instance on this host.")
+    }
+    if spec.driver != "antigravity" || !spec.enabled {
+        return denied(404, "Choose an enabled Antigravity instance on this host.")
+    }
+    let snaps = setting(host, "provider-snapshots", "{}")?
+    let snap = first(host, "SELECT CASE WHEN json_type(?1, '$.\"' || ?2 || '\"')='object' THEN json_extract(?1, '$.\"' || ?2 || '\"') ELSE 'null' END",
+        [snaps, inst_id.clone()], "null")?
+
+    if is_get {
+        if action == "install" {
+            let installed_ver = if snap != "null" { scalar(host, "SELECT coalesce(?->>'version','')", snap, "")? } else { "" }
+            let body = first(host, r#"SELECT json_object(
+                'driver','antigravity','operationId',NULL,'phase','idle',
+                'downloadedBytes',0,'totalBytes',NULL,'version',NULL,
+                'installedVersion',nullif(?1,''),'canRemove',json('false'),'message',NULL)"#,
+                [installed_ver], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(body)?)
+        }
+        if action == "sign-in" {
+            let auth_st = if snap != "null" { scalar(host, "SELECT coalesce(?->>'auth','unknown')", snap, "unknown")? } else { "unknown" }
+            let msg = if snap != "null" { scalar(host, "SELECT coalesce(?->>'message','')", snap, "")? } else { "" }
+            let phase = if auth_st == "authenticated" { "succeeded" } else { "idle" }
+            let body = first(host, r#"SELECT json_object(
+                'instanceId',?1,'phase',?2,'flowId',NULL,'authorizationUrl',NULL,
+                'interaction',NULL,'expiresAt',NULL,'credentialOwner','provider',
+                'message',nullif(?3,''))"#, [inst_id, phase, msg], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(body)?)
+        }
+        return denied(400, "Choose a supported Antigravity setup action.")
+    }
+
+    if action == "install" {
+        return denied(409, "Managed Antigravity runtime downloads are not supported by this native Tot host yet. Install the agy CLI or set Binary path in Providers.")
+    }
+    if action == "complete" || action == "respond" || action == "cancel" {
+        return denied(409, "This sign-in is no longer active in this client.")
+    }
+    if action == "sign-in" {
+        let auth_method = antigravity_effective_auth_method(spec.auth_method)
+        let config_issue = antigravity_auth_config_issue(AntigravityAuthConfig {
+            auth_method: auth_method.clone(),
+            api_key: spec.api_key.clone(),
+            gcp_project: spec.gcp_project.clone(),
+            gcp_location: spec.gcp_location.clone()
+        })
+        if config_issue != "" {
+            return denied(400, config_issue)
+        }
+        let workspace = provider_workspace(host)?
+        if workspace == "" { return denied(409, "The local chat workspace is unavailable.") }
+        let rev = scalar(host, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(host)?, "0")?
+        let env = provider_env_id(host, exec_tx)?
+        let now_iso = worker_now(host)?
+        let probed = probe_antigravity_instance(host, spec, workspace, home, now_iso, now)?
+        let committed = transaction(db, true, |mut tx: Tx| -> Option<http.Response> {
+            if guard(tx, req, endpoint, instance, std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) {
+                return .Some(rejected)
+            }
+            let cur_rev = scalar(tx, "SELECT coalesce(CAST(?->>'revision' AS INTEGER),0)", read_provider_registry(tx)?, "0")?
+            if cur_rev == rev {
+                save_provider_snapshots(tx, [(inst_id.clone(), probed.clone())])?
+                let _ = sync_chat_catalog(tx, exec_tx, env, now_iso)?
+            }
+            .None
+        })?
+        if committed is .Some(rejected) { return rejected }
+        let probed_auth = scalar(host, "SELECT coalesce(?->>'auth','unknown')", probed, "unknown")?
+        let probed_msg = scalar(host, "SELECT coalesce(?->>'message','')", probed, "")?
+        if probed_auth == "authenticated" {
+            let ok_msg = if antigravity_auth_uses_browser(auth_method) {
+                "Signed in with Google."
+            } else {
+                "Connected to Antigravity."
+            }
+            let body = first(host, r#"SELECT json_object(
+                'instanceId',?1,'phase','succeeded','flowId',NULL,'authorizationUrl',NULL,
+                'interaction',NULL,'expiresAt',NULL,'credentialOwner','provider','message',?2)"#,
+                [inst_id, ok_msg], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(body)?)
+        }
+        let fail_msg = if antigravity_auth_uses_browser(auth_method) {
+            "Interactive browser OAuth sign-in is not yet supported by this native Tot host. Run `agy login` or configure an API key in Providers."
+        } else if probed_msg != "" {
+            probed_msg
+        } else {
+            "Antigravity could not authenticate with the configured credentials."
+        }
+        return denied(409, fail_msg)
+    }
+    denied(400, "Choose a supported Antigravity setup action.")
+}

@@ -367,7 +367,7 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails {
         WHERE (?2 = '' OR v.thread_id = ?2)
           AND v.status IN ('completed', 'failed', 'interrupted', 'cancelled')
           AND v.run_attempt_id IS NOT NULL
-          AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'cursor', 'grok', 'pi')
+          AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'cursor', 'grok', 'pi', 'antigravity')
           AND p.owner_node_id IS NULL
           AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'
           AND (

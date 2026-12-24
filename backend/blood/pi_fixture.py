@@ -629,7 +629,7 @@ def main():
             # 1. GET /api/providers -> built-in pi probed with zero prompts
             _, hdrs, view = call("/api/providers")
             instance = hdrs["X-Tot-Instance"]
-            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode", "pi"], view["drivers"]
+            assert view["drivers"] == ["antigravity", "claudeAgent", "codex", "cursor", "grok", "opencode", "pi"], view["drivers"]
             pi_row = next(p for p in view["providers"] if p["instanceId"] == "pi")
             assert pi_row["driver"] == "pi"
             assert pi_row["installed"] is True

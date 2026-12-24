@@ -17,7 +17,7 @@ priv fn capture_context(tx: Tx, job: EffectClaim) -> str needs { SQLite } fails 
         JOIN orchestration_v2_projection_checkpoint_scopes s ON s.scope_id=n.checkpoint_scope_id
           AND s.thread_id=n.thread_id AND s.run_id=r.run_id AND s.node_id=n.node_id
         JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id
-          AND p.thread_id=r.thread_id AND p.provider_instance_id=r.provider_instance_id AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi')
+          AND p.thread_id=r.thread_id AND p.provider_instance_id=r.provider_instance_id AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
         WHERE e.effect_id=?1 AND e.thread_id=?2 AND e.command_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
           AND e.status='running' AND e.effect_type='checkpoint.capture' AND e.payload_json->>'scopeId'=s.scope_id
           AND e.payload_json->>'runId'=r.run_id AND r.ordinal>0 AND r.status IN ('waiting','interrupted','cancelled')

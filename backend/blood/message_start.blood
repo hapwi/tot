@@ -132,7 +132,7 @@ fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: 
         WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status=?7 AND p.provider_thread_id=?3
           AND p.provider_instance_id=?4 AND r.provider_instance_id=?4 AND t.provider_instance_id=?4
           AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.payload_json->>'cwd'=?5
-          AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi') AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
+          AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity') AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
           AND p.payload_json->>'$.nativeThreadRef.driver'=p.driver AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
           AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
           AND r.payload_json->'modelSelection'=coalesce((SELECT x.selection_json FROM tot_project_models x

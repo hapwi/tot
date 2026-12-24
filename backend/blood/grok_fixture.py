@@ -738,7 +738,7 @@ def main():
             instance_id = hdrs.get("X-Tot-Instance") or hdrs.get("x-tot-instance")
             assert instance_id, hdrs
             env_id = view["host"]["environmentId"]
-            assert view["drivers"] == ["claudeAgent", "codex", "cursor", "grok", "opencode", "pi"], view["drivers"]
+            assert view["drivers"] == ["antigravity", "claudeAgent", "codex", "cursor", "grok", "opencode", "pi"], view["drivers"]
             assert "secret-grok-email@example.invalid" not in json.dumps(view)
             by_id = {p["instanceId"]: p for p in view["providers"]}
             assert by_id["grok"]["status"] == "ready", by_id["grok"]

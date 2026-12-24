@@ -2,7 +2,7 @@ namespace tot
 
 // Native Blood provider inventory, checks, and durable configuration.
 // Mirrors ProviderMaintenance (src/provider-maintenance.ts) and the V2
-// ProviderInstanceRegistry contracts for locally supported drivers (codex, claudeAgent, cursor, grok, opencode, pi).
+// ProviderInstanceRegistry contracts for locally supported drivers (antigravity, codex, claudeAgent, cursor, grok, opencode, pi).
 // Unknown drivers preserved in stored config remain unavailable without data loss.
 
 const AUTOMATIC_PROVIDER_CHECK_MS: i64 = 21600000
@@ -14,7 +14,8 @@ struct ProviderFallbacks {
     opencode: str = "",
     cursor: str = "",
     grok: str = "",
-    pi: str = ""
+    pi: str = "",
+    antigravity: str = ""
 }
 
 struct ProviderLaunchSpec {
@@ -28,11 +29,15 @@ struct ProviderLaunchSpec {
     enabled: bool,
     configured_binary: str,
     server_url: str = "",
-    server_password: str = ""
+    server_password: str = "",
+    auth_method: str = "",
+    api_key: str = "",
+    gcp_project: str = "",
+    gcp_location: str = ""
 }
 
 fn provider_driver_supported(driver: str) -> bool {
-    driver == "codex" || driver == "claudeAgent" || driver == "opencode" || driver == "cursor" || driver == "grok" || driver == "pi"
+    driver == "codex" || driver == "claudeAgent" || driver == "opencode" || driver == "cursor" || driver == "grok" || driver == "pi" || driver == "antigravity"
 }
 
 // Port of backend/packages/shared/src/cliArgs.ts tokenizeCliArgs.
@@ -256,7 +261,7 @@ fn codex_launch_command(binary: str, cwd: str, home_path: str, launch_args: str,
     codex_launch_command_with_env(binary, cwd, home_path, launch_args, env_json, host_home, base_vars.view_of())?
 }
 
-// Always guarantee built-in "codex", "claudeAgent", "opencode", "cursor", "grok", and "pi" are present
+// Always guarantee built-in "codex", "claudeAgent", "opencode", "cursor", "grok", "pi", and "antigravity" are present
 // in the logical registry view while preserving any user-added instances,
 // customModels, environment entries, unknown config fields, and unknown-driver entries verbatim.
 fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
@@ -291,17 +296,22 @@ fn read_provider_registry(host: Tx) -> str needs { SQLite } fails { DbError } {
             WHEN json_type(insts,'$.grok')='object' THEN insts
             ELSE json_set(insts, '$.grok', json('{"driver":"grok","enabled":true,"config":{}}'))
         END AS insts FROM with_cursor
-    ), with_builtins AS (
+    ), with_pi AS (
         SELECT doc, CASE
             WHEN json_type(insts,'$.pi')='object' THEN insts
             ELSE json_set(insts, '$.pi', json('{"driver":"pi","enabled":true,"config":{}}'))
         END AS insts FROM with_grok
+    ), with_builtins AS (
+        SELECT doc, CASE
+            WHEN json_type(insts,'$.antigravity')='object' THEN insts
+            ELSE json_set(insts, '$.antigravity', json('{"driver":"antigravity","enabled":true,"config":{}}'))
+        END AS insts FROM with_pi
     )
     SELECT json_object(
         'enableProviderUpdateChecks', json(CASE WHEN json_type(doc,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END),
         'revision', coalesce(CAST(doc->>'revision' AS INTEGER), 0),
         'providerInstances', json(insts)
-    ) FROM with_builtins"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}},"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{}},"opencode":{"driver":"opencode","enabled":true,"config":{}},"cursor":{"driver":"cursor","enabled":true,"config":{}},"grok":{"driver":"grok","enabled":true,"config":{}},"pi":{"driver":"pi","enabled":true,"config":{}}}}"#)?
+    ) FROM with_builtins"#, [raw], r#"{"enableProviderUpdateChecks":true,"revision":0,"providerInstances":{"codex":{"driver":"codex","enabled":true,"config":{}},"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{}},"opencode":{"driver":"opencode","enabled":true,"config":{}},"cursor":{"driver":"cursor","enabled":true,"config":{}},"grok":{"driver":"grok","enabled":true,"config":{}},"pi":{"driver":"pi","enabled":true,"config":{}},"antigravity":{"driver":"antigravity","enabled":true,"config":{}}}}"#)?
 }
 
 // Resolve the driver kind for a provider instance from host settings (provider-registry or chat-catalog).
@@ -319,6 +329,7 @@ fn host_provider_driver(host: Tx, instance_id: str) -> str needs { SQLite } fail
     if instance_id == "cursor" { return "cursor" }
     if instance_id == "grok" { return "grok" }
     if instance_id == "pi" { return "pi" }
+    if instance_id == "antigravity" { return "antigravity" }
     "codex"
 }
 
@@ -337,6 +348,7 @@ fn execution_thread_driver(tx: Tx, thread_id: str, instance_id: str) -> str need
     if instance_id == "cursor" { return "cursor" }
     if instance_id == "grok" { return "grok" }
     if instance_id == "pi" { return "pi" }
+    if instance_id == "antigravity" { return "antigravity" }
     "codex"
 }
 
@@ -357,14 +369,18 @@ fn provider_launch_spec_with_fallbacks(host: Tx, instance_id: str, fallbacks: Pr
     if !provider_driver_supported(driver) { return .None }
     let enabled = instance_is_enabled(host, inst)?
     let display_name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
-        CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' WHEN ?2='cursor' THEN 'Cursor' WHEN ?2='grok' THEN 'Grok' WHEN ?2='pi' THEN 'Pi' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
+        CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' WHEN ?2='cursor' THEN 'Cursor' WHEN ?2='grok' THEN 'Grok' WHEN ?2='pi' THEN 'Pi' WHEN ?2='antigravity' THEN 'Antigravity' ELSE ?2 END)"#, [inst.clone(), instance_id.clone()], instance_id)?
     let configured_binary = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END,'')", inst, "")?
     let home_path = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END,'')", inst, "")?
     let launch_args = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.launchArgs')='text' THEN ?1->>'$.config.launchArgs' END,'')", inst, "")?
     let server_url = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverUrl')='text' THEN ?1->>'$.config.serverUrl' END,'')", inst, "")?
     let server_password = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverPassword')='text' THEN ?1->>'$.config.serverPassword' END,'')", inst, "")?
+    let auth_method = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.authMethod')='text' THEN ?1->>'$.config.authMethod' END,'')", inst, "")?
+    let api_key = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.apiKey')='text' THEN ?1->>'$.config.apiKey' END,'')", inst, "")?
+    let gcp_project = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.gcpProject')='text' THEN ?1->>'$.config.gcpProject' END,'')", inst, "")?
+    let gcp_location = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.gcpLocation')='text' THEN ?1->>'$.config.gcpLocation' END,'')", inst, "")?
     let env_json = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.environment')='array' THEN ?1->'environment' END,'[]')", inst, "[]")?
-    let fallback_exec = if driver == "claudeAgent" { fallbacks.claude } else if driver == "opencode" { fallbacks.opencode } else if driver == "cursor" { fallbacks.cursor } else if driver == "grok" { fallbacks.grok } else if driver == "pi" { fallbacks.pi } else { fallbacks.codex }
+    let fallback_exec = if driver == "claudeAgent" { fallbacks.claude } else if driver == "opencode" { fallbacks.opencode } else if driver == "cursor" { fallbacks.cursor } else if driver == "grok" { fallbacks.grok } else if driver == "pi" { fallbacks.pi } else if driver == "antigravity" { fallbacks.antigravity } else { fallbacks.codex }
     let binary = if enabled { resolve_codex_binary_with_path(configured_binary, fallback_exec, host_home, path_env) } else { "" }
     .Some(ProviderLaunchSpec {
         driver,
@@ -377,7 +393,11 @@ fn provider_launch_spec_with_fallbacks(host: Tx, instance_id: str, fallbacks: Pr
         enabled,
         configured_binary,
         server_url,
-        server_password
+        server_password,
+        auth_method,
+        api_key,
+        gcp_project,
+        gcp_location
     })
 }
 
@@ -393,10 +413,10 @@ fn provider_launch_spec(host: Tx, instance_id: str, fallback_exec: str, host_hom
 
 fn provider_has_configured_binary(host: Tx, fallbacks: ProviderFallbacks, host_home: str) -> bool
     needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
-    if executable_file(fallbacks.codex) != "" || executable_file(fallbacks.claude) != "" || executable_file(fallbacks.opencode) != "" || executable_file(fallbacks.cursor) != "" || executable_file(fallbacks.grok) != "" || executable_file(fallbacks.pi) != "" { return true }
+    if executable_file(fallbacks.codex) != "" || executable_file(fallbacks.claude) != "" || executable_file(fallbacks.opencode) != "" || executable_file(fallbacks.cursor) != "" || executable_file(fallbacks.grok) != "" || executable_file(fallbacks.pi) != "" || executable_file(fallbacks.antigravity) != "" { return true }
     let registry = read_provider_registry(host)?
     let path_env = std.sys.Env.var("PATH") ?? ""
-    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver' IN ('codex','claudeAgent','opencode','cursor','grok','pi')"#, [registry])?
+    let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances') WHERE value->>'driver' IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')"#, [registry])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let id = column(rows, 0)?
@@ -561,6 +581,9 @@ fn probe_provider_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, h
     if spec.driver == "pi" {
         return probe_pi_instance(host, spec, workspace, host_home, now_iso, now_ms)?
     }
+    if spec.driver == "antigravity" {
+        return probe_antigravity_instance(host, spec, workspace, host_home, now_iso, now_ms)?
+    }
     probe_codex_instance(host, spec, workspace, host_home, now_iso, now_ms)?
 }
 
@@ -574,8 +597,8 @@ priv fn collect_probe_specs(host: Tx, fallbacks: ProviderFallbacks, host_home: s
         ids.push(target_id.clone())
     } else {
         let rows = statement(host, r#"SELECT key FROM json_each(?1,'$.providerInstances')
-            WHERE value->>'driver' IN ('codex','claudeAgent','opencode','cursor','grok','pi')
-            ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, (key='cursor') DESC, (key='grok') DESC, (key='pi') DESC, key ASC"#, [registry])?
+            WHERE value->>'driver' IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+            ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, (key='cursor') DESC, (key='grok') DESC, (key='pi') DESC, (key='antigravity') DESC, key ASC"#, [registry])?
         defer { let _ = SQLite.finish(rows) }
         while next_row(rows)? { ids.push(column(rows, 0)?) }
     }
@@ -610,13 +633,13 @@ fn sync_chat_catalog(host: Tx, execution: Tx, env: str, now_iso: str) -> str nee
             CASE WHEN instr(p.key,'"')=0 AND json_type(?2, '$."' || p.key || '"')='object'
               THEN json_extract(?2, '$."' || p.key || '"') END AS snap
         FROM json_each(?1,'$.providerInstances') p
-        WHERE p.value->>'driver' IN ('codex','claudeAgent','opencode','cursor','grok','pi')
-        ORDER BY (p.key='codex') DESC, (p.key='claudeAgent') DESC, (p.key='opencode') DESC, (p.key='cursor') DESC, (p.key='grok') DESC, (p.key='pi') DESC, p.key ASC
+        WHERE p.value->>'driver' IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+        ORDER BY (p.key='codex') DESC, (p.key='claudeAgent') DESC, (p.key='opencode') DESC, (p.key='cursor') DESC, (p.key='grok') DESC, (p.key='pi') DESC, (p.key='antigravity') DESC, p.key ASC
     ), built AS (
         SELECT instance_id, driver,
             CASE WHEN json_type(inst,'$.enabled')='false' OR json_type(inst,'$.config.enabled')='false' THEN 0 ELSE 1 END AS is_enabled,
             coalesce(nullif(trim(inst->>'displayName'),''),
-                CASE WHEN instance_id='codex' THEN 'Codex' WHEN instance_id='claudeAgent' THEN 'Claude' WHEN instance_id='opencode' THEN 'OpenCode' WHEN instance_id='cursor' THEN 'Cursor' WHEN instance_id='grok' THEN 'Grok' WHEN instance_id='pi' THEN 'Pi' ELSE instance_id END) AS display_name,
+                CASE WHEN instance_id='codex' THEN 'Codex' WHEN instance_id='claudeAgent' THEN 'Claude' WHEN instance_id='opencode' THEN 'OpenCode' WHEN instance_id='cursor' THEN 'Cursor' WHEN instance_id='grok' THEN 'Grok' WHEN instance_id='pi' THEN 'Pi' WHEN instance_id='antigravity' THEN 'Antigravity' ELSE instance_id END) AS display_name,
             snap
         FROM ordered
     )
@@ -687,7 +710,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
     let update_checks = scalar(host, "SELECT CASE WHEN json_type(?,'$.enableProviderUpdateChecks')='false' THEN 'false' ELSE 'true' END", registry, "true")?
     let last_checked = scalar(host, "SELECT coalesce(?->>'checkedAt','')", setting(host, "provider-update-check", "null")?, "")?
     let rows_stmt = statement(host, r#"SELECT key, value FROM json_each(?1,'$.providerInstances')
-        ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, (key='cursor') DESC, (key='grok') DESC, (key='pi') DESC, key ASC"#, [registry])?
+        ORDER BY (key='codex') DESC, (key='claudeAgent') DESC, (key='opencode') DESC, (key='cursor') DESC, (key='grok') DESC, (key='pi') DESC, (key='antigravity') DESC, key ASC"#, [registry])?
     defer { let _ = SQLite.finish(rows_stmt) }
     let items: Vec<str> = Vec.new()
     while next_row(rows_stmt)? {
@@ -699,7 +722,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
         let snap = first(host, "SELECT CASE WHEN json_type(?1, '$.\"' || ?2 || '\"')='object' THEN json_extract(?1, '$.\"' || ?2 || '\"') ELSE 'null' END",
             [snapshots.clone(), id.clone()], "null")?
         let name = first(host, r#"SELECT coalesce(nullif(trim(?1->>'displayName'),''),
-            CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' WHEN ?2='cursor' THEN 'Cursor' WHEN ?2='grok' THEN 'Grok' WHEN ?2='pi' THEN 'Pi' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
+            CASE WHEN ?2='codex' THEN 'Codex' WHEN ?2='claudeAgent' THEN 'Claude' WHEN ?2='opencode' THEN 'OpenCode' WHEN ?2='cursor' THEN 'Cursor' WHEN ?2='grok' THEN 'Grok' WHEN ?2='pi' THEN 'Pi' WHEN ?2='antigravity' THEN 'Antigravity' ELSE ?2 END)"#, [inst.clone(), id.clone()], id)?
         let config_json = first(host, r#"SELECT json_object(
             'binaryPath', coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END, ''),
             'homePath', coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END, ''),
@@ -711,7 +734,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
                 WHERE e.type='object' AND json_type(e.value,'$.name')='text' AND length(e.value->>'name')>0
             ), '[]'))
         )"#, [inst.clone()], "{}")?
-        let driver_label = if driver == "claudeAgent" { "Claude" } else if driver == "opencode" { "OpenCode" } else if driver == "cursor" { "Cursor" } else if driver == "grok" { "Grok" } else if driver == "pi" { "Pi" } else { "Codex" }
+        let driver_label = if driver == "claudeAgent" { "Claude" } else if driver == "opencode" { "OpenCode" } else if driver == "cursor" { "Cursor" } else if driver == "grok" { "Grok" } else if driver == "pi" { "Pi" } else if driver == "antigravity" { "Antigravity" } else { "Codex" }
         let row = if !provider_driver_supported(driver) {
             let msg = if is_enabled {
                 "Driver '$driver' is not supported in this native Tot build."
@@ -786,7 +809,7 @@ fn provider_maintenance_view(host: Tx, execution: Tx, hostname: str, env: str, r
         'host', json_object('name', ?1, 'environmentId', ?2),
         'updateChecks', json(?3),
         'lastCheckedAt', nullif(?4,''),
-        'drivers', json_array('claudeAgent','codex','cursor','grok','opencode','pi'),
+        'drivers', json_array('antigravity','claudeAgent','codex','cursor','grok','opencode','pi'),
         'providers', json(?5)
     )"#, [hostname.clone(), env.clone(), update_checks, last_checked, providers_arr], "")?
     if refresh_error != "" {
@@ -994,7 +1017,38 @@ priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, en
         if !valid_single_line_text(s, 1000) { return denied(400, "Enter a single-line serverPassword up to 1000 characters.") }
         next_server_password = s.trim()
     }
-    let has_path = has_binary || has_home || has_args || has_server_url || has_server_password
+    let has_auth_method = root.get("authMethod").is_some()
+    let next_auth_method = ""
+    if root.get("authMethod") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Choose a supported Antigravity sign-in method.") }
+        next_auth_method = s.trim()
+        if next_auth_method != "" && !antigravity_valid_auth_method(next_auth_method) {
+            return denied(400, "Choose a supported Antigravity sign-in method.")
+        }
+    }
+    let has_api_key = root.get("apiKey").is_some()
+    let next_api_key = ""
+    if root.get("apiKey") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line apiKey up to 1000 characters.") }
+        if !valid_single_line_text(s, 1000) { return denied(400, "Enter a single-line apiKey up to 1000 characters.") }
+        next_api_key = s.trim()
+    }
+    let has_gcp_project = root.get("gcpProject").is_some()
+    let next_gcp_project = ""
+    if root.get("gcpProject") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line gcpProject up to 256 characters.") }
+        if !valid_single_line_text(s, 256) { return denied(400, "Enter a single-line gcpProject up to 256 characters.") }
+        next_gcp_project = s.trim()
+    }
+    let has_gcp_location = root.get("gcpLocation").is_some()
+    let next_gcp_location = ""
+    if root.get("gcpLocation") is .Some(v) {
+        let .Some(s) = v.to_value().as_str() else { return denied(400, "Enter a single-line gcpLocation up to 128 characters.") }
+        if !valid_single_line_text(s, 128) { return denied(400, "Enter a single-line gcpLocation up to 128 characters.") }
+        next_gcp_location = s.trim()
+    }
+    let has_path = has_binary || has_home || has_args || has_server_url || has_server_password ||
+        has_auth_method || has_api_key || has_gcp_project || has_gcp_location
 
     let saved_rev = ""
     let env = ""
@@ -1069,6 +1123,34 @@ priv fn handle_providers_settings(db: u64, execution: u64, req: http.Request, en
                     first(host, "SELECT json_set(?1, '$.config.serverPassword', ?2)", [updated, next_server_password.clone()], "")?
                 } else {
                     scalar(host, "SELECT json_remove(?1, '$.config.serverPassword')", updated, "")?
+                }
+            }
+            if has_auth_method {
+                updated = if next_auth_method != "" {
+                    first(host, "SELECT json_set(?1, '$.config.authMethod', ?2)", [updated, next_auth_method.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.authMethod')", updated, "")?
+                }
+            }
+            if has_api_key {
+                updated = if next_api_key != "" {
+                    first(host, "SELECT json_set(?1, '$.config.apiKey', ?2)", [updated, next_api_key.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.apiKey')", updated, "")?
+                }
+            }
+            if has_gcp_project {
+                updated = if next_gcp_project != "" {
+                    first(host, "SELECT json_set(?1, '$.config.gcpProject', ?2)", [updated, next_gcp_project.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.gcpProject')", updated, "")?
+                }
+            }
+            if has_gcp_location {
+                updated = if next_gcp_location != "" {
+                    first(host, "SELECT json_set(?1, '$.config.gcpLocation', ?2)", [updated, next_gcp_location.clone()], "")?
+                } else {
+                    scalar(host, "SELECT json_remove(?1, '$.config.gcpLocation')", updated, "")?
                 }
             }
         }
@@ -1293,6 +1375,7 @@ fn providers_http(db: u64, execution: u64, req: http.Request, endpoint: str, ins
         118u32 => handle_providers_create(db, execution, req, endpoint, instance, now, fallbacks, home, hostname)?,
         119u32 => handle_providers_remove(db, execution, req, endpoint, instance, now, hostname)?,
         120u32 => handle_providers_update(db, execution, req, endpoint, instance, now)?,
+        121u32 | 122u32 => handle_providers_antigravity(db, execution, req, endpoint, instance, now, fallbacks, home)?,
         _ => http.Response.status(404)
     }
 }

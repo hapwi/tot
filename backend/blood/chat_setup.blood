@@ -78,7 +78,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
            FROM json_each(m.value,'$.capabilities.optionDescriptors') d WHERE json_type(d.value,'$.currentValue') IS NOT NULL AND json_type(d.value,'$.currentValue')!='null'))),
         'runtimeMode',coalesce(?2->>'runtimeMode',?4->>'runtimeMode'),'environmentId',?3)
         FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
-        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi')
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
           AND ?2->>'providerId'=p.value->>'instanceId' AND ?2->>'modelId'=m.value->>'slug'
           AND (json_type(?2,'$.runtimeMode') IS NULL OR json_type(?2,'$.runtimeMode')='text')
@@ -88,7 +88,7 @@ fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str,
         [catalog.clone(),raw.clone(),env.clone(),if current=="" { "null" } else { setting(host,"chat-selection","null")? }],"")?
     if selection == "" {
         let provider_status = first(host,r#"SELECT coalesce(p.value->>'status','') FROM json_each(?1,'$.providers') p
-            WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi')
+            WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
               AND p.value->>'instanceId'=?2->>'providerId'"#,
             [catalog.clone(),raw.clone()],"")?
         if provider_status != "" && provider_status != "ready" {
