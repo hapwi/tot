@@ -2,6 +2,11 @@
 
 Read `README.md` and `docs/product-brief.md` for the agreed product direction. Tot is the user's persistent head developer and project lead, with its own projects, project-worker threads, conversation and background coordination. Regular T3 Code remains a separate application. Its primary interface is a simple, polished chat with compact work activity.
 
+## Repository hosting
+
+- TanStack Source is authoritative for Tot. Use `https://source.tanstack.com/hapwi/tot.git` as `origin` and `src` for issues, PRs, reviews and checks. Push feature branches only to Source.
+- The [GitHub mirror](scripts/github-mirror/README.md) receives merged `main` and release tags automatically. Keep GitHub Actions, signing and release distribution on GitHub. Before an authorized release, verify GitHub main matches the approved Source commit. Follow the release policy for recording the final tag on Source.
+
 ## Working preferences
 
 - The UI is the Rune desktop app (`apps/rune`) and the iPhone app (`apps/native`).
