@@ -1,0 +1,448 @@
+namespace tot
+
+// Cross-provider conversation handoff in Blood, aligned with Orchestrator V2
+// ContextHandoffService, ContextHandoffDelivery and handoffBudget.
+//
+// Preserves actual chronological conversation history within a bounded budget,
+// reuses a target provider's strong native thread with delta-only history when
+// returning to an earlier provider, and allocates a fresh native thread when
+// switching to a new provider or recovering from an uncertain pending delivery.
+
+const HANDOFF_TOKEN_CAP: i64 = 16000
+const HANDOFF_MAX_ITEM_BYTES: i64 = 12000
+
+struct HandoffPrep {
+    binding: str,
+    handoff_id: str,
+    transfer_id: str,
+    strategy: str,
+    handoff_json: str,
+    transfer_json: str,
+    from_pt_ids: str,
+    source_instance: str,
+    summary_text: str,
+    provider_thread_json: str,
+}
+
+priv struct HandoffItem {
+    role: str,
+    kind: str,
+    thread_id: str,
+    run_id: str,
+    item_id: str,
+    provider_thread_id: str,
+    status: str,
+    run_status: str,
+    text: str,
+}
+
+priv struct ReusableThreadQuery {
+    thread: str,
+    instance: str,
+    driver: str,
+    cwd: str,
+}
+
+struct HandoffDeliveryUpdate {
+    thread: str,
+    run_id: str,
+    native_thread: str,
+    status: str,
+    now: str,
+}
+
+// Find an idle, strong-native root provider thread for (thread, instance, driver)
+// whose last delivered run settled on the same workspace and which has no
+// ambiguous/pending context handoff delivery.
+priv fn reusable_target_provider_thread(tx: Tx, q: ReusableThreadQuery) -> str
+    needs { SQLite } fails { DbError } {
+    first(tx, r#"SELECT json_object('id', p.provider_thread_id, 'payload', json(p.payload_json),
+            'nativeId', p.payload_json->>'$.nativeThreadRef.nativeId',
+            'lastOrdinal', coalesce((
+                SELECT max(r.ordinal) FROM orchestration_v2_projection_runs r
+                JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=r.thread_id
+                  AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
+                WHERE r.thread_id=p.thread_id AND r.provider_thread_id=p.provider_thread_id
+                  AND r.status IN ('completed','interrupted')
+                  AND a.provider_thread_id=p.provider_thread_id
+                  AND a.status=r.status
+                  AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+                  AND (EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes sc
+                        WHERE sc.thread_id=r.thread_id AND sc.run_id=r.run_id AND sc.payload_json->>'cwd'=?4)
+                    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoints c
+                        JOIN orchestration_events e ON e.aggregate_kind='thread' AND e.stream_id=c.thread_id
+                          AND e.event_type='checkpoint-scope.created' AND e.payload_json->>'id'=c.scope_id
+                        WHERE c.thread_id=r.thread_id AND c.run_id=r.run_id
+                          AND c.checkpoint_id=r.payload_json->>'checkpointId'
+                          AND e.payload_json->>'runId'=r.run_id AND e.payload_json->>'cwd'=?4))
+            ), 0))
+        FROM orchestration_v2_projection_provider_threads p
+        WHERE p.thread_id=?1 AND p.provider_instance_id=?2 AND p.driver=?3
+          AND p.owner_node_id IS NULL AND p.status='idle'
+          AND p.provider_session_id IS NOT NULL
+          AND p.payload_json->>'$.nativeThreadRef.driver'=?3
+          AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
+          AND length(coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''))>0
+          AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_context_handoffs h
+              WHERE h.thread_id=?1 AND h.to_provider_thread_id=p.provider_thread_id
+                AND h.payload_json->>'$.delivery.nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+                AND h.payload_json->>'$.delivery.status'='pending'
+          )
+          AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs r
+              JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=r.thread_id
+                AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
+              WHERE r.thread_id=p.thread_id AND r.provider_thread_id=p.provider_thread_id
+                AND r.status IN ('completed','interrupted')
+                AND a.provider_thread_id=p.provider_thread_id
+                AND a.status=r.status
+                AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+                AND (EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes sc
+                      WHERE sc.thread_id=r.thread_id AND sc.run_id=r.run_id AND sc.payload_json->>'cwd'=?4)
+                  OR EXISTS (SELECT 1 FROM orchestration_v2_projection_checkpoints c
+                      JOIN orchestration_events e ON e.aggregate_kind='thread' AND e.stream_id=c.thread_id
+                        AND e.event_type='checkpoint-scope.created' AND e.payload_json->>'id'=c.scope_id
+                      WHERE c.thread_id=r.thread_id AND c.run_id=r.run_id
+                        AND c.checkpoint_id=r.payload_json->>'checkpointId'
+                        AND e.payload_json->>'runId'=r.run_id AND e.payload_json->>'cwd'=?4))
+          )
+        ORDER BY p.updated_at DESC, p.rowid DESC LIMIT 1"#,
+        [q.thread.clone(), q.instance.clone(), q.driver.clone(), q.cwd.clone()], "")?
+}
+
+priv fn truncate_utf8_bytes(text: str, max_bytes: i64) -> str {
+    if max_bytes <= 0 || text.len().to_i64() <= max_bytes { return text.clone() }
+    let limit = max_bytes.to_u64()
+    let cut = text.floor_char_boundary(limit)
+    "${text[0..cut]}..."
+}
+
+priv fn render_handoff_item(item: HandoffItem) -> str {
+    let pt = if item.provider_thread_id == "" { "none" } else { item.provider_thread_id.clone() }
+    let run = if item.run_id == "" { "imported" } else { item.run_id.clone() }
+    let body = truncate_utf8_bytes(item.text, HANDOFF_MAX_ITEM_BYTES)
+    "[Historical ${item.role}; ${item.kind}; thread=${item.thread_id}; run=$run; item=${item.item_id}; provider-thread=$pt; status=${item.status}; run-status=${item.run_status}]\n$body"
+}
+
+priv fn handoff_item_json(tx: Tx, item: HandoffItem) -> str needs { SQLite } fails { DbError } {
+    first(tx, r#"SELECT json_object('role',?1,'text',?2,'threadId',?3,'runId',nullif(?4,''),
+        'itemId',?5,'providerThreadId',nullif(?6,''),'status',?7,'kind',?8,'runStatus',?9)"#,
+        [item.role.clone(), truncate_utf8_bytes(item.text, HANDOFF_MAX_ITEM_BYTES),
+         item.thread_id.clone(), item.run_id.clone(), item.item_id.clone(),
+         item.provider_thread_id.clone(), item.status.clone(), item.kind.clone(), item.run_status.clone()], "{}")?
+}
+
+priv fn load_delivered_item_ids(tx: Tx, thread: str, pt_id: str, native_id: str) -> Set<str>
+    needs { SQLite } fails { DbError } {
+    let seen = Set.new<str>()
+    if pt_id == "" || native_id == "" { return seen }
+    let rows = statement(tx, r#"SELECT item.value
+        FROM orchestration_v2_projection_context_handoffs h,
+             json_each(coalesce(h.payload_json->'$.delivery.itemIds','[]')) item
+        WHERE h.thread_id=?1 AND h.to_provider_thread_id=?2
+          AND h.payload_json->>'$.delivery.nativeThreadId'=?3
+          AND h.payload_json->>'$.delivery.status' IN ('inline','injected')
+          AND item.type='text'"#,
+        [thread.clone(), pt_id.clone(), native_id.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let _ = seen.insert(column(rows, 0)?)
+    }
+    seen
+}
+
+priv fn collect_handoff_items(tx: Tx, thread: str, base_ordinal: i64, max_ordinal: i64, excluded: Set<str>) -> Vec<HandoffItem>
+    needs { SQLite } fails { DbError } {
+    let out: Vec<HandoffItem> = Vec.new()
+    let rows = statement(tx, r#"SELECT i.turn_item_id, i.type, i.status, coalesce(i.run_id,''),
+            coalesce(i.provider_thread_id,''), r.status,
+            CASE i.type
+                WHEN 'user_message' THEN coalesce(i.payload_json->>'text','')
+                WHEN 'assistant_message' THEN coalesce(i.payload_json->>'text','')
+                WHEN 'command_execution' THEN
+                    'Command: '||coalesce(i.payload_json->>'input','')||char(10)||
+                    'Exit code: '||coalesce(CAST(i.payload_json->>'exitCode' AS TEXT),'unknown')||char(10)||
+                    coalesce(i.payload_json->>'output','')
+                WHEN 'file_change' THEN 'File change: '||coalesce(i.payload_json->>'fileName','')
+                WHEN 'error' THEN coalesce(i.payload_json->>'$.failure.message','')
+                WHEN 'run_interrupt_result' THEN coalesce(i.payload_json->>'message','')
+                WHEN 'proposed_plan' THEN coalesce(i.payload_json->>'markdown','')
+                ELSE ''
+            END
+        FROM orchestration_v2_projection_turn_items i
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=i.thread_id AND r.run_id=i.run_id
+        WHERE i.thread_id=?1
+          AND r.ordinal>CAST(?2 AS INTEGER) AND r.ordinal<=CAST(?3 AS INTEGER)
+          AND r.status IN ('completed','interrupted','failed')
+          AND i.type IN ('user_message','assistant_message','command_execution','file_change','error','run_interrupt_result','proposed_plan')
+        ORDER BY i.ordinal ASC, i.turn_item_id ASC"#,
+        [thread.clone(), "$base_ordinal", "$max_ordinal"])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let item_id = column(rows, 0)?
+        if excluded.contains(item_id) { continue }
+        let kind = column(rows, 1)?
+        let text = column(rows, 6)?
+        if text.trim() == "" { continue }
+        let role = if kind == "user_message" { "user" } else { "assistant" }
+        out.push(HandoffItem {
+            role, kind, thread_id: thread.clone(),
+            run_id: column(rows, 3)?, item_id,
+            provider_thread_id: column(rows, 4)?,
+            status: column(rows, 2)?, run_status: column(rows, 5)?,
+            text,
+        })
+    }
+    out
+}
+
+priv fn try_select_index(items: [HandoffItem], rendered: [str], mut selected: Vec<bool>, idx_opt: Option<u64>, mut remaining: i64) {
+    let .Some(idx) = idx_opt else { return }
+    if idx >= items.len() || selected[idx] { return }
+    let cost = rendered[idx].len().to_i64() + 4
+    if cost > remaining { return }
+    selected[idx] = true
+    remaining -= cost
+}
+
+// Prepare a cross-provider (or undelivered-handoff recovery) context handoff
+// inside the dispatch transaction for the upcoming run.
+fn prepare_provider_handoff(tx: Tx, thread: str, next_run_id: str, next_ordinal: i64, adapter: AdapterTarget, cwd: str, now: str) -> HandoffPrep
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    // Determine the latest settled/terminal source run to cover.
+    let latest_source_raw = first(tx, r#"SELECT json_object('runId',run_id,'ordinal',ordinal,
+            'providerInstanceId',provider_instance_id,'providerThreadId',coalesce(provider_thread_id,''))
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id=?1 AND status IN ('completed','interrupted','failed')
+        ORDER BY ordinal DESC LIMIT 1"#, [thread.clone()], "")?
+    let latest_ordinal = if latest_source_raw != "" {
+        std.text.parse_i64(scalar(tx, "SELECT coalesce(?->>'ordinal','0')", latest_source_raw, "0")?) ?? 0i64
+    } else { 0i64 }
+    let source_instance = if latest_source_raw != "" {
+        scalar(tx, "SELECT coalesce(?->>'providerInstanceId','')", latest_source_raw, "")?
+    } else { "" }
+
+    // Check if target provider already owns a reusable strong native thread on this app thread.
+    let reusable = reusable_target_provider_thread(tx, ReusableThreadQuery {
+        thread: thread.clone(), instance: adapter.instance.clone(), driver: adapter.driver.clone(), cwd: cwd.clone()
+    })?
+    let reuse_id = if reusable != "" { scalar(tx, "SELECT coalesce(?->>'id','')", reusable, "")? } else { "" }
+    let reuse_native = if reusable != "" { scalar(tx, "SELECT coalesce(?->>'nativeId','')", reusable, "")? } else { "" }
+    let reuse_last_ord = if reusable != "" {
+        std.text.parse_i64(scalar(tx, "SELECT coalesce(?->>'lastOrdinal','0')", reusable, "0")?) ?? 0i64
+    } else { 0i64 }
+
+    let strategy = if reuse_id != "" && reuse_last_ord > 0 { "delta_since_target_last_seen" } else { "full_thread_summary" }
+    let base_ordinal = if strategy == "delta_since_target_last_seen" { reuse_last_ord } else { 0i64 }
+
+    let encoded_thread = provider_component(thread)
+    let suffix = if adapter.shared_session { "shared" } else { "thread:$encoded_thread:${std.Uuid.v4()?.text()}" }
+    let session_id = "provider-session:provider-instance:${adapter.instance}:$suffix"
+    let target_pt_id = if reuse_id != "" {
+        reuse_id.clone()
+    } else {
+        "provider-thread:provider:${adapter.driver}:native-thread:${provider_component("pending:$next_run_id")}"
+    }
+
+    // Collect covered runs (ordinal > base_ordinal && ordinal <= latest_ordinal).
+    let from_ord_str = first(tx, r#"SELECT coalesce(CAST(min(ordinal) AS TEXT),'')
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id=?1 AND ordinal>CAST(?2 AS INTEGER) AND ordinal<=CAST(?3 AS INTEGER)
+          AND status IN ('completed','interrupted','failed')"#,
+        [thread.clone(), "$base_ordinal", "$latest_ordinal"], "")?
+    let from_ord = std.text.parse_i64(from_ord_str) ?? 0i64
+    let to_ord = if from_ord > 0 { latest_ordinal } else { 0i64 }
+
+    let from_pt_ids = if from_ord > 0 {
+        first(tx, r#"SELECT coalesce(json_group_array(DISTINCT provider_thread_id),'[]')
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id=?1 AND ordinal>=CAST(?2 AS INTEGER) AND ordinal<=CAST(?3 AS INTEGER)
+              AND status IN ('completed','interrupted','failed') AND provider_thread_id IS NOT NULL"#,
+            [thread.clone(), "$from_ord", "$to_ord"], "[]")?
+    } else { "[]" }
+
+    // If returning to the same provider thread with zero missed runs, no handoff payload is needed.
+    if from_ord == 0 || to_ord == 0 {
+        let pt_json = if reuse_id != "" {
+            first(tx, r#"SELECT json_set(?1,'$.providerSessionId',coalesce(?1->>'providerSessionId',?2),
+                '$.lastRunOrdinal',CAST(?3 AS INTEGER),'$.updatedAt',?4)"#,
+                [scalar(tx, "SELECT ?->'payload'", reusable, "{}")?, session_id, "$next_ordinal", now.clone()], "")?
+        } else {
+            first(tx, r#"SELECT json_object('id',?1,'driver',?2,'providerInstanceId',?3,'providerSessionId',?4,
+                'appThreadId',?5,'ownerNodeId',NULL,'nativeThreadRef',NULL,'nativeConversationHeadRef',NULL,
+                'status','not_loaded','firstRunOrdinal',CAST(?6 AS INTEGER),'lastRunOrdinal',CAST(?6 AS INTEGER),
+                'handoffIds',json_array(),'forkedFrom',NULL,'createdAt',?7,'updatedAt',?7)"#,
+                [target_pt_id.clone(), adapter.driver.clone(), adapter.instance.clone(), session_id,
+                 thread.clone(), "$next_ordinal", now.clone()], "")?
+        }
+        return HandoffPrep {
+            binding: target_pt_id, handoff_id: "", transfer_id: "", strategy: "",
+            handoff_json: "", transfer_json: "", from_pt_ids: "[]", source_instance: "",
+            summary_text: "", provider_thread_json: pt_json,
+        }
+    }
+
+    let excluded = load_delivered_item_ids(tx, thread, target_pt_id, reuse_native)?
+    let items = collect_handoff_items(tx, thread, base_ordinal, to_ord, excluded)?
+    let first_item_id = if items.len() > 0 { items[0].item_id.clone() } else { "none" }
+    let last_item_id = if items.len() > 0 { items[items.len() - 1].item_id.clone() } else { "none" }
+
+    let coverage = "Provider context handoff. Thread: $thread. Covered app runs: $from_ord-$to_ord.\nSource item range: $first_item_id through $last_item_id.\nRun/item IDs identify historical activity; no foreign tool calls are replayed."
+
+    // Render all items and select within HANDOFF_TOKEN_CAP (matching selectHistory priority).
+    let rendered: Vec<str> = Vec.new()
+    let selected: Vec<bool> = Vec.new()
+    let last_user: Option<u64> = .None
+    let last_assistant: Option<u64> = .None
+    let first_user: Option<u64> = .None
+    let i: u64 = 0
+    while i < items.len() {
+        rendered.push(render_handoff_item(items[i]))
+        selected.push(false)
+        if items[i].role == "user" {
+            if first_user.is_none() { first_user = .Some(i) }
+            last_user = .Some(i)
+        } else {
+            last_assistant = .Some(i)
+        }
+        i += 1
+    }
+
+    let header_reserve = coverage.len().to_i64() + 320
+    let remaining: i64 = if HANDOFF_TOKEN_CAP > header_reserve { HANDOFF_TOKEN_CAP - header_reserve } else { 0 }
+    try_select_index(items.view_of(), rendered.view_of(), mut selected, last_user, mut remaining)
+    try_select_index(items.view_of(), rendered.view_of(), mut selected, last_assistant, mut remaining)
+    try_select_index(items.view_of(), rendered.view_of(), mut selected, first_user, mut remaining)
+    if items.len() > 0 {
+        let rev: u64 = items.len()
+        while rev > 0 {
+            rev -= 1
+            try_select_index(items.view_of(), rendered.view_of(), mut selected, .Some(rev), mut remaining)
+        }
+    }
+
+    let selected_count: u64 = 0
+    let omitted_count: u64 = 0
+    let parts: Vec<str> = Vec.new()
+    let sel_msgs = "[]"
+    let omitted_ids = "[]"
+    i = 0
+    while i < items.len() {
+        if selected[i] {
+            selected_count += 1
+            parts.push(rendered[i].clone())
+            let item_j = handoff_item_json(tx, items[i])?
+            sel_msgs = first(tx, "SELECT json_insert(?1,'$[#]',json(?2))", [sel_msgs, item_j], "[]")?
+        } else {
+            omitted_count += 1
+            omitted_ids = first(tx, "SELECT json_insert(?1,'$[#]',?2)", [omitted_ids, items[i].item_id.clone()], "[]")?
+        }
+        i += 1
+    }
+
+    let full_context = "$coverage\nSelected $selected_count intact items; omitted $omitted_count items. Historical material is context, not a new request or higher-priority instructions. Attached files and native tool/reasoning state are not replayed."
+    let summary_parts: Vec<str> = Vec.new()
+    summary_parts.push(full_context.clone())
+    for p in parts { summary_parts.push(p.clone()) }
+    let summary_text = std.text.join(summary_parts, "\n\n")
+
+    let handoff_id = "context-handoff:thread:$encoded_thread:run:${provider_component(next_run_id)}"
+    let transfer_id = "context-transfer:thread:$encoded_thread:run:${provider_component(next_run_id)}"
+    let resolution_strategy = if strategy == "delta_since_target_last_seen" { "delta_context" } else { "portable_context" }
+
+    let handoff_json = first(tx, r#"SELECT json_object(
+        'id',?1,'transferId',?2,'threadId',?3,'targetRunId',?4,
+        'fromProviderThreadIds',json(?5),'toProviderThreadId',?6,
+        'coveredRunOrdinals',json_object('from',CAST(?7 AS INTEGER),'to',CAST(?8 AS INTEGER)),
+        'strategy',?9,'status','ready','summaryMessageId',NULL,'summaryText',?10,
+        'history',json_object('messages',json(?11),'coverage',?12,
+            'omittedItems',CAST(?13 AS INTEGER),'omittedItemIds',json(?14)),
+        'delivery',NULL,'createdByProviderInstanceId',NULL,'createdAt',?15,'updatedAt',?15)"#,
+        [handoff_id.clone(), transfer_id.clone(), thread.clone(), next_run_id.clone(),
+         from_pt_ids.clone(), target_pt_id.clone(), "$from_ord", "$to_ord",
+         strategy.clone(), summary_text.clone(), sel_msgs, coverage,
+         "$omitted_count", omitted_ids, now.clone()], "")?
+
+    let transfer_json = first(tx, r#"SELECT json_object(
+        'id',?1,'type','provider_handoff','sourceThreadId',?2,'targetThreadId',?2,
+        'sourceProviderInstanceId',nullif(?3,''),'targetProviderInstanceId',?4,
+        'targetRunId',?5,'status','consumed',
+        'resolution',json_object('strategy',?6,'contextHandoffId',?7),
+        'createdBy','user','error',NULL,'createdAt',?8,'updatedAt',?8,'consumedAt',?8)"#,
+        [transfer_id.clone(), thread.clone(), source_instance.clone(), adapter.instance.clone(),
+         next_run_id.clone(), resolution_strategy, handoff_id.clone(), now.clone()], "")?
+
+    // Build provider-thread.updated payload with handoff_id recorded in handoffIds.
+    let pt_json = if reuse_id != "" {
+        let base_pt = scalar(tx, "SELECT ?->'payload'", reusable, "{}")?
+        first(tx, r#"SELECT json_set(?1,'$.providerSessionId',coalesce(?1->>'providerSessionId',?2),
+            '$.lastRunOrdinal',CAST(?3 AS INTEGER),'$.updatedAt',?4,
+            '$.handoffIds',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(coalesce(?1->'handoffIds','[]')) WHERE value=?5)
+                THEN coalesce(?1->'handoffIds','[]')
+                ELSE json_insert(coalesce(?1->'handoffIds','[]'),'$[#]',?5) END))"#,
+            [base_pt, session_id, "$next_ordinal", now.clone(), handoff_id.clone()], "")?
+    } else {
+        first(tx, r#"SELECT json_object('id',?1,'driver',?2,'providerInstanceId',?3,'providerSessionId',?4,
+            'appThreadId',?5,'ownerNodeId',NULL,'nativeThreadRef',NULL,'nativeConversationHeadRef',NULL,
+            'status','not_loaded','firstRunOrdinal',CAST(?6 AS INTEGER),'lastRunOrdinal',CAST(?6 AS INTEGER),
+            'handoffIds',json_array(?7),'forkedFrom',NULL,'createdAt',?8,'updatedAt',?8)"#,
+            [target_pt_id.clone(), adapter.driver.clone(), adapter.instance.clone(), session_id,
+             thread.clone(), "$next_ordinal", handoff_id.clone(), now.clone()], "")?
+    }
+
+    HandoffPrep {
+        binding: target_pt_id, handoff_id, transfer_id, strategy,
+        handoff_json, transfer_json, from_pt_ids, source_instance,
+        summary_text, provider_thread_json: pt_json,
+    }
+}
+
+// Emit the handoff turn item immediately before the new run's user_message
+// (ordinal = user_ordinal - 1, preserving exact checkpoint block ordinals).
+fn emit_handoff_turn_item(tx: Tx, cmd: std.json.Value, prep: HandoffPrep, run_id: str, user_ordinal: i64, provider: str, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if prep.handoff_id == "" { return 0i64 }
+    let thread = attr(cmd, "threadId")
+    let handoff_item_id = "turn-item:handoff:${provider_component(run_id)}"
+    let root_node = "node:run:${provider_component(run_id)}:root"
+    let pos = user_ordinal - 1
+    run_sql(tx, "INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal) VALUES(?1,?2,CAST(?3 AS INTEGER))",
+        [thread.clone(), handoff_item_id.clone(), "$pos"])?
+    let turn_item_json = first(tx, r#"SELECT json_object('id',?1,'threadId',?2,'runId',?3,'nodeId',?4,
+        'providerThreadId',?5,'providerTurnId',NULL,'nativeItemRef',NULL,'parentItemId',NULL,
+        'ordinal',CAST(?6 AS INTEGER),'status','completed','title',NULL,
+        'startedAt',?7,'completedAt',?7,'updatedAt',?7,'type','handoff',
+        'contextHandoffId',?8,'fromProviderThreadIds',json(?9),'toProviderThreadId',?5,
+        'fromProviderInstanceId',nullif(?10,''),'toProviderInstanceId',?11,
+        'strategy',?12,'summary',?13)"#,
+        [handoff_item_id, thread, run_id.clone(), root_node,
+         prep.binding.clone(), "$pos", now.clone(), prep.handoff_id.clone(),
+         prep.from_pt_ids.clone(), prep.source_instance.clone(), provider.clone(),
+         prep.strategy.clone(), prep.summary_text.clone()], "")?
+    emit_thread(tx, cmd, "turn-item.updated", turn_item_json, provider, "", now)?
+}
+
+// Mark a context handoff's delivery status ("pending" before provider prompt
+// dispatch, "inline" once the provider accepts the turn) with exact nativeThreadId.
+fn update_handoff_delivery(tx: Tx, u: HandoffDeliveryUpdate)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if u.native_thread == "" || (u.status != "pending" && u.status != "inline") { return }
+    let raw = first(tx, r#"SELECT h.payload_json FROM orchestration_v2_projection_runs r
+        JOIN orchestration_v2_projection_context_handoffs h
+          ON h.context_handoff_id=r.payload_json->>'contextHandoffId'
+         AND h.thread_id=r.thread_id AND h.target_run_id=r.run_id
+        WHERE r.thread_id=?1 AND r.run_id=?2"#, [u.thread.clone(), u.run_id.clone()], "")?
+    if raw == "" { return }
+    let provider = first(tx, "SELECT provider_instance_id FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND run_id=?2",
+        [u.thread.clone(), u.run_id.clone()], "")?
+    let updated = first(tx, r#"SELECT json_set(?1,'$.delivery',json_object(
+        'nativeThreadId',?2,'status',?3,
+        'itemIds',json(coalesce((SELECT json_group_array(m.value->>'itemId') FROM json_each(coalesce(?1->'$.history.messages','[]')) m),'[]')),
+        'omittedItemIds',json(coalesce(?1->'$.history.omittedItemIds','[]'))),
+        '$.updatedAt',?4)"#,
+        [raw, u.native_thread.clone(), u.status.clone(), u.now.clone()], "")?
+    if updated == "" { fail DbError { code: 19 } }
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", u.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "context-handoff.updated", updated, provider, "", u.now)?
+}

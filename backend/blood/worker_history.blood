@@ -1,0 +1,92 @@
+namespace tot
+
+// Only publish known native notices. Provider payloads, raw tool inputs and
+// arbitrary diagnostic strings need sanitizing before they can be displayed.
+const WORKER_PREVIEW: str = r#"CASE
+        WHEN type='system_notice' AND payload_json->>'title'='Steering not confirmed'
+          AND turn_item_id GLOB 'turn-item:steering-unconfirmed:*'
+          THEN 'Tot could not confirm delivery of this follow-up. The original message is retained and was not resent.'
+        WHEN type='run_interrupt_request' THEN 'Interrupt requested'
+        WHEN type='error' AND payload_json->>'$.failure.class'='transport_error'
+          THEN CASE WHEN payload_json->>'$.failure.message' IN ('Codex process I/O failed.',
+            'Codex returned invalid UTF-8.','Codex returned invalid JSON.',
+            'Provider process I/O failed.','Provider returned invalid UTF-8.','Provider returned invalid JSON.',
+            'The previous host stopped. The original message was not resent.')
+            THEN payload_json->>'$.failure.message' ELSE 'Provider connection failed' END
+        END"#
+
+fn worker_activity(tx: Tx, thread: str, item: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let file = file_detail(tx,thread,item)?
+    if file != "" { return http.Response.json(200,std.json.decode<std.json.Value>(file)?) }
+    let command = command_detail(tx,thread,item)?
+    if command != "" { return http.Response.json(200,std.json.decode<std.json.Value>(command)?) }
+    let query = r#"WITH target AS (
+        SELECT type,WORKER_PREVIEW AS preview FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=? AND turn_item_id=?
+    ) SELECT json_object('detail',json_object('label',CASE WHEN type='error' THEN 'Error' ELSE 'Notice' END,
+        'state','visible','text',preview,'truncated',json('false'),'redacted',json('false')))
+        FROM target WHERE preview IS NOT NULL"#
+    let raw = first(tx,std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW),[thread.clone(),item.clone()],
+        r#"{"detail":{"label":"Details","state":"unavailable"}}"#)?
+    http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+}
+
+// Positions are indexes within the requested view before privacy filtering.
+// Keep the underlying ordinal as workerOrder so Rune can merge the two views.
+fn worker_window(tx: Tx, thread: str, messages: bool, recent: bool, before: str, after: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let backwards = recent || before != ""
+    let limit = if messages && before == "" { "8" } else { "50" }
+    let query = r#"WITH candidates AS (
+        SELECT turn_item_id,ordinal,type,row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos
+        FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
+          AND (?2='false' OR type IN ('user_message','assistant_message'))
+    ), eligible AS (
+        SELECT c.*,c.type IN ('assistant_message','user_message') conversation
+        FROM candidates c JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
+        WHERE (?3='' OR pos<CAST(?3 AS INTEGER)) AND (?4='' OR pos>CAST(?4 AS INTEGER))
+          AND c.type IN ('user_message','assistant_message','checkpoint','run_interrupt_request','run_interrupt_result',
+                         'system_notice','error','thread_created','command_execution','file_change')
+          AND NOT (c.type='user_message' AND i.payload_json->>'createdBy' IS 'system')
+          AND NOT (c.type='assistant_message' AND i.payload_json->>'$.nativeItemRef.driver' IS 'claudeAgent'
+            AND coalesce(i.payload_json->>'$.nativeItemRef.nativeId','') GLOB '*:thinking:[0-9]*')
+    ), windowed AS (
+        SELECT * FROM eligible ORDER BY CASE WHEN ?5='true' THEN -pos ELSE pos END LIMIT CAST(?6 AS INTEGER)+1
+    ), page AS (
+        SELECT * FROM windowed ORDER BY CASE WHEN ?5='true' THEN -pos ELSE pos END LIMIT CAST(?6 AS INTEGER)
+    ), selected AS (
+        SELECT *,0 earlier FROM page
+        UNION ALL SELECT *,1 FROM eligible WHERE ?7='true' AND pos=(SELECT max(pos) FROM eligible WHERE conversation)
+          AND NOT EXISTS (SELECT 1 FROM page WHERE conversation)
+    ), rows AS (
+        SELECT s.*,i.run_id,i.status,i.payload_json,i.updated_at
+        FROM selected s JOIN orchestration_v2_projection_turn_items i USING(turn_item_id)
+    ), rendered AS (
+        SELECT s.pos,s.earlier,json_object('position',s.pos,'workerOrder',s.ordinal,'visibility','local',
+          'itemId',s.turn_item_id,'sourceThreadId',?1,'runId',s.run_id,'type',s.type,'status',s.status,
+          'messageId',s.payload_json->>'messageId','createdBy',s.payload_json->>'createdBy',
+          'creationSource',s.payload_json->>'creationSource','phase',s.payload_json->>'phase',
+          'streaming',json(coalesce(s.payload_json->'streaming','false')),
+          'text',CASE WHEN s.conversation THEN s.payload_json->>'text' END,
+          'workerContext',json(CASE WHEN s.preview IS NOT NULL AND s.type IN ('system_notice','error')
+            THEN json_object('preview',s.preview) END),
+          'workerProgress',json(CASE WHEN s.conversation THEN 'false' ELSE 'true' END),
+          'title',CASE s.type WHEN 'checkpoint' THEN 'Checkpoint' WHEN 'system_notice' THEN 'System notice'
+            WHEN 'error' THEN 'Provider error' WHEN 'run_interrupt_request' THEN 'Stop requested'
+            WHEN 'run_interrupt_result' THEN 'Stop result' WHEN 'thread_created' THEN 'Thread created' END,
+          'startedAt',s.payload_json->>'startedAt','completedAt',s.payload_json->>'completedAt','updatedAt',s.updated_at) body
+        FROM (SELECT *,WORKER_PREVIEW AS preview FROM rows) s ORDER BY s.pos
+    )
+    SELECT json_object('thread',json_object('threadId',thread_id,'projectId',project_id,'title',title,
+        'itemCount',(SELECT count(*) FROM candidates)),
+        'items',json((SELECT json_group_array(json(body) ORDER BY pos) FROM rendered WHERE earlier=0)),
+        'earlierConversation',json((SELECT body FROM rendered WHERE earlier=1)),
+        'historyBefore',CASE WHEN (SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER) THEN (SELECT min(pos) FROM page) END,
+        'nextPosition',(SELECT max(pos) FROM page),
+        'hasMore',json(CASE WHEN (SELECT count(*) FROM windowed)>CAST(?6 AS INTEGER) THEN 'true' ELSE 'false' END))
+    FROM orchestration_v2_projection_threads WHERE thread_id=?1"#
+    let raw = first(tx,std.text.replace(query,"WORKER_PREVIEW",WORKER_PREVIEW),
+        [thread.clone(),"$messages",before.clone(),after.clone(),"$backwards",limit,
+            if recent && !messages && before == "" && after == "" { "true" } else { "false" }],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(tool_summaries(tx,thread,raw)?)?)
+}

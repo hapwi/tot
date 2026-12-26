@@ -1,0 +1,163 @@
+namespace tot
+
+// Check both when saving a preference and when accepting new work. Already
+// accepted runs keep their own selection across catalog and preference changes.
+// Supports Codex, Claude Agent, and OpenCode model option descriptors (select and boolean).
+fn codex_run_model(host: Tx, env: str, selection: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"WITH wanted AS (
+        SELECT ?1->>'providerId' provider, ?1->>'modelId' model,
+               CASE WHEN json_type(?1,'$.options')='object' THEN ?1->'options' ELSE '{}' END opts
+    ), matched AS (
+        SELECT p.value->>'instanceId' AS inst, m.value->>'slug' AS slug,
+               coalesce(m.value->'$.capabilities.optionDescriptors','[]') AS descs,
+               wanted.opts AS opts
+        FROM wanted, settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?2
+          AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+          AND p.value->>'instanceId'=wanted.provider AND m.value->>'slug'=wanted.model
+          AND coalesce(json_type(?1,'$.options'),'object')='object'
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(wanted.opts) kv
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM json_each(coalesce(m.value->'$.capabilities.optionDescriptors','[]')) d
+                  WHERE d.value->>'id'=kv.key AND (
+                      (coalesce(d.value->>'type',d.value->>'kind')='boolean' AND kv.type IN ('true','false'))
+                      OR (coalesce(d.value->>'type',d.value->>'kind','select')='select' AND kv.type='text' AND EXISTS (
+                          SELECT 1 FROM json_each(d.value,'$.options') o WHERE coalesce(o.value->>'id',o.value->>'value')=kv.value
+                      ))
+                  )
+              )
+          )
+        LIMIT 1
+    ), norm_opts AS (
+        SELECT inst, slug, coalesce((
+            SELECT json_group_array(json_object('id', kv.key, 'value',
+                CASE WHEN kv.val_type='true' THEN json('true')
+                     WHEN kv.val_type='false' THEN json('false')
+                     ELSE kv.val_text END) ORDER BY d_ord, kv.key)
+            FROM (
+                SELECT e.key AS key, e.type AS val_type, e.value AS val_text,
+                       coalesce((SELECT min(d.key) FROM json_each(matched.descs) d WHERE d.value->>'id'=e.key), 999) AS d_ord
+                FROM json_each(matched.opts) e
+            ) kv
+        ), '[]') AS opts_arr
+        FROM matched
+    )
+    SELECT json_patch(json_object('instanceId', inst, 'model', slug),
+        CASE WHEN opts_arr='[]' THEN '{}' ELSE json_object('options', json(opts_arr)) END)
+    FROM norm_opts"#,
+        [selection.clone(),env.clone()],"")?
+}
+
+fn public_model(host: Tx, model: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT json_patch(json_object('providerId',coalesce(?1->>'instanceId','codex'),'modelId',?1->>'model'),
+            CASE WHEN json_type(?1,'$.options')!='array' OR json_array_length(?1,'$.options')=0 THEN '{}'
+                 ELSE json_object('options', json((
+                     SELECT json_group_object(o.value->>'id',
+                         CASE WHEN json_type(o.value,'$.value')='true' THEN json('true')
+                              WHEN json_type(o.value,'$.value')='false' THEN json('false')
+                              ELSE o.value->>'value' END)
+                     FROM json_each(?1,'$.options') o
+                     WHERE o.type='object' AND json_type(o.value,'$.id')='text'
+                 ))) END)"#,model,"")?
+}
+
+fn set_project_model(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let bot = field(doc.root(),"id")
+    let env = connected_environment(host)?
+    let project = chat_project(host,env,bot)?
+    if env == "" || project == "" || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+        first(tx,r#"SELECT 1 FROM projection_projects p JOIN tot_environment e ON e.id=?1
+            WHERE p.project_id=?2->>'id' AND p.workspace_root=?2->>'workspaceRoot'
+            AND p.deleted_at IS NULL AND p.project_id!='tot-chat-project:'||?1"#,[env.clone(),project],"")? != "1" {
+        return denied(403,"Choose a registered project on this host.")
+    }
+    let raw = std.json.encode(doc.root().to_value())
+    let selection = scalar(host,"SELECT ?->'model'",raw,"")?
+    if selection == "" { return denied(400,"Choose a model or Follow Tot.") }
+    if selection != "null" {
+        let model = codex_run_model(host,env,selection)?
+        if model == "" { return denied(400,"Choose an available model and reasoning level.") }
+        selection = public_model(host,model)?
+    }
+    save_setting(host,"project-bot-model:$bot",scalar(host,"SELECT json_object('selection',json(?))",selection,"")?)?
+    http.Response.json(200,std.json.decode<std.json.Value>(scalar(host,"SELECT json_object('model',json(?))",selection,"")?)?)
+}
+
+// Rune fetches its provider picker from the native state envelope. Build
+// public descriptors explicitly so account details and launch paths stay local.
+fn native_state(host: Tx, page: str, thread: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    let providers = scalar(host,r#"SELECT coalesce(json_group_array(json_object(
+        'providerInstanceId',p.value->>'instanceId',
+        'driverKind',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END),
+        'displayName',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
+        'canRunChildTask',json('true'),
+        'runtimeModes',json(coalesce(p.value->'supportedRuntimeModes',json_array('approval-required','auto-accept-edits','auto','full-access'))),
+        'models',json(models_json))),'[]')
+        FROM (
+            SELECT p.key AS ord, p.value, (
+                SELECT json_group_array(json_patch(json_object('id',m.value->>'slug','label',m.value->>'name',
+                    'supportsAudioInput',json(coalesce(m.value->'supportsAudioInput','false')),
+                    'options',json(coalesce(m.value->'$.capabilities.optionDescriptors','[]'))),
+                    CASE WHEN length(coalesce(m.value->>'subProvider',''))>0
+                      THEN json_object('subProvider', m.value->>'subProvider') ELSE '{}' END))
+                FROM json_each(p.value,'$.models') m
+            ) AS models_json
+            FROM settings s, json_each(s.value,'$.providers') p
+            WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+              AND coalesce(p.value->>'enabled',1)=1
+              AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0
+            ORDER BY ord
+        ) p"#,env,"[]")?
+    let backend = stored_json(host,"coordinator-backend")?.as_str() ?? ""
+    let session = if thread == "" && backend != "paused" { "null" } else {
+        let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
+        if id == "" { "null" } else { setting(host,"chat-session:$id","null")? }
+    }
+    let handoff_view = scalar(host,r#"SELECT CASE WHEN json_type(?1)='object' THEN json_object(
+        'epoch',?1->>'epoch','phase',?1->>'phase','pauseId',?1->>'pauseId') ELSE 'null' END"#,
+        setting(host,"chat-handoff","null")?,"null")?
+    first(host,r#"SELECT json_set(?1,'$.instanceId',?5,'$.selection',CASE WHEN ?2!='null' THEN json(?6) END,
+        '$.discovery',json_object('providers',json(?3)),
+        '$.coordinator',json_object('backend',CASE WHEN ?2!='null' THEN coalesce(nullif(?8,''),'tot-t3') END,
+          'selection',json(?2->'selection'),'session',CASE WHEN ?2!='null' THEN json_object('id',?2->>'id',
+          'state',?2->>'state','epoch',?2->>'epoch','environmentId',?2->>'environmentId','threadId',?2->>'threadId','activeRunId',?2->>'activeRunId') END,
+          'handoff',json(?9),
+          'composerCatalog',json_object('providers',json(?3)),
+          'acceptsAudio',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(?3) p, json_each(p.value,'$.models') m
+              WHERE p.value->>'providerInstanceId'=?2->>'$.selection.providerId'
+                AND m.value->>'id'=?2->>'$.selection.modelId' AND m.value->>'supportsAudioInput'=1)
+              THEN 'true' ELSE 'false' END)),
+        '$.companionChoices',json(?7),'$.preferences',json(?4))"#,
+        [page.clone(),session,providers,model_preferences(host)?,stored_json(host,"pairing:instanceId")?.as_str() ?? "",setting(host,"chat-selection","null")?,companion_choices(),backend,handoff_view],"")?
+}
+
+fn model_preferences(host: Tx) -> str needs { SQLite } fails { DbError } {
+    let stored = setting(host,"preferences","{}")?
+    let result = scalar(host,r#"WITH prefs AS (
+        SELECT json_patch('{"theme":"system","nickname":"Tot","customInstructions":"","detailedReplies":false,
+            "progressUpdates":true,"promptSuggestions":true,"hapstack":true,"motion":true}',
+            json_group_object(key,json(?1->key))) base
+        FROM json_each(?1)
+        WHERE (key IN ('theme','palette','lightPalette','darkPalette','nickname','customInstructions') AND type='text')
+           OR (key IN ('detailedReplies','progressUpdates','promptSuggestions','hapstack','motion') AND type IN ('true','false'))
+    ) SELECT json_set(base,'$.favoriteModels',json((
+        SELECT json_group_array(json_object('providerId',value->>'providerId','modelId',value->>'modelId'))
+        FROM json_each(?1,'$.favoriteModels') WHERE type='object' AND json_type(value,'$.providerId')='text'
+          AND json_type(value,'$.modelId')='text'))) FROM prefs"#,stored,"{}")?
+    let prefs = first(host,"SELECT json_patch(?,?)",[result,appearance_settings(host,stored,"{}")?],"")?
+    for key in ["workerModel","projectBotModel"] {
+        prefs = first(host,r#"SELECT CASE WHEN json_type(?2,'$.'||?3)='null' THEN json_set(?1,'$.'||?3,NULL)
+          WHEN json_type(?2,'$.'||?3||'.providerId')='text' AND json_type(?2,'$.'||?3||'.modelId')='text'
+          THEN json_set(?1,'$.'||?3,json_object('providerId',?2->>('$.'||?3||'.providerId'),
+            'modelId',?2->>('$.'||?3||'.modelId'),'options',json(coalesce(?2->('$.'||?3||'.options'),'{}'))))
+          ELSE ?1 END"#,[prefs,stored.clone(),key.clone()],"")?
+    }
+    first(host,r#"SELECT json_set(?1,'$.themeCss',coalesce(?2->>'css',''),
+        '$.themeCssCanUndo',json(CASE WHEN coalesce(?2->>'css','')!=coalesce(?2->>'previous','')
+        THEN 'true' ELSE 'false' END))"#,[prefs,setting(host,"ui-theme","{}")?],"")?
+}

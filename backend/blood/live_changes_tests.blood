@@ -1,0 +1,86 @@
+namespace tot
+
+test "live changes track local writes by topic and discard rolled back changes" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let start = live_changes(tx,tx)?
+        run_sql(tx,"INSERT INTO messages VALUES('msg','project','user','hello',NULL,'now')",[])?
+        let added = live_changes(tx,tx)?
+        assert added.main != start.main && added.projects == start.projects && added.pulls == start.pulls
+        run_sql(tx,"UPDATE messages SET text=text",[])?
+        assert live_changes(tx,tx)?.main == added.main
+        run_sql(tx,"SAVEPOINT edit",[])?
+        run_sql(tx,"UPDATE messages SET text='world'",[])?
+        run_sql(tx,"ROLLBACK TO edit",[])?
+        run_sql(tx,"RELEASE edit",[])?
+        assert live_changes(tx,tx)?.main == added.main
+        run_sql(tx,"UPDATE messages SET text='world'",[])?
+        let edit = live_changes(tx,tx)?
+        assert edit.main != added.main
+        run_sql(tx,"DELETE FROM messages",[])?
+        assert live_changes(tx,tx)?.main != edit.main
+        save_setting(tx,"pull-request-cards","[]")?
+        let cards = live_changes(tx,tx)?
+        assert cards.pulls != start.pulls && cards.activity != start.activity
+        save_setting(tx,"pull-request-cards","[]")?
+        assert live_changes(tx,tx)?.pulls == cards.pulls
+        run_sql(tx,"DELETE FROM settings WHERE key='pull-request-cards'",[])?
+        assert live_changes(tx,tx)?.pulls != cards.pulls
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_messages VALUES('m','tot-project-bot:p','r','n','assistant',0,'now','now','{}')",[])?
+        let project = live_changes(tx,tx)?
+        assert project.projects != cards.projects && project.main == cards.main
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET thread_id='tot-chat:s'",[])?
+        let moved = live_changes(tx,tx)?
+        assert moved.projects != project.projects && moved.main != project.main
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_messages",[])?
+        let deleted = live_changes(tx,tx)?
+        assert deleted.projects == moved.projects && deleted.main != moved.main
+        run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
+            VALUES('q','env','worker','run','id','hash','[]','title','now','pending')"#,[])?
+        assert live_changes(tx,tx)?.activity != deleted.activity
+        assert first(tx,"SELECT 1 FROM main.sqlite_schema WHERE name GLOB 'live_*'",[],"")? == ""
+    }
+}
+
+test "live changes observe other connections only after commit on either database" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live", |dir: str| -> () {
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/host")?)
+            let execution = SQLite.open(std.ffi.CStr.from_str("$dir/execution")?)
+            assert db != 0 && execution != 0
+            defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
+            initialize(db)?
+            init_execution(execution)?
+            let host = Tx { db }
+            let tx = Tx { db: execution }
+            let before = live_changes(host,tx)?
+            let second = SQLite.open(std.ffi.CStr.from_str("$dir/host")?)
+            let worker = SQLite.open(std.ffi.CStr.from_str("$dir/execution")?)
+            assert second != 0 && worker != 0
+            defer { let _ = SQLite.close(second); let _ = SQLite.close(worker) }
+            let writer = Tx { db: second }
+            run_sql(writer,"BEGIN",[])?
+            save_setting(writer,"pull-request-cards","[]")?
+            assert live_changes(host,tx)?.pulls == before.pulls
+            run_sql(writer,"COMMIT",[])?
+            let after = live_changes(host,tx)?
+            assert after.pulls != before.pulls
+            let other = Tx { db: worker }
+            run_sql(other,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+            let inserted = live_changes(host,tx)?
+            assert inserted.projects != after.projects
+            run_sql(other,"UPDATE tot_environment SET id='other'",[])?
+            let edited = live_changes(host,tx)?
+            assert edited.main != inserted.main
+            run_sql(other,"DELETE FROM tot_environment",[])?
+            let deleted = live_changes(host,tx)?
+            assert deleted.activity != edited.activity
+            assert live_changes(host,tx)?.activity == deleted.activity
+        })?
+    }
+}

@@ -1,0 +1,99 @@
+namespace tot
+
+priv fn activity_get(tx: Tx, query: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad, http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("GET /api/coordinator/activity?$query HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+    coordinator_activity(tx,tx,http.Request { head, body_span: span, rx: move rx })?
+}
+
+test "coordinator activity pages native positions without disclosing commands or unrelated runs" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
+        run_sql(tx,r#"WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<51)
+            INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            SELECT 'item-'||i,'tot-chat:s',CASE i WHEN 50 THEN 'other' ELSE 'run' END,i*1000,
+                CASE i WHEN 49 THEN 'assistant_message' ELSE 'command_execution' END,
+                CASE i WHEN 51 THEN 'private data' ELSE 'completed' END,'now',
+                '{"startedAt":"2026-12-01T00:00:00Z","command":"private data"}' FROM n"#,[])?
+        assert activity_get(tx,"")?.status == 400
+        assert activity_get(tx,"workId=msg&beforePosition=-1")?.status == 400
+        assert activity_get(tx,"workId=msg&afterPosition=9007199254740992")?.status == 400
+        let response = activity_get(tx,"workId=msg")?
+        assert response.status == 200
+        let .Text(page) = response.body else { assert false; return }
+        assert !page.contains("private data")
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.items')=48 AND ?1->>'historyBefore'=2
+            AND ?1->>'nextPosition'=51 AND ?1->>'hasMore'=1 AND ?1->>'$.items[0].title'='Command'
+            AND ?1->>'$.items[0].createdAt'='2026-12-01T00:00:00.000Z'"#,page,"")?=="1"
+        let .Text(early) = activity_get(tx,"workId=msg&beforePosition=2")?.body else { assert false; return }
+        assert scalar(tx,"SELECT json_array_length(?,'$.items')",early,"")?=="2"
+        let .Text(late) = activity_get(tx,"workId=msg&afterPosition=48")?.body else { assert false; return }
+        assert scalar(tx,"SELECT json_array_length(?,'$.items')",late,"")?=="1"
+        save_setting(tx,"work-environment:msg",std.json.encode("remote"))?
+        assert activity_get(tx,"workId=msg")?.status == 403
+        assert setting(tx,"work-environment:msg","")? == std.json.encode("remote")
+        save_setting(tx,"work-environment:msg",std.json.encode("env"))?
+        run_sql(tx,"UPDATE work SET run_id='other'",[])?
+        assert activity_get(tx,"workId=msg")?.status == 403
+    }
+}
+
+test "coordinator activity restores saved provider events for only the exact work and epoch" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('w','__workspace__','tot-provider:s','task','','completed','now','now')",[])?
+        save_setting(tx,"work-source:w",r#"{"backend":"tot-provider","sessionId":"s","epoch":"epoch"}"#)?
+        save_setting(tx,"provider-session:s",r#"{"id":"s","epoch":"epoch"}"#)?
+        run_sql(tx,"CREATE TABLE coordinator_events(sequence INTEGER PRIMARY KEY,work_id TEXT,session_id TEXT,epoch TEXT,type TEXT,payload TEXT,created_at TEXT)",[])?
+        run_sql(tx,r#"INSERT INTO coordinator_events VALUES
+            (1,'w','s','epoch','tool','{"kind":"Read","status":"complete","text":"private"}','now'),
+            (2,'w','s','other','plan','{}','now'),(3,'other','s','epoch','plan','{}','now'),
+            (4,'w','s','epoch','message','{}','now'),(5,'w','s','epoch','terminal','{}','now')"#,[])?
+        let .Text(page) = activity_get(tx,"workId=w")?.body else { assert false; return }
+        assert !page.contains("private")
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.items')=2 AND ?1->>'historyBefore'=1
+            AND ?1->>'nextPosition'=5 AND ?1->>'$.items[0].title'='Read'"#,page,"")?=="1"
+        let .Text(early) = activity_get(tx,"workId=w&beforePosition=5")?.body else { assert false; return }
+        assert scalar(tx,"SELECT json_array_length(?,'$.items')",early,"")?=="1"
+        save_setting(tx,"provider-session:s",r#"{"id":"s","epoch":"old"}"#)?
+        assert activity_get(tx,"workId=w")?.status == 403
+    }
+}
+
+test "coordinator activity requires a matching local coordinator project" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+        save_setting(tx,"work-environment:w",std.json.encode("env"))?
+        save_setting(tx,"coordinator-environment:lead",std.json.encode("env"))?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('local','p','Lead','codex',
+            'approval-required','default','binding','now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('local-run','local',1,'codex','codex',NULL,'completed','now','now','{}')",[])?
+        run_sql(tx,"INSERT INTO coordinators(id,project_id,selection,title,thread_id) VALUES('lead','p','{}','Lead','local')",[])?
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+            VALUES('w','p','lead','task','','completed','local','local-run','now','now')"#,[])?
+        assert activity_get(tx,"workId=w")?.status == 200
+        run_sql(tx,"UPDATE coordinators SET project_id='other' WHERE id='lead'",[])?
+        assert activity_get(tx,"workId=w")?.status == 403
+    }
+}

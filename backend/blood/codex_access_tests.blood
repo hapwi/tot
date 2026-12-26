@@ -1,0 +1,100 @@
+namespace tot
+
+test "Codex launch checks the current grant, exact human receipt and read-only reports" {
+    provide { SQLite, std.sys.Host } {
+        for scenario in ["approval-required","auto-accept-edits","auto","full-access","report"] {
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let execution = SQLite.open(c":memory:")
+            assert execution!=0
+            defer { let _ = SQLite.close(execution) }
+            initialize(db)?
+            init_execution(execution)?
+            let host = Tx { db }
+            let tx = Tx { db: execution }
+            run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+            save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+            save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+            let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready",
+                "models":[{"slug":"first","name":"First"},{"slug":"next","name":"Next"}]}]}"#
+            save_setting(host,"chat-catalog",catalog)?
+            let mode = if scenario=="report" { "full-access" } else { scenario.clone() }
+            let selection = scalar(host,"SELECT json_object('providerId','codex','modelId','first','runtimeMode',?)",mode,"")?
+            assert select_chat(host,execution,selection,catalog,"/chat","env")?.status==200
+            let session = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+            let thread = attr(session,"threadId")
+            let now = worker_now(tx)?
+            let cmd = scalar(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:msg',
+                'threadId',?,'messageId','msg','text','request','attachments',json_array(),
+                'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,thread,"")?
+            if scenario=="report" {
+                cmd = scalar(tx,r#"SELECT json_set(?,'$.createdBy','agent','$.creationSource','server','$.notification',
+                    json_object('source',json_object('kind','background_task'),'summary','Update','outcome','updated','detail','[]'))"#,cmd,"")?
+            }
+            let _ = start_native_turn(tx,std.json.decode<std.json.Value>(cmd)?,
+                AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+            run_sql(tx,"INSERT INTO tot_chat_delivery SELECT 'msg',thread_id,run_id,'hash','' FROM orchestration_v2_projection_runs",[])?
+            if scenario=="report" {
+                run_sql(tx,"INSERT INTO tot_worker_results SELECT 'child',thread_id,epoch,'msg' FROM tot_chat_origin",[])?
+            }
+            sync_chat(host,tx,session)?
+            let .Some(job) = claim_effect(execution,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
+            let plan = load_codex_start(tx,job)?
+            assert plan.mode==mode
+            let actual = checked_codex_mode(host,execution,job,plan)?
+            let policy = codex_policy(actual)?
+            if scenario=="report" {
+                assert actual=="approval-required" && policy.contains("readOnly")
+                run_sql(tx,"DELETE FROM tot_worker_results",[])?
+                assert main_launch_mode(host,tx,plan)?==""
+                continue
+            }
+            assert actual==mode
+            if scenario=="auto" { assert policy.contains("auto_review") && policy.contains("workspaceWrite") }
+            if scenario=="auto-accept-edits" { assert policy.contains("on-request") && policy.contains("workspaceWrite") }
+            if scenario!="full-access" {
+                commit_direct_codex(db,execution,job,plan,actual,"native")?
+                assert first(tx,"SELECT status FROM orchestration_v2_projection_runs",[],"")?=="running"
+                continue
+            }
+            assert policy.contains("dangerFullAccess")
+            for change in [
+                "UPDATE settings SET value=json_quote('approval-required') WHERE key='chat-access-ceiling'",
+                "UPDATE settings SET value=json_set(value,'$.runtimeMode','auto') WHERE key='chat-selection'",
+                "UPDATE settings SET value=json_set(value,'$.workspace','/other') WHERE key='chat-t3-runtime'",
+                "UPDATE settings SET value=json_set(value,'$.epoch','other') WHERE key='work-source:msg'",
+                "UPDATE settings SET value=json_set(value,'$.activeRunId','other') WHERE key GLOB 'chat-session:*'",
+                "UPDATE settings SET value=json_set(value,'$.kind','tool-result') WHERE key='provider-input:msg'",
+                "UPDATE messages SET text='other' WHERE id='msg'"
+            ] {
+                run_sql(host,"SAVEPOINT edit",[])?
+                run_sql(host,change,[])?
+                assert main_launch_mode(host,tx,plan)?==""
+                run_sql(host,"ROLLBACK TO edit",[])?
+                run_sql(host,"RELEASE edit",[])?
+            }
+            for change in [
+                "UPDATE tot_chat_origin SET epoch='other'",
+                "UPDATE tot_environment SET id='other'",
+                "UPDATE orchestration_v2_projection_threads SET runtime_mode='approval-required'",
+                "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.scheduledTaskId','other')",
+                "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text','other')",
+                "UPDATE orchestration_v2_projection_checkpoint_scopes SET payload_json='{}'"
+            ] {
+                run_sql(tx,"SAVEPOINT edit",[])?
+                run_sql(tx,change,[])?
+                assert main_launch_mode(host,tx,plan)?==""
+                run_sql(tx,"ROLLBACK TO edit",[])?
+                run_sql(tx,"RELEASE edit",[])?
+            }
+            let next = r#"{"providerId":"codex","modelId":"next"}"#
+            assert select_chat(host,execution,next,catalog,"/chat","env")?.status==200
+            assert checked_codex_mode(host,execution,job,plan)?=="full-access"
+            save_setting(host,"stop:msg","true")?
+            let stale: Option<()> = try commit_direct_codex(db,execution,job,plan,actual,"native")
+            assert stale.is_none()
+            assert first(tx,"SELECT status FROM orchestration_v2_projection_runs",[],"")?=="starting"
+        }
+    }
+}

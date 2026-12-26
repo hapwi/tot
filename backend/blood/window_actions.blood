@@ -1,0 +1,111 @@
+namespace tot
+
+fn window_receipt(host: Tx, record: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,"SELECT json_remove(?,'$.fingerprint','$.clientToken','$.windowKey')",record,"")?
+}
+
+// A pending action belongs to one visible sender and one original request.
+// Reconnecting a different window or restarting the host cannot revive it.
+priv fn window_action_valid(host: Tx, tx: Tx, record: str, now: i64) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let item = std.json.decode<std.json.Value>(record)?
+    let work = attr(item,"workId")
+    let run = attr(item,"coordinatorRunId")
+    if work == "" || run == "" { return false }
+    let client = window_for(host,work,now)?
+    if client == "" || first(host,r#"SELECT 1 WHERE ?1->>'clientId'=?2->>'clientId' AND ?1->>'bootId'=?2->>'bootId'
+        AND ?1->>'environmentId'=?2->>'environmentId' AND ?2->>'visible'=1
+        AND coalesce(?1->>'sourceWorkId',?1->>'workId')=?1->>'workId'
+        AND json_type(?1,'$.expiresAt')='integer' AND ?1->>'expiresAt'>CAST(?3 AS INTEGER)"#,
+        [record.clone(),client,"$now"],"")? != "1" { return false }
+    let source = window_authority(host,tx,work,run)?
+    source != "" && first(host,r#"SELECT 1 WHERE ?1->>'sourceSessionId'=?2->>'id'
+        AND ?1->>'sourceEpoch'=?2->>'epoch' AND ?1->>'environmentId'=?2->>'environmentId'
+        AND coalesce(?1->>'sourceEnvironmentId',?1->>'environmentId')=?2->>'environmentId'"#,
+        [record.clone(),source],"")? == "1"
+}
+
+fn window_expire(host: Tx, tx: Tx, now: i64) needs { SQLite } fails { DbError, std.json.Bad } {
+    let records = setting(host,"work-area-actions","[]")?
+    let rows = statement(host,"SELECT key,value FROM json_each(?) WHERE value->>'status'='pending'",[records.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let expired: Vec<str> = Vec.new()
+    while next_row(rows)? {
+        if !window_action_valid(host,tx,column(rows,1)?,now)? { expired.push(column(rows,0)?) }
+    }
+    if expired.is_empty() { return }
+    let updated = first(host,r#"SELECT json_group_array(json(CASE WHEN CAST(key AS TEXT) IN (SELECT value FROM json_each(?2))
+        THEN json_set(value,'$.status','failed','$.observedAt',strftime('%Y-%m-%dT%H:%M:%fZ',?3/1000.0,'unixepoch'),
+          '$.error','The originating Tot client/run became unavailable. This action will not be replayed.')
+        ELSE value END) ORDER BY key) FROM json_each(?1)"#,[records,std.json.encode(expired),"$now"],"")?
+    save_setting(host,"work-area-actions",updated)?
+}
+
+fn window_actions(host: Tx, tx: Tx, req: http.Request, device: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let route = req.route_id()
+    let input = if route == 63 {
+        scalar(host,"SELECT json_object('clientToken',?)",req.header("X-Tot-Client") ?? "","")?
+    } else if route == 66 {
+        scalar(host,"SELECT json_object('requestId',?)",query_arg(req,"requestId",""),"")?
+    } else {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid action.") }
+        std.json.encode(doc.root().to_value())
+    }
+    window_action_request(host,tx,route,input,device,now)?
+}
+
+fn window_action_request(host: Tx, tx: Tx, route: u32, input: str, device: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let value = std.json.decode<std.json.Value>(input)?
+    let request = attr(value,"requestId")
+    if route != 63 && !valid_id(request) { return denied(400,"Choose the exact action.") }
+    let env = connected_environment(host)?
+    if env == "" { return denied(403,"This Tot host is disconnected.") }
+    if route == 66 {
+        window_expire(host,tx,now)?
+        let record = first(host,r#"SELECT value FROM json_each(?) WHERE value->>'environmentId'=? AND value->>'requestId'=? LIMIT 1"#,
+            [setting(host,"work-area-actions","[]")?,env,request],"")?
+        if record == "" { return denied(404,"This Tot action receipt is unavailable.") }
+        return http.Response.json(200,std.json.decode<std.json.Value>(window_receipt(host,record)?)?)
+    }
+    let client = window_session(host,attr(value,"clientToken"),device,now)?
+    if client == "" { return denied(403,"This Tot client is disconnected.") }
+    if route == 63 {
+        window_expire(host,tx,now)?
+        let pending = first(host,r#"SELECT json_object('requests',json_group_array(
+            json_remove(value,'$.fingerprint','$.clientToken','$.windowKey') ORDER BY key)) FROM json_each(?1)
+            WHERE value->>'status'='pending' AND value->>'clientId'=?2->>'clientId'
+              AND value->>'bootId'=?2->>'bootId' AND value->>'environmentId'=?2->>'environmentId'"#,
+            [setting(host,"work-area-actions","[]")?,client],"")?
+        return http.Response.json(200,std.json.decode<std.json.Value>(pending)?)
+    }
+    let records = setting(host,"work-area-actions","[]")?
+    let index = first(host,r#"SELECT key FROM json_each(?1) WHERE value->>'requestId'=?2 AND value->>'clientId'=?3->>'clientId'
+        AND value->>'bootId'=?3->>'bootId' AND value->>'environmentId'=?3->>'environmentId' AND ?3->>'visible'=1 LIMIT 1"#,
+        [records.clone(),request,client],"")?
+    if index == "" { return denied(403,"This action is not addressed to this visible app.") }
+    let record = scalar(host,"SELECT ?->'$[$index]'",records,"")?
+    if !window_action_valid(host,tx,record,now)? {
+        window_expire(host,tx,now)?
+        return denied(409,"The originating Tot client or run is no longer active.")
+    }
+    if route == 64 { return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"ok":true}"#)?) }
+    if route != 65 { return denied(400,"Invalid action operation.") }
+    if scalar(host,"SELECT ?->>'status'",record,"")? != "pending" {
+        return http.Response.json(200,std.json.decode<std.json.Value>(window_receipt(host,record)?)?)
+    }
+    let status = attr(value,"status")
+    let updated = first(host,r#"SELECT json_set(?1,'$.status',?2->>'status','$.surfaceId',?2->>'surfaceId',
+        '$.tabId',?2->>'tabId','$.error',CASE WHEN ?2->>'status'='failed'
+          THEN substr(coalesce(CAST(?2->>'error' AS TEXT),'Tot could not open this view.'),1,500) END,
+        '$.observedAt',strftime('%Y-%m-%dT%H:%M:%fZ',?3/1000.0,'unixepoch'))
+        WHERE coalesce(json_type(?2,'$.surfaceId'),'text')='text' AND coalesce(json_type(?2,'$.tabId'),'text')='text'
+          AND (?2->>'status'='failed' OR (?2->>'status'='accepted' AND
+            (?1->>'$.target.kind'!='preview' OR (?2->>'tabId' GLOB 'preview-[0-9]*'
+            AND substr(?2->>'tabId',9) NOT GLOB '*[^0-9]*'))))"#,[record,input.clone(),"$now"],"")?
+    if updated == "" || (status == "accepted" && !valid_id(attr(value,"surfaceId"))) {
+        return denied(400,"Acknowledge the actual local destination or report failure.")
+    }
+    save_setting(host,"work-area-actions",first(host,"SELECT json_set(?,'$[$index]',json(?))",[records,updated.clone()],"")?)?
+    http.Response.json(200,std.json.decode<std.json.Value>(window_receipt(host,updated)?)?)
+}

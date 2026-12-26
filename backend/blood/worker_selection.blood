@@ -1,0 +1,272 @@
+namespace tot
+
+// Match the normalized model IDs and display names accepted by savedProjectModel.
+priv fn model_words(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    for b in std.bytes.of_str(s) {
+        if (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) {
+            if gap && out.len()>0 { out.push_byte(32) }
+            gap = false
+            out.push_byte(if b>=65 && b<=90 { b+32 } else { b })
+        } else { gap = true }
+    }
+    out.to_str() ?? ""
+}
+
+// Match catalog slugs literally, allowing spaces in place of hyphens.
+priv fn matches_slug(text: str, label: str) -> bool {
+    if label == "" || text.len()<label.len() { return false }
+    for i in 0..label.len() {
+        if text.byte(i)!=label.byte(i) && !(label.byte(i)==45 && text.byte(i)==32) { return false }
+    }
+    if text.len()==label.len() { return true }
+    let b = text.byte(label.len())
+    !(b>=97 && b<=122 || b>=48 && b<=57 || b==95)
+}
+
+priv fn worker_request_text(request: str) -> str fails { DbError } {
+    if request.trim()=="" { return "" }
+    let lower = std.text.lower(request)
+    let .Ok(rejected) = try regex.Matcher.compile(r#"\b(?:don['’]?t|do\s+not|never|not|avoid)\s+(?:(?:use|using|ask|asking|keep|have|get|let|try|switch(?:ing)?\s+to|with|via)\s+)?(?:the\s+)?[\w.-]+"#,.{}) else { fail DbError { code: 20 } }
+    let spans = regex.find_all(rejected,lower)
+    let text = ""
+    let start = 0u64
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        text.push(lower[start..span.lo])
+        text.push(" ")
+        start = span.hi
+    }
+    text.push(lower[start..lower.len()])
+    text
+}
+
+// Codex, Claude Agent, OpenCode, Cursor, Grok, Pi, and Antigravity have native execution adapters. Reject a request to
+// dispatch an unsupported provider (or any driver when no ready instance exists)
+// before applying any tool-supplied or saved default.
+// A location ("in Cursor") or mention of a provider API is not a dispatch.
+priv fn unavailable_worker(text: str, codex: bool, has_claude: bool, has_opencode: bool, has_cursor: bool, has_grok: bool, has_pi: bool, has_antigravity: bool) -> bool fails { DbError } {
+    let parts: Vec<str> = []
+    if !has_claude { parts.push(r#"claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable"#) }
+    if !has_opencode { parts.push("opencode") }
+    if !has_cursor { parts.push("cursor") }
+    if !has_grok { parts.push(r#"grok|xai"#) }
+    if !has_pi { parts.push(r#"pi(?:\s+agent)?"#) }
+    if !has_antigravity { parts.push(r#"antigravity|gemini"#) }
+    parts.push("muse")
+    let names = "(?:${std.text.join(parts, "|")})"
+    let action = r#"\b(?:ask|use|using|switch\s+to|via|have|get|let|try|keep|with|run\s+(?:it|this)\s+(?:on|in|with))\s+(?:the\s+)?"#
+    let .Ok(dispatch) = try regex.Matcher.compile("$action$names\\b",.{}) else { fail DbError { code: 20 } }
+    let .Ok(reference) = try regex.Matcher.compile(r#"^(?:\.md\b|['’]s\b|\s+(?:as\s+(?:a\s+)?(?:reference|example)|api|sdk|cli|docs|documentation|integration|plugin|extension|settings|output|response|transcript|example|reference|style|icon|logo|pagination|position|pointer|animation|theme)\b)"#,.{}) else { fail DbError { code: 20 } }
+    let spans = regex.find_all(dispatch,text)
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        let before = text[0..span.lo]
+        if before.ends_with("how to ") || before.ends_with("instead of ") || before.ends_with("rather than ") { continue }
+        if text[span.lo..span.hi].starts_with("with ") && (codex || before.ends_with("compare ")) { continue }
+        if !regex.is_match(reference,text[span.hi..text.len()]) { return true }
+    }
+    if codex { return false }
+    let .Ok(subject) = try regex.Matcher.compile("\\bwhy did you stop\\s+(?:opus|sonnet|haiku)\\b|\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+    if has_claude {
+        let .Ok(subject_other) = try regex.Matcher.compile("\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+        return regex.is_match(subject_other,text)
+    }
+    regex.is_match(subject,text)
+}
+
+priv fn requested_driver_dispatch(text: str, codex: bool, names: str) -> bool fails { DbError } {
+    let action = r#"\b(?:ask|use|using|switch\s+to|via|have|get|let|try|keep|with|run\s+(?:it|this)\s+(?:on|in|with))\s+(?:the\s+)?"#
+    let .Ok(dispatch) = try regex.Matcher.compile("$action$names\\b",.{}) else { fail DbError { code: 20 } }
+    let .Ok(reference) = try regex.Matcher.compile(r#"^(?:\.md\b|['’]s\b|\s+(?:as\s+(?:a\s+)?(?:reference|example)|api|sdk|cli|docs|documentation|integration|plugin|extension|settings|output|response|transcript|example|reference|style|icon|logo|pagination|position|pointer|animation|theme)\b)"#,.{}) else { fail DbError { code: 20 } }
+    let spans = regex.find_all(dispatch,text)
+    for i in 0..spans.len() {
+        let span = spans.get(i)
+        let before = text[0..span.lo]
+        if before.ends_with("how to ") || before.ends_with("instead of ") || before.ends_with("rather than ") { continue }
+        if text[span.lo..span.hi].starts_with("with ") && (codex || before.ends_with("compare ")) { continue }
+        if !regex.is_match(reference,text[span.hi..text.len()]) { return true }
+    }
+    if codex { return false }
+    let .Ok(subject) = try regex.Matcher.compile("\\b$names\\s+(?:should|can|could)\\b|^(?:as\\s+)?$names\\s+to\\b|\\bas\\s+$names\\s+to\\b",.{}) else { fail DbError { code: 20 } }
+    regex.is_match(subject,text)
+}
+
+priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: bool, asked_opencode: bool, asked_cursor: bool, asked_grok: bool, asked_pi: bool, asked_antigravity: bool) -> str needs { SQLite } fails { DbError } {
+    let .Ok(verb) = try regex.Matcher.compile(r#"\b(?:use|using|switch to|with|ask|via)\s+"#,.{}) else { fail DbError { code: 20 } }
+    let verbs = regex.find_all(verb,text)
+    let asked = asked_codex || asked_claude || asked_opencode || asked_cursor || asked_grok || asked_pi || asked_antigravity
+    if verbs.len()==0 && !asked { return "" }
+    let driver_filter = if asked_antigravity && !asked_codex && !asked_claude && !asked_opencode && !asked_cursor && !asked_grok && !asked_pi { "antigravity" }
+        else if asked_pi && !asked_codex && !asked_claude && !asked_opencode && !asked_cursor && !asked_grok && !asked_antigravity { "pi" }
+        else if asked_grok && !asked_codex && !asked_claude && !asked_opencode && !asked_cursor && !asked_pi && !asked_antigravity { "grok" }
+        else if asked_cursor && !asked_codex && !asked_claude && !asked_opencode && !asked_grok && !asked_pi && !asked_antigravity { "cursor" }
+        else if asked_opencode && !asked_codex && !asked_claude && !asked_cursor && !asked_grok && !asked_pi && !asked_antigravity { "opencode" }
+        else if asked_claude && !asked_codex && !asked_opencode && !asked_cursor && !asked_grok && !asked_pi && !asked_antigravity { "claudeAgent" }
+        else if asked_codex && !asked_claude && !asked_opencode && !asked_cursor && !asked_grok && !asked_pi && !asked_antigravity { "codex" }
+        else { "" }
+    let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),coalesce(m.value->>'isDefault',0),
+        p.value->>'instanceId',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END),
+        coalesce(m.value->'aliases','[]')
+        FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+          AND (?2='' OR coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END)=?2)
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='cursor') DESC, (p.value->>'instanceId'='grok') DESC, (p.value->>'instanceId'='pi') DESC, (p.value->>'instanceId'='antigravity') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?,driver_filter])?
+    defer { let _ = SQLite.finish(rows) }
+    let direct = ""
+    let direct_inst = ""
+    let named = ""
+    let named_inst = ""
+    let preferred = ""
+    let preferred_inst = ""
+    let fallback = ""
+    let fallback_inst = ""
+    while next_row(rows)? {
+        let id = column(rows,0)?
+        let inst = column(rows,3)?
+        let drv = column(rows,4)?
+        let aliases = column(rows,5)?
+        let slug = std.text.lower(id)
+        let label = if drv == "claudeAgent" { std.text.strip_prefix(slug,"claude-") ?? slug } else if drv == "opencode" || drv == "cursor" || drv == "grok" || drv == "pi" || drv == "antigravity" { slug.clone() } else { std.text.strip_prefix(slug,"gpt-") ?? slug }
+        for i in 0..verbs.len() {
+            let tail = text[verbs.get(i).hi..text.len()]
+            let hit = matches_slug(tail,label)
+                || (drv == "codex" && (tail.starts_with("gpt ") || tail.starts_with("gpt-")) && matches_slug(tail[4..tail.len()],label))
+                || (drv == "claudeAgent" && (tail.starts_with("claude ") || tail.starts_with("claude-")) && matches_slug(tail[7..tail.len()],label))
+                || (drv == "claudeAgent" && matches_slug(tail,slug))
+                || ((drv == "opencode" || drv == "cursor" || drv == "grok" || drv == "pi" || drv == "antigravity") && matches_slug(tail,slug))
+            if hit {
+                if direct!="" && direct!=id { return "" }
+                if direct=="" { direct = id.clone(); direct_inst = inst.clone() }
+                break
+            }
+        }
+        if asked {
+            let name = std.text.lower(column(rows,1)?)
+            let alias_hit = drv == "claudeAgent" && first(host, r#"SELECT 1 FROM json_each(?1) a
+                WHERE type='text' AND length(value)>0 AND instr(?2, lower(value))>0 LIMIT 1"#, [aliases, text.clone()], "")? == "1"
+            if named=="" && (text.contains(slug) || (name!="" && text.contains(name)) || alias_hit) { named = id.clone(); named_inst = inst.clone() }
+            if preferred=="" && column(rows,2)?=="1" { preferred = id.clone(); preferred_inst = inst.clone() }
+            if fallback=="" { fallback = id.clone(); fallback_inst = inst.clone() }
+        }
+    }
+    if direct!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[direct_inst,direct],"")? }
+    if named!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[named_inst,named],"")? }
+    if preferred!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[preferred_inst,preferred],"")? }
+    if fallback!="" { return first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[fallback_inst,fallback],"")? }
+    ""
+}
+
+// Follow Tot and remembered models inherit only compatible local provider options.
+priv fn inherited_worker(host: Tx, env: str, provider_id: str, id: str, prior: str) -> str needs { SQLite } fails { DbError } {
+    let choice = first(host,"SELECT json_object('providerId',?1,'modelId',?2)",[provider_id.clone(),id.clone()],"")?
+    let prior_opts = first(host,r#"SELECT ?1->'options' WHERE ?1->>'providerId'=?2
+        AND json_type(?1,'$.options')='object'"#,[prior.clone(),provider_id.clone()],"")?
+    if prior_opts != "" && prior_opts != "{}" {
+        let inherited = first(host,"SELECT json_set(?1,'$.options',json(?2))",[choice.clone(),prior_opts],"")?
+        let model = codex_run_model(host,env,inherited)?
+        if model!="" { return model }
+    }
+    codex_run_model(host,env,choice)?
+}
+
+priv fn memory_model(host: Tx, value: str) -> (str, str) needs { SQLite } fails { DbError } {
+    let words = model_words(value)
+    let choice = std.text.strip_prefix(words,"use the ") ?? std.text.strip_prefix(words,"use ") ?? words
+    let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),p.value->>'instanceId'
+        FROM json_each(?,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='cursor') DESC, (p.value->>'instanceId'='grok') DESC, (p.value->>'instanceId'='pi') DESC, (p.value->>'instanceId'='antigravity') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
+    defer { let _ = SQLite.finish(rows) }
+    let best = ""
+    let best_inst = ""
+    let length = 0u64
+    while next_row(rows)? {
+        let id = column(rows,0)?
+        let inst = column(rows,2)?
+        for name in [id.clone(),column(rows,1)?] {
+            let label = model_words(name)
+            if label != "" && "$choice ".starts_with("$label ") {
+                if label.len()>length { best = id.clone(); best_inst = inst.clone(); length = label.len() }
+                else if label.len()==length && best != id { best = ""; best_inst = "" }
+            }
+        }
+    }
+    (best_inst, best)
+}
+
+fn worker_selection(host: Tx, env: str, project: str, target: str, request: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let text = worker_request_text(request)?
+    let .Ok(provider) = try regex.Matcher.compile(r#"\b(?:ask|as|use|using|with|via|have|get|let|try|switch to|in|on|by)\s+(?:the\s+)?(?:codex|openai|chatgpt)\b|\b(?:codex|openai|chatgpt)\s+(?:to|should|can|could|for)\b"#,.{}) else { fail DbError { code: 20 } }
+    let asked_codex = regex.is_match(provider,text)
+    let has_claude = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='claudeAgent' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    let has_opencode = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='opencode' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    let has_cursor = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='cursor' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    let has_grok = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='grok' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    let has_pi = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='pi' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    let has_antigravity = scalar(host, r#"SELECT 1 FROM settings s, json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1
+          AND p.value->>'driver'='antigravity' AND coalesce(p.value->>'enabled',1)=1
+          AND p.value->>'status'='ready' AND json_array_length(p.value,'$.models')>0 LIMIT 1"#, env, "")? == "1"
+    if text!="" && unavailable_worker(text,asked_codex,has_claude,has_opencode,has_cursor,has_grok,has_pi,has_antigravity)? { return "" }
+    let asked_claude = has_claude && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:claude(?:\s+code|agent)?|anthropic|opus|sonnet|haiku|fable)"#)?
+    let asked_opencode = has_opencode && text != "" && requested_driver_dispatch(text,asked_codex,"opencode")?
+    let asked_cursor = has_cursor && text != "" && requested_driver_dispatch(text,asked_codex,"cursor")?
+    let asked_grok = has_grok && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:grok|xai)"#)?
+    let asked_pi = has_pi && text != "" && requested_driver_dispatch(text,asked_codex,r#"pi(?:\s+agent)?"#)?
+    let asked_antigravity = has_antigravity && text != "" && requested_driver_dispatch(text,asked_codex,r#"(?:antigravity|gemini)"#)?
+    let selection = ""
+    if target != "" {
+        let default_inst = scalar(host,r#"SELECT coalesce(?->>'providerId','codex')"#,setting(host,"chat-selection","null")?,"codex")?
+        selection = first(host,r#"SELECT json_remove(json_set(?1,'$.providerId',coalesce(?1->>'providerInstanceId',?2),'$.modelId',?1->>'model'),'$.model','$.providerInstanceId')
+            WHERE json_type(?1,'$.model')='text' AND coalesce(json_type(?1,'$.providerInstanceId'),'text')='text'
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('model','providerInstanceId','options'))"#,
+            [target.clone(),default_inst],"")?
+    } else {
+        let requested = requested_worker(host,text,asked_codex,asked_claude,asked_opencode,asked_cursor,asked_grok,asked_pi,asked_antigravity)?
+        if requested!="" { return codex_run_model(host,env,requested)? }
+        if asked_claude || asked_codex || asked_opencode || asked_cursor || asked_grok || asked_pi || asked_antigravity { return "" }
+        let fact = scalar(host,r#"SELECT json_object('scope',scope,'value',value) FROM memory_facts
+            WHERE scope IN (?1,'__workspace__') AND category='preference' AND status='current'
+            AND key IN ('project-work.default-model','project-work.model')
+            ORDER BY (scope=?1) DESC,updated_at DESC,key ASC LIMIT 1"#,project,"{}")?
+        let saved = scalar(host,"SELECT coalesce(?->'workerModel','')",setting(host,"preferences","{}")?,"")?
+        if saved != "" && scalar(host,"SELECT coalesce(?->>'scope','__workspace__')",fact,"")? == WORKSPACE {
+            selection = saved.clone()
+        } else if fact != "{}" {
+            let found = memory_model(host,scalar(host,"SELECT ?->>'value'",fact,"")?)?
+            if found.1=="" { return "" }
+            return inherited_worker(host,env,found.0,found.1,setting(host,"selection",setting(host,"chat-selection","{}")?)?)?
+        } else { selection = "null" }
+        if selection == "null" {
+            let prior = setting(host,"chat-selection","null")?
+            if prior=="null" { prior = setting(host,"selection","{}")? }
+            let pid = scalar(host,r#"SELECT ?1->>'providerId' WHERE json_type(?1,'$.providerId')='text'"#,prior,"")?
+            let id = scalar(host,r#"SELECT ?1->>'modelId' WHERE json_type(?1,'$.modelId')='text'"#,prior,"")?
+            if pid=="" || id=="" { return "" }
+            return inherited_worker(host,env,pid,id,prior)?
+        }
+    }
+    if selection == "" { return "" }
+    let normalized = preference_model(host,selection,true)?
+    if normalized == "" { return "" }
+    codex_run_model(host,env,normalized)?
+}

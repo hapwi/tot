@@ -1,0 +1,195 @@
+namespace tot
+
+// Keep host ownership and the execution snapshot stable through the command.
+// Only Tot's current environment can operate a local worker.
+fn worker_control(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    let action = field(input,"action")
+    let thread = field(input,"threadId")
+    let requested = field(input,"runId")
+    let cancel = action == "cancel-queued"
+    let send = action == "send-queued-now"
+    let settle = action == "settle"
+    let change = action != "read"
+    if action == "resume" && (input.get("modelSelection").is_some() || input.get("clientRequestId").is_some()) {
+        return denied(400,"Resume uses the current model and the paused run identity.")
+    }
+    if input.get("message").is_some() || input.get("photos").is_some() || action == "follow-up" {
+        return denied(403,"Worker conversations are read-only. Send your follow-up to Main Tot or the project bot.")
+    }
+    if (change && !cancel && !send && !settle && action != "stop" && action != "pause" && action != "resume") || !valid_id(thread) || ((change || input.get("runId").is_some()) && !valid_id(requested)) {
+        return denied(400,"Choose a supported worker action and exact target.")
+    }
+    let env = connected_environment(host)?
+    let session = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let chat = stored_json(host,"chat-session:$session")?
+    if env == "" || session == "" || attr(chat,"id") != session || attr(chat,"environmentId") != env ||
+       attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       attr(stored_json(host,"discovery")?,"environmentId") != env ||
+       ((change || input.get("environmentId").is_some()) && field(input,"environmentId") != env) ||
+       marked(host,"closed-worker:$env:$thread")? || thread == attr(chat,"threadId") ||
+       thread.starts_with("tot-project-bot:") || thread.starts_with("tot-persona:") || thread.starts_with("tot-chat:") ||
+       thread.starts_with("tot-voice-call:") || scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
+        return denied(403,"Choose a worker on the current Tot host.")
+    }
+    transaction(execution,change,|mut tx: Tx| -> http.Response {
+        let raw = first(tx,r#"SELECT t.payload_json FROM orchestration_v2_projection_threads t
+            JOIN projection_projects p USING(project_id)
+            WHERE thread_id=? AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+              AND (?='true' OR (t.payload_json->>'settledAt' IS NULL AND coalesce(t.payload_json->>'settledOverride','')!='settled'))
+              AND EXISTS (SELECT 1 FROM tot_environment WHERE id=?)"#,[thread.clone(),"$settle",env.clone()],"")?
+        let latest = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
+            ORDER BY CASE WHEN status IN ('preparing','starting','running','waiting') THEN 0
+              WHEN status!='queued' AND payload_json->>'promotedToRunId' IS NULL
+                AND NOT (status='cancelled' AND payload_json->>'startedAt' IS NULL) THEN 1 ELSE 2 END,
+              completed_at DESC,ordinal DESC LIMIT 1"#,thread,"")?
+        let selected = if cancel || send || requested == "" { latest.clone() } else { requested.clone() }
+        if raw == "" || selected == "" { return denied(403,"Choose a worker in this Tot project.") }
+        let record = std.json.decode<std.json.Value>(raw)?
+        let owner = worker_binding(host,tx,env,thread,selected,record)?
+        if owner.is_null() { return denied(403,"Choose a worker in this Tot project.") }
+        if settle {
+            if latest!=selected { return denied(409,"The worker run changed. Refresh the worker.") }
+            let snapshot = attr(record,"updatedAt")
+            let key = "tot-worker-settle:$thread:$latest:$snapshot"
+            if !settle_snapshot(tx,thread,snapshot,worker_now(tx)?,key)? {
+                return denied(409,"The worker still has work, a decision or a keep-active setting.")
+            }
+            run_sql(host,r#"UPDATE settings SET value=json_set(value,'$.stopMode','stop','$.retiredEnvironmentId',?1)
+                WHERE key='stopped-run:'||?2 AND value->>'threadId'=?3 AND value->>'stopMode'='pause'"#,
+                [env.clone(),latest.clone(),thread.clone()])?
+            retire_paused_worker(host,env,thread)?
+            let result = first(tx,"SELECT json_object('environmentId',?,'threadId',?,'runId',?,'status','confirmed')",
+                [env.clone(),thread.clone(),latest],"")?
+            return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+        }
+        if action == "pause" || action == "resume" || action == "stop" {
+            let target = WorkerTarget { env: env.clone(), thread: thread.clone(), run: selected.clone(),
+                project: attr(record,"projectId"), latest: latest.clone() }
+            if action == "stop" { return retire_pause(host,tx,target)? }
+            if !enabled { return denied(409,"The local provider is disabled.") }
+            if action == "pause" { return pause_worker(host,tx,target)? }
+            return resume_worker(host,tx,target,record,owner)?
+        }
+        let eligible = if (send || !change) && enabled && selected == latest &&
+            !marked(host,"stopped-run:$latest")? && worker_continuation_allowed(host,owner)? {
+            steer_candidates(tx,thread,latest)?
+        } else { "[]" }
+        if send && (field(input,"targetRunId") != latest ||
+            first(tx,"SELECT 1 FROM json_each(?) WHERE value=?",[eligible.clone(),requested.clone()],"")? != "1") {
+            return denied(409,"The active turn or queued message changed. Refresh the worker.")
+        }
+        if cancel || send { return remove_queued(tx,env,thread,requested,if send { latest.clone() } else { "" })? }
+        worker_detail(host,tx,env,thread,selected,latest,eligible)?
+    })?
+}
+
+priv fn worker_binding(host: Tx, tx: Tx, env: str, thread: str, selected: str, record: std.json.Value) -> std.json.Value
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let project = attr(record,"projectId")
+    if project == "" || project == WORKSPACE || !authorized(host,project)? || attr(record,"id") != thread { return std.json.Value.Null }
+    let lineage = record.get("lineage") ?? std.json.Value.Null
+    let parent = attr(lineage,"parentThreadId")
+    if parent != "" && (attr(lineage,"relationshipToParent") != "subagent" ||
+        stored_json(host,"project-bot-thread:$parent")?.as_str() != .Some(bot_id(host,env,project)?)) { return std.json.Value.Null }
+    let key = "acting-for:$env:$thread:"
+    let current = selected.clone()
+    let seen: Vec<str> = Vec.new()
+    let binding = std.json.Value.Null
+    while current != "" && seen.len() < 32 && !seen.contains(current) {
+        let run = first(tx,"SELECT payload_json FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=?",
+            [thread.clone(),current.clone()],"")?
+        if run == "" { return std.json.Value.Null }
+        binding = stored_json(host,"${key}run:$current")?
+        if !binding.is_null() {
+            if attr(binding,"runId") != current { return std.json.Value.Null }
+            break
+        }
+        seen.push(current.clone())
+        current = attr(std.json.decode<std.json.Value>(run)?,"usageLimitContinuationOfRunId")
+    }
+    if binding.is_null() { binding = stored_json(host,"${key}thread")? }
+    let route = if parent == "" { "worker" } else { "child" }
+    if attr(binding,"environmentId") == env && attr(binding,"threadId") == thread &&
+        attr(binding,"projectId") == project && attr(binding,"route") == route { return binding }
+    std.json.Value.Null
+}
+
+priv fn worker_detail(host: Tx, tx: Tx, env: str, thread: str, selected: str, latest: str, eligible: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let stop = stored_json(host,"stopped-run:$selected")?
+    let paused = attr(stop,"threadId") == thread && attr(stop,"stopMode") == "pause"
+    let snapshot = scalar(tx,"SELECT updated_at FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let ready = selected==latest && settlement_snapshot(tx,thread,snapshot,worker_now(tx)?)?!=""
+    let raw = first(tx,r#"WITH queue AS (
+        SELECT q.run_id,q.ordinal,q.payload_json j,m.payload_json->>'text' body,
+          l.run_id IS NOT NULL AND m.role='user' AND m.payload_json->>'delegatedCompletion' IS NULL cancellable
+        FROM orchestration_v2_projection_runs q
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=q.thread_id AND m.run_id=q.run_id
+          AND m.message_id=q.payload_json->>'userMessageId'
+        LEFT JOIN tot_codex_queue l ON l.thread_id=q.thread_id AND l.run_id=q.run_id AND l.message_id=m.message_id
+        WHERE q.thread_id=?1 AND q.status='queued' AND q.payload_json->>'steerWhenReady' IS NULL
+        ORDER BY coalesce(q.payload_json->>'queuePosition',q.ordinal),q.ordinal
+    )
+    SELECT json_object('environmentId',?2,'threadId',?1,'runId',?3,
+        'canSettle',json(?7),'supportsExactControl',json(CASE WHEN ?3=?4 THEN 'true' ELSE 'false' END),
+        'status',CASE WHEN ?5='true' AND r.status IN ('interrupted','cancelled') THEN 'paused'
+          WHEN ?5='true' AND r.status IN ('preparing','starting','running','waiting') THEN 'pausing' ELSE r.status END,
+        'modelSelection',json(t.payload_json->'modelSelection'),
+        'steeringNotice',(SELECT i.payload_json->>'message' FROM orchestration_v2_projection_turn_items i
+          WHERE i.thread_id=?1 AND i.run_id=?3 AND i.type='system_notice'
+            AND i.payload_json->>'title'='Steering not confirmed' ORDER BY i.ordinal DESC LIMIT 1),
+        'queue',json((SELECT json_group_array(json_object('runId',run_id,'ordinal',ordinal,
+          'held',json(coalesce(j->'queueHeld','false')),'modelSelection',json(j->'modelSelection'),
+          'summary',substr(trim(body),1,min(160,instr(trim(body)||char(10),char(10))-1)),
+          'text',substr(body,1,20000),'canCancel',json(CASE WHEN cancellable THEN 'true' ELSE 'false' END),
+          'sendNowTargetRunId',CASE WHEN run_id IN (SELECT value FROM json_each(?6)) THEN ?4 END,
+          'sendNowReason',CASE WHEN run_id NOT IN (SELECT value FROM json_each(?6)) THEN 'This message needs its own turn.' END)) FROM queue)))
+        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE t.thread_id=?1 AND r.run_id=?3"#,[thread.clone(),env.clone(),selected.clone(),latest.clone(),"$paused",eligible.clone(),"$ready"],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+}
+
+priv fn remove_queued(tx: Tx, env: str, thread: str, run: str, active: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let target = first(tx,"SELECT json_array(?,?,?)",[env.clone(),thread.clone(),run.clone()],"")?
+    let key = if active == "" { "tot-worker-cancel-queued:${digest(target)}" } else {
+        let identity = first(tx,"SELECT json_insert(?,'$[#]',?)",[target.clone(),active.clone()],"")?
+        "tot-worker-send-queued:${digest(identity)}"
+    }
+    let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+    let data = first(tx,r#"SELECT json_object('run',json_set(r.payload_json,'$.status','cancelled','$.queuePosition',NULL,'$.completedAt',?3),
+        'attempt',json_set(a.payload_json,'$.status','cancelled','$.completedAt',?3),
+        'node',json_set(n.payload_json,'$.status','cancelled','$.completedAt',?3))
+        FROM tot_codex_queue l JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_nodes n ON n.thread_id=l.thread_id AND n.run_id=l.run_id AND n.node_id=m.node_id
+        WHERE l.thread_id=?1 AND l.run_id=?2 AND r.status='queued' AND r.payload_json->>'startedAt' IS NULL
+          AND m.message_id=r.payload_json->>'userMessageId' AND m.role='user' AND m.payload_json->>'delegatedCompletion' IS NULL
+          AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.status='pending'
+          AND n.node_id=r.payload_json->>'rootNodeId' AND n.status='pending'"#,[thread.clone(),run.clone(),now.clone()],"")?
+    if data == "" { return denied(409,"That run is no longer queued. Refresh the worker.") }
+    let records = std.json.decode<std.json.Value>(data)?
+    let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('threadId',?,'commandId',?)",[thread.clone(),key.clone()],"")?)?
+    let provider = attr(records.get("run") ?? std.json.Value.Null,"providerInstanceId")
+    let sequence = 0i64
+    for name in ["run","attempt","node"] {
+        let kind = if name == "attempt" { "run-attempt.updated" } else { "$name.updated" }
+        let payload = std.json.encode(records.get(name) ?? std.json.Value.Null)
+        if name == "run" && active != "" {
+            payload = first(tx,"SELECT json_set(?,'$.promotedToRunId',?)",[payload,active.clone()],"")?
+        }
+        sequence = emit_thread(tx,cmd,kind,payload,provider,"",now)?
+    }
+    if active != "" { sequence = promote_steer(tx,cmd,run,active,provider,now)? }
+    let command_type = if active == "" { "queued-run.cancel" } else { "queued-message.promote-to-steer" }
+    let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type,
+        accepted: now, sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    run_sql(tx,"DELETE FROM tot_codex_queue WHERE thread_id=? AND run_id=?",[thread.clone(),run.clone()])?
+    let response = scalar(tx,r#"SELECT json_object('environmentId',?1->>0,'threadId',?1->>1,'runId',?1->>2,'status','confirmed')"#,target,"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(response)?)
+}

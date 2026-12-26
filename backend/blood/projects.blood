@@ -1,0 +1,115 @@
+namespace tot
+
+fn bot_id(tx: Tx, env: str, project: str) -> str needs { SQLite } fails { DbError } {
+    let hash = digest(first(tx, "SELECT json_array(?,?)", [env.clone(), project.clone()], "")?)
+    scalar(tx, "SELECT 'project-bot-' || substr(?,1,24)", hash, "")?
+}
+
+fn connected_environment(tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let connection = stored_json(tx, "connection")?
+    if attr(connection, "owner") != "tot" { return "" }
+    attr(connection, "environmentId")
+}
+
+@derive(std.Json)
+struct ProjectIndex {
+    ready: bool, error: std.json.Value, projects: Vec<std.json.Value>,
+    @std.Json(rename: "importResult") result: std.json.Value,
+    @std.Json(rename: "importSource") source: std.json.Value
+}
+
+// Only return the public connection summary. The stored import credential stays private.
+fn import_source_json(tx: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
+    scalar(tx, r#"WITH state AS (SELECT
+      (SELECT value FROM settings WHERE key='tot-project-import-connection') c,
+      (SELECT value FROM settings WHERE key='tot-project-import-source') s,
+      (SELECT value FROM settings WHERE key='tot-project-import-completed') l,
+      (SELECT value FROM settings WHERE key='tot-project-import-pending-auth') p)
+      SELECT json_object('connected',json(CASE WHEN json_extract(c,'$.expiresAt')>CAST(?1 AS INTEGER) THEN 'true' ELSE 'false' END),
+        'endpoint',json_extract(c,'$.endpoint'),'projectCount',coalesce(json_array_length(s,'$.projects'),0),
+        'state',CASE WHEN json_extract(c,'$.expiresAt')>CAST(?1 AS INTEGER) THEN 'connected'
+          WHEN json_type(c)='object' THEN 'expired' WHEN json_type(p)='object' THEN 'pending'
+          WHEN json_type(s)='object' OR json_type(l)='object' THEN 'disconnected' ELSE 'never' END,
+        'lastImport',json(CASE WHEN json_type(l)='object' THEN json_object('at',json_extract(l,'$.at'),
+          'endpoint',json_extract(l,'$.endpoint'),'imported',json_array_length(l,'$.imported'),
+          'unavailable',json_extract(l,'$.unavailable')) END)) FROM state"#, "$now", "{}")?
+}
+
+// Forget Tot's read-only T3 Code grant while retaining imported projects,
+// the cached folder list, and all external environment/thread/run history.
+fn disconnect_project_import(tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    save_setting(tx, "tot-project-import-connection", "null")?
+    save_setting(tx, "tot-project-import-pending-auth", "null")?
+    http.Response.json(200, std.json.decode<std.json.Value>(import_source_json(tx, now)?)?)
+}
+
+fn project_index(tx: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(tx)?
+    let runtime = stored_json(tx, "chat-t3-runtime")?
+    let workspace = attr(runtime, "workspace")
+    let base = attr(runtime, "baseDir")
+    let projects: Vec<std.json.Value> = Vec.new()
+    if env != "" {
+        let recent = setting(tx, "project-message-recency:$env", "{}")?
+        let rows = statement(tx, r#"SELECT p.value FROM settings s, json_each(s.value,'$.projects') p
+            LEFT JOIN json_each(?) r ON r.key=json_extract(p.value,'$.id') WHERE s.key='discovery'
+            ORDER BY coalesce(julianday(r.value),2440587.5) DESC,json_extract(p.value,'$.title') COLLATE NOCASE"#, [recent.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let project = std.json.decode<std.json.Value>(column(rows, 0)?)?
+            let root = attr(project, "workspaceRoot")
+            if root != "" && ((workspace != "" && std.path.normalize(root) == std.path.normalize(workspace)) ||
+               (base != "" && std.path.normalize(root) == std.path.normalize("$base/scratch"))) { continue }
+            projects.push(move project)
+        }
+    }
+    let source = import_source_json(tx, now)?
+    http.Response.json(200, ProjectIndex { ready: env != "", error: stored_json(tx, "tot-project-error")?, projects,
+        result: stored_json(tx, "tot-project-import-completed")?, source: std.json.decode<std.json.Value>(source)? })
+}
+
+@derive(std.Json)
+struct Pin { ok: bool, pinned: bool }
+
+fn project_change(tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch { _ => return denied(400, "Invalid JSON.") }
+    let input = doc.root()
+    let open = req.route_id() == 22
+    let id = field(input, "id")
+    let pinned: Option<bool> = if input.get("pinned") is .Some(value) { value.to_value().as_bool() } else { .None }
+    if !open && (pinned.is_none() || id == "") { return denied(400, "Choose a project and a pin state.") }
+    let env = connected_environment(tx)?
+    let runtime = stored_json(tx, "chat-t3-runtime")?
+    if env == "" || env != attr(runtime, "environmentId") { return denied(404, "Project is unavailable on this host.") }
+    let candidates = prepare(tx, r#"SELECT json_extract(p.value,'$.id') FROM settings s,json_each(s.value,'$.projects') p WHERE s.key='discovery'"#)?
+    defer { let _ = SQLite.finish(candidates) }
+    while next_row(candidates)? {
+        let project = column(candidates, 0)?
+        if id != "" {
+            if id != bot_id(tx, env, project)? { continue }
+        } else if field(input, "environmentId") != env || field(input, "projectId") != project { continue }
+        if open { return http.Response.json(200, Done { ok: true }) }
+        let key = "project-pins:$env"
+        let previous = std.json.decode<Vec<str>>(setting(tx, key, "[]")?)?
+        let pin = pinned ?? false
+        if previous.contains(project) != pin {
+            let ids: Vec<str> = Vec.new()
+            for saved in previous { if saved != project { ids.push(saved.clone()) } }
+            if pin { ids.push(move project) }
+            save_setting(tx, key, std.json.encode(ids))?
+        }
+        return http.Response.json(200, Pin { ok: true, pinned: pin })
+    }
+    denied(404, "Project is unavailable on this host.")
+}
+
+// Never return the full internal handoff record to a client.
+fn migration_view(tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let migration = setting(tx, "runtime-migration", "null")?
+    let raw = scalar(tx, r#"SELECT CASE WHEN json_type(?1)='object' THEN json_set(?1,'$.handoff',
+        json(CASE WHEN json_type(?1,'$.handoff')='object' THEN json_object(
+        'phase',json_extract(?1,'$.handoff.phase'),'threadId',json_extract(?1,'$.handoff.threadId'),
+        'runId',json_extract(?1,'$.handoff.runId'),'messageId',json_extract(?1,'$.handoff.messageId'),
+        'clientRequestId',json_extract(?1,'$.handoff.clientRequestId')) END)) ELSE 'null' END"#, migration, "null")?
+    http.Response.json(200, std.json.decode<std.json.Value>(raw)?)
+}

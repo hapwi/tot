@@ -1,0 +1,293 @@
+namespace tot
+
+test "antigravity version parsing, steersWithPrompt, auth config validation and launch-arg sanitization" {
+    assert parse_antigravity_semver("agy 1.5.22") == "1.5.22"
+    assert parse_antigravity_semver("agy_acp_server_1.1.1") == "1.1.1"
+    assert parse_antigravity_semver("v1.5.0-rc1") == "1.5.0"
+    assert parse_antigravity_semver("unknown") == ""
+
+    assert antigravity_version_gte("1.5.22", "1.5.0")
+    assert antigravity_version_gte("agy 1.5.0", "1.5.0")
+    assert !antigravity_version_gte("agy_acp_server_1.1.1", "1.5.0")
+    assert antigravity_steers_with_prompt(1, "1.5.22")
+    assert !antigravity_steers_with_prompt(2, "1.5.22")
+    assert !antigravity_steers_with_prompt(1, "agy_acp_server_1.1.1")
+
+    assert antigravity_valid_auth_method("oauth-personal")
+    assert antigravity_valid_auth_method("oauth-business")
+    assert antigravity_valid_auth_method("gemini-api-key")
+    assert antigravity_valid_auth_method("agent-platform")
+    assert !antigravity_valid_auth_method("unknown")
+
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "oauth-personal", api_key: "", gcp_project: "", gcp_location: "" }) == ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "oauth-business", api_key: "", gcp_project: "", gcp_location: "" }) != ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "oauth-business", api_key: "", gcp_project: "proj-1", gcp_location: "us-central1" }) == ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "gemini-api-key", api_key: "", gcp_project: "", gcp_location: "" }) != ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "gemini-api-key", api_key: "AIza-test", gcp_project: "", gcp_location: "" }) == ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "agent-platform", api_key: "", gcp_project: "", gcp_location: "" }) != ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "agent-platform", api_key: "vertex-key", gcp_project: "", gcp_location: "" }) == ""
+    assert antigravity_auth_config_issue(AntigravityAuthConfig { auth_method: "agent-platform", api_key: "", gcp_project: "proj-1", gcp_location: "us-central1" }) == ""
+
+    let args = antigravity_sanitize_launch_args("--verbose --gemini-dir /bad --app-data-dir evil --yolo --model foo --api-key secret --login --custom-flag val")
+    assert args.len() == 3
+    assert args[0] == "--verbose"
+    assert args[1] == "--custom-flag"
+    assert args[2] == "val"
+}
+
+test "antigravity executable detection, profile settings and isolated environment" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tot-agy-exec-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+
+        let cli_path = "$root/agy"
+        let legacy_dir = "$root/legacy"
+        let lonely_dir = "$root/lonely"
+        std.sys.Fs.make_dir_all(legacy_dir)?
+        std.sys.Fs.make_dir_all(lonely_dir)?
+        let legacy_srv = "$legacy_dir/agy_acp_server.par"
+        let legacy_harness = "$legacy_dir/localharness_external"
+        let lonely_srv = "$lonely_dir/agy_acp_server.par"
+        std.sys.write_text(cli_path, "#!/bin/sh\nexit 0\n")?
+        std.sys.write_text(legacy_srv, "#!/bin/sh\nexit 0\n")?
+        std.sys.write_text(legacy_harness, "#!/bin/sh\nexit 0\n")?
+        std.sys.write_text(lonely_srv, "#!/bin/sh\nexit 0\n")?
+        let chmod = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod, "755")
+        std.sys.arg(mut chmod, cli_path)
+        std.sys.arg(mut chmod, legacy_srv)
+        std.sys.arg(mut chmod, legacy_harness)
+        std.sys.arg(mut chmod, lonely_srv)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        let .Some(cli_exec) = resolve_antigravity_executable(cli_path) else { assert false; return }
+        assert cli_exec.harness_path == ""
+        let .Some(leg_exec) = resolve_antigravity_executable(legacy_srv) else { assert false; return }
+        assert leg_exec.harness_path == legacy_harness
+        assert resolve_antigravity_executable(lonely_srv).is_none()
+
+        let profile = "$root/profile"
+        prepare_antigravity_profile_dir(profile, AntigravityAuthConfig {
+            auth_method: "oauth-business",
+            api_key: "",
+            gcp_project: "my-gcp-proj",
+            gcp_location: "us-central1"
+        })?
+        let settings_txt = std.sys.Fs.read_text("$profile/antigravity-acp/settings.json")?
+        assert settings_txt.contains("\"oauth-business\"")
+        assert settings_txt.contains("\"my-gcp-proj\"")
+        assert settings_txt.contains("\"us-central1\"")
+        assert !settings_txt.contains("apiKey")
+
+        let base: Vec<(str, str)> = [
+            ("PATH", "/usr/bin:/bin"),
+            ("GEMINI_API_KEY", "leaked-ambient-key"),
+            ("GOOGLE_API_KEY", "leaked-google-key"),
+            ("DISPLAY", ":0"),
+            ("BROWSER", "/usr/bin/firefox"),
+            ("KEEP_VAR", "ok")
+        ]
+        let env_json = r#"[{"name":"CUSTOM_FLAG","value":"1","sensitive":false},{"name":"REDACTED_SECRET","value":"","sensitive":true,"valueRedacted":true},{"name":"GEMINI_API_KEY","value":"should-strip","sensitive":true}]"#
+        let cli_env = antigravity_build_env(AntigravityEnvOptions {
+            instance_id: "antigravity-work",
+            profile_dir: profile.clone(),
+            harness_path: "",
+            auth_method: "oauth-personal",
+            api_key: "",
+            env_json,
+            isolate_keyring: true
+        }, base.view_of())?
+        assert cli_env.contains("KEEP_VAR=ok")
+        assert cli_env.contains("CUSTOM_FLAG=1")
+        assert cli_env.contains("GEMINI_HOME=$profile")
+        assert cli_env.contains("AGY_ACP_FORCE_FILE_STORAGE=1")
+        assert cli_env.contains("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+        assert cli_env.contains("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0")
+        assert cli_env.contains("BROWSER=/bin/false")
+        assert !cli_env.contains("GEMINI_API_KEY=leaked-ambient-key")
+        assert !cli_env.contains("GOOGLE_API_KEY=leaked-google-key")
+        assert !cli_env.contains("DISPLAY=:0")
+        assert !cli_env.contains("REDACTED_SECRET=")
+
+        let key_env = antigravity_build_env(AntigravityEnvOptions {
+            instance_id: "antigravity",
+            profile_dir: profile.clone(),
+            harness_path: legacy_harness.clone(),
+            auth_method: "gemini-api-key",
+            api_key: "AIza-configured",
+            env_json: "[]",
+            isolate_keyring: false
+        }, base.view_of())?
+        assert key_env.contains("GEMINI_API_KEY=AIza-configured")
+        assert key_env.contains("ANTIGRAVITY_HARNESS_PATH=$legacy_harness")
+        assert !key_env.contains("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+    }
+}
+
+test "antigravity session models, thought_level descriptors, interaction questions and mode mapping" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let setup_json = r#"{
+            "sessionId": "s1",
+            "configOptions": [
+                {
+                    "configId": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini-4-neon",
+                    "options": [
+                        {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                        {"value": "gemini-test-low", "name": "Gemini Test Low"}
+                    ]
+                },
+                {
+                    "configId": "thought_level",
+                    "name": "Thinking level",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "high",
+                    "options": [
+                        {"value": "low", "name": "Low"},
+                        {"value": "high", "name": "High"}
+                    ]
+                }
+            ]
+        }"#
+        let parsed = antigravity_parse_session_models(tx, std.json.decode<std.json.Value>(setup_json)?)?
+        assert parsed.0 == "model"
+        assert parsed.1 == "gemini-4-neon"
+        assert parsed.2.len() == 2
+        assert parsed.2[0].is_default
+        assert parsed.2[0].option_descriptors_json.contains("\"thought_level\"")
+        assert parsed.2[0].option_descriptors_json.contains("\"high\"")
+        // Second model must NOT inherit the first model's thought_level choices!
+        assert !parsed.2[1].is_default
+        assert parsed.2[1].option_descriptors_json == "[]"
+
+        let encoded = antigravity_encode_models_json(tx, parsed.2.view_of(), true)?
+        assert scalar(tx, "SELECT ?->>'$[0].aliases[0]'", encoded, "")? == "antigravity-default"
+        assert scalar(tx, "SELECT ?->>'$[0].supportsAudioInput'", encoded, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].id'", encoded, "")? == "thought_level"
+        assert scalar(tx, "SELECT json_array_length(?,'$[1].capabilities.optionDescriptors')", encoded, "")? == "0"
+
+        // interaction_* question extraction and response mapping
+        let q_req = std.json.decode<std.json.Value>(r#"{
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "interaction_42", "title": "Choose deployment target"},
+            "options": [
+                {"optionId": "opt_stage", "name": "Staging", "kind": "allow_once"},
+                {"optionId": "opt_prod", "name": "Production", "kind": "allow_once"}
+            ]
+        }"#)?
+        let .Some(qpair) = antigravity_extract_user_input_question(tx, q_req)? else { assert false; return }
+        assert scalar(tx, "SELECT ?->>'$[0].id'", qpair.0, "")? == "interaction_42"
+        assert scalar(tx, "SELECT ?->>'$[0].allowCustomAnswer'", qpair.0, "")? == "0"
+        let wire_by_id = build_antigravity_user_input_response("interaction_42", qpair.1, r#"{"answers":{"interaction_42":{"answers":["opt_stage"]}}}"#)?
+        assert wire_by_id == r#"{"outcome":{"outcome":"selected","optionId":"opt_stage"}}"#
+        let wire_by_label = build_antigravity_user_input_response("interaction_42", qpair.1, r#"{"answers":{"interaction_42":{"answers":["Production"]}}}"#)?
+        assert wire_by_label == r#"{"outcome":{"outcome":"selected","optionId":"opt_prod"}}"#
+
+        // Permission mode & CLI session mode mapping
+        assert antigravity_permission_mode("full-access", "default", .MainHuman)? == "yolo"
+        assert antigravity_permission_mode("auto-accept-edits", "default", .MainHuman)? == "auto_edit"
+        assert antigravity_permission_mode("full-access", "default", .ProjectLead)? == "default"
+        assert antigravity_permission_mode("auto-accept-edits", "default", .EditableWorker)? == "default"
+        assert antigravity_permission_mode("full-access", "plan", .MainHuman)? == "default"
+        assert antigravity_session_mode("yolo", ["default", "auto_edit", "yolo"], true) == "default"
+        assert antigravity_session_mode("auto_edit", ["default", "auto_edit", "yolo"], true) == "default"
+        assert antigravity_session_mode("yolo", ["default", "auto_edit", "yolo"], false) == "yolo"
+        assert antigravity_session_mode("auto", ["default", "auto"], true) == "auto"
+        assert antigravity_session_mode("auto", ["default"], true) == "default"
+    }
+}
+
+test "antigravity client file containment, quota step-17 detection and worker selection" {
+    provide { SQLite, std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tot-agy-fs-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let ws = "$root/ws"
+        let outside = "$root/outside"
+        std.sys.Fs.make_dir_all(ws)?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.write_text("$ws/notes.txt", "line1\nline2\nline3\n")?
+        std.sys.write_text("$outside/secret.txt", "top-secret")?
+
+        let ok_read = antigravity_handle_read_text_file([ws.clone()], ws,
+            std.json.decode<std.json.Value>("{\"path\":\"notes.txt\",\"line\":2,\"limit\":1}")?)
+        assert ok_read is .Ok(v) && v == r#"{"content":"line2"}"#
+
+        let bad_read = antigravity_handle_read_text_file([ws.clone()], ws,
+            std.json.decode<std.json.Value>("{\"path\":\"../outside/secret.txt\"}")?)
+        assert bad_read.is_err()
+
+        // Step-17 QUOTA_EXHAUSTED detection
+        let profile = "$root/profile"
+        let conv_dir = "$profile/antigravity-acp/conversations"
+        std.sys.Fs.make_dir_all(conv_dir)?
+        let conv_db_path = "$conv_dir/sess-q1.db"
+        let cdb = provide { std.mem.Arena } {
+            SQLite.open(std.ffi.CStr.from_str(conv_db_path)?)
+        }
+        assert cdb != 0
+        run_sql(Tx { db: cdb }, "CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)", [])?
+        run_sql(Tx { db: cdb }, "INSERT INTO steps VALUES(1, 5, CAST('hello' AS BLOB))", [])?
+        let _ = SQLite.close(cdb)
+
+        let base_idx = antigravity_conversation_step_baseline(profile, "sess-q1")
+        assert base_idx == .Some(1i64)
+        assert !antigravity_detect_quota_exhausted_step(profile, "sess-q1", base_idx)
+
+        let cdb2 = provide { std.mem.Arena } {
+            SQLite.open(std.ffi.CStr.from_str(conv_db_path)?)
+        }
+        run_sql(Tx { db: cdb2 }, "INSERT INTO steps VALUES(2, 17, CAST('RESOURCE_EXHAUSTED (code 429): reason: QUOTA_EXHAUSTED' AS BLOB))", [])?
+        let _ = SQLite.close(cdb2)
+        assert antigravity_detect_quota_exhausted_step(profile, "sess-q1", base_idx)
+
+        // Worker selection with ready Antigravity instance in chat-catalog
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env-agy"}"#)?
+        save_setting(host, "chat-catalog", r#"{
+            "environmentId": "env-agy",
+            "providers": [
+                {
+                    "instanceId": "antigravity",
+                    "driver": "antigravity",
+                    "displayName": "Antigravity",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [
+                        {
+                            "slug": "gemini-4-neon",
+                            "name": "Gemini 4 Neon",
+                            "isDefault": true,
+                            "capabilities": {
+                                "optionDescriptors": [
+                                    {"id": "thought_level", "type": "select", "label": "Thinking level", "currentValue": "low", "options": [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}]}
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }"#)?
+        let sel1 = worker_selection(host, "env-agy", "p1", "", "Use antigravity to inspect the repo")?
+        assert scalar(host, "SELECT ?->>'instanceId'", sel1, "")? == "antigravity"
+        assert scalar(host, "SELECT ?->>'model'", sel1, "")? == "gemini-4-neon"
+        let sel2 = worker_selection(host, "env-agy", "p1", "", "Ask gemini to review this")?
+        assert scalar(host, "SELECT ?->>'instanceId'", sel2, "")? == "antigravity"
+        let sel3 = worker_selection(host, "env-agy", "p1", "", "Use muse to review this")?
+        assert sel3 == ""
+    }
+}

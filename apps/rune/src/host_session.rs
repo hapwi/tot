@@ -56,7 +56,7 @@ pub enum Operation {
         stable_return: bool,
     },
     PrepareQuit {
-        bundle: PathBuf,
+        bundle: Option<PathBuf>,
         instance: String,
     },
     PrepareRelaunch(RelaunchTarget),
@@ -334,10 +334,13 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
                         diagnostic,
                         stable_return,
                     }) => {
-                        local_host::run_installer(&bundle, &directory, &diagnostic, stable_return)
+                        local_host::run_installer(&supervisor, &bundle, &directory, &diagnostic, stable_return)
                     }
                     Ok(Operation::PrepareQuit { bundle, instance }) => {
-                        local_host::prepare_quit(&bundle, &directory, &instance).map_err(Into::into)
+                        supervisor.prepare_native_quit(&instance).unwrap_or_else(|| {
+                            let bundle = bundle.ok_or("Tot couldn’t verify that the host is idle without its bundled host files.")?;
+                            local_host::prepare_quit(&bundle, &directory, &instance)
+                        }).map_err(Into::into)
                     }
                     Ok(Operation::PrepareRelaunch(target)) if relaunch.is_none() => {
                         Relaunch::prepare(&directory, target)

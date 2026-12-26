@@ -1,0 +1,85 @@
+namespace tot
+
+test "work windows renew per device and retain the first sender across provider connections" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-windows", |dir: str| -> () {
+            let path = std.ffi.CStr.from_str("$dir/host")?
+            let db = SQLite.open(path)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            let host = Tx { db }
+            init_windows(host)?
+            let second = SQLite.open(path)
+            assert second!=0
+            defer { let _ = SQLite.close(second) }
+            let provider = Tx { db: second }
+            save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+            save_setting(host,"discovery",r#"{"environmentId":"env","projects":[{"id":"project"}]}"#)?
+            let work = "work-1234567890123456"
+            let key = "01234567-0000-0000-0000-0123456789ab"
+            let input = r#"{"windowKey":"01234567-0000-0000-0000-0123456789ab","visible":true,"open":true,"projectId":"project",
+                "nativePreview":true,"sharedBrowser":true,"browserClientId":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#
+            let inline = scalar(host,"SELECT json_object('chatWindow',json(?))",input,"")?
+            assert bind_window(host,work,inline,"local",1000)?
+            let registration = window_register(host,input,"local",1010)?
+            let token = scalar(host,"SELECT ?->>'clientToken'",registration,"")?
+            assert token!=""
+            let current = window_for(provider,work,1011)?
+            assert current!="" && current==window_session(provider,token,"local",1011)?
+            assert !current.contains(token) && !current.contains(key)
+            assert scalar(host,r#"SELECT ?1->>'registeredAt'=1000 AND ?1->>'visible'=1 AND ?1->>'open'=1
+                AND ?1->>'projectId'='project' AND ?1->>'sharedBrowser'=0 AND ?1->>'browserClientId' IS NULL
+                AND length(?1->>'pendingBrowserId')=64"#,current,"")?=="1"
+            let saved = setting(host,"work-client:$work","")?
+            assert !saved.contains(token) && saved.contains("disconnected:") && saved.contains("pendingBrowser")
+            assert window_session(provider,token,"phone",1011)?==""
+            assert !bind_window(host,work,registration,"phone",1011)?
+            let phone = window_register(host,input,"phone",1011)?
+            assert phone!="" && phone!=registration
+            assert bind_window(host,work,phone,"phone",1012)?
+            assert window_for(provider,work,1012)?==current
+            assert window_for(provider,work,31010)?==""
+            assert window_register(host,registration,"local",40000)?==registration
+            assert window_for(provider,work,40000)?!=""
+            save_setting(host,"connection",r#"{"owner":"tot","environmentId":"other"}"#)?
+            assert window_for(provider,work,40000)?==""
+            save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+            init_windows(host)?
+            assert window_session(provider,token,"local",40000)?==""
+            assert window_register(host,input,"local",40001)?!=registration
+            assert bind_window(host,work,inline,"local",40002)?
+            assert window_for(provider,work,40002)?==""
+        })?
+    }
+}
+
+test "window registration rejects conflicting identities, enforces capacity and keeps browserless bindings" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        init_windows(host)?
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        let work = "work-1234567890123456"
+        assert !bind_window(host,"bad","{}","local",0)?
+        assert !bind_window(host,work,r#"{"chatWindow":{}}"#,"local",0)?
+        assert !bind_window(host,work,r#"{"clientBrowser":"other"}"#,"local",0)?
+        assert window_register(host,r#"{"browserClientId":"invalid","nativePreview":true}"#,"local",0)?==""
+        assert window_register(host,r#"{"windowKey":"INVALID"}"#,"local",0)?==""
+        assert bind_window(host,work,r#"{"clientBrowser":"none"}"#,"local",1)?
+        let registration = window_register(host,r#"{"windowKey":"11111111-1111-1111-1111-111111111111"}"#,"local",2)?
+        assert registration!=""
+        let conflict = scalar(host,"SELECT json_set(?,'$.windowKey','22222222-2222-2222-2222-222222222222')",registration,"")?
+        assert window_register(host,conflict,"local",3)?==""
+        assert bind_window(host,work,registration,"local",3)?
+        assert window_for(host,work,3)?==""
+        assert setting(host,"work-client:$work","")?.contains("browserless:local")
+        for i in 1..64 { assert window_register(host,"{}","local",i.to_i64()+3)?!="" }
+        assert window_register(host,"{}","local",100)?==""
+        assert window_register(host,"{}","local",30002)?!=""
+        assert window_register(host,registration,"local",90000000)?!=registration
+    }
+}

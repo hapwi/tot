@@ -1,0 +1,158 @@
+namespace tot
+
+fn companion_choices() -> str {
+    r#"{"appearances":["pebble","bloom","drop"],"colors":["blue","sky","teal","green","violet","plum","rose","coral","orange","amber","silver","graphite"]}"#
+}
+
+priv fn valid_nickname(name: str) -> bool {
+    if name == "" || units(name)>32 || std.text.trim(name) != name { return false }
+    let chars = std.utf16.utf8_to_utf16(name)
+    let pos = 0u64
+    for c in chars.view_of() {
+        pos += 1u64
+        if (pos == 1 || pos == chars.len()) && (c == 160 || c == 5760 || (c >= 8192 && c <= 8202) ||
+            c == 8239 || c == 8287 || c == 12288 || c == 65279) { return false }
+        if c <= 31 || (c >= 127 && c <= 159) || c == 8232 || c == 8233 { return false }
+    }
+    true
+}
+
+priv fn valid_favorites(list: std.json.DocNode) -> bool {
+    if !list.is_array() || list.len()>100 { return false }
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let provider = field(item,"providerId")
+        let model = field(item,"modelId")
+        if provider == "" || model == "" || units(provider)>300 || units(model)>300 { return false }
+    }
+    true
+}
+
+// Older saves can contain a retired appearance or a single palette for both modes.
+// An unrecognized explicit request must never silently change the user's choice.
+fn appearance_settings(host: Tx, stored: str, patch: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"WITH themes(id) AS (VALUES('tot-bot'),('t3-code'),('t3-chat')),
+        shapes(id) AS (SELECT value FROM json_each(?3,'$.appearances')),
+        colors(id) AS (SELECT value FROM json_each(?3,'$.colors')),
+        base AS (SELECT coalesce(?2->>'palette',(SELECT id FROM themes WHERE id=?1->>'palette'),'tot-bot') both)
+        SELECT json_object(
+          'appearance',CASE WHEN json_type(?2,'$.appearance') IS NOT NULL THEN
+              CASE WHEN ?2->>'appearance' IN (SELECT id FROM shapes) THEN ?2->>'appearance' ELSE 'pebble' END
+              ELSE coalesce((SELECT id FROM shapes WHERE id=?1->>'appearance'),'pebble') END,
+          'color',coalesce(?2->>'color',(SELECT id FROM colors WHERE id=?1->>'color'),'blue'),
+          'lightPalette',coalesce(?2->>'lightPalette',?2->>'palette',(SELECT id FROM themes WHERE id=?1->>'lightPalette'),both),
+          'darkPalette',coalesce(?2->>'darkPalette',?2->>'palette',(SELECT id FROM themes WHERE id=?1->>'darkPalette'),both))
+        FROM base WHERE NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE
+          (key IN ('palette','lightPalette','darkPalette') AND (type!='text' OR value NOT IN (SELECT id FROM themes)))
+          OR (key='color' AND (type!='text' OR value NOT IN (SELECT id FROM colors)))
+          OR (key='appearance' AND (type!='text' OR (value NOT IN (SELECT id FROM shapes)
+            AND value NOT IN ('orbit','seed','cushion','sprout','comet','fold','bean')))))"#,
+        [stored.clone(),patch.clone(),companion_choices()],"")?
+}
+
+fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if raw == "null" || raw == "" { return raw.clone() }
+    let env = connected_environment(host)?
+    let choice = raw.clone()
+    if worker {
+        // Worker defaults prefer high reasoning where the provider advertises it.
+        choice = first(host,r#"
+            SELECT CASE WHEN json_type(?1,'$.options')='array' THEN json_set(?1,'$.options',json((
+                SELECT json_group_object(value->>'id',
+                    CASE WHEN json_type(value,'$.value')='true' THEN json('true')
+                         WHEN json_type(value,'$.value')='false' THEN json('false')
+                         ELSE value->>'value' END)
+                FROM json_each(?1,'$.options'))))
+              ELSE ?1 END WHERE NOT EXISTS(SELECT 1 FROM json_each(?1,'$.options') opt WHERE json_type(?1,'$.options')='array'
+                AND CASE WHEN opt.type!='object' THEN 1 ELSE json_type(opt.value,'$.id') IS NOT 'text'
+                  OR json_type(opt.value,'$.value') NOT IN ('text','true','false')
+                  OR (SELECT count(*) FROM json_each(opt.value))!=2 END)
+              AND coalesce(json_array_length(?1,'$.options'),0)<=8"#,[choice],"")?
+        if choice == "" { return "" }
+        choice = scalar(host,r#"WITH effort AS (
+            SELECT d.value->>'id' AS opt_id,
+                coalesce((SELECT 'high' FROM json_each(d.value,'$.options') WHERE value->>'id'='high'),
+                    d.value->>'currentValue') AS val
+            FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m,
+                json_each(m.value,'$.capabilities.optionDescriptors') d
+            WHERE s.key='chat-catalog'
+              AND coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+              AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+              AND p.value->>'instanceId'=?1->>'providerId' AND m.value->>'slug'=?1->>'modelId'
+              AND d.value->>'id' IN ('reasoningEffort','effort','variant','thought_level')
+            LIMIT 1
+        )
+        SELECT CASE WHEN coalesce(?1->'options','{}')='{}' AND (SELECT val FROM effort) IS NOT NULL
+          THEN json_set(?1,'$.options',json_object((SELECT opt_id FROM effort),(SELECT val FROM effort))) ELSE ?1 END"#,choice,"")?
+    }
+    let model = codex_run_model(host,env,choice)?
+    if model == "" { return "" }
+    let selection = public_model(host,model)?
+    if worker { return scalar(host,"SELECT json_insert(?,'$.options',json('{}'))",selection,"")? }
+    selection
+}
+
+fn save_preferences(host: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let root = doc.root()
+    if !root.is_object() { return denied(400,"Expected a preferences object.") }
+    if root.get("favoriteModels") is .Some(list) && !valid_favorites(list) {
+        return denied(400,"Choose up to 100 model favorites.")
+    }
+    let patch = std.json.encode(root.to_value())
+    let stored = setting(host,"preferences","{}")?
+    let look = appearance_settings(host,stored,patch)?
+    if look == "" { return denied(400,"Choose a Tot appearance and theme.") }
+    let prefs = first(host,r#"WITH edits AS (SELECT json_group_object(key,json(?2->key)) changes FROM json_each(?2)
+        WHERE key IN ('theme','nickname','customInstructions','detailedReplies','progressUpdates','promptSuggestions','hapstack','motion','favoriteModels')),
+      merged AS (SELECT json_patch(json_patch(json_insert(json_remove(?1,'$.palette'),
+        '$.theme','system','$.nickname','Tot','$.customInstructions','','$.detailedReplies',json('false'),
+        '$.progressUpdates',json('true'),'$.promptSuggestions',json('true'),'$.hapstack',json('true'),
+        '$.motion',json('true'),'$.favoriteModels',json('[]')),changes),?3) data FROM edits)
+      SELECT json_set(data,'$.favoriteModels',json((SELECT json_group_array(json_object('providerId',provider,'modelId',model))
+        FROM (SELECT value->>'providerId' provider,value->>'modelId' model FROM json_each(data,'$.favoriteModels')
+          GROUP BY provider,model ORDER BY min(key)))))
+      FROM merged WHERE data->>'theme' IN ('system','dark','light') AND json_type(data,'$.nickname')='text'
+        AND json_type(data,'$.customInstructions')='text' AND json_type(data,'$.favoriteModels')='array'
+        AND json_type(data,'$.hapstack') IN ('true','false') AND json_type(data,'$.motion') IN ('true','false')
+        AND json_type(data,'$.detailedReplies') IN ('true','false') AND json_type(data,'$.progressUpdates') IN ('true','false')
+        AND json_type(data,'$.promptSuggestions') IN ('true','false')"#,[stored.clone(),patch.clone(),look],"")?
+    if prefs == "" { return denied(400,"Invalid preference value.") }
+    let parsed = std.json.decode<std.json.Value>(prefs)?
+    if !valid_nickname(attr(parsed,"nickname")) { return denied(400,"Choose a name of up to 32 characters.") }
+    let guidance = attr(parsed,"customInstructions")
+    if units(guidance)>6000 { return denied(400,"Custom instructions must be at most 6,000 characters.") }
+    let reply = r#"{"ok":true}"#
+    for key in ["workerModel","projectBotModel"] {
+        let raw = first(host,"SELECT coalesce(?1->?2,'')",[patch.clone(),key.clone()],"")?
+        if raw == "" { continue }
+        let model = preference_model(host,raw,key=="workerModel")?
+        if model == "" { return denied(400,"Choose an available model and reasoning level.") }
+        prefs = first(host,"SELECT json_set(?1,'$.'||?2,json(?3))",[prefs,key.clone(),model.clone()],"")?
+        if key=="workerModel" { reply = scalar(host,"SELECT json_object('ok',json('true'),'workerModel',json(?))",model,"")? }
+    }
+    let old = attr(stored_json(host,"preferences")?,"customInstructions")
+    if std.text.trim(old) != "" && old != guidance {
+        let history = first(host,r#"SELECT json_group_array(json(entry)) FROM (
+          SELECT json_object('text',?1,'replacedAt',?2) entry UNION ALL SELECT value FROM json_each(?3) LIMIT 20)"#,
+          [old,worker_now(host)?,setting(host,"instruction-history","[]")?],"[]")?
+        save_setting(host,"instruction-history",history)?
+    }
+    save_setting(host,"preferences",prefs)?
+    http.Response.json(200,std.json.decode<std.json.Value>(reply)?)
+}
+
+// Bind guidance at intake. A later change cannot rewrite an accepted prompt.
+// Only the user's reply preferences go into the user input, never device settings.
+fn bind_chat_guidance(host: Tx, tx: Tx, id: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let prefs = setting(host,"preferences","{}")?
+    let guidance = scalar(host,r#"SELECT json_object('nickname',coalesce(?1->>'nickname','Tot'),
+        'customInstructions',coalesce(?1->>'customInstructions',''),
+        'detailedReplies',json(coalesce(?1->'detailedReplies','false')),
+        'progressUpdates',json(coalesce(?1->'progressUpdates','true')))"#,prefs,"")?
+    // Send an explicit reset to a resumed provider after a previously customized turn.
+    if guidance == r#"{"nickname":"Tot","customInstructions":"","detailedReplies":false,"progressUpdates":true}"# &&
+       first(tx,"SELECT 1 FROM tot_chat_guidance LIMIT 1",[],"")? == "" { return }
+    run_sql(tx,"INSERT OR IGNORE INTO tot_chat_guidance(preferences) VALUES(?)",[guidance.clone()])?
+    run_sql(tx,"INSERT INTO tot_turn_guidance SELECT ?,id FROM tot_chat_guidance WHERE preferences=?",[id.clone(),guidance])?
+}

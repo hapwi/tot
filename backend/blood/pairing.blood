@@ -1,0 +1,297 @@
+namespace tot
+
+@derive(std.Json)
+struct Device {
+    @std.Json(rename: "deviceId") device_id: str,
+    @std.Json(rename: "invitationId") invitation_id: Option<str>,
+    @std.Json(rename: "instanceId") instance_id: str,
+    endpoint: str,
+    origin: str,
+    label: str,
+    @std.Json(rename: "deviceLabel") device_label: str,
+    scopes: Vec<str>,
+    @std.Json(rename: "createdAt") created: i64,
+    @std.Json(rename: "expiresAt") expires: Option<i64>,
+    @std.Json(rename: "revokedAt") revoked: Option<i64>
+}
+
+@derive(std.Json)
+struct Credential {
+    @std.Json(flatten: true) device: Device,
+    @std.Json(rename: "tokenHash") hash: str
+}
+
+@derive(std.Json)
+struct Exchange {
+    @std.Json(flatten: true) device: Device,
+    @std.Json(rename: "accessToken") token: str
+}
+
+@derive(std.Json)
+struct Invitation {
+    protocol: str,
+    @std.Json(rename: "invitationId") invitation_id: str,
+    @std.Json(rename: "instanceId") instance_id: str,
+    endpoint: str, origin: str, label: str, code: str,
+    @std.Json(rename: "expiresAt") expires: i64
+}
+
+@derive(std.Json)
+struct Grant { id: str, origin: str, label: str, access: str, expires: i64 }
+
+@derive(std.Json)
+struct Done { ok: bool }
+
+fn denied(status: u16, error: str) -> http.Response {
+    http.Response.json(status, Failure { error: error.clone() })
+}
+
+fn secret() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(32)?
+    if bytes.len() != 32 { fail std.os.Errno { code: std.os.EIO } }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+fn digest(s: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(s)))
+}
+
+fn valid_token(s: str) -> bool {
+    if s.len != 43 { return false }
+    for b in std.bytes.of_str(s) {
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45 || b == 95) {
+            return false
+        }
+    }
+    true
+}
+
+fn devices(tx: Tx) -> Vec<Credential> needs { SQLite } fails { DbError, std.json.Bad } {
+    std.json.decode<Vec<Credential>>(setting(tx, "pairing:devices", "[]")?)?
+}
+
+fn scopes(control: bool) -> Vec<str> {
+    let list: Vec<str> = Vec.new()
+    list.push("read")
+    if control {
+        list.push("chat:write")
+        list.push("settings:write")
+        list.push("agents:operate")
+        list.push("approvals:answer")
+        list.push("t3:connect")
+        list.push("work:manage")
+    }
+    list
+}
+
+fn invite(tx: Tx, input: std.json.DocNode, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    let origin = field(input, "origin")
+    // Only this host’s configured origin may receive the grant.
+    if origin != endpoint { return denied(400, "Use the configured Tot origin.") }
+    let label = if input.get("label").is_none() { "My machine" } else { field(input, "label") }
+    let access = if input.get("access").is_none() { "read" } else { field(input, "access") }
+    if (access != "control" && access != "read") || std.text.trim(label) == "" || units(label) > 64 {
+        return denied(400, "Choose read or control access and a machine name up to 64 characters.")
+    }
+    run_sql(tx, "DELETE FROM invitations WHERE expires<=CAST(? AS INTEGER)", ["$now"])?
+    if first(tx, "SELECT 1 FROM invitations LIMIT 1 OFFSET 19", [], "")? == "1" {
+        return denied(400, "Too many pending invitations. Wait for their expiry.")
+    }
+    let code = secret()?
+    let hash = digest(code)
+    let id = std.Uuid.v4()?.text()
+    let expires = now + 300000
+    let name = std.text.trim(label)
+    let grant = Grant {
+        id: id.clone(), origin: origin.clone(), label: name.clone(), access, expires
+    }
+    run_sql(tx, "INSERT INTO invitations VALUES(?,?,?)", [hash, "$expires", std.json.encode(grant)])?
+    http.Response.json(200, Invitation {
+        protocol: "tot-pairing-v1", invitation_id: id, instance_id: instance.clone(),
+        endpoint: endpoint.clone(), origin, label: name, code, expires
+    })
+}
+
+fn exchange(tx: Tx, input: std.json.DocNode, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let code = field(input, "code")
+    let name = field(input, "deviceLabel")
+    if !valid_token(code) || std.text.trim(name) == "" || units(name) > 64 {
+        return denied(400, "Invalid invitation or device name.")
+    }
+    let hash = digest(code)
+    let raw = scalar(tx, "SELECT grant_json FROM invitations WHERE hash=?", hash, "")?
+    if raw == "" {
+        return denied(401, "Invitation expired or already used.")
+    }
+    let grant = std.json.decode<Grant>(raw)?
+    if grant.expires <= now || grant.origin != endpoint {
+        return denied(401, "Invitation expired or already used.")
+    }
+    let token = secret()?
+    let device = Device {
+        device_id: std.Uuid.v4()?.text(), invitation_id: .Some(grant.id), instance_id: instance.clone(),
+        endpoint: endpoint.clone(), origin: grant.origin, label: grant.label, device_label: std.text.trim(name),
+        scopes: scopes(grant.access == "control"), created: now, expires: .None, revoked: .None
+    }
+    let list = devices(tx)?
+    let stored = std.json.decode<Device>(std.json.encode(device))?
+    let response = http.Response.json(201, Exchange { device, token: token.clone() })
+    list.push(Credential { device: stored, hash: digest(token) })
+    save_setting(tx, "pairing:devices", std.json.encode(list))?
+    run_sql(tx, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
+    if endpoint.starts_with("https://") {
+        return response.with_header("Set-Cookie",device_cookie(token,.None,now))
+    }
+    response
+}
+
+fn revoke(tx: Tx, id: str, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let list = devices(tx)?
+    for i in 0..list.len() {
+        if list[i].device.device_id == id {
+            list[i].device.revoked = .Some(now)
+            save_setting(tx, "pairing:devices", std.json.encode(list))?
+            return http.Response.json(200, Done { ok: true })
+        }
+    }
+    denied(400, "Unknown device.")
+}
+
+fn manage(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if req.header("Content-Type") != .Some("application/json") { return denied(415, "JSON required.") }
+    if req.body_bytes().len > 8192 { return denied(413, "Invitation too large.") }
+    let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch {
+        _ => return denied(400, "Invalid invitation.")
+    }
+    let input = doc.root()
+    match req.route_id() {
+        7 => invite(tx, input, endpoint, instance, now)?,
+        8 => {
+            let code = field(input, "code")
+            if code == "" { return revoke(tx, field(input, "deviceId"), now)? }
+            if !valid_token(code) { return denied(400, "Invalid pairing link.") }
+            let hash = digest(code)
+            run_sql(tx, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
+            http.Response.json(200, Done { ok: true })
+        },
+        9 => exchange(tx, input, endpoint, instance, now)?,
+        _ => http.Response.status(404)
+    }
+}
+
+fn safe_headers(req: http.Request) -> bool { checked_headers(req,false) }
+
+fn checked_headers(req: http.Request, forwarded: bool) -> bool {
+    let span = req.head.headers
+    let start = span.off.to_u64()
+    let raw = req.rx.view_range(start, start + span.len.to_u64())
+    let lines = try { std.bytes.to_str(raw)? } catch { _ => return false }
+    let seen = std.Set.new<str>()
+    for line in std.text.split(lines, "\r\n") {
+        if line == "" { continue }
+        let parts = std.text.splitn(line, ":", 2)
+        if parts.len() != 2 { return false }
+        let key = std.text.lower(parts[0])
+        if forwarded && (key=="x-forwarded-host" || key=="x-forwarded-proto" || key=="x-forwarded-for") {
+            if !seen.insert(key.clone()) { return false }
+            continue
+        }
+        if key.starts_with("tailscale-") || key == "forwarded" || key.starts_with("x-forwarded-") {
+            return false
+        }
+        if key == "cookie" || key == "x-tot-client" || key == "origin" || key == "host" || key == "authorization" || key == "x-tot-instance" ||
+           key == "x-tot-request" || key == "sec-fetch-site" || key == "content-type" ||
+           key == "access-control-request-method" || key == "access-control-request-headers" {
+            if !seen.insert(key.clone()) { return false }
+        }
+    }
+    req.header("Sec-Fetch-Site") != .Some("cross-site")
+}
+
+fn credential_query(req: http.Request) -> bool {
+    let pairs = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    for pair in pairs {
+        let key = std.text.lower(pair.0)
+        if key.contains("token") || key.contains("credential") || key.contains("code") || key.contains("secret") { return true }
+    }
+    false
+}
+
+fn guard(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> Option<http.Response>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let local = req.header("Origin") == .Some(endpoint.clone())
+    let remote = endpoint.starts_with("https://")
+    if !checked_headers(req,remote) || (req.header("Origin").is_some() && !local) { return .Some(http.Response.status(403)) }
+    if req.method() != .Get && req.method() != .Head &&
+       (!local || (req.route_id() != 9 && req.route_id() != 10 && req.header("X-Tot-Request") != .Some("1"))) {
+        return .Some(http.Response.status(403))
+    }
+    let auth = req.header("Authorization")
+    let target = req.header("X-Tot-Instance")
+    if !remote && auth.is_none() && target.is_none() && req.route_id() != 9 && req.route_id() != 10 { return .None }
+    let browser = remote && browser_request(req)
+    if !local && !browser { return .Some(http.Response.status(403)) }
+    if !browser && target != .Some(instance.clone()) { return .Some(denied(401, "Wrong Tot instance.")) }
+    if credential_query(req) { return .Some(denied(400, "Credentials must not appear in URLs.")) }
+    if req.route_id() == 9 && auth.is_none() { return .None }
+    let token = request_token(req)
+    if valid_token(token) {
+        let hash = digest(token)
+        let list = devices(tx)?
+        for record in list {
+            let d = record.device
+            if record.hash != hash || !active_device(d,endpoint,instance,now) { continue }
+            if req.route_id() == 10 { return .Some(revoke(tx, d.device_id, now)?) }
+            let allowed = match req.route_id() {
+                1 | 5 | 11 | 14 | 17 | 18 | 20 | 27 | 31 | 36 | 39 | 42 | 43 | 45 | 50 | 51 | 53 | 56 | 58 | 59 | 61 | 63 | 66 |
+                67 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 80 | 81 | 103 | 105 | 114 => d.scopes.contains("read"),
+                57 => {
+                    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
+                    if field(doc.root(),"action") == "dismiss" {
+                        for scope in scopes(true) {
+                            if !d.scopes.contains(scope) { return .Some(denied(403,"Dismissal requires full control of Tot.")) }
+                        }
+                    }
+                    d.scopes.contains("chat:write")
+                },
+                52 | 54 | 55 => d.scopes.contains("approvals:answer"),
+                2 | 109 | 21 | 22 | 32 | 35 | 106 | 38 | 40 | 41 | 62 | 64 | 65 => d.scopes.contains("chat:write"),
+                28 => {
+                    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return .Some(denied(400,"Invalid JSON.")) }
+                    d.scopes.contains("agents:operate") &&
+                        (field(doc.root(),"action") != "send-queued-now" || d.scopes.contains("chat:write"))
+                },
+                29 | 30 | 37 | 60 => d.scopes.contains("agents:operate"),
+                12 | 13 | 15 | 16 | 33 | 34 | 44 | 46 | 47 | 79 | 115 | 116 | 117 | 118 | 119 => d.scopes.contains("settings:write"),
+                120 => d.scopes.contains("t3:connect"),
+                123 | 124 | 125 | 126 | 127 | 128 => d.scopes.contains("work:manage"),
+                7 | 8 | 24 | 25 | 26 | 48 | 49 | 78 | 82 | 83 | 100 | 101 | 102 | 104 | 110 | 111 | 112 | 113 | 121 | 122 => {
+                    for scope in scopes(true) {
+                        if !d.scopes.contains(scope) { return .Some(http.Response.status(403)) }
+                    }
+                    true
+                },
+                _ => false
+            }
+            if allowed { return .None }
+            return .Some(denied(403, "This device has not been approved for this action."))
+        }
+    }
+    .Some(denied(401, "Machine access expired or was revoked. Pair again on the host."))
+}
+
+// guard or valid_reader must first verify expiry, origin and instance.
+fn terminal_control(host: Tx, token_hash: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if token_hash=="" { return true }
+    for record in devices(host)? {
+        if record.hash!=token_hash || record.device.revoked.is_some() { continue }
+        for scope in scopes(true) {
+            if !record.device.scopes.contains(scope) { return false }
+        }
+        return true
+    }
+    false
+}

@@ -1,0 +1,63 @@
+namespace tot
+
+test "project bot auto settlement guards live work, retires the local binding once and replays" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        let snapshot = "2026-01-02T00:00:00.000Z"
+        let now = "2026-01-02T00:01:00.000Z"
+        let key = "tot:project-bot-settle:t:$snapshot"
+        let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/project","title":"Project"}"#)?
+        let _ = dispatch_project(db,project,"project",snapshot)?
+        let raw = r#"{"type":"thread.create","commandId":"create","threadId":"t","projectId":"p",
+            "createdBy":"agent","creationSource":"mcp","title":"Worker","branch":null,"worktreePath":null,
+            "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"codex","model":"test"}}"#
+        let _ = dispatch_thread(db,std.json.decode<std.json.Value>(raw)?,snapshot)?
+        assert !auto_settle_worker(tx,"t",snapshot,now)?
+        let cmd = std.json.decode<std.json.Value>(r#"{"commandId":"work","threadId":"t"}"#)?
+        let run = r#"{"id":"r","threadId":"t","providerInstanceId":"codex","ordinal":1,"rootNodeId":"root",
+            "requestedAt":"2026-01-01T00:00:00.000Z","completedAt":"2026-01-02T00:00:00.000Z","status":"completed"}"#
+        let _ = emit_thread(tx,cmd,"run.created",run,"codex","",snapshot)?
+        assert !auto_settle_worker(tx,"t","2026-01-01T00:00:00.000Z",now)?
+        let original = thread_record(tx,"t")?
+        for path in ["$.settledOverride","$.autoSettleDisabledAt","$.snoozedAt","$.pinnedAt"] {
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(?,?,'active')",
+                [original.clone(),path.clone()])?
+            assert !auto_settle_worker(tx,"t",snapshot,now)?
+        }
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(?,'$.pullRequests',
+            json('[{"id":1,"watch":{"active":true}}]'),'$.activeOrderKey','rank')"#,[original])?
+        for status in ["queued","running","failed"] {
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=?",[status.clone()])?
+            if status=="failed" {
+                run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES('err','t','r','root',NULL,NULL,NULL,
+                    1,'error','failed',?,'{"failure":{"class":"usage_limit"}}')"#,[snapshot.clone()])?
+            }
+            assert !auto_settle_worker(tx,"t",snapshot,now)?
+        }
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed'",[])?
+        let data = r#"{"id":"provider-session:provider-instance:codex:shared","driver":"codex","providerInstanceId":"codex",
+            "updatedAt":"2026-01-02T00:00:00.000Z","status":"ready"}"#
+        let _ = emit_thread(tx,cmd,"provider-session.attached",data,"codex","codex",snapshot)?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_session_bindings VALUES('provider-session:provider-instance:codex:shared','other')",[])?
+        assert read_receipt(tx,key)?.is_none()
+        assert transaction(db,true,|mut current: Tx| -> bool { auto_settle_worker(current,"t",snapshot,now)? })?
+        assert auto_settle_worker(tx,"t",snapshot,now)?
+        assert auto_settle_worker(tx,"t",now,now)?
+        let events = read_events(tx,EventFilter { command: key.clone() })?
+        assert events.len()==2 && events[0].event.event_type=="thread.settled"
+        assert events[1].event.event_type=="provider-session.detached"
+        let .Some(receipt) = read_receipt(tx,key)? else { assert false; return }
+        assert receipt.sequence==events[1].sequence && receipt.command_type=="thread.auto-settle"
+        let settled = thread_record(tx,"t")?
+        assert scalar(tx,r#"SELECT ?1->>'settledAt' WHERE ?1->>'settledOverride'='settled'
+            AND ?1->>'activeOrderKey' IS NULL AND ?1->'pullRequests'='[{"id":1}]'"#,settled,"")?==now
+        replay_thread(db,"t")?
+        assert thread_record(tx,"t")?==settled
+        assert scalar(tx,"SELECT group_concat(thread_id) FROM orchestration_v2_projection_provider_session_bindings WHERE provider_session_id=?",
+            "provider-session:provider-instance:codex:shared","")?=="other"
+    }
+}

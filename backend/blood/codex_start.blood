@@ -1,0 +1,313 @@
+namespace tot
+
+// Native ids remain opaque. Only a claim for the exact persisted command,
+// attempt and thread can supply a prompt.
+@derive(std.Json)
+struct CodexStart {
+    thread: str, run: str, binding: str, native: str, model: str, cwd: str,
+    message: str, effort: str, mode: str, interaction: str, text: str, instance: str,
+    driver: str = "codex", options: str = "[]"
+}
+
+struct CodexStarted { native_thread: str, native_turn: str, provider_turn: str = "" }
+
+fn codex_command(executable: str, cwd: str) -> std.sys.Command {
+    let cmd = std.sys.command(executable)
+    std.sys.arg(mut cmd,"app-server")
+    std.sys.arg(mut cmd,"--listen")
+    std.sys.arg(mut cmd,"stdio://")
+    cmd.cwd = cwd.clone()
+    cmd
+}
+
+fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
+    let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
+        'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
+        'cwd',s.payload_json->>'cwd','mode',CASE WHEN wake.run_id IS NULL THEN t.runtime_mode ELSE 'approval-required' END,
+        'interaction',t.interaction_mode,'text',CASE WHEN wake.run_id IS NOT NULL THEN m.payload_json->>'text'
+          ELSE coalesce(CASE WHEN h.context_handoff_id IS NOT NULL THEN 'Context handoff ('||h.strategy||'):'||char(10)||(h.payload_json->>'summaryText')||char(10,10)||'User message:'||char(10) END,'')||
+            input.prompt||coalesce(char(10,10)||'Saved user preferences (no additional permissions):'||char(10)||g.preferences,'') END,
+        'message',m.message_id,
+        'instance',p.provider_instance_id,'driver',p.driver,
+        'options',coalesce(r.payload_json->>'$.modelSelection.options','[]'),
+        'effort',coalesce(r.payload_json->>'$.modelSelection.options[0].value',''))
+        FROM orchestration_v2_effect_outbox e
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=e.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=e.payload_json->>'runId'
+        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=t.thread_id AND p.provider_thread_id=r.provider_thread_id
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=t.thread_id AND m.run_id=r.run_id AND m.message_id=r.payload_json->>'userMessageId'
+        JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
+        JOIN tot_provider_prompt input ON input.thread_id=m.thread_id AND input.message_id=m.message_id
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=t.thread_id AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id AND a.attempt_id=r.payload_json->>'activeAttemptId'
+        LEFT JOIN tot_review_wakes wake ON wake.run_id=r.run_id
+        LEFT JOIN tot_project_chat b ON b.thread_id=t.thread_id AND b.project_id=t.project_id AND b.run_id=r.run_id
+          AND b.message_id=m.message_id AND b.environment_id=(SELECT id FROM tot_environment)
+        LEFT JOIN tot_chat_origin o ON o.thread_id=t.thread_id AND o.environment_id=(SELECT id FROM tot_environment)
+        LEFT JOIN tot_chat_delivery d ON d.thread_id=o.thread_id AND d.message_id=m.message_id AND d.run_id=r.run_id
+        LEFT JOIN tot_delegations child ON child.thread_id=t.thread_id AND child.environment_id=(SELECT id FROM tot_environment)
+          AND child.binding->>'projectId'=t.project_id
+          AND (child.parent_thread=t.payload_json->>'$.lineage.parentThreadId' OR
+            (child.binding->>'route'='worker' AND child.parent_thread GLOB 'tot-chat:*'
+              AND t.payload_json->>'$.lineage.parentThreadId' IS NULL))
+        LEFT JOIN tot_turn_guidance v ON v.message_id=d.message_id
+        LEFT JOIN tot_chat_guidance g ON g.id=v.guidance_id
+        LEFT JOIN orchestration_v2_projection_context_handoffs h
+          ON h.context_handoff_id=r.payload_json->>'contextHandoffId'
+         AND h.thread_id=t.thread_id AND h.target_run_id=r.run_id AND h.to_provider_thread_id=p.provider_thread_id
+        WHERE e.effect_id=?1 AND e.command_id=?2 AND e.thread_id=?3 AND e.lease_owner=?4 AND e.attempt_count=?5
+          AND e.attempt_count=1 AND e.effect_type='provider-turn.start' AND e.status='running' AND r.run_id=?6 AND r.status='starting'
+          AND EXISTS (SELECT 1 FROM tot_codex_starts z WHERE z.effect_id=e.effect_id
+            AND z.thread_id=t.thread_id AND z.run_id=r.run_id AND z.attempt_id=a.attempt_id)
+          AND EXISTS (SELECT 1 FROM projection_projects proj WHERE proj.project_id=t.project_id
+            AND proj.deleted_at IS NULL AND coalesce(t.payload_json->>'worktreePath',proj.workspace_root)=s.payload_json->>'cwd')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items ti
+            WHERE ti.thread_id=t.thread_id AND ti.run_id=r.run_id
+              AND ti.type IN ('run_interrupt_request','run_interrupt_result'))
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND t.active_provider_thread_id=p.provider_thread_id
+          AND t.provider_instance_id=p.provider_instance_id AND r.provider_instance_id=p.provider_instance_id
+          AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity') AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
+          AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'=p.driver
+            AND p.payload_json->>'$.nativeThreadRef.strength'='strong' AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
+          AND (r.payload_json->>'contextHandoffId' IS NULL OR (h.context_handoff_id IS NOT NULL
+            AND h.status='ready' AND coalesce(h.payload_json->>'$.delivery.status','')!='inline'))
+          AND (r.ordinal=1 OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs prev JOIN orchestration_v2_projection_run_attempts old
+              ON old.run_id=prev.run_id AND old.thread_id=prev.thread_id AND old.attempt_id=prev.payload_json->>'activeAttemptId'
+            WHERE prev.thread_id=t.thread_id AND prev.run_id=(
+                SELECT x.run_id FROM orchestration_v2_projection_runs x
+                WHERE x.thread_id=t.thread_id AND x.run_id!=r.run_id AND x.status!='queued'
+                  AND (x.status!='cancelled' OR x.payload_json->>'startedAt' IS NOT NULL)
+                ORDER BY x.completed_at DESC,x.ordinal DESC LIMIT 1)
+              AND (
+                (r.payload_json->>'contextHandoffId' IS NOT NULL AND h.context_handoff_id IS NOT NULL
+                  AND (t.thread_id GLOB 'tot-chat:*' OR t.thread_id GLOB 'tot-project-bot:*')
+                  AND prev.status IN ('completed','interrupted','failed')
+                  AND (prev.status!='interrupted' OR prev.payload_json->>'checkpointId' IS NOT NULL)
+                  AND ((p.payload_json->>'nativeThreadRef' IS NULL AND p.status='not_loaded')
+                    OR (p.payload_json->>'nativeThreadRef' IS NOT NULL AND p.status='idle'
+                      AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs pr
+                        JOIN orchestration_v2_projection_run_attempts pa ON pa.thread_id=pr.thread_id
+                          AND pa.run_id=pr.run_id AND pa.attempt_id=pr.payload_json->>'activeAttemptId'
+                        WHERE pr.thread_id=t.thread_id AND pr.provider_thread_id=p.provider_thread_id
+                          AND pr.status IN ('completed','interrupted')
+                          AND pa.provider_thread_id=p.provider_thread_id AND pa.status=pr.status
+                          AND pa.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))))
+                OR
+                (((prev.status='completed' AND (child.thread_id IS NULL OR EXISTS (
+                  SELECT 1 FROM tot_review_revisions v
+                  JOIN tot_codex_resumes l ON l.run_id=v.run_id AND l.source_run_id=v.source_run
+                  JOIN tot_review_tasks q ON q.task_id=v.task_id AND q.worker_run=child.run_id
+                  JOIN tot_worker_continuations c ON c.worker_run=q.worker_run AND c.run_id=v.run_id
+                  WHERE v.source_run=prev.run_id AND v.run_id=r.run_id AND l.thread_id=r.thread_id
+                    AND l.environment_id=child.environment_id AND l.command_id=m.message_id AND l.command_id=e.command_id
+                    AND v.task_id=child.binding->>'messageId' AND v.decision->>'action'='revise'
+                    AND v.decision->>'runId'=prev.run_id
+                    AND (v.decision->>'leadRun'=child.parent_run OR EXISTS (
+                      SELECT 1 FROM tot_review_wakes reviewer WHERE reviewer.thread_id=child.parent_thread
+                        AND reviewer.parent_run=child.parent_run AND reviewer.task_id=v.task_id
+                        AND reviewer.source_run=v.source_run AND reviewer.run_id=v.decision->>'leadRun'))
+                    AND v.decision->>'reason'=m.payload_json->>'text'
+                    AND m.payload_json->>'senderThreadId'=child.parent_thread AND m.payload_json->>'createdBy'='agent'
+                    AND m.payload_json->>'creationSource'='mcp' AND m.payload_json->'attachments'='[]'
+                    AND c.binding=json_set(child.binding,'$.runId',r.run_id,'$.dispatch',m.message_id,'$.boundAt',c.binding->>'boundAt')
+                    AND v.revision=(SELECT max(revision) FROM tot_review_revisions WHERE task_id=q.task_id)
+              ))) OR (prev.status='interrupted' AND (
+                  (d.message_id IS NOT NULL AND e.command_id='tot-chat:'||d.message_id)
+                  OR (b.message_id IS NOT NULL AND e.command_id='act-as:'||b.message_id)
+                  OR EXISTS (
+                  SELECT 1 FROM tot_codex_resumes link JOIN tot_environment env ON env.id=link.environment_id
+                  WHERE link.thread_id=r.thread_id AND link.run_id=r.run_id AND link.source_run_id=prev.run_id
+                    AND link.command_id=e.command_id AND link.command_id=m.message_id))))
+              AND prev.provider_thread_id=p.provider_thread_id AND old.provider_thread_id=p.provider_thread_id
+              AND old.status=prev.status AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))))
+          AND (t.thread_id NOT GLOB 'tot-chat:*' OR (d.message_id IS NOT NULL
+            AND t.project_id='tot-chat-project:'||o.environment_id AND t.thread_id='tot-chat:'||o.session_id
+            AND t.runtime_mode=o.selection_json->>'runtimeMode' AND t.interaction_mode='default'
+            AND t.runtime_mode IN ('approval-required','auto-accept-edits','auto','full-access')
+            AND child.thread_id IS NULL AND t.payload_json->>'$.lineage.parentThreadId' IS NULL
+            AND EXISTS (SELECT 1 FROM tot_codex_starts z WHERE z.effect_id=e.effect_id
+              AND z.thread_id=t.thread_id AND z.run_id=r.run_id AND z.attempt_id=a.attempt_id)
+            AND r.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
+            AND coalesce((SELECT json_group_object(opt.value->>'id',
+                CASE WHEN json_type(opt.value,'$.value')='true' THEN json('true')
+                     WHEN json_type(opt.value,'$.value')='false' THEN json('false')
+                     ELSE opt.value->>'value' END ORDER BY opt.value->>'id')
+                FROM json_each(coalesce(r.payload_json->'$.modelSelection.options','[]')) opt),'{}')
+              = coalesce((SELECT json_group_object(kv.key,
+                CASE WHEN kv.type='true' THEN json('true')
+                     WHEN kv.type='false' THEN json('false')
+                     ELSE kv.value END ORDER BY kv.key)
+                FROM json_each(coalesce(o.selection_json->'options','{}')) kv),'{}')
+            AND r.payload_json->'modelSelection'=t.payload_json->'modelSelection'
+            AND e.command_id IN ('tot-chat:'||d.message_id,'command:system:start-queued:'||d.run_id)))
+          AND ((t.payload_json->>'$.lineage.parentThreadId' IS NULL AND NOT EXISTS(
+              SELECT 1 FROM tot_delegations WHERE thread_id=t.thread_id)) OR (child.thread_id IS NOT NULL
+            AND t.interaction_mode='default'
+            AND (t.runtime_mode='approval-required' OR
+              (t.runtime_mode='auto-accept-edits' AND child.binding->>'runtimeMode'=t.runtime_mode
+                AND t.payload_json->>'worktreePath'=s.payload_json->>'cwd'
+                AND EXISTS(SELECT 1 FROM tot_worker_checkouts w WHERE w.thread_id=t.thread_id AND w.verified=1)))
+            AND t.payload_json->'modelSelection'=r.payload_json->'modelSelection'
+            AND (r.ordinal>1 OR (r.run_id=child.run_id AND m.message_id=child.binding->>'messageId'
+              AND e.command_id='delegate:'||m.message_id AND m.payload_json->>'senderThreadId'=child.parent_thread))))
+          AND m.role='user' AND m.payload_json->'attachments'=coalesce((SELECT attachments FROM tot_photo_sets photos
+            WHERE photos.thread_id=m.thread_id AND photos.message_id=m.message_id),'[]')
+          AND ((wake.run_id IS NULL AND ctx_ok.ok AND t.thread_id NOT GLOB 'tot-project-bot:*')
+            OR (wake.thread_id=t.thread_id AND wake.message_id=m.message_id AND wake.command=e.command_id
+              AND t.thread_id GLOB 'tot-project-bot:*' AND t.interaction_mode='default' AND r.ordinal>1
+              AND b.message_id IS NULL AND child.thread_id IS NULL AND d.message_id IS NULL
+              AND m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
+              AND m.payload_json->>'context' IS NULL AND m.payload_json->>'notification' IS NULL
+              AND m.payload_json->'attachments'='[]' AND m.payload_json->>'text'=wake.payload->>'text'
+              AND NOT EXISTS(SELECT 1 FROM tot_project_grants g WHERE g.message_id=m.message_id))
+            OR (wake.run_id IS NULL AND b.message_id IS NOT NULL AND t.thread_id GLOB 'tot-project-bot:*'
+              AND t.interaction_mode='default' AND t.runtime_mode IN ('approval-required','auto-accept-edits','auto','full-access')
+              AND t.runtime_mode=coalesce((SELECT g.mode FROM tot_project_grants g
+                WHERE g.thread_id=b.thread_id AND g.message_id=b.message_id),'approval-required')
+              AND e.command_id IN ('act-as:'||b.message_id,'command:system:start-queued:'||b.run_id)
+              AND m.payload_json->>'$.context.totDirectChat'=1 AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL))
+          AND (m.payload_json->>'notification' IS NULL OR (
+            m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
+            AND m.payload_json->>'$.notification.source.kind'='background_task'
+            AND (EXISTS (SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id
+                AND w.chat_thread=o.thread_id AND w.epoch=o.epoch)
+              OR EXISTS (SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id
+                AND bg.chat_thread=o.thread_id AND bg.epoch=o.epoch))))
+          AND (t.thread_id NOT GLOB 'tot-project-bot:*' OR r.payload_json->'modelSelection'=coalesce((SELECT x.selection_json FROM tot_project_models x
+            WHERE x.thread_id=t.thread_id AND x.message_id=r.payload_json->>'userMessageId'
+              AND t.thread_id GLOB 'tot-project-bot:*'),t.payload_json->'modelSelection'))
+          AND (coalesce(r.payload_json->>'$.modelSelection.options','{}')='{}' OR
+            ((wake.run_id IS NOT NULL OR b.message_id IS NOT NULL OR d.message_id IS NOT NULL OR child.thread_id IS NOT NULL)
+            AND json_type(r.payload_json,'$.modelSelection.options')='array'
+            AND json_array_length(r.payload_json,'$.modelSelection.options') BETWEEN 1 AND 8
+            AND NOT EXISTS (SELECT 1 FROM json_each(r.payload_json,'$.modelSelection.options') opt
+                WHERE opt.type!='object' OR json_type(opt.value,'$.id')!='text' OR length(opt.value->>'id')=0
+                  OR json_type(opt.value,'$.value') NOT IN ('text','true','false')
+                  OR (p.driver='codex' AND (opt.value->>'id'!='reasoningEffort' OR json_type(opt.value,'$.value')!='text' OR length(opt.value->>'value')=0)))))"#,
+        [claim.id.clone(),claim.command.clone(),claim.thread.clone(),claim.worker.clone(),"${claim.attempt}",attr(claim.request,"runId")],"")?
+    if raw == "" { fail CodexError { reason: "stale claim or unsupported turn" } }
+    std.json.decode<CodexStart>(raw)?
+}
+
+fn codex_initialize_agent(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> str
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let params = std.json.decode<std.json.Value>(r#"{"clientInfo":{"name":"tot","title":"Tot","version":"0.1.0-dev"},
+        "capabilities":{"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]}}"#)?
+    let hello = codex_call(mut child,mut wire,"initialize",params,deadline)?
+    let ua = attr(hello,"userAgent")
+    if ua == "" { fail CodexError { reason: "invalid initialize result" } }
+    codex_send(mut child,r#"{"method":"initialized"}"#,deadline)?
+    ua
+}
+
+fn codex_initialize(mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64)
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let _ = codex_initialize_agent(mut child,mut wire,deadline)?
+}
+
+priv fn codex_policy(mode: str) -> str fails { CodexError } {
+    match mode {
+        "approval-required" => r#"{"approvalPolicy":"untrusted","approvalsReviewer":"user","sandboxPolicy":{"type":"readOnly"}}"#,
+        "auto-accept-edits" => r#"{"approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"type":"workspaceWrite"}}"#,
+        "auto" => r#"{"approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite"}}"#,
+        "full-access" => r#"{"approvalPolicy":"never","approvalsReviewer":"user","sandboxPolicy":{"type":"dangerFullAccess"}}"#,
+        _ => fail CodexError { reason: "unknown runtime policy" }
+    }
+}
+
+fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> CodexStarted
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    let tx = Tx { db }
+    let plan = load_codex_start(tx,claim)?
+    // Persona and voice roots still require the authenticated gateway.
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let main = plan.thread.starts_with("tot-chat:")
+    let direct = main || plan.thread.starts_with("tot-project-bot:")
+    let mode = if main && main_human_input(tx,plan.thread,plan.run)?!=plan.message {
+        "approval-required"
+    } else { plan.mode.clone() }
+    let policy = codex_policy(mode)?
+    if !direct && plan.mode=="auto-accept-edits" {
+        if !verify_delegation(tx,plan)? { fail CodexError { reason: "Worker edit access changed." } }
+        policy = first(tx,r#"SELECT json_set(?1,'$.sandboxPolicy.writableRoots',json_array(?2),
+          '$.sandboxPolicy.networkAccess',json('false'),'$.sandboxPolicy.excludeTmpdirEnvVar',json('true'),
+          '$.sandboxPolicy.excludeSlashTmp',json('true'))"#,[policy,plan.cwd.clone()],"")?
+    }
+    let files = codex_files(tx,plan)?
+    if files.audio != "[]" {
+        let models = codex_models(tx,mut child,mut wire,deadline)?
+        if !model_audio(tx,models,plan.model)? { fail CodexError { reason: "model does not accept audio" } }
+    }
+    let request = first(tx,r#"SELECT json_object('cwd',?1,'model',?2,'approvalPolicy',?3->>'approvalPolicy',
+        'approvalsReviewer',?3->>'approvalsReviewer','sandbox',CASE ?3->>'$.sandboxPolicy.type' WHEN 'readOnly' THEN 'read-only'
+          WHEN 'workspaceWrite' THEN 'workspace-write' ELSE 'danger-full-access' END,
+        'config',json_object('tools.update_plan.enabled',json('true'),'mcp_optional_startup_grace_ms',10000))"#,
+        [plan.cwd.clone(),plan.model.clone(),policy.clone()],"")?
+    if plan.thread.starts_with("tot-chat:") {
+        request = scalar(tx,r#"SELECT json_set(?,'$.developerInstructions',
+          'You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence.')"#,request,"")?
+    }
+    if plan.thread.starts_with("tot-chat:") && plan.native == "" {
+        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,main_tools(tx)?],"")?
+    }
+    if plan.thread.starts_with("tot-project-bot:") && plan.native == "" {
+        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json(?))",[request,project_tools(tx)?],"")?
+    }
+    if !direct && plan.native=="" && scalar(tx,"SELECT 1 FROM tot_delegations WHERE thread_id=?",plan.thread,"")?=="1" {
+        request = first(tx,"SELECT json_set(?,'$.dynamicTools',json_array(json(?)))",[request,WORKER_TERMINAL_TOOL],"")?
+    }
+    let method = "thread/start"
+    if plan.native != "" {
+        method = "thread/resume"
+        request = first(tx,"SELECT json_set(?,'$.threadId',?)",[request,plan.native.clone()],"")?
+    }
+    let params = std.json.decode<std.json.Value>(request)?
+    if direct && authorized_codex_mode(db,claim,plan)?!=mode { fail CodexError { reason: "Chat access changed before thread open." } }
+    if !direct && plan.native!="" && !verify_delegation(tx,plan)? {
+        fail CodexError { reason: "Worker continuation access changed before thread resume." }
+    }
+    let opened = codex_call(mut child,mut wire,method,params,deadline)?
+    let native = attr(opened.get("thread") ?? std.json.Value.Null,"id")
+    if native == "" || (plan.native != "" && native != plan.native) {
+        fail CodexError { reason: "native thread mismatch" }
+    }
+    // No transaction spans a pipe read. Recheck cancellation and policy before delivery.
+
+    let turn = first(tx,r#"SELECT json_set(?1,'$.threadId',?2,'$.cwd',?3,'$.model',?4,'$.summary','detailed',
+        '$.input',json((SELECT json_group_array(json(item) ORDER BY pos) FROM (
+            SELECT key-101 pos,value item FROM json_each(?8)
+            UNION ALL SELECT -1 pos,json_object('type','text','text',?5,'text_elements',json_array()) item WHERE ?5!=''
+            UNION ALL SELECT position,json_object('type','image','url','data:'||(meta->>'mimeType')||';base64,'||data)
+              FROM tot_photos WHERE thread_id=?6 AND message_id=?7 AND meta->>'type'='image'))))"#,
+        [policy,native.clone(),plan.cwd.clone(),plan.model.clone(),files.prompt,plan.thread.clone(),plan.message.clone(),files.audio],"")?
+    if plan.effort != "" { turn = first(tx,"SELECT json_set(?,'$.effort',?)",[turn,plan.effort.clone()],"")? }
+    if plan.interaction == "plan" {
+        turn = first(tx,r#"SELECT json_set(?1,'$.collaborationMode',json_object('mode','plan','settings',
+            json_object('model',?2,'reasoning_effort','medium')))"#,[turn,plan.model.clone()],"")?
+    } else if plan.interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
+    let payload = std.json.decode<std.json.Value>(turn)?
+    if direct {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        commit_direct_codex(settings,db,claim,plan,mode,native)?
+    } else {
+        if !verify_delegation(tx,plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db,claim,plan,native)?
+    }
+    wire.poll = false
+    wire.startup_db = 0
+    wire.startup_effect = ""
+    let reply = codex_call(mut child,mut wire,"turn/start",payload,deadline)?
+    let turn_id = attr(reply.get("turn") ?? std.json.Value.Null,"id")
+    if turn_id == "" { fail CodexError { reason: "missing native turn" } }
+    commit_codex_turn(db,claim,plan,turn_id)?
+    CodexStarted { native_thread: native, native_turn: turn_id.clone(), provider_turn: "provider-turn:provider:codex:native-turn:${provider_component(turn_id)}" }
+}

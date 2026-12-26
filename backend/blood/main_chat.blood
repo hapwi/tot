@@ -1,0 +1,404 @@
+namespace tot
+
+// Only sessions allocated by this execution database may dispatch to its
+// provider. Imported host settings alone confer no conversation ownership.
+fn chat_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    selected_owner(host,tx,false)?
+}
+
+// Older development hosts applied auto-accept-edits to workers only.
+// Permit an exact idle session to be reselected, never to dispatch under
+// a broader grant than the execution projection has recorded.
+fn selected_owner(host: Tx, tx: Tx, reselect: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    if id == "" || stored_json(host,"coordinator-backend")?.as_str() != .Some("tot-t3") { return "" }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if env == "" || attr(runtime,"environmentId") != env { return "" }
+    let session = setting(host,"chat-session:$id","null")?
+    first(tx,r#"SELECT ?1 FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN projection_projects p USING(project_id) JOIN tot_environment e ON e.id=o.environment_id
+        WHERE o.session_id=?2 AND o.environment_id=?3 AND o.epoch=?1->>'epoch' AND o.session_id=?1->>'id'
+          AND o.thread_id=?1->>'threadId' AND t.project_id=?1->>'projectId' AND o.environment_id=?1->>'environmentId'
+          AND o.selection_json=?1->'selection' AND (o.selection_json=?4 OR (?7->'selection'=?4
+            AND ?7->>'sessionId'=o.session_id AND ?7->>'epoch'=o.epoch AND ?7->>'threadId'=o.thread_id))
+          AND t.provider_instance_id=o.selection_json->>'providerId'
+          AND (t.runtime_mode=o.selection_json->>'runtimeMode' OR
+            (?8='yes' AND t.runtime_mode='approval-required' AND o.selection_json->>'runtimeMode'='auto-accept-edits'
+             AND ?1->>'state'='idle' AND NOT EXISTS (SELECT 1 FROM orchestration_events e
+               WHERE e.stream_id=t.thread_id AND e.event_type='thread.runtime-mode-updated')))
+          AND t.interaction_mode='default'
+          AND t.payload_json->>'$.modelSelection.model'=o.selection_json->>'modelId'
+          AND coalesce((SELECT json_group_object(opt.value->>'id',
+              CASE WHEN json_type(opt.value,'$.value')='true' THEN json('true')
+                   WHEN json_type(opt.value,'$.value')='false' THEN json('false')
+                   ELSE opt.value->>'value' END ORDER BY opt.value->>'id')
+              FROM json_each(coalesce(t.payload_json->'$.modelSelection.options','[]')) opt),'{}')
+            = coalesce((SELECT json_group_object(kv.key,
+              CASE WHEN kv.type='true' THEN json('true')
+                   WHEN kv.type='false' THEN json('false')
+                   ELSE kv.value END ORDER BY kv.key)
+              FROM json_each(coalesce(o.selection_json->'options','{}')) kv),'{}')
+          AND t.payload_json->>'worktreePath' IS NULL AND p.workspace_root=?5
+          AND t.project_id='tot-chat-project:'||?3 AND t.thread_id='tot-chat:'||?2
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+          AND ?6->>'phase'='active' AND ?6->>'epoch'=o.epoch AND ?6->>'$.to.threadId'=o.thread_id"#,
+        [session,id.clone(),env,setting(host,"chat-selection","null")?,attr(runtime,"workspace"),setting(host,"chat-handoff","null")?,setting(host,"chat-pending-selection:$id","null")?,if reselect { "yes" } else { "no" }],"")?
+}
+
+fn main_chat(host: Tx, execution: u64, req: http.Request, enabled: bool) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let write = req.route_id() == 35 || req.route_id() == 106
+    let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let changing = current != "" && marked(host,"chat-pending-selection:$current")?
+    transaction(execution,write || changing,|mut tx: Tx| -> http.Response {
+        if changing { apply_chat_model(host,tx)? }
+        let session = chat_owner(host,tx)?
+        if session == "" {
+            // A restored host with no native chat origin or a paused host can serve its saved
+            // transcript and state without interpreting an external run as local work.
+            let paused = stored_json(host,"coordinator-backend")?.as_str() == .Some("paused")
+            if !write && (paused || !marked(host,"chat-current-session")? ||
+                first(tx,"SELECT 1 FROM tot_chat_origin LIMIT 1",[],"")? == "") {
+                return chat_page(host,req,"")?
+            }
+            return denied(409,"Reconnect to the original Tot Chat session.")
+        }
+        let record = std.json.decode<std.json.Value>(session)?
+        let thread = attr(record,"threadId")
+        if !write {
+            sync_chat(host,tx,record)?
+            return chat_page(host,req,thread)?
+        }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let input = doc.root()
+        let id = field(input,"id")
+        let text = field(input,"text").trim()
+        let after = field(input,"afterMessageId")
+        let raw = std.json.encode(input.to_value())
+        let ids = photo_ids(host,raw)?
+        let context = composer_context(host,raw)?
+        if context=="" || (req.route_id()==106)!=(context!="null") {
+            return denied(400,"Choose valid saved context for this message.")
+        }
+        let reply = field(input,"replyTo")
+        let alias = field(input,"replyToMessageId")
+        if reply == "" { reply = alias.clone() }
+        if !intake_id(id) || ids == "" || (text == "" && ids == "[]") || units(text)>20000 || units(reply)>300 ||
+           (alias != "" && alias != reply) ||
+           (input.get("afterMessageId").is_some() && (!intake_id(after) || after == id ||
+             scalar(host,"SELECT json_type(?,'$.orderedDelivery')",raw,"")? != "true")) ||
+           scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('id','text','context','orderedDelivery',
+               'afterMessageId','chatWindow','clientToken','clientBrowser','photos','replyTo','replyToMessageId')
+               OR (key IN ('replyTo','replyToMessageId') AND type!='null' AND (type!='text' OR value=''))
+               OR (key='clientBrowser' AND value IS NOT 'none')
+               OR (key='orderedDelivery' AND type NOT IN ('true','false')) LIMIT 1"#,raw,"")? != "" {
+            return denied(400,"Choose a valid message without window access.")
+        }
+        let device = chat_device(host,req)?
+        let base = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2,?3,?4,?5)"#,
+            [session.clone(),device.clone(),id.clone(),text.clone(),after.clone()],"")?
+        if ids != "[]" { base = first(host,"SELECT json_insert(?,'$[#]',json(?))",[base,ids.clone()],"")? }
+        if context!="null" { base = first(host,"SELECT json_insert(?,'$[#]',json(?))",[base,context.clone()],"")? }
+        // Keep the existing digest for retries of messages without a reply.
+        let identity = if reply == "" { digest(base) } else {
+            digest(first(host,"SELECT json_insert(?,'$[#]',?)",[base,reply.clone()],"")?)
+        }
+        let prior = scalar(tx,"SELECT identity_hash FROM tot_chat_inputs WHERE message_id=?",id,"")?
+        if prior != "" && prior != identity { return denied(409,"This ID belongs to another saved input.") }
+        if prior == "" {
+            if chat_access_mode(host)? == "" ||
+               !enabled || held(host,id)? || marked(host,"project-bot-input:$id")? ||
+               scalar(host,"SELECT 1 WHERE EXISTS(SELECT 1 FROM work WHERE id=?1) OR EXISTS(SELECT 1 FROM messages WHERE id=?1)",id,"")? != "" ||
+               scalar(tx,"SELECT 1 FROM tot_project_inputs WHERE source_id=?",id,"")? != "" {
+                return denied(409,"This request is held, unavailable or already owned.")
+            }
+            if after != "" && first(tx,"SELECT 1 FROM tot_chat_inputs WHERE thread_id=? AND message_id=? AND device_id=?",
+                [thread.clone(),after,device.clone()],"")? != "1" {
+                return denied(409,"The previous message has not been accepted here yet.")
+            }
+            let reference = main_reference(host,tx,record,reply)?
+            if reply != "" && reference == "" {
+                return denied(409,"Choose a completed response in this conversation.")
+            }
+            let active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?
+                AND status IN ('starting','running','preparing') LIMIT 1"#,thread,"")?
+            if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r WHERE thread_id=?1
+                AND (status='waiting' OR (((status='failed' AND r.provider_instance_id=(SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id=?1)
+                  AND r.payload_json->>'contextHandoffId' IS NULL)
+                  OR (status='interrupted' AND payload_json->>'checkpointId' IS NULL)) AND ordinal=(
+                SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status!='queued'))
+                OR (status='queued' AND coalesce(payload_json->>'queueHeld',0)=0 AND NOT EXISTS(
+                    SELECT 1 FROM orchestration_v2_projection_runs a WHERE a.thread_id=?1
+                      AND a.status IN ('starting','running','preparing')))) LIMIT 1"#,thread,"")? != "" {
+                return denied(409,"Resolve the current turn before sending another message.")
+            }
+            let attachments = pending_photos(tx,ids,session,device)?
+            if attachments == "" { return denied(409,"Choose available uploads from this session.") }
+            if !accepts_recordings(host,attachments,scalar(host,"SELECT ?->>'$.selection.providerId'",session,"codex")?,scalar(host,"SELECT ?->>'$.selection.modelId'",session,"")?)? {
+                return denied(409,"Choose a model that accepts audio or remove the recording.")
+            }
+            if !bind_window(host,id,raw,window_device(device),window_now(host)?)? { return denied(400,"Invalid chat window.") }
+            let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,'messageId',?1,
+                'threadId',?2,'text',?3,'attachments',json(?5),'createdBy','user','creationSource','web',
+                'dispatchMode',json_object('type',?4))"#,[id.clone(),thread.clone(),text.clone(),
+                if active == "" { "start_immediately" } else { "queue_after_active" },attachments],"")?
+            if context!="null" {
+                command = first(tx,"SELECT json_set(?,'$.context',json(?))",[command,context.clone()],"")?
+                save_composer_context(tx,thread,id,text,context)?
+            }
+            let cmd = std.json.decode<std.json.Value>(command)?
+            let now = worker_now(tx)?
+            let steered = steer_chat(tx,cmd,active,now)?
+            let provider_inst = scalar(host,"SELECT coalesce(?->>'$.selection.providerId','codex')",session,"codex")?
+            let provider_drv = host_provider_driver(host,provider_inst)?
+            if active == "" {
+                let _ = start_turn_tx(tx,cmd,AdapterTarget { driver: provider_drv, instance: provider_inst, shared_session: true },now)?
+            } else if !steered {
+                let binding = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+                let _ = queue_message_tx(tx,cmd,QueueTarget { run: active, provider_thread: binding, held: false },now)?
+                if scalar(tx,"SELECT 1 FROM tot_codex_queue WHERE message_id=?",id,"")? != "1" { fail DbError { code: 19 } }
+            }
+            let table = if steered { "tot_chat_steers" } else { "tot_chat_delivery" }
+            if first(tx,"INSERT INTO $table SELECT message_id,thread_id,run_id,?1,?2 FROM orchestration_v2_projection_messages WHERE thread_id=?3 AND message_id=?4 RETURNING run_id",
+                [identity,device,thread.clone(),id.clone()],"")? == "" { fail DbError { code: 19 } }
+            if !steered { bind_chat_guidance(host,tx,id)? }
+            claim_photos(tx,ids,thread,id)?
+            save_reference(tx,thread,id,reference)?
+        }
+        sync_chat(host,tx,record)?
+        let work = first(host,r#"SELECT json_object('id',id,'project_id',project_id,'coordinator_id',coordinator_id,
+            'request',request,'prompt',prompt,'status',status,'thread_id',thread_id,'run_id',run_id,'message_id',message_id,
+            'credential_id',credential_id,'result',result,'error',error,'activity',activity,'created_at',created_at,'updated_at',updated_at)
+            FROM work WHERE id=? AND thread_id=?"#,[id,thread],"")?
+        if work == "" { fail DbError { code: 19 } }
+        http.Response.json(202,std.json.decode<std.json.Value>(work)?)
+    })?
+}
+
+// Commit the highest observed ordinal with the exact unfinished run IDs.
+// A held message can outlive many newer turns without pinning their history.
+fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = attr(session,"threadId")
+    let sid = attr(session,"id")
+    let env = attr(session,"environmentId")
+    let coordinator = "tot-t3:$sid"
+    let mark = "chat-projected:$sid"
+    let cursor = setting(host,mark,"0")?
+    let open_key = "chat-unfinished:$sid"
+    let unfinished = setting(host,open_key,"[]")?
+    let pending: Vec<str> = Vec.new()
+    let rows = statement(tx,r#"SELECT d.message_id,d.run_id,r.status,m.created_at,
+        m.payload_json->>'text',r.ordinal,coalesce(r.completed_at,m.created_at),r.payload_json,coalesce(r.payload_json->>'queueHeld',0),
+        d.message_id!=r.payload_json->>'userMessageId',coalesce(e.status,''),coalesce(q.target_id,''),
+        m.payload_json->>'notification' IS NOT NULL,
+        coalesce((SELECT max(i.payload_json->>'startedAt') FROM orchestration_v2_projection_turn_items i
+          WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id AND i.type='run_interrupt_request'),''),
+        coalesce((SELECT bg.kind FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id),''),
+        coalesce((SELECT bg.review_run FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id),'')
+        FROM orchestration_v2_projection_runs r JOIN tot_chat_inputs d USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        LEFT JOIN tot_chat_replies q ON q.message_id=m.message_id AND q.thread_id=m.thread_id
+        LEFT JOIN orchestration_v2_effect_outbox e ON e.thread_id=r.thread_id AND e.command_id='tot-chat:'||d.message_id
+          AND e.effect_type='provider-turn.steer' AND e.payload_json->>'messageId'=d.message_id
+        WHERE r.thread_id=?1 AND (r.ordinal>CAST(?2 AS INTEGER) OR r.run_id IN (SELECT value FROM json_each(?3)))
+        ORDER BY r.ordinal,10,m.rowid"#,[thread.clone(),cursor.clone(),unfinished])?
+    defer { let _ = SQLite.finish(rows) }
+    let active = ""
+    let run = ""
+    let last = cursor.clone()
+    let changed = false
+    let finished_runs: Vec<str> = Vec.new()
+    let finished_states: Vec<str> = Vec.new()
+    let finished_ids: Vec<str> = Vec.new()
+    let finished_reports: Vec<bool> = Vec.new()
+    let finished_kinds: Vec<str> = Vec.new()
+    let finished_fresh: Vec<bool> = Vec.new()
+    let user_done_ids: Vec<str> = Vec.new()
+    let user_done_runs: Vec<str> = Vec.new()
+    let user_done_states: Vec<str> = Vec.new()
+    while next_row(rows)? {
+        if !changed {
+            run_sql(host,r#"INSERT INTO coordinators(id,project_id,selection,title,thread_id,launch_state)
+                VALUES(?1,'__workspace__',?2,'Tot, your Tot Bot',?3,'tot-chat-owned') ON CONFLICT(id) DO NOTHING"#,
+                [coordinator.clone(),setting(host,"chat-selection","null")?,thread.clone()])?
+            if first(host,"SELECT 1 FROM coordinators WHERE id=? AND thread_id=? AND launch_state='tot-chat-owned'",
+                [coordinator.clone(),thread.clone()],"")? != "1" { fail DbError { code: 19 } }
+            save_setting(host,"coordinator-environment:$coordinator",std.json.encode(env))?
+            changed = true
+        }
+        let id = column(rows,0)?
+        let rid = column(rows,1)?
+        let state = column(rows,2)?
+        let created = column(rows,3)?
+        let report = column(rows,12)? == "1"
+        let text = if report { "" } else { column(rows,4)? }
+        if !report { observe_automation(host,sid,created,false)? }
+        let stopped = column(rows,13)?
+        if stopped != "" {
+            observe_automation(host,sid,stopped,true)?
+            save_setting(host,"stopped-run:$rid","true")?
+            stop_ordered_work(host,id)?
+        }
+        let terminal = state == "completed" || state == "failed" || state == "interrupted" || state == "cancelled"
+        let steer = column(rows,9)? == "1"
+        let effect = column(rows,10)?
+        let uncertain = steer && (effect == "failed" || effect == "cancelled" || (terminal && effect != "succeeded"))
+        let prev_phase = scalar(host,"SELECT coalesce(?->>'phase','')",setting(host,"provider-input:$id","{}")?,"")?
+        let was_terminal = prev_phase == "terminal"
+        let bg_kind = column(rows,14)?
+        let bg_review = column(rows,15)?
+        let control_kind = if id.starts_with("ordered-") {
+            "followthrough-control"
+        } else if bg_kind == "request-control" || id.starts_with("request-control-") {
+            "request-control"
+        } else { "provider-control" }
+        if !report && !terminal { observe_request(host,session,id,rid)? }
+        if !terminal && !steer {
+            pending.push(rid.clone())
+            if active == "" && column(rows,8)? == "0" { active = id.clone(); run = rid.clone() }
+        }
+        let ordinal = column(rows,5)?
+        if (std.text.parse_i64(ordinal) ?? 0i64) > (std.text.parse_i64(last) ?? 0i64) { last = ordinal }
+        // The first projection of a hold has already saved the matching work
+        // and message. Revisit the run on release or cancellation.
+        if column(rows,8)? == "1" && state == "queued" &&
+           setting(host,"chat-run:$sid:$rid","")? == column(rows,7)? { continue }
+        let status = if uncertain { "recovering" } else if terminal || state == "running" { state.clone() } else { "sending" }
+        if first(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,
+            created_at,updated_at,error) VALUES(?1,'__workspace__',?2,?3,'',?4,?5,?6,?1,?7,?8,
+            CASE WHEN ?4='failed' THEN 'The provider turn failed.' WHEN ?4='recovering' THEN 'Steering delivery was not confirmed.' END)
+            ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,error=excluded.error
+            WHERE work.coordinator_id=?2 AND work.thread_id=?5 AND work.run_id=?6 AND work.request=?3 AND work.message_id=?1
+            RETURNING id"#,[id.clone(),coordinator.clone(),text.clone(),status,thread.clone(),rid.clone(),created.clone(),column(rows,6)?],"")? == "" {
+            fail DbError { code: 19 }
+        }
+        if report {
+            save_setting(host,"work-kind:$id",std.json.encode(control_kind.clone()))?
+            save_setting(host,"chat-message-input:$sid:$id",std.json.encode(id))?
+            if bg_review != "" && setting(host,"chat-request-control:$id","")? == "" {
+                save_setting(host,"chat-request-control:$id",std.json.encode(bg_review))?
+            }
+        } else if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+            VALUES(?1,'__workspace__','user',?2,?1,?3) ON CONFLICT(id) DO UPDATE SET text=excluded.text
+            WHERE messages.work_id=?1 AND messages.text=?2 AND messages.role='user' RETURNING id"#,
+            [id.clone(),text,created.clone()],"")? == "" { fail DbError { code: 19 } }
+        let previews = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),id.clone()],"")?
+        if previews != "" {
+            save_setting(host,"message-photos:$id",scalar(tx,"SELECT json_group_array(value->>'id') FROM json_each(?)",previews,"[]")?)?
+            save_setting(host,"native-photo-previews:$id",previews)?
+        }
+        let target = column(rows,11)?
+        if target != "" {
+            save_setting(host,"message-reply:$id",std.json.encode(target))?
+            save_setting(host,"message-reply-target:$id",scalar(host,"SELECT json_object('kind','message','messageId',?)",target,"")?)?
+        }
+        save_setting(host,"work-source:$id",first(host,r#"SELECT json_object('backend','tot-t3','sessionId',?1,
+            'epoch',?2,'environmentId',?3,'threadId',?4)"#,[sid.clone(),attr(session,"epoch"),env.clone(),thread.clone()],"")?)?
+        save_setting(host,"work-environment:$id",std.json.encode(env))?
+        save_setting(host,"chat-message-work:$sid:$id",std.json.encode(id))?
+        save_setting(host,"chat-run:$sid:$rid",column(rows,7)?)?
+        save_setting(host,"provider-input:$id",first(host,r#"SELECT json_object('backend','tot-t3','id',?1,
+            'workId',?1,'sessionId',?2,'messageId',?1,'commandId','tot-chat:'||?1,'kind',?7,
+            'phase',?3,'runId',?4,'createdAt',?5,'delivery',?6)"#,[id.clone(),sid.clone(),
+            if uncertain { "uncertain" } else if terminal { "terminal" } else { "accepted" },
+            rid.clone(),created,if steer { "steer" } else { "start" },if report { "tool-result" } else { "user" }],"")?)?
+        if terminal && !report {
+            user_done_ids.push(id.clone())
+            user_done_runs.push(rid.clone())
+            user_done_states.push(state.clone())
+        }
+        if terminal && !steer {
+            finished_runs.push(rid.clone())
+            finished_states.push(state.clone())
+            finished_ids.push(id.clone())
+            finished_reports.push(report)
+            finished_kinds.push(control_kind)
+            finished_fresh.push(!was_terminal)
+        }
+        // The original request owns the reply, even when several inputs share its run.
+        if steer { continue }
+        let replies = statement(tx,r#"SELECT message_id,payload_json->>'text',created_at,streaming
+            FROM orchestration_v2_projection_messages WHERE thread_id=? AND run_id=? AND role='assistant'
+            AND length(payload_json->>'text') BETWEEN 1 AND 500000 ORDER BY created_at,rowid"#,[thread.clone(),rid.clone()])?
+        defer { let _ = SQLite.finish(replies) }
+        while next_row(replies)? {
+            let native = column(replies,0)?
+            let mid = "tot-chat-message:$env:$native"
+            let raw = column(replies,1)?
+            if units(raw)>500000 { continue }
+            let answer = live_reply_text(raw)
+            if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at)
+                VALUES(?1,'__workspace__','assistant',?2,?3,?4) ON CONFLICT(id) DO UPDATE SET text=excluded.text
+                WHERE messages.work_id=?3 AND messages.role='assistant' RETURNING id"#,
+                [mid.clone(),answer.clone(),id.clone(),column(replies,2)?],"")? == "" { fail DbError { code: 19 } }
+            save_setting(host,"message-source:$mid",first(host,r#"SELECT json_object('backend','tot-t3',
+                'sessionId',?1,'environmentId',?2,'threadId',?3,'messageId',?4,'runId',?5,
+                'streaming',json(CASE WHEN ?6='1' THEN 'true' ELSE 'false' END))"#,
+                [sid.clone(),env.clone(),thread.clone(),native,rid.clone(),column(replies,3)?],"")?)?
+            if state == "completed" { run_sql(host,"UPDATE work SET result=? WHERE id=?",[answer,id.clone()])? }
+        }
+    }
+    if changed {
+        if cursor != last { save_setting(host,mark,last)? }
+        save_setting(host,open_key,std.json.encode(pending))?
+        let key = "chat-session:$sid"
+        save_setting(host,key,first(host,r#"SELECT CASE WHEN ?1->>'activeInputId' IS nullif(?2,'')
+            AND ?1->>'activeRunId' IS nullif(?3,'') AND ?1->>'state'=CASE WHEN ?2='' THEN 'idle' ELSE 'running' END
+            THEN ?1 ELSE json_set(?1,'$.activeInputId',nullif(?2,''),'$.activeRunId',nullif(?3,''),
+            '$.state',CASE WHEN ?2='' THEN 'idle' ELSE 'running' END,'$.updatedAt',?4) END"#,
+            [setting(host,key,"null")?,active,run,worker_now(host)?],"")?)?
+        let fi = 0u64
+        for frid in finished_runs {
+            let fstate = finished_states[fi]
+            let fid = finished_ids[fi]
+            let freport = finished_reports[fi]
+            let fkind = finished_kinds[fi]
+            let ffresh = finished_fresh[fi]
+            fi += 1
+            let cut_off = fstate == "interrupted" && !marked(host,"stopped-run:$frid")?
+            let end_status = if cut_off { "completed" } else { fstate.clone() }
+            let worker_delivered = ffresh && fstate == "completed" && freport && fkind == "provider-control"
+            settle_requests(host,tx,session,frid,end_status,SettleFlags {
+                new_user_turn: ffresh && !freport, worker_result_delivered: worker_delivered
+            })?
+            if ffresh && end_status == "completed" && freport && fkind == "request-control" {
+                rearm_request_review_after_turn(host,tx,session,fid,end_status,window_now(host)?)?
+            }
+        }
+        let ui = 0u64
+        for uid in user_done_ids {
+            let urid = user_done_runs[ui]
+            let ustate = user_done_states[ui]
+            ui += 1
+            if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$uid","[]")?,"0")? == "0" {
+                let cut_off = ustate == "interrupted" && !marked(host,"stopped-run:$urid")?
+                let end_status = if cut_off { "completed" } else { ustate.clone() }
+                let mapped = retained_status(host,uid,end_status)?
+                if mapped != ustate {
+                    run_sql(host,"UPDATE work SET status=? WHERE id=?",[mapped,uid.clone()])?
+                }
+            }
+        }
+    }
+    sync_run_usage(host,tx,thread)?
+}
+
+// Lock the host before execution, matching the request handler.
+fn sync_main_turn(db: u64, thread: str) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !thread.starts_with("tot-chat:") { return }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
+    transaction(settings,true,|mut host: Tx| -> () {
+        transaction(db,true,|mut tx: Tx| -> () {
+            apply_chat_model(host,tx)?
+            let session = chat_owner(host,tx)?
+            if session != "" {
+                let record = std.json.decode<std.json.Value>(session)?
+                if attr(record,"threadId") == thread { sync_chat(host,tx,record)? }
+            }
+        })?
+    })?
+}

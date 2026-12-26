@@ -1,0 +1,144 @@
+namespace tot
+
+fn stored_json(tx: Tx, key: str) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+    std.json.decode<std.json.Value>(setting(tx, key, "null")?)?
+}
+
+fn history(tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let value = stored_json(tx, "instruction-history")?
+    let response = std.json.object()
+    if value is .Null {
+        response.push("history", std.json.decode<std.json.Value>("[]")?)
+    } else {
+        response.push("history", value)
+    }
+    http.Response.json(200, std.json.ObjectBuilder.finish(move response))
+}
+
+// Expose only the fields the installer uses, never the full conversation.
+fn boundary(tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let current = stored_json(tx, "chat-current-session")?
+    let coordinator = std.json.object()
+    coordinator.push("backend", stored_json(tx, "coordinator-backend")?)
+    let session = std.json.Value.Null
+    if current is .Str { value: id } {
+        if id != "" {
+            let record = stored_json(tx, "chat-session:$id")?
+            if record is .Object { .. } {
+                let view = std.json.object()
+                view.push("environmentId", record.get("environmentId") ?? std.json.Value.Null)
+                view.push("state", record.get("state") ?? std.json.Value.Null)
+                view.push("activeRunId", record.get("activeRunId") ?? std.json.Value.Null)
+                view.push("activeInputId", record.get("activeInputId") ?? std.json.Value.Null)
+                session = std.json.ObjectBuilder.finish(move view)
+            }
+        }
+    }
+    coordinator.push("session", session)
+    let response = std.json.object()
+    response.push("instanceId", stored_json(tx, "pairing:instanceId")?)
+    response.push("coordinator", std.json.ObjectBuilder.finish(move coordinator))
+    http.Response.json(200, std.json.ObjectBuilder.finish(move response))
+}
+
+@derive(std.Json)
+struct Access {
+    @std.Json(rename: "requiresPairing") requires_pairing: bool,
+    paired: bool
+}
+
+const DEV_HOST: str = r#"{"version":"0.1.0-dev","sourceCommit":null}"#
+
+// Rune accepts canonical stable versions and the historical -alpha.N form.
+priv fn release_version(value: str) -> bool {
+    let parts = value.split("-alpha.")
+    if parts.len()==0 || parts.len()>2 { return false }
+    let segments = parts[0].split(".")
+    if segments.len()!=3 { return false }
+    if parts.len()==2 {
+        if parts[1]=="0" { return false }
+        segments.push(parts[1].clone())
+    }
+    for segment in segments {
+        if segment=="" || (segment.len()>1 && segment.starts_with("0")) { return false }
+        for byte in std.bytes.of_str(segment) {
+            if byte<48 || byte>57 { return false }
+        }
+        let number: Option<u64> = try std.text.parse_u64(segment)
+        if number.is_none() { return false }
+    }
+    true
+}
+
+// Read the installed bundle once, before switching to the private data directory.
+// Never fall back to a development identity for a malformed release.
+fn host_release() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let mode = std.sys.Env.var("TOT_HOST_RELEASE") ?? ""
+    if mode=="" { return .Some(DEV_HOST) }
+    if mode!="1" { return .None }
+    release_manifest("tot-host-release.json")
+}
+
+priv fn release_manifest(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return .None }
+    if info.kind!=.File || info.len==0 || info.len>65536 { return .None }
+    let .Ok(fd) = try std.sys.Fs.open(path,.ReadNonBlockNoFollow) else { return .None }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let .Ok(before) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if before!=info { return .None }
+    let data = std.bytes.Bytes.new()
+    let .Ok(n) = try std.sys.Fs.read_at(fd,0,info.len,mut data) else { return .None }
+    let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if n!=info.len || after!=info { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(data.view_of()) else { return .None }
+    let record = doc.root()
+    if field(record,"product")!="Tot" { return .None }
+    let platform = field(record,"platform")
+    let arch = field(record,"arch")
+    if !((std.os.target() is .Linux && platform=="linux" && arch=="x64") ||
+         (std.os.target() is .MacOs && platform=="darwin" && arch=="arm64")) { return .None }
+    let version = field(record,"version")
+    let commit = field(record,"sourceCommit")
+    if !release_version(version) || commit.len()!=40 { return .None }
+    for byte in std.bytes.of_str(commit) {
+        if !(byte>=48 && byte<=57) && !(byte>=97 && byte<=102) { return .None }
+    }
+    let host = std.json.object()
+    host.push("version",.Str(version))
+    host.push("sourceCommit",.Str(commit))
+    .Some(std.json.encode(std.json.ObjectBuilder.finish(move host)))
+}
+
+fn identity(tx: Tx, req: http.Request, release: str, endpoint: str, hostname: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let compact = query_arg(req,"identity","")=="1"
+    let chat = stored_json(tx, "chat-t3-runtime")?
+    let previous = stored_json(tx, "tot-project-import-source")?
+    let connection = if compact && release==DEV_HOST { std.json.Value.Null } else { stored_json(tx,"connection")? }
+    let result = std.json.object()
+    result.push("instanceId", stored_json(tx, "pairing:instanceId")?)
+    result.push("chatEnvironmentId", chat.get("environmentId") ?? std.json.Value.Null)
+    result.push("workerEnvironmentId", connection.get("environmentId") ?? std.json.Value.Null)
+    result.push("previousWorkerEnvironmentId", previous.get("environmentId") ?? std.json.Value.Null)
+    result.push("projectExecution", if attr(connection,"owner")=="tot" { std.json.Value.Str { value: "tot" } } else { std.json.Value.Null })
+    if compact {
+        result.push("host", std.json.decode<std.json.Value>(release)?)
+    } else {
+        // Only the typed public device fields may cross this boundary.
+        let public: Vec<Device> = Vec.new()
+        for record in devices(tx)? { public.push(record.device.clone()) }
+        result.push("devices",std.json.decode<std.json.Value>(std.json.encode(public))?)
+        let current = chat_device(tx,req)?
+        let control = true
+        if current!="" {
+            control = terminal_control(tx,request_hash(req))?
+        }
+        let platform = if std.os.target() is .Linux { "linux" } else { "darwin" }
+        let details = first(tx,r#"SELECT json_set(?1,'$.name',?2,'$.platform',?3,'$.endpoint',?4,
+            '$.networkManaged',json(CASE WHEN ?4 LIKE 'https://%' THEN 'true' ELSE 'false' END),'$.builtinNetwork',NULL,'$.network',NULL,
+            '$.execution','host','$.canManageHost',json(?5),'$.canManageDevices',json(?5),
+            '$.currentDeviceId',nullif(?6,''))"#,
+            [release.clone(),hostname.clone(),platform,endpoint.clone(),std.json.encode(control),current],"")?
+        result.push("host",std.json.decode<std.json.Value>(details)?)
+    }
+    http.Response.json(200, std.json.ObjectBuilder.finish(move result))
+}

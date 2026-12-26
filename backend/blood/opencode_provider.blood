@@ -1,0 +1,1488 @@
+namespace tot
+
+// Native Blood OpenCode provider HTTP/SSE client, probing, model catalog,
+// and token accounting for OpenCode 1.x (>= 1.14.19) and OpenCode 2.x (>= 2.0.0).
+// Mirrors backend/packages/provider-opencode (MIT, backend/LICENSE).
+// Zero Node host or SDK fallback.
+
+const OPENCODE_MIN_V1_VERSION: str = "1.14.19"
+const OPENCODE_HTTP_MAX_BODY: u64 = 16777216
+const OPENCODE_HTTP_MAX_HEAD: u64 = 65536
+
+struct OpenCodeUrl {
+    host: str,
+    addr: std.sys.SocketAddr,
+    port: u16,
+    base_path: str
+}
+
+struct OpenCodeHttpRequest {
+    method: str,
+    path_and_query: str,
+    auth_header: str,
+    directory: str,
+    body: str
+}
+
+struct OpenCodeHttpResponse {
+    status: u16,
+    content_type: str,
+    body: str
+}
+
+struct OpenCodeSseStream {
+    fd: std.os.Fd,
+    raw: std.bytes.Bytes,
+    raw_offset: u64,
+    chunked: bool,
+    chunk_rem: u64,
+    chunk_expect_crlf: bool,
+    chunk_eof: bool,
+    decoded: std.bytes.Bytes,
+    decoded_offset: u64,
+    data_lines: Vec<str>
+}
+
+struct OpenCodeServerHandle {
+    url: OpenCodeUrl,
+    base_url: str,
+    auth_header: str,
+    generation: str,
+    version: str,
+    external: bool
+}
+
+struct OpenCodeProbedVersion {
+    generation: str,
+    version: str
+}
+
+// Parse a semver version (X.Y.Z) from `opencode --version` or JSON responses.
+fn parse_opencode_version(raw: str) -> str {
+    parse_claude_version(raw)
+}
+
+fn classify_opencode_version(version: str) -> Option<OpenCodeProbedVersion> {
+    if version == "" { return .None }
+    let parts = version.split(".")
+    if parts.len() < 3 { return .None }
+    let major_opt: Option<u64> = try std.num.parse_u64(parts[0])
+    let .Some(major) = major_opt else { return .None }
+    if major == 0 { return .None }
+    let gen = if major >= 2 { "v2" } else { "v1" }
+    .Some(OpenCodeProbedVersion { generation: gen, version: version.clone() })
+}
+
+// Parse UTF-8 HTTP Basic Auth header: "Basic " + base64("opencode:" + password).
+fn opencode_basic_auth(password: str) -> str {
+    if password == "" { return "" }
+    let raw = std.bytes.of_str("opencode:$password")
+    let encoded = std.enc.base64_str(raw.view_of(), .Standard)
+    "Basic $encoded"
+}
+
+fn opencode_percent_encode(value: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, value, .Component)
+    out
+}
+
+fn opencode_is_loopback_addr(addr: std.sys.SocketAddr) -> bool {
+    match addr {
+        .V4 { ip, .. } => (ip.addr >> 24) == 127u32,
+        .V6 { ip, .. } => ip.hi == 0u64 && ip.lo == 1u64
+    }
+}
+
+priv fn parse_loopback_ipv4_addr(host: str) -> Option<std.sys.Ipv4Addr> {
+    if std.text.lower(host) == "localhost" {
+        return .Some(std.sys.Ipv4Addr { addr: 0x7f000001u32 })
+    }
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let acc: u32 = 0
+    for p in parts {
+        if p == "" || p.len() > 3 { return .None }
+        if p.len() > 1 && p.byte(0) == 48 { return .None }
+        for b in std.bytes.of_str(p) {
+            if b < 48 || b > 57 { return .None }
+        }
+        let n_opt: Option<u64> = try std.num.parse_u64(p)
+        let .Some(n) = n_opt else { return .None }
+        if n > 255 { return .None }
+        acc = (acc << 8) | n.to_u32()
+    }
+    if (acc >> 24) != 127u32 { return .None }
+    .Some(std.sys.Ipv4Addr { addr: acc })
+}
+
+// Parse a plaintext http:// URL restricted strictly to loopback addresses
+// (localhost, 127.0.0.0/8, or [::1]). Rejects non-loopback hosts/IPs,
+// non-http schemes (including unaudited TLS), embedded credentials,
+// whitespace/control chars, queries, and fragments.
+fn parse_opencode_url(raw: str) -> Result<OpenCodeUrl, str> {
+    let trimmed = raw.trim()
+    if trimmed == "" { return .Err("Empty OpenCode server URL.") }
+    for b in std.bytes.of_str(trimmed) {
+        if b <= 32 || b >= 127 { return .Err("The OpenCode server URL is not a valid http:// URL.") }
+    }
+    if std.text.lower(trimmed).starts_with("https://") {
+        return .Err("HTTPS OpenCode server URLs are not supported in this native Blood build. Use a local http://127.0.0.1 endpoint.")
+    }
+    let .Ok(rest) = try std.text.strip_prefix(trimmed, "http://") else {
+        return .Err("The OpenCode server URL must use http://.")
+    }
+    if rest == "" || rest.contains("?") || rest.contains("#") {
+        return .Err("The OpenCode server URL is not a valid http:// URL.")
+    }
+    let authority = rest.clone()
+    let base_path = ""
+    if (try rest.find("/")) is .Ok(slash) {
+        authority = rest[0..slash].clone()
+        base_path = rest[slash..rest.len()].clone()
+    }
+    if authority == "" || authority.contains("@") {
+        return .Err("The OpenCode server URL must not include embedded credentials.")
+    }
+    while base_path.ends_with("/") {
+        base_path = base_path[0..base_path.len() - 1].clone()
+    }
+    let host = ""
+    let port: u16 = 80
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001u32 }, port: 80 }
+    if authority.starts_with("[") {
+        let .Ok(close) = try authority.find("]") else {
+            return .Err("The OpenCode server URL has an invalid IPv6 host.")
+        }
+        let v6 = authority[1..close].clone()
+        if v6 != "::1" {
+            return .Err("Plaintext HTTP OpenCode server URLs must target a loopback address (localhost, 127.0.0.0/8, or [::1]).")
+        }
+        let after = authority[close + 1..authority.len()].clone()
+        if after != "" {
+            let .Ok(p_str) = try std.text.strip_prefix(after, ":") else {
+                return .Err("The OpenCode server URL has an invalid port.")
+            }
+            let p_opt: Option<u16> = try std.num.parse_u16(p_str)
+            let .Some(p) = p_opt else {
+                return .Err("The OpenCode server URL has an invalid port.")
+            }
+            if p == 0 { return .Err("The OpenCode server URL has an invalid port.") }
+            port = p
+        }
+        host = "[::1]"
+        addr = std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr { hi: 0u64, lo: 1u64 }, port, scope_id: 0u32 }
+    } else {
+        if (try authority.find(":")) is .Ok(colon) {
+            host = authority[0..colon].clone()
+            let p_str = authority[colon + 1..authority.len()].clone()
+            let p_opt: Option<u16> = try std.num.parse_u16(p_str)
+            let .Some(p) = p_opt else {
+                return .Err("The OpenCode server URL has an invalid port.")
+            }
+            if p == 0 { return .Err("The OpenCode server URL has an invalid port.") }
+            port = p
+        } else {
+            host = authority.clone()
+        }
+        let .Some(ipv4) = parse_loopback_ipv4_addr(host) else {
+            return .Err("Plaintext HTTP OpenCode server URLs must target a loopback address (localhost, 127.0.0.0/8, or [::1]).")
+        }
+        addr = std.sys.SocketAddr.V4 { ip: ipv4, port }
+    }
+    if !opencode_is_loopback_addr(addr) {
+        return .Err("Plaintext HTTP OpenCode server URLs must target a loopback address (localhost, 127.0.0.0/8, or [::1]).")
+    }
+    .Ok(OpenCodeUrl { host, addr, port, base_path })
+}
+
+// Parse `server listening on http://...` from `opencode serve` stdout.
+fn parse_opencode_server_url_from_output(output: str) -> str {
+    for line in output.lines() {
+        let lower = std.text.lower(line)
+        let .Ok(idx) = try lower.find("server listening on") else { continue }
+        let after = line[idx + 19..line.len()].trim()
+        if !after.starts_with("http://") && !after.starts_with("https://") { continue }
+        let end: u64 = 0
+        let bytes = std.bytes.of_str(after)
+        while end < bytes.len() && bytes[end] > 32 && bytes[end] < 127 { end += 1 }
+        if end > 7 { return after[0..end].clone() }
+    }
+    ""
+}
+
+priv fn find_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len < 4 { return .None }
+    let i: u64 = 0
+    while i + 3 < buf.len {
+        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn find_crlf(buf: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + 1 < buf.len {
+        if buf[i] == 13 && buf[i + 1] == 10 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_hex_u64(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if (try s.find(";")) is .Ok(semi) { s = s[0..semi].trim() }
+    if s == "" || s.len() > 16 { return .None }
+    let acc: u64 = 0
+    for b in std.bytes.of_str(s) {
+        let .Some(n) = std.enc.hex_nibble(b) else { return .None }
+        acc = (acc << 4) | n.to_u64()
+    }
+    .Some(acc)
+}
+
+priv fn decode_chunked_complete(raw: [u8]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    let pos: u64 = 0
+    loop {
+        let .Some(eol) = find_crlf(raw, pos) else { return .None }
+        let .Ok(size_str) = try std.text.from_utf8_slice(raw[pos..eol]) else { return .None }
+        let .Some(sz) = parse_hex_u64(size_str) else { return .None }
+        pos = eol + 2
+        if sz == 0 {
+            // Optional trailers terminated by CRLF (or immediate CRLF).
+            if pos + 2 <= raw.len && raw[pos] == 13 && raw[pos + 1] == 10 {
+                return .Some(std.bytes.Bytes.into_vec(move out))
+            }
+            if find_header_end(raw[pos..raw.len]).is_some() {
+                return .Some(std.bytes.Bytes.into_vec(move out))
+            }
+            return .None
+        }
+        if pos + sz + 2 > raw.len { return .None }
+        if out.len() + sz > OPENCODE_HTTP_MAX_BODY { return .None }
+        out.push_bytes(raw[pos..pos + sz])
+        pos += sz
+        if raw[pos] != 13 || raw[pos + 1] != 10 { return .None }
+        pos += 2
+    }
+}
+
+priv fn opencode_connect_fd(addr: std.sys.SocketAddr, deadline: u64) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    if !opencode_is_loopback_addr(addr) {
+        fail CodexError { reason: "Refusing plaintext OpenCode connection to non-loopback address." }
+    }
+    let rem = time_left(deadline)?
+    let secs = (rem / 1_000_000_000).to_i64()
+    let nsecs = (rem % 1_000_000_000).to_i64()
+    let timeout = std.os.Timespec { sec: if secs == 0 && nsecs == 0 { 1i64 } else { secs }, nsec: nsecs }
+    let fd = std.sys.Net.connect(addr, .Some(timeout))?
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        err => {
+            std.sys.Net.close_quiet(move fd)
+            fail err
+        }
+    }
+    fd
+}
+
+priv fn opencode_send_all(fd: std.os.Fd, data: [u8], deadline: u64)
+    needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(data)
+    let at: u64 = 0
+    while at < tx.len() {
+        let _ = time_left(deadline)?
+        let n = try { std.sys.Net.send_from(fd, tx, at)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(2))
+                0u64
+            },
+            err => fail err
+        }
+        at += n
+    }
+}
+
+priv fn opencode_build_http_request(
+    url: OpenCodeUrl,
+    spec: OpenCodeHttpRequest,
+    accept: str
+) -> std.bytes.Bytes {
+    let req = std.bytes.Bytes.new()
+    let full_path = if url.base_path != "" { "${url.base_path}${spec.path_and_query}" } else { spec.path_and_query.clone() }
+    req.push_str("${spec.method} $full_path HTTP/1.1\r\n")
+    req.push_str("Host: ${url.host}:${url.port}\r\n")
+    req.push_str("Connection: close\r\n")
+    if accept != "" { req.push_str("Accept: $accept\r\n") }
+    if spec.auth_header != "" { req.push_str("Authorization: ${spec.auth_header}\r\n") }
+    if spec.directory != "" { req.push_str("x-opencode-directory: ${opencode_percent_encode(spec.directory)}\r\n") }
+    if spec.body != "" {
+        let body_bytes = std.bytes.of_str(spec.body)
+        req.push_str("Content-Type: application/json\r\n")
+        req.push_str("Content-Length: ${body_bytes.len()}\r\n\r\n")
+        req.push_bytes(body_bytes.view_of())
+    } else if spec.method == "POST" || spec.method == "PUT" || spec.method == "PATCH" {
+        req.push_str("Content-Length: 0\r\n\r\n")
+    } else {
+        req.push_str("\r\n")
+    }
+    req
+}
+
+priv fn parse_http_head(head_bytes: [u8]) -> Result<(u16, str, Option<u64>, bool), str> {
+    let .Ok(head_str) = try std.text.from_utf8_slice(head_bytes) else { return .Err("Invalid HTTP response headers.") }
+    let lines = head_str.split("\r\n")
+    if lines.len() == 0 { return .Err("Empty HTTP response.") }
+    let status_parts = lines[0].split(" ")
+    if status_parts.len() < 2 || !status_parts[0].starts_with("HTTP/1.") {
+        return .Err("Invalid HTTP status line.")
+    }
+    let status_opt: Option<u16> = try std.num.parse_u16(status_parts[1])
+    let .Some(status) = status_opt else {
+        return .Err("Invalid HTTP status code.")
+    }
+    let content_type = ""
+    let content_length: Option<u64> = .None
+    let chunked = false
+    let i: u64 = 1
+    while i < lines.len() {
+        let line = lines[i]
+        if (try line.find(":")) is .Ok(colon) {
+            let k = std.text.lower(line[0..colon].trim())
+            let v = line[colon + 1..line.len()].trim()
+            if k == "content-type" { content_type = v }
+            else if k == "content-length" {
+                let cl_opt: Option<u64> = try std.num.parse_u64(v)
+                if cl_opt is .Some(n) { content_length = .Some(n) }
+            } else if k == "transfer-encoding" && std.text.lower(v).contains("chunked") {
+                chunked = true
+            }
+        }
+        i += 1
+    }
+    .Ok((status, content_type, content_length, chunked))
+}
+
+fn opencode_http_request(
+    url: OpenCodeUrl,
+    spec: OpenCodeHttpRequest,
+    deadline: u64
+) -> OpenCodeHttpResponse needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError, std.Malformed } {
+    let fd = opencode_connect_fd(url.addr, deadline)?
+    defer std.sys.Net.close_quiet(move fd)
+    let req = opencode_build_http_request(url, spec, "application/json")
+    opencode_send_all(fd, req.view_of(), deadline)?
+    let buf = std.bytes.Bytes.new()
+    let head_end: Option<u64> = .None
+    let status: u16 = 0
+    let content_type = ""
+    let content_length: Option<u64> = .None
+    let chunked = false
+    loop {
+        if head_end is .None {
+            if find_header_end(buf.view_of()) is .Some(end_idx) {
+                let .Ok(parsed) = parse_http_head(buf.view_of()[0..end_idx]) else {
+                    fail CodexError { reason: "invalid HTTP response" }
+                }
+                status = parsed.0
+                content_type = parsed.1
+                content_length = parsed.2
+                chunked = parsed.3
+                head_end = .Some(end_idx + 4)
+            } else if buf.len() > OPENCODE_HTTP_MAX_HEAD {
+                fail CodexError { reason: "HTTP headers too large" }
+            }
+        }
+        if head_end is .Some(body_start) {
+            let have = buf.len() - body_start
+            if status == 204 || status == 304 {
+                return OpenCodeHttpResponse { status, content_type, body: "" }
+            }
+            if content_length is .Some(cl) && have >= cl {
+                let body_str = std.text.from_utf8_slice(buf.view_of()[body_start..body_start + cl])?
+                return OpenCodeHttpResponse { status, content_type, body: body_str }
+            }
+            if chunked {
+                if decode_chunked_complete(buf.view_of()[body_start..buf.len()]) is .Some(decoded) {
+                    let body_str = std.text.from_utf8(decoded)?
+                    return OpenCodeHttpResponse { status, content_type, body: body_str }
+                }
+            }
+            if have > OPENCODE_HTTP_MAX_BODY {
+                fail CodexError { reason: "HTTP response body too large" }
+            }
+        }
+        let _ = time_left(deadline)?
+        let n = try { std.sys.Net.recv_upto(fd, mut buf, 65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            },
+            err => fail err
+        }
+        if n == 0 {
+            let .Some(body_start) = head_end else {
+                fail CodexError { reason: "unexpected EOF reading HTTP response" }
+            }
+            let body_slice = buf.view_of()[body_start..buf.len()]
+            let body_str = if chunked {
+                let .Some(decoded) = decode_chunked_complete(body_slice) else {
+                    fail CodexError { reason: "truncated chunked HTTP response" }
+                }
+                std.text.from_utf8(decoded)?
+            } else {
+                std.text.from_utf8_slice(body_slice)?
+            }
+            return OpenCodeHttpResponse { status, content_type, body: body_str }
+        }
+    }
+}
+
+fn opencode_sse_open(
+    url: OpenCodeUrl,
+    path_and_query: str,
+    auth_header: str,
+    directory: str,
+    deadline: u64
+) -> OpenCodeSseStream needs { std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    let fd = opencode_connect_fd(url.addr, deadline)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let req = opencode_build_http_request(url, OpenCodeHttpRequest {
+        method: "GET",
+        path_and_query: path_and_query.clone(),
+        auth_header: auth_header.clone(),
+        directory: directory.clone(),
+        body: ""
+    }, "text/event-stream")
+    opencode_send_all(fd, req.view_of(), deadline)?
+    let buf = std.bytes.Bytes.new()
+    let head_end: u64 = 0
+    let status: u16 = 0
+    let chunked = false
+    loop {
+        if find_header_end(buf.view_of()) is .Some(end_idx) {
+            let .Ok(parsed) = parse_http_head(buf.view_of()[0..end_idx]) else {
+                fail CodexError { reason: "invalid SSE response headers" }
+            }
+            status = parsed.0
+            chunked = parsed.3
+            head_end = end_idx + 4
+            break
+        }
+        if buf.len() > OPENCODE_HTTP_MAX_HEAD {
+            fail CodexError { reason: "SSE response headers too large" }
+        }
+        let _ = time_left(deadline)?
+        let n = try { std.sys.Net.recv_upto(fd, mut buf, 16384)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            },
+            err => fail err
+        }
+        if n == 0 { fail CodexError { reason: "SSE stream closed before headers" } }
+    }
+    if status < 200 || status >= 300 {
+        fail CodexError { reason: "OpenCode event stream returned HTTP $status" }
+    }
+    let raw = std.bytes.Bytes.new()
+    let decoded = std.bytes.Bytes.new()
+    if head_end < buf.len() {
+        if chunked { raw.push_bytes(buf.view_of()[head_end..buf.len()]) }
+        else { decoded.push_bytes(buf.view_of()[head_end..buf.len()]) }
+    }
+    OpenCodeSseStream {
+        fd,
+        raw,
+        raw_offset: 0,
+        chunked,
+        chunk_rem: 0,
+        chunk_expect_crlf: false,
+        chunk_eof: false,
+        decoded,
+        decoded_offset: 0,
+        data_lines: []
+    }
+}
+
+priv fn compact_bytes(mut buf: std.bytes.Bytes, mut offset: u64) {
+    if offset == 0 { return }
+    if offset >= buf.len() {
+        buf.clear()
+        offset = 0
+        return
+    }
+    if offset >= 65536 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(buf.view_of()[offset..buf.len()])
+        buf = rest
+        offset = 0
+    }
+}
+
+priv fn sse_decode_chunks(mut s: OpenCodeSseStream) fails { CodexError } {
+    if !s.chunked || s.chunk_eof { return }
+    loop {
+        let view = s.raw.view_of()
+        if s.chunk_expect_crlf {
+            if s.raw_offset + 2 > view.len { break }
+            if view[s.raw_offset] != 13 || view[s.raw_offset + 1] != 10 {
+                fail CodexError { reason: "malformed chunked SSE stream" }
+            }
+            s.raw_offset += 2
+            s.chunk_expect_crlf = false
+        }
+        if s.chunk_rem > 0 {
+            let avail = view.len - s.raw_offset
+            if avail == 0 { break }
+            let take = if avail < s.chunk_rem { avail } else { s.chunk_rem }
+            if s.decoded.len() - s.decoded_offset + take > OPENCODE_HTTP_MAX_BODY {
+                fail CodexError { reason: "SSE event too large" }
+            }
+            s.decoded.push_bytes(view[s.raw_offset..s.raw_offset + take])
+            s.raw_offset += take
+            s.chunk_rem -= take
+            if s.chunk_rem == 0 { s.chunk_expect_crlf = true }
+            continue
+        }
+        let .Some(eol) = find_crlf(view, s.raw_offset) else { break }
+        let .Ok(size_str) = try std.text.from_utf8_slice(view[s.raw_offset..eol]) else {
+            fail CodexError { reason: "invalid chunk size in SSE stream" }
+        }
+        let .Some(sz) = parse_hex_u64(size_str) else {
+            fail CodexError { reason: "invalid chunk size in SSE stream" }
+        }
+        s.raw_offset = eol + 2
+        if sz == 0 {
+            s.chunk_eof = true
+            break
+        }
+        s.chunk_rem = sz
+    }
+    compact_bytes(mut s.raw, mut s.raw_offset)
+}
+
+// Non-blocking poll for the next complete SSE `data:` payload.
+// Returns .Some(payload) when an event is ready, .None when no complete event is available yet.
+// Fails with CodexError { reason: "closed sse" } on EOF.
+fn opencode_sse_poll(mut s: OpenCodeSseStream) -> Option<str>
+    needs { std.sys.Net } fails { CodexError, std.sys.IoError, std.Malformed } {
+    loop {
+        if s.chunked { sse_decode_chunks(mut s)? }
+        // Scan decoded buffer for complete lines.
+        let found_line = false
+        let bytes = s.decoded.view_of()
+        let end = s.decoded_offset
+        while end < bytes.len && bytes[end] != 10 { end += 1 }
+        if end < bytes.len {
+            let line_end = if end > s.decoded_offset && bytes[end - 1] == 13 { end - 1 } else { end }
+            let line = std.text.from_utf8_slice(bytes[s.decoded_offset..line_end])?
+            s.decoded_offset = end + 1
+            compact_bytes(mut s.decoded, mut s.decoded_offset)
+            found_line = true
+            if line == "" {
+                if s.data_lines.len() > 0 {
+                    let payload = std.text.join(s.data_lines, "\n")
+                    s.data_lines.clear()
+                    return .Some(payload)
+                }
+            } else if line.starts_with(":") {
+                // SSE comment / heartbeat
+            } else if (try std.text.strip_prefix(line, "data:")) is .Ok(rest) {
+                let value = std.text.strip_prefix(rest, " ") ?? rest
+                s.data_lines.push(value)
+            }
+        }
+        if found_line { continue }
+        if s.chunk_eof {
+            if s.data_lines.len() > 0 {
+                let payload = std.text.join(s.data_lines, "\n")
+                s.data_lines.clear()
+                return .Some(payload)
+            }
+            fail CodexError { reason: "closed sse" }
+        }
+        let target_len = if s.chunked { s.raw.len() } else { s.decoded.len() }
+        if target_len > OPENCODE_HTTP_MAX_BODY {
+            fail CodexError { reason: "SSE buffer overflow" }
+        }
+        let n = try {
+            if s.chunked {
+                std.sys.Net.recv_upto(s.fd, mut s.raw, 65536)?
+            } else {
+                std.sys.Net.recv_upto(s.fd, mut s.decoded, 65536)?
+            }
+        } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return .None,
+            err => fail err
+        }
+        if n == 0 {
+            if s.data_lines.len() > 0 {
+                let payload = std.text.join(s.data_lines, "\n")
+                s.data_lines.clear()
+                return .Some(payload)
+            }
+            fail CodexError { reason: "closed sse" }
+        }
+    }
+}
+
+fn opencode_sse_close(move s: OpenCodeSseStream) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move s.fd)
+}
+
+// Build environment for OpenCode CLI / server process.
+// Never modifies HOME. Isolates coordinator config when requested on local servers.
+fn opencode_build_env(
+    home_path: str,
+    env_json: str,
+    host_home: str,
+    base_vars: [(str, str)],
+    server_password: str,
+    is_v2: bool,
+    isolate_dir: str
+) -> Vec<str> fails { std.json.Bad } {
+    let expanded_home = if home_path.trim() != "" { expand_home_path(home_path, host_home) } else { "" }
+    let extra_keys: Vec<str> = Vec.new()
+    let extra_vals: Vec<str> = Vec.new()
+    let has_config_content = false
+    if env_json != "" && env_json != "[]" && env_json != "null" {
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(env_json))?
+        let root = doc.root()
+        if root.is_array() {
+            let it = root.elems()
+            while it.next(root) is .Some(item) {
+                if !item.is_object() { continue }
+                let name = field(item, "name")
+                let redacted = if item.get("valueRedacted") is .Some(v) { v.to_value().as_bool() == .Some(true) } else { false }
+                if redacted || !valid_env_var_name(name) { continue }
+                let val = field(item, "value")
+                if val.contains("\0") { continue }
+                if name == "OPENCODE_CONFIG_CONTENT" { has_config_content = true }
+                extra_keys.push(name)
+                extra_vals.push(val)
+            }
+        }
+    }
+    let entries: Vec<str> = Vec.new()
+    for pair in base_vars {
+        let k = pair.0
+        let v = pair.1
+        if k == "OPENCODE_CONFIG_CONTENT" { has_config_content = true }
+        if is_v2 && (k == "OPENCODE_SERVER_PASSWORD" || k == "OPENCODE_PASSWORD") { continue }
+        if !is_v2 && server_password != "" && k == "OPENCODE_SERVER_PASSWORD" { continue }
+        if isolate_dir != "" && (k == "OPENCODE_CONFIG_DIR" || k == "XDG_CONFIG_HOME" ||
+            k == "OPENCODE_DISABLE_PROJECT_CONFIG" || k == "OPENCODE_DISABLE_CLAUDE_CODE") { continue }
+        if isolate_dir == "" && expanded_home != "" && k == "OPENCODE_CONFIG_DIR" { continue }
+        let overridden = for ek in extra_keys {
+            if ek == k { break true }
+        } else { false }
+        if !overridden { entries.push("$k=$v") }
+    }
+    let idx: u64 = 0
+    while idx < extra_keys.len() {
+        let ek = extra_keys[idx]
+        if is_v2 && (ek == "OPENCODE_SERVER_PASSWORD" || ek == "OPENCODE_PASSWORD") { idx += 1; continue }
+        if !is_v2 && server_password != "" && ek == "OPENCODE_SERVER_PASSWORD" { idx += 1; continue }
+        if isolate_dir != "" && (ek == "OPENCODE_CONFIG_DIR" || ek == "XDG_CONFIG_HOME" ||
+            ek == "OPENCODE_DISABLE_PROJECT_CONFIG" || ek == "OPENCODE_DISABLE_CLAUDE_CODE") { idx += 1; continue }
+        if isolate_dir == "" && expanded_home != "" && ek == "OPENCODE_CONFIG_DIR" { idx += 1; continue }
+        entries.push("$ek=${extra_vals[idx]}")
+        idx += 1
+    }
+    if isolate_dir != "" {
+        entries.push("OPENCODE_CONFIG_DIR=$isolate_dir")
+        entries.push("XDG_CONFIG_HOME=$isolate_dir")
+        entries.push("OPENCODE_DISABLE_PROJECT_CONFIG=1")
+        entries.push("OPENCODE_DISABLE_CLAUDE_CODE=1")
+    } else if expanded_home != "" {
+        entries.push("OPENCODE_CONFIG_DIR=$expanded_home")
+    }
+    if is_v2 && server_password != "" {
+        entries.push("OPENCODE_PASSWORD=$server_password")
+    } else if !is_v2 {
+        if server_password != "" { entries.push("OPENCODE_SERVER_PASSWORD=$server_password") }
+        if !has_config_content { entries.push("OPENCODE_CONFIG_CONTENT={}") }
+    }
+    entries
+}
+
+priv fn opencode_forbidden_launch_flag(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--hostname" || lower.starts_with("--hostname=") ||
+    lower == "--port" || lower.starts_with("--port=") ||
+    lower == "--password" || lower.starts_with("--password=")
+}
+
+priv fn opencode_flag_takes_value(token: str) -> bool {
+    let lower = std.text.lower(token)
+    lower == "--hostname" || lower == "--port" || lower == "--password"
+}
+
+fn opencode_serve_command(
+    binary: str,
+    cwd: str,
+    port: u16,
+    launch_args: str,
+    env: Vec<str>
+) -> std.sys.Command {
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "serve")
+    std.sys.arg(mut cmd, "--hostname=127.0.0.1")
+    std.sys.arg(mut cmd, "--port=$port")
+    let skip_next = false
+    for tok in tokenize_cli_args(launch_args) {
+        if skip_next { skip_next = false; continue }
+        if opencode_forbidden_launch_flag(tok) {
+            if !tok.contains("=") && opencode_flag_takes_value(tok) { skip_next = true }
+            continue
+        }
+        std.sys.arg(mut cmd, tok)
+    }
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env.clone())
+    cmd
+}
+
+priv fn pick_ephemeral_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.local_port(listener)?
+}
+
+fn opencode_generate_password() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let raw = std.sys.Random.bytes(32)?
+    std.enc.base64_str(raw.view_of(), .UrlNoPad)
+}
+
+// Probe an already-running OpenCode HTTP server via /api/info (2.x) and /global/health (1.x).
+// Returns fixed, non-secret error messages safe for HTTP status views.
+fn opencode_probe_http_server(url: OpenCodeUrl, auth_header: str, deadline: u64) -> Result<OpenCodeProbedVersion, str>
+    needs { std.sys.Net, std.sys.Clock } {
+    for path in ["/api/info", "/global/health"] {
+        let res = try {
+            opencode_http_request(url, OpenCodeHttpRequest {
+                method: "GET",
+                path_and_query: path.clone(),
+                auth_header: auth_header.clone(),
+                directory: "",
+                body: ""
+            }, deadline)?
+        } catch {
+            CodexError { reason } => {
+                if reason == "timeout" { return .Err("Timed out while checking the OpenCode server version.") }
+                if reason.starts_with("Refusing plaintext OpenCode connection") { return .Err(reason) }
+                return .Err("Couldn't reach the configured OpenCode server.")
+            },
+            std.sys.IoError { .. } => return .Err("Couldn't reach the configured OpenCode server."),
+            std.Malformed { .. } => continue
+        }
+        if res.status == 401 || res.status == 403 {
+            return .Err("OpenCode server rejected authentication. Check the server URL and password.")
+        }
+        let media = std.text.lower(res.content_type.split(";")[0].trim())
+        if res.status != 200 || media != "application/json" { continue }
+        let .Ok(val) = try std.json.decode<std.json.Value>(res.body) else { continue }
+        if !val.is_object() { continue }
+        if path == "/api/info" {
+            let ver = attr(val, "version")
+            let has_pid = (val.get("pid") ?? std.json.Value.Null).as_i64().is_some()
+            if has_pid && classify_opencode_version(ver) is .Some(probed) {
+                return .Ok(probed)
+            }
+        } else {
+            let healthy = (val.get("healthy") ?? std.json.Value.Null).as_bool() == .Some(true)
+            let ver = attr(val, "version")
+            if healthy && classify_opencode_version(ver) is .Some(probed) {
+                return .Ok(probed)
+            }
+        }
+    }
+    .Err("The server did not identify itself as OpenCode. Tot requires OpenCode v$OPENCODE_MIN_V1_VERSION or newer.")
+}
+
+// Spawn a local OpenCode server and wait until it prints `server listening on http://...`
+// and passes its version health endpoint. Caller owns the child and MUST abort it on exit.
+fn opencode_spawn_local_server(
+    spec: ProviderLaunchSpec,
+    cwd: str,
+    host_home: str,
+    base_vars: [(str, str)],
+    is_v2: bool,
+    isolate_dir: str,
+    deadline: u64
+) -> (std.sys.IoChild, OpenCodeServerHandle)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Random }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.os.Errno } {
+    let password = if is_v2 {
+        opencode_generate_password()?
+    } else {
+        spec.server_password.clone()
+    }
+    let port = pick_ephemeral_port()?
+    let env = opencode_build_env(spec.home_path, spec.env_json, host_home, base_vars, password, is_v2, isolate_dir)?
+    let cmd = opencode_serve_command(spec.binary, cwd, port, spec.launch_args, env)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    errdefer std.sys.IoChild.abort(move child)
+    let buf = std.bytes.Bytes.new()
+    let raw_url = ""
+    loop {
+        let rem = time_left(deadline)?
+        let wait = if rem > 250_000_000 { 250_000_000u64 } else { rem }
+        let n = try { child.read_stdout_within(mut buf, wait)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1u64,
+            err => fail err
+        }
+        let text = buf.to_str() ?? ""
+        raw_url = parse_opencode_server_url_from_output(text)
+        if raw_url != "" { break }
+        if buf.len() > 65536 {
+            let tail = std.bytes.Bytes.new()
+            tail.push_bytes(buf.view_of()[buf.len() - 4096..buf.len()])
+            buf = tail
+        }
+        if n == 0 { fail CodexError { reason: "OpenCode server exited before startup completed." } }
+    }
+    let .Ok(parsed_url) = parse_opencode_url(raw_url) else {
+        fail CodexError { reason: "OpenCode server advertised an unsupported listen URL." }
+    }
+    let auth_header = opencode_basic_auth(password)
+    let .Ok(probed) = opencode_probe_http_server(parsed_url, auth_header, deadline) else {
+        fail CodexError { reason: "OpenCode server failed health verification." }
+    }
+    if probed.generation == "v1" && compare_semver_versions(probed.version, OPENCODE_MIN_V1_VERSION) < 0 {
+        fail CodexError { reason: "OpenCode v${probed.version} is too old. Upgrade to v$OPENCODE_MIN_V1_VERSION or newer." }
+    }
+    (child, OpenCodeServerHandle {
+        url: parsed_url,
+        base_url: raw_url,
+        auth_header,
+        generation: probed.generation,
+        version: probed.version,
+        external: false
+    })
+}
+
+fn opencode_title_case_slug(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let new_word = true
+    for b in std.bytes.of_str(value) {
+        if b == 45 || b == 95 || b == 47 || b == 32 {
+            if out.len() > 0 && !new_word { out.push_byte(32) }
+            new_word = true
+        } else if new_word && b >= 97 && b <= 122 {
+            out.push_byte(b - 32)
+            new_word = false
+        } else {
+            out.push_byte(b)
+            new_word = false
+        }
+    }
+    out.to_str() ?? value
+}
+
+fn opencode_infer_default_variant(provider_id: str, variants: [str]) -> str {
+    if variants.len == 1 { return variants[0].clone() }
+    if provider_id == "anthropic" || provider_id.starts_with("google") {
+        for v in variants { if v == "high" { return "high" } }
+        return ""
+    }
+    if provider_id == "openai" || provider_id == "opencode" {
+        for v in variants { if v == "medium" { return "medium" } }
+        for v in variants { if v == "high" { return "high" } }
+        return ""
+    }
+    ""
+}
+
+priv fn opencode_build_variant_descriptor(tx: Tx, provider_id: str, variant_ids: [str]) -> str needs { SQLite } fails { DbError } {
+    if variant_ids.len == 0 { return "" }
+    let def = opencode_infer_default_variant(provider_id, variant_ids)
+    let opts: Vec<str> = []
+    for vid in variant_ids {
+        let label = opencode_title_case_slug(vid)
+        let entry = if vid == def {
+            first(tx, "SELECT json_object('id',?1,'label',?2,'isDefault',json('true'))", [vid.clone(), label], "")?
+        } else {
+            first(tx, "SELECT json_object('id',?1,'label',?2)", [vid.clone(), label], "")?
+        }
+        opts.push(entry)
+    }
+    let opts_json = "[${std.text.join(opts, ",")}]"
+    if def != "" {
+        first(tx, r#"SELECT json_object('id','variant','label','Reasoning','type','select','options',json(?1),'currentValue',?2)"#,
+            [opts_json, def], "")?
+    } else {
+        first(tx, r#"SELECT json_object('id','variant','label','Reasoning','type','select','options',json(?1))"#,
+            [opts_json], "")?
+    }
+}
+
+priv fn opencode_build_agent_descriptor(tx: Tx, agents_json: str) -> str needs { SQLite } fails { DbError } {
+    let names: Vec<str> = []
+    if agents_json != "" && agents_json != "[]" {
+        let rows = statement(tx, r#"SELECT trim(value->>'name') FROM json_each(?1)
+            WHERE type='object' AND coalesce(value->>'hidden',0)!=1
+              AND value->>'mode' IN ('primary','all')
+              AND length(trim(coalesce(value->>'name','')))>0"#, [agents_json.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { names.push(column(rows, 0)?) }
+    }
+    if names.len() == 0 { return "" }
+    let def = ""
+    for n in names { if n == "build" { def = "build"; break } }
+    if def == "" { def = names[0].clone() }
+    let opts: Vec<str> = []
+    for n in names {
+        let label = opencode_title_case_slug(n)
+        let entry = if n == def {
+            first(tx, "SELECT json_object('id',?1,'label',?2,'isDefault',json('true'))", [n.clone(), label], "")?
+        } else {
+            first(tx, "SELECT json_object('id',?1,'label',?2)", [n.clone(), label], "")?
+        }
+        opts.push(entry)
+    }
+    let opts_json = "[${std.text.join(opts, ",")}]"
+    first(tx, r#"SELECT json_object('id','agent','label','Agent','type','select','options',json(?1),'currentValue',?2)"#,
+        [opts_json, def], "")?
+}
+
+// Flatten OpenCode 1.x GET /provider + GET /agent into Tot catalog models JSON.
+// Returns (models_json, connected_count).
+fn opencode_v1_flatten_models(tx: Tx, provider_json: str, agents_json: str) -> (str, i64)
+    needs { SQLite } fails { DbError } {
+    let conn_count_str = scalar(tx, r#"SELECT CASE WHEN json_type(?1,'$.connected')='array'
+        THEN json_array_length(?1,'$.connected') ELSE 0 END"#, provider_json, "0")?
+    let conn_count = std.text.parse_i64(conn_count_str) ?? 0i64
+    let agent_desc = opencode_build_agent_descriptor(tx, agents_json)?
+    let rows = statement(tx, r#"SELECT p.value->>'id', trim(coalesce(p.value->>'name','')),
+        coalesce(m.value->>'id', m.key), trim(coalesce(m.value->>'name','')),
+        coalesce(m.value->'variants','{}'),
+        coalesce(CAST(m.value->>'$.limit.input' AS TEXT), CAST(m.value->>'$.limit.context' AS TEXT), '')
+        FROM json_each(?1,'$.all') p, json_each(p.value,'$.models') m
+        WHERE EXISTS(SELECT 1 FROM json_each(?1,'$.connected') c WHERE c.value=p.value->>'id')
+          AND length(trim(coalesce(m.value->>'name','')))>0
+        ORDER BY lower(trim(m.value->>'name')) ASC, ((p.value->>'id') || '/' || coalesce(m.value->>'id', m.key)) ASC"#,
+        [provider_json.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let items: Vec<str> = []
+    let default_assigned = false
+    while next_row(rows)? {
+        let pid = column(rows, 0)?
+        let pname = column(rows, 1)?
+        let mid = column(rows, 2)?
+        let mname = column(rows, 3)?
+        let vars_json = column(rows, 4)?
+        let limit_str = column(rows, 5)?
+        if pid == "" || mid == "" || mname == "" { continue }
+        let var_ids: Vec<str> = []
+        let vrows = statement(tx, "SELECT key FROM json_each(?1) WHERE length(key)>0", [vars_json])?
+        defer { let _ = SQLite.finish(vrows) }
+        while next_row(vrows)? { var_ids.push(column(vrows, 0)?) }
+        if var_ids.len() == 0 {
+            var_ids.push("low")
+            var_ids.push("medium")
+            var_ids.push("high")
+            var_ids.push("xhigh")
+        }
+        let descs: Vec<str> = []
+        let vdesc = opencode_build_variant_descriptor(tx, pid, var_ids.view_of())?
+        if vdesc != "" { descs.push(vdesc) }
+        if agent_desc != "" { descs.push(agent_desc.clone()) }
+        let descs_json = "[${std.text.join(descs, ",")}]"
+        let sub_prov = if pname != "" && std.text.lower(pname) != "opencode" { pname } else { "" }
+        let is_def = !default_assigned
+        default_assigned = true
+        let limit_val: i64 = std.text.parse_i64(limit_str) ?? 0i64
+        let item = first(tx, r#"SELECT json_patch(json_object(
+            'slug', ?1, 'name', ?2, 'supportsAudioInput', json('false'),
+            'isCustom', json('false'), 'isDefault', json(?3),
+            'capabilities', json_object('optionDescriptors', json(?4))
+        ), json_patch(
+            CASE WHEN ?5!='' THEN json_object('subProvider', ?5) ELSE '{}' END,
+            CASE WHEN CAST(?6 AS INTEGER)>0 THEN json_object('contextWindowTokens', CAST(?6 AS INTEGER)) ELSE '{}' END
+        ))"#, ["$pid/$mid", mname, std.json.encode(is_def), descs_json, sub_prov, "$limit_val"], "")?
+        items.push(item)
+    }
+    ("[${std.text.join(items, ",")}]", conn_count)
+}
+
+// Flatten OpenCode 2.x GET /api/model + GET /api/provider into Tot catalog models JSON.
+fn opencode_v2_flatten_models(tx: Tx, models_json: str, providers_json: str) -> (str, i64)
+    needs { SQLite } fails { DbError } {
+    let pnames: Map<str, str> = Map.new()
+    if providers_json != "" && providers_json != "{}" {
+        let prows = statement(tx, r#"SELECT value->>'id', trim(coalesce(value->>'name',''))
+            FROM json_each(?1,'$.data') WHERE type='object' AND length(coalesce(value->>'id',''))>0"#, [providers_json.clone()])?
+        defer { let _ = SQLite.finish(prows) }
+        while next_row(prows)? {
+            let pid = column(prows, 0)?
+            let pn = column(prows, 1)?
+            if pn != "" { pnames.insert(pid, pn) }
+        }
+    }
+    let rows = statement(tx, r#"SELECT value->>'providerID', value->>'id', trim(coalesce(value->>'name','')),
+        coalesce(value->'variants','[]'),
+        coalesce(CAST(value->>'$.limit.input' AS TEXT), CAST(value->>'$.limit.context' AS TEXT), '')
+        FROM json_each(?1,'$.data')
+        WHERE type='object' AND length(coalesce(value->>'providerID',''))>0
+          AND length(coalesce(value->>'id',''))>0 AND length(trim(coalesce(value->>'name','')))>0
+        ORDER BY lower(trim(value->>'name')) ASC, ((value->>'providerID') || '/' || (value->>'id')) ASC"#,
+        [models_json.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let items: Vec<str> = []
+    let default_assigned = false
+    while next_row(rows)? {
+        let pid = column(rows, 0)?
+        let mid = column(rows, 1)?
+        let mname = column(rows, 2)?
+        let vars_json = column(rows, 3)?
+        let limit_str = column(rows, 4)?
+        let var_ids: Vec<str> = []
+        let vrows = statement(tx, "SELECT value->>'id' FROM json_each(?1) WHERE type='object' AND length(coalesce(value->>'id',''))>0", [vars_json])?
+        defer { let _ = SQLite.finish(vrows) }
+        while next_row(vrows)? { var_ids.push(column(vrows, 0)?) }
+        let descs: Vec<str> = []
+        let vdesc = opencode_build_variant_descriptor(tx, pid, var_ids.view_of())?
+        if vdesc != "" { descs.push(vdesc) }
+        let descs_json = "[${std.text.join(descs, ",")}]"
+        let raw_sub = pnames.lookup(pid) ?? pid.clone()
+        let sub_prov = if std.text.lower(raw_sub) != "opencode" { raw_sub } else { "" }
+        let is_def = !default_assigned
+        default_assigned = true
+        let limit_val: i64 = std.text.parse_i64(limit_str) ?? 0i64
+        let item = first(tx, r#"SELECT json_patch(json_object(
+            'slug', ?1, 'name', ?2, 'supportsAudioInput', json('false'),
+            'isCustom', json('false'), 'isDefault', json(?3),
+            'capabilities', json_object('optionDescriptors', json(?4))
+        ), json_patch(
+            CASE WHEN ?5!='' THEN json_object('subProvider', ?5) ELSE '{}' END,
+            CASE WHEN CAST(?6 AS INTEGER)>0 THEN json_object('contextWindowTokens', CAST(?6 AS INTEGER)) ELSE '{}' END
+        ))"#, ["$pid/$mid", mname, std.json.encode(is_def), descs_json, sub_prov, "$limit_val"], "")?
+        items.push(item)
+    }
+    let count = items.len().to_i64()
+    ("[${std.text.join(items, ",")}]", count)
+}
+
+priv fn opencode_probe_inventory(
+    host: Tx,
+    handle: OpenCodeServerHandle,
+    workspace: str,
+    now_iso: str,
+    now_ms: i64,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError } {
+    let dir_q = opencode_percent_encode(workspace)
+    if handle.generation == "v2" {
+        let models_body = ""
+        let poll_until = std.num.min(deadline, std.sys.Clock.now() + 5_000_000_000)
+        loop {
+            let res = try {
+                opencode_http_request(handle.url, OpenCodeHttpRequest {
+                    method: "GET",
+                    path_and_query: "/api/model?directory=$dir_q",
+                    auth_header: handle.auth_header.clone(),
+                    directory: workspace.clone(),
+                    body: ""
+                }, poll_until)?
+            } catch {
+                CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
+                    return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                        'version',?1,'generation','v2','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                        'message','OpenCode could not load its model list.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                        [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+                }
+            }
+            if res.status == 401 || res.status == 403 {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                    'version',?1,'generation','v2','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','OpenCode server rejected authentication. Check the server URL and password.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+            }
+            if res.status < 200 || res.status >= 300 {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                    'version',?1,'generation','v2','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','OpenCode could not load its model list.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+            }
+            models_body = res.body
+            let n = scalar(host, "SELECT coalesce(json_array_length(?1,'$.data'),0)", models_body, "0")?
+            if n != "0" || std.sys.Clock.now() >= poll_until { break }
+            std.sys.Clock.sleep(std.time.millis(250))
+        }
+        let prov_deadline = std.num.min(deadline, std.sys.Clock.now() + 3_000_000_000)
+        let prov_body = try {
+            let pr = opencode_http_request(handle.url, OpenCodeHttpRequest {
+                method: "GET",
+                path_and_query: "/api/provider?directory=$dir_q",
+                auth_header: handle.auth_header.clone(),
+                directory: workspace.clone(),
+                body: ""
+            }, prov_deadline)?
+            if pr.status >= 200 && pr.status < 300 { pr.body } else { "{}" }
+        } catch {
+            CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => "{}"
+        }
+        let flattened = opencode_v2_flatten_models(host, models_body, prov_body)?
+        if flattened.1 > 0 {
+            let plural = if flattened.1 == 1 { "" } else { "s" }
+            let msg = "OpenCode ${handle.version} lists ${flattened.1} model$plural."
+            return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                'version',?1,'generation','v2','status','ready','auth','authenticated','authType','opencode','authLabel','OpenCode',
+                'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json(?5))"#,
+                [handle.version.clone(), msg, now_iso.clone(), "$now_ms", flattened.0], "")?
+        }
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+            'version',?1,'generation','v2','status','warning','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','OpenCode 2 is running, but it did not list any models yet.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+    }
+
+    // OpenCode 1.x inventory: GET /provider and GET /agent.
+    let prov_res = try {
+        opencode_http_request(handle.url, OpenCodeHttpRequest {
+            method: "GET",
+            path_and_query: "/provider?directory=$dir_q",
+            auth_header: handle.auth_header.clone(),
+            directory: workspace.clone(),
+            body: ""
+        }, deadline)?
+    } catch {
+        CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => {
+            return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                'version',?1,'generation','v1','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                'message','Failed to load OpenCode provider inventory.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+        }
+    }
+    if prov_res.status == 401 || prov_res.status == 403 {
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+            'version',?1,'generation','v1','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','OpenCode server rejected authentication. Check the server URL and password.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+    }
+    if prov_res.status < 200 || prov_res.status >= 300 {
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+            'version',?1,'generation','v1','status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Failed to load OpenCode provider inventory.','checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [handle.version.clone(), now_iso.clone(), "$now_ms"], "")?
+    }
+    let agents_body = try {
+        let ar = opencode_http_request(handle.url, OpenCodeHttpRequest {
+            method: "GET",
+            path_and_query: "/agent?directory=$dir_q",
+            auth_header: handle.auth_header.clone(),
+            directory: workspace.clone(),
+            body: ""
+        }, deadline)?
+        if ar.status >= 200 && ar.status < 300 { ar.body } else { "[]" }
+    } catch {
+        CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } => "[]"
+    }
+    let flattened = opencode_v1_flatten_models(host, prov_res.body, agents_body)?
+    if flattened.1 > 0 {
+        let plural = if flattened.1 == 1 { "" } else { "s" }
+        let via = if handle.external { "the configured OpenCode server" } else { "OpenCode" }
+        let msg = "${flattened.1} upstream provider$plural connected through $via."
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+            'version',?1,'generation','v1','status','ready','auth','authenticated','authType','opencode','authLabel','OpenCode',
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json(?5))"#,
+            [handle.version.clone(), msg, now_iso.clone(), "$now_ms", flattened.0], "")?
+    }
+    let empty_msg = if handle.external {
+        "Connected to the configured OpenCode server, but it did not report any connected upstream providers."
+    } else {
+        "OpenCode is available, but it did not report any connected upstream providers."
+    }
+    first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+        'version',?1,'generation','v1','status','warning','auth','unknown','authType',NULL,'authLabel',NULL,
+        'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+        [handle.version.clone(), empty_msg, now_iso.clone(), "$now_ms"], "")?
+}
+
+priv fn run_opencode_version(binary: str, cwd: str, env: Vec<str>, deadline: u64) -> Result<(i32, str), str>
+    needs { std.sys.Clock, std.sys.Process } {
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--version")
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Capture
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return .Err("spawn") }
+    defer std.sys.IoChild.abort(move child)
+    let out = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .Err("timeout") }
+        let rem = deadline - now
+        let wait = if rem > 250_000_000 { 250_000_000u64 } else { rem }
+        let n = try { child.read_stdout_within(mut out, wait)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1u64,
+            std.sys.IoError { .. } => 0u64
+        }
+        if out.len() > 65536 { break }
+        if n == 0 { break }
+    }
+    let _ = try { child.read_stderr_within(mut err_buf, 100_000_000)? } catch { std.sys.IoError { .. } => 0u64 }
+    let wait_rem = {
+        let now = std.sys.Clock.now()
+        if now >= deadline { 10_000_000u64 } else { std.num.min(deadline - now, 500_000_000u64) }
+    }
+    let code: i32 = match (try { child.wait_within(wait_rem)? } catch { std.sys.IoError { .. } => .None }) {
+        .Some(std.sys.Exit.Code { code: c }) => c.to_i32(),
+        _ => -1i32
+    }
+    .Ok((code, "${out.to_str() ?? ""}\n${err_buf.to_str() ?? ""}"))
+}
+
+// Probe an OpenCode instance outside any SQLite write transaction.
+// Never sends user prompts and never stores or returns serverPassword,
+// tokens, account IDs, emails, or raw stderr.
+fn probe_opencode_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { DbError } {
+    if !spec.enabled {
+        let msg = if spec.server_url.trim() != "" {
+            "OpenCode is disabled in Tot settings. A server URL is configured."
+        } else {
+            "OpenCode is disabled in Tot settings."
+        }
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('false'),'installed',json('false'),
+            'version',NULL,'status','disabled','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [msg, now_iso.clone(), "$now_ms"], "")?
+    }
+    let ext_url = spec.server_url.trim()
+    if ext_url != "" {
+        let parsed = match parse_opencode_url(ext_url) {
+            .Ok(u) => u,
+            .Err(err_msg) => {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                    'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [err_msg, now_iso.clone(), "$now_ms"], "")?
+            }
+        }
+        let auth_header = opencode_basic_auth(spec.server_password)
+        let deadline = std.sys.Clock.now() + 10_000_000_000
+        let probed = match opencode_probe_http_server(parsed, auth_header, std.sys.Clock.now() + 5_000_000_000) {
+            .Ok(p) => p,
+            .Err(err_msg) => {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                    'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [err_msg, now_iso.clone(), "$now_ms"], "")?
+            }
+        }
+        if probed.generation == "v1" && compare_semver_versions(probed.version, OPENCODE_MIN_V1_VERSION) < 0 {
+            let msg = "OpenCode v${probed.version} is too old. Upgrade to v$OPENCODE_MIN_V1_VERSION or newer."
+            return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                'version',?1,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+                [probed.version, msg, now_iso.clone(), "$now_ms"], "")?
+        }
+        let handle = OpenCodeServerHandle {
+            url: parsed,
+            base_url: ext_url,
+            auth_header,
+            generation: probed.generation,
+            version: probed.version,
+            external: true
+        }
+        return opencode_probe_inventory(host, handle, workspace, now_iso, now_ms, deadline)?
+    }
+
+    if spec.binary == "" {
+        let msg = if spec.configured_binary.trim() == "" {
+            "No local OpenCode executable is configured. Set Binary path in Providers or configure TOT_BLOOD_OPENCODE."
+        } else {
+            "Could not start OpenCode CLI. Check Binary path in Providers settings and make sure the executable exists and can be run."
+        }
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [msg, now_iso.clone(), "$now_ms"], "")?
+    }
+    let base_vars = std.sys.Env.vars()
+    let .Ok(ver_env) = try opencode_build_env(spec.home_path, spec.env_json, host_home, base_vars.view_of(), "", false, "") else {
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Invalid provider launch configuration.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    let ver_res = run_opencode_version(spec.binary, workspace, ver_env, std.sys.Clock.now() + 4_000_000_000)
+    let probed = match ver_res {
+        .Err(reason) => {
+            if reason == "spawn" {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('false'),
+                    'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','Could not start OpenCode CLI. Check Binary path in Providers settings and make sure the executable exists and can be run.',
+                    'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+                    [now_iso.clone(), "$now_ms"], "")?
+            }
+            return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                'message','OpenCode CLI version probe timed out.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+                'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+        },
+        .Ok(pair) => {
+            let v = parse_opencode_version(pair.1)
+            if pair.0 != 0 || v == "" {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                    'version',nullif(?1,''),'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','Unable to determine OpenCode version from `opencode --version` output. Tot requires OpenCode v1.14.19 or newer.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [v, now_iso.clone(), "$now_ms"], "")?
+            }
+            let .Some(p) = classify_opencode_version(v) else {
+                return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+                    'version',?1,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','OpenCode version is unsupported. Upgrade to v1.14.19 or newer.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [v, now_iso.clone(), "$now_ms"], "")?
+            }
+            p
+        }
+    }
+    if probed.generation == "v1" && compare_semver_versions(probed.version, OPENCODE_MIN_V1_VERSION) < 0 {
+        let msg = "OpenCode v${probed.version} is too old. Upgrade to v$OPENCODE_MIN_V1_VERSION or newer."
+        return first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+            'version',?1,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+            [probed.version, msg, now_iso.clone(), "$now_ms"], "")?
+    }
+    let deadline = std.sys.Clock.now() + 15_000_000_000
+    let spawn_res: Result<(std.sys.IoChild, OpenCodeServerHandle), str> = try {
+        .Ok(opencode_spawn_local_server(spec, workspace, host_home, base_vars.view_of(), probed.generation == "v2", "", deadline)?)
+    } catch {
+        CodexError { reason } => .Err(reason),
+        std.sys.IoError { .. } | std.json.Bad { .. } | std.os.Errno { .. } => .Err("Failed to start local OpenCode server during provider check.")
+    }
+    match spawn_res {
+        .Err(err_msg) => first(host, r#"SELECT json_object('driver','opencode','enabled',json('true'),'installed',json('true'),
+            'version',?1,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+            [probed.version, err_msg, now_iso.clone(), "$now_ms"], "")?,
+        .Ok(pair) => {
+            let child = pair.0
+            let handle = pair.1
+            defer std.sys.IoChild.abort(move child)
+            opencode_probe_inventory(host, handle, workspace, now_iso, now_ms, deadline)?
+        }
+    }
+}
+
+// Parse OpenCode `providerID/modelID` slug.
+fn parse_opencode_model_slug(slug: str) -> Option<(str, str)> {
+    let trimmed = slug.trim()
+    let .Ok(slash) = try trimmed.find("/") else { return .None }
+    if slash == 0 || slash + 1 >= trimmed.len() { return .None }
+    .Some((trimmed[0..slash].clone(), trimmed[slash + 1..trimmed.len()].clone()))
+}
+
+// Mirror of OpenCodeTurnTokenUsageAccumulator in adapter.ts / v2/adapter.ts.
+struct OpenCodeTokenState {
+    step_ids: Set<str>,
+    steps: i64,
+    input_tokens: i64,
+    cached_input_tokens: i64,
+    cache_creation_tokens: i64,
+    output_tokens: i64,
+    reasoning_tokens: i64,
+    has_subagents: bool,
+    last_input: i64,
+    last_cached: i64,
+    last_output: i64,
+    last_reasoning: i64
+}
+
+fn make_opencode_token_state() -> OpenCodeTokenState {
+    OpenCodeTokenState {
+        step_ids: Set.new(),
+        steps: 0,
+        input_tokens: 0,
+        cached_input_tokens: 0,
+        cache_creation_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        has_subagents: false,
+        last_input: 0,
+        last_cached: 0,
+        last_output: 0,
+        last_reasoning: 0
+    }
+}
+
+// Accumulate a single step-finish / session.step.ended token payload.
+// Returns true if a new step was recorded.
+fn opencode_record_step_tokens(mut state: OpenCodeTokenState, step_id: str, tokens: std.json.Value) -> bool {
+    if !tokens.is_object() { return false }
+    if step_id != "" {
+        if state.step_ids.contains(step_id) { return false }
+        let _ = state.step_ids.insert(step_id.clone())
+    }
+    let raw_in = safe_token_count(tokens, "input") ?? 0i64
+    let raw_out = safe_token_count(tokens, "output") ?? 0i64
+    let raw_reason = safe_token_count(tokens, "reasoning") ?? 0i64
+    let cache_obj = tokens.get("cache") ?? std.json.Value.Null
+    let cache_read = if cache_obj.is_object() { safe_token_count(cache_obj, "read") ?? 0i64 } else { 0i64 }
+    let cache_write = if cache_obj.is_object() { safe_token_count(cache_obj, "write") ?? 0i64 } else { 0i64 }
+    let total_in = raw_in + cache_read + cache_write
+    let total_out = raw_out + raw_reason
+    state.steps += 1
+    state.input_tokens += total_in
+    state.cached_input_tokens += cache_read
+    state.cache_creation_tokens += cache_write
+    state.output_tokens += total_out
+    state.reasoning_tokens += raw_reason
+    state.last_input = total_in
+    state.last_cached = cache_read
+    state.last_output = raw_out
+    state.last_reasoning = raw_reason
+    true
+}
+
+fn opencode_live_token_usage_json(state: OpenCodeTokenState, max_tokens: Option<i64>, now: str) -> str {
+    let used = state.last_input + state.last_output
+    let obj = std.json.object()
+    obj.push("usedTokens", std.json.Value.from_i64(used))
+    match max_tokens {
+        .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+        .None => obj.push("maxTokens", std.json.Value.Null)
+    }
+    obj.push("inputTokens", std.json.Value.from_i64(state.last_input))
+    obj.push("cachedInputTokens", std.json.Value.from_i64(state.last_cached))
+    obj.push("outputTokens", std.json.Value.from_i64(state.last_output))
+    obj.push("reasoningOutputTokens", std.json.Value.from_i64(state.last_reasoning))
+    obj.push("updatedAt", .Str(now.clone()))
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+fn opencode_turn_token_usage_json(state: OpenCodeTokenState, status: str) -> str {
+    if state.steps == 0 {
+        return unavailable_codex_turn_token_usage(state.has_subagents)
+    }
+    let obj = std.json.object()
+    obj.push("usageScope", .Str("main_agent"))
+    obj.push("usageStatus", .Str(if status == "completed" { "complete" } else { "partial" }))
+    obj.push("inputTokens", std.json.Value.from_i64(state.input_tokens))
+    obj.push("cachedInputTokens", std.json.Value.from_i64(state.cached_input_tokens))
+    obj.push("cacheCreationTokens", std.json.Value.from_i64(state.cache_creation_tokens))
+    obj.push("outputTokens", std.json.Value.from_i64(state.output_tokens))
+    obj.push("reasoningTokens", std.json.Value.from_i64(state.reasoning_tokens))
+    obj.push("hasSubagents", .Bool(state.has_subagents))
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}

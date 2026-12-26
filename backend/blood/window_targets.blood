@@ -1,0 +1,158 @@
+namespace tot
+
+// The browser accepts bare addresses. Reject aliases of Tot's listening
+// socket before handing a URL to a browser with different host parsing rules.
+priv fn window_preview(raw: str, endpoint: str) -> str {
+    let value = raw.trim()
+    if value=="" || units(raw)>8192 || value.contains("\\") { return "" }
+    for c in value.chars() { if c<' ' || c=='\x7f' { return "" } }
+    let url = value.clone()
+    let authority = std.text.lower(value.split("/")[0].split("?")[0].split("#")[0])
+    if !authority.ends_with(":") || !std.text.lower(value).starts_with("${authority}//") {
+        let parts = authority.split(":")
+        let local = authority=="localhost" || authority.starts_with("localhost.") ||
+            authority.starts_with("localhost:") || authority.starts_with("127.") ||
+            authority.starts_with("[::1]") || authority.starts_with("0.0.0.0")
+        let port = parts.len()>1 && (std.text.parse_u64(parts[parts.len()-1]) ?? 0u64)>0
+        url = if local || port { "http://$value" } else { "https://$value" }
+    }
+    let .Ok(origin) = try http.parse_url(endpoint) else { return "" }
+    let .Ok(parsed) = try http.parse_url(url) else { return "" }
+    if parsed.port==origin.port || parsed.host.contains("%") { return "" }
+    let result = http.url_text(parsed)
+    if (try value.find("#")) is .Ok(pos) { result.push(value[pos..value.len()]) }
+    result
+}
+
+priv fn window_work(host: Tx, tx: Tx, env: str, id: str, coordinator: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let project = first(host,r#"SELECT w.project_id FROM work w
+        LEFT JOIN settings e ON e.key='work-environment:'||w.id
+        LEFT JOIN settings a ON a.key='work-worker-environment:'||w.id
+        LEFT JOIN settings k ON k.key='work-kind:'||w.id
+        WHERE coalesce(a.value->>'$',e.value->>'$')=?1 AND coalesce(k.value->>'$','') NOT IN ('provider-control','request-control')
+          AND ((?2!='' AND w.id=?2) OR (?3!='' AND w.coordinator_id=?3))
+        ORDER BY w.updated_at DESC LIMIT 1"#,[env.clone(),id.clone(),coordinator.clone()],"")?
+    project==WORKSPACE || main_project_root(host,tx,project)?!=""
+}
+
+priv fn window_worker_project(host: Tx, tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    if !valid_id(thread) || thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
+       thread.starts_with("tot-voice-call:") || thread.starts_with("tot-project-bot:") ||
+       scalar(host,"SELECT id FROM coordinators WHERE thread_id=?",thread,"")? != "" { return "" }
+    scalar(tx,r#"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?
+        AND deleted_at IS NULL AND coalesce(payload_json->>'historyOrigin','native')='native'"#,thread,"")?
+}
+
+priv fn window_worker(host: Tx, tx: Tx, env: str, thread: str) -> str needs { SQLite } fails { DbError } {
+    let owned = first(host,r#"SELECT 1 FROM work w JOIN settings s ON s.key='workers:'||w.id,json_each(s.value) j
+        WHERE j.value->>'environmentId'=? AND j.value->>'threadId'=? LIMIT 1"#,[env.clone(),thread.clone()],"0")?
+    first(tx,r#"SELECT json_object('kind','worker','threadId',t.thread_id,'agent',json_object(
+        'threadId',t.thread_id,'environmentId',?1,'title',substr(t.title,1,160),'projectId',t.project_id,
+        'projectTitle',p.title,'status',coalesce(r.status,'idle'),'runId',r.run_id,
+        'providerInstanceId',t.provider_instance_id,'model',t.payload_json->>'$.modelSelection.model',
+        'driverKind',(SELECT value->>'driverKind' FROM json_each(?4,'$.providers')
+            WHERE value->>'providerInstanceId'=t.provider_instance_id LIMIT 1),
+        'updatedAt',t.updated_at,'startedAt',r.payload_json->>'startedAt','requestedAt',r.requested_at,
+        'parentThreadId',t.payload_json->>'$.lineage.parentThreadId',
+        'ownedByTot',json(CASE WHEN ?3='1' OR EXISTS(SELECT 1 FROM tot_delegations d
+          WHERE d.thread_id=t.thread_id AND d.environment_id=?1 AND d.binding->>'threadId'=d.thread_id
+            AND d.binding->>'projectId'=t.project_id AND d.binding->>'environmentId'=?1
+            AND d.binding->>'runId'=d.run_id) THEN 'true' ELSE 'false' END)))
+        FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+        LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs
+          WHERE thread_id=t.thread_id ORDER BY CASE WHEN status IN ('preparing','starting','running','waiting') THEN 0
+            WHEN status='queued' AND coalesce(payload_json->>'queueHeld',0)=0 THEN 1
+            WHEN status!='queued' AND payload_json->>'promotedToRunId' IS NULL THEN 2 ELSE 3 END,
+            completed_at DESC,ordinal DESC LIMIT 1)
+        WHERE t.thread_id=?2"#,[env.clone(),thread.clone(),owned,setting(host,"discovery","{}")?],"")?
+}
+
+priv fn window_file(root: str, path: str) -> bool needs { std.sys.Fs } fails { DbError } {
+    if !valid_id(path) || path.contains("\\") || root=="/" || !is_folder(root) { return false }
+    if regex.is_match(activity_filter()?,path) || regex.is_match(file_filter()?,path) { return false }
+    for c in path.chars() { if c<' ' || c=='\x7f' { return false } }
+    for part in path.split("/") {
+        if part=="" || part=="." || part==".." || part==".git" {
+            return false
+        }
+    }
+    let full = "$root/$path"
+    if (std.sys.Fs.resolve(full) ?? "")!=full { return false }
+    let .Ok(entry) = try std.sys.Fs.lstat(full) else { return false }
+    entry.kind==.File
+}
+
+fn window_target(host: Tx, tx: Tx, input: str, endpoint: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let .Ok(arg) = try std.json.decode<std.json.Value>(input) else { return "" }
+    let kind = attr(arg,"kind")
+    let conversation = r#"{"kind":"conversation"}"#
+    if kind=="conversation" { return conversation }
+    let env = connected_environment(host)?
+    if env=="" || first(tx,"SELECT id FROM tot_environment",[],"")?!=env ||
+       attr(stored_json(host,"chat-t3-runtime")?,"environmentId")!=env ||
+       ((try arg.get("environmentId")) is .Ok(_) && attr(arg,"environmentId")!=env) { return "" }
+    if kind=="assignment" || kind=="coordinator" {
+        let id = attr(arg,"workId")
+        if !valid_id(id) || !window_work(host,tx,env,id,"")? { return "" }
+        return first(tx,"SELECT json_object('kind',?,'workId',?)",[kind,id],"")?
+    }
+    let project = attr(arg,"projectId")
+    if kind=="worker" {
+        let thread = attr(arg,"threadId")
+        if !valid_id(thread) { return "" }
+        if thread.starts_with("tot-chat:") {
+            let owner = chat_owner(host,tx)?
+            if owner!="" && attr(std.json.decode<std.json.Value>(owner)?,"threadId")==thread { return conversation }
+        }
+        let coordinator = scalar(host,"SELECT id FROM coordinators WHERE thread_id=?",thread,"")?
+        if coordinator!="" && window_work(host,tx,env,"",coordinator)? { return conversation }
+        let actual = window_worker_project(host,tx,thread)?
+        if ((try arg.get("projectId")) is .Ok(_) && actual!=project) || main_project_root(host,tx,actual)?=="" { return "" }
+        return window_worker(host,tx,env,thread)?
+    }
+    let root = main_project_root(host,tx,project)?
+    if root=="" { return "" }
+    if kind=="preview" {
+        let url = window_preview(attr(arg,"url"),endpoint)
+        if url=="" { return "" }
+        return first(tx,"SELECT json_object('kind','preview','projectId',?,'url',?)",[project,url],"")?
+    }
+    let ws = arg.get("workspace") ?? std.json.Value.Null
+    let workspace = r#"{"kind":"checkout"}"#
+    if (try ws.get("environmentId")) is .Ok(_) && attr(ws,"environmentId")!=env { return "" }
+    if attr(ws,"kind")=="thread" {
+        let thread = attr(ws,"threadId")
+        root = window_thread_root(host,tx,env,project,thread,root)?
+        if root=="" { return "" }
+        workspace = scalar(tx,"SELECT json_object('kind','thread','threadId',?)",thread,"")?
+    } else if !ws.is_null() && attr(ws,"kind")!="checkout" { return "" }
+    let target = first(tx,"SELECT json_object('kind',?,'projectId',?,'workspace',json(?))",[kind.clone(),project,workspace],"")?
+    if kind=="changelog" { return target }
+    if kind=="project" {
+        let view = attr(arg,"view")
+        let scope = if (arg.get("scope") ?? std.json.Value.Null).is_null() { "working-tree" } else { attr(arg,"scope") }
+        if (view!="files" && view!="changes") || (scope!="branch" && scope!="working-tree") { return "" }
+        return first(tx,"SELECT json_set(?,'$.view',?,'$.scope',?)",[target,view,scope],"")?
+    }
+    let path = attr(arg,"path")
+    if kind!="file" || !window_file(root,path)? { return "" }
+    first(tx,"SELECT json_set(?,'$.path',?)",[target,path],"")?
+}
+
+fn window_thread_root(host: Tx, tx: Tx, env: str, project: str, thread: str, root: str) -> str
+    needs { SQLite } fails { DbError } {
+    if thread=="" || window_worker_project(host,tx,thread)?!=project { return "" }
+    let worktree = scalar(tx,"SELECT coalesce(payload_json->>'worktreePath','') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    if worktree!="" {
+        let .Some(repo) = checkout_identity(root,thread) else { return "" }
+        if repo.path!=worktree || first(tx,r#"SELECT 1 FROM tot_worker_checkouts k JOIN tot_delegations d
+            USING(parent_run,request_id,identity_hash,thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE k.verified=1 AND k.workspace_root=? AND d.environment_id=? AND d.binding->>'projectId'=?
+              AND d.binding->>'environmentId'=d.environment_id AND d.binding->>'threadId'=k.thread_id
+              AND d.binding->>'runId'=d.run_id AND k.thread_id=? AND t.payload_json->>'branch'=?"#,[root.clone(),env.clone(),project.clone(),thread.clone(),repo.branch],"")?!="1" { return "" }
+        return worktree
+    }
+    root.clone()
+}

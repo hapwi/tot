@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -33,10 +34,26 @@ struct Spec {
     restart: String,
     restart_sec: f64,
 }
+impl Spec {
+    fn native_host(&self, unit: &str) -> bool {
+        unit == "tot-local.service"
+            && self.args.len() == 1
+            && Path::new(&self.args[0]) == Path::new(&self.cwd).join("bin/tot-host")
+            && self
+                .environment
+                .get("TOT_HOST_RELEASE")
+                .is_some_and(|v| v == "1")
+    }
+}
+
 fn spec(directory: &Path, unit: &str) -> Result<Spec, String> {
     let text = fs::read_to_string(directory.join(format!("{unit}.json")))
         .map_err(|_| format!("The Tot service {unit} is not installed."))?;
-    let spec: Spec = serde_json::from_str(&text).map_err(|_| "The Tot service spec is invalid.")?;
+    parse_spec(&text)
+}
+
+fn parse_spec(text: &str) -> Result<Spec, String> {
+    let spec: Spec = serde_json::from_str(text).map_err(|_| "The Tot service spec is invalid.")?;
     if spec.args.first().is_none_or(|arg| !arg.starts_with('/'))
         || !spec.cwd.starts_with('/')
         || !(spec.restart == "on-failure" || spec.restart == "no")
@@ -124,11 +141,16 @@ impl std::fmt::Display for ListenError {
     }
 }
 
+enum Lease {
+    Pipe { _writer: ChildStdin },
+    Native(UnixStream),
+}
+
 struct Entry {
     pid: u32,
     stopping: Option<Instant>,
     started: Instant,
-    _lease: ChildStdin,
+    lease: Option<Lease>,
 }
 #[derive(Default)]
 struct State {
@@ -223,9 +245,70 @@ impl Supervisor {
         })
     }
 
+    // Launch the prepared command without publishing a startable unit
+    // until its process proves the instance and both environment IDs.
+    pub fn start_native_setup(&self, text: &str) -> Result<u64, String> {
+        let unit = "tot-local.service";
+        let spec = parse_spec(text)?;
+        let generation = {
+            let mut state = self.inner.state.lock().unwrap();
+            if !spec.native_host(unit) || state.closed || !state.running.is_empty() {
+                return Err("The supervisor is unavailable for fresh host setup.".into());
+            }
+            next_generation(&mut state, unit)
+        };
+        launch(&self.inner, unit, spec, generation)?;
+        Ok(generation)
+    }
+
+    pub fn stop_native_setup(&self, generation: u64) {
+        stop_generation(&self.inner, "tot-local.service", Some(generation));
+    }
+
     #[cfg(test)]
     pub fn start(&self, unit: &str) -> Result<(), String> {
         start(&self.inner, unit)
+    }
+
+    // Owner-only operation. Never accept shutdown authorization through
+    // the shared supervisor request socket or the loopback HTTP listener.
+    pub fn prepare_native_quit(&self, instance: &str) -> Option<Result<(), String>> {
+        let mut state = self.inner.state.lock().unwrap();
+        let unit = "tot-local.service";
+        let Some(entry) = state.running.get_mut(unit) else {
+            return spec(&self.inner.directory, unit)
+                .is_ok_and(|spec| spec.native_host(unit))
+                .then(|| Err("The native Tot host is unavailable. Try again when it is ready.".into()));
+        };
+        let Some(Lease::Native(socket)) = &mut entry.lease else {
+            return None;
+        };
+        let mut check = || -> std::io::Result<bool> {
+            if instance.is_empty() || instance.len() > 100 || instance.contains(['\r', '\n']) {
+                return Ok(false);
+            }
+            socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+            socket.set_write_timeout(Some(Duration::from_secs(1)))?;
+            writeln!(socket, "quit {instance}")?;
+            let mut reply = [0u8; 1];
+            socket.read_exact(&mut reply)?;
+            if reply != *b"Y" {
+                return Ok(false);
+            }
+            socket.write_all(b"C")?;
+            socket.read_exact(&mut reply)?;
+            Ok(reply == *b"D")
+        };
+        Some(match check() {
+            Ok(true) => {
+                // Keep a pending start from replacing the host before the
+                // session owner releases the supervisor.
+                state.closed = true;
+                Ok(())
+            }
+            Ok(false) => Err("Tot couldn’t confirm the selected host is idle. Finish active work and try again.".into()),
+            Err(_) => Err("Tot couldn’t verify native host shutdown.".into()),
+        })
     }
 
     /// Stops the listed units in order, then any others, and releases the socket.
@@ -339,7 +422,16 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
     }
     let log = open_log(&inner.directory, unit)?;
     let errors = log.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    let lease = if spec.native_host(unit) {
+        let (parent, child) = UnixStream::pair().map_err(|e| e.to_string())?;
+        command.stdin(Stdio::from(OwnedFd::from(child)));
+        Some(Lease::Native(parent))
+    } else {
+        command.stdin(Stdio::piped());
+        None
+    };
+    command
         .arg("-c")
         .arg("umask 077; exec \"$0\" \"$@\"")
         .args(&spec.args)
@@ -348,9 +440,12 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
         .envs(&spec.environment)
         .env("TOT_APP_SERVICE_LEASE", "1")
         .process_group(0)
-        .stdin(Stdio::piped())
         .stdout(log)
-        .stderr(errors)
+        .stderr(errors);
+    if lease.is_some() {
+        command.env("TOT_NATIVE_QUIT", "1");
+    }
+    let mut child = command
         .spawn()
         .map_err(|_| format!("Could not start the Tot service {unit}."))?;
     let pid = child.id();
@@ -367,7 +462,7 @@ fn launch(inner: &Arc<Inner>, unit: &str, spec: Spec, generation: u64) -> Result
             pid,
             stopping: None,
             started: Instant::now(),
-            _lease: child.stdin.take().expect("piped service stdin"),
+            lease: lease.or_else(|| child.stdin.take().map(|_writer| Lease::Pipe { _writer })),
         },
     );
     drop(state);
@@ -424,7 +519,14 @@ fn signal(pid: u32, name: &str) {
 }
 
 fn stop(inner: &Arc<Inner>, unit: &str) {
+    stop_generation(inner, unit, None);
+}
+
+fn stop_generation(inner: &Arc<Inner>, unit: &str, expected: Option<u64>) {
     let mut state = inner.state.lock().unwrap();
+    if expected.is_some() && state.generations.get(unit).copied() != expected {
+        return;
+    }
     next_generation(&mut state, unit);
     state.attempts.remove(unit);
     let Some(entry) = state.running.get_mut(unit) else {
@@ -435,7 +537,13 @@ fn stop(inner: &Arc<Inner>, unit: &str) {
     let first = entry.stopping.is_none();
     let deadline = *entry.stopping.get_or_insert(now + GRACE);
     if first {
-        signal(pid, "TERM");
+        // Blood drains its reactor on EOF. Keep the existing deadline and
+        // process-group fallback if a child cannot finish shutdown.
+        if matches!(entry.lease, Some(Lease::Native(_))) {
+            drop(entry.lease.take());
+        } else {
+            signal(pid, "TERM");
+        }
     }
     let limit = deadline + Duration::from_secs(5);
     while state
@@ -486,6 +594,12 @@ fn stop_stale(directory: &Path, unit: &str, spec: &Spec) {
     else {
         return;
     };
+    // An orphaned native host loses its stdin lease automatically. Its
+    // executable path alone cannot distinguish separate data directories.
+    // Let the native state lock arbitrate ownership, never signal by path.
+    if spec.native_host(unit) {
+        return;
+    }
     // A launcher may exec into another program, so match the arguments it passes on.
     let identity = if spec.args.len() > 1 {
         &spec.args[1..]
@@ -529,6 +643,101 @@ mod tests {
             "restartSec": 0.05,
         });
         fs::write(dir.join(format!("{unit}.json")), spec.to_string()).unwrap();
+    }
+
+    fn native_spec(dir: &Path, bundle: &Path, port: u16) {
+        let spec = json!({
+            "args": [bundle.join("bin/tot-host")],
+            "cwd": bundle,
+            "environment": {
+                "HOME": dir, "PATH": "/usr/bin:/bin", "TOT_HOST_RELEASE": "1",
+                "TOT_PORT": port.to_string(), "TOT_DATA_DIR": dir.join("state"),
+                "TOT_BLOOD_CODEX": "/bin/sh",
+            },
+            "restart": "no",
+            "restartSec": 2,
+        });
+        fs::write(dir.join("tot-local.service.json"), spec.to_string()).unwrap();
+    }
+
+    #[test]
+    fn native_host_stops_by_eof() {
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        let binary = dir.join("bin/tot-host");
+        fs::create_dir(dir.join("bin")).unwrap();
+        fs::write(&binary, "#!/bin/sh\ntrap 'exit 1' TERM\necho ready > ready\nread -r line || echo drained > stopped\n").unwrap();
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o700)).unwrap();
+        native_spec(&dir, &dir, 12345);
+        supervisor.start("tot-local.service").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.join("ready").exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        supervisor.close(&["tot-local.service"]);
+        assert_eq!(
+            fs::read_to_string(dir.join("stopped")).unwrap(),
+            "drained\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires TOT_TEST_BLOOD_BUNDLE pointing to a staged release"]
+    fn native_host_reopens_under_rune() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+
+        let bundle = PathBuf::from(std::env::var_os("TOT_TEST_BLOOD_BUNDLE").unwrap());
+        let release: Value =
+            serde_json::from_slice(&fs::read(bundle.join("tot-host-release.json")).unwrap())
+                .unwrap();
+        let dir = directory();
+        let supervisor = Supervisor::listen(dir.clone()).unwrap();
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        native_spec(&dir, &bundle, addr.port());
+        let unit = "tot-local.service";
+        let mut previous = None;
+        for _ in 0..2 {
+            request(&dir, "start", unit).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                if let Ok(stream) = TcpStream::connect(addr) {
+                    break stream;
+                }
+                assert!(Instant::now() < deadline, "Blood host did not start");
+                thread::sleep(Duration::from_millis(20));
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(stream, "GET /api/machines?identity=1 HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 "));
+            let (_, body) = response.split_once("\r\n\r\n").unwrap();
+            let identity: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(identity["host"]["sourceCommit"], release["sourceCommit"]);
+            assert!(
+                identity["instanceId"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+            assert!(supervisor.prepare_native_quit("wrong-instance").unwrap().is_err());
+            if let Some(saved) = previous {
+                assert_eq!(identity, saved);
+                supervisor.prepare_native_quit(identity["instanceId"].as_str().unwrap()).unwrap().unwrap();
+            } else {
+                request(&dir, "stop", unit).unwrap();
+                assert!(!dir.join("tot-local.service.pid").exists());
+            }
+            previous = Some(identity);
+        }
+        supervisor.close(&[unit]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

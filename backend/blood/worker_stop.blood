@@ -1,0 +1,106 @@
+namespace tot
+
+// GET observes the original intent. Only POST can request a provider action.
+fn worker_stop(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let request = req.method() == .Post
+    let thread = query_arg(req,"threadId","")
+    let run = query_arg(req,"runId","")
+    let env = connected_environment(host)?
+    let selected = query_arg(req,"environmentId",env)
+    let mode = "pause"
+    if request {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let input = doc.root()
+        thread = field(input,"threadId")
+        run = field(input,"runId")
+        selected = if input.get("environmentId").is_some() { field(input,"environmentId") } else { env.clone() }
+        if input.get("stopMode").is_some() { mode = field(input,"stopMode") }
+    }
+    if !valid_id(thread) || !valid_id(run) || (mode != "pause" && mode != "stop") {
+        return denied(400,"Choose a verified worker thread, run and stop mode.")
+    }
+    if env == "" || env != selected || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       attr(stored_json(host,"discovery")?,"environmentId") != env ||
+       thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
+       thread.starts_with("tot-project-bot:") || thread.starts_with("tot-voice-call:") ||
+       scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
+        return denied(403,"Choose a project agent on this host.")
+    }
+    let target = first(host,"SELECT json_array(?,?,?)",[env.clone(),thread.clone(),run.clone()],"")?
+    let key = "run-stop:$target"
+    if stop_snapshot(host,execution,env,thread,run,key,mode,request)? is .Some(response) { return response }
+    // Let the pipe owner commit an immediate stop. Never wait while holding
+    // the execution writer, and never enqueue an interrupt from observation.
+    let deadline = std.sys.Clock.now() + 1_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let status = first(Tx { db: execution },"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=?",
+            [thread.clone(),run.clone()],"")?
+        if status != "running" { break }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    stop_snapshot(host,execution,env,thread,run,key,mode,false)? ?? http.Response.status(503)
+}
+
+priv fn stop_snapshot(host: Tx, execution: u64, env: str, thread: str, run: str, key: str, mode: str, request: bool)
+    -> Option<http.Response> needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let saved = setting(host,key,"null")?
+    if !request && saved == "null" { return .Some(denied(409,"No stop request is recorded for this run.")) }
+    transaction(execution,request,|mut tx: Tx| -> Option<http.Response> {
+        let raw = first(tx,r#"SELECT json_object('threadId',t.thread_id,'runId',r.run_id,'projectId',t.project_id,
+            'title',t.title,'projectTitle',p.title,'providerInstanceId',r.provider_instance_id,'model',r.payload_json->>'$.modelSelection.model',
+            'status',r.status,'startedAt',r.payload_json->>'startedAt','completedAt',r.completed_at,'environmentId',?3)
+            FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+            JOIN orchestration_v2_projection_runs r USING(thread_id)
+            WHERE t.thread_id=?1 AND r.run_id=?2 AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+              AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+              AND EXISTS(SELECT 1 FROM tot_environment WHERE id=?3)
+              AND r.run_id IN (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?1 ORDER BY ordinal DESC LIMIT 50)"#,
+            [thread.clone(),run.clone(),env.clone()],"")?
+        if raw == "" { return .Some(denied(409,"The selected run could not be verified.")) }
+        let row = std.json.decode<std.json.Value>(raw)?
+        let project = attr(row,"projectId")
+        if project == WORKSPACE || !authorized(host,project)? { return .Some(denied(403,"Choose a registered project agent.")) }
+        let status = attr(row,"status")
+        let terminal = status == "completed" || status == "interrupted" || status == "cancelled" || status == "failed" || status == "rolled_back"
+        let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+        let stop = stored_json(host,"stopped-run:$run")?
+        if !stop.is_null() && (attr(stop,"threadId") != thread || attr(stop,"retiredEnvironmentId") != "") {
+            return .Some(denied(409,"The original stop belongs to another worker."))
+        }
+        if request && !terminal {
+            if !request_interrupt(tx,thread,run,now)? { return .Some(denied(409,"No matching active local provider turn.")) }
+            let intent = first(host,"SELECT json_object('requestedAt',?,'threadId',?,'stopMode',?)",
+                [now.clone(),thread.clone(),mode.clone()],"")?
+            save_setting(host,"stopped-run:$run",intent)?
+            let state = scalar(host,"SELECT json_object('requestedAt',?,'sent',json('true'))",now,"")?
+            save_setting(host,key,state)?
+            return .None
+        }
+        let outcome = if terminal { "confirmed" } else { "pending" }
+        let response = first(host,"SELECT json_object('threadId',?,'runId',?,'status',?,'runStatus',?)",
+            [thread.clone(),run.clone(),outcome,status.clone()],"")?
+        if terminal {
+            save_setting(host,key,first(host,"SELECT json_patch(coalesce(nullif(?,'null'),'{}'),?)",[saved.clone(),response.clone()],"")?)?
+            if status == "interrupted" || status == "cancelled" {
+                let disposition = if request { mode.clone() } else { attr(stop,"stopMode") }
+                if request && mode == "stop" && attr(stop,"stopMode") == "pause" {
+                    save_setting(host,"stopped-run:$run",scalar(host,"SELECT json_set(?,'$.stopMode','stop')",std.json.encode(stop),"")?)?
+                }
+                remember_stopped(host,raw,disposition)?
+            }
+        }
+        .Some(http.Response.json(200,std.json.decode<std.json.Value>(response)?))
+    })?
+}
+
+fn remember_stopped(host: Tx, raw: str, disposition: str) needs { SQLite } fails { DbError } {
+    let list = first(host,r#"WITH saved AS (
+        SELECT key,value FROM json_each(?1) WHERE value->>'runId' IS NOT ?2->>'runId'
+          OR value->>'threadId' IS NOT ?2->>'threadId' OR value->>'environmentId' IS NOT ?2->>'environmentId'
+        ORDER BY key DESC LIMIT 49
+    ) SELECT json_insert((SELECT json_group_array(json(value)) FROM (SELECT value FROM saved ORDER BY key)),
+        '$[#]',json_set(?2,'$.resumable',json('true'),'$.stoppedByUser',json('true'),'$.stopMode',?3))"#,
+        [setting(host,"paused-agents","[]")?,raw.clone(),disposition.clone()],"")?
+    save_setting(host,"paused-agents",list)?
+}

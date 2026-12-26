@@ -1,0 +1,248 @@
+namespace tot
+
+struct AdapterTarget { driver: str, instance: str, shared_session: bool }
+
+// Ordinary immediate turns on a new, imported or idle thread. Provider
+// selection and authorization happen before the caller supplies the adapter.
+fn start_turn(db: u64, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut tx: Tx| -> Receipt { start_turn_tx(tx,cmd,adapter,now)? })?
+}
+
+fn start_turn_tx(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if (try cmd.get("notification")).is_ok() || (try cmd.get("delegatedCompletion")).is_ok() {
+        fail DbError { code: 20 }
+    }
+    start_native_turn(tx,cmd,adapter,now)?
+}
+
+// Internal result deliveries enter here after the owning thread is idle.
+fn start_native_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, now: str) -> Receipt
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(cmd,"threadId")
+    let key = attr(cmd,"commandId")
+    let message = attr(cmd,"messageId")
+    let mode = cmd.get("dispatchMode") ?? std.json.Value.Null
+    if attr(cmd,"type") != "message.dispatch" || attr(mode,"type") != "start_immediately" ||
+       thread == "" || key == "" || message == "" || !provider_slug(adapter.driver) || !provider_slug(adapter.instance) {
+        fail DbError { code: 20 }
+    }
+    // Bind the entire wake to its reserved delivery even on receipt replay.
+    if (try cmd.get("delegatedCompletion")) is .Ok(completion) {
+        if !(completion is .Object { .. }) || !thread.starts_with("tot-project-bot:") ||
+           !provider_driver_supported(adapter.driver) || !provider_slug(adapter.instance) || attr(cmd,"createdBy")!="agent" ||
+           attr(cmd,"creationSource")!="server" || (try cmd.get("notification")).is_ok() ||
+           !review_wake_command(tx,cmd)? { fail DbError { code: 20 } }
+    }
+    if read_receipt(tx,key)? is .Some(old) {
+        if old.kind != "thread" || old.target != thread || old.command_type != "message.dispatch" { fail DbError { code: 19 } }
+        return old
+    }
+    let cwd = first(tx,r#"SELECT coalesce(t.payload_json->>'worktreePath',p.workspace_root)
+        FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+        WHERE t.thread_id=?1 AND t.provider_instance_id=?2 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND p.deleted_at IS NULL AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=?1
+              AND (r.status IN ('preparing','starting','running','waiting') OR (r.status='queued' AND NOT EXISTS (
+                SELECT 1 FROM tot_chat_delivery d JOIN tot_codex_queue q USING(thread_id,run_id,message_id)
+                WHERE d.thread_id=?1 AND d.run_id=r.run_id AND d.message_id=r.payload_json->>'userMessageId'
+                  AND ?1 GLOB 'tot-chat:*' AND ?4='tot-chat:'||?3 AND r.payload_json->>'queueHeld'=1
+                  AND r.provider_thread_id=t.active_provider_thread_id AND q.runtime_mode=t.runtime_mode
+                  AND q.interaction_mode=t.interaction_mode))))
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?3)"#,
+        [thread.clone(),adapter.instance.clone(),message.clone(),key.clone()],"")?
+    if cwd == "" { fail DbError { code: 19 } }
+    let snapshot = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
+    if (try cmd.get("modelSelection")) is .Ok(selection) {
+        let model = snapshot.get("modelSelection") ?? std.json.Value.Null
+        if std.json.encode(selection) != std.json.encode(model) &&
+            (!thread.starts_with("tot-project-bot:") || key != "act-as:$message" ||
+            first(tx,"SELECT selection_json FROM tot_project_models WHERE thread_id=? AND message_id=?",
+                [thread.clone(),message.clone()],"")? != std.json.encode(selection)) { fail DbError { code: 20 } }
+    }
+    for unsupported in ["sourcePlanRef","restartContinuationOfRunId","usageLimitContinuationOfRunId",
+        "manualContinuationOfRunId","expectedIdleRun","resumeQueuedRunIds"] {
+        if (try cmd.get(unsupported)).is_ok() { fail DbError { code: 20 } }
+    }
+    let active = attr(snapshot,"activeProviderThreadId")
+    let handoff: Option<HandoffPrep> = .None
+    let binding = if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? LIMIT 1",thread,"")? == "" {
+        bind_first_turn(tx,cmd,adapter,active,now)?
+    } else {
+        if !provider_driver_supported(adapter.driver) { fail DbError { code: 19 } }
+        let active_inst = if active != "" {
+            first(tx,"SELECT coalesce(provider_instance_id,'') FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=? AND thread_id=?",[active.clone(),thread.clone()],"")?
+        } else { "" }
+        let active_native = if active != "" {
+            first(tx,"SELECT coalesce(payload_json->>'$.nativeThreadRef.nativeId','') FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=? AND thread_id=?",[active.clone(),thread.clone()],"")?
+        } else { "" }
+        let uncertain_handoff = active != "" && active_native != "" && first(tx,
+            r#"SELECT 1 FROM orchestration_v2_projection_context_handoffs
+               WHERE thread_id=?1 AND to_provider_thread_id=?2
+                 AND payload_json->>'$.delivery.nativeThreadId'=?3
+                 AND payload_json->>'$.delivery.status'='pending' LIMIT 1"#,
+            [thread.clone(),active.clone(),active_native.clone()],"")? == "1"
+        let is_handoff = (thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:")) &&
+            (active == "" || active_inst != adapter.instance || active_native == "" || uncertain_handoff)
+        if is_handoff {
+            let prior_status = scalar(tx,r#"SELECT status FROM orchestration_v2_projection_runs
+                WHERE thread_id=?1 AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
+                ORDER BY ordinal DESC LIMIT 1"#,thread,"")?
+            if prior_status != "completed" && prior_status != "failed" && prior_status != "interrupted" {
+                fail DbError { code: 19 }
+            }
+            if prior_status == "interrupted" && first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs
+                WHERE thread_id=?1 AND status='interrupted' AND payload_json->>'checkpointId' IS NOT NULL
+                ORDER BY ordinal DESC LIMIT 1"#, [thread.clone()], "")? != "1" {
+                fail DbError { code: 19 }
+            }
+            let next_ord_str = scalar(tx,"SELECT coalesce(max(ordinal),0)+1 FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"1")?
+            let next_ord = std.text.parse_i64(next_ord_str) ?? 1i64
+            let next_run = "run:thread:${provider_component(thread)}:ordinal:$next_ord"
+            let prep = prepare_provider_handoff(tx,thread,next_run,next_ord,adapter,cwd,now)?
+            let _ = emit_thread(tx,cmd,"provider-thread.updated",prep.provider_thread_json,adapter.instance,adapter.driver,now)?
+            if prep.handoff_id != "" {
+                let _ = emit_thread(tx,cmd,"context-transfer.created",prep.transfer_json,adapter.instance,"",now)?
+                let _ = emit_thread(tx,cmd,"context-handoff.updated",prep.handoff_json,adapter.instance,"",now)?
+            }
+            let bound = prep.binding.clone()
+            handoff = .Some(prep)
+            bound
+        } else {
+            let prior = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status!='queued' AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL) ORDER BY completed_at DESC,ordinal DESC LIMIT 1",thread,"")?
+            // Only an explicit new chat message may follow a stopped chat turn.
+            // Worker resume and queued promotion have separate authorization paths.
+            let status = "completed"
+            if thread.starts_with("tot-chat:") && key == "tot-chat:$message" {
+                if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
+                    WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
+                      AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                    status = "interrupted"
+                }
+            } else if thread.starts_with("tot-project-bot:") && key == "act-as:$message" {
+                if first(tx,r#"SELECT 1 FROM orchestration_v2_projection_runs r
+                    JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id)
+                    WHERE r.thread_id=? AND r.run_id=? AND r.status='interrupted'
+                      AND i.type='run_interrupt_request' AND i.node_id=r.payload_json->>'rootNodeId'
+                      AND r.payload_json->>'checkpointId' IS NOT NULL"#,[thread.clone(),prior.clone()],"")? == "1" {
+                    status = "interrupted"
+                }
+            }
+            let next = continuation_binding(tx,thread,prior,active,adapter.instance,cwd,now,status,"")?
+            if next == "" { fail DbError { code: 19 } }
+            let _ = emit_thread(tx,cmd,"provider-thread.updated",next,adapter.instance,adapter.driver,now)?
+            active.clone()
+        }
+    }
+    let scope = "checkpoint-scope:thread:${provider_component(thread)}:name:root"
+    let sequence = append_message_with_handoff(tx,cmd,adapter.instance,binding,false,scope,cwd,now,handoff)?
+    if provider_driver_supported(adapter.driver) {
+        register_codex_start(tx,key,thread)?
+    }
+    let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "message.dispatch",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    receipt
+}
+
+fn register_codex_start(tx: Tx, key: str, thread: str) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_codex_starts(effect_id,thread_id,run_id,attempt_id)
+        SELECT e.effect_id,r.thread_id,r.run_id,r.payload_json->>'activeAttemptId'
+        FROM orchestration_v2_effect_outbox e JOIN orchestration_v2_projection_runs r
+        ON r.run_id=e.payload_json->>'runId' AND r.thread_id=e.thread_id
+        WHERE e.command_id=? AND e.thread_id=? AND e.effect_type='provider-turn.start'"#,[key.clone(),thread.clone()])?
+}
+
+// Continuations require a settled predecessor on the same workspace and
+// native binding. A stale provider reference must never start a new session.
+fn continuation_binding(tx: Tx, thread: str, prior: str, active: str, instance: str, cwd: str, now: str, status: str, queued: str) -> str
+    needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_set(p.payload_json,'$.lastRunOrdinal',
+          (SELECT CASE WHEN ?8='' THEN max(ordinal)+1 ELSE max(ordinal) FILTER (WHERE run_id=?8 AND status='queued') END
+           FROM orchestration_v2_projection_runs WHERE thread_id=?1),'$.updatedAt',?6)
+        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_provider_threads p
+          ON p.thread_id=t.thread_id AND p.provider_thread_id=t.active_provider_thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.provider_thread_id=p.provider_thread_id
+        JOIN orchestration_v2_projection_run_attempts a ON a.thread_id=t.thread_id AND a.run_id=r.run_id
+          AND a.attempt_id=r.payload_json->>'activeAttemptId' AND a.provider_thread_id=p.provider_thread_id
+          AND a.status=?7 AND a.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.run_id=r.run_id AND s.thread_id=t.thread_id
+        JOIN orchestration_v2_projection_checkpoints c ON c.checkpoint_id=r.payload_json->>'checkpointId'
+          AND c.scope_id=s.scope_id AND c.thread_id=t.thread_id AND c.run_id=r.run_id
+        WHERE t.thread_id=?1 AND r.run_id=?2 AND r.status=?7 AND p.provider_thread_id=?3
+          AND p.provider_instance_id=?4 AND r.provider_instance_id=?4 AND t.provider_instance_id=?4
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.payload_json->>'cwd'=?5
+          AND p.driver IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity') AND p.owner_node_id IS NULL AND p.status='idle' AND p.last_run_ordinal=r.ordinal
+          AND p.payload_json->>'$.nativeThreadRef.driver'=p.driver AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
+          AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0 AND p.provider_session_id IS NOT NULL
+          AND r.payload_json->'modelSelection'=coalesce((SELECT x.selection_json FROM tot_project_models x
+            WHERE x.thread_id=t.thread_id AND x.message_id=r.payload_json->>'userMessageId'
+              AND t.thread_id GLOB 'tot-project-bot:*'),
+            (SELECT x.selection_json FROM tot_chat_models x WHERE x.thread_id=t.thread_id
+              AND x.run_id=r.run_id AND t.thread_id GLOB 'tot-chat:*'),t.payload_json->'modelSelection')"#,
+        [thread.clone(),prior.clone(),active.clone(),instance.clone(),cwd.clone(),now.clone(),status.clone(),queued.clone()],"")?
+}
+
+fn bind_first_turn(tx: Tx, cmd: std.json.Value, adapter: AdapterTarget, active: str, now: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(cmd,"threadId")
+    let encoded = provider_component(thread)
+    let suffix = if adapter.shared_session { "shared" } else { "thread:$encoded:${std.Uuid.v4()?.text()}" }
+    let session = "provider-session:provider-instance:${adapter.instance}:$suffix"
+    let data = ""
+    if active == "" {
+        let native = "pending:run:thread:$encoded:ordinal:1"
+        let id = "provider-thread:provider:${adapter.driver}:native-thread:${provider_component(native)}"
+        data = first(tx,r#"SELECT json_object('id',?1,'driver',?2,'providerInstanceId',?3,'providerSessionId',?4,
+            'appThreadId',?5,'ownerNodeId',NULL,'nativeThreadRef',NULL,'nativeConversationHeadRef',NULL,
+            'status','not_loaded','firstRunOrdinal',1,'lastRunOrdinal',1,'handoffIds',json_array(),
+            'forkedFrom',NULL,'createdAt',?6,'updatedAt',?6)"#,
+            [id,adapter.driver.clone(),adapter.instance.clone(),session,thread.clone(),now.clone()],"")?
+    } else {
+        data = first(tx,r#"SELECT json_set(payload_json,'$.providerSessionId',coalesce(provider_session_id,?1),
+            '$.lastRunOrdinal',1,'$.updatedAt',?2) FROM orchestration_v2_projection_provider_threads
+            WHERE provider_thread_id=?3 AND thread_id=?4 AND provider_instance_id=?5 AND driver=?6 AND owner_node_id IS NULL"#,
+            [session,now.clone(),active.clone(),thread.clone(),adapter.instance.clone(),adapter.driver.clone()],"")?
+        if data == "" { fail DbError { code: 19 } }
+    }
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",data,adapter.instance,adapter.driver,now)?
+    attr(std.json.decode<std.json.Value>(data)?,"id")
+}
+
+fn finish_start(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    finish_start_with_handoff(tx,cmd,body,provider,binding,run,now,.None)?
+}
+
+fn finish_start_with_handoff(tx: Tx, cmd: std.json.Value, body: str, provider: str, binding: str, run: str, now: str, handoff: Option<HandoffPrep>) -> i64
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let key = attr(cmd,"commandId")
+    let thread = attr(cmd,"threadId")
+    let item = "turn-item:message:${provider_component(attr(cmd,"messageId"))}"
+    // A manual continuation can overtake queued runs. Reserve the next
+    // transcript block in execution order while retaining cancelled gaps.
+    let position = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        SELECT ?1,?2,max(coalesce(max(i.ordinal)/1000000,0)+1,
+          r.ordinal-(SELECT count(*) FROM orchestration_v2_projection_runs q
+            WHERE q.thread_id=r.thread_id AND q.status='queued' AND q.ordinal<r.ordinal))*1000000+1
+        FROM orchestration_v2_projection_runs r LEFT JOIN orchestration_v2_turn_item_positions i
+          ON i.thread_id=r.thread_id
+        WHERE r.thread_id=?1 AND r.run_id=?3 GROUP BY r.ordinal RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
+    if position == "" { fail DbError { code: 19 } }
+    if handoff is .Some(prep) {
+        if prep.handoff_id != "" {
+            let user_ord = std.text.parse_i64(position) ?? 1000001i64
+            let _ = emit_handoff_turn_item(tx,cmd,prep,run,user_ord,provider,now)?
+        }
+    }
+    let turn = first(tx,r#"SELECT json_set(json_remove(?1,'$.role','$.streaming','$.createdAt'),
+        '$.id',?2,'$.messageId',?1->>'id','$.providerThreadId',?3,'$.providerTurnId',NULL,'$.nativeItemRef',NULL,
+        '$.parentItemId',NULL,'$.ordinal',CAST(?4 AS INTEGER),'$.status','completed','$.title',NULL,
+        '$.startedAt',?5,'$.completedAt',?5,'$.type','user_message','$.inputIntent','turn_start')"#,
+        [body.clone(),item,binding.clone(),position,now.clone()],"")?
+    let sequence = emit_thread(tx,cmd,"turn-item.updated",turn,provider,"",now)?
+    let request = scalar(tx,"SELECT json_object('type','provider-turn.start','runId',?)",run,"")?
+    enqueue_effect(tx,"effect:$key:provider-turn.start:$run",key,thread,request,now,now)?
+    sequence
+}

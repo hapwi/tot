@@ -1,0 +1,112 @@
+namespace tot
+
+fn pending_owner_fixture(tx: Tx) needs { SQLite } fails { DbError } {
+    let selection = r#"{"modelId":"offline","providerId":"codex","runtimeMode":"approval-required"}"#
+    let session = r#"{"backend":"tot-t3","id":"s","epoch":"epoch","environmentId":"env",
+        "threadId":"tot-chat:s","projectId":"tot-chat-project:env","selection":{"modelId":"offline","providerId":"codex","runtimeMode":"approval-required"}}"#
+    save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+    save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+    save_setting(tx,"chat-access-ceiling",std.json.encode("approval-required"))?
+    save_setting(tx,"chat-selection",selection)?
+    save_setting(tx,"chat-session:s",session)?
+    save_setting(tx,"chat-current-session",std.json.encode("s"))?
+    save_setting(tx,"coordinator-backend",std.json.encode("tot-t3"))?
+    save_setting(tx,"chat-handoff",r#"{"epoch":"epoch","phase":"active","to":{"threadId":"tot-chat:s"}}"#)?
+    run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+    run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','s','epoch','tot-chat:s',?,'now')",[selection.clone()])?
+    run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('tot-chat-project:env','Tot','/chat','[]','now','now')",[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('tot-chat:s','tot-chat-project:env',
+        'Tot','codex','approval-required','default','binding','now','now',NULL,NULL,'{"modelSelection":{"model":"offline"}}','codex')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('run','tot-chat:s',1,'codex','codex',
+        'binding','running','now',NULL,'{"rootNodeId":"root","userMessageId":"msg","activeAttemptId":"attempt"}')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('msg','tot-chat:s','run','root','user',
+        0,'now','now','{"createdBy":"user","creationSource":"web","text":"request"}')"#,[])?
+    run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('msg','tot-chat:s','run','hash','')",[])?
+    run_sql(tx,"INSERT INTO tot_codex_starts VALUES('start','tot-chat:s','run','attempt')",[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_run_attempts VALUES('attempt','tot-chat:s','run',1,
+        'root','codex','codex','binding','turn','running','{}')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES('binding','tot-chat:s',NULL,
+        'codex','session','running',1,1,'now','{"nativeThreadRef":{"nativeId":"native"}}','codex','codex')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_turns VALUES('turn','tot-chat:s','binding',
+        'root','attempt',1,'running','now',NULL,'{"nativeTurnRef":{"nativeId":"native-turn"}}')"#,[])?
+}
+
+test "pending question ownership follows a live local turn and exact parent" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        assert pending_visible(tx,tx,"tot-chat:s","run")?
+        for change in [
+            "UPDATE tot_environment SET id='other'",
+            "DELETE FROM tot_chat_delivery",
+            "UPDATE orchestration_v2_projection_runs SET status='completed'",
+            "UPDATE orchestration_v2_projection_provider_turns SET status='interrupted'",
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES('interrupt','tot-chat:s','run','root',NULL,NULL,NULL,1,'run_interrupt_request','completed','now','{}')"
+        ] {
+            run_sql(tx,"SAVEPOINT change",[])?
+            run_sql(tx,change,[])?
+            assert !pending_visible(tx,tx,"tot-chat:s","run")?
+            run_sql(tx,"ROLLBACK TO change",[])?
+            run_sql(tx,"RELEASE change",[])?
+        }
+        let _ = pending_project_fixture(tx)?
+        let binding = r#"{"originId":"source","environmentId":"env","projectId":"p","route":"child","threadId":"worker","runId":"child","messageId":"task","parentThreadId":"tot-project-bot:p","parentRunId":"lead"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child',?)",[binding.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+        save_setting(tx,"acting-for:env:worker:thread",binding)?
+        assert !pending_visible(tx,tx,"worker","child")?
+        save_run_owner(tx,"env","worker","child",binding)?
+        assert pending_visible(tx,tx,"worker","child")?
+        save_setting(tx,"closed-worker:env:worker","true")?
+        assert !pending_visible(tx,tx,"worker","child")?
+        save_setting(tx,"closed-worker:env:worker","false")?
+        run_sql(tx,"DELETE FROM settings WHERE key='project-bot-thread:tot-project-bot:p'",[])?
+        assert !pending_visible(tx,tx,"worker","child")?
+        assert !pending_visible(tx,tx,"tot-project-bot:p","lead")?
+    }
+}
+
+fn pending_project_fixture(tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+    run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+    let bot = bot_id(tx,"env","p")?
+    let identity = scalar(tx,"SELECT json_array('s','epoch','env',null,?,'request',null,json_array(),json_array(),null,'project-chat')",bot,"")?
+    let message = "persona:${digest(scalar(tx,"SELECT json_array(?,'source')",bot,"")?)}"
+    run_sql(tx,"INSERT INTO tot_project_chat VALUES('source',?,'env',?,'p','tot-project-bot:p',?,'lead','now')",
+        [digest(identity),bot.clone(),message.clone()])?
+    run_sql(tx,"INSERT INTO tot_project_grants VALUES('tot-project-bot:p',?,'approval-required','s','epoch')",[message.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES(?,'tot-project-bot:p','lead','tot-project-bot:p','user',
+        0,'now','now','{"text":"request","createdBy":"user","creationSource":"server","context":{"totDirectChat":true,"totProjectContext":"project"}}')"#,[message.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('scope','tot-project-bot:p','lead',
+        'tot-project-bot:p',NULL,'tot-project-bot:p','root',1,1,'now','{"cwd":"/p"}')"#,[])?
+    for thread in ["tot-project-bot:p","worker"] {
+        let lead = thread == "tot-project-bot:p"
+        let run = if lead { "lead" } else { "child" }
+        let payload = if lead { r#"{"runtimeMode":"approval-required"}"# } else { r#"{"lineage":{"parentThreadId":"tot-project-bot:p","relationshipToParent":"subagent"}}"# }
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?1,'p','Task','codex',
+            'approval-required','default',?1,'now','now',NULL,NULL,?2,'codex')"#,[thread.clone(),payload])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES(?2,?1,1,'codex','codex',?1,'running','now',NULL,
+            json_object('rootNodeId',?1,'activeAttemptId',?1,'userMessageId',?3))"#,
+            [thread.clone(),run.clone(),if lead { message.clone() } else { "task" }])?
+        run_sql(tx,"INSERT INTO tot_codex_starts VALUES(?1,?1,?2,?1)",[thread.clone(),run.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_run_attempts VALUES(?1,?1,?2,1,
+            ?1,'codex','codex',?1,?1,'running','{}')"#,[thread.clone(),run.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES(?1,?1,NULL,
+            'codex',?1,'running',1,1,'now','{"nativeThreadRef":{"nativeId":"project-native"}}','codex','codex')"#,[thread.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_provider_turns VALUES(?1,?1,?1,
+            ?1,?1,1,'running','now',NULL,'{"nativeTurnRef":{"nativeId":"project-turn"}}')"#,[thread.clone()])?
+        if lead {
+            let send = ProjectSend { env:"env",bot:bot.clone(),project:"p",title:"Project",root:"/p",
+                source:"source",message:message.clone(),raw:"{}",ids:"[]",device:"",text:"request",
+                identity:identity.clone(),session:"{}",after:"",reply:"" }
+            assert project_receipt(tx,tx,send,thread,false)?.status==200
+        }
+        assert pending_visible(tx,tx,thread,run)? == lead
+    }
+    message
+}

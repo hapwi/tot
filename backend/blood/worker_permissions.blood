@@ -1,0 +1,56 @@
+namespace tot
+
+// Use the same live ownership check for listing and for the exact decision.
+// A permission key alone never authorizes a response on another worker.
+priv fn live_worker_permissions(host: Tx, tx: Tx, target: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    if env == "" { return "[]" }
+    let rows = statement(tx,r#"SELECT q.thread_id,q.run_id,json_object('key',q.key,'kind','permission',
+        'status',CASE WHEN q.status='pending' THEN 'pending' ELSE 'responding' END,
+        'allowedDecisions',json(coalesce((SELECT choices FROM tot_permission_choices x WHERE x.key=q.key),
+            '["accept","decline","cancel"]')),
+        'live',json('true'),'blocking',json('true'),'summary',q.title,'environmentId',q.environment_id,
+        'projectId',t.project_id,'threadId',q.thread_id,'runId',q.run_id,'title',t.title,'projectTitle',p.title)
+        FROM tot_pending_inputs q LEFT JOIN tot_delegations d USING(environment_id,thread_id)
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=q.thread_id
+        JOIN projection_projects p ON p.project_id=t.project_id
+        WHERE q.environment_id=?1 AND q.kind='permission' AND q.status IN ('pending','answering','sent')
+          AND ((q.run_id=coalesce(c.run_id,d.run_id) AND q.thread_id NOT GLOB 'tot-*:*')
+            OR (q.thread_id GLOB 'tot-project-bot:*' AND d.thread_id IS NULL))
+          AND (?2='null' OR (q.key=?2->>'key' AND q.environment_id=?2->>'environmentId'
+            AND t.project_id=?2->>'projectId' AND q.thread_id=?2->>'threadId' AND q.run_id=?2->>'runId'))
+        ORDER BY q.created_at,q.key"#,[env.clone(),target.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let entries: Vec<std.json.Value> = Vec.new()
+    while next_row(rows)? {
+        let thread = column(rows,0)?
+        let run = column(rows,1)?
+        if pending_visible(host,tx,thread,run)? &&
+           (thread.starts_with("tot-project-bot:") || worker_edit_authorized(host,tx,env,thread,run)?) {
+            entries.push(std.json.decode<std.json.Value>(column(rows,2)?)?)
+        }
+    }
+    std.json.encode(entries)
+}
+
+fn worker_permissions(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    live_worker_permissions(host,tx,"null")?
+}
+
+fn worker_permission_answer(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(raw) = try std.bytes.to_str(req.body_bytes()) else { return denied(400,"Invalid decision.") }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid decision.") }
+    let input = doc.root()
+    let choice = field(input,"decision")
+    if (choice!="accept" && choice!="decline" && choice!="cancel") ||
+       scalar(tx,r#"SELECT count(*) FROM json_each(?1) HAVING count(*)=6 AND count(DISTINCT key)=6
+          AND min(key IN ('key','decision','environmentId','projectId','threadId','runId')
+            AND type='text' AND length(trim(value))>0)=1"#,raw,"")? != "6" {
+        return denied(400,"Choose an explicit decision for the exact worker and run.")
+    }
+    if live_worker_permissions(host,tx,raw)? == "[]" { return denied(409,"This worker permission is no longer live.") }
+    queue_permission(tx,field(input,"key"),choice)?
+}

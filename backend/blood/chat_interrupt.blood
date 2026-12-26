@@ -1,0 +1,102 @@
+namespace tot
+
+priv fn chat_stop_reply(starting: bool) -> http.Response fails { std.json.Bad } {
+    let raw = if starting { r#"{"status":"starting"}"# } else { r#"{"ok":true}"# }
+    http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+}
+
+fn chat_interrupt(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    let submitted = input.get("messageId").is_some()
+    let project = input.get("projectBotId").is_some()
+    let source = field(input,"messageId")
+    let bot = field(input,"projectBotId")
+    let requested = field(input,"runId")
+    let selected = field(input,"threadId")
+    let expected = if submitted {
+        if project { "2" } else { "1" }
+    } else {
+        if project { "3" } else { "4" }
+    }
+    if scalar(host,"SELECT count(*) FROM json_each(?)",std.json.encode(input.to_value()),"")? != expected ||
+       (submitted && !intake_id(source)) || (project && !bot.starts_with("project-bot-")) ||
+       (!submitted && (!valid_id(requested) || !valid_id(selected))) {
+        return denied(400,"Choose an exact chat message or turn.")
+    }
+    transaction(execution,true,|mut tx: Tx| -> http.Response {
+        let raw = chat_owner(host,tx)?
+        if raw == "" { return denied(409,"The chat session changed.") }
+        let session = std.json.decode<std.json.Value>(raw)?
+        let env = attr(session,"environmentId")
+        let thread = attr(session,"threadId")
+        let run = requested.clone()
+        if project {
+            thread = stored_json(host,"act-as-thread:$bot")?.as_str() ?? ""
+            let id = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
+            if !thread.starts_with("tot-project-bot:") || bot != bot_id(host,env,id)? ||
+               !authorized(host,id)? || id == WORKSPACE || !project_conversation(host,tx,env,id,thread)? ||
+               attr(stored_json(host,"discovery")?,"environmentId") != env ||
+               first(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+                    WHERE thread_id=? AND project_id=? AND p.deleted_at IS NULL AND t.archived_at IS NULL
+                      AND t.deleted_at IS NULL"#,[thread.clone(),id.clone()],"")? != "1" {
+                return denied(403,"Choose an available project conversation.")
+            }
+            if submitted {
+                let receipt = stored_json(host,"act-as-delivered:$source")?
+                if receipt.is_null() { return chat_stop_reply(true)? }
+                let identity = stored_json(host,"project-bot-input:$source")?.as_str() ?? ""
+                if attr(receipt,"threadId") != thread || attr(receipt,"personaId") != bot {
+                    return denied(409,"The project conversation changed.")
+                }
+                run = first(tx,r#"SELECT run_id FROM tot_project_inputs WHERE source_id=? AND message_id=?
+                    AND thread_id=? AND bot_id=? AND environment_id=? AND identity_hash=?"#,
+                    [source.clone(),attr(receipt,"messageId"),thread.clone(),bot.clone(),env.clone(),digest(identity)],"")?
+            } else if first(tx,"SELECT 1 FROM tot_project_chat WHERE thread_id=? AND run_id=? AND bot_id=? AND environment_id=?",
+                [thread.clone(),run.clone(),bot.clone(),env.clone()],"")? != "1" {
+                return denied(409,"The project turn changed.")
+            }
+        } else {
+            if submitted {
+                run = first(tx,"SELECT run_id FROM tot_chat_inputs WHERE thread_id=? AND message_id=?",
+                    [thread.clone(),source.clone()],"")?
+                if run == "" && scalar(host,"SELECT 1 FROM work WHERE id=?",source,"")? == "" {
+                    return chat_stop_reply(true)?
+                }
+            } else if field(input,"sessionId") != attr(session,"id") || field(input,"epoch") != attr(session,"epoch") ||
+               first(tx,"SELECT 1 FROM tot_chat_delivery WHERE thread_id=? AND run_id=?",
+                    [thread.clone(),run.clone()],"")? != "1" {
+                return denied(409,"The active chat turn changed.")
+            }
+        }
+        if run == "" || (!submitted && selected != thread) { return denied(409,"The conversation changed.") }
+        let state = first(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=?",
+            [thread.clone(),run.clone()],"")?
+        let active = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs
+            WHERE thread_id=? AND status IN ('running','waiting','starting','preparing') ORDER BY ordinal DESC LIMIT 1"#,thread,"")?
+        if state == "completed" || state == "interrupted" || state == "failed" || state == "cancelled" {
+            if active == "" && (submitted || project) { return chat_stop_reply(false)? }
+            return denied(409,"That chat turn finished. Refresh before stopping another turn.")
+        }
+        if submitted && state == "queued" {
+            run = first(tx,"SELECT observed_run_id FROM tot_chat_predecessors WHERE thread_id=? AND run_id=?",
+                [thread.clone(),run.clone()],"")?
+            if run == "" || active == "" { return chat_stop_reply(true)? }
+            if run == active && scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")? != "running" {
+                return chat_stop_reply(true)?
+            }
+        }
+        if run != active || active == "" { return denied(409,"The active chat turn changed.") }
+        if state == "starting" || state == "preparing" { return chat_stop_reply(true)? }
+        if !request_interrupt(tx,thread,run,worker_now(tx)?)? {
+            return denied(409,"No matching active local provider turn.")
+        }
+        if project {
+            save_setting(host,"stopped-run:$run","true")?
+        } else {
+            sync_chat(host,tx,session)?
+        }
+        chat_stop_reply(false)?
+    })?
+}

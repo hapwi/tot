@@ -1,0 +1,75 @@
+namespace tot
+
+// Match request-owner.ts's single-hop precedence, including associations
+// recorded before a provider accepted the work. Store.all("work") uses row order.
+const TASK_WORK: str = r#"WITH owned AS (
+    SELECT w.rowid position,w.* FROM work w
+    LEFT JOIN settings g ON g.key='work-goal:'||w.id
+    LEFT JOIN settings o ON o.key='request-owner:'||w.id
+    LEFT JOIN settings a ON a.key='request-association:'||w.id
+    WHERE coalesce(g.value->>'$',o.value->>'ownerRequestId',a.value->>'$',w.id)=?1
+)"#
+
+fn task_rows(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
+    let rows = r#"SELECT json_group_array(json_object('id',id,'project_id',project_id) ORDER BY position)
+        FROM owned"#
+    scalar(host,"$TASK_WORK $rows",id,"[]")?
+}
+
+// Accepted private research follows the matching session and child identity.
+// Its scope includes the child thread but no run ID. A retained request alone
+// neither starts work nor adds another worker to the scope.
+priv const TASK_WORKERS: str = r#", workers AS (
+    SELECT w.id work_id,0 source,j.key position,j.value->>'status' status,
+        json_array(j.value->>'environmentId',j.value->>'threadId',j.value->>'runId') identity
+    FROM owned w JOIN settings s ON s.key='workers:'||w.id,json_each(s.value) j
+    UNION ALL
+    SELECT w.id,1,r.key,coalesce(c.value->>'status',r.value->>'$.result.structuredContent.status',
+        CASE WHEN json_type(r.value,'$.projectionResult') IS NULL THEN 'queued' ELSE 'completed' END),
+        json_array(r.value->>'environmentId',r.value->>'childThreadId')
+    FROM settings r JOIN owned w ON w.id=r.value->>'sourceWorkId'
+    JOIN settings s ON s.key='chat-session:'||(r.value->>'sessionId')
+        AND s.value->>'environmentId'=r.value->>'environmentId' AND s.value->>'threadId'=r.value->>'threadId'
+    LEFT JOIN settings c ON c.key='chat-native-child:'||(r.value->>'sessionId')||':'||(r.value->>'taskId')
+    WHERE r.key GLOB 'chat-child-receipt:*' AND r.value->>'accepted'=1
+      AND (c.key IS NULL OR (c.value->>'id'=r.value->>'taskId'
+        AND c.value->>'environmentId'=r.value->>'environmentId' AND c.value->>'threadId'=r.value->>'threadId'))
+)"#
+
+fn task_live(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
+    let live = "SELECT 1 FROM workers WHERE status IN ('preparing','queued','starting','running','waiting') LIMIT 1"
+    scalar(host,"$TASK_WORK $TASK_WORKERS $live",id,"")? == "1"
+}
+
+fn task_scope(host: Tx, id: str) -> str needs { SQLite } fails { DbError } {
+    // The nested array layout and item order are part of persisted receipt hashes.
+    let scope = r#", included AS (
+        SELECT w.* FROM owned w LEFT JOIN settings k ON k.key='work-kind:'||w.id
+        WHERE coalesce(k.value->>'$','') NOT GLOB '*control'
+    ), plan AS (
+        SELECT j.value FROM settings s,json_each(s.value,'$.items') j WHERE s.key='ordered-work'
+        AND CASE WHEN ?1 GLOB 'ordered:*' THEN 'ordered:'||(j.value->>'id')=?1
+            ELSE j.value->>'workId'!='' AND j.value->>'workId' IN (SELECT id FROM included) END
+        ORDER BY j.key
+    )
+    SELECT json_array(?1,json((SELECT json_group_array(json_array(w.id,w.request,
+        json((SELECT json_group_array(json(identity)) FROM
+          (SELECT identity FROM workers WHERE work_id=w.id ORDER BY source,position)))))
+        FROM (SELECT * FROM included ORDER BY position) w)),
+        json((SELECT json_group_array(json_array(value->>'id',value->>'request',value->>'finishCriteria',
+            value->>'completion',value->>'revision')) FROM plan)))"#
+    digest(scalar(host,"$TASK_WORK $TASK_WORKERS $scope",id,"")?)
+}
+
+priv fn valid_task_receipt(host: Tx, id: str, key: str) -> bool needs { SQLite } fails { DbError } {
+    let basis = scalar(host,"SELECT coalesce(value->>'scopeBasis','') FROM settings WHERE key=?",key,"")?
+    basis != "" && basis == task_scope(host,id)? && !task_live(host,id)?
+}
+
+fn task_accepted(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
+    valid_task_receipt(host,id,"task-user-acceptance:$id")?
+}
+
+fn task_dismissed(host: Tx, id: str) -> bool needs { SQLite } fails { DbError } {
+    valid_task_receipt(host,id,"task-dismissal:$id")?
+}

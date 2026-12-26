@@ -1,0 +1,48 @@
+namespace tot
+
+test "direct worker results require the original human main chat turn" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','session','epoch','tot-chat:session','{}','now')",[])?
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('human','tot-chat:session','parent','hash','')",[])?
+        run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+            VALUES('p','Project','/p','[]','now','now'),('tot-chat-project:env','Chat','/chat','[]','now','now')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+            ('worker','p','task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex'),
+            ('tot-chat:session','tot-chat-project:env','Chat','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+            ('parent','tot-chat:session',1,'codex','codex',NULL,'completed','now','now','{"userMessageId":"human"}'),
+            ('result','worker',1,'codex','codex',NULL,'completed','now','now','{}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+            ('human','tot-chat:session','parent',NULL,'user',0,'now','now',
+             '{"id":"human","threadId":"tot-chat:session","runId":"parent","role":"user","createdBy":"user","creationSource":"web","text":"Help with project p"}')"#,[])?
+        let binding = r#"{"originId":"human","environmentId":"env","threadId":"worker","runId":"result","parentThreadId":"tot-chat:session","parentRunId":"parent","projectId":"p","route":"worker","dispatch":"worker_t3_thread_launch"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-chat:session','parent','job','hash','worker','result',?)",[binding.clone()])?
+        save_run_owner(tx,"env","worker","result",binding)?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('result','tot-chat:session','epoch',NULL)",[])?
+        let chat = std.json.decode<std.json.Value>(r#"{"id":"session","epoch":"epoch","threadId":"tot-chat:session","environmentId":"env"}"#)?
+        let events = worker_events(tx,tx,chat,"[]")?
+        assert scalar(tx,"SELECT 1 WHERE ?1->>'$[0].workId'='human' AND ?1->>'$[0].runId'='result'",events,"")? == "1"
+        run_sql(tx,"UPDATE tot_worker_results SET epoch='old'",[])?
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
+        run_sql(tx,"UPDATE tot_worker_results SET epoch='epoch'",[])?
+        run_sql(tx,"INSERT INTO tot_local_captures VALUES('capture','tot-chat:session','parent')",[])?
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
+        run_sql(tx,"DELETE FROM tot_local_captures",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='parent'",[])?
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='parent'",[])?
+        assert worker_events(tx,tx,chat,"[]")? == events
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.notification',json_object())",[])?
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
+        run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_set(json_remove(payload_json,'$.notification'),'$.createdBy','agent')",[])?
+        assert worker_events(tx,tx,chat,"[]")? == "[]"
+    }
+}

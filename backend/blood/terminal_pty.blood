@@ -1,0 +1,161 @@
+namespace tot
+
+@derive(Copy)
+priv enum EscapeState { Text, Escape, Sequence, Control, Terminator, Intermediate }
+
+priv struct TerminalText {
+    bytes: std.bytes.Bytes,
+    text: str = "",
+    state: EscapeState = .Text
+}
+
+// Never persist a partial scalar, OSC title, hyperlink destination or other
+// terminal control string. VT sequences may span an arbitrary number of reads.
+priv fn consume_terminal(mut out: TerminalText, eof: bool) {
+    let bytes = out.bytes.view_of()
+    let end = if eof { bytes.len } else { std.bytes.utf8_safe_prefix_len(bytes,bytes.len) }
+    let decoded = std.text.from_utf8_lossy(bytes[0..end])
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[end..bytes.len])
+    out.bytes = move rest
+    for c in decoded.chars() {
+        if c==0x18 || c==0x1a || c==0x9c { out.state = .Text; continue }
+        if out.state is .Control || out.state is .Terminator {
+            if c==7 || (out.state is .Terminator && c=='\\') { out.state = .Text }
+            else if c==27 { out.state = .Terminator }
+            else { out.state = .Control }
+            continue
+        }
+        if c==27 { out.state = .Escape; continue }
+        if c==0x9b { out.state = .Sequence; continue }
+        if c==0x90 || c==0x98 || c==0x9d || c==0x9e || c==0x9f { out.state = .Control; continue }
+        match out.state {
+            .Text => if (c>=32 && (c<127 || c>=160)) || c=='\r' || c=='\n' || c=='\t' { out.text.push_char(c) },
+            .Escape => {
+                if c=='[' { out.state = .Sequence }
+                else if c==']' || c=='P' || c=='X' || c=='^' || c=='_' { out.state = .Control }
+                else if c>=32 && c<=47 { out.state = .Intermediate }
+                else { out.state = .Text }
+            },
+            .Sequence => if c>=64 && c<=126 { out.state = .Text },
+            .Intermediate => if c>=48 { out.state = .Text },
+            _ => {}
+        }
+    }
+    // Bound memory between database updates without recoding the history
+    // on every small read. One UTF-16 unit needs at most three UTF-8 bytes.
+    if out.text.len()>65536 {
+        let cut = out.text.floor_char_boundary(out.text.len()-36000)
+        out.text = out.text[cut..out.text.len()].clone()
+    }
+}
+
+priv fn terminal_tail(text: str) -> str {
+    if text.len()<=12000 { return text.clone() }
+    let data = std.utf16.utf8_to_utf16(text)
+    if data.len()<=12000 { return text.clone() }
+    let start = data.len()-12000
+    if data[start]>=0xdc00 && data[start]<=0xdfff { start += 1 }
+    std.utf16.utf16_to_utf8_lossy(data.view_of()[start..data.len()])
+}
+
+priv struct TerminalEnv { home: str, path: str, shell: str }
+
+priv fn run_terminal(tx: Tx, job: std.json.Value, env: TerminalEnv)
+    needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError, std.sys.IoError } {
+    let id = attr(job,"terminalId")
+    let generation = attr(job,"generation")
+    let cwd = attr(job,"cwd")
+    let command = attr(job,"command")
+    if !terminal_alive(tx,id,generation)? { return }
+    if std.tasks.scope_cancelled() {
+        terminal_update(tx,id,generation,"","error","")?
+        return
+    }
+    let interactive = (job.get("interactiveShell") ?? std.json.Value.Null).as_bool()==.Some(true) ||
+        command.trim()=="cvx" || command.trim()=="cvx --once"
+    let shell = if interactive { env.shell.clone() } else { "/bin/sh" }
+    if !shell.starts_with("/") || !cwd.starts_with("/") || command.trim()=="" {
+        terminal_update(tx,id,generation,"","error","")?
+        return
+    }
+    let options = pty.SpawnOptions { cwd, size: pty.WinSize.new(30,100),
+        env: .Clear([("HOME",env.home.clone()),("PATH",env.path.clone()),("SHELL",env.shell.clone()),
+            ("TERM","xterm-256color"),("LANG","C.UTF-8")]) }
+    let flag = if interactive { "-ic" } else { "-c" }
+    let out = TerminalText { bytes: std.bytes.Bytes.new() }
+    let status = {
+        let child = pty.Pty.spawn(shell,[flag,command],options)?
+        // Close the entire session before publishing a terminal status or
+        // releasing this generation's lease, even on cancellation or error.
+        defer { let _ = pty.Pty.kill_and_close(move child) }
+        terminal_update(tx,id,generation,"","running","")?
+        watch_terminal(tx,id,generation,mut child,mut out)?
+    }
+    let code = if status is .Exited(value) { "$value" } else { "" }
+    terminal_update(tx,id,generation,terminal_tail(out.text),if status is .Unknown { "error" } else { "exited" },code)?
+}
+
+priv fn watch_terminal(tx: Tx, id: str, generation: str, mut child: pty.Pty, mut out: TerminalText) -> pty.ExitStatus
+    needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError, std.sys.IoError } {
+    let poll = 0u64
+    let changed = false
+    while !std.tasks.scope_cancelled() {
+        let now = std.sys.Clock.now()
+        if now>=poll {
+            if !terminal_alive(tx,id,generation)? { return .Unknown }
+            if changed {
+                terminal_update(tx,id,generation,terminal_tail(out.text),"running","")?
+                changed = false
+            }
+            poll = now+100_000_000
+        }
+        let count = child.read_within(mut out.bytes,std.time.millis(50)) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+        }
+        consume_terminal(mut out,count==0)
+        if count>0 { changed = true; continue }
+        if child.try_wait() is .Some(status) { return status }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    .Unknown
+}
+
+priv fn run_terminal_claim(tx: Tx, job: std.json.Value, env: TerminalEnv)
+    needs { SQLite, std.sys.Clock, pty.PtySys, std.os.Libc } fails { DbError } {
+    let generation = attr(job,"generation")
+    try { run_terminal(tx,job,env)? } catch {
+        _ => terminal_update(tx,attr(job,"terminalId"),generation,"","error","")?
+    }
+    run_sql(tx,"DELETE FROM tot_terminal_leases WHERE generation=?",[generation])?
+}
+
+priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv)
+    needs { SQLite, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc }
+    fails { DbError, std.json.Bad } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    let db = SQLite.open(c"tot-dev.execution.sqlite")
+    if db==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    let tx = Tx { db }
+    while !std.tasks.scope_cancelled() {
+        let raw = terminal_claim(settings,db,environment,lane)?
+        if raw=="" { std.sys.Clock.sleep(std.time.millis(150)); continue }
+        let job = std.json.decode<std.json.Value>(raw)?
+        run_terminal_claim(tx,job,env)?
+    }
+}
+
+fn serve_terminals(environment: str, lane: str, home: str, path: str, shell: str)
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc } {
+    try { terminal_loop(environment,lane,TerminalEnv { home: home.clone(), path: path.clone(), shell: shell.clone() })? }
+    catch {
+        DbError { code } => std.sys.Stdio.eprintln("Tot terminal worker stopped after a storage failure (SQLite $code)."),
+        std.json.Bad { .. } => std.sys.Stdio.eprintln("Tot terminal worker stopped after an invalid claim.")
+    }
+}

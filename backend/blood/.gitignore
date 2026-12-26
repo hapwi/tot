@@ -1,0 +1,7 @@
+.blood/
+/tot
+/tot-dev.sqlite*
+/tot-dev.gateway.key
+/tot-dev.execution.sqlite*
+/tot-dev.execution/
+/tot-dev.execution.lock

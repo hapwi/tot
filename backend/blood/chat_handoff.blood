@@ -1,0 +1,567 @@
+namespace tot
+
+// Native host handoff lifecycle (pause/resume and fresh-install prepare/activate/cancel),
+// tracing src/chat/handoff.ts without any legacy Node backend fallback.
+// Enforces exact epoch fencing, session/environment identity, approval/uncertainty gates
+// and restart recovery for interrupted hold/resume cycles.
+
+priv fn handoff_no_uncertainty(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError } {
+    if first(host, r#"SELECT 1 FROM settings WHERE
+        (key LIKE 'stop:%' AND coalesce(value->>'completed',0)=0)
+        OR ((key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%'
+             OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'pending-input-attempt:%')
+            AND value->>'phase' IN ('dispatching','uncertain','unconfirmed','pending','sending')
+            AND NOT (key LIKE 'provider-input:%' AND value->>'delivery'='steer' AND value->>'phase'='uncertain'))
+        LIMIT 1"#, [], "")? != "" {
+        return "Preserve and reconcile pending stops, questions, permissions and uncertain deliveries before migration."
+    }
+    if first(host, r#"SELECT 1 FROM worker_wakes
+        WHERE phase IN ('dispatching','uncertain','unconfirmed','sending') LIMIT 1"#, [], "")? != "" {
+        return "Preserve and reconcile pending stops, questions, permissions and uncertain deliveries before migration."
+    }
+    if first(tx, "SELECT 1 FROM tot_pending_inputs WHERE status IN ('pending','answering','sent') LIMIT 1", [], "")? != "" {
+        return "A real provider question or permission is pending."
+    }
+    if scalar(tx, "SELECT 1 FROM sqlite_schema WHERE name=?", "orchestration_v2_projection_runtime_requests", "")? != "" &&
+       first(tx, "SELECT 1 FROM orchestration_v2_projection_runtime_requests WHERE status='pending' LIMIT 1", [], "")? != "" {
+        return "A real provider question or permission is pending."
+    }
+    ""
+}
+
+priv fn handoff_chat_view(host: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let backend = stored_json(host, "coordinator-backend")?.as_str() ?? ""
+    let id = stored_json(host, "chat-current-session")?.as_str() ?? ""
+    let session = if id == "" { "null" } else { setting(host, "chat-session:$id", "null")? }
+    first(host, r#"SELECT json_object(
+        'backend', nullif(?1,''),
+        'active', json(CASE WHEN ?1='tot-t3' THEN 'true' ELSE 'false' END),
+        'selection', json(?2),
+        'session', CASE WHEN ?3!='null' THEN json_object(
+            'id',?3->>'id','state',?3->>'state','epoch',?3->>'epoch',
+            'environmentId',?3->>'environmentId','threadId',?3->>'threadId',
+            'activeRunId',?3->>'activeRunId','activeInputId',?3->>'activeInputId') END,
+        'handoff', json(?4))"#,
+        [backend, setting(host, "chat-selection", "null")?, session, setting(host, "chat-handoff", "null")?], "{}")?
+}
+
+priv fn handoff_response_view(host: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(host, "SELECT json_object('chat',json(?1),'migration',json(?2))",
+        [handoff_chat_view(host)?, setting(host, "chat-handoff", "null")?], "{}")?
+    http.Response.json(200, std.json.decode<std.json.Value>(raw)?)
+}
+
+priv struct LifecycleMatch {
+    epoch: str,
+    pause_id: str,
+    phase: str,
+    backend: str,
+}
+
+priv struct QueueResumeSpec {
+    thread: str,
+    hold_command_id: str,
+    command_id: str,
+    now: str,
+}
+
+priv fn handoff_lifecycle_matches(host: Tx, tx: Tx, m: LifecycleMatch) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    let runtime = stored_json(host, "chat-t3-runtime")?
+    if env == "" || attr(runtime, "environmentId") != env ||
+       first(tx, "SELECT id FROM tot_environment", [], "")? != env { return "" }
+    let id = stored_json(host, "chat-current-session")?.as_str() ?? ""
+    if id == "" || stored_json(host, "coordinator-backend")?.as_str() != .Some(m.backend.clone()) { return "" }
+    let record = setting(host, "chat-handoff", "null")?
+    let session = setting(host, "chat-session:$id", "null")?
+    first(tx, r#"SELECT ?1 FROM tot_chat_origin o
+        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE o.environment_id=?3 AND o.session_id=?4 AND o.epoch=?5
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND ?1->>'epoch'=?5 AND ?1->>'phase'=?6
+          AND (?7='' OR ?1->>'pauseId'=?7)
+          AND ?1->>'$.to.backend'='tot-t3'
+          AND ?1->>'$.to.sessionId'=o.session_id
+          AND ?1->>'$.to.environmentId'=o.environment_id
+          AND ?1->>'$.to.threadId'=o.thread_id
+          AND ?2->>'id'=o.session_id AND ?2->>'epoch'=o.epoch
+          AND ?2->>'environmentId'=o.environment_id AND ?2->>'threadId'=o.thread_id"#,
+        [record, session, env, id, m.epoch.clone(), m.phase.clone(), m.pause_id.clone()], "")?
+}
+
+priv fn apply_queue_hold(tx: Tx, thread: str, command_id: str, now: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if read_receipt(tx, command_id)? is .Some(old) {
+        return old.kind == "thread" && old.target == thread &&
+            old.command_type == "queue.hold" && old.status == "accepted"
+    }
+    let inst = scalar(tx, "SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?", thread, "codex")?
+    let cmd = std.json.decode<std.json.Value>(first(tx,
+        "SELECT json_object('type','queue.hold','commandId',?1,'threadId',?2)",
+        [command_id.clone(), thread.clone()], "")?)?
+    let seq = 0i64
+    loop {
+        let queued = first(tx, r#"SELECT json_set(payload_json,'$.queueHeld',json('true'),'$.pauseHoldCommandId',?2)
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id=?1 AND status='queued' AND coalesce(payload_json->>'queueHeld',0)=0
+            ORDER BY ordinal LIMIT 1"#, [thread.clone(), command_id.clone()], "")?
+        if queued == "" { break }
+        seq = emit_thread(tx, cmd, "run.updated", queued, inst, "", now)?
+    }
+    let receipt = Receipt { command: command_id.clone(), kind: "thread", target: thread.clone(), command_type: "queue.hold",
+        accepted: now.clone(), sequence: seq, status: "accepted", error: .None }
+    write_receipt(tx, receipt, false)?
+}
+
+priv fn apply_queue_resume(tx: Tx, q: QueueResumeSpec) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if read_receipt(tx, q.command_id)? is .Some(old) {
+        return old.kind == "thread" && old.target == q.thread &&
+            old.command_type == "queue.resume" && old.status == "accepted"
+    }
+    let inst = scalar(tx, "SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?", q.thread, "codex")?
+    let cmd = std.json.decode<std.json.Value>(first(tx,
+        "SELECT json_object('type','queue.resume','commandId',?1,'threadId',?2)",
+        [q.command_id.clone(), q.thread.clone()], "")?)?
+    let seq = 0i64
+    loop {
+        let held_run = first(tx, r#"SELECT json_remove(payload_json,'$.queueHeld','$.pauseHoldCommandId')
+            FROM orchestration_v2_projection_runs
+            WHERE thread_id=?1 AND status='queued' AND payload_json->>'queueHeld'=1
+              AND payload_json->>'pauseHoldCommandId'=?2
+            ORDER BY ordinal LIMIT 1"#, [q.thread.clone(), q.hold_command_id.clone()], "")?
+        if held_run == "" { break }
+        seq = emit_thread(tx, cmd, "run.updated", held_run, inst, "", q.now)?
+    }
+    let receipt = Receipt { command: q.command_id.clone(), kind: "thread", target: q.thread.clone(), command_type: "queue.resume",
+        accepted: q.now.clone(), sequence: seq, status: "accepted", error: .None }
+    write_receipt(tx, receipt, false)?
+}
+
+priv fn complete_paused_holds(host: Tx, tx: Tx, epoch: str, pause_id: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let saved = handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: pause_id.clone(), phase: "paused", backend: "paused" })?
+    if saved == "" { return false }
+    let thread = scalar(host, "SELECT ?->>'$.to.threadId'", saved, "")?
+    let env = scalar(host, "SELECT ?->>'$.to.environmentId'", saved, "")?
+    let sid = scalar(host, "SELECT ?->>'$.to.sessionId'", saved, "")?
+    let now = worker_now(tx)?
+    let updated = saved.clone()
+    let rows = statement(host, r#"SELECT key, value->>'sessionId', value->>'epoch',
+            value->>'environmentId', value->>'threadId', value->>'commandId', value->>'state'
+        FROM json_each(?1,'$.queueHolds')"#, [saved])?
+    let indices: Vec<str> = Vec.new()
+    let cmds: Vec<str> = Vec.new()
+    {
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            if column(rows, 1)? != sid || column(rows, 2)? != epoch ||
+               column(rows, 3)? != env || column(rows, 4)? != thread { return false }
+            if column(rows, 6)? == "held" { continue }
+            indices.push(column(rows, 0)?)
+            cmds.push(column(rows, 5)?)
+        }
+    }
+    let i: u64 = 0
+    while i < cmds.len() {
+        if !apply_queue_hold(tx, thread, cmds[i], now)? { return false }
+        updated = first(host, "SELECT json_set(json_remove(?1,'$.error'),'$.queueHolds['||?2||'].state','held')",
+            [updated, indices[i].clone()], "")?
+        i += 1
+    }
+    if updated != "" { save_setting(host, "chat-handoff", updated)? }
+    true
+}
+
+priv fn complete_resuming_queues(host: Tx, tx: Tx, epoch: str, pause_id: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let saved = handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: pause_id.clone(), phase: "resuming", backend: "tot-t3" })?
+    if saved == "" { return false }
+    let thread = scalar(host, "SELECT ?->>'$.to.threadId'", saved, "")?
+    let now = worker_now(tx)?
+    let updated = saved.clone()
+    let rows = statement(host, r#"SELECT key, value->>'holdCommandId', value->>'commandId', value->>'state'
+        FROM json_each(?1,'$.queueResumes')"#, [saved.clone()])?
+    let indices: Vec<str> = Vec.new()
+    let hold_cmds: Vec<str> = Vec.new()
+    let res_cmds: Vec<str> = Vec.new()
+    {
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let st = column(rows, 3)?
+            if st == "rejected" { return false }
+            if st == "resumed" { continue }
+            indices.push(column(rows, 0)?)
+            hold_cmds.push(column(rows, 1)?)
+            res_cmds.push(column(rows, 2)?)
+        }
+    }
+    let i: u64 = 0
+    while i < res_cmds.len() {
+        if !apply_queue_resume(tx, QueueResumeSpec { thread: thread.clone(), hold_command_id: hold_cmds[i].clone(), command_id: res_cmds[i].clone(), now: now.clone() })? { return false }
+        updated = first(host, "SELECT json_set(json_remove(?1,'$.error'),'$.queueResumes['||?2||'].state','resumed')",
+            [updated, indices[i].clone()], "")?
+        i += 1
+    }
+    let active = first(host, "SELECT json_set(json_remove(?1,'$.error'),'$.phase','active')", [updated], "")?
+    save_setting(host, "chat-handoff", active)?
+    true
+}
+
+fn chat_handoff_http(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let input = doc.root()
+    let raw = std.json.encode(input.to_value())
+    transaction(execution, true, |mut tx: Tx| -> http.Response {
+        match req.route_id() {
+            123u32 => handoff_prepare(host, tx)?,
+            124u32 => handoff_request_ack(host, input, raw)?,
+            125u32 => handoff_activate(host, tx, input, raw)?,
+            126u32 => handoff_cancel(host, input, raw)?,
+            127u32 => handoff_pause(host, tx, input, raw)?,
+            128u32 => handoff_resume(host, tx, input, raw)?,
+            _ => http.Response.status(404),
+        }
+    })?
+}
+
+priv fn handoff_prepare(host: Tx, tx: Tx) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let existing = setting(host, "chat-handoff", "null")?
+    let existing_phase = scalar(host, "SELECT coalesce(?->>'phase','')", existing, "")?
+    if existing_phase == "prepared" || existing_phase == "acknowledged" || existing_phase == "activation-blocked" {
+        return http.Response.json(202, std.json.decode<std.json.Value>(existing)?)
+    }
+    if chat_owner(host, tx)? != "" {
+        return denied(409, "Tot Chat already owns the conversation.")
+    }
+    // Never fall back to or fabricate a legacy Node coordinator backend.
+    if first(host, r#"SELECT 1 FROM settings WHERE
+        (key IN ('provider-current-session','provider-selection') OR key GLOB 'provider-session:*'
+          OR (key='coordinator-backend' AND value IN ('"tot-provider"','"legacy-t3"')))
+        AND value!='null' LIMIT 1"#, [], "")? == "1" {
+        return denied(409, "This Blood host has no legacy Node provider backend. Complete or reconcile legacy migration outside Blood.")
+    }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host, "chat-t3-runtime")?
+    let workspace = attr(runtime, "workspace")
+    if env == "" || attr(runtime, "environmentId") != env ||
+       first(tx, "SELECT id FROM tot_environment", [], "")? != env {
+        return denied(409, "Choose Tot Chat's own exact provider/model/options first.")
+    }
+    let selection = setting(host, "chat-selection", "null")?
+    let model = codex_run_model(host, env, selection)?
+    let mode = scalar(host, "SELECT coalesce(?->>'runtimeMode','')", selection, "")?
+    if selection == "null" || model == "" ||
+       scalar(host, "SELECT coalesce(?->>'environmentId','')", selection, "")? != env ||
+       (mode != "approval-required" && mode != "auto-accept-edits" && mode != "auto" && mode != "full-access") {
+        return denied(409, "Choose Tot Chat's own exact provider/model/options first.")
+    }
+    if first(host, "SELECT 1 FROM work LIMIT 1", [], "")? == "1" {
+        return denied(409, "Retain and acknowledge the current source before preparing a different backend.")
+    }
+    let project = "tot-chat-project:$env"
+    if first(tx, r#"SELECT 1 FROM projection_projects WHERE (workspace_root=?1 OR project_id=?2)
+        AND (workspace_root!=?1 OR project_id!=?2 OR deleted_at IS NOT NULL)"#,
+        [workspace.clone(), project.clone()], "")? == "1" {
+        return denied(409, "The chat workspace is already bound.")
+    }
+    let now = worker_now(tx)?
+    if first(tx, "SELECT 1 FROM projection_projects WHERE project_id=? AND workspace_root=? AND deleted_at IS NULL",
+        [project.clone(), workspace.clone()], "")? != "1" {
+        let pcmd = first(tx, r#"SELECT json_object('type','project.create','commandId',?1,'projectId',?1,
+            'title','Tot Chat','workspaceRoot',?2)"#, [project.clone(), workspace.clone()], "")?
+        let pres = dispatch_project_tx(tx, std.json.decode<std.json.Value>(pcmd)?, std.Uuid.v4()?.text(), now)?
+        if pres.status != "accepted" { return denied(409, "Cannot register the chat workspace.") }
+    }
+    if first(tx, "SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id GLOB 'tot-chat:*' LIMIT 1", [], "")? == "1" {
+        return denied(409, "An existing conversation requires recovery.")
+    }
+    let epoch = std.Uuid.v4()?.text()
+    let sid = std.Uuid.v4()?.text()
+    let thread = "tot-chat:$sid"
+    let cid = "tot-chat-create:$epoch"
+    let create = first(tx, r#"SELECT json_object('type','thread.create','commandId',?1,'threadId',?2,
+        'projectId',?3,'title','Tot, your Tot Bot','createdBy','user','creationSource','web',
+        'modelSelection',json(?4),'interactionMode','default','runtimeMode',?5,'branch',NULL,'worktreePath',NULL)"#,
+        [cid.clone(), thread.clone(), project.clone(), model.clone(), mode.clone()], "")?
+    let seq = create_thread(tx, std.json.decode<std.json.Value>(create)?, now)?
+    let receipt = Receipt { command: cid.clone(), kind: "thread", target: thread.clone(),
+        command_type: "thread.create", accepted: now.clone(), sequence: seq, status: "accepted", error: .None }
+    if !write_receipt(tx, receipt, false)? { fail DbError { code: 19 } }
+    run_sql(tx, "INSERT INTO tot_chat_origin VALUES(?,?,?,?,?,?)",
+        [env.clone(), sid.clone(), epoch.clone(), thread.clone(), selection.clone(), now.clone()])?
+    let session = first(host, r#"SELECT json_object('id',?1,'backend','tot-t3','epoch',?2,
+        'environmentId',?3,'threadId',?4,'projectId',?5,'selection',json(?6),
+        'state','prepared','activeInputId',NULL,'activeRunId',NULL,'importedNativeThreadId',NULL,
+        'createdAt',?7,'updatedAt',?7)"#,
+        [sid.clone(), epoch.clone(), env.clone(), thread.clone(), project.clone(), selection.clone(), now.clone()], "")?
+    save_setting(host, "chat-session:$sid", session)?
+    let prepared = first(host, r#"SELECT json_object(
+        'epoch',?1,'phase','acknowledged','createdAt',?7,
+        'from',json_object('backend','legacy-t3'),
+        'to',json_object('backend','tot-t3','sessionId',?2,'coordinatorId','tot-t3:'||?2,
+            'environmentId',?3,'projectId',?4,'threadId',?5),
+        'commandId',?6,'selectionHash',?8,'workIds',json_array(),
+        'targetAck',json_object('environmentId',?3,'threadId',?5,'importedNativeThreadId',NULL,
+            'selection',json(?9),'runtimeMode',?10,'at',?7),
+        'sourceAck',json_object('kind','fresh-install-no-prior-execution','at',?7))"#,
+        [epoch, sid, env, project, thread, cid, now, digest(selection), model, mode], "")?
+    save_setting(host, "chat-handoff", prepared)?
+    http.Response.json(202, std.json.decode<std.json.Value>(prepared)?)
+}
+
+priv fn handoff_request_ack(host: Tx, input: std.json.DocNode, raw: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let epoch = field(input, "epoch")
+    if epoch == "" || scalar(host, "SELECT 1 FROM json_each(?) WHERE key!='epoch' LIMIT 1", raw, "")? != "" {
+        return denied(400, "Choose the exact migration epoch.")
+    }
+    let record = setting(host, "chat-handoff", "null")?
+    if first(host, "SELECT 1 WHERE ?1->>'epoch'=?2 AND ?1->>'phase'='prepared'", [record.clone(), epoch], "")? != "1" {
+        return denied(409, "Prepare the exact Tot Chat target first.")
+    }
+    let updated = first(host, "SELECT json_set(?1,'$.userRequestedAt',?2)", [record, worker_now(host)?], "")?
+    save_setting(host, "chat-handoff", updated)?
+    handoff_response_view(host)?
+}
+
+priv fn handoff_activate(host: Tx, tx: Tx, input: std.json.DocNode, raw: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let epoch = field(input, "epoch")
+    if epoch == "" || scalar(host, r#"SELECT 1 FROM json_each(?) WHERE key NOT IN ('epoch','resume')
+        OR (key='resume' AND type NOT IN ('true','false')) LIMIT 1"#, raw, "")? != "" {
+        return denied(400, "Choose the exact migration epoch.")
+    }
+    let record = setting(host, "chat-handoff", "null")?
+    let phase = scalar(host, "SELECT coalesce(?->>'phase','')", record, "")?
+    if scalar(host, "SELECT coalesce(?->>'epoch','')", record, "")? != epoch ||
+       (phase != "acknowledged" && phase != "activation-blocked") ||
+       scalar(host, "SELECT json_type(?,'$.sourceAck')", record, "null")? != "object" {
+        return denied(409, "The exact current source must acknowledge this Tot Chat migration first.")
+    }
+    if scalar(host, "SELECT coalesce(?->>'$.from.backend','')", record, "")? == "tot-provider" {
+        return denied(409, "This Blood host has no legacy Node provider backend.")
+    }
+    let err = handoff_no_uncertainty(host, tx)?
+    if err != "" { return denied(409, err) }
+    let sid = scalar(host, "SELECT coalesce(?->>'$.to.sessionId','')", record, "")?
+    let thread = scalar(host, "SELECT coalesce(?->>'$.to.threadId','')", record, "")?
+    let env = scalar(host, "SELECT coalesce(?->>'$.to.environmentId','')", record, "")?
+    let session = setting(host, "chat-session:$sid", "null")?
+    let selection = setting(host, "chat-selection", "null")?
+    if session == "null" || digest(selection) != scalar(host, "SELECT coalesce(?->>'selectionHash','')", record, "")? ||
+       connected_environment(host)? != env ||
+       first(tx, r#"SELECT 1 FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
+           WHERE o.session_id=?1 AND o.epoch=?2 AND o.thread_id=?3 AND o.environment_id=?4
+             AND t.deleted_at IS NULL AND t.archived_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+               AND r.status NOT IN ('completed','failed','interrupted','cancelled'))"#,
+           [sid.clone(), epoch.clone(), thread.clone(), env.clone()], "")? != "1" {
+        return denied(409, "The exact target conversation changed or has active/pending work.")
+    }
+    let now = worker_now(tx)?
+    let mode = scalar(host, "SELECT ?->>'runtimeMode'", selection, "")?
+    save_setting(host, "chat-current-session", std.json.encode(sid.clone()))?
+    save_setting(host, "chat-session:$sid", first(host, "SELECT json_set(?1,'$.state','idle','$.updatedAt',?2)", [session, now.clone()], "")?)?
+    save_setting(host, "chat-access-ceiling", std.json.encode(mode))?
+    let activated = first(host, "SELECT json_set(json_remove(?1,'$.error'),'$.phase','active','$.activatedAt',?2)", [record, now], "")?
+    save_setting(host, "chat-handoff", activated)?
+    save_setting(host, "coordinator-backend", std.json.encode("tot-t3"))?
+    refresh_projects(host, tx, env)?
+    http.Response.json(200, std.json.decode<std.json.Value>(activated)?)
+}
+
+priv fn handoff_cancel(host: Tx, input: std.json.DocNode, raw: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let epoch = field(input, "epoch")
+    if epoch == "" || scalar(host, "SELECT 1 FROM json_each(?) WHERE key!='epoch' LIMIT 1", raw, "")? != "" {
+        return denied(400, "Choose the exact migration epoch.")
+    }
+    let record = setting(host, "chat-handoff", "null")?
+    let phase = scalar(host, "SELECT coalesce(?->>'phase','')", record, "")?
+    if scalar(host, "SELECT coalesce(?->>'epoch','')", record, "")? != epoch ||
+       (phase != "prepared" && phase != "acknowledged" && phase != "activation-blocked") {
+        return denied(409, "Choose the exact unactivated Tot Chat handoff. Uncertain thread creation requires explicit reconciliation.")
+    }
+    let cancelled = first(host, "SELECT json_set(?1,'$.phase','cancelled','$.cancelledAt',?2)",
+        [record, worker_now(host)?], "")?
+    save_setting(host, "chat-handoff", cancelled)?
+    handoff_response_view(host)?
+}
+
+priv fn handoff_pause(host: Tx, tx: Tx, input: std.json.DocNode, raw: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let epoch = field(input, "epoch")
+    if epoch == "" || scalar(host, "SELECT 1 FROM json_each(?) WHERE key!='epoch' LIMIT 1", raw, "")? != "" {
+        return denied(400, "Choose the exact active epoch.")
+    }
+    let record = setting(host, "chat-handoff", "null")?
+    let phase = scalar(host, "SELECT coalesce(?->>'phase','')", record, "")?
+    // Idempotent completion of an existing paused cycle with queueHolds.
+    if scalar(host, "SELECT coalesce(?->>'epoch','')", record, "")? == epoch && phase == "paused" &&
+       scalar(host, "SELECT json_type(?,'$.queueHolds')", record, "null")? == "array" {
+        let pid = scalar(host, "SELECT coalesce(?->>'pauseId','')", record, "")?
+        if !complete_paused_holds(host, tx, epoch, pid)? {
+            return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+        }
+        return handoff_response_view(host)?
+    }
+    let matched = if phase == "active" {
+        handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: "", phase: "active", backend: "tot-t3" })?
+    } else if phase == "paused" && scalar(host, "SELECT json_type(?,'$.queueHolds')", record, "null")? != "array" {
+        handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: "", phase: "paused", backend: "paused" })?
+    } else { "" }
+    if matched == "" {
+        return denied(409, "Pausing Tot Chat requires the exact active epoch and an idle decision-free conversation.")
+    }
+    let sid = scalar(host, "SELECT ?->>'$.to.sessionId'", matched, "")?
+    let env = scalar(host, "SELECT ?->>'$.to.environmentId'", matched, "")?
+    let thread = scalar(host, "SELECT ?->>'$.to.threadId'", matched, "")?
+    let session = setting(host, "chat-session:$sid", "null")?
+    if !chat_idle_for_provider_switch(host, tx, session)? {
+        return denied(409, "Pausing Tot Chat requires the exact active epoch and an idle decision-free conversation.")
+    }
+    let unc = handoff_no_uncertainty(host, tx)?
+    if unc != "" { return denied(409, unc) }
+    if first(host, r#"SELECT 1 FROM work w JOIN settings s ON s.key='work-source:'||w.id
+        WHERE s.value->>'backend'='tot-t3' AND s.value->>'sessionId'=?1 AND s.value->>'epoch'=?2
+          AND w.status NOT IN ('completed','failed','blocked','interrupted','cancelled') LIMIT 1"#,
+        [sid.clone(), epoch.clone()], "")? == "1" {
+        return denied(409, "Finish the accepted Tot Chat work and children before pausing its intake.")
+    }
+    let now = worker_now(tx)?
+    let pause_id = std.Uuid.v4()?.text()
+    let hold_cid = "tot-pause:${digest(first(host, "SELECT json_array(?1,?2,?3,?4,?5)",
+        [pause_id.clone(), sid.clone(), epoch.clone(), env.clone(), thread.clone()], "")?)}"
+    let paused = first(host, r#"SELECT json_set(json_remove(?1,'$.queueResumes','$.error'),
+        '$.phase','paused','$.pausedAt',?2,'$.pauseId',?3,
+        '$.queueHolds',json_array(json_object('sessionId',?4,'epoch',?5,'environmentId',?6,
+            'threadId',?7,'commandId',?8,'state','pending')),
+        '$.rollback','Intake paused. Original conversation and native/T3 references retained. No old backend is automatically revived.')"#,
+        [matched, now, pause_id.clone(), sid, epoch.clone(), env, thread, hold_cid], "")?
+    save_setting(host, "coordinator-backend", std.json.encode("paused"))?
+    save_setting(host, "chat-handoff", paused)?
+    if !complete_paused_holds(host, tx, epoch, pause_id)? {
+        return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+    }
+    handoff_response_view(host)?
+}
+
+priv fn handoff_resume(host: Tx, tx: Tx, input: std.json.DocNode, raw: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let epoch = field(input, "epoch")
+    let pause_id = field(input, "pauseId")
+    if epoch == "" || scalar(host, r#"SELECT 1 FROM json_each(?) WHERE key NOT IN ('epoch','pauseId')
+        OR (key='pauseId' AND type NOT IN ('text','null')) LIMIT 1"#, raw, "")? != "" {
+        return denied(400, "Choose the exact paused Tot conversation and pause cycle before resuming.")
+    }
+    let record = setting(host, "chat-handoff", "null")?
+    let rec_epoch = scalar(host, "SELECT coalesce(?->>'epoch','')", record, "")?
+    let rec_phase = scalar(host, "SELECT coalesce(?->>'phase','')", record, "")?
+    let rec_pause = scalar(host, "SELECT coalesce(?->>'pauseId','')", record, "")?
+    // Handle older paused records that have no pauseId yet.
+    if rec_epoch == epoch && rec_phase == "paused" && rec_pause == "" && pause_id == "" {
+        if scalar(host, "SELECT json_type(?,'$.queueHolds')", record, "null")? != "array" {
+            let pause_res = handoff_pause(host, tx, input, scalar(host, "SELECT json_object('epoch',?)", epoch, "{}")?)?
+            if pause_res.status != 200 { return pause_res }
+            record = setting(host, "chat-handoff", "null")?
+            rec_pause = scalar(host, "SELECT coalesce(?->>'pauseId','')", record, "")?
+        } else {
+            if handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: "", phase: "paused", backend: "paused" })? == "" {
+                return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+            }
+            rec_pause = std.Uuid.v4()?.text()
+            record = first(host, "SELECT json_set(?1,'$.pauseId',?2)", [record, rec_pause.clone()], "")?
+            save_setting(host, "chat-handoff", record)?
+        }
+        pause_id = rec_pause.clone()
+    }
+    if rec_epoch != epoch || pause_id == "" || rec_pause != pause_id ||
+       scalar(host, "SELECT coalesce(json_array_length(?,'$.queueHolds'),0)", record, "0")? == "0" {
+        return denied(409, "Choose the exact paused Tot conversation and pause cycle before resuming.")
+    }
+    if rec_phase == "active" && first(host, r#"SELECT 1 WHERE
+        json_array_length(?1,'$.queueResumes')=json_array_length(?1,'$.queueHolds')
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.queueResumes') WHERE value->>'state'!='resumed')"#,
+        [record.clone()], "")? == "1" {
+        if handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: pause_id.clone(), phase: "active", backend: "tot-t3" })? == "" {
+            return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+        }
+        return handoff_response_view(host)?
+    }
+    if rec_phase == "resuming" {
+        if handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: pause_id.clone(), phase: "resuming", backend: "tot-t3" })? == "" {
+            return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+        }
+        // Only an explicit retry replaces a rejected resume command.
+        if first(host, "SELECT 1 FROM json_each(?1,'$.queueResumes') WHERE value->>'state'='rejected' LIMIT 1", [record.clone()], "")? == "1" {
+            let replaced = first(host, r#"SELECT json_set(json_remove(?1,'$.error'),'$.queueResumes',json((
+                SELECT json_group_array(CASE WHEN value->>'state'='rejected'
+                    THEN json_set(value,'$.commandId','tot-resume:'||?2,'$.state','pending')
+                    ELSE json(value) END)
+                FROM json_each(?1,'$.queueResumes'))))"#, [record, std.Uuid.v4()?.text()], "")?
+            save_setting(host, "chat-handoff", replaced)?
+        }
+        if !complete_resuming_queues(host, tx, epoch, pause_id)? {
+            return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+        }
+        return handoff_response_view(host)?
+    }
+    if !complete_paused_holds(host, tx, epoch, pause_id)? {
+        return denied(409, "Confirm the former coordinator queue holds before resuming.")
+    }
+    let saved = handoff_lifecycle_matches(host, tx, LifecycleMatch { epoch: epoch.clone(), pause_id: pause_id.clone(), phase: "paused", backend: "paused" })?
+    if saved == "" || first(host, "SELECT 1 FROM json_each(?1,'$.queueHolds') WHERE value->>'state'!='held' LIMIT 1", [saved.clone()], "")? == "1" {
+        return denied(409, "Confirm the former coordinator queue holds before resuming.")
+    }
+    let resumes = "[]"
+    {
+        let rows = statement(host, "SELECT value->>'commandId' FROM json_each(?1,'$.queueHolds')", [saved.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let hcid = column(rows, 0)?
+            let rcid = "tot-resume:${digest(first(host, "SELECT json_array(?1,?2)", [pause_id.clone(), hcid.clone()], "")?)}"
+            resumes = first(host, "SELECT json_insert(?1,'$[#]',json_object('holdCommandId',?2,'commandId',?3,'state','pending'))",
+                [resumes, hcid, rcid], "[]")?
+        }
+    }
+    let resuming = first(host, "SELECT json_set(json_remove(?1,'$.error'),'$.phase','resuming','$.queueResumes',json(?2))",
+        [saved, resumes], "")?
+    save_setting(host, "chat-handoff", resuming)?
+    save_setting(host, "coordinator-backend", std.json.encode("tot-t3"))?
+    if !complete_resuming_queues(host, tx, epoch, pause_id)? {
+        return denied(409, "The coordinator identity changed; its lifecycle receipt was not applied.")
+    }
+    handoff_response_view(host)?
+}
+
+// Reconcile any interrupted pause/resume cycle on host startup.
+fn recover_chat_handoff(host: Tx, tx: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let record = setting(host, "chat-handoff", "null")?
+    if record == "null" { return }
+    let phase = scalar(host, "SELECT coalesce(?->>'phase','')", record, "")?
+    let epoch = scalar(host, "SELECT coalesce(?->>'epoch','')", record, "")?
+    let pause_id = scalar(host, "SELECT coalesce(?->>'pauseId','')", record, "")?
+    if phase == "paused" && epoch != "" && pause_id != "" &&
+       first(host, "SELECT 1 FROM json_each(?1,'$.queueHolds') WHERE value->>'state'='pending' LIMIT 1", [record.clone()], "")? == "1" {
+        let _ = complete_paused_holds(host, tx, epoch, pause_id)?
+    } else if phase == "resuming" && epoch != "" && pause_id != "" &&
+       first(host, "SELECT 1 FROM json_each(?1,'$.queueResumes') WHERE value->>'state'='rejected' LIMIT 1", [record], "")? == "" {
+        let _ = complete_resuming_queues(host, tx, epoch, pause_id)?
+    }
+}
+
+fn startup_reconcile(db: u64, execution: u64, environment: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    recover_local_starts(execution)?
+    transaction(db, true, |mut host: Tx| -> () {
+        transaction(execution, true, |mut tx: Tx| -> () {
+            recover_chat_handoff(host, tx)?
+            sync_run_usage(host, tx, "")?
+        })?
+    })?
+    let root = scalar(Tx { db: execution }, "SELECT thread_id FROM tot_chat_origin WHERE environment_id=?", environment, "")?
+    if root != "" { sync_main_turn(execution, root)? }
+}

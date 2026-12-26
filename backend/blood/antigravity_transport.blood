@@ -1,0 +1,1768 @@
+namespace tot
+
+// Native Blood Antigravity ACP execution transport for Orchestrator V2.
+// Speaks Antigravity's JSON-RPC 2.0 ACP protocol over stdio (`agy acp` or
+// legacy `agy_acp_server.par` + `localharness_external`) with an ephemeral
+// loopback HTTP MCP server for native Tot tools, client `fs/read_text_file`
+// and `fs/write_text_file` with strict symlink/worktree/role containment,
+// live `session/request_permission` (both approvals and `interaction_*`
+// questions), `session/resume` continuity (with `session/load` replay-discarding
+// fallback), `session/set_mode`, `session/set_config_option` (`model` +
+// `thought_level`), native active steering via concurrent `session/prompt`
+// (`protocolVersion == 1 && version >= 1.5.0`), `session/cancel` interrupts,
+// native image & WAV audio prompt blocks, step-17 SQLite quota-exhaustion
+// detection, and live context meter + `run-usage:*` receipts.
+// Zero Node host or legacy backend fallback.
+// Mirrors AntigravityAdapterV2, AntigravityProtocol, AntigravityAcpSupport,
+// AntigravityClientFiles, and AntigravityTurnOutcome (MIT, backend/LICENSE).
+
+const ANTIGRAVITY_CLIENT_FILE_MAX_BYTES: u64 = 8388608
+
+// Only advertise capabilities genuinely implemented by this native Blood transport.
+const ANTIGRAVITY_CAPABILITIES: str = r#"{
+    "sessions":{"supportsMultipleProviderThreadsPerSession":false,"supportsModelSwitchInSession":true,"supportsProviderSwitchingViaHandoff":true,"supportsRuntimeModeSwitchInSession":true,"pendingRequestsSurviveRestart":false},
+    "threads":{"canCreateEmptyThread":true,"canReadThreadSnapshot":false,"canRollbackThread":false,"canForkThread":false,"canForkFromTurn":false,"canForkFromSubagentThread":false,"exposesNativeThreadId":true},
+    "turns":{"exposesNativeTurnId":false,"emitsTurnStarted":true,"emitsTurnCompleted":true,"supportsInterrupt":true,"supportsActiveSteering":true,"activeSteeringInterruptsTools":false,"supportsSteeringByInterruptRestart":false,"supportsQueuedMessages":true,"terminalStatusQuality":"strong"},
+    "streaming":{"streamsAssistantText":true,"streamsReasoning":true,"streamsToolOutput":true,"streamsPlanText":false,"emitsMessageCompleted":true},
+    "tools":{"exposesToolItemIds":true,"emitsToolStarted":true,"emitsToolCompleted":true,"emitsToolOutput":true,"supportsMcpTools":true,"supportsDynamicToolCallbacks":false},
+    "approvals":{"supportsCommandApproval":true,"supportsFileReadApproval":true,"supportsFileChangeApproval":true,"supportsApplyPatchApproval":true,"approvalsHaveNativeRequestIds":true,"approvalCallbacksAreLiveOnly":true,"approvalsCanOriginateFromSubagents":false},
+    "planning":{"emitsPlanUpdated":false,"emitsTodoList":false,"emitsProposedPlan":false,"supportsStructuredQuestions":true,"planDeltasHaveItemIds":false},
+    "subagents":{"supportsSubagents":false,"exposesSubagentThreadIds":false,"emitsSubagentLifecycle":false,"canWaitForSubagents":false,"canCloseSubagents":false,"canForkSubagentThread":false},
+    "context":{"acceptsSystemContext":false,"acceptsDeveloperContext":false,"acceptsSyntheticUserContext":true,"canGenerateSummaries":false,"canConsumeHandoffSummaries":true,"supportsDeltaHandoff":true,"supportsFullThreadHandoff":true,"maxRecommendedHandoffChars":null},
+    "checkpointing":{"appCanCheckpointFilesystem":true,"supportsNestedCheckpointScopes":false,"providerCanRollbackConversation":false,"providerRollbackReturnsSnapshot":false,"providerCanReadConversationSnapshot":false},
+    "identity":{"nativeThreadIds":"strong","nativeTurnIds":"weak","nativeItemIds":"strong","nativeRequestIds":"strong"},
+    "runtimePolicy":{"enforcement":"client-boundary"}
+}"#
+
+@derive(Copy)
+enum AntigravityExecutionRole {
+    MainHuman,
+    MainBackground,
+    ProjectLead,
+    ReadOnlyWorker,
+    EditableWorker
+}
+
+struct AntigravityPendingDecision {
+    rpc_id_json: str,
+    is_question: bool,
+    is_file: bool,
+    file_paths: Vec<str>,
+    allow_once_id: str,
+    allow_always_id: str,
+    reject_once_id: str,
+    // For interaction_* questions: JSON array of {optionId, label} and question id
+    question_id: str,
+    question_options_json: str
+}
+
+struct AntigravityAssistantUpdate {
+    mid: str,
+    text: str,
+    phase: str,
+    method: str
+}
+
+struct AntigravitySteerInFlight {
+    rpc_id: u64,
+    effect: str
+}
+
+// Mirror AntigravityAcpSupport.ts:antigravityPermissionMode.
+// Non-main-human roles and plan mode always keep `"default"` so every
+// mutating action passes through Tot's live permission & worktree guards.
+fn antigravity_permission_mode(mode: str, interaction: str, role: AntigravityExecutionRole) -> str
+    fails { CodexError } {
+    if interaction != "default" && interaction != "plan" {
+        fail CodexError { reason: "unknown interaction mode" }
+    }
+    if mode != "approval-required" && mode != "auto-accept-edits" && mode != "auto" && mode != "full-access" {
+        fail CodexError { reason: "unknown runtime policy" }
+    }
+    if interaction == "plan" || !(role is .MainHuman) {
+        return "default"
+    }
+    match mode {
+        "full-access" => "yolo",
+        "auto-accept-edits" => "auto_edit",
+        _ => "default"
+    }
+}
+
+// Mirror AntigravityAcpSupport.ts:antigravitySessionMode.
+// The `agy` CLI rejects `yolo` and `auto_edit`, and sessions without native `auto` reject `auto`.
+fn antigravity_session_mode(mode_id: str, available_modes: [str], is_cli: bool) -> str {
+    if !is_cli { return mode_id.clone() }
+    if mode_id == "auto" {
+        for m in available_modes {
+            if m == "auto" { return "auto" }
+        }
+        return "default"
+    }
+    if mode_id == "yolo" || mode_id == "auto_edit" { return "default" }
+    mode_id.clone()
+}
+
+// Mirror AntigravityProtocol.ts:isAntigravityUserInputRequest.
+fn is_antigravity_user_input_request(tool_call_id: str) -> bool {
+    tool_call_id.starts_with("interaction_")
+}
+
+// Mirror AntigravityProtocol.ts:antigravitySecurityWarning.
+fn antigravity_option_security_warning(opt: std.json.Value) -> str {
+    let meta = opt.get("_meta") ?? std.json.Value.Null
+    if !meta.is_object() { return "" }
+    let warn = meta.get("agy.security.warning") ?? std.json.Value.Null
+    if !warn.is_object() { return "" }
+    let msg = attr(warn, "message").trim()
+    let text = if msg != "" { msg } else { attr(warn, "title").trim() }
+    if text.len() > 512 { "${text[0..509]}..." } else { text }
+}
+
+// Mirror AntigravityProtocol.ts:extractAntigravityUserInputQuestion.
+// Returns .Some((questions_json, options_meta_json)) if valid, else .None.
+fn antigravity_extract_user_input_question(tx: Tx, params: std.json.Value) -> Option<(str, str)>
+    needs { SQLite } fails { DbError } {
+    let tc = params.get("toolCall") ?? std.json.Value.Null
+    if !tc.is_object() { return .None }
+    let qid = attr(tc, "toolCallId").trim()
+    if !is_antigravity_user_input_request(qid) { return .None }
+    let .Ok(opts) = try params.get("options") else { return .None }
+    if !opts.is_array() || opts.len() == 0 { return .None }
+    let seen: Map<str, bool> = Map.new()
+    let ui_opts: Vec<str> = Vec.new()
+    let meta_opts: Vec<str> = Vec.new()
+    for i in 0..opts.len() {
+        let .Ok(opt) = try opts.at(i) else { return .None }
+        if !opt.is_object() { return .None }
+        let oid = attr(opt, "optionId").trim()
+        if oid == "" || seen.lookup(oid).is_some() { return .None }
+        seen.insert(oid.clone(), true)
+        let raw_lbl = attr(opt, "name").trim()
+        let lbl = if raw_lbl != "" { raw_lbl } else { oid.clone() }
+        if lbl.len() > 512 { lbl = "${lbl[0..509]}..." }
+        ui_opts.push(first(tx, "SELECT json_object('value',?1,'label',?2,'description',?2)", [oid.clone(), lbl.clone()], "")?)
+        meta_opts.push(first(tx, "SELECT json_object('optionId',?1,'label',?2)", [oid, lbl], "")?)
+    }
+    let raw_q = attr(tc, "title").trim()
+    let question = if raw_q != "" { raw_q } else { "Choose an option." }
+    if question.len() > 8000 { question = "${question[0..7997]}..." }
+    let ui_opts_arr = "[${std.text.join(ui_opts, ",")}]"
+    let meta_opts_arr = "[${std.text.join(meta_opts, ",")}]"
+    let questions = first(tx, r#"SELECT json_array(json_object(
+        'id', ?1,
+        'header', 'Question',
+        'question', ?2,
+        'multiSelect', json('false'),
+        'allowCustomAnswer', json('false'),
+        'options', json(?3)
+    ))"#, [qid, question, ui_opts_arr], "")?
+    if questions == "" { return .None }
+    .Some((questions, meta_opts_arr))
+}
+
+// Mirror AntigravityProtocol.ts:makeAntigravityUserInputResponse.
+// Matches either exact optionId or a unique option label; returns ACP RequestPermissionResponse JSON.
+fn build_antigravity_user_input_response(question_id: str, options_meta_json: str, response: str) -> str
+    fails { std.json.Bad } {
+    let resp_val = std.json.decode<std.json.Value>(response)?
+    let answers_obj = resp_val.get("answers") ?? std.json.Value.Null
+    if !answers_obj.is_object() { return r#"{"outcome":{"outcome":"cancelled"}}"# }
+    let entry = match (try answers_obj.get(question_id)) {
+        .Ok(v) if !v.is_null() => v,
+        _ => return r#"{"outcome":{"outcome":"cancelled"}}"#
+    }
+    let chosen = ""
+    if entry.as_str() is .Some(s) {
+        chosen = s.trim()
+    } else if entry.is_object() {
+        let ans_list = entry.get("answers") ?? std.json.Value.Null
+        if ans_list.is_array() && ans_list.len() > 0 {
+            if (try ans_list.at(0)) is .Ok(first_v) {
+                chosen = (first_v.as_str() ?? "").trim()
+            }
+        }
+    } else if entry.is_array() && entry.len() > 0 {
+        if (try entry.at(0)) is .Ok(first_v) {
+            chosen = (first_v.as_str() ?? "").trim()
+        }
+    }
+    if chosen == "" { return r#"{"outcome":{"outcome":"cancelled"}}"# }
+
+    let meta_doc = std.json.Doc.parse_bytes(std.bytes.of_str(options_meta_json))?
+    let meta_root = meta_doc.root()
+    if !meta_root.is_array() { return r#"{"outcome":{"outcome":"cancelled"}}"# }
+    let label_matches: Vec<str> = Vec.new()
+    let it = meta_root.elems()
+    while it.next(meta_root) is .Some(o) {
+        if !o.is_object() { continue }
+        let oid = field(o, "optionId")
+        let lbl = field(o, "label")
+        if oid == chosen {
+            return "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${std.json.encode(oid)}}}"
+        }
+        if lbl == chosen {
+            label_matches.push(oid)
+        }
+    }
+    if label_matches.len() == 1 {
+        return "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${std.json.encode(label_matches[0])}}}"
+    }
+    r#"{"outcome":{"outcome":"cancelled"}}"#
+}
+
+// Extract permission optionIds (allow_once, allow_always, reject_once).
+fn antigravity_find_permission_options(params: std.json.Value) -> (str, str, str) {
+    let allow_once = ""
+    let allow_always = ""
+    let reject_once = ""
+    if (try params.get("options")) is .Ok(opts) && opts.is_array() {
+        for i in 0..opts.len() {
+            let .Ok(opt) = try opts.at(i) else { continue }
+            if !opt.is_object() { continue }
+            let oid = attr(opt, "optionId").trim()
+            let kind = attr(opt, "kind")
+            if oid == "" { continue }
+            if kind == "allow_once" && allow_once == "" { allow_once = oid.clone() }
+            else if kind == "allow_always" && allow_always == "" { allow_always = oid.clone() }
+            else if kind == "reject_once" && reject_once == "" { reject_once = oid.clone() }
+            else if kind == "reject_always" && reject_once == "" { reject_once = oid.clone() }
+        }
+    }
+    if allow_once == "" && allow_always != "" { allow_once = allow_always.clone() }
+    if allow_once == "" { allow_once = "allow_once" }
+    if reject_once == "" { reject_once = "reject_once" }
+    (allow_once, allow_always, reject_once)
+}
+
+// Mirror AntigravityClientFiles.ts: symlink-resolved containment check inside allowed_roots.
+fn antigravity_resolve_client_path(allowed_roots: [str], cwd: str, req_path: str, for_write: bool) -> Option<str>
+    needs { std.sys.Fs } {
+    if req_path == "" || req_path.contains("\0") { return .None }
+    let candidate = if req_path.starts_with("/") {
+        std.path.normalize(req_path)
+    } else {
+        let base = std.path.normalize(cwd)
+        std.path.normalize("$base/$req_path")
+    }
+    if !candidate.starts_with("/") { return .None }
+    let resolved = match (try std.sys.Fs.resolve(candidate)) {
+        .Ok(r) => r,
+        .Err(_) => {
+            if !for_write { return .None }
+            // Only a missing file (a new write) falls back to its parent;
+            // a dangling or unreadable symlink must never be followed on write.
+            if (try std.sys.Fs.lstat(candidate)).is_ok() { return .None }
+            let .Ok(parent) = try std.path.parent(candidate) else { return .None }
+            let .Ok(real_parent) = try std.sys.Fs.resolve(parent) else { return .None }
+            let base_name = candidate.clone()
+            let bytes = std.bytes.of_str(candidate)
+            let last_slash: Option<u64> = .None
+            let i: u64 = 0
+            while i < bytes.len() {
+                if bytes[i] == 47 { last_slash = .Some(i) }
+                i += 1
+            }
+            if last_slash is .Some(pos) && pos + 1 < candidate.len() {
+                base_name = candidate[pos + 1..candidate.len()].clone()
+            }
+            if base_name == "" || base_name == "." || base_name == ".." { return .None }
+            if real_parent == "/" { "/$base_name" } else { "$real_parent/$base_name" }
+        }
+    }
+    for root in allowed_roots {
+        if root == "" { continue }
+        let real_root = (try std.sys.Fs.resolve(root)).ok() ?? std.path.normalize(root)
+        if resolved == real_root || resolved.starts_with("$real_root/") {
+            return .Some(resolved)
+        }
+    }
+    .None
+}
+
+// Mirror AntigravityClientFiles.ts:readAntigravityClientTextFile.
+fn antigravity_handle_read_text_file(
+    allowed_roots: [str],
+    cwd: str,
+    params: std.json.Value
+) -> Result<str, (i64, str)> needs { std.sys.Fs } {
+    let req_path = attr(params, "path")
+    let .Some(file_path) = antigravity_resolve_client_path(allowed_roots, cwd, req_path, false) else {
+        return .Err((-32602, "Path '$req_path' is outside the session workspace."))
+    }
+    let .Ok(info) = try std.sys.Fs.stat(file_path) else {
+        return .Err((-32002, "File '$req_path' not found."))
+    }
+    if info.kind != .File || info.len > ANTIGRAVITY_CLIENT_FILE_MAX_BYTES {
+        return .Err((-32602, "File '$req_path' is not a readable text file under 8 MiB."))
+    }
+    let text_opt: Option<str> = try std.sys.Fs.read_text(file_path)
+    let .Some(text) = text_opt else {
+        return .Err((-32603, "Could not read '$req_path'."))
+    }
+    let line_opt = (params.get("line") ?? std.json.Value.Null).as_i64()
+    let limit_opt = (params.get("limit") ?? std.json.Value.Null).as_i64()
+    let content = if line_opt.is_none() && limit_opt.is_none() {
+        text
+    } else {
+        let lines = text.split("\n")
+        let start_i64 = match line_opt {
+            .Some(l) if l > 1 => l - 1,
+            _ => 0i64
+        }
+        let start = start_i64.to_u64()
+        let end = match limit_opt {
+            .Some(lim) if lim >= 0 => {
+                let lim_u = lim.to_u64()
+                if start + lim_u < lines.len() { start + lim_u } else { lines.len() }
+            },
+            _ => lines.len()
+        }
+        if start >= lines.len() || end <= start {
+            ""
+        } else {
+            let slice: Vec<str> = Vec.new()
+            let i = start
+            while i < end {
+                slice.push(lines[i].clone())
+                i += 1
+            }
+            std.text.join(slice, "\n")
+        }
+    }
+    .Ok("{\"content\":${std.json.encode(content)}}")
+}
+
+// Mirror AntigravityClientFiles.ts:writeAntigravityClientTextFile with strict Tot role & worktree guards.
+priv fn antigravity_handle_write_text_file(
+    db: u64,
+    plan: CodexStart,
+    role: AntigravityExecutionRole,
+    params: std.json.Value
+) -> Result<str, (i64, str)> needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    if !(role is .MainHuman || role is .EditableWorker) || plan.interaction == "plan" {
+        return .Err((-32602, "Write access is not allowed in this read-only session."))
+    }
+    let req_path = attr(params, "path")
+    let content = attr(params, "content")
+    if content.len() > ANTIGRAVITY_CLIENT_FILE_MAX_BYTES {
+        return .Err((-32602, "Write content exceeds 8 MiB limit."))
+    }
+    if !claude_worker_file_safe(plan.cwd, req_path) {
+        return .Err((-32602, "Path '$req_path' is outside the session workspace."))
+    }
+    let .Some(file_path) = antigravity_resolve_client_path([plan.cwd.clone()], plan.cwd, req_path, true) else {
+        return .Err((-32602, "Path '$req_path' is outside the session workspace."))
+    }
+    if role is .EditableWorker {
+        if plan.mode != "auto-accept-edits" || !verify_delegation(Tx { db }, plan)? {
+            return .Err((-32602, "Worker edit access changed before file write."))
+        }
+        let settings = SQLite.open(c"tot-dev.sqlite")
+        if settings == 0 { return .Err((-32603, "Host settings unavailable.")) }
+        defer { let _ = SQLite.close(settings) }
+        let _ = SQLite.exec(settings, c"PRAGMA busy_timeout=3000")
+        let allowed = worker_edit_authorized(Tx { db: settings }, Tx { db }, connected_environment(Tx { db: settings })?, plan.thread, plan.run)?
+        if !allowed {
+            return .Err((-32602, "Worker edit access is no longer authorized."))
+        }
+    }
+    if (try std.path.parent(file_path)) is .Ok(parent_dir) {
+        if (try std.sys.Fs.make_dir_all(parent_dir)) is .Err {
+            return .Err((-32603, "Could not create parent directory for '$req_path'."))
+        }
+    }
+    if (try std.sys.write_text(file_path, content)) is .Err {
+        return .Err((-32603, "Could not write '$req_path'."))
+    }
+    .Ok("{}")
+}
+
+// Mirror AntigravityTurnOutcome.ts: read max(idx) from <profile>/antigravity-acp/conversations/<sid>.db
+// without following symlinks. Returns .Some(-1) when the directory or db does not exist yet.
+fn antigravity_conversation_step_baseline(profile_dir: str, session_id: str) -> Option<i64>
+    needs { SQLite, std.sys.Fs } {
+    if profile_dir == "" || session_id == "" || !valid_id(session_id) { return .None }
+    let conv_dir = "$profile_dir/antigravity-acp/conversations"
+    let .Ok(dir_info) = try std.sys.Fs.lstat(conv_dir) else { return .Some(-1i64) }
+    if dir_info.kind != .Dir { return .None }
+    let db_path = "$conv_dir/$session_id.db"
+    let .Ok(file_info) = try std.sys.Fs.lstat(db_path) else { return .Some(-1i64) }
+    if file_info.kind != .File { return .None }
+    let cdb = provide { std.mem.Arena } {
+        let .Ok(cpath) = try std.ffi.CStr.from_str(db_path) else { return .None }
+        SQLite.open(cpath)
+    }
+    if cdb == 0 { return .None }
+    defer { let _ = SQLite.close(cdb) }
+    let _ = SQLite.exec(cdb, c"PRAGMA busy_timeout=100; PRAGMA query_only=ON")
+    let has_steps = first(Tx { db: cdb }, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'", [], "") ?? ""
+    if has_steps != "1" { return .Some(-1i64) }
+    let raw = first(Tx { db: cdb }, "SELECT coalesce(max(idx), -1) FROM steps", [], "-1") ?? "-1"
+    let parsed: Option<i64> = try std.text.parse_i64(raw)
+    parsed
+}
+
+// Mirror AntigravityTurnOutcome.ts: inspect whether a new terminal step_type=17 error step
+// indicates QUOTA_EXHAUSTED or RESOURCE_EXHAUSTED (429).
+fn antigravity_detect_quota_exhausted_step(profile_dir: str, session_id: str, baseline_idx: Option<i64>) -> bool
+    needs { SQLite, std.sys.Fs } {
+    let .Some(base_idx) = baseline_idx else { return false }
+    if profile_dir == "" || session_id == "" || !valid_id(session_id) { return false }
+    let conv_dir = "$profile_dir/antigravity-acp/conversations"
+    let .Ok(dir_info) = try std.sys.Fs.lstat(conv_dir) else { return false }
+    if dir_info.kind != .Dir { return false }
+    let db_path = "$conv_dir/$session_id.db"
+    let .Ok(file_info) = try std.sys.Fs.lstat(db_path) else { return false }
+    if file_info.kind != .File { return false }
+    let cdb = provide { std.mem.Arena } {
+        let .Ok(cpath) = try std.ffi.CStr.from_str(db_path) else { return false }
+        SQLite.open(cpath)
+    }
+    if cdb == 0 { return false }
+    defer { let _ = SQLite.close(cdb) }
+    let _ = SQLite.exec(cdb, c"PRAGMA busy_timeout=100; PRAGMA query_only=ON")
+    let has_steps = first(Tx { db: cdb }, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'", [], "") ?? ""
+    if has_steps != "1" { return false }
+    let step_type = first(Tx { db: cdb },
+        "SELECT coalesce(step_type,0) FROM steps WHERE idx > CAST(?1 AS INTEGER) ORDER BY idx DESC LIMIT 1",
+        ["$base_idx"], "0") ?? "0"
+    if step_type != "17" { return false }
+    let payload = first(Tx { db: cdb },
+        "SELECT coalesce(CAST(substr(step_payload, 1, 16384) AS TEXT),'') FROM steps WHERE idx > CAST(?1 AS INTEGER) ORDER BY idx DESC LIMIT 1",
+        ["$base_idx"], "") ?? ""
+    payload.contains("QUOTA_EXHAUSTED") ||
+    payload.contains("RESOURCE_EXHAUSTED (code 429):") ||
+    payload.contains("Error 429, Message:") ||
+    (payload.contains("RESOURCE_EXHAUSTED") && payload.contains("\"status\""))
+}
+
+// Mirror AntigravityProtocol.ts:normalizeAntigravityToolCall command/output extraction.
+priv fn antigravity_extract_command_text(tool_call: std.json.Value) -> str {
+    let raw_in = tool_call.get("rawInput") ?? std.json.Value.Null
+    if raw_in.is_object() {
+        for key in ["CommandLine", "command_line", "commandLine", "command"] {
+            let v = attr(raw_in, key).trim()
+            if v != "" { return if v.len() > 8000 { v[0..8000].clone() } else { v } }
+        }
+    }
+    let raw_out = tool_call.get("rawOutput") ?? std.json.Value.Null
+    if raw_out.is_object() {
+        for key in ["commandLine", "command_line"] {
+            let v = attr(raw_out, key).trim()
+            if v != "" { return if v.len() > 8000 { v[0..8000].clone() } else { v } }
+        }
+    }
+    attr(tool_call, "title").trim()
+}
+
+priv fn antigravity_extract_content_text(tool_call: std.json.Value) -> str {
+    let raw_out = tool_call.get("rawOutput") ?? std.json.Value.Null
+    if raw_out.as_str() is .Some(s) && s != "" { return s }
+    if raw_out.is_object() {
+        for key in ["combinedOutput", "combined_output"] {
+            let v = attr(raw_out, key)
+            if v != "" { return v }
+        }
+        let out = attr(raw_out, "stdout")
+        let err = attr(raw_out, "stderr")
+        if out != "" && err != "" { return "$out\n$err" }
+        if out != "" { return out }
+        if err != "" { return err }
+        let msg = attr(raw_out, "output")
+        if msg != "" { return msg }
+        let txt = attr(raw_out, "text")
+        if txt != "" { return txt }
+    }
+    if (try tool_call.get("content")) is .Ok(content) && content.is_array() {
+        let parts: Vec<str> = Vec.new()
+        for i in 0..content.len() {
+            let .Ok(item) = try content.at(i) else { continue }
+            if item.is_object() {
+                if attr(item, "type") == "image" { continue }
+                let t = attr(item, "text")
+                if t != "" { parts.push(t); continue }
+                let inner = item.get("content") ?? std.json.Value.Null
+                if inner.is_object() && attr(inner, "type") != "image" {
+                    let itxt = attr(inner, "text")
+                    if itxt != "" { parts.push(itxt) }
+                }
+            }
+        }
+        return std.text.join(parts, "\n")
+    }
+    ""
+}
+
+// Mirror AntigravityProtocol.ts:classifyAntigravitySubagentToolCall.
+priv fn antigravity_is_subagent_tool_call(tool_call: std.json.Value) -> bool {
+    let kind = attr(tool_call, "kind")
+    if kind != "" && kind != "other" { return false }
+    let title = attr(tool_call, "title")
+    if title != "Running start_subagent" && title != "Run start_subagent?" { return false }
+    let meta = tool_call.get("_meta") ?? std.json.Value.Null
+    if meta.is_object() && (meta.get("is_mcp_tool_call") ?? std.json.Value.Null).as_bool() == .Some(true) {
+        return false
+    }
+    true
+}
+
+priv fn antigravity_send_rpc_result(mut child: std.sys.IoChild, rpc_id_json: str, result_json: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id_json,\"result\":$result_json}", deadline)?
+}
+
+priv fn antigravity_send_rpc_error(mut child: std.sys.IoChild, rpc_id_json: str, code: i64, message: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":$rpc_id_json,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}", deadline)?
+}
+
+priv fn antigravity_send_notification(mut child: std.sys.IoChild, method: str, params_json: str, deadline: u64)
+    needs { std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    codex_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":${std.json.encode(method)},\"params\":$params_json}", deadline)?
+}
+
+// ACP JSON-RPC call with loopback HTTP MCP polling and startup cancellation checks.
+priv fn antigravity_acp_call_with_mcp(
+    db: u64,
+    plan: CodexStart,
+    started: Option<CodexStarted>,
+    mcp: OpenCodeMcpServer,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    method: str,
+    params_json: str,
+    discard_updates: bool,
+    deadline: u64
+) -> Result<std.json.Value, std.json.Value>
+    needs { SQLite, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.Fs }
+    fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    wire.serial += 1
+    let rid = wire.serial
+    let req = "{\"jsonrpc\":\"2.0\",\"id\":$rid,\"method\":${std.json.encode(method)},\"params\":$params_json}"
+    codex_send(mut child, req, deadline)?
+    let prev_poll = wire.poll
+    wire.poll = true
+    defer { wire.poll = prev_poll }
+    loop {
+        opencode_mcp_poll(db, plan, started, mcp)
+        let frame = antigravity_read_frame(mut child, mut wire, deadline)?
+        if frame.is_null() {
+            if wire.startup_db != 0 {
+                if scalar(Tx { db: wire.startup_db }, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", wire.startup_effect, "")? == "" {
+                    fail CodexError { reason: "start withdrawn" }
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let frame_method = attr(frame, "method")
+        let id_val = frame.get("id") ?? std.json.Value.Null
+        let id_matches = (id_val.as_i64() ?? -1i64) == rid.to_i64() || attr(frame, "id") == "$rid"
+        if frame_method == "" && id_matches {
+            if (try frame.get("error")) is .Ok(err_v) && !err_v.is_null() {
+                return .Err(err_v)
+            }
+            return .Ok(frame.get("result") ?? std.json.Value.Null)
+        }
+        if discard_updates && frame_method == "session/update" {
+            continue
+        }
+        if wire.pending_bytes < 16777216 && wire.pending.len() < 4096 {
+            wire.pending_bytes += std.json.encode(frame).len()
+            wire.pending.push(move frame)
+        }
+    }
+}
+
+priv fn antigravity_mcp_servers_json(tx: Tx, mcp: OpenCodeMcpServer) -> str needs { SQLite } fails { DbError } {
+    if !mcp.active { return "[]" }
+    let url = "http://127.0.0.1:${mcp.port}/mcp"
+    first(tx, r#"SELECT json_array(json_object(
+        'type', 'http',
+        'name', ?1,
+        'url', ?2,
+        'headers', json_array(json_object('name', 'Authorization', 'value', ?3))
+    ))"#, [mcp.name.clone(), url, mcp.auth_header.clone()], "[]")?
+}
+
+// Mirror AntigravityAcpSupport.ts:buildAntigravityPrompt.
+// Supports text, BMP/JPEG/PNG/WebP images, and native WAV audio blocks when advertised.
+// Note: tot_photos stores images as base64 text and files/WAVs as raw binary BLOBs.
+priv fn antigravity_prompt_blocks_json(tx: Tx, plan: CodexStart, prompt_text: str, supports_audio: bool) -> str
+    needs { SQLite } fails { DbError, CodexError } {
+    if first(tx, r#"SELECT 1 FROM tot_photos WHERE thread_id=? AND message_id=? AND meta->>'type'='image'
+        AND lower(meta->>'mimeType') NOT IN ('image/bmp','image/jpeg','image/png','image/webp') LIMIT 1"#,
+        [plan.thread.clone(), plan.message.clone()], "")? == "1" {
+        fail CodexError { reason: "Antigravity supports BMP, JPEG, PNG, and WebP images." }
+    }
+    let blocks: Vec<str> = Vec.new()
+    if prompt_text != "" {
+        blocks.push(first(tx, "SELECT json_object('type','text','text',?1)", [prompt_text.clone()], "")?)
+    }
+    {
+        let img_rows = statement(tx, r#"SELECT lower(meta->>'mimeType'), data FROM tot_photos
+            WHERE thread_id=?1 AND message_id=?2 AND meta->>'type'='image' ORDER BY position"#,
+            [plan.thread.clone(), plan.message.clone()])?
+        defer { let _ = SQLite.finish(img_rows) }
+        while next_row(img_rows)? {
+            let mime = column(img_rows, 0)?
+            let b64 = column(img_rows, 1)?
+            blocks.push(first(tx, "SELECT json_object('type','image','data',?1,'mimeType',?2)", [b64, mime], "")?)
+        }
+    }
+    {
+        let wav_rows = statement(tx, r#"SELECT data FROM tot_photos
+            WHERE thread_id=?1 AND message_id=?2 AND meta->>'type'='file'
+              AND lower(meta->>'mimeType')='audio/wav' AND meta->>'name' GLOB '*.wav'
+            ORDER BY position"#,
+            [plan.thread.clone(), plan.message.clone()])?
+        defer { let _ = SQLite.finish(wav_rows) }
+        while next_row(wav_rows)? {
+            if !supports_audio {
+                fail CodexError { reason: "model does not accept audio" }
+            }
+            let raw_bytes = file_bytes(wav_rows, 0)?
+            let b64 = std.enc.base64_str(raw_bytes.view_of(), .Standard)
+            blocks.push(first(tx, "SELECT json_object('type','audio','data',?1,'mimeType','audio/wav')", [b64], "")?)
+        }
+    }
+    "[${std.text.join(blocks, ",")}]"
+}
+
+priv fn antigravity_record_tool_start(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    tool_call_id: str,
+    kind: str,
+    tool_call: std.json.Value
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if tool_call_id == "" { return }
+    let cmd_text = antigravity_extract_command_text(tool_call)
+    let is_cmd = kind == "execute" || (kind == "" && cmd_text != "" && cmd_text != attr(tool_call, "title").trim())
+    let is_file = kind == "edit" || kind == "delete" || kind == "move"
+    if !is_cmd && !is_file { return }
+    let run = active_provider_run(tx, plan, started)?
+    let suffix = "provider:antigravity:native-item:${provider_component(tool_call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous != "{}" { return }
+    let item_type = if is_file { "file_change" } else { "command_execution" }
+    let fields = if is_cmd {
+        first(tx, "SELECT json_object('input', ?, 'output', NULL)", [cmd_text], "")?
+    } else {
+        let paths = grok_extract_tool_paths(tool_call)
+        let fpath = if paths.len() > 0 { paths[0].clone() } else { attr(tool_call, "title").trim() }
+        if fpath == "" { fpath = "file" }
+        let op = if kind == "delete" { "delete" } else { "update" }
+        first(tx, r#"SELECT json_object('fileName', ?1,
+            'changes', json_array(json_object('operation', ?2, 'path', ?1)),
+            'diffStr', '')"#, [fpath, op], "")?
+    }
+    if fields == "" { return }
+    let now = worker_now(tx)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_call_id, "tool_call", "running", now, now)?
+    let data = first(tx, r#"SELECT json_patch(json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun',
+        '$.kind','$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type',?4,
+        '$.parentItemId',NULL,'$.ordinal',ordinal,'$.updatedAt',?3,'$.title',NULL),?5)
+        FROM orchestration_v2_turn_item_positions WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,
+        [record.clone(), id.clone(), now.clone(), item_type, fields], "")?
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "antigravity", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", data, plan.instance, "antigravity", now)?
+    if is_cmd {
+        run_sql(tx, "INSERT OR IGNORE INTO tot_codex_output(item_id,thread_id,run_id) VALUES(?,?,?)",
+            [id, plan.thread.clone(), plan.run.clone()])?
+    }
+}
+
+priv fn antigravity_record_tool_update(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    tool_call_id: str,
+    acp_status: str,
+    tool_call: std.json.Value
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if tool_call_id == "" { return }
+    let suffix = "provider:antigravity:native-item:${provider_component(tool_call_id)}"
+    let id = "turn-item:$suffix"
+    let previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+    if previous == "{}" {
+        let k = attr(tool_call, "kind")
+        if k == "execute" || k == "edit" || k == "delete" || k == "move" {
+            antigravity_record_tool_start(tx, plan, started, tool_call_id, k, tool_call)?
+            previous = scalar(tx, "SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", id, "{}")?
+        }
+    }
+    if previous == "{}" { return }
+    let old = std.json.decode<std.json.Value>(previous)?
+    if attr(old, "threadId") != plan.thread || attr(old, "runId") != plan.run || attr(old, "status") != "running" { return }
+    let out_txt = antigravity_extract_content_text(tool_call)
+    let is_terminal = acp_status == "completed" || acp_status == "failed" || acp_status == "cancelled"
+    if !is_terminal {
+        if attr(old, "type") == "command_execution" && out_txt != "" {
+            command_delta(tx, plan, started, tool_call_id, out_txt)?
+        }
+        return
+    }
+    let status = if acp_status == "failed" { "failed" } else if acp_status == "cancelled" { "cancelled" } else { "completed" }
+    let now = worker_now(tx)?
+    let run = active_provider_run(tx, plan, started)?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let record = native_item_node(tx, plan, run, suffix, started.provider_turn, tool_call_id, "tool_call", status, attr(old, "startedAt"), now)?
+    let bounded = if out_txt.len() > 65536 { "" } else { out_txt.clone() }
+    let omitted = out_txt.len() > 65536
+    let updated = if attr(old, "type") == "command_execution" {
+        first(tx, r#"SELECT json_patch(json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3),
+            json_object('output', nullif(?4,''), 'outputOmitted', CASE WHEN ?5='true' THEN json('true') END))"#,
+            [previous, status, now.clone(), bounded, "$omitted"], "")?
+    } else {
+        first(tx, "SELECT json_set(?1,'$.status',?2,'$.completedAt',?3,'$.updatedAt',?3)",
+            [previous, status, now.clone()], "")?
+    }
+    let _ = emit_thread(tx, cmd, "node.updated", record, plan.instance, "antigravity", now)?
+    let _ = emit_thread(tx, cmd, "turn-item.updated", updated, plan.instance, "antigravity", now)?
+    run_sql(tx, "DELETE FROM tot_codex_output WHERE item_id=?", [id])?
+    run_sql(tx, r#"UPDATE tot_pending_inputs SET status='cancelled',response='',title=''
+        WHERE thread_id=? AND run_id=? AND item=? AND kind='permission'
+          AND status IN ('pending','answering')"#, [plan.thread.clone(), plan.run.clone(), tool_call_id.clone()])?
+}
+
+// Evaluate incoming ACP `session/request_permission` (both `interaction_*` questions and approvals).
+priv fn antigravity_receive_permission(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mode: str,
+    role: AntigravityExecutionRole,
+    mcp_name: str,
+    rpc_id_json: str,
+    params: std.json.Value,
+    mut pending: Map<str, AntigravityPendingDecision>
+) -> Option<str> needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tool_call = params.get("toolCall") ?? std.json.Value.Null
+    let tool_call_id = attr(tool_call, "toolCallId").trim()
+
+    // Case 1: `interaction_*` user input question shares `session/request_permission`.
+    if is_antigravity_user_input_request(tool_call_id) {
+        let settings = SQLite.open(c"tot-dev.sqlite")
+        if settings == 0 { fail DbError { code: 14 } }
+        defer { let _ = SQLite.close(settings) }
+        check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+        let item_id = if valid_id(tool_call_id) { tool_call_id.clone() } else { "agy-ask-${digest(rpc_id_json)[0..16]}" }
+        let queued = transaction(settings, false, |mut host: Tx| -> bool {
+            transaction(db, true, |mut tx: Tx| -> bool {
+                if !decision_authorized(host, tx, plan)? { return false }
+                let _ = active_provider_run(tx, plan, started)?
+                let .Some(qpair) = antigravity_extract_user_input_question(tx, params)? else { return false }
+                let questions = qpair.0
+                let opts_meta = qpair.1
+                if questions.len() > 131072 { return false }
+                let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                    [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+                let hash = digest(questions)
+                let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+                if existing != "" {
+                    return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
+                        AND status IN ('pending','answering','sent')"#,
+                        [key.clone(), item_id.clone(), hash], "")? == "1"
+                }
+                let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                    schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                    SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
+                    WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                      AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                    [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
+                     questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+                if inserted {
+                    pending.insert(key, AntigravityPendingDecision {
+                        rpc_id_json: rpc_id_json.clone(),
+                        is_question: true,
+                        is_file: false,
+                        file_paths: Vec.new(),
+                        allow_once_id: "",
+                        allow_always_id: "",
+                        reject_once_id: "",
+                        question_id: tool_call_id.clone(),
+                        question_options_json: opts_meta
+                    })
+                }
+                inserted
+            })?
+        })?
+        return if queued { .None } else { .Some(grok_permission_cancelled_json()) }
+    }
+
+    // Case 2: Regular tool permission request.
+    let opt_tuple = antigravity_find_permission_options(params)
+    let allow_once = opt_tuple.0
+    let allow_always = opt_tuple.1
+    let reject_once = opt_tuple.2
+    let kind = attr(tool_call, "kind")
+    let title_raw = attr(tool_call, "title").trim()
+    let is_own_mcp = grok_is_own_mcp_tool(tool_call, mcp_name)
+    let is_read_only_kind = kind == "read" || kind == "search" || kind == "think"
+    let is_file = kind == "edit" || kind == "delete" || kind == "move"
+    let is_cmd = kind == "execute"
+    let file_paths = grok_extract_tool_paths(tool_call)
+    let is_main = match role { .MainHuman | .MainBackground => true, _ => false }
+
+    if is_own_mcp {
+        return .Some(grok_permission_selected_json(allow_once))
+    }
+    if role is .ProjectLead {
+        return .Some(grok_permission_selected_json(reject_once))
+    }
+    if (role is .ReadOnlyWorker) || (role is .MainBackground) || plan.interaction == "plan" {
+        if is_read_only_kind { return .Some(grok_permission_selected_json(allow_once)) }
+        return .Some(grok_permission_selected_json(reject_once))
+    }
+    if (role is .MainHuman) && mode == "full-access" {
+        return .Some(grok_permission_selected_json(allow_once))
+    }
+    if is_read_only_kind {
+        return .Some(grok_permission_selected_json(allow_once))
+    }
+    if (role is .MainHuman) && mode == "auto-accept-edits" && is_file && file_paths.len() > 0 {
+        let all_inside = for p in file_paths {
+            if !claude_worker_file_safe(plan.cwd, p) { break false }
+        } else { true }
+        if all_inside {
+            return .Some(grok_permission_selected_json(allow_once))
+        }
+    }
+    if is_file && !is_main {
+        if file_paths.len() == 0 {
+            return .Some(grok_permission_selected_json(reject_once))
+        }
+        for p in file_paths {
+            if !claude_worker_file_safe(plan.cwd, p) {
+                return .Some(grok_permission_selected_json(reject_once))
+            }
+        }
+    }
+
+    let item_id = if valid_id(tool_call_id) { tool_call_id.clone() } else { "agy-perm-${digest(rpc_id_json)[0..16]}" }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+
+    let choices_json = if allow_always != "" {
+        r#"["accept","acceptForSession","decline","cancel"]"#
+    } else {
+        r#"["accept","decline","cancel"]"#
+    }
+
+    let queued = transaction(settings, false, |mut host: Tx| -> bool {
+        transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(host, tx, plan)? { return false }
+            if delegated_permission(plan, true) &&
+               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
+                return false
+            }
+            let _ = active_provider_run(tx, plan, started)?
+            if is_cmd || is_file {
+                antigravity_record_tool_start(tx, plan, started, item_id, kind, tool_call)?
+            }
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+            let title = if is_cmd {
+                let cmd_text = antigravity_extract_command_text(tool_call)
+                if cmd_text == "" { return false }
+                "Run once in ${plan.cwd}\n$cmd_text"
+            } else if is_file {
+                let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
+                if fpath == "" { return false }
+                let op = if kind == "delete" { "delete" } else { "update" }
+                let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
+                "Allow a file change in ${plan.cwd}\n$changes"
+            } else {
+                let label = if title_raw != "" { title_raw.clone() } else { kind.clone() }
+                if label == "" { "Allow tool action in ${plan.cwd}" } else { "Allow $label in ${plan.cwd}" }
+            }
+            if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+            let hash = digest("[]")
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), item_id.clone(), hash, title], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
+                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted {
+                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices_json.clone()])?
+                pending.insert(key, AntigravityPendingDecision {
+                    rpc_id_json: rpc_id_json.clone(),
+                    is_question: false,
+                    is_file,
+                    file_paths: file_paths.clone(),
+                    allow_once_id: allow_once.clone(),
+                    allow_always_id: allow_always.clone(),
+                    reject_once_id: reject_once.clone(),
+                    question_id: "",
+                    question_options_json: "[]"
+                })
+            }
+            inserted
+        })?
+    })?
+
+    if queued { .None } else { .Some(grok_permission_selected_json(reject_once)) }
+}
+
+priv fn take_antigravity_decision(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    mut pending: Map<str, AntigravityPendingDecision>
+) -> Option<(str, str)> needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, CodexError } {
+    let key = scalar(Tx { db }, "SELECT key FROM tot_pending_inputs WHERE run_id=? AND status='answering' ORDER BY rowid LIMIT 1", plan.run, "")?
+    if key == "" { return .None }
+    let permission = scalar(Tx { db }, "SELECT kind FROM tot_pending_inputs WHERE key=?", key, "")? == "permission"
+    if delegated_permission(plan, permission) && (plan.mode != "auto-accept-edits" || !verify_delegation(Tx { db }, plan)?) {
+        fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
+    }
+    let .Some(meta) = pending.lookup(key) else { return .None }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
+        transaction(db, true, |mut tx: Tx| -> Option<str> {
+            let _ = active_provider_run(tx, plan, started)?
+            if !decision_authorized(host, tx, plan)? { return .None }
+            if delegated_permission(plan, permission) &&
+               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
+                fail DbError { code: 19 }
+            }
+            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+                [key.clone(), if permission { "permission" } else { "question" }], "")?
+            if response == "" { return .None }
+            let wire_result = if permission {
+                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+                if choice == "accept" || choice == "acceptForSession" {
+                    if !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                        if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
+                        for p in meta.file_paths {
+                            if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
+                        }
+                    }
+                    let opt_id = if choice == "acceptForSession" && meta.allow_always_id != "" {
+                        meta.allow_always_id.clone()
+                    } else {
+                        meta.allow_once_id.clone()
+                    }
+                    grok_permission_selected_json(opt_id)
+                } else if choice == "cancel" {
+                    grok_permission_cancelled_json()
+                } else {
+                    grok_permission_selected_json(meta.reject_once_id)
+                }
+            } else {
+                build_antigravity_user_input_response(meta.question_id, meta.question_options_json, response)?
+            }
+            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+            if updated != key { return .None }
+            .Some(wire_result)
+        })?
+    })?
+    let .Some(result_json) = payload_opt else { return .None }
+    let _ = pending.remove(key)
+    .Some((meta.rpc_id_json, result_json))
+}
+
+priv fn record_antigravity_live_token_usage(
+    tx: Tx,
+    plan: CodexStart,
+    started: CodexStarted,
+    usage: std.json.Value,
+    max_tokens: Option<i64>
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_provider_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let .Some(token_usage) = parse_antigravity_live_token_usage(usage, max_tokens, now) else { return }
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [started.provider_turn.clone(), plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, "antigravity", now)?
+}
+
+priv fn antigravity_accumulate_usage(mut acc: AntigravityTurnUsageAccum, usage: std.json.Value) {
+    if !usage.is_object() { return }
+    let inp_opt: Option<i64> = match safe_token_count(usage, "inputTokens") {
+        .Some(v) => .Some(v),
+        .None => safe_token_count(usage, "input_tokens")
+    }
+    let .Some(inp) = inp_opt else { return }
+    let out = safe_token_count(usage, "outputTokens") ?? safe_token_count(usage, "output_tokens") ?? 0i64
+    let cached = safe_token_count(usage, "cachedReadTokens") ?? safe_token_count(usage, "cache_read_input_tokens") ?? 0i64
+    let cache_w = safe_token_count(usage, "cacheCreationTokens") ?? safe_token_count(usage, "cachedWriteTokens") ?? 0i64
+    let reason = safe_token_count(usage, "reasoningTokens") ?? safe_token_count(usage, "thoughtTokens") ?? 0i64
+    acc.has_usage = true
+    acc.input_tokens = inp
+    acc.cached_input = cached
+    acc.cache_creation = cache_w
+    acc.output_tokens = out
+    acc.reasoning_tokens = reason
+}
+
+priv fn antigravity_commit_assistant(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    update: AntigravityAssistantUpdate
+) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db, true, |mut t: Tx| -> () {
+        assistant_item(t, plan, started, update.mid, update.text, update.phase, update.method)?
+    })?
+}
+
+priv fn antigravity_claim_active_steer(tx: Tx, plan: CodexStart, started: CodexStarted) -> Option<SteerClaim>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if plan.thread.starts_with("tot-project-bot:") {
+        return claim_antigravity_project_steer(tx, plan, started)?
+    }
+    claim_antigravity_steer(tx, plan, started)?
+}
+
+priv fn antigravity_settle_terminal(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    msg_id: str,
+    assistant_text: str,
+    usage_acc: AntigravityTurnUsageAccum,
+    stop_reason: str,
+    profile_dir: str,
+    step_baseline: Option<i64>,
+    interrupt_sent: bool
+) -> str needs { SQLite, std.sys.Random, std.sys.Fs } fails { CodexError, DbError, std.json.Bad, std.os.Errno } {
+    if interrupt_sent || stop_reason == "cancelled" {
+        let turn_usage = build_antigravity_turn_token_usage(usage_acc, "interrupted")
+        transaction(db, true, |mut t: Tx| -> () {
+            settle_codex(t, plan, started, "interrupted", turn_usage)?
+        })?
+        return "interrupted"
+    }
+    if stop_reason == "refusal" || antigravity_detect_quota_exhausted_step(profile_dir, started.native_thread, step_baseline) {
+        fail CodexError { reason: "You have reached your Antigravity quota for this period." }
+    }
+    if assistant_text != "" {
+        antigravity_commit_assistant(db, plan, started, AntigravityAssistantUpdate {
+            mid: msg_id.clone(), text: assistant_text.clone(), phase: "final_answer", method: "item/completed"
+        })?
+    }
+    let turn_usage = build_antigravity_turn_token_usage(usage_acc, "completed")
+    transaction(db, true, |mut t: Tx| -> () {
+        settle_codex(t, plan, started, "completed", turn_usage)?
+    })?
+    "completed"
+}
+
+struct AntigravityStreamConfig {
+    initial_prompt_rpc_id: u64,
+    mode: str,
+    role: AntigravityExecutionRole,
+    steers_with_prompt: bool,
+    profile_dir: str,
+    attachments_dir: str,
+    step_baseline: Option<i64>,
+    model_ctx_window: Option<i64>
+}
+
+priv fn antigravity_stream(
+    db: u64,
+    plan: CodexStart,
+    started: CodexStarted,
+    cfg: AntigravityStreamConfig,
+    mcp: OpenCodeMcpServer,
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    deadline: u64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Net }
+    fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    wire.poll = true
+    let next_poll = 0u64
+    let interrupt_sent = false
+    let interrupt_deadline = 0u64
+    let msg_id = "msg-${plan.run}"
+    let assistant_text = ""
+    let active_prompt_rpc_id = cfg.initial_prompt_rpc_id
+    let in_flight_steers: Vec<AntigravitySteerInFlight> = Vec.new()
+    let usage_acc = AntigravityTurnUsageAccum {
+        has_usage: false,
+        input_tokens: 0,
+        cached_input: 0,
+        cache_creation: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        has_subagents: false
+    }
+    let pending: Map<str, AntigravityPendingDecision> = Map.new()
+    let pending_idx: u64 = 0
+    let tx = Tx { db }
+    let read_roots: Vec<str> = [plan.cwd.clone()]
+    if cfg.attachments_dir != "" { read_roots.push(cfg.attachments_dir.clone()) }
+
+    loop {
+        opencode_mcp_poll(db, plan, .Some(started.clone()), mcp)
+        let clock = std.sys.Clock.now()
+        if interrupt_sent && clock >= interrupt_deadline {
+            let turn_usage = build_antigravity_turn_token_usage(usage_acc, "interrupted")
+            transaction(db, true, |mut t: Tx| -> () {
+                settle_codex(t, plan, started, "interrupted", turn_usage)?
+            })?
+            return "interrupted"
+        }
+        if clock >= next_poll {
+            next_poll = clock + 50_000_000
+            if !interrupt_sent && claim_interrupt(tx, plan, started)? {
+                interrupt_sent = true
+                interrupt_deadline = clock + 5_000_000_000
+                let cancel_params = "{\"sessionId\":${std.json.encode(started.native_thread)}}"
+                antigravity_send_notification(mut child, "session/cancel", cancel_params, deadline)?
+                finish_interrupt(tx, plan.thread, plan.run, "succeeded", worker_now(tx)?)?
+            } else if !interrupt_sent {
+                if take_antigravity_decision(db, plan, started, mut pending)? is .Some(reply) {
+                    antigravity_send_rpc_result(mut child, reply.0, reply.1, deadline)?
+                } else if antigravity_claim_active_steer(tx, plan, started)? is .Some(steer) {
+                    if !cfg.steers_with_prompt {
+                        // Peer does not support concurrent prompt steering; fail cleanly so
+                        // Tot emits "Steering not confirmed" and preserves the message.
+                        transaction(db, true, |mut t: Tx| -> () {
+                            finish_steers(t, plan.thread, plan.run, steer.effect, "failed", worker_now(t)?)?
+                        })?
+                    } else {
+                        wire.serial += 1
+                        let steer_rpc_id = wire.serial
+                        let steer_req = first(tx, r#"SELECT json_object(
+                            'jsonrpc','2.0','id',CAST(?1 AS INTEGER),'method','session/prompt',
+                            'params',json_object('sessionId',?2,
+                                'prompt',json_array(json_object('type','text','text',?3))))"#,
+                            ["$steer_rpc_id", started.native_thread.clone(), steer.prompt.clone()], "")?
+                        codex_send(mut child, steer_req, deadline)?
+                        active_prompt_rpc_id = steer_rpc_id
+                        in_flight_steers.push(AntigravitySteerInFlight {
+                            rpc_id: steer_rpc_id,
+                            effect: steer.effect.clone()
+                        })
+                    }
+                }
+            }
+        }
+        let frame_res: Result<std.json.Value, CodexError> = if pending_idx < wire.pending.len() {
+            let entry = wire.pending.get_cloned(pending_idx) ?? std.json.Value.Null
+            pending_idx += 1
+            if pending_idx >= wire.pending.len() {
+                wire.pending.clear()
+                wire.pending_bytes = 0
+                pending_idx = 0
+            }
+            .Ok(entry)
+        } else {
+            try { .Ok(antigravity_read_frame(mut child, mut wire, deadline)?) } catch {
+                CodexError { reason } => .Err(CodexError { reason }),
+                other => fail other
+            }
+        }
+        let frame = match frame_res {
+            .Ok(f) => f,
+            .Err(err) => {
+                if interrupt_sent && err.reason == "closed stdout" {
+                    let turn_usage = build_antigravity_turn_token_usage(usage_acc, "interrupted")
+                    transaction(db, true, |mut t: Tx| -> () {
+                        settle_codex(t, plan, started, "interrupted", turn_usage)?
+                    })?
+                    return "interrupted"
+                }
+                fail err
+            }
+        }
+        if frame.is_null() {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        let method = attr(frame, "method")
+        let has_id = frame.get_view("id").is_some()
+        let id_val = frame.get("id") ?? std.json.Value.Null
+        let resp_id_i64 = id_val.as_i64() ?? -1i64
+
+        // Response to an outgoing `session/prompt` (initial turn or active steer).
+        if method == "" && has_id {
+            let is_rpc_err = (try frame.get("error")) is .Ok(ev) && !ev.is_null()
+            // Resolve matching steer effect if this response is for a steer prompt.
+            let matched_steer_effect = ""
+            let si: u64 = 0
+            while si < in_flight_steers.len() {
+                if in_flight_steers[si].rpc_id.to_i64() == resp_id_i64 {
+                    matched_steer_effect = in_flight_steers[si].effect.clone()
+                    break
+                }
+                si += 1
+            }
+            if matched_steer_effect != "" {
+                let steer_status = if is_rpc_err { "failed" } else { "succeeded" }
+                transaction(db, true, |mut t: Tx| -> () {
+                    finish_steers(t, plan.thread, plan.run, matched_steer_effect, steer_status, worker_now(t)?)?
+                })?
+            }
+            // If an earlier superseded prompt settled before the latest steer prompt, keep waiting
+            // for the latest prompt to complete the turn.
+            if resp_id_i64 != active_prompt_rpc_id.to_i64() {
+                let res_obj = frame.get("result") ?? std.json.Value.Null
+                let res_usage = res_obj.get("usage") ?? std.json.Value.Null
+                if res_usage.is_object() {
+                    antigravity_accumulate_usage(mut usage_acc, res_usage)
+                }
+                continue
+            }
+            if is_rpc_err && !interrupt_sent {
+                let err_obj = frame.get("error") ?? std.json.Value.Null
+                if antigravity_is_sign_in_error(err_obj) {
+                    fail CodexError { reason: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE.clone() }
+                }
+                let err_msg = attr(err_obj, "message")
+                if err_msg == "" { err_msg = "Antigravity prompt failed." }
+                fail CodexError { reason: err_msg }
+            }
+            let res_obj = frame.get("result") ?? std.json.Value.Null
+            let stop_reason = attr(res_obj, "stopReason")
+            let res_usage = res_obj.get("usage") ?? std.json.Value.Null
+            if res_usage.is_object() {
+                antigravity_accumulate_usage(mut usage_acc, res_usage)
+                transaction(db, true, |mut t: Tx| -> () {
+                    record_antigravity_live_token_usage(t, plan, started, res_usage, cfg.model_ctx_window)?
+                })?
+            }
+            return antigravity_settle_terminal(
+                db, plan, started, msg_id, assistant_text, usage_acc,
+                stop_reason, cfg.profile_dir, cfg.step_baseline, interrupt_sent
+            )?
+        }
+
+        let params = frame.get("params") ?? std.json.Value.Null
+        // Server-initiated ACP requests from Antigravity.
+        if has_id && method != "" {
+            let rpc_id_json = std.json.encode(id_val)
+            let req_sid = attr(params, "sessionId")
+            if req_sid != "" && req_sid != started.native_thread {
+                antigravity_send_rpc_error(mut child, rpc_id_json, -32602, "Session mismatch", deadline)?
+                continue
+            }
+            if method == "session/request_permission" {
+                if antigravity_receive_permission(
+                    db, plan, started, cfg.mode, cfg.role,
+                    mcp.name, rpc_id_json, params, mut pending
+                )? is .Some(immediate) {
+                    antigravity_send_rpc_result(mut child, rpc_id_json, immediate, deadline)?
+                }
+                continue
+            }
+            if method == "fs/read_text_file" {
+                match antigravity_handle_read_text_file(read_roots.view_of(), plan.cwd, params) {
+                    .Ok(res_json) => antigravity_send_rpc_result(mut child, rpc_id_json, res_json, deadline)?,
+                    .Err(ep) => antigravity_send_rpc_error(mut child, rpc_id_json, ep.0, ep.1, deadline)?
+                }
+                continue
+            }
+            if method == "fs/write_text_file" {
+                match antigravity_handle_write_text_file(db, plan, cfg.role, params)? {
+                    .Ok(res_json) => antigravity_send_rpc_result(mut child, rpc_id_json, res_json, deadline)?,
+                    .Err(ep) => antigravity_send_rpc_error(mut child, rpc_id_json, ep.0, ep.1, deadline)?
+                }
+                continue
+            }
+            antigravity_send_rpc_error(mut child, rpc_id_json, -32601, "Method not supported", deadline)?
+            continue
+        }
+
+        // Streaming ACP notifications (`session/update`).
+        if method == "session/update" {
+            let upd_sid = attr(params, "sessionId")
+            if upd_sid != "" && upd_sid != started.native_thread { continue }
+            let upd = params.get("update") ?? std.json.Value.Null
+            let kind = attr(upd, "sessionUpdate")
+            if kind == "agent_message_chunk" {
+                let content = upd.get("content") ?? std.json.Value.Null
+                if attr(content, "type") == "text" {
+                    let chunk = attr(content, "text")
+                    if chunk != "" {
+                        assistant_text.push(chunk)
+                        antigravity_commit_assistant(db, plan, started, AntigravityAssistantUpdate {
+                            mid: msg_id.clone(), text: chunk, phase: "", method: "delta"
+                        })?
+                    }
+                }
+                continue
+            }
+            if kind == "agent_thought_chunk" {
+                continue
+            }
+            if kind == "tool_call" {
+                let tcid = attr(upd, "toolCallId")
+                let tkind = attr(upd, "kind")
+                if antigravity_is_subagent_tool_call(upd) {
+                    usage_acc.has_subagents = true
+                }
+                transaction(db, true, |mut t: Tx| -> () {
+                    antigravity_record_tool_start(t, plan, started, tcid, tkind, upd)?
+                })?
+                continue
+            }
+            if kind == "tool_call_update" {
+                let tcid = attr(upd, "toolCallId")
+                let tstatus = attr(upd, "status")
+                if antigravity_is_subagent_tool_call(upd) {
+                    usage_acc.has_subagents = true
+                }
+                transaction(db, true, |mut t: Tx| -> () {
+                    antigravity_record_tool_update(t, plan, started, tcid, tstatus, upd)?
+                })?
+                continue
+            }
+            if kind == "usage_update" {
+                let u = if (try upd.get("usage")) is .Ok(uv) && uv.is_object() { uv } else { upd }
+                antigravity_accumulate_usage(mut usage_acc, u)
+                transaction(db, true, |mut t: Tx| -> () {
+                    record_antigravity_live_token_usage(t, plan, started, u, cfg.model_ctx_window)?
+                })?
+                continue
+            }
+            if kind == "state_update" && attr(upd, "state") == "idle" {
+                let u = upd.get("usage") ?? std.json.Value.Null
+                if u.is_object() {
+                    antigravity_accumulate_usage(mut usage_acc, u)
+                    transaction(db, true, |mut t: Tx| -> () {
+                        record_antigravity_live_token_usage(t, plan, started, u, cfg.model_ctx_window)?
+                    })?
+                }
+                continue
+            }
+        }
+    }
+}
+
+priv fn antigravity_extract_requested_thought_level(options_json: str) -> str fails { std.json.Bad } {
+    if options_json == "" || options_json == "[]" || options_json == "null" { return "" }
+    let doc = std.json.Doc.parse_bytes(std.bytes.of_str(options_json))?
+    let root = doc.root()
+    if !root.is_array() { return "" }
+    let it = root.elems()
+    while it.next(root) is .Some(entry) {
+        if !entry.is_object() { continue }
+        let oid = field(entry, "id").trim()
+        if oid == "thought_level" {
+            let val = field(entry, "value").trim()
+            if val != "" { return val }
+        }
+    }
+    ""
+}
+
+priv fn antigravity_session_mode_info(setup_val: std.json.Value) -> (str, Vec<str>) {
+    let cur_mode = ""
+    let avail: Vec<str> = Vec.new()
+    if (try setup_val.get("modes")) is .Ok(modes) && modes.is_object() {
+        cur_mode = attr(modes, "currentModeId").trim()
+        if (try modes.get("availableModes")) is .Ok(list) && list.is_array() {
+            for i in 0..list.len() {
+                let .Ok(m) = try list.at(i) else { continue }
+                let id = attr(m, "id").trim()
+                if id != "" { avail.push(id) }
+            }
+        }
+    }
+    if avail.len() == 0 && (try setup_val.get("configOptions")) is .Ok(opts) && opts.is_array() {
+        for i in 0..opts.len() {
+            let .Ok(o) = try opts.at(i) else { continue }
+            if antigravity_config_opt_id(o) == "mode" || attr(o, "category") == "mode" {
+                if cur_mode == "" { cur_mode = attr(o, "currentValue").trim() }
+                if (try o.get("options")) is .Ok(list) && list.is_array() {
+                    for j in 0..list.len() {
+                        let .Ok(entry) = try list.at(j) else { continue }
+                        let v = attr(entry, "value").trim()
+                        if v != "" { avail.push(v) }
+                    }
+                }
+                break
+            }
+        }
+    }
+    (cur_mode, avail)
+}
+
+priv fn antigravity_find_thought_level_config(config_options: std.json.Value) -> (str, str) {
+    if !config_options.is_array() { return ("", "") }
+    for i in 0..config_options.len() {
+        let .Ok(o) = try config_options.at(i) else { continue }
+        if !o.is_object() { continue }
+        let oid = antigravity_config_opt_id(o)
+        if attr(o, "type") == "select" && (attr(o, "category") == "thought_level" || oid == "thought_level") {
+            return (oid, attr(o, "currentValue").trim())
+        }
+    }
+    ("", "")
+}
+
+priv fn antigravity_catalog_model_context_window(instance_id: str, model_slug: str) -> Option<i64>
+    needs { SQLite } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { return .None }
+    defer { let _ = SQLite.close(settings) }
+    let _ = SQLite.exec(settings, c"PRAGMA busy_timeout=3000")
+    let raw = first(Tx { db: settings }, r#"SELECT coalesce(m.value->>'contextWindowTokens','')
+        FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
+        [instance_id.clone(), model_slug.clone()], "") ?? ""
+    if raw == "" { return .None }
+    let parsed: Option<i64> = try std.text.parse_i64(raw)
+    match parsed {
+        .Some(v) if v > 0 => .Some(v),
+        _ => .None
+    }
+}
+
+fn execute_antigravity(
+    db: u64,
+    claim: EffectClaim,
+    plan: CodexStart,
+    fallbacks: ProviderFallbacks,
+    host_home: str,
+    path_env: str,
+    base_env: [(str, str)]
+) needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net }
+    fails { DbError, std.json.Bad, std.os.Errno, CodexError, std.sys.IoError, std.Malformed } {
+    let tx = Tx { db }
+    // Persona and voice roots still require the authenticated gateway.
+    if plan.thread.starts_with("tot-persona:") || plan.thread.starts_with("tot-voice-call:") {
+        fail CodexError { reason: "Tot gateway required" }
+    }
+    let main = plan.thread.starts_with("tot-chat:")
+    let project_lead = plan.thread.starts_with("tot-project-bot:")
+    let direct = main || project_lead
+    if direct { let _ = authorized_codex_mode(db, claim, plan)? }
+    else if !verify_delegation(tx, plan)? { fail CodexError { reason: "Project worker ownership changed." } }
+    if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
+
+    let human = main && main_human_input(tx, plan.thread, plan.run)? == plan.message
+    let mode = if main && !human { "approval-required" } else { plan.mode.clone() }
+    if !direct && plan.mode == "auto-accept-edits" && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker edit access changed." }
+    }
+
+    let spec = {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+            fail CodexError { reason: "Provider instance is not configured." }
+        }
+        if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
+        if s.binary == "" { fail CodexError { reason: "Provider executable is unavailable." } }
+        s
+    }
+
+    let auth_method = antigravity_effective_auth_method(spec.auth_method)
+    let auth_cfg = AntigravityAuthConfig {
+        auth_method: auth_method.clone(),
+        api_key: spec.api_key.clone(),
+        gcp_project: spec.gcp_project.clone(),
+        gcp_location: spec.gcp_location.clone()
+    }
+    let config_issue = antigravity_auth_config_issue(auth_cfg)
+    if config_issue != "" { fail CodexError { reason: config_issue } }
+    let .Some(exec_info) = resolve_antigravity_executable(spec.binary) else {
+        fail CodexError { reason: "Provider executable is unavailable or missing localharness_external." }
+    }
+
+    let profile_dir = antigravity_profile_dir(spec.instance_id, spec.home_path, host_home)
+    prepare_antigravity_profile_dir(profile_dir, auth_cfg)?
+    let isolate_keyring = antigravity_should_isolate_keyring(spec.instance_id, auth_method, profile_dir)
+
+    let files = codex_files(tx, plan)?
+    let attachments_dir = {
+        let base = (try std.sys.Fs.resolve("tot-dev.execution")).ok() ?? ""
+        if base != "" { "$base/attachments" } else { "" }
+    }
+
+    let is_resume = plan.native != ""
+    let is_delegated = !direct && scalar(tx, "SELECT 1 FROM tot_delegations WHERE thread_id=?", plan.thread, "")? == "1"
+    let has_tot_tools = main || project_lead || is_delegated
+    let role: AntigravityExecutionRole = if main {
+        if human { .MainHuman } else { .MainBackground }
+    } else if project_lead {
+        .ProjectLead
+    } else if mode == "approval-required" {
+        .ReadOnlyWorker
+    } else {
+        .EditableWorker
+    }
+
+    let desired_mode = antigravity_permission_mode(mode, plan.interaction, role)?
+    let env_opts = AntigravityEnvOptions {
+        instance_id: spec.instance_id.clone(),
+        profile_dir: profile_dir.clone(),
+        harness_path: exec_info.harness_path.clone(),
+        auth_method: auth_method.clone(),
+        api_key: spec.api_key.clone(),
+        env_json: spec.env_json.clone(),
+        isolate_keyring
+    }
+    let env_entries = antigravity_build_env(env_opts, base_env)?
+    let cmd = antigravity_spawn_command(exec_info, profile_dir, plan.cwd, spec.launch_args, env_entries)
+
+    if direct && authorized_codex_mode(db, claim, plan)? != mode {
+        fail CodexError { reason: "Chat access changed before thread open." }
+    }
+    if !direct && is_resume && !verify_delegation(tx, plan)? {
+        fail CodexError { reason: "Worker continuation access changed before thread resume." }
+    }
+
+    let scope = first(tx, r#"SELECT sc.scope_id FROM orchestration_v2_projection_checkpoint_scopes sc
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        WHERE sc.thread_id=? AND sc.run_id=? AND sc.node_id=r.payload_json->>'rootNodeId'
+          AND sc.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(), plan.run.clone(), plan.cwd.clone()], "")?
+    if scope == "" { fail DbError { code: 19 } }
+    let ordinal = std.text.parse_i64(scalar(tx, "SELECT ordinal/1000000 FROM orchestration_v2_projection_turn_items WHERE run_id=? AND type='user_message' AND payload_json->>'inputIntent'='turn_start'", plan.run, "")?) ?? 0i64
+    if ordinal < 1 { fail DbError { code: 19 } }
+    let _ = snapshot(plan.cwd, checkpoint_ref(tx, scope, ordinal - 1)?)?
+    if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
+
+    let mcp = if has_tot_tools {
+        opencode_start_mcp_server(plan.thread)?
+    } else {
+        OpenCodeMcpServer { listener: .None, port: 0u16, name: "", auth_header: "", active: false }
+    }
+    defer opencode_close_mcp_server(move mcp)
+
+    let child = codex_spawn(cmd)?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    wire.startup_db = db
+    wire.startup_effect = claim.id.clone()
+    let deadline = std.sys.Clock.now() + 120_000_000_000
+
+    let allow_client_write = (role is .MainHuman || role is .EditableWorker) && plan.interaction != "plan"
+    let init_params = first(tx, r#"SELECT json_object(
+        'protocolVersion', 2,
+        'clientCapabilities', json_object(
+            'fs', json_object('readTextFile', json('true'), 'writeTextFile', json(?1)),
+            'terminal', json('false')
+        ),
+        'clientInfo', json_object('name', 'tot', 'version', '0.1.0')
+    )"#, [std.json.encode(allow_client_write)], "")?
+    let init_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "initialize", init_params, false, deadline)?
+    let .Ok(init_val) = init_res else {
+        fail CodexError { reason: "Antigravity ACP initialize failed." }
+    }
+    let protocol_version = (init_val.get("protocolVersion") ?? std.json.Value.Null).as_i64() ?? 1i64
+    let agent_info = init_val.get("agentInfo") ?? std.json.Value.Null
+    let agent_version = if agent_info.is_object() { attr(agent_info, "version").trim() } else { "" }
+    let steers_with_prompt = antigravity_steers_with_prompt(protocol_version, agent_version)
+    let agent_caps = init_val.get("agentCapabilities") ?? std.json.Value.Null
+    let http_mcp_ok = {
+        let mcaps = agent_caps.get("mcpCapabilities") ?? std.json.Value.Null
+        (mcaps.get("http") ?? std.json.Value.Null).as_bool() == .Some(true)
+    }
+    let supports_audio = {
+        let pcaps = agent_caps.get("promptCapabilities") ?? std.json.Value.Null
+        (pcaps.get("audio") ?? std.json.Value.Null).as_bool() == .Some(true)
+    }
+    let can_resume = {
+        let scaps = agent_caps.get("sessionCapabilities") ?? std.json.Value.Null
+        scaps.is_object() && scaps.get_view("resume").is_some() && !(scaps.get("resume") ?? std.json.Value.Null).is_null()
+    }
+    let can_load = (agent_caps.get("loadSession") ?? std.json.Value.Null).as_bool() == .Some(true)
+    let mcp_servers_json = if mcp.active && http_mcp_ok {
+        antigravity_mcp_servers_json(tx, mcp)?
+    } else { "[]" }
+
+    // Authenticate eagerly with configured authMethod.
+    let auth_params = "{\"methodId\":${std.json.encode(auth_method)}}"
+    let auth_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "authenticate", auth_params, false, deadline)?
+    if auth_res is .Err(err_v) {
+        if antigravity_is_sign_in_error(err_v) {
+            fail CodexError { reason: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE.clone() }
+        }
+        fail CodexError { reason: antigravity_safe_auth_failure(err_v, auth_method) }
+    }
+
+    // Create or resume session (`preferResumeSession: true`: prefer `session/resume`, fallback `session/load`).
+    let setup_method = if !is_resume {
+        "session/new"
+    } else if can_resume {
+        "session/resume"
+    } else if can_load {
+        "session/load"
+    } else {
+        fail CodexError { reason: "Antigravity agent does not advertise session/resume or session/load." }
+    }
+    let setup_params = if is_resume {
+        first(tx, "SELECT json_object('sessionId',?1,'cwd',?2,'mcpServers',json(?3))",
+            [plan.native.clone(), plan.cwd.clone(), mcp_servers_json.clone()], "")?
+    } else {
+        first(tx, "SELECT json_object('cwd',?1,'mcpServers',json(?2))",
+            [plan.cwd.clone(), mcp_servers_json.clone()], "")?
+    }
+    let discard_replay = setup_method == "session/load"
+    let setup_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, setup_method, setup_params, discard_replay, deadline)?
+    let .Ok(setup_val) = setup_res else {
+        fail CodexError { reason: "Antigravity $setup_method failed." }
+    }
+
+    let session_id = if is_resume {
+        let returned_sid = attr(setup_val, "sessionId")
+        if returned_sid != "" && returned_sid != plan.native {
+            fail CodexError { reason: "Antigravity $setup_method returned mismatched sessionId." }
+        }
+        plan.native.clone()
+    } else {
+        let sid = attr(setup_val, "sessionId")
+        if sid == "" { fail CodexError { reason: "Antigravity session/new returned no sessionId." } }
+        sid
+    }
+
+    // Apply session permission mode if it differs from currentModeId.
+    let mode_info = antigravity_session_mode_info(setup_val)
+    let is_cli = exec_info.harness_path == ""
+    let effective_mode = antigravity_session_mode(desired_mode, mode_info.1.view_of(), is_cli)
+    if effective_mode != "" && effective_mode != mode_info.0 && (mode_info.0 != "" || effective_mode != "default") {
+        let set_mode_params = first(tx, "SELECT json_object('sessionId',?1,'modeId',?2)",
+            [session_id.clone(), effective_mode], "")?
+        let mode_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_mode", set_mode_params, false, deadline)?
+        if mode_res.is_err() {
+            fail CodexError { reason: "Antigravity session/set_mode failed." }
+        }
+    }
+
+    // Apply model and thought_level selection (never send "antigravity-default" to ACP).
+    let parsed_models = antigravity_parse_session_models(tx, setup_val)?
+    let model_config_id = parsed_models.0
+    let current_model = parsed_models.1
+    let avail_models = parsed_models.2
+    let active_config_options = setup_val.get("configOptions") ?? std.json.Value.Null
+
+    let requested_model = if plan.model.trim() == "" || plan.model.trim() == ANTIGRAVITY_DEFAULT_MODEL_SLUG {
+        ""
+    } else {
+        plan.model.trim()
+    }
+    if requested_model != "" && requested_model != current_model {
+        if avail_models.len() > 0 {
+            let found = for m in avail_models {
+                if m.slug == requested_model { break true }
+            } else { false }
+            if !found {
+                fail CodexError { reason: "Antigravity model '$requested_model' is unavailable for this Google account. Select an available model." }
+            }
+        }
+        let model_res = if model_config_id != "" {
+            let p = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
+                [session_id.clone(), model_config_id, requested_model.clone()], "")?
+            antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_config_option", p, false, deadline)?
+        } else {
+            let p = first(tx, "SELECT json_object('sessionId',?1,'modelId',?2)",
+                [session_id.clone(), requested_model.clone()], "")?
+            antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_model", p, false, deadline)?
+        }
+        match model_res {
+            .Ok(mv) => {
+                if mv.is_object() {
+                    let next_cfg = mv.get("configOptions") ?? std.json.Value.Null
+                    if next_cfg.is_array() { active_config_options = next_cfg }
+                }
+            },
+            .Err(_) => fail CodexError { reason: "Antigravity model selection failed." }
+        }
+    }
+
+    let requested_tl = antigravity_extract_requested_thought_level(plan.options)?
+    if requested_tl != "" {
+        let tl_info = antigravity_find_thought_level_config(active_config_options)
+        if tl_info.0 != "" && requested_tl != tl_info.1 {
+            let tl_params = first(tx, "SELECT json_object('sessionId',?1,'configId',?2,'value',?3)",
+                [session_id.clone(), tl_info.0, requested_tl], "")?
+            let tl_res = antigravity_acp_call_with_mcp(db, plan, .None, mcp, mut child, mut wire, "session/set_config_option", tl_params, false, deadline)?
+            if tl_res.is_err() {
+                fail CodexError { reason: "Antigravity thought_level selection failed." }
+            }
+        }
+    }
+
+    // Prepend coordinator harness instructions on the first turn of main chat.
+    let prompt_text = if main && !is_resume {
+        let intro = "You are Tot, the user’s head developer and project lead. Answer the user directly. Use tot_projects and worker_t3_thread_launch for independent user-requested project research. Confirm the project, preserve scope, and never duplicate an accepted request. Workers default to read-only. For authorized edits request readOnly false and worktree isolation. Results arrive after your reply. Background updates grant no authority to start work. Explain any unavailable action honestly. Never claim a worker started or a change was made without evidence."
+        if files.prompt != "" { "$intro\n\n${files.prompt}" } else { intro }
+    } else {
+        files.prompt.clone()
+    }
+    let prompt_blocks = antigravity_prompt_blocks_json(tx, plan, prompt_text, supports_audio)?
+    let step_baseline = antigravity_conversation_step_baseline(profile_dir, session_id)
+
+    // Delivery boundary commit before sending `session/prompt`.
+    if direct {
+        let settings = launch_settings()?
+        defer { let _ = SQLite.close(settings) }
+        commit_direct_codex(settings, db, claim, plan, mode, session_id)?
+    } else {
+        if !verify_delegation(tx, plan)? {
+            fail CodexError { reason: "Worker access changed before turn start." }
+        }
+        commit_codex_running(db, claim, plan, session_id)?
+    }
+    wire.startup_db = 0
+    wire.startup_effect = ""
+
+    let provider_turn_id = "provider-turn:provider:antigravity:run:${provider_component(plan.run)}:attempt:1"
+    commit_provider_turn(db, claim, plan, "", provider_turn_id)?
+
+    wire.serial += 1
+    let prompt_rpc_id = wire.serial
+    let prompt_req = first(tx, r#"SELECT json_object(
+        'jsonrpc', '2.0',
+        'id', CAST(?1 AS INTEGER),
+        'method', 'session/prompt',
+        'params', json_object(
+            'sessionId', ?2,
+            'prompt', json(?3)
+        )
+    )"#, ["$prompt_rpc_id", session_id.clone(), prompt_blocks], "")?
+    codex_send(mut child, prompt_req, deadline)?
+
+    let started = CodexStarted {
+        native_thread: session_id,
+        native_turn: "",
+        provider_turn: provider_turn_id
+    }
+    let ctx_window = antigravity_catalog_model_context_window(plan.instance, plan.model)
+    let stream_cfg = AntigravityStreamConfig {
+        initial_prompt_rpc_id: prompt_rpc_id,
+        mode,
+        role,
+        steers_with_prompt,
+        profile_dir,
+        attachments_dir,
+        step_baseline,
+        model_ctx_window: ctx_window
+    }
+    let _ = antigravity_stream(
+        db, plan, started, stream_cfg, mcp, mut child, mut wire, std.sys.Clock.now() + 3_600_000_000_000
+    )?
+}

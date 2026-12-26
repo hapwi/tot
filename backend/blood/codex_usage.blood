@@ -1,0 +1,414 @@
+namespace tot
+
+// Mirror of backend/apps/server/src/provider/CodexTurnTokenUsage.ts (MIT, backend/LICENSE)
+// and per-run receipt sync matching src/run-usage.ts.
+
+const MAX_SAFE_TOKENS: i64 = 9007199254740991
+
+@derive(Copy)
+struct CodexTokenBreakdown {
+    input_tokens: i64,
+    cached_input_tokens: i64,
+    cache_creation_tokens: Option<i64>,
+    output_tokens: i64,
+    reasoning_tokens: i64
+}
+
+@derive(Copy)
+struct CodexTurnUsageAccumulator {
+    input_tokens: i64,
+    cached_input_tokens: i64,
+    cache_creation_tokens: Option<i64>,
+    output_tokens: i64,
+    reasoning_tokens: i64,
+    observed: bool,
+    has_subagents: bool
+}
+
+struct CodexTurnTokenUsageState {
+    baseline: Option<CodexTokenBreakdown>,
+    active_turn_id: str,
+    by_turn_id: Map<str, CodexTurnUsageAccumulator>
+}
+
+@derive(std.Json)
+priv struct UnavailableTurnTokenUsage {
+    @std.Json(rename: "usageStatus") usage_status: str,
+    @std.Json(rename: "usageScope") usage_scope: str,
+    @std.Json(rename: "hasSubagents") has_subagents: bool
+}
+
+@derive(std.Json)
+priv struct MeasuredTurnTokenUsage {
+    @std.Json(rename: "usageStatus") usage_status: str,
+    @std.Json(rename: "usageScope") usage_scope: str,
+    @std.Json(rename: "inputTokens") input_tokens: i64,
+    @std.Json(rename: "cachedInputTokens") cached_input_tokens: i64,
+    @std.Json(rename: "outputTokens") output_tokens: i64,
+    @std.Json(rename: "reasoningTokens") reasoning_tokens: i64,
+    @std.Json(rename: "hasSubagents") has_subagents: bool
+}
+
+@derive(std.Json)
+priv struct MeasuredCacheWriteTurnTokenUsage {
+    @std.Json(rename: "usageStatus") usage_status: str,
+    @std.Json(rename: "usageScope") usage_scope: str,
+    @std.Json(rename: "inputTokens") input_tokens: i64,
+    @std.Json(rename: "cachedInputTokens") cached_input_tokens: i64,
+    @std.Json(rename: "cacheCreationTokens") cache_creation_tokens: i64,
+    @std.Json(rename: "outputTokens") output_tokens: i64,
+    @std.Json(rename: "reasoningTokens") reasoning_tokens: i64,
+    @std.Json(rename: "hasSubagents") has_subagents: bool
+}
+
+priv fn safe_token_count(obj: std.json.Value, key: str) -> Option<i64> {
+    let .Ok(val) = try obj.get(key) else { return .None }
+    let .Some(n) = val.as_i64() else { return .None }
+    if n < 0 || n > MAX_SAFE_TOKENS { return .None }
+    .Some(n)
+}
+
+priv fn parse_codex_breakdown(value: std.json.Value) -> Option<CodexTokenBreakdown> {
+    if !value.is_object() { return .None }
+    let .Some(input_tokens) = safe_token_count(value, "inputTokens") else { return .None }
+    let .Some(cached_input_tokens) = safe_token_count(value, "cachedInputTokens") else { return .None }
+    let .Some(output_tokens) = safe_token_count(value, "outputTokens") else { return .None }
+    let .Some(reasoning_tokens) = safe_token_count(value, "reasoningOutputTokens") else { return .None }
+    let cache_creation_tokens: Option<i64> = if value.get_view("cacheWriteInputTokens").is_some() {
+        let .Ok(raw) = try value.get("cacheWriteInputTokens") else { return .None }
+        if raw.is_null() {
+            .None
+        } else {
+            let .Some(n) = raw.as_i64() else { return .None }
+            if n < 0 || n > MAX_SAFE_TOKENS { return .None }
+            .Some(n)
+        }
+    } else {
+        .None
+    }
+    .Some(CodexTokenBreakdown {
+        input_tokens,
+        cached_input_tokens,
+        cache_creation_tokens,
+        output_tokens,
+        reasoning_tokens
+    })
+}
+
+fn make_codex_turn_token_usage_state() -> CodexTurnTokenUsageState {
+    CodexTurnTokenUsageState {
+        baseline: .None,
+        active_turn_id: "",
+        by_turn_id: Map.new()
+    }
+}
+
+priv fn default_codex_accumulator() -> CodexTurnUsageAccumulator {
+    CodexTurnUsageAccumulator {
+        input_tokens: 0,
+        cached_input_tokens: 0,
+        cache_creation_tokens: .Some(0),
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        observed: false,
+        has_subagents: false
+    }
+}
+
+fn begin_codex_turn_token_usage(mut state: CodexTurnTokenUsageState, turn_id: str) {
+    if state.active_turn_id != turn_id {
+        state.by_turn_id.clear()
+        state.active_turn_id = turn_id.clone()
+        state.by_turn_id.insert(turn_id.clone(), default_codex_accumulator())
+    }
+}
+
+fn mark_codex_turn_subagents(mut state: CodexTurnTokenUsageState, turn_id: str) {
+    let acc = state.by_turn_id.lookup(turn_id) ?? default_codex_accumulator()
+    acc.has_subagents = true
+    state.by_turn_id.insert(turn_id.clone(), acc)
+}
+
+priv fn codex_turn_token_usage_delta(
+    previous: Option<CodexTokenBreakdown>,
+    current: CodexTokenBreakdown,
+    last: CodexTokenBreakdown
+) -> CodexTokenBreakdown {
+    let .Some(prev) = previous else { return last }
+    if current.input_tokens < prev.input_tokens ||
+       current.cached_input_tokens < prev.cached_input_tokens ||
+       current.output_tokens < prev.output_tokens ||
+       current.reasoning_tokens < prev.reasoning_tokens {
+        return last
+    }
+    let cache_creation: Option<i64> = if current.cache_creation_tokens is .Some(curr_c) &&
+        prev.cache_creation_tokens is .Some(prev_c) && curr_c >= prev_c {
+        .Some(curr_c - prev_c)
+    } else {
+        .None
+    }
+    CodexTokenBreakdown {
+        input_tokens: current.input_tokens - prev.input_tokens,
+        cached_input_tokens: current.cached_input_tokens - prev.cached_input_tokens,
+        cache_creation_tokens: cache_creation,
+        output_tokens: current.output_tokens - prev.output_tokens,
+        reasoning_tokens: current.reasoning_tokens - prev.reasoning_tokens
+    }
+}
+
+fn accumulate_codex_turn_token_usage(mut state: CodexTurnTokenUsageState, turn_id: str, usage: std.json.Value) {
+    if !usage.is_object() { return }
+    let .Ok(total_val) = try usage.get("total") else { return }
+    let .Some(current) = parse_codex_breakdown(total_val) else { return }
+    if state.active_turn_id != turn_id {
+        // The total is thread-wide, so every update moves the baseline. A late
+        // update for a finished turn is not counted toward the live turn.
+        state.baseline = .Some(current)
+        return
+    }
+    let .Ok(last_val) = try usage.get("last") else { return }
+    let .Some(last) = parse_codex_breakdown(last_val) else { return }
+    let acc = state.by_turn_id.lookup(turn_id) ?? default_codex_accumulator()
+    let delta = codex_turn_token_usage_delta(state.baseline, current, last)
+    state.baseline = .Some(current)
+    if delta.input_tokens > 0 || delta.cached_input_tokens > 0 ||
+       delta.output_tokens > 0 || delta.reasoning_tokens > 0 {
+        acc.observed = true
+    }
+    acc.input_tokens += delta.input_tokens
+    acc.cached_input_tokens += delta.cached_input_tokens
+    acc.output_tokens += delta.output_tokens
+    acc.reasoning_tokens += delta.reasoning_tokens
+    if delta.cache_creation_tokens is .Some(delta_cc) {
+        if acc.cache_creation_tokens is .Some(acc_cc) {
+            acc.cache_creation_tokens = .Some(acc_cc + delta_cc)
+        }
+    } else {
+        acc.cache_creation_tokens = .None
+    }
+    state.by_turn_id.insert(turn_id.clone(), acc)
+}
+
+fn unavailable_codex_turn_token_usage(has_subagents: bool) -> str {
+    std.json.encode(UnavailableTurnTokenUsage {
+        usage_status: "unavailable",
+        usage_scope: "main_agent",
+        has_subagents
+    })
+}
+
+priv fn format_codex_turn_token_usage(usage: Option<CodexTurnUsageAccumulator>, completed: bool) -> str {
+    let .Some(acc) = usage else { return unavailable_codex_turn_token_usage(false) }
+    if !acc.observed { return unavailable_codex_turn_token_usage(acc.has_subagents) }
+    let status = if completed { "complete" } else { "partial" }
+    let cached = std.num.min(acc.input_tokens, acc.cached_input_tokens)
+    let reasoning = std.num.min(acc.output_tokens, acc.reasoning_tokens)
+    if acc.cache_creation_tokens is .Some(cc) {
+        std.json.encode(MeasuredCacheWriteTurnTokenUsage {
+            usage_status: status,
+            usage_scope: "main_agent",
+            input_tokens: acc.input_tokens,
+            cached_input_tokens: cached,
+            cache_creation_tokens: std.num.min(acc.input_tokens, cc),
+            output_tokens: acc.output_tokens,
+            reasoning_tokens: reasoning,
+            has_subagents: acc.has_subagents
+        })
+    } else {
+        std.json.encode(MeasuredTurnTokenUsage {
+            usage_status: status,
+            usage_scope: "main_agent",
+            input_tokens: acc.input_tokens,
+            cached_input_tokens: cached,
+            output_tokens: acc.output_tokens,
+            reasoning_tokens: reasoning,
+            has_subagents: acc.has_subagents
+        })
+    }
+}
+
+fn peek_codex_turn_token_usage(state: CodexTurnTokenUsageState, turn_id: str, completed: bool) -> str {
+    format_codex_turn_token_usage(state.by_turn_id.lookup(turn_id), completed)
+}
+
+fn complete_codex_turn_token_usage(mut state: CodexTurnTokenUsageState, turn_id: str, completed: bool) -> str {
+    let acc = state.by_turn_id.remove(turn_id)
+    if state.active_turn_id == turn_id { state.active_turn_id = "" }
+    format_codex_turn_token_usage(acc, completed)
+}
+
+fn complete_active_codex_turn_token_usage(mut state: CodexTurnTokenUsageState) -> str {
+    let active = state.active_turn_id.clone()
+    if active == "" { return unavailable_codex_turn_token_usage(false) }
+    complete_codex_turn_token_usage(mut state, active, false)
+}
+
+@derive(std.Json)
+priv struct LiveProviderTurnTokenUsage {
+    @std.Json(rename: "usedTokens") used_tokens: i64,
+    @std.Json(rename: "maxTokens") max_tokens: Option<i64>,
+    @std.Json(rename: "inputTokens") input_tokens: i64,
+    @std.Json(rename: "cachedInputTokens") cached_input_tokens: i64,
+    @std.Json(rename: "outputTokens") output_tokens: i64,
+    @std.Json(rename: "reasoningOutputTokens") reasoning_output_tokens: i64,
+    @std.Json(rename: "updatedAt") updated_at: str
+}
+
+// Mirror of codexProviderTurnTokenUsage in CodexAdapterV2.ts (MIT, backend/LICENSE).
+// Uses the latest call window (`last`), never the cumulative thread total.
+// Missing, null, or invalid modelContextWindow remains null (unavailable limit).
+fn parse_codex_live_token_usage(usage: std.json.Value, now: str) -> Option<str> {
+    if !usage.is_object() { return .None }
+    let .Ok(last) = try usage.get("last") else { return .None }
+    if !last.is_object() { return .None }
+    let .Some(used_tokens) = safe_token_count(last, "totalTokens") else { return .None }
+    let .Some(input_tokens) = safe_token_count(last, "inputTokens") else { return .None }
+    let .Some(cached_input_tokens) = safe_token_count(last, "cachedInputTokens") else { return .None }
+    let .Some(output_tokens) = safe_token_count(last, "outputTokens") else { return .None }
+    let .Some(reasoning_output_tokens) = safe_token_count(last, "reasoningOutputTokens") else { return .None }
+    let max_tokens = safe_token_count(usage, "modelContextWindow")
+    .Some(std.json.encode(LiveProviderTurnTokenUsage {
+        used_tokens,
+        max_tokens,
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        reasoning_output_tokens,
+        updated_at: now.clone()
+    }))
+}
+
+fn record_codex_live_token_usage(tx: Tx, plan: CodexStart, started: CodexStarted, usage: std.json.Value)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_codex_run(tx, plan, started)?
+    let now = worker_now(tx)?
+    let .Some(token_usage) = parse_codex_live_token_usage(usage, now) else { return }
+    let turn_id = "provider-turn:provider:codex:native-turn:${provider_component(started.native_turn)}"
+    let turn = first(tx, r#"SELECT payload_json FROM orchestration_v2_projection_provider_turns
+        WHERE provider_turn_id=?1 AND thread_id=?2 AND provider_thread_id=?3
+          AND node_id=?4->>'rootNodeId' AND run_attempt_id=?4->>'activeAttemptId'
+          AND status='running'"#,
+        [turn_id, plan.thread.clone(), plan.binding.clone(), run], "")?
+    if turn == "" { fail DbError { code: 19 } }
+    let updated = first(tx, "SELECT json_set(?1, '$.tokenUsage', json(?2))", [turn, token_usage], "")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx, "SELECT json_object('threadId',?)", plan.thread, "")?)?
+    let _ = emit_thread(tx, cmd, "provider-turn.updated", updated, plan.instance, plan.driver, now)?
+}
+
+struct RunUsageBinding {
+    environment_id: str,
+    thread_id: str,
+    run_id: str
+}
+
+// Mirror of recordProviderTurnUsage in src/run-usage.ts.
+// Session totals are never added; first sighting dates the turn and identical
+// receipts skip writing to preserve idempotency and revision stability.
+fn record_provider_turn_usage(host: Tx, binding: RunUsageBinding, turn_json: str, now: str) -> bool
+    needs { SQLite } fails { DbError } {
+    if binding.environment_id == "" || binding.thread_id == "" || binding.run_id == "" { return false }
+    let .Ok(turn) = try std.json.decode<std.json.Value>(turn_json) else { return false }
+    if !turn.is_object() { return false }
+    let .Ok(id_val) = try turn.get("id") else { return false }
+    let .Some(turn_id) = id_val.as_str() else { return false }
+    if units(turn_id) > 300 { return false }
+    let usage = turn.get("turnTokenUsage") ?? std.json.Value.Null
+    let valid_usage = usage.is_object() && attr(usage, "usageScope") == "main_agent"
+    let status = if valid_usage && attr(usage, "usageStatus") == "complete" { "complete" } else { "partial" }
+    let input_str = if valid_usage && safe_token_count(usage, "inputTokens") is .Some(n) { "$n" } else { "" }
+    let output_str = if valid_usage && safe_token_count(usage, "outputTokens") is .Some(n) { "$n" } else { "" }
+    let has_subagents = valid_usage && (usage.get("hasSubagents") ?? std.json.Value.Null).as_bool() == .Some(true)
+    let key_tuple: Vec<str> = [binding.environment_id.clone(), binding.thread_id.clone(), turn_id.clone()]
+    let key = "run-usage:${digest(std.json.encode(key_tuple))}"
+    let record = first(host, r#"SELECT json_object(
+        'environmentId', ?1, 'threadId', ?2, 'runId', ?3, 'turnId', ?4,
+        'status', ?5,
+        'inputTokens', CASE WHEN ?6='' THEN NULL ELSE CAST(?6 AS INTEGER) END,
+        'outputTokens', CASE WHEN ?7='' THEN NULL ELSE CAST(?7 AS INTEGER) END,
+        'hasSubagents', json(?8))"#,
+        [binding.environment_id.clone(), binding.thread_id.clone(), binding.run_id.clone(), turn_id.clone(), status, input_str, output_str, "$has_subagents"], "")?
+    let saved = setting(host, key, "")?
+    if saved != "" && first(host, r#"SELECT 1 WHERE json_valid(?1) AND json_type(?1)='object'
+        AND json_type(?1,'$.recordedAt')='text' AND length(?1->>'recordedAt')>0
+        AND json_remove(?1,'$.recordedAt')=?2"#, [saved.clone(), record.clone()], "")? == "1" {
+        return false
+    }
+    let recorded_at = if saved != "" && first(host, r#"SELECT 1 WHERE json_valid(?1) AND json_type(?1)='object'
+        AND json_type(?1,'$.recordedAt')='text'"#, [saved.clone()], "")? == "1" {
+        scalar(host, "SELECT ?->>'recordedAt'", saved, "")?
+    } else {
+        now.clone()
+    }
+    let full = first(host, "SELECT json_set(?1, '$.recordedAt', ?2)", [record, recorded_at], "")?
+    save_setting(host, key, full)?
+    true
+}
+
+// Sync terminal local Codex provider turns for this environment into host
+// run-usage:* settings. Never alters external environments, imported/external
+// threads, or existing unrelated run-usage receipts.
+fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = first(tx, "SELECT id FROM tot_environment", [], "")?
+    if env == "" || connected_environment(host)? != env ||
+       attr(stored_json(host, "chat-t3-runtime")?, "environmentId") != env {
+        return
+    }
+    let now = worker_now(host)?
+    let rows = statement(tx, r#"SELECT v.thread_id, a.run_id, v.payload_json
+        FROM orchestration_v2_projection_provider_turns v
+        JOIN orchestration_v2_projection_run_attempts a
+          ON a.attempt_id = v.run_attempt_id AND a.thread_id = v.thread_id
+        JOIN orchestration_v2_projection_runs r
+          ON r.run_id = a.run_id AND r.thread_id = a.thread_id
+        JOIN orchestration_v2_projection_provider_threads p
+          ON p.provider_thread_id = v.provider_thread_id AND p.thread_id = v.thread_id
+        JOIN orchestration_v2_projection_threads t
+          ON t.thread_id = v.thread_id
+        WHERE (?2 = '' OR v.thread_id = ?2)
+          AND v.status IN ('completed', 'failed', 'interrupted', 'cancelled')
+          AND v.run_attempt_id IS NOT NULL
+          AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'cursor', 'grok', 'pi', 'antigravity')
+          AND p.owner_node_id IS NULL
+          AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'
+          AND (
+            EXISTS (
+              SELECT 1 FROM tot_chat_origin o
+              WHERE o.thread_id = t.thread_id AND o.environment_id = ?1
+                AND t.thread_id = 'tot-chat:' || o.session_id
+                AND t.project_id = 'tot-chat-project:' || ?1
+            )
+            OR EXISTS (
+              SELECT 1 FROM tot_project_chat b
+              WHERE b.thread_id = t.thread_id AND b.environment_id = ?1
+                AND b.project_id = t.project_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM tot_delegations d
+              WHERE d.thread_id = t.thread_id AND d.environment_id = ?1
+                AND d.binding->>'projectId' = t.project_id
+            )
+          )
+        ORDER BY v.completed_at, v.rowid"#, [env.clone(), thread_filter.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let binding = RunUsageBinding {
+            environment_id: env.clone(),
+            thread_id: column(rows, 0)?,
+            run_id: column(rows, 1)?
+        }
+        let _ = record_provider_turn_usage(host, binding, column(rows, 2)?, now)?
+    }
+}
+
+// Lock host before execution, matching all request handlers.
+fn sync_thread_usage(db: u64, thread: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
+    transaction(settings, true, |mut host: Tx| -> () {
+        transaction(db, false, |mut tx: Tx| -> () {
+            sync_run_usage(host, tx, thread)?
+        })?
+    })?
+}

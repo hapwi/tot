@@ -1,0 +1,573 @@
+namespace tot
+
+@derive(std.Json)
+struct Failure { error: str }
+
+layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move cursor_executable: str, move grok_executable: str, move pi_executable: str, move antigravity_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/prompt-stash", 1u32)?
+        b.add(.Post, "/api/prompt-stash", 2u32)?
+        b.add(.Post, "/api/prompt-stash/file", 109u32)?
+        b.add(.Get, "/api/instruction-history", 3u32)?
+        b.add(.Get, "/api/host-update-boundary", 4u32)?
+        b.add(.Get, "/api/machines", 5u32)?
+        b.add(.Get, "/api/environments", 80u32)?
+        b.add(.Get, "/api/host-links", 81u32)?
+        b.add(.Post, "/api/environments/local", 82u32)?
+        b.add(.Post, "/api/environments/enable", 83u32)?
+        b.add(.Get, "/api/device-access", 6u32)?
+        b.add(.Post, "/api/machines/invite", 7u32)?
+        b.add(.Post, "/api/machines/revoke", 8u32)?
+        b.add(.Post, "/pairing/exchange", 9u32)?
+        b.add(.Post, "/pairing/revoke", 10u32)?
+        b.add(.Get, "/api/profile/name", 11u32)?
+        b.add(.Post, "/api/profile/name", 12u32)?
+        b.add(.Post, "/api/memory/fact", 13u32)?
+        b.add(.Get, "/api/memory/facts", 14u32)?
+        b.add(.Post, "/api/memory/forget", 15u32)?
+        b.add(.Post, "/api/memory/journal/forget", 16u32)?
+        b.add(.Get, "/api/memory/export", 17u32)?
+        b.add(.Get, "/api/memory", 18u32)?
+        b.add(.Post, "/chat/project-limit-recovery", 19u32)?
+        b.add(.Get, "/api/projects", 20u32)?
+        b.add(.Post, "/api/projects/pin", 21u32)?
+        b.add(.Post, "/api/projects/opened", 22u32)?
+        b.add(.Get, "/api/runtime/migration", 23u32)?
+        b.add(.Post, "/api/projects/add", 24u32)?
+        b.add(.Post, "/api/projects/create-workspace", 25u32)?
+        b.add(.Post, "/api/projects/context", 26u32)?
+        b.add(.Post, "/api/chat/interrupt", 37u32)?
+        b.add(.Post, "/api/photos", 38u32)?
+        b.add(.Get, "/api/photo", 39u32)?
+        b.add(.Post, "/api/photo/discard", 40u32)?
+        b.add(.Post, "/api/project-chat/photo-message", 41u32)?
+        b.add(.Post, "/api/message", 35u32)?
+        b.add(.Post, "/api/message/context", 106u32)?
+        b.add(.Get, "/api/messages", 36u32)?
+        b.add(.Post, "/api/chat/setup", 79u32)?
+        b.add(.Post, "/api/chat/catalog", 33u32)?
+        b.add(.Post, "/api/chat/selection", 34u32)?
+        b.add(.Post, "/api/project-chat/model", 44u32)?
+        b.add(.Get, "/api/state", 45u32)?
+        b.add(.Post, "/api/preferences", 46u32)?
+        b.add(.Post, "/api/project-chat/message", 32u32)?
+        b.add(.Get, "/api/act-as", 42u32)?
+        b.add(.Post, "/api/ui-theme", 47u32)?
+        b.add(.Post, "/api/projects/browse", 48u32)?
+        b.add(.Post, "/api/projects/inspect", 49u32)?
+        b.add(.Get, "/api/agents", 50u32)?
+        b.add(.Get, "/api/pending-input", 51u32)?
+        b.add(.Post, "/api/pending-input/answer", 52u32)?
+        b.add(.Get, "/api/coordinator/status", 53u32)?
+        b.add(.Post, "/api/coordinator/answer", 54u32)?
+        b.add(.Post, "/api/worker-permission/answer", 55u32)?
+        b.add(.Get, "/api/in-flight", 56u32)?
+        b.add(.Post, "/api/in-flight", 57u32)?
+        b.add(.Get, "/api/work/{id}", 58u32, http.RoutePolicy { encoding: .Encoded })?
+        b.add(.Get, "/api/coordinator/activity", 59u32)?
+        b.add(.Get, "/api/terminals", 77u32)?
+        b.add(.Post, "/api/terminals/stop", 78u32)?
+        b.add(.Get, "/api/workbench/capabilities", 67u32)?
+        b.add(.Get, "/api/workbench/targets", 68u32)?
+        b.add(.Get, "/api/workbench/files", 69u32)?
+        b.add(.Get, "/api/workbench/file", 70u32)?
+        b.add(.Get, "/api/workbench/content", 71u32)?
+        b.add(.Get, "/api/workbench/changes", 72u32)?
+        b.add(.Get, "/api/workbench/diff", 73u32)?
+        b.add(.Get, "/api/workbench/changelogs", 74u32)?
+        b.add(.Get, "/api/workbench/changed-projects", 75u32)?
+        b.add(.Get, "/api/workbench/chat-html", 76u32)?
+        b.add(.Post, "/api/workbench/client", 62u32)?
+        b.add(.Get, "/api/workbench/actions", 63u32)?
+        b.add(.Post, "/api/workbench/action/check", 64u32)?
+        b.add(.Post, "/api/workbench/action/ack", 65u32)?
+        b.add(.Get, "/api/workbench/action", 66u32)?
+        b.add(.Post, "/api/agent/dismiss", 60u32)?
+        b.add(.Post, "/api/persona-chat/read", 43u32)?
+        b.add(.Get, "/api/agent", 27u32)?
+        b.add(.Get, "/api/worker-activity", 31u32)?
+        b.add(.Post, "/api/agent/native-control", 28u32)?
+        b.add(.Post, "/api/agent/stop", 29u32)?
+        b.add(.Get, "/api/agent/stop", 30u32)?
+        b.add(.Post, "/api/projects/preferences", 100u32)?
+        b.add(.Post, "/api/projects/delete", 101u32)?
+        b.add(.Post, "/api/projects/group", 102u32)?
+        b.add(.Get, "/api/project-icon", 103u32)?
+        b.add(.Post, "/api/projects/import/disconnect", 104u32)?
+        b.add(.Get, "/api/workbench/brief", 105u32)?
+        b.add(.Get, "/api/usage/limits", 110u32)?
+        b.add(.Post, "/api/usage/refresh", 111u32)?
+        b.add(.Post, "/api/usage/redeem", 112u32)?
+        b.add(.Get, "/api/usage/sidebar", 113u32)?
+        b.add(.Get, "/api/providers", 114u32)?
+        b.add(.Post, "/api/providers/check", 115u32)?
+        b.add(.Post, "/api/providers/update-checks", 116u32)?
+        b.add(.Post, "/api/providers/settings", 117u32)?
+        b.add(.Post, "/api/providers/create", 118u32)?
+        b.add(.Post, "/api/providers/remove", 119u32)?
+        b.add(.Post, "/api/providers/update", 120u32)?
+        b.add(.Get, "/api/providers/antigravity", 121u32)?
+        b.add(.Post, "/api/providers/antigravity", 122u32)?
+        b.add(.Post, "/api/chat/prepare", 123u32)?
+        b.add(.Post, "/api/chat/request-acknowledgement", 124u32)?
+        b.add(.Post, "/api/chat/activate", 125u32)?
+        b.add(.Post, "/api/chat/cancel", 126u32)?
+        b.add(.Post, "/api/chat/pause", 127u32)?
+        b.add(.Post, "/api/chat/resume", 128u32)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let endpoint = transport_endpoint(req,"http://127.0.0.1:$port",public_origin)
+        if endpoint=="" { return http.Response.status(403) }
+        let advertised = if public_origin=="" { endpoint.clone() } else { public_origin.clone() }
+        if req.route_id() != 38 && req.body_bytes().len > 25165824 { return http.Response.status(413) }
+        if req.route_id() == 19 {
+            return try { recovery(db, req, gateway_key)? } catch { _ => http.Response.status(503) }
+        }
+        let now = std.sys.Clock.wall().ns / 1000000
+        let enabled = executable != "" || claude_executable != "" || opencode_executable != "" || cursor_executable != "" || grok_executable != "" || pi_executable != "" || antigravity_executable != ""
+        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone(), cursor: cursor_executable.clone(), grok: grok_executable.clone(), pi: pi_executable.clone(), antigravity: antigravity_executable.clone() }
+        let response = try {
+            if req.route_id()==6 {
+                let remote = endpoint.starts_with("https://")
+                if req.header("Origin") is .Some(origin) && origin!=endpoint { return http.Response.status(403) }
+                let paired = remote && browser_session(Tx { db },req,endpoint,instance,now)?!=""
+                return http.Response.json(200,Access { requires_pairing: remote,paired }).with_header("Cache-Control","private, no-store")
+            }
+            if req.route_id()>=123 && req.route_id()<=128 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    chat_handoff_http(host,execution,req)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()>=114 && req.route_id()<=122 {
+                let result = providers_http(db,execution,req,endpoint,instance,now,fallbacks,home,hostname)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()>=110 && req.route_id()<=113 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if executable == "" { return denied(409,"No local Codex provider is configured.") }
+                let result = if req.route_id()==113 {
+                    let _ = worker_environment(host,Tx { db: execution })?
+                    if !usage_ready { return denied(503,"Usage history cache is unavailable.") }
+                    sidebar_request()?
+                } else { usage_limits(host,Tx { db: execution },req,executable,home)? }
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==100 || req.route_id()==101 {
+                let write = req.route_id()==101 || (try { std.json.Doc.parse_bytes(req.body_bytes())?.root().get("change").is_some() } catch { std.json.Bad { .. } => false })
+                let result = transaction(db,write,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    transaction(execution,write,|mut tx: Tx| -> http.Response {
+                        if req.route_id()==101 { return delete_project(host,tx,req)? }
+                        project_preferences(host,tx,req)?
+                    })?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==102 {
+                let result = group_projects_http(db,execution,req,endpoint,instance,now)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==103 {
+                return transaction(db,false,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) {
+                        return rejected.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+                    }
+                    transaction(execution,false,|mut tx: Tx| -> http.Response {
+                        project_icon_http(host,tx,req,instance)?
+                    })?
+                })?
+            }
+            if req.route_id()==104 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    disconnect_project_import(host,now)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==105 {
+                let result = transaction(db,false,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if !verified_origin(req,endpoint) { return http.Response.status(403) }
+                    project_brief_http(host,req,now)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==5 || (req.route_id()>=80 && req.route_id()<=83) {
+                let result = transaction(db,req.method()==.Post,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.route_id()==82 || req.route_id()==83 { return environment_toggle(host,req)? }
+                    if req.route_id()==80 { return environments_view(host,release,now)? }
+                    if req.route_id()==81 { return host_links_view(host,advertised,now)? }
+                    identity(host,req,release,advertised,hostname)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()==77 || req.route_id()==78 {
+                let result = transaction(db,false,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if !verified_origin(req,endpoint) { return http.Response.status(403) }
+                    transaction(execution,req.route_id()==78,|mut tx: Tx| -> http.Response {
+                        terminal_http(host,tx,req)?
+                    })?
+                })?
+                if req.route_id()==78 && result.status==200 {
+                    let doc = std.json.Doc.parse_bytes(req.body_bytes())?
+                    if !terminal_closed(Tx { db: execution },field(doc.root(),"terminalId"))? {
+                        result = denied(503,"Terminal shutdown could not be confirmed.")
+                    }
+                }
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()>=67 && req.route_id()<=76 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if !verified_origin(req,endpoint) { return http.Response.status(403) }
+                let result = bench_http(host,Tx { db: execution },req,instance)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()>=62 && req.route_id()<=66 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    let device = window_device(chat_device(host,req)?)
+                    transaction(execution,false,|mut tx: Tx| -> http.Response {
+                        if req.route_id()!=62 { return window_actions(host,tx,req,device,now)? }
+                        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid window.") }
+                        let client = window_register(host,std.json.encode(doc.root().to_value()),device,now)?
+                        if client=="" { return denied(400,"Invalid window.") }
+                        window_expire(host,tx,now)?
+                        http.Response.json(200,std.json.decode<std.json.Value>(client)?)
+                    })?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()>=58 && req.route_id()<=60 {
+                let write = req.route_id()==60
+                let result = transaction(db,write,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    transaction(execution,write,|mut tx: Tx| -> http.Response {
+                        if write { return dismiss_worker(host,tx,req)? }
+                        if req.route_id()==59 { return coordinator_activity(host,tx,req)? }
+                        let id = ""
+                        if (try std.enc.push_percent_decode(mut id,req.param(0u64) ?? "")) is .Err ||
+                            id == "" || id.contains("\0") { return denied(400,"Invalid assignment.") }
+                        work_detail(host,tx,id)?
+                    })?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id()>=51 && req.route_id()<=55 {
+                let answer = req.method()==.Post
+                let result = transaction(db,answer,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    return transaction(execution,answer,|mut tx: Tx| -> http.Response {
+                        if req.route_id()==55 { return worker_permission_answer(host,tx,req)? }
+                        if req.route_id()>=53 { return coordinator_decisions(host,tx,req,answer)? }
+                        pending_http(host,tx,req,answer)?
+                    })?
+                })?
+                if result.status==202 { result = await_question(Tx { db: execution },req)? }
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if (req.route_id() == 36 || req.route_id() == 27) && query_arg(req,"view","") == "context" {
+                let result = context_usage_http(db,execution,req,endpoint,instance,now,codex_home)?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if (req.route_id() >= 35 && req.route_id() <= 40) || req.route_id() == 45 || req.route_id() == 106 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.route_id() >= 38 && req.route_id() <= 40 { return photo_request(host,execution,req)? }
+                    if req.route_id() == 37 { return chat_interrupt(host,execution,req)? }
+                    main_chat(host,execution,req,enabled)?
+                })?
+                return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id() == 33 || req.route_id() == 34 || req.route_id() == 79 {
+                let host = Tx { db }
+                if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                if !enabled && !provider_has_configured_binary(host,fallbacks,home)? {
+                    return denied(409,"No local provider is configured.")
+                }
+                let env = worker_environment(host,Tx { db: execution })?
+                let workspace = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
+                if !is_folder(workspace) || std.sys.Fs.resolve("tot-dev.execution/workspace")? != workspace {
+                    return denied(409,"The local chat workspace is unavailable.")
+                }
+                // No host or execution write lock while waiting on the provider.
+                let now_iso = worker_now(host)?
+                let snapshots = probe_catalog_snapshots(host,fallbacks,workspace,home,now_iso,now)?
+                let any_ok = false
+                for pair in snapshots {
+                    if scalar(host,"SELECT coalesce(?->>'status','')",pair.1,"")? == "ready" ||
+                       scalar(host,"SELECT coalesce(?->>'auth','')",pair.1,"")? == "unauthenticated" ||
+                       scalar(host,"SELECT coalesce(?->>'status','')",pair.1,"")? == "disabled" {
+                        any_ok = true
+                    }
+                }
+                if !any_ok { return denied(503,"Cannot read the local provider catalog.") }
+                let result = transaction(db,true,|mut tx: Tx| -> http.Response {
+                    if guard(tx,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)? is .Some(rejected) { return rejected }
+                    if worker_environment(tx,Tx { db: execution })? != env ||
+                       attr(stored_json(tx,"chat-t3-runtime")?,"workspace") != workspace {
+                        return denied(409,"The chat environment changed.")
+                    }
+                    save_provider_snapshots(tx,snapshots.view_of())?
+                    let catalog = sync_chat_catalog(tx,Tx { db: execution },env,now_iso)?
+                    if req.route_id() == 79 {
+                        // Native execution shares this process. It has no separate RPC endpoint or service unit.
+                        let installed = std.json.object()
+                        installed.push("product",.Str("Tot Chat"))
+                        installed.push("environmentId",.Str(env.clone()))
+                        installed.push("sourceCommit",std.json.decode<std.json.Value>(release)?.get("sourceCommit") ?? std.json.Value.Null)
+                        installed.push("upstreamCommit",std.json.Value.Null)
+                        installed.push("endpoint",std.json.Value.Null)
+                        installed.push("unit",std.json.Value.Null)
+                        let setup = std.json.object()
+                        setup.push("installed",std.json.ObjectBuilder.finish(move installed))
+                        setup.push("catalog",std.json.decode<std.json.Value>(catalog)?)
+                        return http.Response.json(200,std.json.ObjectBuilder.finish(move setup))
+                    }
+                    if req.route_id() == 33 { return http.Response.json(200,std.json.decode<std.json.Value>(catalog)?) }
+                    chat_selection(tx,execution,req,catalog,workspace,env)?
+                })?
+                if req.route_id() == 34 && result.status == 200 {
+                    transaction(db,true,|mut host: Tx| -> () {
+                        transaction(execution,true,|mut tx: Tx| -> () { apply_chat_model(host,tx)? })?
+                    })?
+                }
+                return result.with_header("Cache-Control","no-store")
+            }
+            if req.route_id() == 27 || req.route_id() == 31 || req.route_id() == 42 || req.route_id() == 43 || req.route_id() == 44 || req.route_id() == 49 || req.route_id() == 50 || req.route_id() == 56 || req.route_id() == 57 {
+                let history = transaction(db,req.route_id()==43 || req.route_id()==44 || req.route_id()==57,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    transaction(execution,false,|mut tx: Tx| -> http.Response {
+                        if req.route_id() == 42 { return channel_catalog(host,tx,now,query_arg(req,"inFlight","")=="1")? }
+                        if req.route_id() == 56 || req.route_id() == 57 { return flight_http(host,tx,req)? }
+                        if req.route_id() == 43 { return mark_channel_read(host,tx,req)? }
+                        if req.route_id() == 44 { return set_project_model(host,tx,req)? }
+                        if req.route_id() == 49 { return inspect_project(host,tx,req)? }
+                        if req.route_id() == 50 { return agent_inventory(host,tx,now)? }
+                        agent_messages(host,tx,req)?
+                    })?
+                })?
+                return history.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
+            }
+            if req.route_id() == 41 || req.route_id() == 32 || req.route_id() == 28 || req.route_id() == 29 || req.route_id() == 30 {
+                let control = transaction(db, true, |mut host: Tx| -> http.Response {
+                    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+                    if req.route_id() == 41 || req.route_id() == 32 { return project_message(host,execution,req,enabled)? }
+                    if req.route_id() != 28 { return worker_stop(host, execution, req)? }
+                    worker_control(host, execution, req, enabled)?
+                })?
+                return control.with_header("Cache-Control", "no-store")
+            }
+            if req.route_id()==109 {
+                let result = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    stash_file(host,execution,req)?
+                })?
+                return result.with_header("Cache-Control","private, no-store")
+            }
+            if req.route_id() == 46 || req.route_id() == 47 {
+                let saved = transaction(db,true,|mut host: Tx| -> http.Response {
+                    if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+                    if req.route_id() == 47 { return ui_theme(host,req)? }
+                    save_preferences(host,req)?
+                })?
+                return saved.with_header("Cache-Control","private, no-store")
+            }
+            let decision = transaction(db, req.route_id() == 10, |mut tx: Tx| -> Option<http.Response> {
+                guard(tx, req, endpoint, instance, now)?
+            })?
+            if decision is .Some(rejection) { return rejection.with_header("Cache-Control", "no-store") }
+            match req.route_id() {
+                1u32 | 2u32 => stash(db, req)?,
+                3u32 => transaction(db, false, |mut tx: Tx| -> http.Response { history(tx)? })?,
+                4u32 => transaction(db, false, |mut tx: Tx| -> http.Response { boundary(tx)? })?,
+                7u32 | 8u32 | 9u32 => transaction(db, true, |mut tx: Tx| -> http.Response {
+                    if req.route_id()==7 { return manage(tx,req,advertised,instance,now)? }
+                    manage(tx, req, endpoint, instance, now)?
+                })?,
+                11u32 | 12u32 | 13u32 | 14u32 | 15u32 | 16u32 | 17u32 | 18u32 => transaction(db, req.method() == .Post, |mut tx: Tx| -> http.Response {
+                    memory_request(tx, req)?
+                })?,
+                20u32 => transaction(db, false, |mut tx: Tx| -> http.Response { project_index(tx, now)? })?,
+                21u32 | 22u32 => transaction(db, true, |mut tx: Tx| -> http.Response { project_change(tx, req)? })?,
+                23u32 => transaction(db, false, |mut tx: Tx| -> http.Response { migration_view(tx)? })?,
+                24u32 | 25u32 => transaction(db, true, |mut tx: Tx| -> http.Response { register_project(tx, execution, req)? })?,
+                48u32 => browse_project(req,home),
+                26u32 => transaction(db, true, |mut tx: Tx| -> http.Response { project_context(tx, req)? })?,
+                _ => http.Response.status(404),
+            }
+        } catch {
+            _ => http.Response.json(500, Failure { error: "Cannot read or write host settings." })
+        }
+        response.with_header("Cache-Control", "no-store")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, SQLite, ServiceProcess, std.os.Libc } {
+        try {
+            let .Some(release) = host_release() else {
+                std.sys.Stdio.eprintln("Invalid Tot host release metadata.")
+                return 1u8
+            }
+            let public_origin = std.sys.Env.var("TOT_PUBLIC_ORIGIN") ?? ""
+            if public_origin!="" && public_authority(public_origin)=="" {
+                std.sys.Stdio.eprintln("Invalid private HTTPS origin.")
+                return 1u8
+            }
+            let packaged = std.sys.Env.var("TOT_HOST_RELEASE")==.Some("1")
+            let fresh = std.sys.Env.var("TOT_NATIVE_PREPARE")==.Some("1")
+            let pinned = std.sys.Env.var("TOT_NATIVE_INSTANCE")
+            let expected = std.sys.Env.var("TOT_NATIVE_ENVIRONMENT")
+            let bound = pinned.is_some() || expected.is_some()
+            if (fresh && bound) || (!packaged && (fresh || bound)) { return 1u8 }
+            let root = if fresh { std.sys.Fs.resolve(".")? } else { "" }
+            let controlled = packaged && std.sys.Env.var("TOT_NATIVE_QUIT")==.Some("1")
+            let leased = std.sys.Env.var("TOT_APP_SERVICE_LEASE")==.Some("1")
+            let executable = std.sys.Env.var("TOT_BLOOD_CODEX") ?? ""
+            let claude_executable = std.sys.Env.var("TOT_BLOOD_CLAUDE") ?? ""
+            let opencode_executable = std.sys.Env.var("TOT_BLOOD_OPENCODE") ?? ""
+            let cursor_executable = std.sys.Env.var("TOT_BLOOD_CURSOR") ?? ""
+            let grok_executable = std.sys.Env.var("TOT_BLOOD_GROK") ?? ""
+            let pi_executable = std.sys.Env.var("TOT_BLOOD_PI") ?? ""
+            let antigravity_executable = std.sys.Env.var("TOT_BLOOD_ANTIGRAVITY") ?? ""
+            let requested = std.num.parse_u16(std.sys.Env.var(if packaged { "TOT_PORT" } else { "TOT_BLOOD_PORT" }) ?? "0")?
+            if packaged {
+                if requested==0 || !executable.starts_with("/") || std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS").is_some() {
+                    std.sys.Stdio.eprintln("A packaged Tot host requires a fixed port and absolute Codex executable.")
+                    return 1u8
+                }
+                executable = std.sys.Fs.resolve(executable)?
+                let provider = std.sys.Fs.stat(executable)?
+                if provider.kind!=.File || (provider.mode & 73u16)==0 ||
+                   !enter_host_state(std.sys.Env.var("TOT_DATA_DIR") ?? "",fresh,bound)? {
+                    std.sys.Stdio.eprintln("Check the provider executable and private native Tot data directory.")
+                    return 1u8
+                }
+            }
+            let lock = std.sys.Fs.open("tot-dev.execution.lock",.ReadWriteCreateNoFollow)?
+            defer { std.sys.Fs.close(move lock) ?? () }
+            std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+            let archive = std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS") ?? ""
+            if archive != "" && (archive != "1" || std.sys.Fs.lstat("tot-dev.sqlite")?.kind != .File) { return 1u8 }
+            let db = SQLite.open(c"tot-dev.sqlite")
+            if db == 0 { return 1u8 }
+            defer { let _ = SQLite.close(db) }
+            {
+                if archive == "1" { return import_photos(db)? }
+                let execution = SQLite.open(c"tot-dev.execution.sqlite")
+                if execution == 0 { return 1u8 }
+                defer { let _ = SQLite.close(execution) }
+                if bound && !bound_host(Tx { db },Tx { db: execution },pinned ?? "",expected ?? "")? {
+                    std.sys.Stdio.eprintln("The installed Tot host identity changed.")
+                    return 1u8
+                }
+                require_v2_store(Tx { db: execution })?
+                initialize(db)?
+                check_db(SQLite.exec(db,c"CREATE TEMP TABLE tot_limits(env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT); CREATE TEMP TABLE tot_limit_lock(id INTEGER PRIMARY KEY)"))?
+                init_execution(execution)?
+                transaction(execution,true,|mut tx: Tx| -> () { terminal_init(tx)? })?
+                transaction(db, true, |mut tx: Tx| -> () { local_execution(tx, execution)? })?
+                let instance = transaction(db, true, |mut tx: Tx| -> str {
+                    let stored = setting(tx, "pairing:instanceId", "null")?
+                    if stored != "null" { return std.json.decode<str>(stored)? }
+                    let id = std.Uuid.v4()?.text()
+                    save_setting(tx, "pairing:instanceId", std.json.encode(id))?
+                    id
+                })?
+                let environment = ""
+                let any_provider = executable != "" || claude_executable != "" || opencode_executable != "" || cursor_executable != "" || grok_executable != "" || pi_executable != "" || antigravity_executable != ""
+                if any_provider {
+                    if executable != "" && !executable.starts_with("/") { fail DbError { code: 14 } }
+                    if claude_executable != "" && !claude_executable.starts_with("/") { fail DbError { code: 14 } }
+                    if opencode_executable != "" && !opencode_executable.starts_with("/") { fail DbError { code: 14 } }
+                    if cursor_executable != "" && !cursor_executable.starts_with("/") { fail DbError { code: 14 } }
+                    if grok_executable != "" && !grok_executable.starts_with("/") { fail DbError { code: 14 } }
+                    if pi_executable != "" && !pi_executable.starts_with("/") { fail DbError { code: 14 } }
+                    if antigravity_executable != "" && !antigravity_executable.starts_with("/") { fail DbError { code: 14 } }
+                    environment = worker_environment(Tx { db },Tx { db: execution })?
+                    if fresh {
+                        let output = prepare_host(Tx { db },release,root,executable,requested,instance,environment)?
+                        std.sys.Stdio.write_out("$output\n")?
+                        return 0u8
+                    }
+                } else {
+                    // Reconcile lost leases even with dispatch disabled. A
+                    // restored host may reference a different execution store.
+                    let local = first(Tx { db: execution },"SELECT id FROM tot_environment",[],"")?
+                    if local!="" && connected_environment(Tx { db })?==local &&
+                       attr(stored_json(Tx { db },"chat-t3-runtime")?,"environmentId")==local {
+                        environment = local.clone()
+                    }
+                }
+                if environment!="" {
+                    startup_reconcile(db,execution,environment)?
+                }
+                let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(requested), std.sys.ListenOptions {})?
+                defer { std.sys.Net.close(move listener) ?? () }
+                let port = std.sys.Net.local_port(listener)?
+                transaction(db,true,|mut host: Tx| {
+                    init_windows(host)?
+                    check_db(SQLite.exec(db,c"CREATE TABLE IF NOT EXISTS tot_window_runtime(endpoint TEXT); DELETE FROM tot_window_runtime"))?
+                    run_sql(host,"INSERT INTO tot_window_runtime VALUES(?)",["http://127.0.0.1:$port"])?
+                })?
+                std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
+                let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
+                let usage_ready = executable!="" && (try sidebar_init()) is .Ok
+                let home = std.sys.Env.var("HOME") ?? ""
+                let codex_home = match std.sys.Env.var("CODEX_HOME") {
+                    .Some(v) if v != "" => if v.starts_with("/") { v } else { "" },
+                    _ => if home.starts_with("/") { "$home/.codex" } else { "" }
+                }
+                provide { Host(db, execution, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), cursor_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), move gateway_key, home.clone(), codex_home.clone(), move release, std.sys.Env.hostname() ?? "Tot", public_origin.clone()) } {
+                    let options = http.ServeOptions { config: http.Config { max_body: 52428800 } }
+                    if !any_provider {
+                        serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
+                    } else {
+                        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+                        let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
+                        let base_env = std.sys.Env.vars()
+                        let sessions_root = if codex_home != "" { "$codex_home/sessions" } else { "" }
+                        let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone(), cursor: cursor_executable.clone(), grok: grok_executable.clone(), pi: pi_executable.clone(), antigravity: antigravity_executable.clone() }
+                        provide { std.tasks.PoolTasks, pty.PtySys } {
+                            scope {
+                                let usage = fork { if usage_ready { serve_usage(sessions_root) } }
+                                defer std.tasks.Task.cancel(move usage)
+                                let term0 = fork { serve_terminals(environment,"term0",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term0)
+                                let term1 = fork { serve_terminals(environment,"term1",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term1)
+                                let term2 = fork { serve_terminals(environment,"term2",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term2)
+                                let term3 = fork { serve_terminals(environment,"term3",home,path,shell) }
+                                defer std.tasks.Task.cancel(move term3)
+                                let chat = fork { serve_provider_jobs(fallbacks,environment,"chat",home,path,base_env.view_of()) }
+                                defer std.tasks.Task.cancel(move chat)
+                                let shared = fork { serve_provider_jobs(fallbacks,environment,"shared",home,path,base_env.view_of()) }
+                                defer std.tasks.Task.cancel(move shared)
+                                let isolated = fork { serve_provider_jobs(fallbacks,environment,"isolated",home,path,base_env.view_of()) }
+                                defer std.tasks.Task.cancel(move isolated)
+                                let second = fork { serve_provider_jobs(fallbacks,environment,"isolated",home,path,base_env.view_of()) }
+                                defer std.tasks.Task.cancel(move second)
+                                serve_live(listener,options,db,execution,port,instance,leased,controlled,public_origin)?
+                            }
+                        }
+                    }
+                    0u8
+                }
+            }
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Cannot open Tot host state or HTTP listener.")
+                1u8
+            }
+        }
+    }
+}

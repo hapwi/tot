@@ -1,0 +1,49 @@
+namespace tot
+
+test "terminal scripts preserve explicit overrides, reset and folded defaults" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let project = r#"[{"id":"local","name":"Local","command":"local"}]"#
+        let base = r#"{"defaultProjectScripts":[{"id":"build","command":"build"}],
+            "projectScriptOverrides":{"p.x":[{"id":"legacy","command":"legacy"}],"empty":[],"reset":null}}"#
+        let defaults = scalar(tx,"SELECT ?->'defaultProjectScripts'",base,"")?
+        assert resolve_terminal_scripts(tx,base,"absent",project)?==project
+        assert resolve_terminal_scripts(tx,base,"absent","[]")?==defaults
+        assert resolve_terminal_scripts(tx,base,"p.x",project)?.contains("legacy")
+        assert resolve_terminal_scripts(tx,base,"empty",project)?=="[]"
+        assert resolve_terminal_scripts(tx,base,"reset",project)?==defaults
+        let folded = scalar(tx,"SELECT json_set(?,'$.projectSettingsFolded',json('true'))",base,"")?
+        assert resolve_terminal_scripts(tx,folded,"p.x",project)?==defaults
+        let overrides = r#"{"p.x":{"defaultProjectScripts":[]},"empty":{"defaultProjectScripts":[{"id":"new","command":"new"}]}}"#
+        for current in [base,folded] {
+            let data = first(tx,"SELECT json_set(?,'$.projectSettingsOverrides',json(?))",[current.clone(),overrides.clone()],"")?
+            assert resolve_terminal_scripts(tx,data,"p.x",project)?=="[]"
+            assert resolve_terminal_scripts(tx,data,"empty",project)?.contains("new")
+        }
+    }
+}
+
+test "terminal scripts require an active native thread and matching live project" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        let local = r#"[{"id":"run","name":"Run","command":"saved command"}]"#
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/app',?,'now','now')",[local.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('t','p','Test','codex','full-access','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
+        assert terminal_scripts(tx,"t")?==local
+        assert terminal_scripts(tx,"other")?==""
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET archived_at='now'",[])?
+        assert terminal_scripts(tx,"t")?==""
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET archived_at=NULL,payload_json='{"historyOrigin":"external"}'"#,[])?
+        assert terminal_scripts(tx,"t")?==""
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json='{}'",[])?
+        run_sql(tx,"UPDATE projection_projects SET deleted_at='now'",[])?
+        assert terminal_scripts(tx,"t")?==""
+    }
+}

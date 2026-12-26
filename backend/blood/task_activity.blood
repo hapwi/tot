@@ -1,0 +1,607 @@
+namespace tot
+
+const TASK_ACTIVITY_TOOL: str = r#"{"type":"function","name":"tot_task_activity","description":"Read or update explicit task activity and direct ordered task completion. Use read to inspect current revision and statusRevision before changing a task. Mutations require exact current user evidence, a bounded reason, a stable requestId (derived automatically for accept/reopen/dismiss/restore) and the current revision. Use done only for unheld direct ordered outcome work (never shipments or worker tasks). Use resume only for manually deferred holds with explicit resume wording, and amend only for a bounded change on a paused task.","inputSchema":{"type":"object","additionalProperties":false,"required":["taskId"],"properties":{"taskId":{"type":"string"},"action":{"type":"string","enum":["read","working","idle","rename","done","resume","amend","accept","reopen","dismiss","restore"]},"requestId":{"type":"string"},"revision":{"type":"integer","minimum":0},"title":{"type":"string"},"reason":{"type":"string"},"evidence":{"type":"string"},"workerThreadId":{"type":"string"},"changeScope":{"type":"string"}}}}"#
+
+priv fn valid_activity_request_id(id: str) -> bool {
+    if id == "" || id.len() > 100 { return false }
+    for b in std.bytes.of_str(id) {
+        let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn has_resume_word(host: Tx, text: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host, r#"WITH words(word) AS (VALUES('resume'),('restart'),('continue'),('start'),('finish'),('work'),('working'))
+        SELECT 1 FROM words WHERE (' '||lower(?1)||' ') GLOB ('*[^a-z0-9_]'||word||'[^a-z0-9_]*')
+        OR instr(lower(?1),'go ahead')>0 LIMIT 1"#, text, "")? == "1"
+}
+
+fn task_change_basis(host: Tx, work_source: str) -> str needs { SQLite } fails { DbError } {
+    if work_source == "" || work_source == "null" { return digest("null") }
+    let encoded = scalar(host, r#"SELECT json_array(
+        ?1->'backend', ?1->'sessionId', ?1->'epoch', ?1->'environmentId',
+        ?1->'threadId', ?1->'runId', ?1->'messageId')"#, work_source, "null")?
+    digest(encoded)
+}
+
+fn task_pause_basis(host: Tx, task_id: str) -> str needs { SQLite } fails { DbError } {
+    let rows = first(host, task_work_sql(r#"
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM owned w WHERE w.status IN ('interrupted','cancelled','rolled_back')
+            OR EXISTS(SELECT 1 FROM settings s WHERE s.key='stop:'||w.id AND s.value NOT IN ('null','false','0','""'))
+            OR EXISTS(SELECT 1 FROM settings ws,json_each(ws.value) c WHERE ws.key='workers:'||w.id
+                AND (c.value->>'status' IN ('interrupted','cancelled','rolled_back')
+                  OR EXISTS(SELECT 1 FROM settings sr WHERE sr.key='stopped-run:'||(c.value->>'runId')
+                      AND sr.value NOT IN ('null','false','0','""')))))
+        THEN '' ELSE coalesce((SELECT json_group_array(json_array(i.value->>'id',i.value->'workId',
+            i.value->>'gate',i.value->'revision') ORDER BY i.key)
+            FROM settings p,json_each(p.value,'$.items') i WHERE p.key='ordered-work'
+              AND CASE WHEN ?1 GLOB 'ordered:*' THEN 'ordered:'||(i.value->>'id')=?1
+                ELSE i.value->>'workId' IS NOT NULL AND i.value->>'workId' IN (SELECT id FROM owned) END
+            HAVING sum(CASE WHEN i.value->>'gate'='deferred' THEN 1 ELSE 0 END)>0
+              AND sum(CASE WHEN i.value->>'gate' NOT IN ('continue','deferred') THEN 1 ELSE 0 END)=0),'') END"#),
+        [task_id.clone()], "")?
+    if rows == "" { return "" }
+    digest(rows)
+}
+
+fn task_change_current(host: Tx, source_work_id: str, task_id: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = setting(host, "task-change:$source_work_id", "")?
+    if raw == "" || raw == "null" { return "" }
+    let change = std.json.decode<std.json.Value>(raw)?
+    let target_id = attr(change, "taskId")
+    if target_id == "" || (task_id != "" && target_id != task_id) || target_id == source_work_id { return "" }
+    if attr(change, "pauseBasis") == "" || attr(change, "pauseBasis") != task_pause_basis(host, target_id)? { return "" }
+    if owner_id(host, source_work_id)? != target_id { return "" }
+    let run_id = attr(change, "runId")
+    let evidence = attr(change, "evidence")
+    let binding = setting(host, "work-source:$source_work_id", "null")?
+    if attr(change, "sourceBasis") != task_change_basis(host, binding)? { return "" }
+    let valid = first(host, r#"SELECT 1 FROM work w
+        JOIN settings b ON b.key='work-source:'||w.id
+        JOIN settings i ON i.key='provider-input:'||w.id
+        JOIN settings cur ON cur.key='chat-current-session'
+        JOIN settings ses ON ses.key='chat-session:'||(b.value->>'sessionId')
+        LEFT JOIN settings k ON k.key='work-kind:'||w.id
+        WHERE w.id=?1 AND w.run_id=?2 AND instr(w.request,?3)>0
+          AND b.value->>'backend'='tot-t3'
+          AND i.value->>'kind'='user' AND i.value->>'runId'=?2
+          AND coalesce(k.value->>'$','') NOT GLOB '*control'
+          AND cur.value->>'$'=b.value->>'sessionId'
+          AND ses.value->>'epoch'=b.value->>'epoch'
+          AND ses.value->>'threadId'=b.value->>'threadId'
+          AND ses.value->>'environmentId'=b.value->>'environmentId'
+          AND NOT EXISTS(SELECT 1 FROM settings s WHERE s.key IN ('stop:'||w.id,'stopped-run:'||?2,'provider-outcome:'||w.id)
+              AND s.value NOT IN ('null','false','0','""'))"#,
+        [source_work_id.clone(), run_id.clone(), evidence], "")?
+    if valid != "1" { return "" }
+    let workers = setting(host, "workers:$source_work_id", "[]")?
+    if scalar(host, "SELECT json_array_length(?)", workers, "0")? == "0" {
+        let live = first(host, r#"SELECT 1 FROM settings i
+            JOIN settings b ON b.key='work-source:'||?1
+            JOIN settings ses ON ses.key='chat-session:'||(b.value->>'sessionId')
+            WHERE i.key='provider-input:'||?1 AND i.value->>'phase'='accepted'
+              AND ses.value->>'state'='running' AND ses.value->>'activeRunId'=?2"#,
+            [source_work_id.clone(), run_id], "")?
+        if live != "1" { return "" }
+    }
+    raw
+}
+
+fn task_change_activity(host: Tx, task_id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = prepare(host, "SELECT id FROM work ORDER BY rowid")?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let wid = column(rows, 0)?
+        let change = task_change_current(host, wid, task_id)?
+        if change == "" { continue }
+        let workers = setting(host, "workers:$wid", "[]")?
+        if scalar(host, r#"SELECT 1 WHERE json_array_length(?1)=0 OR EXISTS(
+            SELECT 1 FROM json_each(?1) WHERE value->>'status' IN ('preparing','queued','starting','running','waiting'))"# ,
+            workers, "")? == "1" {
+            return change
+        }
+    }
+    ""
+}
+
+fn is_canonical_task(host: Tx, task_id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if task_id == "" || owner_id(host, task_id)? != task_id { return false }
+    if scalar(host, "SELECT 1 FROM work WHERE id=?", task_id, "")? != "1" { return false }
+    if marked(host, "task-identity:$task_id")? { return true }
+    let progress = setting(host, "request-progress:$task_id", setting(host, "goal:$task_id", "null")?)?
+    if scalar(host, "SELECT 1 WHERE coalesce(?->>'version',0)>0", progress, "")? == "1" { return true }
+    scalar(host, task_work_sql(r#" SELECT 1 FROM owned w WHERE
+        EXISTS(SELECT 1 FROM settings s WHERE s.key='workers:'||w.id AND json_array_length(s.value)>0)
+        OR EXISTS(SELECT 1 FROM settings r JOIN settings s ON s.key='chat-session:'||(r.value->>'sessionId')
+            WHERE r.key GLOB 'chat-child-receipt:*' AND r.value->>'sourceWorkId'=w.id AND r.value->>'accepted'=1
+              AND s.value->>'environmentId'=r.value->>'environmentId' AND s.value->>'threadId'=r.value->>'threadId')
+        OR EXISTS(SELECT 1 FROM settings r JOIN settings c ON c.key='chat-session:'||(r.value->>'sessionId')
+            WHERE r.key='chat-retained-request:'||w.id AND r.value->>'retained'=1 AND r.value->>'retention'='explicit'
+              AND c.value->>'epoch'=r.value->>'epoch' AND c.value->>'threadId'=r.value->>'threadId')
+        LIMIT 1"#), task_id, "")? == "1"
+}
+
+fn direct_basis(host: Tx, item_id: str, revision: str) -> str needs { SQLite } fails { DbError } {
+    digest(first(host, "SELECT json_array(?1,CAST(?2 AS INTEGER))", [item_id.clone(), revision.clone()], "[]")?)
+}
+
+fn direct_task_done(host: Tx, task_id: str) -> bool needs { SQLite } fails { DbError } {
+    if task_accepted(host, task_id)? { return true }
+    if !task_id.starts_with("ordered:") { return false }
+    let item = first(host, r#"SELECT i.value FROM settings s,json_each(s.value,'$.items') i
+        WHERE s.key='ordered-work' AND 'ordered:'||(i.value->>'id')=?1
+          AND i.value->>'workId' IS NULL AND i.value->>'gate'='continue' LIMIT 1"#, [task_id.clone()], "")?
+    if item == "" { return false }
+    let basis = direct_basis(host, scalar(host, "SELECT ?->>'id'", item, "")?, scalar(host, "SELECT ?->>'revision'", item, "0")?)?
+    first(host, r#"SELECT 1 FROM settings WHERE key=?1 AND value->>'state'='done' AND value->>'targetBasis'=?2"#,
+        ["task-activity:$task_id", basis], "")? == "1"
+}
+
+priv fn live_worker_actor(host: Tx, env: str, thread_id: str, project_id: str) -> str
+    needs { SQLite } fails { DbError } {
+    if env == "" || thread_id == "" { return "" }
+    first(host, r#"SELECT j.value FROM work w
+        JOIN settings s ON s.key='workers:'||w.id, json_each(s.value) j
+        WHERE j.value->>'threadId'=?1 AND j.value->>'environmentId'=?2
+          AND (?3='' OR j.value->>'projectId'=?3)
+          AND j.value->>'status' IN ('starting','running','waiting')
+          AND NOT EXISTS(SELECT 1 FROM settings st WHERE st.key='stop:'||w.id AND st.value NOT IN ('null','false','0','""'))
+          AND NOT EXISTS(SELECT 1 FROM settings sr WHERE sr.key='stopped-run:'||(j.value->>'runId') AND sr.value NOT IN ('null','false','0','""'))
+        ORDER BY w.rowid,j.key LIMIT 1"#,
+        [thread_id.clone(), env.clone(), project_id.clone()], "")?
+}
+
+priv fn task_project(host: Tx, task_id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if task_id.starts_with("ordered:") {
+        let pids = first(host, r#"SELECT i.value->'projectIds' FROM settings s,json_each(s.value,'$.items') i
+            WHERE s.key='ordered-work' AND 'ordered:'||(i.value->>'id')=?1 LIMIT 1"#, [task_id.clone()], "[]")?
+        return scalar(host, r#"SELECT CASE WHEN count(DISTINCT value)=1 THEN min(value) ELSE '' END
+            FROM json_each(?) WHERE type='text' AND value!=''"#, pids, "")?
+    }
+    let root = owner_id(host, task_id)?
+    let goal = setting(host, "request-progress:$root", setting(host, "goal:$root", "null")?)?
+    first(host, task_work_sql(r#", ids(pid) AS (
+        SELECT ?2->>'projectId' WHERE ?2->>'projectId' IS NOT NULL AND ?2->>'projectId'!=''
+        UNION
+        SELECT j.value->>'projectId' FROM owned w JOIN settings s ON s.key='workers:'||w.id, json_each(s.value) j
+        WHERE j.value->>'projectId' IS NOT NULL AND j.value->>'projectId'!=''
+    ) SELECT CASE WHEN count(DISTINCT pid)=1 THEN min(pid) ELSE '' END FROM ids"#),
+        [task_id.clone(), goal], "")?
+}
+
+struct TaskTarget {
+    valid: bool,
+    basis: str,
+    held: bool,
+    resumable: bool,
+    finished: bool
+}
+
+fn task_target(host: Tx, task_id: str) -> TaskTarget needs { SQLite } fails { DbError, std.json.Bad } {
+    if task_id.starts_with("ordered:") {
+        let item = first(host, r#"SELECT i.value FROM settings s,json_each(s.value,'$.items') i
+            WHERE s.key='ordered-work' AND 'ordered:'||(i.value->>'id')=?1 AND i.value->>'workId' IS NULL LIMIT 1"#,
+            [task_id.clone()], "")?
+        if item == "" {
+            return TaskTarget { valid: false, basis: "", held: false, resumable: false, finished: false }
+        }
+        let gate = scalar(host, "SELECT ?->>'gate'", item, "")?
+        return TaskTarget {
+            valid: true,
+            basis: digest(item),
+            held: gate != "continue",
+            resumable: gate == "deferred",
+            finished: direct_task_done(host, task_id)? || task_accepted(host, task_id)?
+        }
+    }
+    if !is_canonical_task(host, task_id)? {
+        return TaskTarget { valid: false, basis: "", held: false, resumable: false, finished: false }
+    }
+    let scope = task_scope(host, task_id)?
+    let meta = first(host, task_work_sql(r#",
+        row_data AS (SELECT json_array(w.id,coalesce(json(ws.value),json('null')),coalesce(json(st.value),json('null'))) entry,
+            w.position,
+            CASE WHEN st.value IS NOT NULL AND st.value NOT IN ('null','false','0','""') THEN 1 ELSE 0 END stopped
+            FROM owned w
+            LEFT JOIN settings ws ON ws.key='workers:'||w.id
+            LEFT JOIN settings st ON st.key='stop:'||w.id),
+        gates AS (SELECT i.value item,i.key pos FROM settings p,json_each(p.value,'$.items') i
+            WHERE p.key='ordered-work' AND i.value->>'workId' IS NOT NULL
+              AND i.value->>'workId' IN (SELECT id FROM owned))
+        SELECT json_object(
+            'raw',json_array(?2,
+                json(coalesce((SELECT json_group_array(json(entry) ORDER BY position) FROM row_data),'[]')),
+                json(coalesce((SELECT json_group_array(json(item) ORDER BY pos) FROM gates),'[]'))),
+            'stopped',coalesce((SELECT max(stopped) FROM row_data),0),
+            'non_continue',EXISTS(SELECT 1 FROM gates WHERE item->>'gate'!='continue'),
+            'has_deferred',EXISTS(SELECT 1 FROM gates WHERE item->>'gate'='deferred'),
+            'bad_gate',EXISTS(SELECT 1 FROM gates WHERE item->>'gate' NOT IN ('continue','deferred'))
+        )"#), [task_id.clone(), scope], "")?
+    if meta == "" {
+        return TaskTarget { valid: false, basis: "", held: false, resumable: false, finished: false }
+    }
+    let raw = scalar(host, "SELECT ?->'raw'", meta, "[]")?
+    let stopped = scalar(host, "SELECT ?->>'stopped'", meta, "0")? == "1"
+    let non_continue = scalar(host, "SELECT ?->>'non_continue'", meta, "0")? == "1"
+    let has_deferred = scalar(host, "SELECT ?->>'has_deferred'", meta, "0")? == "1"
+    let bad_gate = scalar(host, "SELECT ?->>'bad_gate'", meta, "0")? == "1"
+    let lifecycle_status = scalar(host, "SELECT coalesce(value->>'status','') FROM settings WHERE key=?",
+        "task-lifecycle:$task_id", "")?
+    let finished = task_accepted(host, task_id)? ||
+        lifecycle_status == "done" || lifecycle_status == "shipped" || lifecycle_status == "superseded"
+    TaskTarget {
+        valid: true,
+        basis: digest(raw),
+        held: stopped || non_continue,
+        resumable: !stopped && has_deferred && !bad_gate,
+        finished
+    }
+}
+
+fn task_activity(host: Tx, task_id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = setting(host, "task-activity:$task_id", "")?
+    if raw == "" || raw == "null" { return "" }
+    if scalar(host, "SELECT coalesce(?->>'state','')", raw, "")? != "working" { return "" }
+    let change_scope = scalar(host, "SELECT coalesce(?->>'changeScope','')", raw, "")?
+    if change_scope != "" {
+        let change = task_change_activity(host, task_id)?
+        if change != "" && scalar(host, "SELECT ?->>'sourceWorkId'", change, "")? ==
+           scalar(host, "SELECT ?->>'sourceWorkId'", raw, "")? {
+            return raw
+        }
+        return ""
+    }
+    let scope = task_target(host, task_id)?
+    if !scope.valid || scope.held || scope.finished ||
+       scope.basis != scalar(host, "SELECT coalesce(?->>'targetBasis','')", raw, "")? {
+        return ""
+    }
+    let actor = scalar(host, "SELECT coalesce(?->'actor','')", raw, "")?
+    if actor != "" && actor != "null" {
+        let env = scalar(host, "SELECT coalesce(?->>'environmentId','')", actor, "")?
+        let thread = scalar(host, "SELECT coalesce(?->>'threadId','')", actor, "")?
+        let project = scalar(host, "SELECT coalesce(?->>'projectId','')", actor, "")?
+        return if live_worker_actor(host, env, thread, project)? != "" { raw } else { "" }
+    }
+    let source_id = scalar(host, "SELECT coalesce(?->>'sourceWorkId','')", raw, "")?
+    let run_id = scalar(host, "SELECT coalesce(?->>'runId','')", raw, "")?
+    let binding = setting(host, "work-source:$source_id", "null")?
+    if digest(binding) != scalar(host, "SELECT coalesce(?->>'sourceBasis','')", raw, "")? { return "" }
+    let ok = first(host, r#"SELECT 1 FROM work w
+        JOIN settings b ON b.key='work-source:'||w.id
+        JOIN settings i ON i.key='provider-input:'||w.id
+        JOIN settings cur ON cur.key='chat-current-session'
+        JOIN settings ses ON ses.key='chat-session:'||(b.value->>'sessionId')
+        WHERE w.id=?1 AND w.run_id=?2 AND w.status IN ('running','waiting')
+          AND b.value->>'backend'='tot-t3'
+          AND i.value->>'phase'='accepted' AND i.value->>'runId'=?2
+          AND cur.value->>'$'=b.value->>'sessionId'
+          AND ses.value->>'state'='running' AND ses.value->>'activeRunId'=?2
+          AND coalesce(ses.value->>'nativeChildGate',0)=0
+          AND ses.value->>'epoch'=b.value->>'epoch'
+          AND ses.value->>'threadId'=b.value->>'threadId'
+          AND ses.value->>'environmentId'=b.value->>'environmentId'
+          AND NOT EXISTS(SELECT 1 FROM settings st WHERE st.key IN ('stop:'||w.id,'stopped-run:'||?2)
+              AND st.value NOT IN ('null','false','0','""'))"#,
+        [source_id, run_id], "")?
+    if ok == "1" { raw } else { "" }
+}
+
+priv fn continued_owner(host: Tx, work_id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let assoc = stored_json(host, "request-association:$work_id")?.as_str() ?? ""
+    if assoc != "" { return assoc }
+    let own = attr(stored_json(host, "request-owner:$work_id")?, "ownerRequestId")
+    if own != "" { return own }
+    stored_json(host, "work-goal:$work_id")?.as_str() ?? ""
+}
+
+fn update_task_activity(host: Tx, binding_source: str, run_id: str, args: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw_args = std.json.encode(args)
+    if scalar(host, r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
+        ('taskId','action','requestId','revision','title','reason','evidence','workerThreadId','changeScope') LIMIT 1"#,
+        raw_args, "")? != "" { return "" }
+    let task_id = attr(args, "taskId")
+    if task_id == "" || units(task_id) > 200 { return "" }
+    let scope = task_target(host, task_id)?
+    if !scope.valid { return "" }
+    let action = attr(args, "action")
+    let current = setting(host, "task-activity:$task_id", "null")?
+    let cur_rev = scalar(host, "SELECT coalesce(?->>'revision',0)", current, "0")?
+    if action == "" || action == "read" {
+        let status_override = setting(host, "task-status:$task_id", "null")?
+        let status_rev = scalar(host, "SELECT coalesce(?->>'revision',0)", status_override, "0")?
+        let act = task_activity(host, task_id)?
+        let act_json = if act == "" { "null" } else { act }
+        let title = setting(host, "task-title:$task_id", "null")?
+        let acc = if task_accepted(host, task_id)? { setting(host, "task-user-acceptance:$task_id", "null")? } else { "null" }
+        let dis = if task_dismissed(host, task_id)? { setting(host, "task-dismissal:$task_id", "null")? } else { "null" }
+        return first(host, r#"SELECT json_object('taskId',?1,'revision',CAST(?2 AS INTEGER),
+            'statusRevision',CAST(?3 AS INTEGER),'activity',json(?4),'title',json(?5),
+            'statusOverride',json(?6),'userAcceptance',json(?7),'dismissal',json(?8))"#,
+            [task_id, cur_rev, status_rev, act_json, title, status_override, acc, dis], "")?
+    }
+    if action != "working" && action != "idle" && action != "rename" && action != "done" &&
+       action != "resume" && action != "amend" && action != "accept" && action != "reopen" &&
+       action != "dismiss" && action != "restore" {
+        return ""
+    }
+    let user_acceptance = action == "accept" || action == "reopen" || action == "dismiss" || action == "restore"
+    let request_id = attr(args, "requestId")
+    let norm_args = raw_args.clone()
+    if user_acceptance && request_id == "" {
+        let derived = digest(first(host, "SELECT json_array(json(?1),?2)", [raw_args.clone(), run_id.clone()], "[]")?)
+        request_id = "accept-${derived[0..40]}"
+        norm_args = first(host, "SELECT json_set(?1,'$.requestId',?2)", [raw_args.clone(), request_id.clone()], "")?
+    }
+    let evidence = attr(args, "evidence")
+    let reason = attr(args, "reason")
+    let source_id = binding_source.clone()
+    // Steering can bind tools to the newest input while answering an earlier user message in the same live turn.
+    if user_acceptance && evidence.trim() != "" {
+        let cur_src = setting(host, "work-source:$source_id", "null")?
+        let cur_kind = scalar(host, "SELECT coalesce(value->>'kind','') FROM settings WHERE key=?", "provider-input:$source_id", "")?
+        let cur_req = scalar(host, "SELECT request FROM work WHERE id=?", source_id, "")?
+        if cur_kind == "user" && scalar(host, "SELECT coalesce(?->>'backend','')", cur_src, "")? == "tot-t3" &&
+           !cur_req.contains(evidence) {
+            let sibling = first(host, r#"SELECT w.id FROM work w
+                JOIN settings s ON s.key='work-source:'||w.id
+                JOIN settings i ON i.key='provider-input:'||w.id
+                WHERE w.run_id=?1 AND instr(w.request,?2)>0 AND i.value->>'kind'='user'
+                  AND s.value->>'backend'='tot-t3'
+                  AND s.value->>'sessionId'=?3->>'sessionId' AND s.value->>'epoch'=?3->>'epoch'
+                  AND s.value->>'threadId'=?3->>'threadId' AND s.value->>'environmentId'=?3->>'environmentId'
+                  AND NOT EXISTS(SELECT 1 FROM settings st WHERE st.key='stop:'||w.id AND st.value NOT IN ('null','false','0','""'))
+                ORDER BY w.rowid LIMIT 1"#, [run_id.clone(), evidence.clone(), cur_src], "")?
+            if sibling != "" { source_id = sibling }
+        }
+    }
+    let source_req = scalar(host, "SELECT request FROM work WHERE id=?", source_id, "")?
+    let work_kind = stored_json(host, "work-kind:$source_id")?.as_str() ?? ""
+    if scalar(host, "SELECT 1 FROM work WHERE id=?", source_id, "")? != "1" ||
+       work_kind.ends_with("control") ||
+       evidence.trim() == "" || units(evidence) > 2000 || !source_req.contains(evidence) ||
+       reason.trim() == "" || units(reason) > 1000 || !valid_activity_request_id(request_id) {
+        return ""
+    }
+    let fingerprint = digest(first(host, "SELECT json_array(json(?1),?2,?3)",
+        [norm_args.clone(), binding_source.clone(), run_id.clone()], "[]")?)
+    let cmd_key = "task-activity-command:$request_id"
+    let prior = setting(host, cmd_key, "")?
+    if prior != "" {
+        if scalar(host, "SELECT ?->>'fingerprint'", prior, "")? != fingerprint { return "" }
+        return scalar(host, "SELECT ?->'receipt'", prior, "")?
+    }
+    let has_rev = scalar(host, "SELECT coalesce(json_type(?,'$.revision'),'')", raw_args, "")? == "integer"
+    let req_rev = scalar(host, "SELECT coalesce(?->>'revision','')", raw_args, "")?
+    if !has_rev || req_rev != cur_rev { return "" }
+    if action == "working" && (scope.held || scope.finished) { return "" }
+    if action == "resume" && (!scope.resumable || scope.finished || !has_resume_word(host, evidence)?) { return "" }
+    if user_acceptance {
+        let input_kind = scalar(host, "SELECT coalesce(value->>'kind','') FROM settings WHERE key=?", "provider-input:$source_id", "")?
+        if input_kind != "user" { return "" }
+        if (action == "accept" || action == "dismiss") && task_live(host, task_id)? { return "" }
+        if action == "dismiss" && task_activity(host, task_id)? != "" { return "" }
+    }
+    let has_worker_thread = scalar(host, "SELECT coalesce(json_type(?,'$.workerThreadId'),'')", raw_args, "")? != ""
+    let worker_thread = attr(args, "workerThreadId")
+    let change_scope = attr(args, "changeScope")
+    let pause_basis = if action == "amend" { task_pause_basis(host, task_id)? } else { "" }
+    if action == "amend" {
+        let cont = continued_owner(host, source_id)?
+        if !scope.resumable || scope.finished || task_id.starts_with("ordered:") || pause_basis == "" ||
+           task_id == source_id || scalar(host, "SELECT json_array_length(?)", setting(host, "workers:$source_id", "[]")?, "0")? != "0" ||
+           (cont != "" && cont != task_id) || has_worker_thread ||
+           change_scope.trim() == "" || units(change_scope) > 1000 ||
+           task_change_activity(host, task_id)? != "" || marked(host, "task-change:$source_id")? {
+            return ""
+        }
+    }
+    let direct_item = if task_id.starts_with("ordered:") {
+        first(host, r#"SELECT i.value FROM settings s,json_each(s.value,'$.items') i
+            WHERE s.key='ordered-work' AND 'ordered:'||(i.value->>'id')=?1 LIMIT 1"#, [task_id.clone()], "")?
+    } else { "" }
+    if action == "done" {
+        if direct_item == "" || scalar(host, "SELECT coalesce(?->>'workId','')", direct_item, "")? != "" ||
+           scalar(host, "SELECT ?->>'completion'", direct_item, "")? == "shipment" || scope.held || has_worker_thread {
+            return ""
+        }
+    }
+    let actor = ""
+    if has_worker_thread {
+        let env = connected_environment(host)?
+        let worker = if action == "working" && env != "" && worker_thread != "" {
+            live_worker_actor(host, env, worker_thread, "")?
+        } else { "" }
+        if worker == "" { return "" }
+        let worker_project = scalar(host, "SELECT coalesce(?->>'projectId','')", worker, "")?
+        let tproj = task_project(host, task_id)?
+        let has_prev = scalar(host, "SELECT coalesce(?->>'previousRunId','')", worker, "")? != ""
+        let verified_cont = !has_prev || scalar(host, r#"SELECT 1 WHERE
+            coalesce(json_array_length(?1,'$.continuations'),0)>0
+            OR coalesce(json_array_length(?1,'$.userContinuations'),0)>0
+            OR coalesce(?1->>'acceptedContinuationObservedAt','')!=''
+            OR coalesce(?1->>'manualSourceItemId','')!=''"#, worker, "")? == "1"
+        if worker_project == "" || !authorized(host, worker_project)? ||
+           (tproj != "" && tproj != worker_project) || !verified_cont {
+            return ""
+        }
+        actor = first(host, r#"SELECT json_object('kind','worker','environmentId',?1,'threadId',?2,
+            'runId',coalesce(?3->>'runId',''),'projectId',?4)"#,
+            [env, worker_thread, worker, worker_project], "")?
+    }
+    let title = attr(args, "title")
+    if action == "rename" && (title.trim() == "" || units(title) > 100 || title.contains("\n") || title.contains("\r")) {
+        return ""
+    }
+    let now = worker_now(host)?
+    let next_state = if action == "amend" { "working" }
+        else if action == "resume" || user_acceptance { "idle" }
+        else if action == "rename" {
+            if scalar(host, "SELECT coalesce(?->>'sourceWorkId','')", current, "")? == source_id &&
+               task_activity(host, task_id)? != "" { "working" } else { "idle" }
+        } else { action.clone() }
+    let target_basis = if action == "done" {
+        direct_basis(host, scalar(host, "SELECT ?->>'id'", direct_item, "")?,
+            scalar(host, "SELECT ?->>'revision'", direct_item, "0")?)?
+    } else { scope.basis.clone() }
+    let source_basis = digest(setting(host, "work-source:$source_id", "null")?)
+    let rec_change = if action == "amend" { change_scope.trim() }
+        else if action == "rename" { scalar(host, "SELECT coalesce(?->>'changeScope','')", current, "")? }
+        else { "" }
+    let rec_actor = if actor != "" { actor.clone() }
+        else if action == "rename" { scalar(host, "SELECT coalesce(?->'actor','')", current, "")? }
+        else { "" }
+    let receipt = first(host, r#"SELECT json_object('taskId',?1,'revision',CAST(?2 AS INTEGER)+1,
+        'state',?3,'sourceWorkId',?4,'runId',?5,'sourceBasis',?6,'targetBasis',?7,
+        'evidence',?8,'reason',?9,'recordedAt',?10)"#,
+        [task_id.clone(), cur_rev, next_state, source_id.clone(), run_id.clone(),
+         source_basis, target_basis, evidence.clone(), reason.clone(), now.clone()], "")?
+    if rec_change != "" {
+        receipt = first(host, "SELECT json_set(?1,'$.changeScope',?2)", [receipt, rec_change], "")?
+    }
+    if rec_actor != "" && rec_actor != "null" {
+        receipt = first(host, "SELECT json_set(?1,'$.actor',json(?2))", [receipt, rec_actor], "")?
+    }
+    if action == "accept" {
+        let acc = first(host, r#"SELECT json_object('taskId',?1,'scopeBasis',?2,'source','conversation',
+            'sourceWorkId',?3,'runId',?4,'evidence',?5,'reason',?6,'recordedAt',?7)"#,
+            [task_id.clone(), task_scope(host, task_id)?, source_id.clone(), run_id.clone(),
+             evidence.clone(), reason.clone(), now.clone()], "")?
+        save_setting(host, "task-user-acceptance:$task_id", acc)?
+    }
+    if action == "reopen" { save_setting(host, "task-user-acceptance:$task_id", "null")? }
+    if action == "dismiss" {
+        let dis = first(host, r#"SELECT json_object('taskId',?1,'scopeBasis',?2,'sourceWorkId',?3,
+            'runId',?4,'evidence',?5,'reason',?6,'recordedAt',?7)"#,
+            [task_id.clone(), task_scope(host, task_id)?, source_id.clone(), run_id.clone(),
+             evidence.clone(), reason.clone(), now.clone()], "")?
+        save_setting(host, "task-dismissal:$task_id", dis)?
+    }
+    if action == "restore" { save_setting(host, "task-dismissal:$task_id", "null")? }
+    if action == "amend" {
+        let ch = first(host, r#"SELECT json_object('taskId',?1,'sourceWorkId',?2,'runId',?3,
+            'sourceBasis',?4,'pauseBasis',?5,'scope',?6,'evidence',?7,'recordedAt',?8)"#,
+            [task_id.clone(), source_id.clone(), run_id.clone(),
+             task_change_basis(host, setting(host, "work-source:$source_id", "null")?)?,
+             pause_basis, change_scope.trim(), evidence.clone(), now.clone()], "")?
+        save_setting(host, "task-change:$source_id", ch)?
+        save_setting(host, "request-association:$source_id", std.json.encode(task_id))?
+        if !task_id.starts_with("ordered:") {
+            save_setting(host, "message-task:$source_id", first(host,
+                "SELECT json_object('taskId',?1,'goalWorkId',?1)", [task_id.clone()], "")?)?
+        }
+    }
+    if action == "idle" && scalar(host, "SELECT json_array_length(?)", setting(host, "workers:$source_id", "[]")?, "0")? == "0" &&
+       task_change_current(host, source_id, task_id)? != "" {
+        save_setting(host, "task-change:$source_id", "null")?
+    }
+    if action == "resume" {
+        let plan = setting(host, "ordered-work", r#"{"version":0,"items":[]}"#)?
+        let members = task_rows(host, task_id)?
+        let updated = first(host, r#"SELECT json_set(?1,'$.version',coalesce(?1->>'version',0)+1,'$.updatedAt',?2,
+            '$.items',json((SELECT json_group_array(CASE
+                WHEN i.value->>'gate'='deferred' AND (
+                    (?3 GLOB 'ordered:*' AND 'ordered:'||(i.value->>'id')=?3)
+                    OR (NOT (?3 GLOB 'ordered:*') AND i.value->>'workId' IS NOT NULL
+                        AND EXISTS(SELECT 1 FROM json_each(?4) m WHERE m.value->>'id'=i.value->>'workId')))
+                THEN json_set(i.value,'$.gate','continue','$.revision',coalesce(i.value->>'revision',0)+1,'$.delivery',NULL)
+                ELSE json(i.value) END ORDER BY i.key) FROM json_each(?1,'$.items') i)))"#,
+            [plan.clone(), now.clone(), task_id.clone(), members.clone()], "")?
+        save_setting(host, "ordered-work", updated)?
+        run_sql(host, r#"INSERT INTO settings(key,value)
+            SELECT 'task-resumption:'||(n.value->>'workId'),json_object('taskId',n.value->>'workId',
+                'sourceWorkId',?3,'planItemId',n.value->>'id','itemRevision',n.value->'revision','evidence',?4)
+            FROM json_each(?1,'$.items') o JOIN json_each(?2,'$.items') n ON o.value->>'id'=n.value->>'id'
+            WHERE o.value->>'gate'='deferred' AND n.value->>'gate'='continue' AND n.value->>'workId' IS NOT NULL
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value"#,
+            [plan, updated, source_id.clone(), evidence.clone()])?
+        let refreshed = task_target(host, task_id)?
+        receipt = first(host, "SELECT json_set(?1,'$.targetBasis',?2)", [receipt, refreshed.basis], "")?
+    }
+    if action == "rename" {
+        let prev = first(host, r#"SELECT coalesce(
+            (SELECT value->>'title' FROM settings WHERE key='task-title:'||?1),
+            (SELECT value->>'title' FROM settings WHERE key='task-identity:'||?1),'')"#, [task_id.clone()], "")?
+        let title_rec = first(host, r#"SELECT json_object('title',?1,'previous',nullif(?2,''),'receipt',json(?3))"#,
+            [title.trim(), prev, receipt.clone()], "")?
+        save_setting(host, "task-title:$task_id", title_rec)?
+    }
+    // Renaming finished direct work keeps its completion receipt.
+    if action != "rename" || !(direct_item != "" && scope.finished) {
+        save_setting(host, "task-activity:$task_id", receipt)?
+    }
+    save_setting(host, cmd_key, first(host, "SELECT json_object('fingerprint',?1,'receipt',json(?2))",
+        [fingerprint, receipt.clone()], "")?)?
+    receipt
+}
+
+fn accept_task_from_host(host: Tx, args: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = std.json.encode(args)
+    let task_id = attr(args, "taskId")
+    let action = attr(args, "action")
+    let request_id = attr(args, "requestId")
+    let evidence = attr(args, "evidence")
+    let reason = attr(args, "reason")
+    if (action != "accept" && action != "reopen") || !valid_activity_request_id(request_id) ||
+       evidence.trim() == "" || units(evidence) > 2000 || reason.trim() == "" || units(reason) > 1000 {
+        return ""
+    }
+    let scope = task_target(host, task_id)?
+    if !scope.valid { return "" }
+    let key = "task-host-acceptance:$request_id"
+    let fingerprint = digest(raw)
+    let prior = setting(host, key, "")?
+    if prior != "" {
+        if scalar(host, "SELECT ?->>'fingerprint'", prior, "")? != fingerprint { return "" }
+        return scalar(host, "SELECT ?->'receipt'", prior, "")?
+    }
+    if action == "accept" && task_live(host, task_id)? { return "" }
+    let now = worker_now(host)?
+    let status = if action == "accept" { "accepted" } else { "reopened" }
+    let receipt = first(host, "SELECT json_object('taskId',?1,'status',?2,'recordedAt',?3)",
+        [task_id.clone(), status, now.clone()], "")?
+    if action == "accept" {
+        let acc = first(host, r#"SELECT json_object('taskId',?1,'scopeBasis',?2,'source','host-user',
+            'sourceWorkId',NULL,'runId',NULL,'evidence',?3,'reason',?4,'recordedAt',?5)"#,
+            [task_id.clone(), task_scope(host, task_id)?, evidence, reason, now], "")?
+        save_setting(host, "task-user-acceptance:$task_id", acc)?
+    } else {
+        save_setting(host, "task-user-acceptance:$task_id", "null")?
+    }
+    save_setting(host, key, first(host, "SELECT json_object('fingerprint',?1,'receipt',json(?2))",
+        [fingerprint, receipt.clone()], "")?)?
+    receipt
+}
+
+fn task_activity_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let action = attr(args, "action")
+    let raw_session = chat_owner(host, tx)?
+    if raw_session == "" { return "" }
+    let session = std.json.decode<std.json.Value>(raw_session)?
+    let thread = attr(session, "threadId")
+    let epoch = attr(session, "epoch")
+    if plan.thread != thread || attr(session, "activeInputId") != plan.message ||
+       attr(session, "activeRunId") != plan.run { return "" }
+    let is_human = main_tool_request(host, tx, plan)? != ""
+    if action == "" || action == "read" {
+        if !is_human {
+            let bg_ok = first(tx, r#"SELECT 1 FROM tot_chat_delivery d
+                JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+                WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=?3 AND r.status='running'
+                  AND (EXISTS(SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id AND bg.chat_thread=?1 AND bg.epoch=?4)
+                    OR EXISTS(SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id AND w.chat_thread=?1 AND w.epoch=?4))"#,
+                [thread, plan.run.clone(), plan.message.clone(), epoch], "")? == "1"
+            if !bg_ok { return "" }
+        }
+        return update_task_activity(host, plan.message, plan.run, args)?
+    }
+    if !is_human { return "" }
+    update_task_activity(host, plan.message, plan.run, args)?
+}
+
+priv fn task_work_sql(query: str) -> str { "$TASK_WORK$query" }

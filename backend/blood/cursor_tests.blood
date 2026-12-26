@@ -1,0 +1,341 @@
+namespace tot
+
+test "cursor version parsing and minimum compatibility check" {
+    assert parse_cursor_version("2026.10.14-0f9edde") == "2026.10.14-0f9edde"
+    assert parse_cursor_version("cursor-agent 2026.05.09\n") == "2026.05.09"
+    assert parse_cursor_version("agent v2026.11.01-abc123 (linux)") == "2026.11.01-abc123"
+    assert parse_cursor_version("no version here") == ""
+    assert cursor_version_gte("2026.10.14-0f9edde", "2026.05.09")
+    assert cursor_version_gte("2026.05.09", "2026.05.09")
+    assert !cursor_version_gte("2026.05.08-old", "2026.05.09")
+    assert !cursor_version_gte("", "2026.05.09")
+}
+
+test "cursor launch flag sanitization and environment isolation" {
+    let args = cursor_sanitize_launch_args(
+        "--yolo -f --force --sandbox disabled --sandbox=off --approve-mcps --trust --api-key secret --model bad --mode agent --plan --resume r1 --workspace /tmp --disable-project-configs --allow-paths / --readonly-paths / --verbose --custom-flag 'ok val'"
+    )
+    assert args.len() == 3
+    assert args[0] == "--verbose"
+    assert args[1] == "--custom-flag"
+    assert args[2] == "ok val"
+
+    let base: Vec<(str, str)> = [
+        ("HOME", "/home/alice"),
+        ("CURSOR_CONFIG_DIR", "/old/cfg"),
+        ("CURSOR_DATA_DIR", "/old/data"),
+        ("KEEP_ME", "yes")
+    ]
+    let env_json = r#"[
+        {"name":"CURSOR_API_KEY","value":"key-fixture-123"},
+        {"name":"REDACTED_SECRET","value":"ignored","valueRedacted":true},
+        {"name":"CURSOR_CONFIG_DIR","value":"/should/not/override/homepath"}
+    ]"#
+    let env = cursor_build_env("~/isolated-cursor", env_json, "/home/alice", base.view_of())?
+    let has_home = false
+    let has_cfg = false
+    let has_data = false
+    let has_keep = false
+    let has_redacted = false
+    for entry in env {
+        if entry == "HOME=/home/alice" { has_home = true }
+        if entry == "CURSOR_CONFIG_DIR=/home/alice/isolated-cursor" { has_cfg = true }
+        if entry == "CURSOR_DATA_DIR=/home/alice/isolated-cursor" { has_data = true }
+        if entry == "KEEP_ME=yes" { has_keep = true }
+        if entry.starts_with("REDACTED_SECRET=") { has_redacted = true }
+        assert entry != "CURSOR_CONFIG_DIR=/old/cfg"
+        assert entry != "CURSOR_DATA_DIR=/old/data"
+        assert entry != "CURSOR_CONFIG_DIR=/should/not/override/homepath"
+    }
+    assert has_home && has_cfg && has_data && has_keep && !has_redacted
+    assert cursor_has_api_key_in_env(env.view_of())
+}
+
+test "cursor model normalization and option mapping" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let raw = r#"{
+            "models": [
+                {
+                    "value": "composer-2",
+                    "name": "Composer 2",
+                    "contextWindowTokens": 200000,
+                    "configOptions": [
+                        {"id":"model","name":"Model","type":"select","currentValue":"composer-2","options":[{"value":"composer-2","name":"Composer 2"}]},
+                        {"id":"fast","name":"Fast Mode","type":"select","currentValue":"false","options":[{"value":"true","name":"On"},{"value":"false","name":"Off"}]},
+                        {"id":"context","name":"Context Window","type":"select","currentValue":"200k","options":[{"value":"200k","name":"200k"},{"value":"1m","name":"1M"}]},
+                        {"id":"effort","name":"Effort","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}
+                    ]
+                },
+                {
+                    "value": "composer-2",
+                    "name": "Duplicate Ignored",
+                    "configOptions": []
+                },
+                {
+                    "id": "default",
+                    "displayName": "Auto",
+                    "parameters": [
+                        {"id":"thinking","displayName":"Thinking","values":[{"value":"true","displayName":"On"},{"value":"false","displayName":"Off"}]}
+                    ]
+                }
+            ]
+        }"#
+        let normalized = cursor_normalize_models(tx, raw)?
+        assert scalar(tx, "SELECT json_array_length(?)", normalized, "")? == "2"
+        assert scalar(tx, "SELECT ?->>'$[0].slug'", normalized, "")? == "composer-2"
+        assert scalar(tx, "SELECT ?->>'$[0].supportsAudioInput'", normalized, "")? == "0"
+        assert scalar(tx, "SELECT ?->>'$[0].contextWindowTokens'", normalized, "")? == "200000"
+        // Options sorted by priority: effort (0), contextWindow (1), fastMode (2)
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].id'", normalized, "")? == "effort"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[0].currentValue'", normalized, "")? == "medium"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[1].id'", normalized, "")? == "contextWindow"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[2].id'", normalized, "")? == "fastMode"
+        assert scalar(tx, "SELECT ?->>'$[0].capabilities.optionDescriptors[2].type'", normalized, "")? == "boolean"
+        assert scalar(tx, "SELECT json_type(?,'$[0].capabilities.optionDescriptors[2].currentValue')", normalized, "")? == "false"
+        // Default model marker lands on "default"
+        assert scalar(tx, "SELECT ?->>'$[0].isDefault'", normalized, "")? == "0"
+        assert scalar(tx, "SELECT ?->>'$[1].slug'", normalized, "")? == "default"
+        assert scalar(tx, "SELECT ?->>'$[1].isDefault'", normalized, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'$[1].capabilities.optionDescriptors[0].id'", normalized, "")? == "thinking"
+        assert scalar(tx, "SELECT ?->>'$[1].capabilities.optionDescriptors[0].type'", normalized, "")? == "boolean"
+        // Reverse option ID mapping and auto -> default model mapping
+        assert cursor_native_parameter_id("contextWindow") == "context"
+        assert cursor_native_parameter_id("fastMode") == "fast"
+        assert cursor_native_parameter_id("effort") == "effort"
+        assert cursor_api_model_id("auto") == "default"
+        assert cursor_api_model_id("composer-2") == "composer-2"
+    }
+}
+
+test "cursor transport failure detector matches TypeScript semantics" {
+    let s1 = cursor_transport_failure_new()
+    cursor_transport_failure_push(mut s1, "Error: ConnectError: [unavailable] upstream reset\n    at foo (x.js:1:2)\n")
+    assert cursor_transport_failure_finish(s1) == "Error: ConnectError: [unavailable] upstream reset"
+
+    let s2 = cursor_transport_failure_new()
+    cursor_transport_failure_push(mut s2, "Something went wrong communicating with the server. Please try again.")
+    assert cursor_transport_failure_finish(s2) == "Something went wrong communicating with the server. Please try again."
+
+    // RetriableError: [internal] is NOT treated as a transport dump
+    let s3 = cursor_transport_failure_new()
+    cursor_transport_failure_push(mut s3, "Error: RetriableError: [internal] loop failure")
+    assert cursor_transport_failure_finish(s3) == ""
+
+    // Normal explanation quoting the error is NOT misclassified
+    let s4 = cursor_transport_failure_new()
+    cursor_transport_failure_push(mut s4, "Here is the error you saw:\nError: ConnectError: [unavailable] upstream reset\n")
+    assert cursor_transport_failure_finish(s4) == ""
+}
+
+test "cursor acp mode mapping and token accounting" {
+    assert cursor_acp_mode("approval-required", "default", .MainHuman)? == "agent"
+    assert cursor_acp_mode("full-access", "default", .MainHuman)? == "agent"
+    assert cursor_acp_mode("auto-accept-edits", "plan", .MainHuman)? == "plan"
+    assert cursor_acp_mode("full-access", "default", .ProjectLead)? == "ask"
+    assert cursor_acp_mode("approval-required", "default", .ReadOnlyWorker)? == "ask"
+    assert cursor_acp_mode("approval-required", "default", .MainBackground)? == "ask"
+    assert cursor_acp_mode("auto-accept-edits", "default", .EditableWorker)? == "agent"
+    assert (try cursor_acp_mode("bogus", "default", .MainHuman)).is_err()
+    assert (try cursor_acp_mode("approval-required", "bogus", .MainHuman)).is_err()
+
+    let usage_val = std.json.decode<std.json.Value>(
+        r#"{"inputTokens":1200,"cachedReadTokens":300,"cachedWriteTokens":100,"outputTokens":250,"thoughtTokens":60}"#
+    )?
+    let live = parse_cursor_live_token_usage(usage_val, .Some(200000i64), "2026-12-23T00:00:00.000Z") ?? ""
+    assert live != ""
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        assert scalar(tx, "SELECT ?->>'usedTokens'", live, "")? == "1850"
+        assert scalar(tx, "SELECT ?->>'maxTokens'", live, "")? == "200000"
+        assert scalar(tx, "SELECT ?->>'inputTokens'", live, "")? == "1600"
+        assert scalar(tx, "SELECT ?->>'cachedInputTokens'", live, "")? == "300"
+        assert scalar(tx, "SELECT ?->>'outputTokens'", live, "")? == "250"
+        assert scalar(tx, "SELECT ?->>'reasoningOutputTokens'", live, "")? == "60"
+
+        let acc = CursorTurnUsageAccum {
+            has_usage: true,
+            input_tokens: 1200,
+            cached_input: 300,
+            cache_creation: 100,
+            output_tokens: 250,
+            reasoning_tokens: 60,
+            has_subagents: false
+        }
+        let complete = build_cursor_turn_token_usage(acc, "completed")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", complete, "")? == "complete"
+        assert scalar(tx, "SELECT ?->>'inputTokens'", complete, "")? == "1600"
+        assert scalar(tx, "SELECT ?->>'cacheCreationTokens'", complete, "")? == "100"
+        assert scalar(tx, "SELECT ?->>'outputTokens'", complete, "")? == "250"
+        assert scalar(tx, "SELECT ?->>'reasoningTokens'", complete, "")? == "60"
+
+        let partial = build_cursor_turn_token_usage(acc, "interrupted")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", partial, "")? == "partial"
+
+        let unavail = build_cursor_turn_token_usage(CursorTurnUsageAccum {
+            has_usage: false, input_tokens: 0, cached_input: 0, cache_creation: 0,
+            output_tokens: 0, reasoning_tokens: 0, has_subagents: true
+        }, "completed")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", unavail, "")? == "unavailable"
+        assert scalar(tx, "SELECT ?->>'hasSubagents'", unavail, "")? == "1"
+    }
+}
+
+test "cursor worker selection resolves ready cursor provider and rejects unsupported providers" {
+    provide { SQLite } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+        save_setting(host, "chat-catalog", r#"{
+            "environmentId": "env-cur",
+            "providers": [
+                {
+                    "instanceId": "codex",
+                    "driver": "codex",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [{"slug":"gpt-5.4","name":"GPT-5.4","isDefault":true,"capabilities":{"optionDescriptors":[]}}]
+                },
+                {
+                    "instanceId": "cursor",
+                    "driver": "cursor",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [
+                        {"slug":"composer-2","name":"Composer 2","isDefault":true,"capabilities":{"optionDescriptors":[
+                            {"id":"effort","label":"Effort","type":"select","currentValue":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"}]}
+                        ]}},
+                        {"slug":"sonnet-4-cursor","name":"Sonnet 4 Cursor","isDefault":false,"capabilities":{"optionDescriptors":[]}}
+                    ]
+                }
+            ]
+        }"#)?
+        save_setting(host, "chat-selection", r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required","environmentId":"env-cur"}"#)?
+
+        let by_driver = worker_selection(host, "env-cur", "p1", "", "Use cursor to inspect the repo")?
+        assert scalar(host, "SELECT ?->>'instanceId'", by_driver, "")? == "cursor"
+        assert scalar(host, "SELECT ?->>'model'", by_driver, "")? == "composer-2"
+
+        let by_slug = worker_selection(host, "env-cur", "p1", "", "Use composer-2 for this task")?
+        assert scalar(host, "SELECT ?->>'instanceId'", by_slug, "")? == "cursor"
+        assert scalar(host, "SELECT ?->>'model'", by_slug, "")? == "composer-2"
+
+        // Location / pagination mentions do NOT dispatch Cursor
+        let location = worker_selection(host, "env-cur", "p1", "", "fix the UI in Cursor")?
+        assert scalar(host, "SELECT ?->>'instanceId'", location, "")? == "codex"
+        let pagination = worker_selection(host, "env-cur", "p1", "", "use cursor pagination for messages")?
+        assert scalar(host, "SELECT ?->>'instanceId'", pagination, "")? == "codex"
+
+        // Still-unsupported provider is rejected
+        assert worker_selection(host, "env-cur", "p1", "", "Use grok to inspect this")? == ""
+    }
+}
+
+test "cursor offline ACP probe handles ready, unauthenticated, outdated, and zero-prompt checks" {
+    provide { SQLite, std.sys.Host } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        let dir = std.r#test.TempDir.with_prefix("tot-cursor-probe-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = dir.path()
+        let log_file = "$root/probe.log"
+        let script = "$root/fake-cursor-agent"
+        let cfg_dir = "$root/cursor-home"
+        let py = r#"#!/usr/bin/env python3
+import json, os, sys
+if "--version" in sys.argv:
+    print(os.environ.get("FAKE_CURSOR_VERSION", "2026.10.14-0f9edde"), flush=True)
+    sys.exit(0)
+assert sys.argv[1] == "acp", sys.argv
+with open(os.environ["PROBE_LOG"], "a") as lf:
+    lf.write(json.dumps({"argv": sys.argv[1:], "cfg": os.environ.get("CURSOR_CONFIG_DIR", ""), "data": os.environ.get("CURSOR_DATA_DIR", ""), "key": os.environ.get("CURSOR_API_KEY", "")}) + "\n")
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    m = msg.get("method", "")
+    rid = msg.get("id")
+    assert m != "session/prompt", "probe must never send a prompt"
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":True,"mcpCapabilities":{"http":True},"promptCapabilities":{"audio":False,"image":True}},"authMethods":[{"id":"cursor_login","name":"Cursor Login"}]}}), flush=True)
+    elif m == "cursor/list_available_models":
+        if os.environ.get("FAKE_UNAUTH") == "1":
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"error":{"code":-32000,"message":"Authentication required. Run cursor-agent login."}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"models":[{"value":"composer-2","name":"Composer 2","configOptions":[{"id":"effort","name":"Effort","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}]}}), flush=True)
+"#
+        std.sys.Fs.write(script, std.bytes.of_str(py))?
+        let chmod_cmd = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod_cmd, "755")
+        std.sys.arg(mut chmod_cmd, script)
+        let _ = std.sys.run_bytes(chmod_cmd, 4096u64)?
+
+        // 1. Authenticated API-key probe
+        let env_ready = first(host, r#"SELECT json_array(
+            json_object('name','PROBE_LOG','value',?1),
+            json_object('name','CURSOR_API_KEY','value','secret-cursor-key-xyz')
+        )"#, [log_file.clone()], "[]")?
+        let spec_ready = ProviderLaunchSpec {
+            driver: "cursor", instance_id: "cursor", display_name: "Cursor",
+            binary: script.clone(), home_path: cfg_dir.clone(), launch_args: "--yolo --verbose",
+            env_json: env_ready, enabled: true, configured_binary: script.clone()
+        }
+        let snap1 = probe_cursor_instance(host, spec_ready, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert !snap1.contains("secret-cursor-key-xyz")
+        assert scalar(host, "SELECT ?->>'status'", snap1, "")? == "ready"
+        assert scalar(host, "SELECT ?->>'installed'", snap1, "")? == "1"
+        assert scalar(host, "SELECT ?->>'version'", snap1, "")? == "2026.10.14-0f9edde"
+        assert scalar(host, "SELECT ?->>'auth'", snap1, "")? == "authenticated"
+        assert scalar(host, "SELECT ?->>'authType'", snap1, "")? == "api-key"
+        assert scalar(host, "SELECT ?->>'authLabel'", snap1, "")? == "Cursor API key"
+        assert scalar(host, "SELECT ?->>'$.models[0].slug'", snap1, "")? == "composer-2"
+
+        let logged = std.sys.Fs.read_text(log_file)?
+        assert logged.contains(cfg_dir)
+        assert logged.contains("--verbose")
+        assert !logged.contains("--yolo")
+
+        // 2. Unauthenticated probe returns error + auth=unauthenticated without opening a browser
+        let env_unauth = first(host, r#"SELECT json_array(
+            json_object('name','PROBE_LOG','value',?1),
+            json_object('name','FAKE_UNAUTH','value','1')
+        )"#, [log_file.clone()], "[]")?
+        let spec_unauth = ProviderLaunchSpec {
+            driver: "cursor", instance_id: "cursor", display_name: "Cursor",
+            binary: script.clone(), home_path: "", launch_args: "",
+            env_json: env_unauth, enabled: true, configured_binary: script.clone()
+        }
+        let snap2 = probe_cursor_instance(host, spec_unauth, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", snap2, "")? == "error"
+        assert scalar(host, "SELECT ?->>'installed'", snap2, "")? == "1"
+        assert scalar(host, "SELECT ?->>'auth'", snap2, "")? == "unauthenticated"
+        assert scalar(host, "SELECT coalesce(json_type(?,'$.authLabel'),'null')", snap2, "")? == "null"
+
+        // 3. Outdated Cursor CLI version is rejected cleanly
+        let env_old = first(host, r#"SELECT json_array(
+            json_object('name','PROBE_LOG','value',?1),
+            json_object('name','FAKE_CURSOR_VERSION','value','2026.04.01-old')
+        )"#, [log_file.clone()], "[]")?
+        let spec_old = ProviderLaunchSpec {
+            driver: "cursor", instance_id: "cursor", display_name: "Cursor",
+            binary: script.clone(), home_path: "", launch_args: "",
+            env_json: env_old, enabled: true, configured_binary: script.clone()
+        }
+        let snap3 = probe_cursor_instance(host, spec_old, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert scalar(host, "SELECT ?->>'status'", snap3, "")? == "error"
+        assert scalar(host, "SELECT ?->>'version'", snap3, "")? == "2026.04.01-old"
+        assert scalar(host, "SELECT ?->>'message'", snap3, "")?.contains("2026.05.09")
+    }
+}

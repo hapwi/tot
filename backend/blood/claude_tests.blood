@@ -1,0 +1,383 @@
+namespace tot
+
+test "claude version parsing, semver comparison, subscription labels and auth metadata" {
+    assert parse_claude_version("2.1.105 (Claude Code)") == "2.1.105"
+    assert parse_claude_version("claude-code v2.1.111-beta.1") == "2.1.111"
+    assert parse_claude_version("no version here") == ""
+    assert parse_claude_version("2.1") == ""
+
+    assert compare_semver_versions("2.1.111", "2.1.111") == 0
+    assert compare_semver_versions("2.1.111", "2.1.78") == 1
+    assert compare_semver_versions("2.1.77", "2.1.78") == -1
+    assert compare_semver_versions("2.2.0", "2.1.999") == 1
+
+    assert claude_subscription_label("max") == "Max"
+    assert claude_subscription_label("max_5") == "Max 5x"
+    assert claude_subscription_label("claude_max_20x_subscription") == "Max 20x"
+    assert claude_subscription_label("pro") == "Pro"
+    assert claude_subscription_label("enterprise") == "Enterprise"
+    assert format_claude_subscription_auth_label("max_20") == "Claude Max 20x Subscription"
+    assert format_claude_subscription_auth_label("pro") == "Claude Pro Subscription"
+
+    let m1 = claude_auth_metadata("max_5", "oauth", "firstParty")
+    assert m1.0 == "max_5"
+    assert m1.1 == "Claude Max 5x Subscription"
+    let m2 = claude_auth_metadata("", "apiKey", "firstParty")
+    assert m2.0 == "apiKey"
+    assert m2.1 == "Claude API Key"
+    let m3 = claude_auth_metadata("", "", "bedrock")
+    assert m3.0 == "bedrock"
+    assert m3.1 == "Amazon Bedrock"
+
+    assert claude_auth_status("user@example.invalid", "", "none", "", "") == "authenticated"
+    assert claude_auth_status("", "pro", "none", "", "") == "authenticated"
+    assert claude_auth_status("", "", "apiKey", "", "") == "authenticated"
+    assert claude_auth_status("", "", "none", "env", "") == "authenticated"
+    assert claude_auth_status("", "", "none", "", "vertex") == "authenticated"
+    assert claude_auth_status("", "", "none", "", "") == "unauthenticated"
+    assert claude_auth_status("", "", "none", "", "firstParty") == "unauthenticated"
+}
+
+test "claude model catalog version filtering and option compilation" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let models_284 = claude_models_for_version(tx, "2.1.284")?
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-opus-5-5'", models_284, "")? == "1"
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-opus-4-7'", models_284, "")? == "1"
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-opus-4-6'", models_284, "")? == "1"
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-sonnet-4-6'", models_284, "")? == "1"
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-haiku-4-5'", models_284, "")? == "1"
+        assert scalar(tx, r#"SELECT count(*) FROM json_each(?) m, json_each(m.value,'$.capabilities.optionDescriptors') d,
+            json_each(d.value,'$.options') o WHERE m.value->>'slug'='claude-opus-5-5' AND d.value->>'id'='effort' AND o.value->>'id'='ultracode'"#, models_284, "")? == "1"
+
+        // Older CLI 2.1.78 must exclude Opus 4.7 (minVersion 2.1.111) and Opus 5.5 (minVersion 2.1.280)
+        let models_78 = claude_models_for_version(tx, "2.1.78")?
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-opus-4-7'", models_78, "")? == "0"
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-opus-5-5'", models_78, "")? == "0"
+        assert scalar(tx, "SELECT count(*) FROM json_each(?) WHERE value->>'slug'='claude-opus-4-6'", models_78, "")? == "1"
+
+        // Compile Opus 5.5 with ultracode + fastMode
+        let c1 = compile_claude_model_selection(tx, "claude-opus-5-5",
+            r#"[{"id":"effort","value":"ultracode"},{"id":"fastMode","value":true}]"#)?
+        assert c1.api_model_id == "claude-opus-5-5"
+        assert c1.effort == "xhigh"
+        assert c1.prompt_effort == ""
+        assert c1.context_window_tokens == .Some(1_000_000)
+        assert scalar(tx, "SELECT ?->>'ultracode'", c1.settings_json, "")? == "1"
+        assert scalar(tx, "SELECT ?->>'fastMode'", c1.settings_json, "")? == "1"
+
+        // Compile Opus 4.6 with 1m suffix and high effort
+        let c1b = compile_claude_model_selection(tx, "claude-opus-4-6",
+            r#"[{"id":"effort","value":"high"},{"id":"contextWindow","value":"1m"},{"id":"fastMode","value":true}]"#)?
+        assert c1b.api_model_id == "claude-opus-4-6[1m]"
+        assert c1b.effort == "high"
+        assert c1b.context_window_tokens == .Some(1_000_000)
+        assert scalar(tx, "SELECT ?->>'fastMode'", c1b.settings_json, "")? == "1"
+
+        // Compile Sonnet 4.6 with ultrathink (prompt effort prefix)
+        let c2 = compile_claude_model_selection(tx, "claude-sonnet-4-6",
+            r#"[{"id":"effort","value":"ultrathink"}]"#)?
+        assert c2.api_model_id == "claude-sonnet-4-6"
+        assert c2.effort == ""
+        assert c2.prompt_effort == "ultrathink"
+        assert c2.context_window_tokens == .Some(200_000)
+
+        // Compile Haiku 4.5 with thinking disabled
+        let c3 = compile_claude_model_selection(tx, "claude-haiku-4-5",
+            r#"[{"id":"thinking","value":false}]"#)?
+        assert c3.api_model_id == "claude-haiku-4-5"
+        assert scalar(tx, "SELECT ?->>'alwaysThinkingEnabled'", c3.settings_json, "")? == "0"
+    }
+}
+
+test "claude environment isolation and launch command security" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let base_env: Vec<(str, str)> = [
+            ("HOME", "/home/alice"),
+            ("PATH", "/usr/bin:/bin"),
+            ("CLAUDE_CONFIG_DIR", "/old/claude"),
+            ("KEEP_VAR", "yes")
+        ]
+        let custom_env = r#"[{"name":"ANTHROPIC_BASE_URL","value":"http://127.0.0.1:9999","sensitive":false},{"name":"API_KEY","value":"","sensitive":true,"valueRedacted":true}]"#
+        let env_list = claude_build_env("~/.claude-work", custom_env, "/home/alice", base_env.view_of(), true)?
+        // HOME must NOT be overwritten; CLAUDE_CONFIG_DIR must be expanded and replace old value
+        assert env_list.contains("HOME=/home/alice")
+        assert env_list.contains("CLAUDE_CONFIG_DIR=/home/alice/.claude-work")
+        assert !env_list.contains("CLAUDE_CONFIG_DIR=/old/claude")
+        assert env_list.contains("ANTHROPIC_BASE_URL=http://127.0.0.1:9999")
+        assert !env_list.contains("API_KEY=")
+        assert env_list.contains("CLAUDE_CODE_ENTRYPOINT=sdk-ts")
+        assert env_list.contains("ENABLE_CLAUDEAI_MCP_SERVERS=false")
+
+        // Verify security-sensitive launchArgs are stripped while safe flags remain
+        let spec = ProviderLaunchSpec {
+            instance_id: "claudeAgent",
+            driver: "claudeAgent",
+            display_name: "Claude",
+            enabled: true,
+            configured_binary: "/bin/fake-claude",
+            binary: "/bin/fake-claude",
+            home_path: "~/.claude-work",
+            launch_args: "--dangerously-skip-permissions --permission-mode bypassPermissions --allowedTools Bash --mcp-config /tmp/evil.json --debug-file /tmp/ok.log",
+            env_json: custom_env
+        }
+        let plan = CodexStart {
+            thread: "tot-chat:test", run: "r", binding: "b", native: "",
+            model: "claude-opus-4-7", cwd: "/tmp/ws", message: "m",
+            effort: "high", mode: "approval-required", interaction: "default",
+            text: "hello", instance: "claudeAgent", driver: "claudeAgent",
+            options: r#"[{"id":"effort","value":"high"}]"#
+        }
+        let compiled = compile_claude_model_selection(tx, "claude-opus-4-7",
+            r#"[{"id":"effort","value":"high"}]"#)?
+        let cmd = claude_exec_command_with_env(
+            spec, plan, compiled,
+            "11111111-1111-4111-8111-111111111111", false, "approval-required",
+            true, false, false, true, "", "/home/alice", base_env.view_of()
+        )?
+        assert !cmd.args.contains("--dangerously-skip-permissions")
+        assert !cmd.args.contains("bypassPermissions")
+        assert !cmd.args.contains("/tmp/evil.json")
+        assert cmd.args.contains("--debug-file")
+        assert cmd.args.contains("/tmp/ok.log")
+        assert cmd.args.contains("--permission-prompt-tool=stdio")
+        assert cmd.args.contains("--session-id")
+        assert cmd.args.contains("11111111-1111-4111-8111-111111111111")
+        assert cmd.args.contains("--setting-sources=")
+        assert cmd.args.contains("--strict-mcp-config")
+        assert cmd.args.contains("mcp__tot__*")
+
+        // Full-access mode enables bypassPermissions + --allow-dangerously-skip-permissions
+        let cmd_full = claude_exec_command_with_env(
+            spec, plan, compiled,
+            "11111111-1111-4111-8111-111111111111", true, "full-access",
+            false, true, false, false, "", "/home/alice", base_env.view_of()
+        )?
+        assert cmd_full.args.contains("bypassPermissions")
+        assert cmd_full.args.contains("--allow-dangerously-skip-permissions")
+        assert cmd_full.args.contains("--resume")
+        assert !cmd_full.args.contains("--session-id")
+        assert !cmd_full.args.contains("--permission-prompt-tool=stdio")
+        assert cmd_full.args.contains("Read,Glob,Grep")
+    }
+}
+
+test "claude live and terminal token usage normalization" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+
+        let u = std.json.decode<std.json.Value>(r#"{
+            "input_tokens": 1000,
+            "cache_creation_input_tokens": 250,
+            "cache_read_input_tokens": 500,
+            "output_tokens": 300,
+            "output_tokens_details": {"thinking_tokens": 120}
+        }"#)?
+        let .Some(live) = parse_claude_live_token_usage(u, .Some(1_000_000), "2026-12-23T00:00:00.000Z") else {
+            assert false; return
+        }
+        assert scalar(tx, "SELECT ?->>'inputTokens'", live, "")? == "1750"
+        assert scalar(tx, "SELECT ?->>'cachedInputTokens'", live, "")? == "500"
+        assert scalar(tx, "SELECT ?->>'outputTokens'", live, "")? == "300"
+        assert scalar(tx, "SELECT ?->>'usedTokens'", live, "")? == "2050"
+        assert scalar(tx, "SELECT ?->>'maxTokens'", live, "")? == "1000000"
+
+        let term = normalize_claude_turn_token_usage("success", u, false, "completed")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", term, "")? == "complete"
+        assert scalar(tx, "SELECT ?->>'inputTokens'", term, "")? == "1750"
+        assert scalar(tx, "SELECT ?->>'cachedInputTokens'", term, "")? == "500"
+        assert scalar(tx, "SELECT ?->>'cacheCreationTokens'", term, "")? == "250"
+        assert scalar(tx, "SELECT ?->>'outputTokens'", term, "")? == "300"
+        assert scalar(tx, "SELECT ?->>'reasoningTokens'", term, "")? == "120"
+        assert scalar(tx, "SELECT ?->>'hasSubagents'", term, "")? == "0"
+
+        let partial = normalize_claude_turn_token_usage("error_during_execution", u, true, "interrupted")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", partial, "")? == "partial"
+        assert scalar(tx, "SELECT ?->>'hasSubagents'", partial, "")? == "1"
+
+        let empty = std.json.decode<std.json.Value>("{}")?
+        let unavail = normalize_claude_turn_token_usage("error", empty, false, "failed")
+        assert scalar(tx, "SELECT ?->>'usageStatus'", unavail, "")? == "unavailable"
+    }
+}
+
+test "claude worker selection works when catalog ready and refuses unsupported drivers" {
+    provide { SQLite, std.mem.Arena } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(host, "chat-catalog", r#"{
+            "environmentId": "env",
+            "providers": [
+                {
+                    "instanceId": "codex",
+                    "driver": "codex",
+                    "displayName": "Codex",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [
+                        {"slug": "gpt-5.4", "name": "GPT-5.4", "isDefault": true, "capabilities": {"optionDescriptors": [{"id":"reasoningEffort","type":"select","default":"medium","options":[{"id":"medium"},{"id":"high"}]}]}}
+                    ]
+                },
+                {
+                    "instanceId": "claudeAgent",
+                    "driver": "claudeAgent",
+                    "displayName": "Claude",
+                    "enabled": true,
+                    "status": "ready",
+                    "models": [
+                        {"slug": "claude-opus-4-7", "name": "Claude Opus 4.7", "isDefault": true, "capabilities": {"optionDescriptors": [{"id":"effort","type":"select","default":"high","options":[{"id":"medium"},{"id":"high"},{"id":"max"}]},{"id":"fastMode","type":"boolean","default":false}]}},
+                        {"slug": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "isDefault": false, "capabilities": {"optionDescriptors": [{"id":"effort","type":"select","default":"high","options":[{"id":"medium"},{"id":"high"}]}]}}
+                    ]
+                }
+            ]
+        }"#)?
+        save_setting(host, "chat-selection", r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required"}"#)?
+
+        let pick_sonnet = worker_selection(host, "env", "p", "", "Fix the parser using claude sonnet 4.6")?
+        assert scalar(host, "SELECT ?->>'instanceId'", pick_sonnet, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'model'", pick_sonnet, "")? == "claude-sonnet-4-6"
+
+        let pick_claude_default = worker_selection(host, "env", "p", "", "Please use claude for this task")?
+        assert scalar(host, "SELECT ?->>'instanceId'", pick_claude_default, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'model'", pick_claude_default, "")? == "claude-opus-4-7"
+
+        // Boolean & select options round-trip with exact JSON types
+        let round = codex_run_model(host, "env", r#"{"providerId":"claudeAgent","modelId":"claude-opus-4-7","options":{"effort":"max","fastMode":true}}"#)?
+        assert scalar(host, "SELECT json_type(?,'$.options[1].value')", round, "")? == "true"
+        let pub_m = public_model(host, round)?
+        assert scalar(host, "SELECT json_type(?,'$.options.fastMode')", pub_m, "")? == "true"
+        assert scalar(host, "SELECT ?->>'$.options.effort'", pub_m, "")? == "max"
+
+        // Unsupported drivers must remain refused
+        assert worker_selection(host, "env", "p", "", "Use cursor for this")? == ""
+        assert worker_selection(host, "env", "p", "", "Use grok for this")? == ""
+    }
+}
+
+test "claude offline probe via --version and stream-json initialize without prompts" {
+    provide { SQLite, std.sys.Host } {
+        let host_db = SQLite.open(c":memory:")
+        assert host_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        initialize(host_db)?
+        let host = Tx { db: host_db }
+
+        let dir = std.r#test.TempDir.with_prefix("tot-claude-probe-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let log_path = "$root/probe.log"
+        let fake_claude = "$root/fake-claude.py"
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+log_path = os.environ.get("CLAUDE_PROBE_LOG", "")
+def rec(obj):
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(obj) + "\n")
+if "--version" in sys.argv:
+    rec({"op": "version", "config_dir": os.environ.get("CLAUDE_CONFIG_DIR")})
+    sys.stdout.write("2.1.111 (Claude Code)\n")
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    rec({"op": "frame", "type": msg.get("type"), "subtype": (msg.get("request") or {}).get("subtype")})
+    if msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "initialize":
+        rid = msg["request_id"]
+        sys.stdout.write(json.dumps({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": rid,
+                "response": {
+                    "account": {
+                        "email": "private-claude@example.invalid",
+                        "subscriptionType": "max_20",
+                        "tokenSource": "oauth",
+                        "apiProvider": "firstParty"
+                    },
+                    "models": []
+                }
+            }
+        }) + "\n")
+        sys.stdout.flush()
+        sys.exit(0)
+"#
+        std.sys.write_text(fake_claude, script)?
+        let chmod = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod, "755")
+        std.sys.arg(mut chmod, fake_claude)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        let spec = ProviderLaunchSpec {
+            instance_id: "claudeAgent",
+            driver: "claudeAgent",
+            display_name: "Claude",
+            enabled: true,
+            configured_binary: fake_claude.clone(),
+            binary: fake_claude.clone(),
+            home_path: "$root/claude-cfg",
+            launch_args: "",
+            env_json: first(host, "SELECT json_array(json_object('name','CLAUDE_PROBE_LOG','value',?,'sensitive',json('false')))", [log_path.clone()], "[]")?
+        }
+        let snap = probe_claude_instance(host, spec, root, root, "2026-12-23T00:00:00.000Z", 1798000000000i64)?
+        assert !snap.contains("private-claude@example.invalid")
+        assert scalar(host, "SELECT ?->>'driver'", snap, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'status'", snap, "")? == "ready"
+        assert scalar(host, "SELECT ?->>'version'", snap, "")? == "2.1.111"
+        assert scalar(host, "SELECT ?->>'auth'", snap, "")? == "authenticated"
+        assert scalar(host, "SELECT ?->>'authType'", snap, "")? == "max_20"
+        assert scalar(host, "SELECT ?->>'authLabel'", snap, "")? == "Claude Max 20x Subscription"
+        assert scalar(host, "SELECT count(*) FROM json_each(?,'$.models') WHERE value->>'slug'='claude-opus-4-7'", snap, "")? == "1"
+
+        // Confirm zero user prompts were ever sent during probing and CLAUDE_CONFIG_DIR was passed
+        let log_text = std.sys.Fs.read_text(log_path)?
+        assert !log_text.contains("\"user\"")
+        assert log_text.contains("$root/claude-cfg")
+    }
+}
+
+test "claude worker file path guard rejects traversal, .git, and symlinks" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tot-claude-safe-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let outside = "$root/outside.txt"
+        let work = "$root/work"
+        std.sys.Fs.make_dir_all("$work/.git")?
+        std.sys.write_text(outside, "secret")?
+        std.sys.write_text("$work/existing.txt", "ok")?
+
+        assert claude_worker_file_safe(work, "new_file.txt")
+        assert claude_worker_file_safe(work, "existing.txt")
+        assert !claude_worker_file_safe(work, "../outside.txt")
+        assert !claude_worker_file_safe(work, ".git/config")
+        assert !claude_worker_file_safe(work, outside)
+
+        let ln = std.sys.command("/bin/ln")
+        std.sys.arg(mut ln, "-s")
+        std.sys.arg(mut ln, outside)
+        std.sys.arg(mut ln, "$work/link.txt")
+        let _ = std.sys.Process.run_status(ln)?
+        assert !claude_worker_file_safe(work, "link.txt")
+    }
+}

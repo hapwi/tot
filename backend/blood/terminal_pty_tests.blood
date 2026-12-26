@@ -1,0 +1,100 @@
+namespace tot
+
+test "terminal transcript strips split VT controls and preserves UTF-8 at the UTF-16 limit" {
+    let out = TerminalText { bytes: std.bytes.Bytes.new() }
+    let input = std.bytes.of_str("prefix\x1b[31m🎼\x1b[0m\x1b]8;;https://hidden\x1b\\link\x1b]8;;\x07\x1bPprivate\x1b\\中文\r\n")
+    for byte in input {
+        out.bytes.push_byte(byte)
+        consume_terminal(mut out,false)
+    }
+    assert out.text=="prefix🎼link中文\r\n"
+    out.bytes.push_byte(0xf0)
+    consume_terminal(mut out,true)
+    assert out.text.ends_with("�")
+    let tail = "🎼"
+    for i in 0..11999 { tail.push("a") }
+    assert units(terminal_tail(tail))==11999
+    tail.push("🎼")
+    assert units(terminal_tail(tail))==12000 && terminal_tail(tail).ends_with("🎼")
+}
+
+test "managed PTY runs a foreground command in a disposable directory and respects generation replacement" {
+    provide { std.sys.Host, SQLite, pty.PtySys, std.os.Libc, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-pty", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let env = TerminalEnv { home: root.clone(), path: "/usr/bin:/bin", shell: "/bin/sh" }
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            terminal_init(tx)?
+            run_sql(tx,"INSERT INTO tot_terminals(terminal,generation,status,lane) VALUES('id','gen','starting','1')",[])?
+            let command = r#"test -t 0 && test -t 1 && test "$HOME" = "$PWD" || exit 5; stty size; printf '\033[31mready\033[0m'; exit 7"#
+            let raw = first(tx,"SELECT json_object('terminalId','id','generation','gen','cwd',?,'command',?)",[root.clone(),command],"")?
+            run_terminal(tx,std.json.decode<std.json.Value>(raw)?,env)?
+            assert first(tx,r#"SELECT status='exited' AND exit_code=7 AND lane IS NULL AND
+                output='30 100'||char(13,10)||'ready' FROM tot_terminals"#,[],"")?=="1"
+            run_sql(tx,"UPDATE tot_terminals SET status='starting',output=''",[])?
+            run_sql(tx,r#"CREATE TRIGGER replace_generation AFTER UPDATE ON tot_terminals WHEN new.status='running'
+                AND new.generation='gen' BEGIN UPDATE tot_terminals SET generation='next',status='starting',output='new'; END"#,[])?
+            let replaced = scalar(tx,"SELECT json_set(?,'$.command','sleep 1; touch stale')",raw,"")?
+            run_terminal(tx,std.json.decode<std.json.Value>(replaced)?,env)?
+            assert !std.sys.Fs.exists("$root/stale")?
+            assert first(tx,"SELECT generation='next' AND status='starting' AND output='new' FROM tot_terminals",[],"")?=="1"
+        })?
+    }
+}
+
+priv fn test_process_gone(pid: i32) -> bool needs { std.sys.ProcSys } {
+    try {
+        let _ = std.sys.ProcSys.send_signal(pid,0i32)?
+        false
+    } catch { std.os.Errno { code } => code==std.os.ESRCH }
+}
+
+test "terminal scope cancellation closes the session including a separate child process group before releasing the lease" {
+    provide { std.sys.Host, SQLite, pty.PtySys, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("tot-pty-cancel", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let env = TerminalEnv { home: root.clone(), path: "/usr/bin:/bin", shell: "/bin/sh" }
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            terminal_init(tx)?
+            run_sql(tx,"INSERT INTO tot_terminals(terminal,generation,status,lane) VALUES('id','gen','starting','1')",[])?
+            run_sql(tx,"INSERT INTO tot_terminal_leases VALUES('id','gen')",[])?
+            // Ignore hangup so closing the master alone cannot pass the test.
+            // Even if cleanup fails, both disposable processes exit on their own.
+            let cmd = r#"trap '' HUP; set -m; sleep 8 & child=$!; group=$(ps -o pgid= -p "$child" | tr -d ' '); echo ready; printf '%s %s %s\n' "$$" "$child" "$group" > ids; wait"#
+            let raw = first(tx,"SELECT json_object('terminalId','id','generation','gen','cwd',?,'command',?)",[root.clone(),cmd],"")?
+            let job = std.json.decode<std.json.Value>(raw)?
+            let ready = false
+            scope {
+                let task = fork { run_terminal_claim(tx,job,env)? }
+                defer std.tasks.Task.cancel(move task)
+                for i in 0..200 {
+                    if (std.sys.Fs.read_text("$root/ids") ?? "").ends_with("\n") {
+                        ready = true
+                        break
+                    }
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+            }
+            assert ready
+            let ids = std.sys.Fs.read_text("$root/ids")?.trim().split(" ")
+            assert ids.len()==3 && ids[0]!=ids[1] && ids[1]==ids[2]
+            for id in ids.view_of()[0..2] {
+                let pid = std.num.parse_i32(id)?
+                assert pid>1
+                for i in 0..100 {
+                    if test_process_gone(pid) { break }
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+                assert test_process_gone(pid)
+            }
+            assert first(tx,"SELECT status='error' AND lane IS NULL AND output LIKE '%ready%' FROM tot_terminals",[],"")?=="1"
+            assert first(tx,"SELECT count(*) FROM tot_terminal_leases",[],"")?=="0"
+        })?
+    }
+}

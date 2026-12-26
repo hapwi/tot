@@ -1,0 +1,69 @@
+namespace tot
+
+priv fn question_call(tx: Tx, query: str, body: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad, http.Rejected } {
+    let method = if body == "" { "GET" } else { "POST" }
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method /api/pending-input$query HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len()}\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+    rx.push_str(body)
+    pending_http(tx,tx,http.Request { head, body_span: span, rx: move rx },body!="")?
+}
+
+test "pending HTTP filters exact ownership, separates permissions and never overwrites live answers" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let questions = r#"[{"id":"q","header":"Header","question":"How?","options":[]}]"#
+        let hash = digest(questions)
+        for key in ["owned","foreign","permission","old"] {
+            run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,
+                schema_hash,questions,title,created_at,status,response,kind,rpc_id,native_thread,native_turn,item)
+                VALUES(?1,CASE ?1 WHEN 'foreign' THEN 'other' ELSE 'env' END,'tot-chat:s',
+                CASE ?1 WHEN 'old' THEN 'stale' ELSE 'run' END,?1,?3,?2,'Example','now','pending','',
+                CASE ?1 WHEN 'permission' THEN 'permission' ELSE 'question' END,json_quote(?1),'native','native-turn',?1)"#,
+                [key.clone(),questions.clone(),hash.clone()])?
+        }
+        let submit = r#"{"key":"owned","schemaHash":"hash","answers":{"q":"Yes"}}"#.replace("hash",hash)
+        let empty = http.Body.Text(r#"{"requests":[]}"#)
+        let visible = question_call(tx,"","")?
+        assert visible.status == 200
+        assert visible.body == question_call(tx,"?threadId=tot-chat%3As&environmentId=env","")?.body
+        assert question_call(tx,"?environmentId=other&threadId=tot-chat%3As","")?.status == 400
+        assert question_call(tx,"?threadId=tot-chat%3As","")?.status == 400
+        assert question_call(tx,"?environmentId=env&threadId=other","")?.body == empty
+        if visible.body is .Text(raw) {
+            assert scalar(tx,r#"SELECT json_array_length(?1,'$.requests')=1 AND ?1->>'$.requests[0].key'='owned'
+                AND ?1->>'$.requests[0].questions[0].id'='q' AND ?1->>'$.requests[0].responding'=0"#,raw,"")? == "1"
+        } else { assert false }
+        for key in ["foreign","permission","old"] {
+            assert question_call(tx,"",submit.replace("owned",key))?.status == 409
+        }
+        assert question_call(tx,"",submit.replace(hash,"stale"))?.status == 409
+        run_sql(tx,"UPDATE tot_pending_inputs SET questions='[]' WHERE key='owned'",[])?
+        assert question_call(tx,"",submit)?.status == 409
+        run_sql(tx,"UPDATE tot_pending_inputs SET questions=? WHERE key='owned'",[questions.clone()])?
+        assert question_call(tx,"",submit.replace("Yes",""))?.status == 400
+        assert question_call(tx,"",submit)?.status == 202
+        let response = first(tx,"SELECT response FROM tot_pending_inputs WHERE key='owned' AND status='answering'",[],"")?
+        assert response != ""
+        let different = submit.replace("Yes","No")
+        assert question_call(tx,"",different)?.status == 409
+        assert question_call(tx,"",submit)?.status == 202
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='sent',response=? WHERE key='owned'",[digest(response)])?
+        assert question_call(tx,"",submit)?.status == 202
+        assert question_call(tx,"",different)?.status == 409
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='answered' WHERE key='owned'",[])?
+        assert question_call(tx,"",submit)?.body == .Text(r#"{"status":"resolved"}"#)
+        assert question_call(tx,"",different)?.status == 409
+        assert question_call(tx,"","")?.body == empty
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='cancelled' WHERE key='owned'",[])?
+        assert question_call(tx,"",submit)?.status == 409
+    }
+}

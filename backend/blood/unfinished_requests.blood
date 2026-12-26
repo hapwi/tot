@@ -1,0 +1,924 @@
+namespace tot
+
+const REQUEST_TOOL: str = r#"{"type":"function","name":"tot_requests","description":"Track the user's unfinished requests across turns. Use read or focus to inspect or select an unfinished request (pass its current revision). Settle with addressed (concrete delivered result), blocked (next step), retain (keep current user request pending), or cancelled/resume (only with the current user's exact words). Use order to read the plan, page full items using offset, replace all items, or change a single workId gate. Changes require version and exact current user evidence.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["read","retain","focus","addressed","blocked","cancelled","resume","order"]},"workId":{"type":"string"},"revision":{"type":"integer","minimum":0},"reason":{"type":"string"},"evidence":{"type":"string"},"offset":{"type":"integer","minimum":0},"version":{"type":"integer","minimum":0},"gate":{"type":"string","enum":["continue","check","deferred","cancelled","stopped"]},"items":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"request":{"type":"string"},"finishCriteria":{"type":"string"},"gate":{"type":"string","enum":["continue","check","deferred","cancelled","stopped"]},"completion":{"type":"string","enum":["shipment","outcome"]},"workId":{"type":["string","null"]},"projectIds":{"type":"array","items":{"type":"string"},"maxItems":16}},"required":["id","title","request","finishCriteria","gate","completion"],"additionalProperties":false}}}}}"#
+
+// Only newly observed, nonterminal native inputs enroll. Replaying terminal
+// history never re-arms an already completed request.
+fn observe_request(host: Tx, session: std.json.Value, work_id: str, run_id: str)
+    needs { SQLite } fails { DbError } {
+    if work_id == "" || run_id == "" { return }
+    let key = "chat-retained-request:$work_id"
+    if setting(host,key,"")? != "" { return }
+    let row = first(host,r#"SELECT json_object('workId',?1,'sessionId',?2,'epoch',?3,'threadId',?4,
+        'runId',?5,'retained',json('false'),'status','pending','reason',NULL,'revision',0)"#,
+        [work_id.clone(),attr(session,"id"),attr(session,"epoch"),attr(session,"threadId"),run_id.clone()],"")?
+    save_setting(host,key,row)?
+}
+
+// An accepted child is unfinished work even if its parent turn ends with one reply.
+fn retain_delegated_request(host: Tx, session: std.json.Value, work_id: str)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let key = "chat-retained-request:$work_id"
+    let raw = setting(host,key,"")?
+    if raw == "" { return }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let retained = (row.get("retained") ?? std.json.Value.Null).as_bool() ?? false
+    if (retained && (attr(row,"retention") != "" || attr(row,"reason") != "")) ||
+       attr(row,"status") != "pending" || attr(row,"sessionId") != attr(session,"id") ||
+       attr(row,"epoch") != attr(session,"epoch") || attr(row,"threadId") != attr(session,"threadId") {
+        return
+    }
+    let next = scalar(host,r#"SELECT json_set(?1,'$.retained',json('true'),'$.retention','delegated',
+        '$.revision',coalesce(?1->>'revision',0)+1,'$.reason','Background work accepted; awaiting its result.')"#,raw,"")?
+    save_setting(host,key,next)?
+}
+
+fn request_gate(host: Tx, session: std.json.Value, row: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let work_id = attr(row,"workId")
+    if work_id == "" || marked(host,"task-closed:$work_id")? { return "The task was removed." }
+    let root = owner_id(host,work_id)?
+    if task_dismissed(host,root)? { return "The task was dismissed." }
+    let source = stored_json(host,"work-source:$work_id")?
+    if attr(row,"sessionId") != attr(session,"id") || attr(row,"epoch") != attr(session,"epoch") ||
+       attr(row,"threadId") != attr(session,"threadId") || attr(source,"sessionId") != attr(session,"id") ||
+       attr(source,"epoch") != attr(session,"epoch") || attr(source,"environmentId") != attr(session,"environmentId") ||
+       attr(source,"threadId") != attr(session,"threadId") {
+        return "The original request belongs to another conversation or session."
+    }
+    if held(host,work_id)? { return "Explicitly stopped or held. Await the user's exact resume instruction." }
+    if marked(host,"stopped-run:${attr(row,"runId")}")? { return "The original turn was stopped." }
+    ""
+}
+
+fn pending_reconciliation(host: Tx, work_id: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT 1 FROM settings WHERE key GLOB 'task-lifecycle-command:*'
+        AND value->>'$.receipt.authority.workId'=?
+        AND value->>'$.receipt.status' IN ('queued','running') LIMIT 1"#,work_id,"")? == "1"
+}
+
+priv fn request_reconciliations(host: Tx, work_id: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT coalesce(json_group_array(json_object(
+        'requestId',substr(key,length('task-lifecycle-command:')+1),
+        'workId',value->>'$.receipt.workId','status',value->>'$.receipt.status',
+        'reason',value->>'$.receipt.reason') ORDER BY pos),'[]') FROM (
+        SELECT key,value,rowid pos FROM settings WHERE key GLOB 'task-lifecycle-command:*'
+          AND value->>'$.receipt.authority.workId'=? ORDER BY rowid DESC LIMIT 21)"#,work_id,"[]")?
+}
+
+priv fn request_children(host: Tx, session: std.json.Value, work_id: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT coalesce(json_group_array(json_object(
+        'taskId',r.value->>'taskId','childThreadId',r.value->>'childThreadId',
+        'status',coalesce(c.value->>'status',r.value->>'$.result.structuredContent.status','queued')) ORDER BY r.rowid),'[]')
+        FROM settings r LEFT JOIN settings c ON c.key='chat-native-child:'||?2||':'||(r.value->>'taskId')
+        WHERE r.key GLOB 'chat-child-receipt:*' AND r.value->>'sourceWorkId'=?1
+          AND r.value->>'sessionId'=?2 AND r.value->>'environmentId'=?3 AND r.value->>'threadId'=?4"#,
+        [work_id.clone(),attr(session,"id"),attr(session,"environmentId"),attr(session,"threadId")],"[]")?
+}
+
+fn pending_children(host: Tx, tx: Tx, session: std.json.Value, work_id: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let retained = stored_json(host,"chat-retained-request:$work_id")?
+    let wait = retained.get("waitingForCheckout") ?? std.json.Value.Null
+    let blocking = attr(wait,"blockingWorkId")
+    if blocking != "" && task_live(host,owner_id(host,blocking)?)? { return true }
+    if pending_reconciliation(host,work_id)? { return true }
+    let root = owner_id(host,work_id)?
+    for target in [work_id.clone(),root.clone()] {
+        if scalar(host,r#"SELECT 1 FROM json_each(?) WHERE value->>'status' IN
+            ('preparing','queued','starting','running','waiting','unverified','recovering') LIMIT 1"#,
+            setting(host,"workers:$target","[]")?,"")? == "1" { return true }
+    }
+    if first(host,r#"SELECT 1 FROM settings r
+        LEFT JOIN settings c ON c.key='chat-native-child:'||?2||':'||(r.value->>'taskId')
+        WHERE r.key GLOB 'chat-child-receipt:*' AND r.value->>'sourceWorkId'=?1
+          AND r.value->>'sessionId'=?2 AND r.value->>'environmentId'=?3 AND r.value->>'threadId'=?4
+          AND json_type(r.value,'$.projectionResult') IS NULL
+          AND coalesce(c.value->>'status',r.value->>'$.result.structuredContent.status','')
+            NOT IN ('completed','failed','interrupted','cancelled') LIMIT 1"#,
+        [work_id.clone(),attr(session,"id"),attr(session,"environmentId"),attr(session,"threadId")],"")? == "1" {
+        return true
+    }
+    // Check only local delegations in this execution store; never probe external environments.
+    let env = attr(session,"environmentId")
+    let local_env = first(tx,"SELECT id FROM tot_environment",[],"")?
+    if env != "" && local_env == env {
+        let rows = statement(tx,r#"SELECT d.thread_id,coalesce(c.run_id,d.run_id),r.status,coalesce(w.message_id,'')
+            FROM tot_delegations d
+            JOIN tot_worker_results w ON w.worker_run=d.run_id
+            LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+            JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+            JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+            WHERE d.environment_id=?1 AND d.binding->>'originId'=?2
+              AND w.chat_thread=?3 AND w.epoch=?4
+              AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,
+            [env.clone(),work_id.clone(),attr(session,"threadId"),attr(session,"epoch")])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let thread = column(rows,0)?
+            let run = column(rows,1)?
+            let status = column(rows,2)?
+            let delivered = column(rows,3)?
+            if marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
+               marked(host,"stopped-run:$run")? { continue }
+            let terminal = status == "completed" || status == "failed" || status == "interrupted" ||
+                status == "cancelled" || status == "rolled_back"
+            if !terminal || (delivered == "" && (status == "completed" || status == "failed")) { return true }
+        }
+    }
+    false
+}
+
+// Durable work needs follow-through; ordinary chat intake does not need a second turn.
+fn accepted_request_work(host: Tx, session: std.json.Value, row: std.json.Value) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let retained = (row.get("retained") ?? std.json.Value.Null).as_bool() ?? false
+    if attr(row,"retention") != "" || (retained && attr(row,"reason").trim() != "") { return true }
+    let work_id = attr(row,"workId")
+    let root = owner_id(host,work_id)?
+    if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$work_id","[]")?,"0")? != "0" ||
+       scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$root","[]")?,"0")? != "0" ||
+       marked(host,"request-progress:$root")? || marked(host,"goal:$root")? ||
+       marked(host,"task-identity:$root")? || pending_reconciliation(host,work_id)? {
+        return true
+    }
+    if first(host,r#"SELECT 1 FROM json_each(?1,'$.items') WHERE value->>'workId' IN (?2,?3) LIMIT 1"#,
+        [setting(host,"ordered-work","null")?,work_id.clone(),root],"")? == "1" { return true }
+    first(host,r#"SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*'
+        AND value->>'sourceWorkId'=?1 AND value->>'sessionId'=?2 AND value->>'environmentId'=?3
+        AND value->>'threadId'=?4 LIMIT 1"#,
+        [work_id,attr(session,"id"),attr(session,"environmentId"),attr(session,"threadId")],"")? == "1"
+}
+
+priv fn release_addressed_work(host: Tx, work_id: str) needs { SQLite } fails { DbError } {
+    run_sql(host,"UPDATE work SET status='completed' WHERE id=? AND status='awaiting_request_review'",[work_id.clone()])?
+}
+
+priv fn finish_conversation_input(host: Tx, work_id: str, raw: str) needs { SQLite } fails { DbError } {
+    let next = scalar(host,r#"SELECT json_set(?1,'$.retained',json('false'),'$.status','addressed',
+        '$.reason','Conversation response ended.','$.revision',coalesce(?1->>'revision',0)+1)"#,raw,"")?
+    save_setting(host,"chat-retained-request:$work_id",next)?
+    release_addressed_work(host,work_id)?
+}
+
+fn retained_status(host: Tx, work_id: str, run_status: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if run_status != "completed" { return run_status.clone() }
+    let row = stored_json(host,"chat-retained-request:$work_id")?
+    if (row.get("retained") ?? std.json.Value.Null).as_bool() != .Some(true) { return run_status.clone() }
+    let status = attr(row,"status")
+    if status == "addressed" { return run_status.clone() }
+    if status == "cancelled" { "cancelled" } else { "awaiting_request_review" }
+}
+
+priv fn session_requests(host: Tx, session: std.json.Value) -> Vec<str> needs { SQLite } fails { DbError } {
+    let out: Vec<str> = Vec.new()
+    let rows = statement(host,r#"SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*'
+        AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'threadId'=?3 ORDER BY rowid"#,
+        [attr(session,"id"),attr(session,"epoch"),attr(session,"threadId")])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { out.push(column(rows,0)?) }
+    out
+}
+
+@derive(Copy)
+struct SettleFlags { new_user_turn: bool, worker_result_delivered: bool }
+
+// Match src/chat/requests.ts settleRequests: settle ordinary inputs and queue
+// one bounded unfinished-request check when retained work still needs action.
+fn settle_requests(host: Tx, tx: Tx, session: std.json.Value, run_id: str, status: str,
+    flags: SettleFlags) needs { SQLite } fails { DbError, std.json.Bad } {
+    if status != "completed" { return }
+    let sid = attr(session,"id")
+    let epoch = attr(session,"epoch")
+    let all = session_requests(host,session)?
+    let group_count = 0u64
+    for raw in all {
+        let row = std.json.decode<std.json.Value>(raw)?
+        if attr(row,"runId") != run_id { continue }
+        group_count += 1
+        let work_id = attr(row,"workId")
+        let row_status = attr(row,"status")
+        let retained = (row.get("retained") ?? std.json.Value.Null).as_bool() ?? false
+        let accepted = accepted_request_work(host,session,row)?
+        let current = raw.clone()
+        if row_status == "pending" && accepted && !retained {
+            current = scalar(host,r#"SELECT json_set(?1,'$.retained',json('true'),'$.retention','task',
+                '$.revision',coalesce(?1->>'revision',0)+1)"#,current,"")?
+            save_setting(host,"chat-retained-request:$work_id",current)?
+        }
+        if scalar(host,"SELECT coalesce(json_type(?,'$.pendingWorkerDelivery'),'')",current,"")? == "object" { continue }
+        let root = owner_id(host,work_id)?
+        if row_status == "pending" && task_accepted(host,root)? {
+            let reason = scalar(host,"SELECT coalesce(value->>'reason','Accepted by the user.') FROM settings WHERE key=?",
+                "task-user-acceptance:$root","Accepted by the user.")?
+            let next = first(host,r#"SELECT json_set(?1,'$.status','addressed','$.reason',?2,
+                '$.revision',coalesce(?1->>'revision',0)+1)"#,[current,reason],"")?
+            save_setting(host,"chat-retained-request:$work_id",next)?
+            release_addressed_work(host,work_id)?
+            continue
+        }
+        let workers = setting(host,"workers:$work_id","[]")?
+        let outcome = stored_json(host,"provider-outcome:$work_id")?
+        if row_status == "pending" && scalar(host,"SELECT json_array_length(?)",workers,"0")? != "0" &&
+           attr(outcome,"status") == "completed" &&
+           attr(outcome.get("source") ?? std.json.Value.Null,"runId") == run_id &&
+           scalar(host,r#"SELECT 1 FROM json_each(?) WHERE value->>'status' NOT IN
+               ('completed','failed','interrupted','cancelled') LIMIT 1"#,workers,"")? == "" {
+            let evidence = first(host,"SELECT substr(coalesce(?->>'evidence',''),1,2000)",[std.json.encode(outcome)],"")?
+            let next = first(host,r#"SELECT json_set(?1,'$.status','addressed','$.reason',?2,
+                '$.revision',coalesce(?1->>'revision',0)+1)"#,[current,evidence],"")?
+            save_setting(host,"chat-retained-request:$work_id",next)?
+            release_addressed_work(host,work_id)?
+            continue
+        }
+        if !accepted && row_status == "pending" {
+            finish_conversation_input(host,work_id,current)?
+        }
+    }
+    let carry = (flags.new_user_turn && group_count > 0) || flags.worker_result_delivered
+    let pending: Vec<str> = Vec.new()
+    let has_ready = false
+    for raw in session_requests(host,session)? {
+        let row = std.json.decode<std.json.Value>(raw)?
+        let row_run = attr(row,"runId")
+        if row_run != run_id && !carry { continue }
+        let retained = (row.get("retained") ?? std.json.Value.Null).as_bool() ?? false
+        if !retained || attr(row,"status") != "pending" { continue }
+        let work_id = attr(row,"workId")
+        if row_run != run_id && request_gate(host,session,row)? != "" { continue }
+        if !accepted_request_work(host,session,row)? &&
+           scalar(host,"SELECT coalesce(?->>'status','')",setting(host,"chat-run:$sid:$row_run","{}")?,"")? == "completed" {
+            finish_conversation_input(host,work_id,raw)?
+            continue
+        }
+        if !pending_children(host,tx,session,work_id)? { has_ready = true }
+        pending.push(work_id)
+    }
+    if !has_ready || pending.len() == 0 { return }
+    let key = "chat-request-review:$sid:$run_id"
+    if setting(host,key,"")? != "" { return }
+    let review = first(host,r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId',?3,
+        'workIds',json(?4),'phase','pending')"#,
+        [sid,epoch,run_id.clone(),std.json.encode(pending)],"")?
+    save_setting(host,key,review)?
+}
+
+// Match src/task-settlement.ts: once every worker run has ended and every
+// completed/failed result has been told, the latest run's status settles the task.
+fn told_task_status(host: Tx, id: str, now: str) -> str needs { SQLite } fails { DbError } {
+    if marked(host,"stop:$id")? { return "" }
+    let workers = setting(host,"workers:$id","[]")?
+    if scalar(host,"SELECT json_array_length(?)",workers,"0")? == "0" { return "" }
+    if scalar(host,r#"SELECT 1 FROM json_each(?) WHERE value->>'status' NOT IN
+        ('completed','failed','cancelled','interrupted') LIMIT 1"#,workers,"")? != "" { return "" }
+    let ran = scalar(host,r#"SELECT count(*) FROM json_each(?) WHERE value->>'status' IN ('completed','failed')"#,workers,"0")?
+    if ran == "0" {
+        return first(host,r#"WITH w AS (
+            SELECT value->>'status' st,coalesce(julianday(value->>'completedAt'),0) done
+            FROM json_each(?1)
+        ) SELECT st FROM w WHERE (SELECT max(done) FROM w)>0
+            AND (julianday(?2)-(SELECT max(done) FROM w))*86400000>=3600000
+          ORDER BY done DESC LIMIT 1"#,[workers,now.clone()],"")?
+    }
+    let untold = first(host,r#"SELECT 1 FROM json_each(?1) j WHERE j.value->>'status' IN ('completed','failed')
+        AND NOT EXISTS(SELECT 1 FROM settings s WHERE s.key GLOB 'worker-report:*'
+          AND s.value->>'$.event.environmentId' IS coalesce(j.value->>'environmentId','')
+          AND s.value->>'$.event.threadId'=j.value->>'threadId'
+          AND s.value->>'$.event.runId' IS coalesce(j.value->>'runId','')
+          AND s.value->>'$.event.update.kind' IN ('completed','failed')
+          AND (s.value->>'toldAt' IS NOT NULL OR s.value->>'$.fact.phase'='visible'
+            OR s.value->>'phase' IN ('delivered','dismissed')))
+        AND NOT (julianday(j.value->>'completedAt') IS NOT NULL
+          AND (julianday(?2)-julianday(j.value->>'completedAt'))*86400000>=86400000)
+        LIMIT 1"#,[workers.clone(),now.clone()],"")?
+    if untold != "" { return "" }
+    scalar(host,r#"SELECT value->>'status' FROM json_each(?) WHERE value->>'status' IN ('completed','failed')
+        ORDER BY coalesce(julianday(value->>'completedAt'),0) DESC LIMIT 1"#,workers,"")?
+}
+
+fn settle_told_tasks(host: Tx, now: str) needs { SQLite } fails { DbError } {
+    let ids: Vec<str> = Vec.new()
+    let rows = prepare(host,"SELECT id FROM work WHERE status='waiting_for_workers' LIMIT 200")?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { ids.push(column(rows,0)?) }
+    for id in ids {
+        let status = told_task_status(host,id,now)?
+        if status != "" {
+            run_sql(host,"UPDATE work SET status=?,updated_at=? WHERE id=? AND status='waiting_for_workers'",
+                [status,now.clone(),id.clone()])?
+        }
+    }
+}
+
+// Match src/chat/requests.ts settleFinishedTaskRequests: settle user-accepted or
+// user-dismissed tasks and queue one assessment per distinct set of told worker runs.
+fn settle_finished_task_requests(host: Tx, now: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows: Vec<str> = Vec.new()
+    {
+        let stmt = prepare(host,r#"SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*'
+            AND value->>'status' IN ('pending','blocked') AND value->>'retained'=1 ORDER BY rowid"#)?
+        defer { let _ = SQLite.finish(stmt) }
+        while next_row(stmt)? { rows.push(column(stmt,0)?) }
+    }
+    for raw in rows {
+        let row = std.json.decode<std.json.Value>(raw)?
+        let work_id = attr(row,"workId")
+        let root = owner_id(host,work_id)?
+        let dismissed = task_dismissed(host,root)?
+        let accepted = !dismissed && task_accepted(host,root)?
+        if dismissed || accepted {
+            let key = if dismissed { "task-dismissal:$root" } else { "task-user-acceptance:$root" }
+            let reason = scalar(host,"SELECT coalesce(value->>'reason','Closed by the user.') FROM settings WHERE key=?",
+                key,"Closed by the user.")?
+            let next = first(host,r#"SELECT json_set(json_remove(?1,'$.pendingWorkerDelivery'),
+                '$.status','addressed','$.reason',substr('Task closed by the user: '||?2,1,2000),
+                '$.revision',coalesce(?1->>'revision',0)+1)"#,[raw.clone(),reason],"")?
+            save_setting(host,"chat-retained-request:$work_id",next)?
+            release_addressed_work(host,work_id)?
+            continue
+        }
+        if scalar(host,"SELECT coalesce(json_type(?,'$.pendingWorkerDelivery'),'')",raw,"")? == "object" { continue }
+        if attr(row,"status") != "pending" || held(host,work_id)? || pending_reconciliation(host,work_id)? ||
+           marked(host,"stopped-run:${attr(row,"runId")}")? { continue }
+        let members = task_rows(host,root)?
+        let ran = statement(host,r#"SELECT j.value->>'id' FROM json_each(?) j
+            JOIN settings s ON s.key='workers:'||(j.value->>'id')
+            WHERE json_array_length(s.value)>0"#, [members])?
+        let ran_ids: Vec<str> = Vec.new()
+        defer { let _ = SQLite.finish(ran) }
+        while next_row(ran)? { ran_ids.push(column(ran,0)?) }
+        if ran_ids.len() == 0 || task_live(host,root)? { continue }
+        let all_told = for member in ran_ids {
+            if told_task_status(host,member,now)? == "" { break false }
+        } else { true }
+        if !all_told { continue }
+        let runs = scalar(host,r#"SELECT coalesce(json_group_array(entry ORDER BY entry),'[]') FROM (
+            SELECT json_array(w.value->>'environmentId',w.value->>'threadId',w.value->>'runId') entry
+            FROM json_each(?1) m JOIN settings s ON s.key='workers:'||m.value,json_each(s.value) w)"#,
+            std.json.encode(ran_ids),"[]")?
+        let sid = attr(row,"sessionId")
+        let epoch = attr(row,"epoch")
+        let basis = digest(first(host,"SELECT json_array(?1,?2,json(?3))",[epoch.clone(),work_id.clone(),runs],"")?)
+        let review_run = "task-result-$basis"
+        let review_key = "chat-request-review:$sid:$review_run"
+        if setting(host,review_key,"")? == "" {
+            let review = first(host,r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId',?3,
+                'workIds',json_array(?4),'phase','pending')"#,[sid,epoch,review_run,work_id],"")?
+            save_setting(host,review_key,review)?
+        }
+    }
+}
+
+// A status-only reply is not delivery. Keep explicit or checkout-waiting work
+// on the host queue with bounded exponential backoff while actionable.
+fn rearm_request_review_after_turn(host: Tx, tx: Tx, session: std.json.Value, work_id: str,
+    end_status: str, now_ms: i64) needs { SQLite } fails { DbError, std.json.Bad } {
+    if end_status != "completed" { return }
+    let control = stored_json(host,"chat-request-control:$work_id")?.as_str() ?? ""
+    if control == "" { return }
+    let sid = attr(session,"id")
+    let key = "chat-request-review:$sid:$control"
+    let raw = setting(host,key,"")?
+    if raw == "" { return }
+    let review = std.json.decode<std.json.Value>(raw)?
+    if attr(review,"epoch") != attr(session,"epoch") || attr(review,"phase") == "pending" { return }
+    let waiting: Vec<str> = Vec.new()
+    let ids = statement(host,"SELECT value FROM json_each(?,'$.workIds')",[raw.clone()])?
+    defer { let _ = SQLite.finish(ids) }
+    while next_row(ids)? {
+        let id = column(ids,0)?
+        let item_raw = setting(host,"chat-retained-request:$id","")?
+        if item_raw == "" { continue }
+        let row = std.json.decode<std.json.Value>(item_raw)?
+        if attr(row,"status") != "pending" || request_gate(host,session,row)? != "" { continue }
+        let has_wait = scalar(host,"SELECT coalesce(json_type(?,'$.waitingForCheckout'),'')",item_raw,"")? == "object"
+        if has_wait || (attr(row,"retention") == "explicit" && !pending_children(host,tx,session,id)?) {
+            waiting.push(id)
+        }
+    }
+    if waiting.len() == 0 { return }
+    let rev = (std.text.parse_i64(scalar(host,"SELECT coalesce(?->>'revision',0)",raw,"0")?) ?? 0i64) + 1
+    let shift = if rev - 1 > 5 { 5i64 } else { rev - 1 }
+    let mult = 1i64
+    for _ in 0..shift { mult *= 2 }
+    let retry_at = now_ms + 30_000 * mult
+    let next = first(host,r#"SELECT json_set(?1,'$.phase','pending','$.workIds',json(?2),
+        '$.revision',CAST(?3 AS INTEGER),'$.retryAt',CAST(?4 AS INTEGER))"#,
+        [raw,std.json.encode(waiting),"$rev","$retry_at"],"")?
+    save_setting(host,key,next)?
+}
+
+priv fn review_control_id(host: Tx, epoch: str, review_run: str, revision: str) -> str needs { SQLite } fails { DbError } {
+    let payload = if revision != "" && revision != "0" {
+        first(host,"SELECT json_array(?1,?2,CAST(?3 AS INTEGER))",[epoch.clone(),review_run.clone(),revision.clone()],"")?
+    } else {
+        first(host,"SELECT json_array(?1,?2)",[epoch.clone(),review_run.clone()],"")?
+    }
+    let h = digest(payload)
+    "request-control-${h[0..40]}"
+}
+
+// Reconcile crash-interrupted dispatching reviews and recover stranded explicit
+// or checkout-unblocked requests once per revision after a cold start.
+fn recover_stranded_requests(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails { DbError, std.json.Bad } {
+    let sid = attr(session,"id")
+    let epoch = attr(session,"epoch")
+    let thread = attr(session,"threadId")
+    let dispatching_keys: Vec<str> = Vec.new()
+    let dispatching_vals: Vec<str> = Vec.new()
+    {
+        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*'
+            AND value->>'sessionId'=?1 AND value->>'epoch'=?2 AND value->>'phase'='dispatching'"#,
+            [sid.clone(),epoch.clone()])?
+        defer { let _ = SQLite.finish(stmt) }
+        while next_row(stmt)? {
+            dispatching_keys.push(column(stmt,0)?)
+            dispatching_vals.push(column(stmt,1)?)
+        }
+    }
+    let idx = 0u64
+    for key in dispatching_keys {
+        let raw = dispatching_vals[idx]
+        idx += 1
+        let review = std.json.decode<std.json.Value>(raw)?
+        let rev = scalar(host,"SELECT coalesce(?->>'revision','')",raw,"")?
+        let id = review_control_id(host,epoch,attr(review,"runId"),rev)?
+        let accepted = first(tx,"SELECT 1 FROM tot_chat_delivery WHERE thread_id=? AND message_id=?",
+            [thread.clone(),id.clone()],"")? == "1" ||
+            scalar(host,"SELECT coalesce(?->>'phase','')",setting(host,"provider-input:$id","{}")?,"")? == "accepted" ||
+            scalar(host,"SELECT coalesce(?->>'phase','')",setting(host,"provider-input:$id","{}")?,"")? == "terminal"
+        if accepted {
+            save_setting(host,key,scalar(host,"SELECT json_set(?,'$.phase','sent')",raw,"")?)?
+        } else if setting(host,"provider-input:$id","")? == "" {
+            save_setting(host,key,scalar(host,"SELECT json_set(?,'$.phase','pending')",raw,"")?)?
+        }
+    }
+    if attr(session,"state") != "idle" || attr(session,"activeInputId") != "" { return }
+    let tracked = first(host,r#"SELECT coalesce(json_group_array(w.value),'[]') FROM settings s,json_each(s.value,'$.workIds') w
+        WHERE s.key GLOB 'chat-request-review:*' AND s.value->>'sessionId'=?1 AND s.value->>'epoch'=?2
+          AND s.value->>'phase'!='sent'"#,[sid.clone(),epoch.clone()],"[]")?
+    for raw in session_requests(host,session)? {
+        let row = std.json.decode<std.json.Value>(raw)?
+        let work_id = attr(row,"workId")
+        if attr(row,"status") != "pending" { continue }
+        let wait = row.get("waitingForCheckout") ?? std.json.Value.Null
+        let brief_id = attr(wait,"briefId")
+        let blocking = attr(wait,"blockingWorkId")
+        let closed_at = ""
+        if brief_id != "" && blocking != "" {
+            let queued = stored_json(host,"queued-launch:$brief_id")?
+            if !(queued.get("launch") ?? std.json.Value.Null).is_null() &&
+               attr(queued,"requestWorkId") == work_id && attr(queued,"blockingWorkId") == blocking {
+                closed_at = attr(stored_json(host,"task-closed:$blocking")?,"recordedAt")
+            }
+        }
+        if attr(row,"retention") != "explicit" && closed_at == "" { continue }
+        if first(host,"SELECT 1 FROM json_each(?) WHERE value=? LIMIT 1",[tracked.clone(),work_id.clone()],"")? == "1" { continue }
+        if scalar(host,"SELECT status FROM work WHERE id=?",work_id,"")? != "awaiting_request_review" { continue }
+        if request_gate(host,session,row)? != "" { continue }
+        let rev = scalar(host,"SELECT coalesce(?->>'revision',0)",raw,"0")?
+        let basis_arr = if closed_at != "" {
+            first(host,"SELECT json_array(?1,?2,CAST(?3 AS INTEGER),?4,?5)",
+                [epoch.clone(),work_id.clone(),rev,brief_id,closed_at],"")?
+        } else {
+            first(host,"SELECT json_array(?1,?2,CAST(?3 AS INTEGER))",[epoch.clone(),work_id.clone(),rev],"")?
+        }
+        let review_run = "restored-request-${digest(basis_arr)}"
+        let review_key = "chat-request-review:$sid:$review_run"
+        if setting(host,review_key,"")? == "" {
+            let review = first(host,r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId',?3,
+                'workIds',json_array(?4),'phase','pending')"#,[sid.clone(),epoch.clone(),review_run,work_id],"")?
+            save_setting(host,review_key,review)?
+        }
+    }
+}
+
+// Dispatch at most one ready unfinished-request check when main chat is idle
+// and unpaused. Deduplicates unchanged state via basis hash and absorbs
+// overlapping pending reviews covering the same requests.
+fn deliver_request_review(host: Tx, tx: Tx, session: std.json.Value, now: str, now_ms: i64) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let sid = attr(session,"id")
+    let epoch = attr(session,"epoch")
+    let thread = attr(session,"threadId")
+    let keys: Vec<str> = Vec.new()
+    let vals: Vec<str> = Vec.new()
+    {
+        let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*'
+            AND value->>'phase'='pending' AND value->>'sessionId'=?1 AND value->>'epoch'=?2 ORDER BY rowid"#,
+            [sid.clone(),epoch.clone()])?
+        defer { let _ = SQLite.finish(stmt) }
+        while next_row(stmt)? {
+            keys.push(column(stmt,0)?)
+            vals.push(column(stmt,1)?)
+        }
+    }
+    let idx = 0u64
+    for key in keys {
+        let raw = vals[idx]
+        idx += 1
+        let review = std.json.decode<std.json.Value>(raw)?
+        let retry_at = std.text.parse_i64(scalar(host,"SELECT coalesce(?->>'retryAt',0)",raw,"0")?) ?? 0i64
+        if retry_at > now_ms { continue }
+        // Re-settle any completed original runs before deciding what remains pending.
+        let orig_runs: Vec<str> = Vec.new()
+        {
+            let stmt = statement(host,r#"SELECT DISTINCT r.value->>'runId' FROM json_each(?1,'$.workIds') w
+                JOIN settings r ON r.key='chat-retained-request:'||w.value
+                WHERE length(r.value->>'runId')>0"#, [raw.clone()])?
+            defer { let _ = SQLite.finish(stmt) }
+            while next_row(stmt)? { orig_runs.push(column(stmt,0)?) }
+        }
+        for orig_run in orig_runs {
+            if scalar(host,"SELECT coalesce(?->>'status','')",setting(host,"chat-run:$sid:$orig_run","{}")?,"")? == "completed" {
+                settle_requests(host,tx,session,orig_run,"completed",SettleFlags { new_user_turn: false, worker_result_delivered: false })?
+            }
+        }
+        let pending_ids: Vec<str> = Vec.new()
+        {
+            let stmt = statement(host,"SELECT value FROM json_each(?,'$.workIds')",[raw.clone()])?
+            defer { let _ = SQLite.finish(stmt) }
+            while next_row(stmt)? {
+                let wid = column(stmt,0)?
+                let item_raw = setting(host,"chat-retained-request:$wid","")?
+                if item_raw == "" { continue }
+                let row = std.json.decode<std.json.Value>(item_raw)?
+                if attr(row,"status") == "pending" && request_gate(host,session,row)? == "" {
+                    pending_ids.push(wid)
+                }
+            }
+        }
+        if pending_ids.len() == 0 {
+            save_setting(host,key,scalar(host,"SELECT json_set(?,'$.phase','sent')",raw,"")?)?
+            continue
+        }
+        let ready: Vec<str> = Vec.new()
+        let deferred: Vec<str> = Vec.new()
+        for wid in pending_ids {
+            if ready.len() < 4 && !pending_children(host,tx,session,wid)? {
+                ready.push(wid.clone())
+            } else {
+                deferred.push(wid.clone())
+            }
+        }
+        if ready.len() == 0 { continue }
+        let context_ids: Vec<str> = Vec.new()
+        for wid in ready { context_ids.push(wid.clone()) }
+        for wid in deferred {
+            if context_ids.len() >= 4 { break }
+            context_ids.push(wid.clone())
+        }
+        let launches = "[]"
+        for wid in ready {
+            let item_raw = setting(host,"chat-retained-request:$wid","")?
+            let row = std.json.decode<std.json.Value>(item_raw)?
+            let wait = row.get("waitingForCheckout") ?? std.json.Value.Null
+            let brief = attr(wait,"briefId")
+            let blocking = attr(wait,"blockingWorkId")
+            if brief == "" || blocking == "" { continue }
+            let queued = setting(host,"queued-launch:$brief","null")?
+            if scalar(host,"SELECT coalesce(json_type(?,'$.launch'),'')",queued,"")? == "" { continue }
+            let closed = marked(host,"task-closed:$blocking")?
+            launches = first(host,r#"SELECT json_insert(?1,'$[#]',CASE WHEN ?4='true'
+                THEN json_object('workId',?2,'launch',json(?3->'launch'),'previousWriterClosed',json('true'))
+                ELSE json_object('workId',?2,'launch',json(?3->'launch')) END)"#,
+                [launches,wid.clone(),queued,"$closed"],"[]")?
+        }
+        let basis_rows = "[]"
+        let context_summary = "[]"
+        for wid in context_ids {
+            let item_raw = setting(host,"chat-retained-request:$wid","")?
+            let children = request_children(host,session,wid)?
+            let recs = request_reconciliations(host,wid)?
+            basis_rows = first(host,r#"SELECT json_insert(?1,'$[#]',json_array(?2->>'workId',
+                coalesce(?2->'revision',0),coalesce(?2->'reason',json('null')),coalesce(?2->'pendingWorkerDelivery',json('null')),
+                json(?3),json(?4)))"#,[basis_rows,item_raw.clone(),children.clone(),recs],"[]")?
+            context_summary = first(host,r#"SELECT json_insert(?1,'$[#]',json_object(
+                'workId',?2->>'workId','revision',coalesce(?2->'revision',0),'children',json(?3)))"#,
+                [context_summary,item_raw,children],"[]")?
+        }
+        let basis_key = "chat-request-review-basis:$sid:$epoch"
+        let basis = digest(first(host,"SELECT json_array(json(?1),json(?2),json(?3))",
+            [basis_rows,std.json.encode(deferred),launches.clone()],"")?)
+        if setting(host,basis_key,"")? == std.json.encode(basis) {
+            save_setting(host,key,scalar(host,"SELECT json_set(?,'$.phase','sent')",raw,"")?)?
+            continue
+        }
+        let review_run = attr(review,"runId")
+        let rev = scalar(host,"SELECT coalesce(?->>'revision','')",raw,"")?
+        let id = review_control_id(host,epoch,review_run,rev)?
+        // Crash-recovery deduplication: if execution already accepted this exact
+        // check, reconcile host metadata without sending a second turn.
+        if first(tx,"SELECT 1 FROM tot_chat_delivery WHERE thread_id=? AND message_id=?",[thread.clone(),id.clone()],"")? == "1" ||
+           setting(host,"provider-input:$id","")? != "" {
+            save_setting(host,key,scalar(host,"SELECT json_set(?,'$.phase','sent')",raw,"")?)?
+            sync_chat(host,tx,session)?
+            return true
+        }
+        let launch_note = if launches != "[]" {
+            " The checkout waits have cleared. Focus each original request and replay its exact worker_t3_thread_launch arguments: $launches"
+        } else { "" }
+        let prompt = "Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project workers; do not search tot_work to find them. Current ownership and accepted child IDs: $context_summary. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.$launch_note"
+        let detail = first(host,r#"SELECT CASE WHEN ?3!='' AND ?3!='0'
+            THEN json_array(json_object('kind','tot-request-review','runId',?1,'revision',CAST(?3 AS INTEGER),'text',?2))
+            ELSE json_array(json_object('kind','tot-request-review','runId',?1,'text',?2)) END"#,
+            [review_run.clone(),prompt.clone(),rev.clone()],"[]")?
+        start_chat_control(host,tx,session,id,review_run,"Unfinished request check",prompt,detail,now)?
+        save_setting(host,basis_key,std.json.encode(basis))?
+        save_setting(host,"work-kind:$id",std.json.encode("request-control"))?
+        save_setting(host,"chat-request-control:$id",std.json.encode(review_run))?
+        save_setting(host,key,scalar(host,"SELECT json_set(?,'$.phase','sent')",raw,"")?)?
+        // Absorb any other pending reviews whose workIds are fully covered, resolved or gated.
+        let other_keys: Vec<str> = Vec.new()
+        let other_vals: Vec<str> = Vec.new()
+        {
+            let stmt = statement(host,r#"SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*'
+                AND key!=?1 AND value->>'phase'='pending' AND value->>'sessionId'=?2 AND value->>'epoch'=?3"#,
+                [key.clone(),sid.clone(),epoch.clone()])?
+            defer { let _ = SQLite.finish(stmt) }
+            while next_row(stmt)? {
+                other_keys.push(column(stmt,0)?)
+                other_vals.push(column(stmt,1)?)
+            }
+        }
+        let j = 0u64
+        for okey in other_keys {
+            let oraw = other_vals[j]
+            j += 1
+            let all_covered = true
+            let wstmt = statement(host,"SELECT value FROM json_each(?,'$.workIds')",[oraw.clone()])?
+            defer { let _ = SQLite.finish(wstmt) }
+            while next_row(wstmt)? {
+                let wid = column(wstmt,0)?
+                if ready.contains(wid) { continue }
+                let item_raw = setting(host,"chat-retained-request:$wid","")?
+                if item_raw == "" { continue }
+                let row = std.json.decode<std.json.Value>(item_raw)?
+                if attr(row,"status") == "pending" && request_gate(host,session,row)? == "" {
+                    all_covered = false
+                    break
+                }
+            }
+            if all_covered {
+                save_setting(host,okey,scalar(host,"SELECT json_set(?,'$.phase','sent')",oraw,"")?)?
+            }
+        }
+        if deferred.len() > 0 {
+            let batch_run = "request-batch-${digest(first(host,"SELECT json_array(?1,?2,json(?3))",[epoch.clone(),review_run,std.json.encode(deferred)],"")?)}"
+            let batch_key = "chat-request-review:$sid:$batch_run"
+            if setting(host,batch_key,"")? == "" {
+                let next_batch = first(host,r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId',?3,
+                    'workIds',json(?4),'phase','pending')"#,[sid.clone(),epoch.clone(),batch_run,std.json.encode(deferred)],"")?
+                save_setting(host,batch_key,next_batch)?
+            }
+        }
+        sync_chat(host,tx,session)?
+        return true
+    }
+    false
+}
+
+priv fn delivered_request_message(host: Tx, session: std.json.Value, work_id: str, evidence: str) -> str
+    needs { SQLite } fails { DbError } {
+    let trimmed = evidence.trim()
+    if trimmed == "" || units(evidence) > 2000 { return "" }
+    first(host,r#"SELECT m.id FROM messages m
+        JOIN settings s ON s.key='message-source:'||m.id
+        JOIN work w ON w.id=?1
+        WHERE m.role='assistant' AND m.created_at>=w.created_at
+          AND s.value->>'sessionId'=?2 AND s.value->>'environmentId'=?3
+          AND s.value->>'threadId'=?4 AND coalesce(s.value->>'streaming',0)=0
+          AND instr(m.text,?5)>0 ORDER BY m.created_at DESC LIMIT 1"#,
+        [work_id.clone(),attr(session,"id"),attr(session,"environmentId"),attr(session,"threadId"),trimmed],"")?
+}
+
+priv fn original_request_reply(host: Tx, session: std.json.Value, row_raw: str) -> str
+    needs { SQLite } fails { DbError } {
+    if scalar(host,"SELECT 1 WHERE ?1->>'status'='blocked' OR json_type(?1,'$.pendingWorkerDelivery')='object'",row_raw,"")? != "1" {
+        return ""
+    }
+    first(host,r#"SELECT substr(m.text,1,1500) FROM messages m
+        JOIN work w ON w.id=m.work_id
+        JOIN settings s ON s.key='message-source:'||m.id
+        WHERE w.run_id=?1 AND m.role='assistant' AND length(trim(m.text))>0
+          AND s.value->>'runId'=?1 AND coalesce(s.value->>'streaming',0)=0
+          AND s.value->>'sessionId'=?2 AND s.value->>'environmentId'=?3 AND s.value->>'threadId'=?4
+        ORDER BY m.created_at DESC LIMIT 1"#,
+        [scalar(host,"SELECT ?->>'runId'",row_raw,"")?,attr(session,"id"),attr(session,"environmentId"),attr(session,"threadId")],"")?
+}
+
+// Execute tot_requests during a verified live main-chat turn (human turn or
+// scoped unfinished-request check / worker report turn).
+fn request_tool_call(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let args_raw = std.json.encode(args)
+    if attr(args,"action")=="order" {
+        if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
+            ('action','workId','version','items','gate','evidence','offset') LIMIT 1"#,args_raw,"")? != "" { return "" }
+        let request = main_tool_request(host,tx,plan)?
+        let mutating = scalar(host,"SELECT coalesce(json_type(?,'$.items'),'')",args_raw,"")? != "" ||
+            scalar(host,"SELECT coalesce(json_type(?,'$.gate'),'')",args_raw,"")? != ""
+        if request != "" { return order_request(host,plan.message,request,args)? }
+        if mutating { return "" }
+        let raw_session = chat_owner(host,tx)?
+        if raw_session == "" { return "" }
+        let session = std.json.decode<std.json.Value>(raw_session)?
+        let thread = attr(session,"threadId")
+        let epoch = attr(session,"epoch")
+        if plan.thread != thread || attr(session,"activeInputId") != plan.message ||
+           attr(session,"activeRunId") != plan.run { return "" }
+        let bg_ok = first(tx,r#"SELECT 1 FROM tot_chat_delivery d
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=?3 AND r.status='running'
+              AND (EXISTS(SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id AND bg.chat_thread=?1 AND bg.epoch=?4)
+                OR EXISTS(SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id AND w.chat_thread=?1 AND w.epoch=?4))"#,
+            [thread,plan.run.clone(),plan.message.clone(),epoch],"")? == "1"
+        if !bg_ok { return "" }
+        return order_request(host,plan.message,"read-only-control",args)?
+    }
+    if scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN
+        ('action','workId','revision','reason','evidence','offset') LIMIT 1"#,args_raw,"")? != "" { return "" }
+    let action = attr(args,"action")
+    if action != "read" && action != "retain" && action != "focus" && action != "addressed" &&
+       action != "blocked" && action != "cancelled" && action != "resume" { return "" }
+    let raw_session = chat_owner(host,tx)?
+    if raw_session == "" { return "" }
+    let session = std.json.decode<std.json.Value>(raw_session)?
+    let sid = attr(session,"id")
+    let epoch = attr(session,"epoch")
+    let thread = attr(session,"threadId")
+    if plan.thread != thread || attr(session,"activeInputId") != plan.message ||
+       attr(session,"activeRunId") != plan.run { return "" }
+    let human_request = main_tool_request(host,tx,plan)?
+    let is_human = human_request != ""
+    let kind = stored_json(host,"work-kind:${plan.message}")?.as_str() ?? ""
+    let scope_ids: Vec<str> = Vec.new()
+    if !is_human {
+        // A background turn may only act on its own exact scoped review or worker event workIds.
+        let bg_ok = first(tx,r#"SELECT 1 FROM tot_chat_delivery d
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            WHERE d.thread_id=?1 AND d.run_id=?2 AND d.message_id=?3 AND r.status='running'
+              AND (EXISTS(SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id AND bg.chat_thread=?1 AND bg.epoch=?4)
+                OR EXISTS(SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id AND w.chat_thread=?1 AND w.epoch=?4))"#,
+            [thread.clone(),plan.run.clone(),plan.message.clone(),epoch.clone()],"")? == "1"
+        if !bg_ok { return "" }
+        if kind == "request-control" {
+            let control = stored_json(host,"chat-request-control:${plan.message}")?.as_str() ?? ""
+            if control == "" { return "" }
+            let review_raw = setting(host,"chat-request-review:$sid:$control","")?
+            if review_raw == "" { return "" }
+            let stmt = statement(host,"SELECT value FROM json_each(?,'$.workIds')",[review_raw])?
+            defer { let _ = SQLite.finish(stmt) }
+            while next_row(stmt)? { scope_ids.push(column(stmt,0)?) }
+        } else if kind == "provider-control" {
+            let stmt = statement(tx,r#"SELECT DISTINCT d.binding->>'originId' FROM tot_worker_results w
+                JOIN tot_delegations d ON d.run_id=w.worker_run
+                WHERE w.message_id=?1 AND w.chat_thread=?2 AND w.epoch=?3"#,
+                [plan.message.clone(),thread.clone(),epoch.clone()])?
+            defer { let _ = SQLite.finish(stmt) }
+            while next_row(stmt)? {
+                let oid = column(stmt,0)?
+                if oid != "" { scope_ids.push(oid) }
+            }
+        } else { return "" }
+        if scope_ids.len() == 0 { return "" }
+    }
+    let all = session_requests(host,session)?
+    if action == "read" {
+        let offset = std.text.parse_i64(scalar(host,"SELECT coalesce(?->>'offset',0)",args_raw,"0")?) ?? -1i64
+        if offset < 0 { return "" }
+        let filter_id = attr(args,"workId")
+        let filtered: Vec<str> = Vec.new()
+        for raw in all {
+            let row = std.json.decode<std.json.Value>(raw)?
+            let wid = attr(row,"workId")
+            if !is_human && !scope_ids.contains(wid) { continue }
+            if filter_id != "" {
+                if wid != filter_id { continue }
+            } else if attr(row,"status") == "addressed" { continue }
+            filtered.push(raw.clone())
+        }
+        let items = "[]"
+        let start = offset.to_u64()
+        let end = if start + 4 < filtered.len() { start + 4 } else { filtered.len() }
+        let idx = start
+        while idx < end {
+            let raw = filtered[idx]
+            idx += 1
+            let row = std.json.decode<std.json.Value>(raw)?
+            let wid = attr(row,"workId")
+            let gate = request_gate(host,session,row)?
+            let req_text = scalar(host,"SELECT substr(request,1,2500) FROM work WHERE id=?",wid,"")?
+            let children = request_children(host,session,wid)?
+            let recs = request_reconciliations(host,wid)?
+            let orig_reply = original_request_reply(host,session,raw)?
+            items = first(host,r#"SELECT json_insert(?1,'$[#]',json_set(?2,'$.request',?3,
+                '$.gate',nullif(?4,''),'$.children',json(?5),'$.reconciliations',json(?6),
+                '$.originalReply',nullif(?7,'')))"#,
+                [items,raw.clone(),req_text,gate,children,recs,orig_reply],"[]")?
+        }
+        let next_offset = if end < filtered.len() { "$end" } else { "" }
+        return first(host,r#"SELECT json_object('items',json(?1),'nextOffset',
+            CASE WHEN ?2='' THEN NULL ELSE CAST(?2 AS INTEGER) END)"#,[items,next_offset],"")?
+    }
+    let focus_id = attr(stored_json(host,"chat-request-focus:${plan.message}")?,"workId")
+    let bound_id = if focus_id != "" { focus_id.clone() }
+        else if !is_human && scope_ids.len() == 1 { scope_ids[0].clone() }
+        else { plan.message.clone() }
+    let target_id = attr(args,"workId")
+    if target_id == "" { target_id = bound_id.clone() }
+    if !is_human && !scope_ids.contains(target_id) { return "" }
+    let row_raw = setting(host,"chat-retained-request:$target_id","")?
+    if row_raw == "" { return "" }
+    let row = std.json.decode<std.json.Value>(row_raw)?
+    if attr(row,"sessionId") != sid || attr(row,"epoch") != epoch || attr(row,"threadId") != thread { return "" }
+    let has_rev = scalar(host,"SELECT coalesce(json_type(?,'$.revision'),'')",args_raw,"")? == "integer"
+    let implicit_rev = !has_rev && target_id == bound_id &&
+        (target_id == plan.message || target_id == focus_id || (!is_human && scope_ids.contains(target_id)))
+    let cur_rev = scalar(host,"SELECT coalesce(?->>'revision',0)",row_raw,"0")?
+    let req_rev = scalar(host,"SELECT coalesce(?->>'revision','')",args_raw,"")?
+    if !implicit_rev && (!has_rev || req_rev != cur_rev) { return "" }
+    let row_status = attr(row,"status")
+    if row_status == "addressed" { return "" }
+    if action == "focus" {
+        let gate = request_gate(host,session,row)?
+        let retained = (row.get("retained") ?? std.json.Value.Null).as_bool() ?? false
+        let same_turn = is_human && attr(row,"runId") == plan.run
+        if retained && row_status == "blocked" && gate == "" && is_human {
+            return scalar(host,r#"SELECT json_set(?1,'$.focused',json('false'),'$.nextAction','resume',
+                '$.evidenceRequired',json('true'))"# ,row_raw,"")?
+        }
+        if (!retained && !same_turn) || row_status != "pending" || gate != "" { return "" }
+        save_setting(host,"chat-request-focus:${plan.message}",
+            first(host,"SELECT json_object('workId',?1,'revision',CAST(?2 AS INTEGER))",[target_id.clone(),cur_rev],"")?)?
+        let req_text = scalar(host,"SELECT substr(request,1,12000) FROM work WHERE id=?",target_id,"")?
+        return first(host,"SELECT json_set(?1,'$.request',?2,'$.focused',json('true'))",[row_raw,req_text],"")?
+    }
+    let evidence = attr(args,"evidence")
+    let reason = attr(args,"reason")
+    if reason == "" && action == "addressed" { reason = evidence.clone() }
+    if reason.trim() == "" || units(reason) > 2000 { return "" }
+    let delivery_msg = ""
+    let has_pending_deliv = scalar(host,"SELECT coalesce(json_type(?,'$.pendingWorkerDelivery'),'')",row_raw,"")? == "object"
+    if action == "addressed" && (has_pending_deliv || row_status == "blocked") {
+        if request_gate(host,session,row)? != "" || pending_children(host,tx,session,target_id)? { return "" }
+        delivery_msg = delivered_request_message(host,session,target_id,evidence)?
+        if delivery_msg == "" { return "" }
+    }
+    if action == "addressed" && pending_reconciliation(host,target_id)? { return "" }
+    if action == "retain" && (!is_human || target_id != plan.message || row_status != "pending") { return "" }
+    if (row_status == "cancelled" || row_status == "blocked") &&
+       action != "cancelled" && action != "resume" && !(row_status == "blocked" && delivery_msg != "") {
+        return ""
+    }
+    if action == "cancelled" || action == "resume" {
+        if !is_human || evidence.trim() == "" || !human_request.contains(evidence) { return "" }
+    }
+    if action == "resume" && (row_status != "blocked" || request_gate(host,session,row)? != "") { return "" }
+    let next_status = if action == "retain" || action == "resume" { "pending" } else { action.clone() }
+    let next = first(host,r#"SELECT json_set(?1,'$.retained',json('true'),'$.retention','explicit',
+        '$.revision',coalesce(?1->>'revision',0)+1,'$.status',?2,'$.reason',?3)"#,
+        [row_raw,next_status.clone(),reason.trim()],"")?
+    if delivery_msg != "" {
+        next = first(host,"SELECT json_set(json_remove(?1,'$.pendingWorkerDelivery'),'$.deliveryMessageId',?2)",
+            [next,delivery_msg],"")?
+    }
+    save_setting(host,"chat-retained-request:$target_id",next)?
+    if scalar(host,"SELECT json_array_length(?)",setting(host,"workers:$target_id","[]")?,"0")? == "0" &&
+       scalar(host,"SELECT status FROM work WHERE id=?",target_id,"")? == "awaiting_request_review" {
+        let work_status = if next_status == "addressed" { "completed" }
+            else if next_status == "cancelled" { "cancelled" }
+            else { "awaiting_request_review" }
+        run_sql(host,"UPDATE work SET status=? WHERE id=? AND status='awaiting_request_review'",[work_status,target_id.clone()])?
+    }
+    if focus_id == target_id {
+        run_sql(host,"DELETE FROM settings WHERE key=?",["chat-request-focus:${plan.message}"])?
+    }
+    next
+}
+
+fn start_chat_control(host: Tx, tx: Tx, session: std.json.Value, id: str, review_run: str,
+    summary: str, prompt: str, detail: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(session,"threadId")
+    let epoch = attr(session,"epoch")
+    let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,
+        'messageId',?1,'threadId',?2,'attachments',json_array(),'createdBy','agent','creationSource','server',
+        'dispatchMode',json_object('type','start_immediately'),
+        'notification',json_object('source',json_object('kind','background_task'),'outcome','updated',
+          'summary',?5,'detail',?3),'text',?4)"#,
+        [id.clone(),thread.clone(),detail.clone(),prompt.clone(),summary.clone()],"")?
+    let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
+    let drv = host_provider_driver(host,inst)?
+    let _ = start_native_turn(tx,std.json.decode<std.json.Value>(command)?,
+        AdapterTarget { driver: drv, instance: inst, shared_session: true },now)?
+    let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
+        [thread.clone(),id.clone()],"")?
+    if run == "" { fail DbError { code: 19 } }
+    run_sql(tx,"INSERT INTO tot_chat_delivery(message_id,thread_id,run_id,identity_hash,device_id) VALUES(?,?,?,?,'')",
+        [id.clone(),thread.clone(),run,digest(command)])?
+    run_sql(tx,"INSERT INTO tot_background_deliveries(message_id,chat_thread,epoch,kind,review_run,created_at) VALUES(?,?,?,'request-control',?,?)",
+        [id.clone(),thread.clone(),epoch.clone(),review_run.clone(),now.clone()])?
+    bind_chat_guidance(host,tx,id)?
+}

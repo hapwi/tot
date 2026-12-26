@@ -1,0 +1,173 @@
+namespace tot
+
+fn chat_catalog(host: Tx, executable: str, workspace: str, env: str) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Process }
+    fails { DbError, std.json.Bad, std.sys.IoError, CodexError, std.Malformed } {
+    let child = codex_spawn(codex_command(executable,workspace))?
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    codex_initialize(mut child,mut wire,deadline)?
+    let account = codex_call(mut child,mut wire,"account/read",std.json.decode<std.json.Value>("{}")?,deadline)?
+    // Keep account identifiers and profile details out of host settings.
+    let auth = scalar(host,r#"SELECT CASE WHEN json_type(?1,'$.account')='object' THEN 'authenticated'
+        WHEN json_type(?1,'$.account')='null' AND json_type(?1,'$.requiresOpenaiAuth')='false' THEN 'unknown'
+        ELSE 'unauthenticated' END"#,std.json.encode(account),"")?
+    let models = if auth == "unauthenticated" { "[]" } else { codex_models(host,mut child,mut wire,deadline)? }
+    first(host,r#"SELECT json_object('environmentId',?1,'checkedAt',?2,'sourceError',NULL,'hostSetupNotice',NULL,
+        'providers',json_array(json_object('instanceId','codex','driver','codex','displayName','Codex',
+        'enabled',json('true'),'installed',json('true'),'version',NULL,'checkedAt',?2,
+        'status',CASE WHEN ?4='unauthenticated' THEN 'error' ELSE 'ready' END,
+        'auth',json_object('status',?4),'slashCommands',json_array(),'skills',json_array(),
+        'supportedRuntimeModes',json_array('approval-required','auto-accept-edits','auto','full-access'),'models',json(?3))))"#,
+        [env.clone(),worker_now(host)?,models,auth],"")?
+}
+
+fn codex_models(host: Tx, mut child: std.sys.IoChild, mut wire: CodexWire, deadline: u64) -> str
+    needs { SQLite, std.sys.Clock } fails { DbError, CodexError, std.sys.IoError, std.json.Bad, std.Malformed } {
+    let cursor = ""
+    let models = "[]"
+    let pages = 0u32
+    loop {
+        pages += 1
+        if pages > 32 { fail CodexError { reason: "too many catalog pages" } }
+        let request = if cursor == "" { "{}" } else { scalar(host,"SELECT json_object('cursor',?)",cursor,"")? }
+        let page = codex_call(mut child,mut wire,"model/list",std.json.decode<std.json.Value>(request)?,deadline)?
+        let raw = std.json.encode(page)
+        models = first(host,r#"SELECT json_group_array(json(item)) FROM (
+            SELECT value AS item FROM json_each(?1)
+            UNION ALL
+            SELECT json_object('slug',value->>'model','name',coalesce(value->>'displayName',value->>'model'),
+                'supportsAudioInput',json(CASE WHEN EXISTS(SELECT 1 FROM json_each(model.value,'$.inputModalities') m
+                    WHERE m.value='audio') THEN 'true' ELSE 'false' END),
+                'capabilities',json_object('optionDescriptors',json(CASE
+                  WHEN json_array_length(model.value,'$.supportedReasoningEfforts')>0 THEN
+                    json_array(json_object('id','reasoningEffort','type','select','label','Reasoning',
+                      'currentValue',model.value->>'defaultReasoningEffort',
+                      'options',json((SELECT json_group_array(json_object('id',opt,'label',
+                        upper(substr(opt,1,1))||substr(opt,2),'isDefault',json(CASE WHEN opt=model.value->>'defaultReasoningEffort'
+                        THEN 'true' ELSE 'false' END))) FROM (SELECT e.value->>'reasoningEffort' opt
+                          FROM json_each(model.value,'$.supportedReasoningEfforts') e
+                          WHERE json_type(e.value,'$.reasoningEffort')='text' AND length(e.value->>'reasoningEffort')>0)))))
+                  ELSE '[]' END)),'isCustom',json('false'),'isDefault',json(CASE WHEN value->>'isDefault'=1 THEN 'true' ELSE 'false' END))
+            FROM json_each(?2,'$.data') model WHERE json_type(value,'$.model')='text'
+              AND length(trim(value->>'model'))>0 AND coalesce(value->>'hidden',0)=0
+        ) HAVING json_type(?2,'$.data')='array' AND count(*)=count(DISTINCT item->>'slug')
+            AND coalesce(json_type(?2,'$.nextCursor'),'null') IN ('null','text')"#,[models,raw],"")?
+        if models == "" { fail CodexError { reason: "invalid provider model list" } }
+        cursor = attr(page,"nextCursor")
+        if cursor == "" { break }
+    }
+    models
+}
+
+// A first selection may create a conversation only on an unclaimed host.
+// Never infer a migration from a provider name, model or matching checkout.
+fn chat_selection(host: Tx, execution: u64, req: http.Request, catalog: str, workspace: str, env: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    select_chat(host,execution,std.json.encode(doc.root().to_value()),catalog,workspace,env)?
+}
+
+fn select_chat(host: Tx, execution: u64, raw: str, catalog: str, workspace: str, env: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let current = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let selection = first(host,r#"SELECT json_object('providerId',p.value->>'instanceId','providerTitle',coalesce(nullif(p.value->>'displayName',''),p.value->>'instanceId'),
+        'modelId',m.value->>'slug','modelTitle',m.value->>'name','options',json(coalesce(?2->'options',
+          (SELECT json_group_object(d.value->>'id',json(d.value->'currentValue'))
+           FROM json_each(m.value,'$.capabilities.optionDescriptors') d WHERE json_type(d.value,'$.currentValue') IS NOT NULL AND json_type(d.value,'$.currentValue')!='null'))),
+        'runtimeMode',coalesce(?2->>'runtimeMode',?4->>'runtimeMode'),'environmentId',?3)
+        FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
+        WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+          AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
+          AND ?2->>'providerId'=p.value->>'instanceId' AND ?2->>'modelId'=m.value->>'slug'
+          AND (json_type(?2,'$.runtimeMode') IS NULL OR json_type(?2,'$.runtimeMode')='text')
+          AND coalesce(?2->>'runtimeMode',?4->>'runtimeMode') IN ('approval-required','auto-accept-edits','auto','full-access')
+          AND EXISTS (SELECT 1 FROM json_each(coalesce(p.value->'supportedRuntimeModes', json_array('approval-required','auto-accept-edits','auto','full-access'))) rm WHERE rm.value=coalesce(?2->>'runtimeMode',?4->>'runtimeMode'))
+          AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE key NOT IN ('providerId','modelId','runtimeMode','options'))"#,
+        [catalog.clone(),raw.clone(),env.clone(),if current=="" { "null" } else { setting(host,"chat-selection","null")? }],"")?
+    if selection == "" {
+        let provider_status = first(host,r#"SELECT coalesce(p.value->>'status','') FROM json_each(?1,'$.providers') p
+            WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='cursor' THEN 'cursor' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity')
+              AND p.value->>'instanceId'=?2->>'providerId'"#,
+            [catalog.clone(),raw.clone()],"")?
+        if provider_status != "" && provider_status != "ready" {
+            return denied(409,"Sign in to the configured provider first.")
+        }
+        return denied(400,"Choose a listed model and a supported access mode.")
+    }
+    let model = codex_run_model(host,env,selection)?
+    if model == "" { return denied(400,"Choose options offered by this model.") }
+    let tx = Tx { db: execution }
+    let project = "tot-chat-project:$env"
+    if current != "" {
+        // A retry can arrive before the next state read reconciles a committed switch.
+        if marked(host,"chat-pending-selection:$current")? && (chat_owner(host,tx)? == "" || chat_access_mode(host)? == "") {
+            transaction(execution,true,|mut owned: Tx| -> () { apply_chat_model(host,owned)? })?
+        }
+        return choose_chat_model(host,tx,current,selection,model,scalar(host,"SELECT coalesce(json_type(?,'$.runtimeMode'),'')",raw,"")?=="text")?
+    }
+    if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM work) OR EXISTS(
+        SELECT 1 FROM settings WHERE (key IN ('coordinator-backend','chat-handoff','chat-selection',
+        'chat-access-ceiling','provider-current-session','provider-selection','chat-current-session')
+        OR key GLOB 'chat-session:*' OR key GLOB 'provider-session:*') AND value!='null')"#,[],"")? == "1" {
+        return denied(409,"Existing work or conversation settings require a handoff.")
+    }
+    let now = worker_now(tx)?
+    if first(tx,r#"SELECT 1 FROM projection_projects WHERE (workspace_root=?1 OR project_id=?2)
+        AND (workspace_root!=?1 OR project_id!=?2 OR deleted_at IS NOT NULL)"#,[workspace.clone(),project.clone()],"")? == "1" {
+        return denied(409,"The chat workspace is already bound.")
+    }
+    let cmd = first(tx,r#"SELECT json_object('type','project.create','commandId',?1,'projectId',?1,
+        'title','Tot Chat','workspaceRoot',?2)"#,[project.clone(),workspace.clone()],"")?
+    let result = dispatch_project(execution,std.json.decode<std.json.Value>(cmd)?,std.Uuid.v4()?.text(),now)?
+    if result.status != "accepted" { return denied(409,"Cannot register the chat workspace.") }
+    transaction(execution,true,|mut local: Tx| -> http.Response {
+        let id = scalar(local,"SELECT session_id FROM tot_chat_origin WHERE environment_id=?",env,"")?
+        if id == "" {
+            if first(local,"SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id GLOB 'tot-chat:*' LIMIT 1",[],"")? == "1" {
+                return denied(409,"An existing conversation requires recovery.")
+            }
+            id = std.Uuid.v4()?.text()
+            let epoch = std.Uuid.v4()?.text()
+            let thread = "tot-chat:$id"
+            let key = "tot-chat-create:$epoch"
+            let create = first(local,r#"SELECT json_object('type','thread.create','commandId',?1,'threadId',?2,
+                'projectId',?3,'title','Tot, your Tot Bot','createdBy','user','creationSource','web',
+                'modelSelection',json(?4),'interactionMode','default',
+                'runtimeMode',?5->>'runtimeMode','branch',NULL,'worktreePath',NULL)"#,
+                [key.clone(),thread.clone(),project.clone(),model.clone(),selection.clone()],"")?
+            let sequence = create_thread(local,std.json.decode<std.json.Value>(create)?,now)?
+            let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.create",
+                accepted: now.clone(), sequence, status: "accepted", error: .None }
+            if !write_receipt(local,receipt,false)? { fail DbError { code: 19 } }
+            run_sql(local,"INSERT INTO tot_chat_origin VALUES(?,?,?,?,?,?)",
+                [env.clone(),id.clone(),epoch,thread,selection.clone(),now.clone()])?
+        }
+        // Recover a lost host commit only for the exact still-empty conversation.
+        let session = first(local,r#"SELECT json_object('id',o.session_id,'backend','tot-t3','epoch',o.epoch,
+            'environmentId',o.environment_id,'threadId',o.thread_id,'projectId',t.project_id,'selection',json(o.selection_json),
+            'state','idle','activeInputId',NULL,'activeRunId',NULL,'importedNativeThreadId',NULL,
+            'createdAt',o.created_at,'updatedAt',o.created_at)
+            FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE o.session_id=?1 AND o.environment_id=?2 AND o.selection_json=?3 AND t.project_id=?4
+              AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.runtime_mode=o.selection_json->>'runtimeMode'
+              AND t.payload_json->>'$.modelSelection.model'=?3->>'modelId' AND t.provider_instance_id=?3->>'providerId'
+              AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id)"#,
+            [id.clone(),env.clone(),selection.clone(),project.clone()],"")?
+        if session == "" { return denied(409,"The original conversation must be recovered first.") }
+        let handoff = first(host,r#"SELECT json_object('epoch',?1->>'epoch','phase','active','createdAt',?1->>'createdAt',
+            'from',json_object('backend','legacy-t3'),'to',json_object('backend','tot-t3','sessionId',?1->>'id',
+            'coordinatorId','tot-t3:'||(?1->>'id'),'environmentId',?1->>'environmentId','projectId',?1->>'projectId',
+            'threadId',?1->>'threadId'),'commandId','tot-chat-create:'||(?1->>'epoch'),'selectionHash',?2,
+            'workIds',json_array(),'sourceAck',NULL,'activatedAt',?3)"#,[session.clone(),digest(selection),now.clone()],"")?
+        save_setting(host,"chat-session:$id",session)?
+        save_setting(host,"chat-current-session",std.json.encode(id))?
+        save_setting(host,"chat-handoff",handoff)?
+        save_setting(host,"coordinator-backend",std.json.encode("tot-t3"))?
+        save_setting(host,"chat-access-ceiling",scalar(host,"SELECT ?->'runtimeMode'",selection,"")?)?
+        save_setting(host,"chat-selection",selection)?
+        refresh_projects(host,local,env)?
+        http.Response.json(200,std.json.decode<std.json.Value>(selection)?)
+    })?
+}

@@ -1,0 +1,404 @@
+namespace tot
+
+@derive(std.Json)
+priv struct GroupMember {
+    id: str,
+    @std.Json(rename: "workspaceRoot") workspace_root: str,
+    identity: str,
+    folder: str
+}
+
+@derive(std.Json)
+priv struct GroupManifest {
+    environment: str,
+    members: Vec<GroupMember>
+}
+
+priv struct PreparedMember {
+    id: str,
+    workspace_root: str,
+    identity: str,
+    folder: str,
+    origin: str
+}
+
+priv fn group_git(cwd: str, args: [str], allow_file: bool) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = cwd.clone()
+    let proto = if allow_file { "GIT_ALLOW_PROTOCOL=file" } else { "GIT_ALLOW_PROTOCOL=" }
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", proto])
+    for arg in ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let .Ok(out) = try std.sys.run_bytes(cmd, 65536) else { return .None }
+    if out.truncated || !(out.status is .Code { code: 0 }) { return .None }
+    let value: Option<str> = try out.stdout.to_str()
+    value
+}
+
+priv fn is_hex64(s: str) -> bool {
+    if s.len != 64 { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+    }
+    true
+}
+
+fn is_repository_group_root(base_dir: str, project_root: str) -> bool {
+    let norm = std.path.normalize(project_root)
+    if (std.path.file_name_in(.Posix, norm) ?? "") != "project" { return false }
+    let .Ok(group_dir) = try std.path.parent(norm) else { return false }
+    let key = std.path.file_name_in(.Posix, group_dir) ?? ""
+    if !is_hex64(key) { return false }
+    let .Ok(groups_dir) = try std.path.parent(group_dir) else { return false }
+    std.path.normalize(groups_dir) == std.path.normalize("$base_dir/repository-groups")
+}
+
+priv fn sanitize_group_folder(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_dash = false
+    for b in std.bytes.of_str(name) {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+        if ok {
+            out.push_byte(b)
+            in_dash = false
+        } else if !in_dash {
+            out.push_byte(45u8)
+            in_dash = true
+        }
+        if out.len() >= 80 { break }
+    }
+    let text = out.to_str() ?? ""
+    if text == "" { return "repository" }
+    text
+}
+
+priv fn trim_repo_path(path: str) -> str {
+    let s = path.clone()
+    while s.starts_with("/") { s = s[1..s.len].clone() }
+    while s.ends_with("/") { s = s[0..(s.len - 1)].clone() }
+    if s.ends_with(".git") { s = s[0..(s.len - 4)].clone() }
+    s
+}
+
+priv fn parse_remote_identity(remote: str) -> Option<(str, str)> {
+    if remote == "" { return .None }
+    for prefix in ["https://", "http://", "ssh://", "git://"] {
+        if remote.starts_with(prefix) {
+            let rest = remote[prefix.len..remote.len].clone()
+            let cut = rest.len
+            if (try rest.find("#")) is .Ok(i) && i < cut { cut = i }
+            if (try rest.find("?")) is .Ok(i) && i < cut { cut = i }
+            let clean = rest[0..cut].clone()
+            let slash = clean.find("/") catch { NotFound { .. } => clean.len }
+            let authority = clean[0..slash].clone()
+            let raw_path = if slash < clean.len { clean[slash..clean.len].clone() } else { "" }
+            let user = ""
+            let host = authority.clone()
+            if (try authority.find("@")) is .Ok(at) {
+                let creds = authority[0..at].clone()
+                host = authority[(at + 1)..authority.len].clone()
+                if (try creds.find(":")) is .Ok(colon) { user = creds[0..colon].clone() } else { user = creds }
+            }
+            if host == "" { return .None }
+            let lower_host = std.text.lower(host)
+            let repo_path = trim_repo_path(raw_path)
+            let identity = "$lower_host/$repo_path"
+            let origin = if prefix == "ssh://" && user != "" {
+                "$prefix$user@$lower_host$raw_path"
+            } else {
+                "$prefix$lower_host$raw_path"
+            }
+            return .Some((identity, origin))
+        }
+    }
+    // SCP-style git remote: [user@]host:path
+    if (try remote.find(":")) is .Ok(colon) && colon > 0 && colon + 1 < remote.len {
+        let left = remote[0..colon].clone()
+        let right = remote[(colon + 1)..remote.len].clone()
+        if !right.starts_with("/") && !left.contains("/") {
+            let host = if (try left.find("@")) is .Ok(at) { left[(at + 1)..left.len].clone() } else { left }
+            if host != "" {
+                let valid = true
+                for b in std.bytes.of_str(host) {
+                    if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45 || b == 46) {
+                        valid = false
+                    }
+                }
+                if valid {
+                    let lower_host = std.text.lower(host)
+                    let repo_path = trim_repo_path(right)
+                    return .Some(("$lower_host/$repo_path", remote.clone()))
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn inspect_group_member(id: str, raw_root: str, env: str) -> Result<PreparedMember, str>
+    needs { std.sys.Fs, std.sys.Process } {
+    let workspace_root = std.sys.Fs.resolve(raw_root) ?? ""
+    if workspace_root == "" || !is_folder(workspace_root) {
+        return .Err("Choose registered repositories on this host.")
+    }
+    let .Some(top_raw) = group_git(workspace_root, ["rev-parse", "--show-toplevel"], false) else {
+        return .Err("Choose the top-level folder of each Git repository.")
+    }
+    let top = std.sys.Fs.resolve(std.text.trim(top_raw)) ?? ""
+    if top != workspace_root {
+        return .Err("Choose the top-level folder of each Git repository.")
+    }
+    let remote = std.text.trim(group_git(workspace_root, ["remote", "get-url", "origin"], false) ?? "")
+    let local_pair: Vec<str> = Vec.new()
+    local_pair.push(env.clone())
+    local_pair.push(workspace_root.clone())
+    let identity = "local:${digest(std.json.encode(local_pair))}"
+    let origin = ""
+    if parse_remote_identity(remote) is .Some(pair) {
+        identity = pair.0
+        origin = pair.1
+    }
+    let base_name = if identity.starts_with("local:") {
+        std.path.file_name_in(.Posix, workspace_root) ?? "repository"
+    } else {
+        std.path.file_name_in(.Posix, identity) ?? "repository"
+    }
+    let folder = sanitize_group_folder(base_name)
+    .Ok(PreparedMember { id: id.clone(), workspace_root, identity, folder, origin })
+}
+
+priv fn checkout_group_member(parent: str, member: PreparedMember) -> bool needs { std.sys.Process } {
+    let target = std.path.join(parent, member.folder)
+    if group_git(parent, ["clone", "--no-local", "--no-checkout", "--", member.workspace_root.clone(), target.clone()], true).is_none() {
+        return false
+    }
+    if group_git(target, ["remote", "remove", "origin"], false).is_none() { return false }
+    if member.origin != "" && group_git(target, ["remote", "add", "origin", member.origin.clone()], false).is_none() {
+        return false
+    }
+    let .Some(sha_raw) = group_git(member.workspace_root, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], false) else {
+        return false
+    }
+    let sha = std.text.trim(sha_raw)
+    if sha == "" { return false }
+    group_git(target, ["checkout", "--detach", sha], false).is_some()
+}
+
+priv fn publish_group_directory(root: str, env: str, members: Vec<PreparedMember>) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if is_folder(root) { return .Ok(()) }
+    let .Ok(parent) = try std.path.parent(root) else { return .Err("The hosting environment is unavailable.") }
+    let dir_ok: Option<()> = try private_dir(parent)
+    if dir_ok.is_none() { return .Err("Could not prepare the repository group directory.") }
+    let .Ok(uuid) = try std.Uuid.v4() else { return .Err("Could not prepare the repository group directory.") }
+    let stage = std.path.join(parent, ".prepare-${uuid.text()}")
+    if (try std.sys.Fs.create_dir_mode(stage, 448u32)) is .Err {
+        return .Err("Could not prepare the repository group directory.")
+    }
+    let moved = false
+    defer { if !moved { let _ = try std.sys.Fs.remove_tree(stage) } }
+    let project_dir = std.path.join(stage, "project")
+    if (try std.sys.Fs.create_dir_mode(project_dir, 448u32)) is .Err {
+        return .Err("Could not prepare the repository group directory.")
+    }
+    let saved_members: Vec<GroupMember> = Vec.new()
+    for m in members {
+        if !checkout_group_member(project_dir, PreparedMember {
+            id: m.id.clone(), workspace_root: m.workspace_root.clone(),
+            identity: m.identity.clone(), folder: m.folder.clone(), origin: m.origin.clone()
+        }) {
+            return .Err("Could not prepare a clean checkout for ${m.folder}.")
+        }
+        saved_members.push(GroupMember {
+            id: m.id.clone(), workspace_root: m.workspace_root.clone(),
+            identity: m.identity.clone(), folder: m.folder.clone()
+        })
+    }
+    let manifest = GroupManifest { environment: env.clone(), members: saved_members }
+    if (try std.sys.Fs.write(std.path.join(stage, "members.json"), std.bytes.of_str(std.json.encode(manifest)))) is .Err {
+        return .Err("Could not record repository group members.")
+    }
+    if (try std.sys.Fs.rename(stage, root)) is .Ok {
+        moved = true
+        return .Ok(())
+    }
+    if is_folder(root) { return .Ok(()) }
+    .Err("Could not publish the repository group.")
+}
+
+priv fn verify_group_manifest(root: str, expected: Vec<PreparedMember>) -> bool needs { std.sys.Fs } {
+    let raw_opt: Option<str> = try std.sys.Fs.read_text(std.path.join(root, "members.json"))
+    let .Some(raw) = raw_opt else { return false }
+    let .Ok(saved) = try std.json.decode<GroupManifest>(raw) else { return false }
+    if saved.members.len() != expected.len() { return false }
+    for i in 0..expected.len() {
+        if saved.members[i].id != expected[i].id || saved.members[i].workspace_root != expected[i].workspace_root {
+            return false
+        }
+    }
+    true
+}
+
+// Group 2..32 registered host Git repositories into a deterministic group workspace
+// without holding DB write locks across Git subprocesses.
+fn group_projects_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let rejection = transaction(db, false, |mut host: Tx| -> Option<http.Response> {
+        guard(host, req, endpoint, instance, now)?
+    })?
+    if rejection is .Some(response) { return response }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let input = doc.root()
+    let raw_title = field(input, "title")
+    let title = std.text.trim(raw_title)
+    if title == "" || units(title) > 160 {
+        return denied(400, "Choose a group name of up to 160 characters.")
+    }
+    let .Some(ids_node) = input.get("projectIds") else { return denied(400, "Select between 2 and 32 repositories.") }
+    if !ids_node.is_array() || ids_node.len() < 2 || ids_node.len() > 32 {
+        return denied(400, "Select between 2 and 32 repositories.")
+    }
+    let requested_ids: Vec<str> = Vec.new()
+    let it = ids_node.elems()
+    while it.next(ids_node) is .Some(item) {
+        let .Some(pid) = item.as_str() else { return denied(400, "Select between 2 and 32 repositories.") }
+        if pid == "" { return denied(400, "Choose registered repositories on this host.") }
+        requested_ids.push(pid)
+    }
+
+    // Step 1: Read host & execution registrations under a read-only check.
+    let env = ""
+    let base_dir = ""
+    let member_roots: Vec<(str, str)> = Vec.new()
+    let preflight = transaction(db, false, |mut host: Tx| -> Option<http.Response> {
+        env = connected_environment(host)?
+        let runtime = stored_json(host, "chat-t3-runtime")?
+        if env == "" || attr(runtime, "environmentId") != env {
+            return .Some(denied(400, "Tot project execution is not ready."))
+        }
+        let base = std.sys.Fs.resolve("tot-dev.execution") ?? ""
+        if base == "" || base != attr(runtime, "baseDir") {
+            return .Some(denied(400, "The hosting environment is unavailable."))
+        }
+        base_dir = base.clone()
+        let private_ws = std.path.normalize(attr(runtime, "workspace"))
+        let private_scratch = std.path.normalize("$base/scratch")
+        transaction(execution, false, |mut tx: Tx| -> Option<http.Response> {
+            if first(tx, "SELECT id FROM tot_environment", [], "")? != env {
+                return .Some(denied(400, "Tot project execution is not ready."))
+            }
+            for pid in requested_ids {
+                let root = scalar(tx, "SELECT workspace_root FROM projection_projects WHERE project_id=? AND deleted_at IS NULL", pid, "")?
+                if root == "" { return .Some(denied(400, "Choose registered repositories on this host.")) }
+                let norm = std.path.normalize(root)
+                if norm == private_ws || norm == private_scratch || is_repository_group_root(base, norm) {
+                    return .Some(denied(400, "Choose registered repositories on this host."))
+                }
+                member_roots.push((pid.clone(), root))
+            }
+            .None
+        })?
+    })?
+    if preflight is .Some(rejected) { return rejected }
+
+    // Step 2: Inspect repositories and publish the group workspace outside DB write locks.
+    let prepared: Vec<PreparedMember> = Vec.new()
+    for pair in member_roots {
+        match inspect_group_member(pair.0, pair.1, env) {
+            .Ok(m) => prepared.push(move m),
+            .Err(msg) => return denied(400, msg)
+        }
+    }
+    prepared.sort_by(|a: PreparedMember, b: PreparedMember| -> std.Ordering {
+        std.text.cmp(a.identity, b.identity)
+    })
+    let identities: Vec<str> = Vec.new()
+    for i in 0..prepared.len() {
+        if i > 0 && prepared[i].identity == prepared[i - 1].identity {
+            return denied(400, "Choose one checkout per repository.")
+        }
+        identities.push(prepared[i].identity.clone())
+    }
+    let used_folders = std.Set.new<str>()
+    for elem in mut prepared {
+        let folder = elem.folder.clone()
+        let suffix = digest(elem.identity)[0..8].clone()
+        while used_folders.contains(std.text.lower(folder)) {
+            folder.push("-$suffix")
+        }
+        let _ = used_folders.insert(std.text.lower(folder))
+        elem.folder = folder
+    }
+    let key = digest(std.json.encode(identities))
+    let group_root = std.path.join(std.path.join(base_dir, "repository-groups"), key)
+    let publish_members: Vec<PreparedMember> = Vec.new()
+    for m in prepared {
+        publish_members.push(PreparedMember {
+            id: m.id.clone(), workspace_root: m.workspace_root.clone(),
+            identity: m.identity.clone(), folder: m.folder.clone(), origin: m.origin.clone()
+        })
+    }
+    if publish_group_directory(group_root, env, publish_members) is .Err(msg) {
+        return denied(400, msg)
+    }
+    if !verify_group_manifest(group_root, prepared) {
+        return denied(409, "This group already uses another set of checkouts on this computer.")
+    }
+    let workspace_root = std.sys.Fs.resolve(std.path.join(group_root, "project")) ?? ""
+    if workspace_root == "" || !is_folder(workspace_root) {
+        return denied(400, "Choose a project folder.")
+    }
+
+    // Step 3: Register the group project atomically under write locks.
+    let current_now = std.sys.Clock.wall().ns / 1000000
+    transaction(db, true, |mut host: Tx| -> http.Response {
+        if guard(host, req, endpoint, instance, current_now)? is .Some(rejected) { return rejected }
+        if connected_environment(host)? != env {
+            return denied(409, "The hosting environment changed.")
+        }
+        transaction(execution, true, |mut tx: Tx| -> http.Response {
+            if first(tx, "SELECT id FROM tot_environment", [], "")? != env {
+                return denied(409, "The hosting environment changed.")
+            }
+            for pid in requested_ids {
+                if scalar(tx, "SELECT 1 FROM projection_projects WHERE project_id=? AND deleted_at IS NULL", pid, "")? != "1" {
+                    return denied(400, "Choose registered repositories on this host.")
+                }
+            }
+            let lookup = "$PROJECT_VIEW AND workspace_root=?"
+            let project = scalar(tx, lookup, workspace_root, "")?
+            if project == "" {
+                let tombstones = setting(host, "tot-project-tombstones", "[]")?
+                let base_id = "tot-group:$key"
+                let chosen = ""
+                for generation in 0..65 {
+                    let candidate = if generation == 0 { base_id.clone() } else { "$base_id:r$generation" }
+                    if scalar(tx, "SELECT project_id FROM projection_projects WHERE project_id=?", candidate, "")? != "" ||
+                       first(host, "SELECT 1 FROM json_each(?) WHERE value=? LIMIT 1", [tombstones.clone(), candidate.clone()], "")? == "1" {
+                        continue
+                    }
+                    chosen = candidate
+                    break
+                }
+                if chosen == "" {
+                    return denied(400, "Tot could not find a free project identifier for this folder.")
+                }
+                let cmd_id = "tot-project-create:${digest(chosen)}"
+                let raw_cmd = first(tx, r#"SELECT json_object('type','project.create','commandId',?,'projectId',?,'title',?,'workspaceRoot',?)"#,
+                    [cmd_id, chosen, title.clone(), workspace_root.clone()], "")?
+                let ts = first(tx, "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], "")?
+                let receipt = dispatch_project_tx(tx, std.json.decode<std.json.Value>(raw_cmd)?, std.Uuid.v4()?.text(), ts)?
+                if receipt.status != "accepted" {
+                    return denied(400, "Project registration conflicted with an existing project.")
+                }
+                project = scalar(tx, lookup, workspace_root, "")?
+            }
+            if project == "" { return denied(400, "Could not register the repository group.") }
+            refresh_projects(host, tx, env)?
+            http.Response.json(200, std.json.decode<std.json.Value>(project)?)
+        })?
+    })?
+}

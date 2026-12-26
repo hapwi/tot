@@ -1,0 +1,35 @@
+namespace tot
+
+test "host upgrade keeps external references and respects future reader requirements" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let reference = r#"{"environmentId":"external","threadId":"worker","runId":"run"}"#
+        run_sql(tx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)",[])?
+        run_sql(tx,"INSERT INTO settings VALUES('worker-wake:x',?1)",[reference.clone()])?
+        run_sql(tx,"CREATE TABLE knowledge(project_id TEXT PRIMARY KEY,text TEXT NOT NULL,updated_at TEXT NOT NULL)",[])?
+        run_sql(tx,"INSERT INTO knowledge VALUES('p','note','now')",[])?
+        initialize(db)?
+        assert first(tx,"SELECT value FROM worker_wakes WHERE key='worker-wake:x'",[],"")? == reference
+        assert first(tx,"SELECT details FROM knowledge WHERE text='note'",[],"")? == "{}"
+        assert first(tx,"SELECT schema_version FROM tot_host_schema WHERE min_reader_version=1",[],"")? == "1"
+        run_sql(tx,"ALTER TABLE tot_host_schema ADD COLUMN future TEXT",[])?
+        run_sql(tx,"UPDATE tot_host_schema SET schema_version=3,future='keep'",[])?
+        run_sql(tx,"DROP TABLE temp.invitations",[])?
+        initialize(db)?
+        assert first(tx,"SELECT future FROM tot_host_schema WHERE schema_version=3",[],"")? == "keep"
+        run_sql(tx,"UPDATE tot_host_schema SET min_reader_version=2",[])?
+        run_sql(tx,"INSERT INTO settings VALUES('worker-wake:y',?1)",[reference.clone()])?
+        let result = try {
+            initialize(db)?
+            0
+        } catch {
+            DbError { code } => code,
+            std.Malformed { .. } => -1,
+        }
+        assert result == 26
+        assert first(tx,"SELECT value FROM settings WHERE key='worker-wake:y'",[],"")? == reference
+    }
+}

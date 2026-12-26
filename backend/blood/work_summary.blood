@@ -1,0 +1,207 @@
+namespace tot
+
+// Group persisted assignments once per owner. Ordinary conversation and
+// provider-control rows are not tasks. Unbound plan items are handled separately.
+fn flight_tasks(host: Tx, pending: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = statement(host,r#"WITH grouped AS (
+        SELECT w.id,w.project_id,w.request,w.created_at,w.updated_at,w.rowid pos,
+          coalesce(g.value->>'$',o.value->>'ownerRequestId',a.value->>'$',w.id) owner
+        FROM work w LEFT JOIN settings k ON k.key='work-kind:'||w.id
+        LEFT JOIN settings g ON g.key='work-goal:'||w.id
+        LEFT JOIN settings o ON o.key='request-owner:'||w.id
+        LEFT JOIN settings a ON a.key='request-association:'||w.id
+        WHERE coalesce(k.value->>'$','') NOT IN ('provider-control','request-control'))
+        SELECT owner,json_group_array(json_object('id',id,'project_id',project_id,'request',request,
+            'created_at',created_at,'updated_at',updated_at) ORDER BY created_at,pos)
+        FROM grouped GROUP BY owner HAVING max(EXISTS(SELECT 1 FROM settings WHERE key IN (
+          'workers:'||id,'chat-retained-request:'||id,'task-identity:'||owner,
+          'request-progress:'||owner,'goal:'||owner)))"#,[])?
+    defer { let _ = SQLite.finish(rows) }
+    let results: Vec<std.json.Value> = Vec.new()
+    while next_row(rows)? {
+        let task = flight_task(host,column(rows,0)?,column(rows,1)?,pending)?
+        if task != "" { results.push(std.json.decode<std.json.Value>(task)?) }
+    }
+    std.json.encode(results)
+}
+
+// A result belongs to the precise list of worker runs assessed. A replacement
+// run on the same thread invalidates the old assessment.
+priv fn flight_assessments(host: Tx, rows: str, workers: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let data = statement(host,r#"SELECT coalesce(o.value,q.value),(
+            SELECT json_group_array(json_array(value->>'environmentId',value->>'threadId',value->>'runId'))
+            FROM json_each(s.value))
+        FROM json_each(?1) w JOIN settings s ON s.key='workers:'||(w.value->>'id')
+        LEFT JOIN settings o ON o.key='provider-outcome:'||(w.value->>'id')
+        LEFT JOIN json_each(?3) q ON q.value->>'workId'=w.value->>'id' AND q.value->>'completion'='assessed_outcome'
+        WHERE coalesce(o.value,q.value) IS NOT NULL AND EXISTS(
+            SELECT 1 FROM json_each(s.value) a JOIN json_each(?2) b
+              ON a.value->>'environmentId' IS b.value->>'environmentId' AND a.value->>'threadId'=b.value->>'threadId'
+             AND a.value->>'runId' IS b.value->>'runId')
+        ORDER BY coalesce(o.value->>'assessedAt',q.value->>'completedAt',q.value->>'updatedAt','') DESC"#,
+        [rows.clone(),workers.clone(),setting(host,"queue","[]")?])?
+    defer { let _ = SQLite.finish(data) }
+    let accepted: Vec<std.json.Value> = Vec.new()
+    while next_row(data)? {
+        let outcome = std.json.decode<std.json.Value>(column(data,0)?)?
+        let basis = attr(outcome,"workersBasis")
+        if basis == "" || basis == digest(column(data,1)?) { accepted.push(move outcome) }
+    }
+    std.json.encode(accepted)
+}
+
+priv fn flight_report_reason(text: str) -> str {
+    let result = ""
+    let lines = text.split("\n")
+    for i in 1..lines.len() {
+        let line = lines[i].trim()
+        if line == "" && result != "" { break }
+        if line == "" || line.starts_with(">") || line.starts_with("- ") || line.starts_with("[") { continue }
+        if result != "" { result.push(" ") }
+        result.push(line)
+    }
+    result
+}
+
+priv fn flight_task(host: Tx, id: str, rows: str, pending: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let workers = scalar(host,r#"WITH all_workers AS (
+        SELECT a.value worker,row_number() OVER (ORDER BY w.key,a.key) n
+        FROM json_each(?) w JOIN settings s ON s.key='workers:'||(w.value->>'id') JOIN json_each(s.value) a)
+        SELECT json_group_array(json(worker) ORDER BY first_seen) FROM (
+          SELECT worker,min(n) OVER bucket first_seen,row_number() OVER (
+            PARTITION BY worker->>'environmentId',worker->>'threadId' ORDER BY n DESC) pos
+          FROM all_workers WINDOW bucket AS (PARTITION BY worker->>'environmentId',worker->>'threadId')
+        ) WHERE pos=1"#,rows,"[]")?
+    let goal = setting(host,"request-progress:$id",setting(host,"goal:$id","null")?)?
+    let identity = setting(host,"task-identity:$id","null")?
+    let retained = scalar(host,r#"SELECT json_group_array(json(s.value)) FROM json_each(?) w
+        JOIN settings s ON s.key='chat-retained-request:'||(w.value->>'id')
+        JOIN settings c ON c.key='chat-session:'||(s.value->>'sessionId')
+        WHERE s.value->>'retained'=1 AND s.value->>'retention'='explicit'
+          AND c.value->>'epoch'=s.value->>'epoch' AND c.value->>'threadId'=s.value->>'threadId'"#,rows,"[]")?
+    if workers == "[]" && retained == "[]" && identity == "null" &&
+       scalar(host,"SELECT 1 WHERE ?->>'version'>0",goal,"")? == "" { return "" }
+    let assessments = flight_assessments(host,rows,workers)?
+    let review = setting(host,"task-review:$id","null")?
+    if scalar(host,"SELECT coalesce(?->>'workersBasis','')",review,"")? != digest(workers) {
+        review = scalar(host,"SELECT coalesce(?->'$[0].review','null')",assessments,"null")?
+    } else if scalar(host,"SELECT coalesce(?->>'status','')",review,"")? != "required" { review = "null" }
+    let report = scalar(host,r#"SELECT s.value FROM json_each(?) w JOIN settings s
+        ON s.key GLOB 'worker-report:*' AND s.value->>'$.event.workId'=w.value->>'id'
+        WHERE s.value->>'status' IS NOT NULL AND s.value->>'phase' IS NOT 'dismissed'
+        ORDER BY coalesce(s.value->>'deliveredAt',s.value->>'preparedAt','') DESC LIMIT 1"#,rows,"null")?
+    let summary = flight_report_reason(scalar(host,"SELECT coalesce(?->>'text','')",report,"")?)
+    let active = scalar(host,"SELECT 1 FROM json_each(?) WHERE value->>'status' IN ('preparing','queued','starting','running','waiting') LIMIT 1",workers,"")? == "1"
+    let direct_act = task_activity(host,id)? != ""
+    let change_act = task_change_activity(host,id)? != ""
+    let resume = setting(host,"task-resume-authorization:$id",setting(host,"task-budget-wait:$id","null")?)?
+    let evidence = first(host,r#"WITH
+        members AS (SELECT value row,value->>'id' work FROM json_each(?2)),
+        threads AS (SELECT value t,value->>'status' status FROM json_each(?3)),
+        plan AS (SELECT a.value item FROM settings s,json_each(s.value,'$.items') a
+            WHERE s.key='ordered-work' AND a.value->>'workId' IN (SELECT work FROM members)),
+        wakes AS (SELECT value wake FROM settings WHERE key GLOB 'task-wake:*'
+            AND value->>'workId' IN (SELECT work FROM members) AND value->>'phase' NOT IN ('accepted','obsolete')
+            ORDER BY value->>'at'),
+        prs AS (SELECT a.value->>'state' status FROM settings s,json_each(s.value) a WHERE s.key='pull-request-cards'
+            AND CASE WHEN json_array_length(a.value,'$.associations')>0 THEN EXISTS(
+                SELECT 1 FROM json_each(a.value,'$.associations') l WHERE l.value->>'workId' IN (SELECT work FROM members))
+              ELSE a.value->>'workId' IN (SELECT work FROM members) OR EXISTS(
+                SELECT 1 FROM threads WHERE t->>'threadId'=a.value->>'linkedThreadId'
+                  AND (a.value->>'linkedEnvironmentId' IS NULL OR t->>'environmentId'=a.value->>'linkedEnvironmentId')) END)
+        SELECT json_object(
+          'owner',json((SELECT row FROM members ORDER BY work=?1 DESC LIMIT 1)),
+          'workIds',json((SELECT json_group_array(work) FROM members)),
+          'updatedAt',(SELECT max(row->>'updated_at') FROM members),
+          'projectId',nullif(coalesce(?3->>'$[0].projectId',(SELECT row->>'project_id' FROM members ORDER BY work=?1 DESC LIMIT 1)),?10),
+          'threads',json((SELECT json_group_array(json_object('threadId',t->>'threadId','projectId',t->>'projectId',
+            'environmentId',t->>'environmentId','status',status)) FROM threads)),
+          'question',EXISTS(SELECT 1 FROM json_each(?4) q JOIN threads ON q.value->>'threadId'=t->>'threadId'
+            WHERE coalesce(q.value->>'status','pending')='pending'),
+          'stopped',EXISTS(SELECT 1 FROM members JOIN settings s ON s.key='stop:'||work
+            WHERE s.value NOT IN ('false','null','0','""')) OR EXISTS(SELECT 1 FROM plan WHERE item->>'gate'='stopped'),
+          'hold',json((SELECT item FROM plan WHERE item->>'gate'='deferred' LIMIT 1)),
+          'running',EXISTS(SELECT 1 FROM threads WHERE status IN ('starting','running','waiting')),
+          'cancelled',EXISTS(SELECT 1 FROM threads) AND NOT EXISTS(SELECT 1 FROM threads WHERE status NOT IN ('cancelled','interrupted')),
+          'budget',json(coalesce((SELECT wake FROM wakes WHERE wake->>'kind'='usage-reset' AND wake->>'phase' IN ('waiting','queued') LIMIT 1),
+            (SELECT ?5 FROM threads WHERE status='failed' AND t->>'runId'=?5->>'runId' AND t->>'threadId'=?5->>'threadId'))),
+          'wake',coalesce((SELECT coalesce(nullif(s.value->>'error',''),'Result delivery needs reconciliation.')
+            FROM worker_wakes s JOIN threads ON s.environment_id=t->>'environmentId' AND s.value->>'threadId'=t->>'threadId'
+            AND s.run_id=t->>'runId' WHERE s.work_id IN (SELECT work FROM members) AND phase IN ('retry-blocked','uncertain') LIMIT 1),
+            (SELECT wake->>'blockedReason' FROM wakes WHERE wake->>'blockedReason' IS NOT NULL LIMIT 1)),
+          'part',json((SELECT value FROM json_each(?6,'$.parts') WHERE value->>'state'='blocked' LIMIT 1)),
+          'remaining',EXISTS(SELECT 1 FROM json_each(?6,'$.parts') WHERE value->>'state'!='done'),
+          'outcome',?7->>'$[0].status','evidence',(SELECT value->>'evidence' FROM json_each(?7) WHERE value->>'status'='blocked' LIMIT 1),
+          'retained',json((SELECT value FROM json_each(?8) WHERE value->>'status'='blocked' LIMIT 1)),
+          'answered',NOT EXISTS(SELECT 1 FROM threads WHERE status!='completed') AND
+            (?9->>'$.acknowledgement.kind'='answered-result' OR (?9->>'$.fact.phase'='visible' AND ?9->>'$.event.update.kind'='completed')),
+          'merged',EXISTS(SELECT 1 FROM prs WHERE status='merged') AND NOT EXISTS(SELECT 1 FROM prs WHERE status='open'),
+          'override',json((SELECT value FROM settings s WHERE key='task-status:'||?1 AND value->>'state' IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM members WHERE row->>'request'!='' AND row->>'created_at'>s.value->>'recordedAt')))
+        )"#,[id.clone(),rows.clone(),workers,pending.clone(),resume,goal.clone(),assessments,retained,report.clone(),WORKSPACE],"")?
+    flight_state(host,id,evidence,active,direct_act,change_act,goal,identity,review,report,summary)?
+}
+
+priv fn flight_state(host: Tx, id: str, evidence: str, active: bool, direct_act: bool, change_act: bool,
+    goal: str, identity: str, review: str, report: str, summary: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"WITH facts AS (
+        SELECT ?2->'owner' owner,?2->'part' part,?2->'hold' hold,?2->'budget' budget,?2->'override' change,
+          coalesce(?2->>'$.part.reason',?2->>'$.part.blocker',?2->>'evidence') blocker,
+          (SELECT value->>'title' FROM settings WHERE key='task-title:'||?1) renamed,
+          (SELECT value->>'title' FROM settings WHERE key='task-name:'||?1 AND value->>'request'=?2->>'$.owner.request') named,
+          (SELECT p.value->>'title' FROM settings s,json_each(s.value,'$.projects') p
+            WHERE s.key='discovery' AND p.value->>'id'=?2->>'projectId') project
+    ), observed AS (
+        SELECT *,CASE WHEN ?2->>'question' THEN 'needs-input'
+            WHEN ?2->>'stopped' OR ?2->>'hold' IS NOT NULL THEN CASE WHEN ?10='true' AND ?2->>'hold' IS NOT NULL AND NOT (?2->>'stopped') THEN 'working' ELSE 'held' END
+            WHEN ?3='true' THEN CASE WHEN ?2->>'running' THEN 'working' ELSE 'queued' END
+            WHEN ?9='true' THEN 'working'
+            WHEN ?2->>'budget' IS NOT NULL THEN 'budget-wait'
+            WHEN ?2->>'merged' THEN 'done'
+            WHEN ?6!='null' THEN 'ready-to-test'
+            WHEN ?2->>'outcome' IN ('blocked','failed') THEN ?2->>'outcome'
+            WHEN ?2->>'cancelled' AND ?2->>'outcome' IS NOT 'completed' THEN 'held'
+            WHEN ?2->>'retained' IS NOT NULL THEN 'blocked'
+            WHEN ?2->>'outcome' IS NULL AND ?7->>'status'='blocked' THEN 'blocked'
+            WHEN ?2->>'outcome' IS NULL AND json_array_length(?2,'$.threads')>0 AND coalesce(?2->>'answered',0)=0 THEN 'checking'
+            WHEN ?2->>'remaining' THEN 'partial'
+            ELSE 'done' END original,
+          coalesce(?5->>'title',CASE WHEN ?4->>'version'>0 THEN ?4->>'title' END,
+            named,trim(substr(owner->>'request',1,min(60,instr((owner->>'request')||char(10),char(10))-1)))) title
+        FROM facts
+    ), final AS (
+        SELECT *,coalesce(change->>'state',CASE WHEN ?2->>'wake' IS NOT NULL AND original NOT IN ('done','held','needs-input')
+            AND ?3='false' THEN 'blocked' ELSE original END) state,
+            (?3='true' OR ?9='true' OR ?10='true') AND original!='held' working,
+            CASE WHEN project!='' AND lower(substr(title,1,length(project)))=lower(project)
+                AND substr(ltrim(substr(title,length(project)+1)),1,1) IN (':','·','-')
+              THEN ltrim(substr(title,length(project)+1),' :·-') ELSE title END clean
+        FROM observed
+    ) SELECT json_object('id',?1,'title',coalesce(renamed,clean),'projectId',?2->>'projectId',
+        'workIds',json(?2->'workIds'),'threads',json(?2->'threads'),'updatedAt',coalesce(change->>'recordedAt',?2->>'updatedAt'),
+        'state',state,'label',CASE state
+          WHEN 'held' THEN CASE WHEN change->>'state' IS NULL AND (?2->>'stopped' OR ?2->>'hold' IS NULL) THEN 'Stopped' ELSE 'On hold' END
+          WHEN 'working' THEN CASE WHEN ?10='true' AND change->>'state' IS NULL THEN 'Applying change' ELSE 'Working' END
+          WHEN 'queued' THEN 'Starting' WHEN 'needs-input' THEN 'Needs your input'
+          WHEN 'checking' THEN 'Checking result' WHEN 'partial' THEN 'Partly done'
+          WHEN 'blocked' THEN CASE WHEN ?2->>'wake' IS NOT NULL AND change->>'state' IS NULL
+              THEN 'Result saved; delivery needs attention' ELSE 'Blocked' END
+          WHEN 'failed' THEN 'Failed' WHEN 'budget-wait' THEN 'Waiting for budget reset'
+          WHEN 'ready-to-test' THEN CASE WHEN change->>'state' IS NULL THEN 'Ready to test' ELSE 'In review' END END,
+        'isWorking',json(CASE WHEN working THEN 'true' ELSE 'false' END),
+        'blocked',json(CASE WHEN state IN ('blocked','budget-wait') OR
+            (change->>'state' IS NULL AND (blocker IS NOT NULL OR ?2->>'wake' IS NOT NULL)) THEN 'true' ELSE 'false' END),
+        'statusOverride',json(change),'review',json(CASE WHEN change->>'state' IS NULL THEN ?6 END),
+        'reason',CASE WHEN change->>'state' IS NOT NULL THEN change->>'reason'
+            WHEN ?2->>'wake' IS NOT NULL THEN ?2->>'wake'
+            WHEN state='budget-wait' THEN coalesce(budget->>'reason','Provider budget reached. Waiting for its verified reset.')
+            WHEN working THEN blocker WHEN state='held' THEN hold->>'title'
+            WHEN state='ready-to-test' THEN ?6->>'needs'
+            WHEN state IN ('blocked','failed') THEN coalesce(?2->>'$.retained.reason',nullif(?8,''),blocker,'No blocker details were recorded.')
+            ELSE blocker END,
+        'next',CASE WHEN change->>'state' IS NOT NULL THEN NULL
+            WHEN state='held' AND ?2->>'hold' IS NOT NULL THEN 'Waiting for you to resume it'
+            ELSE coalesce(?6->>'needs',part->>'next',?4->>'$.next[0]') END)
+        FROM final WHERE state NOT IN ('done','shipped')"#,
+        [id.clone(),evidence.clone(),"$active",goal.clone(),identity.clone(),review.clone(),report.clone(),summary.clone(),"$direct_act","$change_act"],"")?
+}

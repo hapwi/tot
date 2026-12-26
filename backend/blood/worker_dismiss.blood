@@ -1,0 +1,124 @@
+namespace tot
+
+// Both write transactions are held while checking the complete run set.
+// A retry after the execution commit can finish the host receipts from
+// the tombstone without changing the original deletion time or command.
+fn dismiss_worker(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let thread = field(doc.root(),"threadId").trim()
+    if !valid_id(thread) || thread.contains("\0") { return denied(400,"Choose a worker thread to delete.") }
+    let raw = chat_owner(host,tx)?
+    if raw == "" { return denied(409,"The Tot host changed. Reopen the worker before deleting.") }
+    let session = std.json.decode<std.json.Value>(raw)?
+    let env = attr(session,"environmentId")
+    if doc.root().get("environmentId") is .Some(value) && !value.is_null() && value.as_str() != .Some(env.clone()) {
+        return denied(403,"Choose a worker on the current Tot host.")
+    }
+    if thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:") ||
+       thread.starts_with("tot-persona:") || thread.starts_with("tot-voice-call:") ||
+       scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
+        return denied(403,"Only project worker threads can be deleted here.")
+    }
+    // Main chat delegates into a different project. Its receipt, rather than
+    // a cross-project parent in the V2 thread lineage, identifies the owner.
+    let binding = first(tx,r#"SELECT d.binding FROM tot_delegations d
+        JOIN tot_worker_results w ON w.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=d.run_id
+        JOIN projection_projects p ON p.project_id=t.project_id AND p.deleted_at IS NULL
+        WHERE d.thread_id=?1 AND d.environment_id=?2 AND w.chat_thread=?3 AND w.epoch=?4
+          AND d.binding->>'threadId'=?1 AND d.binding->>'environmentId'=?2 AND d.binding->>'runId'=d.run_id
+          AND d.binding->>'projectId'=t.project_id AND d.binding->>'parentThreadId'=d.parent_thread
+          AND d.binding->>'parentRunId'=d.parent_run AND t.payload_json->>'id'=?1
+          AND t.payload_json->>'projectId'=t.project_id AND t.payload_json->>'deletedAt' IS t.deleted_at
+          AND ((d.parent_thread=?3 AND d.binding->>'dispatch'='worker_t3_thread_launch'
+            AND t.payload_json->>'$.lineage.parentThreadId' IS NULL AND EXISTS(
+              SELECT 1 FROM tot_chat_inputs i WHERE i.thread_id=?3 AND i.run_id=d.parent_run AND i.message_id=d.binding->>'originId'))
+          OR (d.parent_thread!=?3 AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
+            AND t.payload_json->>'$.lineage.relationshipToParent'='subagent' AND EXISTS(
+              SELECT 1 FROM tot_project_chat b WHERE b.thread_id=d.parent_thread AND b.run_id=d.parent_run
+                AND b.project_id=t.project_id AND b.environment_id=?2 AND b.source_id=d.binding->>'originId')))"#,
+        [thread.clone(),env.clone(),attr(session,"threadId"),attr(session,"epoch")],"")?
+    if binding == "" || setting(host,"acting-for:$env:$thread:thread","")? != binding {
+        return denied(403,"Only project worker threads can be deleted here.")
+    }
+    let owner = std.json.decode<std.json.Value>(binding)?
+    let parent = attr(owner,"parentThreadId")
+    let project = attr(owner,"projectId")
+    if main_project_root(host,tx,project)? == "" ||
+       (parent != attr(session,"threadId") && !project_conversation(host,tx,env,project,parent)?) {
+        return denied(409,"The worker's project changed. Reopen the worker before deleting.")
+    }
+    let current = thread_record(tx,thread)?
+    let record = std.json.decode<std.json.Value>(current)?
+    let deleted = attr(record,"deletedAt")
+    let now = deleted.clone()
+    if deleted == "" {
+        let block = worker_delete_block(tx,thread)?
+        if block != "" { return denied(409,block.replace("This worker","“${attr(record,"title")}”")) }
+        now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+        let key = "tot-worker-dismiss-delete:${std.Uuid.v4()?.text()}"
+        let cmd = first(tx,"SELECT json_object('commandId',?,'threadId',?)",[key.clone(),thread.clone()],"")?
+        let data = first(tx,"SELECT json_set(?1,'$.deletedAt',?2,'$.titleRegeneration',NULL,'$.updatedAt',?2)",
+            [current.clone(),now.clone()],"")?
+        let command = std.json.decode<std.json.Value>(cmd)?
+        let inst = attr(record,"providerInstanceId")
+        let sequence = emit_thread(tx,command,"thread.deleted",data,inst.clone(),"",now)?
+        // The local adapter runs a separate process per turn. Only retire
+        // this thread's binding, never the shared Codex session itself.
+        let detach = first(tx,r#"SELECT json_object('providerSessionId',provider_session_id,
+            'detachedAt',?2,'reason','Thread deleted.') FROM orchestration_v2_projection_provider_session_bindings
+            WHERE thread_id=?1 AND provider_session_id='provider-session:provider-instance:'||?3||':shared'"#,
+            [thread.clone(),now.clone(),inst.clone()],"")?
+        if detach != "" {
+            let drv = execution_thread_driver(tx,thread,inst)?
+            sequence = emit_thread(tx,command,"provider-session.detached",detach,inst,drv,now)?
+        }
+        let receipt = Receipt { command: key, kind: "thread", target: thread.clone(), command_type: "thread.delete",
+            accepted: now.clone(), sequence, status: "accepted", error: .None }
+        if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    }
+    let result = first(host,r#"SELECT json_object('ok',json('true'),'threadId',?1->>'id','projectId',?1->>'projectId',
+        'title',coalesce(nullif(?1->>'title',''),'Project work'),'worktreeCleaned',json('false'))"#,[current.clone()],"")?
+    if deleted == "" || !marked(host,"dismissed-worker:$env:$thread")? {
+        record_dismissal(host,env,thread,parent,current,now)?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}
+
+priv fn record_dismissal(host: Tx, env: str, thread: str, parent: str, record: str, now: str)
+    needs { SQLite } fails { DbError } {
+    let cleanup = scalar(host,r#"SELECT json_object('threadId',?1->>'id','projectId',?1->>'projectId',
+        'path',?1->>'worktreePath','branch',?1->>'branch') WHERE length(?1->>'worktreePath')>0 AND length(?1->>'branch')>0"#,record,"")?
+    if cleanup != "" { save_setting(host,"managed-worker-delete:$env:$thread",cleanup)? }
+    save_setting(host,"closed-worker:$env:$thread",scalar(host,"SELECT json_object('dismissedByUser',json('true'),'dismissedAt',?)",now,"")?)?
+    let tombstone = first(host,r#"SELECT json_object('threadId',?1->>'id','projectId',?1->>'projectId',
+        'parentThreadId',?2,'title',coalesce(nullif(?1->>'title',''),'Project work'),'dismissedAt',?3,
+        'worktreePath',?1->>'worktreePath','branch',?1->>'branch',
+        'note','User deleted this worker thread because it is no longer needed. Forget it, do not resume it, and do not follow up on it.')"#,
+        [record.clone(),parent.clone(),now.clone()],"")?
+    save_setting(host,"dismissed-worker:$env:$thread",tombstone)?
+    run_sql(host,"DELETE FROM settings WHERE key=?",["worker-dismiss-attempt:$env:$thread"])?
+    run_sql(host,r#"DELETE FROM worker_wakes WHERE (environment_id IS NULL OR environment_id=?1)
+        AND key IN (SELECT 'worker-wake:report-'||substr(key,length('worker-report:')+1) FROM settings
+          WHERE key GLOB 'worker-report:*' AND value->>'$.event.threadId'=?2 AND value->>'$.event.environmentId'=?1)"#,
+        [env.clone(),thread.clone()])?
+    run_sql(host,r#"UPDATE settings SET value=json_set(value,'$.phase','dismissed')
+        WHERE key GLOB 'worker-report:*' AND value->>'$.event.threadId'=?2 AND value->>'$.event.environmentId'=?1
+          AND coalesce(value->>'phase','') NOT IN ('delivered','dismissed')"#,[env.clone(),thread.clone()])?
+    retire_paused_worker(host,env,thread)?
+    run_sql(host,r#"UPDATE settings SET value=(SELECT json_group_array(json(CASE WHEN j.value->>'environmentId'=?1
+        AND j.value->>'threadId'=?2 AND j.value->>'status' IN ('pending','unverified')
+        THEN json_set(j.value,'$.status','dismissed') ELSE j.value END) ORDER BY j.key) FROM json_each(settings.value) j)
+        WHERE key='pending-input-records' AND EXISTS(SELECT 1 FROM json_each(settings.value) j
+          WHERE j.value->>'environmentId'=?1 AND j.value->>'threadId'=?2 AND j.value->>'status' IN ('pending','unverified'))"#,
+        [env.clone(),thread.clone()])?
+}
+
+fn retire_paused_worker(host: Tx, env: str, thread: str) needs { SQLite } fails { DbError } {
+    run_sql(host,r#"UPDATE settings SET value=(SELECT json_group_array(json(j.value) ORDER BY j.key)
+        FROM json_each(settings.value) j WHERE j.value->>'environmentId' IS NOT ?1 OR j.value->>'threadId' IS NOT ?2)
+        WHERE key='paused-agents' AND EXISTS(SELECT 1 FROM json_each(settings.value) j
+          WHERE j.value->>'environmentId'=?1 AND j.value->>'threadId'=?2)"#,[env.clone(),thread.clone()])?
+}

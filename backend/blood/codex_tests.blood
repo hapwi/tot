@@ -1,0 +1,202 @@
+namespace tot
+
+// A real child process with a deterministic, offline Codex protocol transcript.
+priv fn protocol_child(scenario: str) -> std.sys.Command {
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd,"-I")
+    std.sys.arg(mut cmd,"-u")
+    std.sys.arg(mut cmd,"-c")
+    std.sys.arg(mut cmd,r#"
+import json, os, sys, time
+mode = sys.argv[1]
+def read(method):
+    frame = json.loads(sys.stdin.readline())
+    assert frame['method'] == method
+    return frame
+def send(value):
+    print(json.dumps(value,ensure_ascii=False))
+init = read('initialize')
+assert init['params']['capabilities']['experimentalApi']
+send({'id':init['id'],'result':{'userAgent':'test/0.171.0'}})
+read('initialized')
+request = read('thread/start' if mode == 'new' else 'thread/resume')
+params = request['params']
+assert params['cwd'] == '/dev' and params['model'] == 'example' and params['sandbox'] == 'read-only'
+if mode != 'new':
+    assert params['threadId'] == 'native/exact'
+native = 'native/other' if mode == 'wrong' else 'native/exact'
+send({'id':request['id'],'result':{'thread':{'id':native}}})
+if mode == 'wrong':
+    assert not sys.stdin.readline()
+    sys.exit()
+turn = read('turn/start')
+params = turn['params']
+assert params['threadId'] == native and params['approvalPolicy'] == 'untrusted'
+assert params['sandboxPolicy'] == {'type':'readOnly'} and params['approvalsReviewer'] == 'user'
+assert params['input'][0]['text'] == 'hello 🩸'
+send({'id':42,'method':'item/commandExecution/requestApproval','params':{}})
+rejected = json.loads(sys.stdin.readline())
+assert rejected['id'] == 42 and rejected['error']['code'] == -32601
+frame = json.dumps({'method':'item/agentMessage/delta','params':{'threadId':native,'turnId':'turn/1','itemId':'answer','delta':'🩸'}},ensure_ascii=False).encode()
+os.write(1,frame[:-4])
+time.sleep(0.01)
+os.write(1,frame[-4:]+b'\r\n'+json.dumps({'id':turn['id'],'result':{'turn':{'id':'turn/1'}}}).encode()+b'\n')
+send({'method':'turn/completed','params':{'threadId':'foreign','turn':{'id':'turn/1','status':'failed'}}})
+send({'method':'turn/completed','params':{'threadId':native,'turn':{'id':'other','status':'failed'}}})
+send({'method':'item/agentMessage/delta','params':{'threadId':native,'turnId':'turn/1','itemId':'answer','delta':' response'}})
+send({'method':'item/completed','params':{'threadId':native,'turnId':'turn/1',
+      'item':{'type':'agentMessage','id':'answer','phase':'final_answer','text':'🩸 response!'}}})
+send({'method':'turn/completed','params':{'threadId':native,'turn':{'id':'turn/1','status':'completed'}}})
+"#)
+    std.sys.arg(mut cmd,scenario)
+    cmd
+}
+
+test "Codex transport matches native identities and preserves interleaved notifications" {
+    provide { std.sys.Host, SQLite } {
+        for scenario in ["new","resume","wrong"] {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx = Tx { db }
+            let now = "2026-01-01T00:00:00.000Z"
+            let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+            let _ = dispatch_project(db,project,"project",now)?
+            let create = r#"{"type":"thread.create","commandId":"create","threadId":"t/1","projectId":"p",
+                "createdBy":"user","creationSource":"web","title":"Thread","branch":null,"worktreePath":null,
+                "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"local","model":"example"}}"#
+            if scenario != "new" {
+                create = scalar(tx,r#"SELECT json_set(?,'$.importedNativeThread',
+                    json_object('ref',json_object('driver','codex','nativeId','native/exact','strength','strong')))"#,create,"")?
+            }
+            let _ = dispatch_thread(db,std.json.decode<std.json.Value>(create)?,now)?
+            let start = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"send","threadId":"t/1",
+                "dispatchMode":{"type":"start_immediately"},"text":"hello 🩸","messageId":"m:1","attachments":[],
+                "createdBy":"user","creationSource":"web"}"#)?
+            let adapter = AdapterTarget { driver: "codex", instance: "local", shared_session: true }
+            let _ = start_turn(db,start,adapter,now)?
+            let .Some(job) = claim_effect(db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
+            let child = codex_spawn(protocol_child(scenario))?
+            defer std.sys.IoChild.abort(move child)
+            let wire = codex_wire()
+            let deadline = std.sys.Clock.now() + 5000000000
+            codex_initialize(mut child,mut wire,deadline)?
+            let plan = load_codex_start(tx,job)?
+            if scenario == "wrong" {
+                let error = try {
+                    let _ = codex_start(db,job,mut child,mut wire,deadline)?
+                    ""
+                } catch { CodexError { reason } => reason, other => fail other }
+                assert error == "native thread mismatch"
+                assert resolve_effect(tx,job,"cancelled",now,"test",0)?
+            } else {
+                let result = codex_start(db,job,mut child,mut wire,deadline)?
+                assert result.native_thread == "native/exact" && result.native_turn == "turn/1"
+                assert !resolve_effect(tx,job,"cancelled",now,"stale",0)?
+                replay_thread(db,"t/1")?
+                assert first(tx,r#"SELECT p.payload_json->>'$.nativeTurnRef.nativeId' FROM orchestration_v2_projection_provider_turns p
+                    JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id=p.run_attempt_id AND a.provider_turn_id=p.provider_turn_id
+                    JOIN orchestration_v2_projection_nodes n ON n.node_id=p.node_id AND n.provider_turn_id=p.provider_turn_id
+                    WHERE a.status='running' AND n.status='running' AND a.payload_json->>'nativeThreadId'='native/exact'"#,[],"")? == "turn/1"
+                assert wire.pending.len() == 1
+                assert attr(wire.pending[0].get("params") ?? std.json.Value.Null,"delta") == "🩸"
+                let usage = make_codex_turn_token_usage_state()
+                assert codex_stream(db,plan,result,mut child,mut wire,deadline,mut usage)? == "completed"
+                replay_thread(db,"t/1")?
+                assert first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
+                    JOIN orchestration_v2_projection_turn_items i USING(thread_id,node_id,run_id)
+                    JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+                    WHERE m.role='assistant' AND m.streaming=0 AND i.status='completed' AND i.ordinal=1000002
+                      AND i.payload_json->>'phase'='final_answer' AND r.status='waiting'"#,[],"")? == "🩸 response!"
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='checkpoint.capture' AND status='pending'",[],"")? == "1"
+                let later = "2099-01-01T00:00:00.000Z"
+                let .Some(lease) = claim_next(db,"lost","checkpoint.capture",later,1000,false,true)? else { assert false; return }
+                recover_local_starts(db)?
+                let .Some(retry) = claim_next(db,"new","checkpoint.capture",later,1000,false,true)? else { assert false; return }
+                assert retry.id == lease.id && retry.attempt == lease.attempt + 1
+                assert !resolve_effect(tx,lease,"succeeded",later,"",0)?
+                capture_checkpoint(db,retry)?
+                assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_checkpoints WHERE status='missing'",[],"")? == "2"
+                assert claim_next(db,"new","checkpoint.capture",later,1000,false,true)?.is_none()
+            }
+            let stale: Option<CodexStart> = try load_codex_start(tx,job)
+            assert stale.is_none()
+        }
+    }
+}
+
+test "local start recovery preserves unclaimed starts and blocks claimed, gated or external entries" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        let now = "2026-01-01T00:00:00.000Z"
+        let later = "2026-01-01T00:00:05.000Z"
+        let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+        let _ = dispatch_project(db,project,"project",now)?
+        let adapter = AdapterTarget { driver: "codex", instance: "local", shared_session: true }
+        for name in ["unclaimed","claimed","tampered","interrupted","bad-scope","settled"] {
+            let create = scalar(tx,r#"SELECT json_object('type','thread.create','commandId','create-'||?1,'threadId',?1,
+                'projectId','p','createdBy','user','creationSource','web','title',?1,'branch',NULL,'worktreePath',NULL,
+                'runtimeMode','approval-required','interactionMode','default',
+                'modelSelection',json_object('instanceId','local','model','example'))"#,name,"")?
+            let _ = dispatch_thread(db,std.json.decode<std.json.Value>(create)?,now)?
+            let start = scalar(tx,r#"SELECT json_object('type','message.dispatch','commandId','send-'||?1,'threadId',?1,
+                'dispatchMode',json_object('type','start_immediately'),'text',?1,'messageId','m-'||?1,'attachments',json_array(),
+                'createdBy','user','creationSource','web')"#,name,"")?
+            let _ = start_turn(db,std.json.decode<std.json.Value>(start)?,adapter,now)?
+        }
+        // Claim one start and leave it running before delivery; claim and reset a second to test uncertain state.
+        let claimed_id = scalar(tx,"SELECT effect_id FROM tot_codex_starts WHERE thread_id=?","claimed","")?
+        let tampered_id = scalar(tx,"SELECT effect_id FROM tot_codex_starts WHERE thread_id=?","tampered","")?
+        assert claim_effect_tx(tx,"old","provider-turn.start",now,5000,false,true,scalar(tx,"SELECT json_array(?)",claimed_id,"")?)?.is_some()
+        assert claim_effect_tx(tx,"old","provider-turn.start",now,5000,false,true,scalar(tx,"SELECT json_array(?)",tampered_id,"")?)?.is_some()
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='pending',lease_owner=NULL,lease_expires_at=NULL WHERE effect_id=?",[tampered_id.clone()])?
+        // Even before recovery, provider-turn.start can never be claimed a second time.
+        assert claim_effect_tx(tx,"retry","provider-turn.start",later,5000,false,true,scalar(tx,"SELECT json_array(?)",tampered_id,"")?)?.is_none()
+        // Invalidate interruption, scope and settled gates on the other unclaimed starts.
+        let interrupted_run = scalar(tx,"SELECT run_id FROM tot_codex_starts WHERE thread_id=?","interrupted","")?
+        assert write_receipt(tx,Receipt { command: "command:tot-stop:$interrupted_run", kind: "thread", target: "interrupted",
+            command_type: "run.interrupt", accepted: now.clone(), sequence: 99, status: "accepted", error: .None },false)?
+        run_sql(tx,"UPDATE orchestration_v2_projection_checkpoint_scopes SET payload_json=json_set(payload_json,'$.cwd','/other') WHERE thread_id='bad-scope'",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledOverride','settled') WHERE thread_id='settled'",[])?
+        // Seed an external thread, run and outbox effect that must never be altered by local recovery.
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+            runtime_mode,interaction_mode,created_at,updated_at,payload_json,provider_instance_id)
+            VALUES('ext-thread','p','External','codex','approval-required','default',?1,?1,
+                json_object('id','ext-thread','historyOrigin','external'),'remote')"#,[now.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,
+            provider_instance_id,status,requested_at,payload_json)
+            VALUES('ext-run','ext-thread',1,'codex','remote','running',?1,json_object('id','ext-run','status','running'))"#,
+            [now.clone()])?
+        enqueue_effect(tx,"ext-start","ext-cmd","ext-thread",r#"{"type":"provider-turn.start","runId":"ext-run"}"#,now,now)?
+        recover_local_starts(db)?
+        assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "1"
+        assert first(tx,"SELECT thread_id FROM tot_codex_starts",[],"")? == "unclaimed"
+        assert scalar(tx,"SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE thread_id=?","unclaimed","")? == "pending:0"
+        assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?","unclaimed","")? == "starting"
+        for failed in ["claimed","tampered","interrupted","bad-scope","settled"] {
+            assert scalar(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=?",failed,"")? == "cancelled"
+            assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?",failed,"")? == "failed"
+        }
+        assert scalar(tx,"SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE effect_id=?","ext-start","")? == "pending:0"
+        assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?","ext-run","")? == "running"
+        // recover_effects also preserves the provably never-claimed local start.
+        recover_effects(db,later)?
+        assert scalar(tx,"SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE thread_id=?","unclaimed","")? == "pending:0"
+        assert scalar(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id=?","ext-start","")? == "cancelled"
+        let .Some(job) = claim_next(db,"restarted","provider-turn.start",later,5000,false,true)? else { assert false; return }
+        assert job.thread == "unclaimed" && job.attempt == 1
+        assert load_codex_start(tx,job)?.thread == "unclaimed"
+        assert claim_next(db,"restarted","provider-turn.start",later,5000,false,true)?.is_none()
+        // Once claimed, a subsequent restart must fail and never resend it.
+        recover_local_starts(db)?
+        assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
+        assert scalar(tx,"SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=?","unclaimed","")? == "cancelled"
+        assert scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?","unclaimed","")? == "failed"
+        assert claim_next(db,"third","provider-turn.start",later,5000,false,true)?.is_none()
+    }
+}

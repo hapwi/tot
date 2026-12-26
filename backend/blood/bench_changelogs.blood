@@ -1,0 +1,53 @@
+namespace tot
+
+priv struct BenchDirectory { path: str, depth: u64 }
+
+fn bench_changelogs(host: Tx, workspace: str, preferred: str, include: bool) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let pattern = r#"^(change[-_ ]?logs?|history|release[-_ ]?notes)([._-][a-z0-9._-]+)?\.(md|markdown|mdown)$"#
+    let .Ok(conventional) = try regex.Matcher.compile(pattern,.{}) else { fail DbError { code: 20 } }
+    let root = scalar(host,"SELECT ?->>'root'",workspace,"")?
+    let queue: Vec<BenchDirectory> = [BenchDirectory { path: "", depth: 0 }]
+    let files: Vec<str> = Vec.new()
+    let visited = 0u64
+    let examined = 0u64
+    let truncated = false
+    while visited<queue.len() && visited<80 && examined<4000 && files.len()<40 {
+        let current = queue[visited].clone()
+        visited+=1
+        let .Some(entries) = bench_list(root,current.path) else {
+            if current.depth==0 { return denied(404,"This checkout is unavailable.") }
+            continue
+        }
+        for entry in entries {
+            examined+=1
+            if examined>4000 { truncated=true; break }
+            let name = entry.name
+            if name.starts_with(".") || name=="vendor" || name=="out" || name=="coverage" ||
+               name=="target" || name=="tmp" || name=="temp" { continue }
+            let path = if current.path=="" { name.clone() } else { "${current.path}/$name" }
+            if entry.kind==.File && regex.is_match(conventional,std.text.lower(name)) {
+                files.push(path)
+                if files.len()>=40 { truncated=true; break }
+            } else if entry.kind==.Dir && current.depth<3 {
+                queue.push(BenchDirectory { path, depth: current.depth+1 })
+            }
+        }
+        if current.depth==0 && !files.is_empty() { break }
+    }
+    if visited<queue.len() && (visited>1 || files.is_empty()) { truncated=true }
+    let discovered = first(host,r#"SELECT json_object('projectId',?1->>'projectId','workspace',json(?1),
+        'truncated',json(?2),'files',json_group_array(value)) FROM (
+        SELECT value FROM json_each(?3) ORDER BY value='CHANGELOG.md' DESC,
+        length(value)-length(replace(value,'/','')),value COLLATE NOCASE,value)"#,
+        [workspace.clone(),std.json.encode(truncated),std.json.encode(files)],"")?
+    if include && !files.is_empty() {
+        let path = first(host,r#"SELECT coalesce((SELECT value FROM json_each(?1,'$.files')
+            WHERE value=?2),?1->>'$.files[0]')"#,[discovered.clone(),preferred.clone()],"")?
+        let file = bench_file(host,workspace,path)?
+        if file.status==200 && file.body is .Text(body) {
+            discovered = first(host,"SELECT json_set(?,'$.file',json(?))",[discovered,body],"")?
+        }
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(discovered)?)
+}

@@ -1,0 +1,387 @@
+namespace tot
+
+// Only project leads receive this capability. A child never selects its own
+// project, checkout, access mode, parent or provider session.
+fn delegate_schema() -> str {
+    r#"[{"type":"function","name":"delegate_task",
+        "description":"Queue an independent worker in this project. Use only for work the user requested. Return its thread ID without waiting. Reuse clientRequestId for retries.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["task","title","clientRequestId"],
+          "properties":{"task":{"type":"string"},"title":{"type":"string"},"clientRequestId":{"type":"string"},
+            "isolation":{"type":"string","enum":["shared","worktree"],"description":"Use worktree for an isolated checkout of the committed project revision."},
+            "readOnly":{"type":"boolean","description":"Defaults to true. Request false only for user-authorized edits with worktree isolation. Requires an explicit edit grant."},
+            "target":{"type":"object","additionalProperties":false,"required":["model"],
+              "properties":{"model":{"type":"string"},"providerInstanceId":{"type":"string"},
+                "options":{"type":"object","additionalProperties":false,"properties":{"reasoningEffort":{"type":"string"},"effort":{"type":"string"},"contextWindow":{"type":"string"},"fastMode":{"type":"boolean"},"thinking":{"type":"boolean"},"variant":{"type":"string"},"agent":{"type":"string"}}}}}}}}]"#
+}
+
+fn project_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_array(json_set(?1->0,'$.inputSchema.properties.outcome',json(?2),
+        '$.inputSchema.required[#]','outcome'),json(?3),json(?4),json(?5),json(?6),json(?7))"#,
+        [delegate_schema(),OUTCOME_SCHEMA,REVIEW_TOOL,REVIEW_TERMINAL_TOOL,REVIEW_FILES_TOOL,ORGANIZE_TOOL,APPLY_WORKER_TOOL],"")?
+}
+
+// Main chat selects only a registered project. The host supplies the root,
+// original user input and access mode, including on a retry after Git work.
+fn main_tools(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_array(
+        json_object('name','tot_projects','description','List registered local projects and IDs for project work.',
+          'inputSchema',json('{"type":"object","properties":{},"additionalProperties":false}')),
+        json_set(?1->0,'$.name','worker_t3_thread_launch',
+          '$.description','Start one independent project thread for a user-requested task. Use a projectId from tot_projects. Reuse clientRequestId for retries. Results arrive later.',
+          '$.inputSchema.properties.projectId',json('{"type":"string"}'),
+          '$.inputSchema.required[#]','projectId'),
+        json_object('name','tot_open','description','Open a destination in the requesting Tot window. Reuse requestId on retry.',
+          'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"},"target":{"type":"object"}},"required":["requestId","target"],"additionalProperties":false}')),
+        json_object('name','tot_open_receipt','description','Read the actual acknowledgement for this request.',
+          'inputSchema',json('{"type":"object","properties":{"requestId":{"type":"string"}},"required":["requestId"],"additionalProperties":false}')),
+        json(?2),json(?3),json(?4))"#,[delegate_schema(),TERMINAL_TOOL,REQUEST_TOOL,TASK_ACTIVITY_TOOL],"")?
+}
+
+priv fn delegate_project(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let direct = plan.thread.starts_with("tot-chat:")
+    let outcome = if direct { "quick" } else { outcome_plan(tx,args)? }
+    if outcome=="" || (direct && args.get_view("outcome").is_some()) { return "" }
+    let task = attr(args,"task")
+    let title = std.text.trim(attr(args,"title"))
+    let request = attr(args,"clientRequestId")
+    if (!direct && scalar(tx,"SELECT coalesce(json_type(?,'$.projectId'),'')",std.json.encode(args),"")? != "") ||
+       !valid_id(request) || std.text.trim(request)=="" || title=="" || units(title)>160 ||
+       std.text.trim(task)=="" || units(task)>60000 || scalar(tx,r#"SELECT 1 FROM json_each(?)
+          WHERE key NOT IN ('task','title','clientRequestId','target','isolation','projectId','readOnly','outcome') OR
+          (key='readOnly' AND type NOT IN ('true','false')) OR (key='isolation' AND (type!='text' OR value NOT IN ('worktree','shared'))) LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
+    let env = connected_environment(host)?
+    let session = chat_owner(host,tx)?
+    let edit = scalar(tx,"SELECT coalesce(json_type(?,'$.readOnly'),'true')",std.json.encode(args),"")? == "false"
+    if edit && (attr(args,"isolation")!="worktree" || !worker_edits_enabled(host)?) { return "" }
+    let access = if edit { "auto-accept-edits" } else { "approval-required" }
+    if env == "" || session == "" || (!direct && (plan.mode!=chat_access_mode(host)? ||
+        !project_turn_authorized(host,tx,plan.thread,plan.run)?)) { return "" }
+    let _ = active_codex_run(tx,plan,started)?
+    let project = attr(args,"projectId")
+    let origin = plan.message.clone()
+    let root = plan.cwd.clone()
+    let original = ""
+    if direct {
+        original = main_tool_request(host,tx,plan)?
+        if original == "" { original = ordered_tool_request(host,tx,plan)? }
+        else if !assert_ordered_continuation(host,origin)? { return "" }
+        root = main_project_root(host,tx,project)?
+        if original == "" || root == "" || marked(host,"stop:$origin")? { return "" }
+    } else {
+        let source = first(tx,r#"SELECT json_object('id',b.source_id,'project',b.project_id,'bot',b.bot_id,'request',m.payload_json->>'text')
+            FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
+            JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+            JOIN projection_projects p USING(project_id)
+            WHERE b.thread_id=?1 AND b.run_id=?2 AND b.message_id=?3 AND b.environment_id=?4 AND p.workspace_root=?5
+              AND p.deleted_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.runtime_mode=?6
+              AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
+                AND type='run_interrupt_request')"#,[plan.thread.clone(),plan.run.clone(),plan.message.clone(),env.clone(),plan.cwd.clone(),plan.mode.clone()],"")?
+        if source == "" { return "" }
+        let parent = std.json.decode<std.json.Value>(source)?
+        project = attr(parent,"project")
+        origin = attr(parent,"id")
+        let registered = chat_project(host,env,attr(parent,"bot"))?
+        if !project_conversation(host,tx,env,project,plan.thread)? || marked(host,"stop:$origin")? ||
+           registered == "" || scalar(host,"SELECT ?->>'workspaceRoot'",registered,"")? != plan.cwd { return "" }
+        original = attr(parent,"request")
+    }
+    let identity = digest(std.json.encode(args))
+    let previous = first(tx,r#"SELECT json_object('hash',identity_hash,'binding',json(binding)) FROM tot_delegations
+        WHERE environment_id=? AND parent_thread=? AND parent_run=? AND request_id=?"#,
+        [env.clone(),plan.thread.clone(),plan.run.clone(),request.clone()],"")?
+    if previous != "" {
+        if scalar(tx,"SELECT ?->>'hash'",previous,"")? != identity { return "" }
+        return scalar(tx,"SELECT ?->'binding'",previous,"")?
+    }
+    if !local_work_enabled(host)? { return "" }
+    let model = worker_selection(host,env,project,scalar(tx,"SELECT coalesce(?->'target','')",std.json.encode(args),"")?,original)?
+    if model == "" { return "" }
+    let now = worker_now(tx)?
+    let thread = std.Uuid.v4()?.text()
+    let path = ""
+    let branch = ""
+    if attr(args,"isolation")=="worktree" {
+        // A retry after Git succeeds but before the dispatch commit must reuse
+        // the original worker ID. Never accept paths or branch names from a model.
+        run_sql(tx,r#"INSERT INTO tot_worker_checkouts(parent_run,request_id,identity_hash,thread_id,workspace_root)
+            VALUES(?,?,?,?,?) ON CONFLICT(parent_run,request_id) DO NOTHING"#,
+            [plan.run.clone(),request.clone(),identity.clone(),thread.clone(),root.clone()])?
+        thread = first(tx,r#"SELECT thread_id FROM tot_worker_checkouts
+            WHERE parent_run=? AND request_id=? AND identity_hash=? AND workspace_root=?"#,
+            [plan.run.clone(),request.clone(),identity.clone(),root.clone()],"")?
+        if thread == "" { return "" }
+        let .Some(repo) = checkout else { return thread }
+        if scalar(tx,"SELECT verified FROM tot_worker_checkouts WHERE thread_id=?",thread,"")? != "1" { return "" }
+        let .Some(expected) = checkout_identity(root,thread) else { return "" }
+        if repo.path != expected.path || repo.branch != expected.branch { return "" }
+        path = repo.path.clone()
+        branch = repo.branch.clone()
+    }
+    let message = std.Uuid.v4()?.text()
+    let create = first(tx,r#"SELECT json_object('type','thread.create','commandId','create:'||?1,'threadId',?1,
+        'projectId',?2,'title',?3,'createdBy','agent','creationSource','mcp','modelSelection',json(?4),
+        'interactionMode','default','runtimeMode',?7,'branch',nullif(?5,''),'worktreePath',nullif(?6,''))"#,
+        [thread.clone(),project.clone(),title,model.clone(),branch,path,access.clone()],"")?
+    let sequence = create_thread_with_parent(tx,std.json.decode<std.json.Value>(create)?,now,if direct { "" } else { plan.thread.clone() })?
+    let receipt = Receipt { command: "create:$thread", kind: "thread", target: thread.clone(), command_type: "thread.create",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    let command = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','delegate:'||?1,'messageId',?1,
+        'threadId',?2,'text',?3,'attachments',json_array(),'createdBy','agent','creationSource','mcp',
+        'senderThreadId',?4,'dispatchMode',json_object('type','start_immediately'))"#,
+        [message.clone(),thread.clone(),task.clone(),plan.thread.clone()],"")?
+    let worker_inst = scalar(host,"SELECT coalesce(?->>'instanceId','codex')",model,"codex")?
+    let worker_drv = host_provider_driver(host,worker_inst)?
+    let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(command)?,
+        AdapterTarget { driver: worker_drv, instance: worker_inst, shared_session: true },now)?
+    let run = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?",thread,"")?
+    if run == "" { fail DbError { code: 19 } }
+    let binding = first(tx,r#"SELECT json_object('originId',?1,'environmentId',?2,'projectId',?3,'route',?10,
+        'threadId',?4,'runId',?5,'messageId',?6,'parentThreadId',?7,'parentRunId',?8,'boundAt',?9,'dispatch',?11,'runtimeMode',?12)"#,
+        [origin,env.clone(),project,thread.clone(),run.clone(),message.clone(),plan.thread.clone(),plan.run.clone(),now,
+         if direct { "worker" } else { "child" },attr(params,"tool"),access],"")?
+    // A missing review plan must never downgrade a structured assignment.
+    if !direct && outcome=="quick" { binding=scalar(tx,"SELECT json_set(?,'$.quick',json('true'))",binding,"")? }
+    run_sql(tx,r#"INSERT INTO tot_delegations(environment_id,parent_thread,parent_run,request_id,identity_hash,thread_id,run_id,binding)
+        VALUES(?,?,?,?,?,?,?,?)"#,[env,plan.thread.clone(),plan.run.clone(),request,identity,thread,run.clone(),binding.clone()])?
+    if outcome!="quick" {
+        let prompt = outcome_prompt(tx,outcome,task,0)?
+        if prompt=="" { fail DbError { code: 19 } }
+        run_sql(tx,"INSERT INTO tot_review_tasks(task_id,worker_run,plan,revision,prompt) VALUES(?,?,?,0,?)",
+            [message,run.clone(),outcome,prompt])?
+    }
+    run_sql(tx,r#"INSERT INTO tot_worker_results(worker_run,chat_thread,epoch)
+        VALUES(?1,?2->>'threadId',?2->>'epoch')"#,[run,session])?
+    binding
+}
+
+priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let tool = attr(params,"tool")
+    let permitted = if plan.thread.starts_with("tot-chat:") {
+        tool=="tot_terminal" || tool=="tot_open" || tool=="tot_open_receipt" || tool=="tot_projects" || tool=="worker_t3_thread_launch" || tool=="tot_requests" || tool=="tot_task_activity"
+    } else if plan.thread.starts_with("tot-project-bot:") {
+        tool=="delegate_task" || tool=="tot_project_review" || tool=="tot_terminal" || tool=="tot_project_files" || tool=="t3_thread_organize" || tool=="tot_project_apply_worker"
+    } else { tool=="tot_terminal" }
+    if !permitted || attr(params,"threadId") != started.native_thread ||
+       attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
+       !valid_id(attr(params,"callId")) { return "" }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    if tool=="tot_project_apply_worker" {
+        return apply_project_worker(settings,db,plan,started,params.get("arguments") ?? std.json.Value.Null)?
+    }
+    let result = accept_tool(settings,db,plan,started,params,.None)?
+    if tool=="tot_terminal" || result == "" || result.starts_with("{") { return result }
+    // Git may take time. Recheck the live turn and host registration after
+    // checkout creation without holding a database lock across the process.
+    let tx = Tx { db }
+    let root = first(tx,"SELECT workspace_root FROM tot_worker_checkouts WHERE thread_id=? AND parent_run=?",
+        [result.clone(),plan.run.clone()],"")?
+    if root == "" { return "" }
+    let .Some(repo) = checkout_identity(root,result) else { return "" }
+    if scalar(tx,"SELECT verified FROM tot_worker_checkouts WHERE thread_id=?",result,"")? == "1" {
+        if !verify_worker_checkout(root,result,repo.path,repo.branch) { return "" }
+    } else {
+        if allocate_worker_checkout(root,result).is_none() { return "" }
+        run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1 WHERE thread_id=?",[result.clone()])?
+    }
+    accept_tool(settings,db,plan,started,params,.Some(repo))?
+}
+
+priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStarted,
+    params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(settings,true,|mut host: Tx| -> str {
+        transaction(db,true,|mut tx: Tx| -> str {
+            if plan.thread.starts_with("tot-project-bot:") {
+                // A resumed native thread retains its original dynamic tools.
+                // Enforce the smaller wake allowlist on every actual dispatch.
+                let tool = attr(params,"tool")
+                if tool=="t3_thread_organize" {
+                    let _ = active_codex_run(tx,plan,started)?
+                    return organize_worker(host,tx,plan,params.get("arguments") ?? std.json.Value.Null)?
+                }
+                if scalar(tx,"SELECT 1 FROM tot_review_wakes WHERE run_id=?",plan.run,"")?=="1" &&
+                   (plan.mode!="approval-required" || (tool!="tot_project_review" && tool!="tot_project_files")) {
+                    return ""
+                }
+                if tool!="delegate_task" {
+                    let _ = active_codex_run(tx,plan,started)?
+                    return review_request(host,tx,plan,params)?
+                }
+            }
+            if attr(params,"tool")=="tot_terminal" {
+                let _ = active_codex_run(tx,plan,started)?
+                if plan.thread.starts_with("tot-chat:") { return terminal_tool(host,tx,plan,params)? }
+                return worker_terminal_tool(host,tx,plan,params)?
+            }
+            if attr(params,"tool")=="tot_open" || attr(params,"tool")=="tot_open_receipt" {
+                let _ = active_codex_run(tx,plan,started)?
+                if main_tool_request(host,tx,plan)?=="" { return "" }
+                return window_open(host,tx,plan.message,plan.run,params)?
+            }
+            if attr(params,"tool")=="tot_requests" {
+                let _ = active_codex_run(tx,plan,started)?
+                return request_tool_call(host,tx,plan,params)?
+            }
+            if attr(params,"tool")=="tot_task_activity" {
+                let _ = active_codex_run(tx,plan,started)?
+                return task_activity_tool_call(host,tx,plan,params)?
+            }
+            if attr(params,"tool")=="tot_projects" {
+                let _ = active_codex_run(tx,plan,started)?
+                if std.json.encode(params.get("arguments") ?? std.json.Value.Null)!="{}" ||
+                   (main_tool_request(host,tx,plan)?=="" && ordered_tool_request(host,tx,plan)?=="") { return "" }
+                if !local_work_enabled(host)? { return r#"{"projects":[]}"# }
+                return scalar(tx,"SELECT json_object('projects',json(?))",main_projects(host,tx)?,"")?
+            }
+            let binding = delegate_project(host,tx,plan,started,params,checkout)?
+            if !binding.starts_with("{") { return binding }
+            let entry = std.json.decode<std.json.Value>(binding)?
+            let env = attr(entry,"environmentId")
+            let thread = attr(entry,"threadId")
+            let run = attr(entry,"runId")
+            if !mirror_delegation(host,env,thread,run,binding)? { fail DbError { code: 19 } }
+            if plan.thread.starts_with("tot-chat:") {
+                bind_ordered_continuation(host,plan.message,attr(entry,"originId"))?
+                record_ordered_worker(host,attr(entry,"originId"),binding,"running")?
+            }
+            let receipt = scalar(tx,r#"SELECT json_object('status','accepted','threadId',?1->>'threadId','runId',?1->>'runId',
+                'environmentId',?1->>'environmentId','projectId',?1->>'projectId')"#,binding,"")?
+            if plan.thread.starts_with("tot-project-bot:") {
+                return first(tx,"SELECT json_set(?,'$.taskId',?)",[receipt,attr(entry,"messageId")],"")?
+            }
+            receipt
+        })?
+    })?
+}
+
+fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> str
+    needs { SQLite, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let params = frame.get("params") ?? std.json.Value.Null
+    let result = try { dispatch_tool(db,plan,started,params)? } catch {
+        DbError { .. } => "Cannot confirm storage of this request. Retry with the same clientRequestId.",
+        std.json.Bad { .. } => "Invalid worker dispatch data.",
+        std.os.Errno { .. } => "Cannot allocate a worker identity."
+    }
+    let terminal = attr(params,"tool")=="tot_terminal"
+    let action = attr(params.get("arguments") ?? std.json.Value.Null,"action")
+    if terminal && result.starts_with("{") && (action=="start" || action=="restart") &&
+       !terminal_started(Tx { db },plan.run,attr(params,"callId"))? {
+        result = "Cannot confirm terminal launch. Check the terminal list before retrying."
+    }
+    if terminal && result.starts_with("{") && action=="stop" &&
+       !terminal_closed(Tx { db },attr(params.get("arguments") ?? std.json.Value.Null,"terminalId"))? {
+        result = "Terminal shutdown could not be confirmed."
+    }
+    let ok = result.starts_with("{") || (terminal && result.starts_with("["))
+    let text = if terminal && result=="" { "Check the terminal target and arguments. Starting, restarting and stopping require full access." }
+        else if result=="" && attr(params,"tool")=="tot_project_apply_worker" {
+            "Check full access, the accepted worker run, clean checkouts, the current branch and both commit IDs. Inspect Git state before retrying."
+        }
+        else if result=="" && attr(params,"tool")=="t3_thread_organize" {
+            "Choose an idle worker in this assignment. Accept its latest reviewed result and resolve pending work before settling."
+        }
+        else if result=="" && attr(params,"tool").starts_with("tot_project_") {
+            "Check the current assignment, review step and evidence. Inspect a completed task before reading its evidence or deciding."
+        }
+        else if result=="" && attr(params,"tool")=="tot_requests" {
+            "Check the request ID, current revision, action scope and user evidence."
+        }
+        else if result=="" && attr(params,"tool")=="tot_task_activity" {
+            "Check the canonical task ID, current revision, action scope, requestId, reason and exact user evidence."
+        }
+        else if result=="" { "Check the project, current turn, model and clientRequestId." } else { result.clone() }
+    first(Tx { db },r#"SELECT json_object('id',json(?1->'id'),'result',json_object('success',json(?2),
+        'contentItems',json_array(json_object('type','inputText','text',?3))))"#,
+        [std.json.encode(frame),"$ok",text],"")?
+}
+
+// Reconcile only the exact run accepted in this environment. Never replace
+// another ownership record, even after an execution-only commit.
+priv fn mirror_delegation(host: Tx, env: str, thread: str, run: str, binding: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let current = setting(host,"acting-for:$env:$thread:run:$run","")?
+    let root = setting(host,"acting-for:$env:$thread:thread","")?
+    if current!="" && current!=binding || root!="" && root!=binding { return false }
+    if current=="" { save_run_owner(host,env,thread,run,binding)? }
+    if root=="" { save_setting(host,"acting-for:$env:$thread:thread",binding)? }
+    true
+}
+
+fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if !is_folder(plan.cwd) { return false }
+    let raw = scalar(tx,"SELECT binding FROM tot_delegations WHERE thread_id=?",plan.thread,"")?
+    if raw == "" {
+        if plan.mode != "approval-required" { return false }
+        let env = first(tx,"SELECT id FROM tot_environment",[],"")?
+        // Standalone in-memory protocol fixtures have no host. A persistent
+        // execution store must always have a matching local owner.
+        if env == "" {
+            return first(tx,"SELECT 1 FROM pragma_database_list WHERE name='main' AND file=''",[],"")?=="1"
+        }
+        if !(std.sys.Fs.exists("tot-dev.sqlite") ?? false) { return false }
+        let settings = SQLite.open(c"tot-dev.sqlite")
+        if settings == 0 { fail DbError { code: 14 } }
+        defer { let _ = SQLite.close(settings) }
+        check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+        return transaction(settings,false,|mut host: Tx| -> bool {
+            connected_environment(host)? == env &&
+                !marked(host,"stopped-run:${plan.run}")? &&
+                !marked(host,"closed-worker:$env:${plan.thread}")? &&
+                !marked(host,"dismissed-worker:$env:${plan.thread}")?
+        })?
+    }
+    let entry = std.json.decode<std.json.Value>(raw)?
+    let env = attr(entry,"environmentId")
+    let project = attr(entry,"projectId")
+    let parent = attr(entry,"parentThreadId")
+    let origin = attr(entry,"originId")
+    let thread = plan.thread.clone()
+    let root = scalar(tx,"SELECT workspace_root FROM tot_worker_checkouts WHERE thread_id=?",thread,"")?
+    let edit = plan.mode=="auto-accept-edits"
+    if edit && (root=="" || attr(entry,"runtimeMode")!=plan.mode) { return false }
+    if root != "" {
+        let branch = first(tx,r#"SELECT payload_json->>'branch' FROM orchestration_v2_projection_threads
+            WHERE thread_id=? AND payload_json->>'worktreePath'=? AND payload_json->>'branch' IS NOT NULL"#,
+            [thread.clone(),plan.cwd.clone()],"")?
+        if edit {
+            if !writable_checkout(root,thread,plan.cwd,branch) { return false }
+        } else if !verify_worker_checkout(root,thread,plan.cwd,branch) { return false }
+    }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+    transaction(settings,true,|mut host: Tx| -> bool {
+        if connected_environment(host)? != env || attr(entry,"threadId")!=thread ||
+           marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
+           marked(host,"stopped-run:${plan.run}")? || marked(host,"stop:$origin")? || held(host,origin)? { return false }
+        if attr(entry,"route")=="worker" {
+            let session = chat_owner(host,tx)?
+            if session=="" || main_project_root(host,tx,project)?=="" || first(tx,r#"SELECT 1 FROM tot_chat_delivery m
+                JOIN tot_worker_results w ON w.chat_thread=m.thread_id AND w.worker_run=?1->>'runId'
+                WHERE m.thread_id=?1->>'parentThreadId' AND m.run_id=?1->>'parentRunId'
+                  AND m.message_id=?1->>'originId' AND w.epoch=?2->>'epoch' AND w.chat_thread=?2->>'threadId'"#,
+                [raw.clone(),session],"")? != "1" { return false }
+        } else if !project_conversation(host,tx,env,project,parent)? { return false }
+        let found = chat_project(host,env,bot_id(host,env,project)?)?
+        let expected = if root == "" { plan.cwd.clone() } else { root.clone() }
+        if found == "" || scalar(host,"SELECT ?->>'workspaceRoot'",found,"")? != expected { return false }
+        let initial = attr(entry,"runId")
+        if !mirror_delegation(host,env,thread,initial,raw)? { return false }
+        if initial == plan.run { return !edit || worker_edit_authorized(host,tx,env,thread,plan.run)? }
+        let resumed = first(tx,"SELECT binding FROM tot_worker_continuations WHERE worker_run=? AND run_id=?",
+            [initial,plan.run.clone()],"")?
+        if resumed == "" || !revision_authorized(host,tx,plan,entry)? { return false }
+        let run = plan.run.clone()
+        let stored = setting(host,"acting-for:$env:$thread:run:$run","")?
+        if stored == "" { save_run_owner(host,env,thread,run,resumed)? }
+        (stored == "" || stored == resumed) && (!edit || worker_edit_authorized(host,tx,env,thread,plan.run)?)
+    })?
+}

@@ -1,0 +1,980 @@
+namespace tot
+
+// Native Blood Claude Agent provider catalog, probing, model compilation,
+// and token accounting.
+// Mirrors backend/apps/server/src/provider/ClaudeProvider.ts,
+// ClaudeModelCatalog.ts, ClaudeHome.ts, ClaudeTurnTokenUsage.ts, and
+// claudeModelOptions.ts (MIT, backend/LICENSE).
+
+// Exact bundled Claude Agent model manifest from backend/apps/server/src/provider/model-manifest.json.
+const CLAUDE_MODEL_MANIFEST_JSON: str = r#"[
+  {
+    "slug": "claude-opus-5-5",
+    "name": "Claude Opus 5.5",
+    "aliases": ["opus", "opus-5.5", "claude-opus-5.5"],
+    "isLegacy": false,
+    "isDefault": false,
+    "minVersion": "2.1.280",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultracode": "xhigh", "ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "medium",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium", "isDefault": true},
+            {"id": "high", "label": "High"},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultracode", "label": "Ultracode", "description": "xhigh effort plus multi-agent workflow orchestration"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        },
+        {"id": "fastMode", "label": "Fast Mode", "type": "boolean"}
+      ]
+    }
+  },
+  {
+    "slug": "claude-sonnet-5-5",
+    "name": "Claude Sonnet 5.5",
+    "aliases": ["sonnet", "sonnet-5.5", "claude-sonnet-5.5"],
+    "isLegacy": false,
+    "isDefault": false,
+    "minVersion": "2.1.284",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-fable-5-1",
+    "name": "Claude Fable 5.1",
+    "aliases": ["fable", "fable-5.1", "claude-fable-5.1"],
+    "isLegacy": false,
+    "isDefault": true,
+    "minVersion": "2.1.257",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultracode": "xhigh", "ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "medium",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium", "isDefault": true},
+            {"id": "high", "label": "High"},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultracode", "label": "Ultracode", "description": "xhigh effort plus multi-agent workflow orchestration"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-fable-5",
+    "name": "Claude Fable 5",
+    "aliases": [],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": "2.1.169",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultracode": "xhigh", "ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "medium",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium", "isDefault": true},
+            {"id": "high", "label": "High"},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultracode", "label": "Ultracode", "description": "xhigh effort plus multi-agent workflow orchestration"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-opus-5",
+    "name": "Claude Opus 5",
+    "aliases": ["opus-5", "claude-opus-5.0", "claude-opus-5-0"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": "2.1.219",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultracode": "xhigh", "ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultracode", "label": "Ultracode", "description": "xhigh effort plus multi-agent workflow orchestration"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        },
+        {"id": "fastMode", "label": "Fast Mode", "type": "boolean"}
+      ]
+    }
+  },
+  {
+    "slug": "claude-opus-4-8",
+    "name": "Claude Opus 4.8",
+    "aliases": ["opus-4.8", "claude-opus-4.8"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": "2.1.154",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultracode": "xhigh", "ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultracode", "label": "Ultracode", "description": "xhigh effort plus multi-agent workflow orchestration"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        },
+        {"id": "fastMode", "label": "Fast Mode", "type": "boolean"}
+      ]
+    }
+  },
+  {
+    "slug": "claude-opus-4-7",
+    "name": "Claude Opus 4.7",
+    "aliases": ["opus-4.7", "claude-opus-4.7"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": "2.1.111",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"xhigh": "max", "ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "xhigh",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High"},
+            {"id": "xhigh", "label": "Extra High", "isDefault": true},
+            {"id": "max", "label": "Max"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        },
+        {"id": "fastMode", "label": "Fast Mode", "type": "boolean"}
+      ]
+    }
+  },
+  {
+    "slug": "claude-opus-4-6",
+    "name": "Claude Opus 4.6",
+    "aliases": ["opus-4.6", "claude-opus-4.6", "claude-opus-4-6-20251117"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": null,
+    "effortMap": {"ultrathink": null},
+    "modelSuffixes": {"contextWindow": {"1m": "[1m]"}},
+    "contextWindowTokens": {"200k": 200000, "1m": 1000000},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "max", "label": "Max"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        },
+        {"id": "fastMode", "label": "Fast Mode", "type": "boolean"},
+        {
+          "id": "contextWindow",
+          "label": "Context Window",
+          "type": "select",
+          "currentValue": "1m",
+          "options": [
+            {"id": "200k", "label": "200k"},
+            {"id": "1m", "label": "1M", "isDefault": true}
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-opus-4-5",
+    "name": "Claude Opus 4.5",
+    "aliases": [],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": null,
+    "fixedContextWindowTokens": 200000,
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "max", "label": "Max"}
+          ]
+        },
+        {"id": "fastMode", "label": "Fast Mode", "type": "boolean"}
+      ]
+    }
+  },
+  {
+    "slug": "claude-sonnet-5",
+    "name": "Claude Sonnet 5",
+    "aliases": ["sonnet-5", "claude-sonnet-5.0", "claude-sonnet-5-0"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": null,
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-sonnet-4-6",
+    "name": "Claude Sonnet 4.6",
+    "aliases": ["sonnet-4.6", "claude-sonnet-4.6", "claude-sonnet-4-6-20251117"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": null,
+    "effortMap": {"max": "high", "ultrathink": null},
+    "modelSuffixes": {"contextWindow": {"1m": "[1m]"}},
+    "contextWindowTokens": {"200k": 200000, "1m": 1000000},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium"},
+            {"id": "high", "label": "High", "isDefault": true},
+            {"id": "max", "label": "Max"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        },
+        {
+          "id": "contextWindow",
+          "label": "Context Window",
+          "type": "select",
+          "currentValue": "200k",
+          "options": [
+            {"id": "200k", "label": "200k", "isDefault": true},
+            {"id": "1m", "label": "1M"}
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-haiku-5-5",
+    "name": "Claude Haiku 5.5",
+    "aliases": ["haiku", "haiku-5.5", "claude-haiku-5.5"],
+    "isLegacy": false,
+    "isDefault": false,
+    "badge": "new",
+    "minVersion": "2.1.293",
+    "fixedContextWindowTokens": 1000000,
+    "effortMap": {"ultrathink": null},
+    "capabilities": {
+      "optionDescriptors": [
+        {
+          "id": "effort",
+          "label": "Reasoning",
+          "type": "select",
+          "currentValue": "medium",
+          "options": [
+            {"id": "low", "label": "Low"},
+            {"id": "medium", "label": "Medium", "isDefault": true},
+            {"id": "high", "label": "High"},
+            {"id": "xhigh", "label": "Extra High"},
+            {"id": "max", "label": "Max"},
+            {"id": "ultrathink", "label": "Ultrathink"}
+          ],
+          "promptInjectedValues": ["ultrathink"]
+        }
+      ]
+    }
+  },
+  {
+    "slug": "claude-haiku-4-5",
+    "name": "Claude Haiku 4.5",
+    "aliases": ["haiku-4.5", "claude-haiku-4.5", "claude-haiku-4-5-20251001"],
+    "isLegacy": true,
+    "isDefault": false,
+    "minVersion": null,
+    "fixedContextWindowTokens": 200000,
+    "capabilities": {
+      "optionDescriptors": [
+        {"id": "thinking", "label": "Thinking", "type": "boolean"}
+      ]
+    }
+  }
+]"#
+
+struct CompiledClaudeSelection {
+    api_model_id: str,
+    effort: str,
+    prompt_effort: str,
+    settings_json: str,
+    context_window_tokens: Option<i64>
+}
+
+// Parse X.Y.Z semver from Claude CLI `--version` output (e.g. "2.1.288 (Claude Code)").
+fn parse_claude_version(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let len = bytes.len()
+    let i = 0u64
+    while i < len {
+        let b = bytes[i]
+        if b >= 48 && b <= 57 {
+            let start = i
+            let dots = 0u32
+            let j = i
+            let valid = true
+            while j < len {
+                let c = bytes[j]
+                if c >= 48 && c <= 57 {
+                    j += 1
+                } else if c == 46 {
+                    if j == start || bytes[j - 1] == 46 { valid = false; break }
+                    dots += 1
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            if valid && dots == 2 && j > start && bytes[j - 1] != 46 {
+                return raw[start..j].clone()
+            }
+            i = j
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn parse_semver_triple(version: str) -> Option<(i64, i64, i64)> {
+    let parts = version.split(".")
+    if parts.len() != 3 { return .None }
+    let a: Option<i64> = try std.num.parse_i64(parts[0])
+    let b: Option<i64> = try std.num.parse_i64(parts[1])
+    let c: Option<i64> = try std.num.parse_i64(parts[2])
+    let (.Some(av), .Some(bv), .Some(cv)) = (a, b, c) else { return .None }
+    if av < 0 || bv < 0 || cv < 0 { return .None }
+    .Some((av, bv, cv))
+}
+
+fn compare_semver_versions(left: str, right: str) -> i64 {
+    let .Some(l) = parse_semver_triple(left) else { return -1 }
+    let .Some(r) = parse_semver_triple(right) else { return 1 }
+    if l.0 != r.0 { return if l.0 < r.0 { -1 } else { 1 } }
+    if l.1 != r.1 { return if l.1 < r.1 { -1 } else { 1 } }
+    if l.2 != r.2 { return if l.2 < r.2 { -1 } else { 1 } }
+    0
+}
+
+priv fn claude_compact_key(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(raw) {
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 95 || b == 45 { continue }
+        if b >= 65 && b <= 90 { out.push_byte(b + 32) }
+        else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn claude_title_words(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let cap = true
+    let sep = false
+    for b in std.bytes.of_str(raw) {
+        if b == 32 || b == 9 || b == 10 || b == 13 || b == 95 || b == 45 {
+            if out.len() > 0 { sep = true }
+            cap = true
+            continue
+        }
+        if sep {
+            out.push_byte(32)
+            sep = false
+        }
+        if cap && b >= 97 && b <= 122 {
+            out.push_byte(b - 32)
+        } else if !cap && b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        cap = false
+    }
+    out.to_str() ?? ""
+}
+
+fn claude_subscription_label(raw: str) -> str {
+    let key = claude_compact_key(raw)
+    if key == "" { return "" }
+    match key {
+        "claudemaxsubscription" | "max" | "maxplan" => "Max",
+        "claudemax5xsubscription" | "max5" => "Max 5x",
+        "claudemax20xsubscription" | "max20" => "Max 20x",
+        "claudeenterprisesubscription" | "enterprise" => "Enterprise",
+        "claudeteamsubscription" | "team" => "Team",
+        "claudeprosubscription" | "pro" => "Pro",
+        "claudefreesubscription" | "free" => "Free",
+        _ => claude_title_words(raw)
+    }
+}
+
+fn format_claude_subscription_auth_label(raw: str) -> str {
+    let label = claude_subscription_label(raw)
+    if label == "" { return "" }
+    let key = claude_compact_key(label)
+    if key.starts_with("claude") && key.ends_with("subscription") { return label }
+    if key.starts_with("claude") { return "$label Subscription" }
+    if key.ends_with("subscription") { return "Claude $label" }
+    "Claude $label Subscription"
+}
+
+fn claude_auth_metadata(subscription_type: str, token_source: str, api_provider: str) -> (str, str) {
+    let norm = claude_compact_key(token_source)
+    if norm == "apikey" || norm == "anthropicapikey" || norm == "anthropicauthtoken" {
+        return ("apiKey", "Claude API Key")
+    }
+    if subscription_type.trim() != "" {
+        return (subscription_type.trim(), format_claude_subscription_auth_label(subscription_type.trim()))
+    }
+    if api_provider == "bedrock" {
+        return ("bedrock", "Amazon Bedrock")
+    }
+    ("", "")
+}
+
+// Mirror of claudeAuthStatus in ClaudeProvider.ts:
+// `tokenSource: "none"` disproves login unless external API provider, API key, email, or subscriptionType is present.
+fn claude_auth_status(email: str, subscription_type: str, token_source: str, api_key_source: str, api_provider: str) -> str {
+    if api_provider != "" && api_provider != "firstParty" { return "authenticated" }
+    if token_source != "none" { return "authenticated" }
+    let has_api_key = api_key_source != "" && api_key_source != "none"
+    if has_api_key || email != "" || subscription_type != "" { "authenticated" } else { "unauthenticated" }
+}
+
+// Filter bundled Claude models by installed CLI version (semver comparison).
+fn claude_models_for_version(host: Tx, version: str) -> str needs { SQLite } fails { DbError } {
+    let rows = statement(host, r#"SELECT value, coalesce(value->>'minVersion','') FROM json_each(?1)"#,
+        [CLAUDE_MODEL_MANIFEST_JSON])?
+    defer { let _ = SQLite.finish(rows) }
+    let accepted: Vec<str> = Vec.new()
+    let has_default = false
+    while next_row(rows)? {
+        let entry = column(rows, 0)?
+        let min_v = column(rows, 1)?
+        if min_v != "" && (version == "" || compare_semver_versions(version, min_v) < 0) {
+            continue
+        }
+        if scalar(host, "SELECT coalesce(?->>'isDefault',0)", entry, "0")? == "1" {
+            has_default = true
+        }
+        let public = first(host, r#"SELECT json_object(
+            'slug', ?1->>'slug',
+            'name', ?1->>'name',
+            'aliases', json(coalesce(?1->'aliases', '[]')),
+            'supportsAudioInput', json('false'),
+            'isCustom', json('false'),
+            'isLegacy', json(CASE WHEN coalesce(?1->>'isLegacy',0)=1 THEN 'true' ELSE 'false' END),
+            'isDefault', json(CASE WHEN coalesce(?1->>'isDefault',0)=1 THEN 'true' ELSE 'false' END),
+            'capabilities', json(?1->'capabilities')
+        )"#, [entry], "")?
+        accepted.push(public)
+    }
+    let out = "[${std.text.join(accepted, ",")}]"
+    if !has_default && accepted.len() > 0 {
+        // Older CLIs without claude-fable-5-1 default to claude-sonnet-4-6 when available.
+        out = scalar(host, r#"SELECT CASE
+            WHEN EXISTS(SELECT 1 FROM json_each(?1) WHERE value->>'slug'='claude-sonnet-4-6') THEN
+                (SELECT json_group_array(json(CASE WHEN value->>'slug'='claude-sonnet-4-6'
+                    THEN json_set(value,'$.isDefault',json('true')) ELSE value END)) FROM json_each(?1))
+            ELSE json_set(?1, '$[0].isDefault', json('true')) END"#, out, out)?
+    }
+    out
+}
+
+fn compile_claude_model_selection(tx: Tx, model: str, options_json: str) -> CompiledClaudeSelection
+    needs { SQLite } fails { DbError } {
+    let entry = first(tx, r#"SELECT value FROM json_each(?1)
+        WHERE value->>'slug'=?2 OR EXISTS(SELECT 1 FROM json_each(value,'$.aliases') a WHERE lower(a.value)=lower(?2))
+        LIMIT 1"#, [CLAUDE_MODEL_MANIFEST_JSON, model.clone()], "")?
+    let slug = if entry != "" { scalar(tx, "SELECT ?->>'slug'", entry, model)? } else { model.clone() }
+    let opt_map = first(tx, r#"SELECT CASE
+        WHEN json_type(?1)='array' THEN coalesce((SELECT json_group_object(value->>'id', json(value->'value'))
+            FROM json_each(?1) WHERE type='object' AND json_type(value,'$.id')='text'), '{}')
+        WHEN json_type(?1)='object' THEN ?1
+        ELSE '{}' END"#, [options_json.clone()], "{}")?
+    let raw_effort = scalar(tx, "SELECT CASE WHEN json_type(?1,'$.effort')='text' THEN ?1->>'$.effort' ELSE '' END", opt_map, "")?
+    let resolved_effort = if raw_effort != "" { raw_effort.clone() } else if entry != "" {
+        scalar(tx, r#"SELECT coalesce(d.value->>'currentValue','') FROM json_each(?1,'$.capabilities.optionDescriptors') d
+            WHERE d.value->>'id'='effort' LIMIT 1"#, entry, "")?
+    } else { "" }
+    let effort = resolved_effort.clone()
+    if entry != "" && resolved_effort != "" {
+        let mapped_type = first(tx, r#"SELECT coalesce(json_type(?1, '$.effortMap."' || ?2 || '"'), 'missing')"#,
+            [entry.clone(), resolved_effort.clone()], "missing")?
+        if mapped_type == "null" {
+            effort = ""
+        } else if mapped_type == "text" {
+            effort = first(tx, r#"SELECT json_extract(?1, '$.effortMap."' || ?2 || '"')"#,
+                [entry.clone(), resolved_effort.clone()], effort)?
+        }
+    }
+    let prompt_effort = if raw_effort != "" && entry != "" &&
+        first(tx, r#"SELECT 1 FROM json_each(?1,'$.capabilities.optionDescriptors') d,
+            json_each(d.value,'$.promptInjectedValues') p
+            WHERE d.value->>'id'='effort' AND p.value=?2 LIMIT 1"#, [entry.clone(), raw_effort.clone()], "")? == "1" {
+        raw_effort.clone()
+    } else { "" }
+
+    let context_window = scalar(tx, "SELECT CASE WHEN json_type(?1,'$.contextWindow')='text' THEN ?1->>'$.contextWindow' ELSE '' END", opt_map, "")?
+    if context_window == "" && entry != "" {
+        context_window = scalar(tx, r#"SELECT coalesce(d.value->>'currentValue','') FROM json_each(?1,'$.capabilities.optionDescriptors') d
+            WHERE d.value->>'id'='contextWindow' LIMIT 1"#, entry, "")?
+    }
+    let api_model_id = slug.clone()
+    if entry != "" && context_window != "" {
+        let suffix = first(tx, r#"SELECT coalesce(json_extract(?1, '$.modelSuffixes.contextWindow."' || ?2 || '"'), '')"#,
+            [entry.clone(), context_window.clone()], "")?
+        if suffix != "" { api_model_id = "$slug$suffix" }
+    }
+
+    let ctx_tokens: Option<i64> = if entry != "" {
+        let fixed_str = scalar(tx, "SELECT coalesce(CAST(?->>'fixedContextWindowTokens' AS TEXT),'')", entry, "")?
+        if fixed_str != "" {
+            try std.text.parse_i64(fixed_str)
+        } else if context_window != "" {
+            let cw_str = first(tx, r#"SELECT coalesce(CAST(json_extract(?1, '$.contextWindowTokens."' || ?2 || '"') AS TEXT),'')"#,
+                [entry.clone(), context_window.clone()], "")?
+            if cw_str != "" { try std.text.parse_i64(cw_str) } else { .None }
+        } else { .None }
+    } else { .None }
+
+    let has_fast_cap = entry != "" && scalar(tx, r#"SELECT 1 FROM json_each(?1,'$.capabilities.optionDescriptors') d
+        WHERE d.value->>'id'='fastMode' AND d.value->>'type'='boolean' LIMIT 1"#, entry, "")? == "1"
+    let has_think_cap = entry != "" && scalar(tx, r#"SELECT 1 FROM json_each(?1,'$.capabilities.optionDescriptors') d
+        WHERE d.value->>'id'='thinking' AND d.value->>'type'='boolean' LIMIT 1"#, entry, "")? == "1"
+    let settings = "{}"
+    let thinking_disabled = false
+    if has_think_cap {
+        let t_type = scalar(tx, "SELECT coalesce(json_type(?1,'$.thinking'),'')", opt_map, "")?
+        if t_type == "true" || t_type == "false" {
+            let t_bool = t_type == "true"
+            if !t_bool { thinking_disabled = true }
+            settings = first(tx, "SELECT json_set(?1,'$.alwaysThinkingEnabled',json(?2))", [settings, std.json.encode(t_bool)], "{}")?
+        }
+    }
+    if has_fast_cap {
+        let f_bool = scalar(tx, "SELECT CASE WHEN json_type(?1,'$.fastMode')='true' THEN 'true' ELSE 'false' END", opt_map, "false")?
+        settings = first(tx, "SELECT json_set(?1,'$.fastMode',json(?2))", [settings, f_bool], "{}")?
+    }
+    if resolved_effort == "ultracode" {
+        settings = scalar(tx, "SELECT json_set(?1,'$.ultracode',json('true'))", settings, "{}")?
+    }
+    if !thinking_disabled {
+        settings = scalar(tx, "SELECT json_set(?1,'$.showThinkingSummaries',json('true'))", settings, "{}")?
+    }
+
+    CompiledClaudeSelection {
+        api_model_id,
+        effort,
+        prompt_effort,
+        settings_json: settings,
+        context_window_tokens: ctx_tokens
+    }
+}
+
+fn claude_has_managed_mcp_config() -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists("/etc/claude-code/managed-mcp.json") ?? false
+}
+
+// Build environment for Claude Code CLI:
+// Uses CLAUDE_CONFIG_DIR (never overrides HOME), merges non-redacted custom env vars,
+// and applies probe/isolation flags matching ClaudeHome.ts and ClaudeProvider.ts.
+fn claude_build_env(home_path: str, env_json: str, host_home: str, base_vars: [(str, str)], disable_connectors: bool) -> Vec<str>
+    fails { std.json.Bad } {
+    let expanded_home = if home_path.trim() != "" { expand_home_path(home_path, host_home) } else { "" }
+    let extra_keys: Vec<str> = Vec.new()
+    let extra_vals: Vec<str> = Vec.new()
+    if env_json != "" && env_json != "[]" && env_json != "null" {
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(env_json))?
+        let root = doc.root()
+        if root.is_array() {
+            let it = root.elems()
+            while it.next(root) is .Some(item) {
+                if !item.is_object() { continue }
+                let name = field(item, "name")
+                let redacted = if item.get("valueRedacted") is .Some(v) { v.to_value().as_bool() == .Some(true) } else { false }
+                if redacted || !valid_env_var_name(name) { continue }
+                let val = field(item, "value")
+                if val.contains("\0") { continue }
+                extra_keys.push(name)
+                extra_vals.push(val)
+            }
+        }
+    }
+    let entries: Vec<str> = Vec.new()
+    for pair in base_vars {
+        let k = pair.0
+        let v = pair.1
+        if k == "FORCE_CODE_TERMINAL" || k == "CLAUDE_CODE_AUTO_CONNECT_IDE" ||
+           k == "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL" || k == "CLAUDE_CODE_ENTRYPOINT" { continue }
+        if disable_connectors && k == "ENABLE_CLAUDEAI_MCP_SERVERS" { continue }
+        if expanded_home != "" && k == "CLAUDE_CONFIG_DIR" { continue }
+        let overridden = for ek in extra_keys {
+            if ek == k { break true }
+        } else { false }
+        if !overridden {
+            entries.push("$k=$v")
+        }
+    }
+    let idx: u64 = 0
+    while idx < extra_keys.len() {
+        let ek = extra_keys[idx]
+        if (expanded_home == "" || ek != "CLAUDE_CONFIG_DIR") &&
+           (!disable_connectors || ek != "ENABLE_CLAUDEAI_MCP_SERVERS") {
+            entries.push("$ek=${extra_vals[idx]}")
+        }
+        idx += 1
+    }
+    if expanded_home != "" {
+        entries.push("CLAUDE_CONFIG_DIR=$expanded_home")
+    }
+    if disable_connectors {
+        entries.push("ENABLE_CLAUDEAI_MCP_SERVERS=false")
+    }
+    entries.push("CLAUDE_CODE_ENTRYPOINT=sdk-ts")
+    entries.push("CLAUDE_CODE_AUTO_CONNECT_IDE=0")
+    entries.push("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1")
+    entries
+}
+
+priv fn run_claude_version(binary: str, cwd: str, env: Vec<str>, deadline: u64) -> Result<(i32, str), str>
+    needs { std.sys.Clock, std.sys.Process } {
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--version")
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Capture
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return .Err("spawn") }
+    defer std.sys.IoChild.abort(move child)
+    let out = std.bytes.Bytes.new()
+    let err_buf = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .Err("timeout") }
+        let rem = deadline - now
+        let wait = if rem > 250_000_000 { 250_000_000u64 } else { rem }
+        let n = try { child.read_stdout_within(mut out, wait)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1u64,
+            std.sys.IoError { .. } => 0u64
+        }
+        if out.len() > 65536 { break }
+        if n == 0 { break }
+    }
+    let _ = try { child.read_stderr_within(mut err_buf, 100_000_000)? } catch { std.sys.IoError { .. } => 0u64 }
+    let wait_rem = {
+        let now = std.sys.Clock.now()
+        if now >= deadline { 10_000_000u64 } else { std.num.min(deadline - now, 500_000_000u64) }
+    }
+    let code: i32 = match (try { child.wait_within(wait_rem)? } catch { std.sys.IoError { .. } => .None }) {
+        .Some(std.sys.Exit.Code { code: c }) => c.to_i32(),
+        _ => -1i32
+    }
+    let text = "${out.to_str() ?? ""}\n${err_buf.to_str() ?? ""}"
+    .Ok((code, text))
+}
+
+// Run Claude CLI probe outside any database write transaction.
+// Never sends a user prompt (zero API calls) and never stores/returns email,
+// workspaceId, accountId, tokens, or raw stderr.
+fn probe_claude_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, host_home: str, now_iso: str, now_ms: i64) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env } fails { DbError } {
+    if !spec.enabled {
+        return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('false'),'installed',json('false'),
+            'version',NULL,'status','disabled','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Claude is disabled in Tot settings.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    if spec.binary == "" {
+        let msg = if spec.configured_binary.trim() == "" {
+            "No local Claude executable is configured. Set Binary path in Providers or configure TOT_BLOOD_CLAUDE."
+        } else {
+            "Could not start Claude Agent CLI. Check Binary path in Providers settings and make sure the executable exists and can be run."
+        }
+        return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [msg, now_iso.clone(), "$now_ms"], "")?
+    }
+    let base_vars = std.sys.Env.vars()
+    let .Ok(env) = try claude_build_env(spec.home_path, spec.env_json, host_home, base_vars.view_of(), true) else {
+        return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Invalid provider launch configuration.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    let ver_res = run_claude_version(spec.binary, workspace, env.clone(), std.sys.Clock.now() + 5_000_000_000)
+    let version = ""
+    match ver_res {
+        .Err(reason) => {
+            if reason == "spawn" {
+                return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('false'),
+                    'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','Could not start Claude Agent CLI. Check Binary path in Providers settings and make sure the executable exists and can be run.',
+                    'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+                    [now_iso.clone(), "$now_ms"], "")?
+            }
+            return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+                'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                'message','Claude Agent CLI is installed but failed to run. Timed out while running command.',
+                'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+                [now_iso.clone(), "$now_ms"], "")?
+        },
+        .Ok(pair) => {
+            version = parse_claude_version(pair.1)
+            if pair.0 != 0 {
+                return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+                    'version',nullif(?1,''),'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','Claude Agent CLI is installed but failed to run.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [version, now_iso.clone(), "$now_ms"], "")?
+            }
+        }
+    }
+
+    // Step 2: Initialize over stream-json without sending any prompt.
+    let cmd = std.sys.command(spec.binary)
+    std.sys.arg(mut cmd, "--output-format")
+    std.sys.arg(mut cmd, "stream-json")
+    std.sys.arg(mut cmd, "--verbose")
+    std.sys.arg(mut cmd, "--input-format")
+    std.sys.arg(mut cmd, "stream-json")
+    std.sys.arg(mut cmd, "--no-session-persistence")
+    std.sys.arg(mut cmd, "--settings")
+    std.sys.arg(mut cmd, r#"{"disableAllHooks":true}"#)
+    std.sys.arg(mut cmd, "--setting-sources=user,project,local")
+    if !claude_has_managed_mcp_config() {
+        std.sys.arg(mut cmd, "--strict-mcp-config")
+    }
+    cmd.cwd = workspace.clone()
+    cmd.env = .Some(env.clone())
+    let .Ok(child) = try codex_spawn(cmd) else {
+        return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','warning','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Could not verify Claude authentication status from initialization result.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [version, now_iso.clone(), "$now_ms"], "")?
+    }
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    let init_res: Result<std.json.Value, str> = try {
+        codex_send(mut child, r#"{"type":"control_request","request_id":"tot-probe-1","request":{"subtype":"initialize"}}"#, deadline)?
+        loop {
+            let frame = codex_read(mut child, mut wire, deadline)?
+            if attr(frame, "type") != "control_response" { continue }
+            let resp = frame.get("response") ?? std.json.Value.Null
+            if attr(resp, "request_id") != "tot-probe-1" { continue }
+            if attr(resp, "subtype") != "success" { break .Err("init_failed") }
+            break .Ok(resp.get("response") ?? std.json.Value.Null)
+        }
+    } catch {
+        _ => .Err("probe_failed")
+    }
+    let models = claude_models_for_version(host, version)?
+    match init_res {
+        .Err(_) => first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','warning','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Could not verify Claude authentication status from initialization result.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [version, now_iso.clone(), "$now_ms"], "")?,
+        .Ok(init_body) => {
+            let account = init_body.get("account") ?? std.json.Value.Null
+            if !account.is_object() {
+                return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+                    'version',nullif(?1,''),'status','warning','auth','unknown','authType',NULL,'authLabel',NULL,
+                    'message','Could not verify Claude authentication status from initialization result.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [version, now_iso.clone(), "$now_ms"], "")?
+            }
+            // Read email only in-memory to determine auth status; never persist or return it.
+            let email = attr(account, "email")
+            let sub_type = attr(account, "subscriptionType")
+            let tok_src = attr(account, "tokenSource")
+            let key_src = attr(account, "apiKeySource")
+            let api_prov = attr(account, "apiProvider")
+            let auth = claude_auth_status(email, sub_type, tok_src, key_src, api_prov)
+            if auth == "unauthenticated" {
+                return first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+                    'version',nullif(?1,''),'status','error','auth','unauthenticated','authType',NULL,'authLabel',NULL,
+                    'message','Claude Code is not authenticated. Run `claude auth login` and try again.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+                    [version, now_iso.clone(), "$now_ms"], "")?
+            }
+            let meta = claude_auth_metadata(sub_type, tok_src, api_prov)
+            first(host, r#"SELECT json_object('driver','claudeAgent','enabled',json('true'),'installed',json('true'),
+                'version',nullif(?1,''),'status','ready','auth','authenticated',
+                'authType',nullif(?2,''),'authLabel',nullif(?3,''),'message',NULL,
+                'checkedAt',?4,'checkedAtMs',CAST(?5 AS INTEGER),'models',json(?6))"#,
+                [version, meta.0, meta.1, now_iso.clone(), "$now_ms", models], "")?
+        }
+    }
+}
+
+// Mirror of claudeProviderTurnTokenUsage in ClaudeAdapterV2.ts (MIT, backend/LICENSE).
+fn parse_claude_live_token_usage(usage: std.json.Value, max_tokens: Option<i64>, now: str) -> Option<str> {
+    if !usage.is_object() { return .None }
+    let .Some(uncached) = safe_token_count(usage, "input_tokens") else { return .None }
+    let .Some(output_tokens) = safe_token_count(usage, "output_tokens") else { return .None }
+    let cache_creation = safe_token_count(usage, "cache_creation_input_tokens") ?? 0i64
+    let cached_input = safe_token_count(usage, "cache_read_input_tokens") ?? 0i64
+    let input_tokens = uncached + cache_creation + cached_input
+    let used_tokens = input_tokens + output_tokens
+    let obj = std.json.object()
+    obj.push("usedTokens", std.json.Value.from_i64(used_tokens))
+    match max_tokens {
+        .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+        .None => obj.push("maxTokens", std.json.Value.Null)
+    }
+    obj.push("inputTokens", std.json.Value.from_i64(input_tokens))
+    obj.push("cachedInputTokens", std.json.Value.from_i64(cached_input))
+    obj.push("outputTokens", std.json.Value.from_i64(output_tokens))
+    obj.push("reasoningOutputTokens", std.json.Value.from_i64(0))
+    obj.push("updatedAt", .Str(now.clone()))
+    .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+}
+
+// Mirror of normalizeClaudeTurnTokenUsage in ClaudeTurnTokenUsage.ts (MIT, backend/LICENSE).
+fn normalize_claude_turn_token_usage(subtype: str, usage: std.json.Value, has_subagents: bool, terminal_status: str) -> str {
+    if !usage.is_object() {
+        return unavailable_codex_turn_token_usage(has_subagents)
+    }
+    let uncached = safe_token_count(usage, "input_tokens")
+    let cached = safe_token_count(usage, "cache_read_input_tokens")
+    let cache_creation = safe_token_count(usage, "cache_creation_input_tokens")
+    let raw_output = safe_token_count(usage, "output_tokens")
+    let thinking: Option<i64> = if (try usage.get("output_tokens_details")) is .Ok(d) && d.is_object() {
+        safe_token_count(d, "thinking_tokens")
+    } else { .None }
+    let has_known = uncached.is_some() || cached.is_some() || cache_creation.is_some() || raw_output.is_some()
+    let total_pos = (uncached ?? 0) + (cached ?? 0) + (cache_creation ?? 0) + (raw_output ?? 0)
+    if !has_known || (subtype != "success" && total_pos <= 0) {
+        return unavailable_codex_turn_token_usage(has_subagents)
+    }
+    let cached_contrib: Option<i64> = if usage.get_view("cache_read_input_tokens").is_none() ||
+        (usage.get("cache_read_input_tokens") ?? std.json.Value.Null).is_null() { .Some(0) } else { cached }
+    let cc_contrib: Option<i64> = if usage.get_view("cache_creation_input_tokens").is_none() ||
+        (usage.get("cache_creation_input_tokens") ?? std.json.Value.Null).is_null() { .Some(0) } else { cache_creation }
+    let input_tokens: Option<i64> = match (uncached, cached_contrib, cc_contrib) {
+        (.Some(u), .Some(c), .Some(cc)) => .Some(u + c + cc),
+        _ => .None
+    }
+    let is_complete = terminal_status == "completed" && subtype == "success" && input_tokens.is_some() && raw_output.is_some()
+    let obj = std.json.object()
+    obj.push("usageStatus", .Str(if is_complete { "complete" } else { "partial" }))
+    obj.push("usageScope", .Str("main_agent"))
+    if input_tokens is .Some(it) { obj.push("inputTokens", std.json.Value.from_i64(it)) }
+    if cached is .Some(c) { obj.push("cachedInputTokens", std.json.Value.from_i64(c)) }
+    if cache_creation is .Some(cc) { obj.push("cacheCreationTokens", std.json.Value.from_i64(cc)) }
+    if raw_output is .Some(ro) { obj.push("outputTokens", std.json.Value.from_i64(ro)) }
+    if thinking is .Some(th) && raw_output is .Some(ro) {
+        obj.push("reasoningTokens", std.json.Value.from_i64(std.num.min(ro, th)))
+    }
+    obj.push("hasSubagents", .Bool(has_subagents))
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}

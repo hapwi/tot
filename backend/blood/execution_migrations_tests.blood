@@ -1,0 +1,348 @@
+namespace tot
+
+priv fn init_error_code(db: u64) -> i32 needs { SQLite } {
+    try {
+        init_execution(db)?
+        0
+    } catch {
+        DbError { code } => code,
+        std.Malformed { .. } => -1,
+    }
+}
+
+priv fn seed_ts_ledger(tx: Tx, through: i64) needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"CREATE TABLE IF NOT EXISTS effect_sql_migrations (
+        migration_id INTEGER PRIMARY KEY NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT current_timestamp,
+        name VARCHAR(255) NOT NULL
+    )"#, [])?
+    let id: i64 = 1
+    while id <= through {
+        let name = if id >= TS_FIRST_V2_MIGRATION_ID {
+            ts_v2_migration_name(id)
+        } else if id == 53 {
+            "PullRequestFilesViewed"
+        } else if id == 54 {
+            "ProjectionThreadsAutoSettleDisabledAt"
+        } else {
+            "LegacyMigration$id"
+        }
+        run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (CAST(?1 AS INTEGER), ?2)",
+            ["$id", name])?
+        id += 1
+    }
+}
+
+test "execution migration refuses pre-V2 stores without changing their data or ledger" {
+    provide { SQLite } {
+        for version in [0i64,52i64,53i64,54i64] {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            if version>0 { seed_ts_ledger(tx,version)? }
+            run_sql(tx,"CREATE TABLE projection_threads(thread_id TEXT PRIMARY KEY)",[])?
+            run_sql(tx,"INSERT INTO projection_threads VALUES('keep')",[])?
+            let schema = first(tx,"SELECT schema_version FROM pragma_schema_version",[],"")?
+            assert init_error_code(db)==26
+            assert first(tx,"SELECT schema_version FROM pragma_schema_version",[],"")?==schema
+            assert first(tx,"SELECT thread_id FROM projection_threads",[],"")?=="keep"
+            if version>0 {
+                assert first(tx,"SELECT max(migration_id) FROM effect_sql_migrations",[],"")?=="$version"
+            }
+        }
+    }
+}
+
+test "execution migration upgrades pre-foundation V2 tables, legacy V2 log, outbox CHECK and Blood columns" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        // Legacy pre-Foundation V2 schema: no provider_instance_id/driver, no 'cancelled' outbox status,
+        // separate orchestration_v2_events & orchestration_v2_command_receipts, no turn_item_positions.
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_events (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+            command_id TEXT, thread_id TEXT NOT NULL, run_id TEXT, node_id TEXT,
+            provider TEXT, raw_event_id TEXT, event_type TEXT NOT NULL,
+            occurred_at TEXT NOT NULL, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_command_receipts (
+            command_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, command_type TEXT NOT NULL,
+            accepted_at TEXT NOT NULL, result_sequence INTEGER NOT NULL, status TEXT NOT NULL, error TEXT
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_projection_threads (
+            thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+            default_provider TEXT NOT NULL, runtime_mode TEXT NOT NULL, interaction_mode TEXT NOT NULL,
+            active_provider_thread_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_projection_runs (
+            run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            provider TEXT NOT NULL, provider_thread_id TEXT, status TEXT NOT NULL,
+            requested_at TEXT NOT NULL, completed_at TEXT, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_projection_run_attempts (
+            attempt_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT NOT NULL,
+            attempt_ordinal INTEGER NOT NULL, root_node_id TEXT NOT NULL, provider TEXT NOT NULL,
+            provider_thread_id TEXT NOT NULL, provider_turn_id TEXT, status TEXT NOT NULL, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_projection_provider_sessions (
+            provider_session_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT NOT NULL,
+            status TEXT NOT NULL, model TEXT, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_projection_provider_threads (
+            provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, owner_node_id TEXT,
+            provider TEXT NOT NULL, provider_session_id TEXT, status TEXT NOT NULL,
+            first_run_ordinal INTEGER, last_run_ordinal INTEGER, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_projection_turn_items (
+            turn_item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, node_id TEXT,
+            provider_thread_id TEXT, provider_turn_id TEXT, parent_item_id TEXT,
+            ordinal INTEGER NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL,
+            updated_at TEXT NOT NULL, payload_json TEXT NOT NULL
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_effect_outbox (
+            effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+            effect_type TEXT NOT NULL, payload_json TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','running','succeeded','failed')),
+            attempt_count INTEGER NOT NULL DEFAULT 0, available_at TEXT NOT NULL, lease_owner TEXT,
+            lease_expires_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT, last_error TEXT
+        )"#, [])?
+        // Pre-upgrade Blood tables missing later additive columns.
+        run_sql(tx, r#"CREATE TABLE tot_worker_checkouts (
+            parent_run TEXT NOT NULL, request_id TEXT NOT NULL, identity_hash TEXT NOT NULL,
+            thread_id TEXT UNIQUE NOT NULL, workspace_root TEXT NOT NULL, PRIMARY KEY(parent_run,request_id)
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE tot_codex_output (
+            item_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT NOT NULL, output TEXT
+        )"#, [])?
+        run_sql(tx, r#"CREATE TABLE tot_pending_inputs (
+            key TEXT PRIMARY KEY, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+            run_id TEXT NOT NULL, request_id TEXT NOT NULL, schema_hash TEXT NOT NULL,
+            questions TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL
+        )"#, [])?
+
+        // Seed exact legacy identities across every table.
+        run_sql(tx, r#"INSERT INTO orchestration_v2_events (
+            event_id, command_id, thread_id, run_id, node_id, provider, raw_event_id, event_type, occurred_at, payload_json
+        ) VALUES
+            ('v2-ev-1', 'v2-cmd-1', 'thread:legacy', NULL, NULL, 'codex', NULL, 'thread.created', '2026-06-10T00:00:00.000Z',
+             '{"id":"thread:legacy","providerInstanceId":"codex_custom","driver":"codex"}'),
+            ('v2-ev-2', NULL, 'thread:legacy', 'run:1', 'node:1', 'codex', 'raw:99', 'run.updated', '2026-06-10T00:00:01.000Z',
+             '{"id":"run:1","providerInstanceId":"codex_custom","driver":"codex"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_command_receipts VALUES
+            ('v2-cmd-1', 'thread:legacy', 'thread.create', '2026-06-10T00:00:00.000Z', 1, 'accepted', NULL)"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_threads VALUES
+            ('thread:legacy', 'proj:1', 'Legacy', 'codex', 'approval-required', 'default', 'pt:1',
+             '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:01.000Z', NULL, NULL, '{"id":"thread:legacy","providerInstanceId":"codex_custom"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_runs VALUES
+            ('run:1', 'thread:legacy', 2, 'codex', 'pt:1', 'completed',
+             '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:05.000Z', '{"id":"run:1","providerInstanceId":"codex_custom"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_run_attempts VALUES
+            ('att:1', 'thread:legacy', 'run:1', 1, 'node:1', 'codex', 'pt:1', 'turn:1', 'completed', '{"id":"att:1"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_sessions VALUES
+            ('ps:1', 'thread:legacy', 'codex', 'ready', 'gpt-5.4', '2026-06-10T00:00:01.000Z', '{"id":"ps:1","driver":"codex","providerInstanceId":"codex_custom"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES
+            ('pt:1', 'thread:legacy', 'node:1', 'codex', 'ps:1', 'active', 1, 2, '2026-06-10T00:00:01.000Z', '{"id":"pt:1","driver":"codex","providerInstanceId":"codex_custom"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('item:a', 'thread:legacy', 'run:1', 'node:1', 'pt:1', 'turn:1', NULL, 1, 'user_message', 'completed', '2026-06-10T00:00:01.000Z', '{}'),
+            ('item:b', 'thread:legacy', 'run:1', 'node:1', 'pt:1', 'turn:1', NULL, 2, 'assistant_message', 'completed', '2026-06-10T00:00:02.000Z', '{}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_effect_outbox VALUES
+            ('eff:1', 'v2-cmd-1', 'thread:legacy', 'provider-turn.start', '{"type":"provider-turn.start"}',
+             'pending', 0, '2026-06-10T00:00:00.000Z', NULL, NULL, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z', NULL, NULL)"#, [])?
+        run_sql(tx, "INSERT INTO tot_worker_checkouts VALUES ('pr:1', 'req:1', 'hash:1', 'thread:legacy', '/wt')", [])?
+        run_sql(tx, "INSERT INTO tot_codex_output VALUES ('item:b', 'thread:legacy', 'run:1', 'hello')", [])?
+        run_sql(tx, "INSERT INTO tot_pending_inputs VALUES ('pin:1', 'env:1', 'thread:legacy', 'run:1', 'r:1', 'h', '[]', 'Title', '2026-06-10T00:00:00.000Z', 'pending')", [])?
+
+        run_sql(tx, "UPDATE orchestration_v2_effect_outbox SET rowid=73", [])?
+        run_sql(tx, "CREATE TRIGGER custom_job AFTER UPDATE ON orchestration_v2_effect_outbox BEGIN SELECT 1; END", [])?
+        assert init_error_code(db) == 26
+        assert first(tx, "SELECT name FROM sqlite_schema WHERE name='custom_job'", [], "")? == "custom_job"
+        run_sql(tx, "DROP TRIGGER custom_job", [])?
+        run_sql(tx, "ALTER TABLE orchestration_v2_effect_outbox ADD COLUMN extra TEXT DEFAULT 'keep'", [])?
+        assert init_error_code(db) == 26
+        assert first(tx, "SELECT extra FROM orchestration_v2_effect_outbox WHERE rowid=73", [], "")? == "keep"
+        run_sql(tx, "ALTER TABLE orchestration_v2_effect_outbox DROP COLUMN extra", [])?
+        init_execution(db)?
+        // Repeat call must remain idempotent.
+        init_execution(db)?
+
+        // Verify Foundation backfills preserve exact instance/driver identities.
+        assert first(tx, "SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id='thread:legacy'", [], "")? == "codex_custom"
+        assert first(tx, "SELECT provider_instance_id FROM orchestration_v2_projection_runs WHERE run_id='run:1'", [], "")? == "codex_custom"
+        assert first(tx, "SELECT provider_instance_id FROM orchestration_v2_projection_run_attempts WHERE attempt_id='att:1'", [], "")? == "codex"
+        assert first(tx, "SELECT driver || ':' || provider_instance_id FROM orchestration_v2_projection_provider_sessions WHERE provider_session_id='ps:1'", [], "")? == "codex:codex_custom"
+        assert first(tx, "SELECT driver || ':' || provider_instance_id FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id='pt:1'", [], "")? == "codex:codex_custom"
+
+        // Verify legacy orchestration_v2_events & receipts migrated cleanly without duplicating or dropping source tables.
+        assert first(tx, "SELECT count(*) FROM orchestration_v2_events", [], "")? == "2"
+        assert first(tx, "SELECT group_concat(event_id || ':' || stream_version || ':' || actor_kind || ':' || application_event_version ORDER BY sequence) FROM orchestration_events WHERE aggregate_kind='thread'", [], "")? ==
+            "v2-ev-1:0:server:2,v2-ev-2:1:provider:2"
+        assert first(tx, "SELECT metadata_json->>'rawEventId' || ':' || (metadata_json->>'providerInstanceId') FROM orchestration_events WHERE event_id='v2-ev-2'", [], "")? == "raw:99:codex_custom"
+        assert first(tx, "SELECT aggregate_kind || ':' || aggregate_id || ':' || command_type || ':' || result_sequence FROM orchestration_command_receipts WHERE command_id='v2-cmd-1'", [], "")? == "thread:thread:legacy:thread.create:1"
+
+        // Verify turn_item_positions backfilled with run.ordinal * 1_000_000 + row_number.
+        assert first(tx, "SELECT group_concat(turn_item_id || '=' || ordinal ORDER BY ordinal) FROM orchestration_v2_turn_item_positions WHERE thread_id='thread:legacy'", [], "")? == "item:a=2000001,item:b=2000002"
+        assert first(tx, "SELECT provider_session_id || ':' || thread_id FROM orchestration_v2_projection_provider_session_bindings", [], "")? == "ps:1:thread:legacy"
+
+        assert first(tx, "SELECT rowid FROM orchestration_v2_effect_outbox WHERE effect_id='eff:1'", [], "")? == "73"
+        // Verify effect_outbox now accepts 'cancelled' while preserving existing rows and tot_provider_jobs view.
+        assert first(tx, "SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id='eff:1'", [], "")? == "pending"
+        run_sql(tx, "UPDATE orchestration_v2_effect_outbox SET status='cancelled' WHERE effect_id='eff:1'", [])?
+        assert first(tx, "SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id='eff:1'", [], "")? == "cancelled"
+        assert first(tx, "SELECT count(*) FROM tot_provider_jobs", [], "")? == "0"
+
+        // Verify earlier Blood table columns added with defaults and existing rows kept.
+        assert first(tx, "SELECT verified FROM tot_worker_checkouts WHERE thread_id='thread:legacy'", [], "")? == "0"
+        assert first(tx, "SELECT omitted || ':' || output FROM tot_codex_output WHERE item_id='item:b'", [], "")? == "0:hello"
+        assert first(tx, "SELECT kind || ':' || rpc_id FROM tot_pending_inputs WHERE key='pin:1'", [], "")? == "question:null"
+    }
+}
+
+test "execution migration reconciles V2 preview 53 and 54, rolls back on error, and rejects divergent ledgers" {
+    provide { SQLite } {
+        // 1. Preview 53 reconciliation + transactional rollback on injected failure + retry.
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        seed_ts_ledger(tx, 52)?
+        run_sql(tx,"CREATE TABLE projection_threads(thread_id TEXT PRIMARY KEY)",[])?
+        run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, created_at, name) VALUES (53, '2026-09-15 00:00:00', 'OrchestrationV2')", [])?
+        run_sql(tx, r#"CREATE TABLE orchestration_v2_legacy_imports (
+            thread_id TEXT PRIMARY KEY, source_updated_at TEXT NOT NULL, shell_imported_at TEXT NOT NULL,
+            transcript_imported_at TEXT, imported_message_count INTEGER NOT NULL DEFAULT 0, last_error TEXT
+        )"#, [])?
+        run_sql(tx, "INSERT INTO orchestration_v2_legacy_imports VALUES ('preview-thread', '2026-09-15', '2026-09-15', '2026-09-16', 42, NULL)", [])?
+        // Inject failure midway through preview reconciliation.
+        run_sql(tx, r#"CREATE TRIGGER fail_preview BEFORE INSERT ON effect_sql_migrations
+            WHEN NEW.name = 'PullRequestFilesViewed'
+            BEGIN SELECT RAISE(ABORT, 'injected'); END"#, [])?
+        assert init_error_code(db) != 0
+        // Rollback left ledger, schema and import progress untouched.
+        assert first(tx, "SELECT group_concat(migration_id || ':' || name ORDER BY migration_id) FROM effect_sql_migrations WHERE migration_id >= 53", [], "")? == "53:OrchestrationV2"
+        assert first(tx, "SELECT 1 FROM sqlite_schema WHERE name='pull_request_files_viewed'", [], "")? == ""
+        assert first(tx, "SELECT 1 FROM sqlite_schema WHERE name='tot_execution_schema'", [], "")? == ""
+        assert first(tx, "SELECT imported_message_count FROM orchestration_v2_legacy_imports WHERE thread_id='preview-thread'", [], "")? == "42"
+        // Drop injected trigger and retry -> succeeds cleanly, preserving created_at at 55.
+        run_sql(tx, "DROP TRIGGER fail_preview", [])?
+        init_execution(db)?
+        assert first(tx, "SELECT created_at FROM effect_sql_migrations WHERE migration_id=55 AND name='OrchestrationV2'", [], "")? == "2026-09-15 00:00:00"
+        assert first(tx, "SELECT count(*) || ':' || max(migration_id) FROM effect_sql_migrations", [], "")? == "72:72"
+        assert first(tx, "SELECT imported_message_count FROM orchestration_v2_legacy_imports WHERE thread_id='preview-thread'", [], "")? == "42"
+        assert first(tx, "SELECT 1 FROM pragma_table_info('projection_threads') WHERE name='auto_settle_disabled_at'", [], "")? == "1"
+
+        // 2. Preview 54 with index cleanup 55 -> renumbered to 55 & 56, completed to 72.
+        let db54 = SQLite.open(c":memory:")
+        assert db54 != 0
+        defer { let _ = SQLite.close(db54) }
+        let tx54 = Tx { db: db54 }
+        seed_ts_ledger(tx54, 53)?
+        run_sql(tx54, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (54, 'OrchestrationV2'), (55, 'RemoveRedundantProjectionIndexes')", [])?
+        init_execution(db54)?
+        assert first(tx54, "SELECT count(*) || ':' || max(migration_id) FROM effect_sql_migrations", [], "")? == "72:72"
+        assert first(tx54, "SELECT name FROM effect_sql_migrations WHERE migration_id=54", [], "")? == "ProjectionThreadsAutoSettleDisabledAt"
+        assert first(tx54, "SELECT name FROM effect_sql_migrations WHERE migration_id=55", [], "")? == "OrchestrationV2"
+        assert first(tx54, "SELECT name FROM effect_sql_migrations WHERE migration_id=56", [], "")? == "RemoveRedundantProjectionIndexes"
+
+        // 3. Preview with unexpected fork is refused atomically.
+        let fork = SQLite.open(c":memory:")
+        assert fork != 0
+        defer { let _ = SQLite.close(fork) }
+        let ftx = Tx { db: fork }
+        seed_ts_ledger(ftx, 52)?
+        run_sql(ftx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (53, 'OrchestrationV2'), (54, 'UnknownFork')", [])?
+        assert init_error_code(fork) == 26
+        assert first(ftx, "SELECT group_concat(migration_id || ':' || name ORDER BY migration_id) FROM effect_sql_migrations WHERE migration_id >= 53", [], "")? == "53:OrchestrationV2,54:UnknownFork"
+
+        // 4. Conflicting V2 migration id (55 taken by another migration) is refused atomically.
+        let clash = SQLite.open(c":memory:")
+        assert clash != 0
+        defer { let _ = SQLite.close(clash) }
+        let ctx = Tx { db: clash }
+        seed_ts_ledger(ctx, 54)?
+        run_sql(ctx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (55, 'FutureMainMigration')", [])?
+        assert init_error_code(clash) == 26
+        assert first(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'orchestration_v2_%'", [], "")? == "0"
+
+        // 5. Skipped V2 migrations (73 recorded without 55..72) is refused atomically.
+        let skipped = SQLite.open(c":memory:")
+        assert skipped != 0
+        defer { let _ = SQLite.close(skipped) }
+        let stx = Tx { db: skipped }
+        seed_ts_ledger(stx, 54)?
+        run_sql(stx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (73, 'FutureMainMigration')", [])?
+        assert init_error_code(skipped) == 26
+        assert first(stx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'orchestration_v2_%'", [], "")? == "0"
+
+        // 6. Pre-52 incomplete TS ledger is refused atomically.
+        let ancient = SQLite.open(c":memory:")
+        assert ancient != 0
+        defer { let _ = SQLite.close(ancient) }
+        let atx = Tx { db: ancient }
+        seed_ts_ledger(atx, 49)?
+        assert init_error_code(ancient) == 26
+        assert first(atx, "SELECT max(migration_id) FROM effect_sql_migrations", [], "")? == "49"
+
+    }
+}
+
+test "execution migration handles additive rollback safely and refuses breaking future schemas" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("mig-rollback", |dir: str| -> () {
+            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let db = SQLite.open(path)
+            assert db != 0
+            let tx = Tx { db }
+            // Upgrade a V2 TS-55 database through 72, then simulate a newer additive TS migration 73
+            // plus a newer additive Blood schema v3 (min_reader=1).
+            seed_ts_ledger(tx, 55)?
+            init_execution(db)?
+            assert first(tx, "SELECT max(migration_id) FROM effect_sql_migrations", [], "")? == "72"
+            run_sql(tx, "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (73, 'NewerAdditiveV2Migration')", [])?
+            run_sql(tx, "UPDATE tot_execution_schema SET schema_version=3, min_reader_version=1 WHERE singleton=1", [])?
+            run_sql(tx, "CREATE TABLE tot_future_additive (id TEXT PRIMARY KEY, note TEXT NOT NULL)", [])?
+            run_sql(tx, "INSERT INTO tot_future_additive VALUES ('k1', 'keep-me')", [])?
+
+            // Reopen with current Blood build (v1): allowed, does not downgrade or lose future additive data.
+            assert SQLite.close(db) == 0
+            let rolled = SQLite.open(path)
+            assert rolled != 0
+            init_execution(rolled)?
+            let rtx = Tx { db: rolled }
+            assert first(rtx, "SELECT schema_version || ':' || min_reader_version FROM tot_execution_schema WHERE singleton=1", [], "")? == "3:1"
+            assert first(rtx, "SELECT name FROM effect_sql_migrations WHERE migration_id=73", [], "")? == "NewerAdditiveV2Migration"
+            assert first(rtx, "SELECT note FROM tot_future_additive WHERE id='k1'", [], "")? == "keep-me"
+
+            // Verify TS triggers (71 timeline counts & 72 message search) remain live for Blood writes -> rollback safe.
+            run_sql(rtx, r#"INSERT INTO orchestration_v2_projection_messages VALUES
+                ('m1', 't1', 'r1', 'n1', 'assistant', 0, '2026-06-20T00:00:00.000Z', '2026-06-20T00:00:00.000Z',
+                 '{"id":"m1","text":"rollback searchable phrase"}')"#, [])?
+            run_sql(rtx, r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+                ('ti1', 't1', 'r1', 'n1', NULL, NULL, NULL, 2048, 'assistant_message', 'completed',
+                 '2026-06-20T00:00:00.000Z', '{"id":"ti1"}')"#, [])?
+            assert first(rtx, "SELECT items FROM tot_timeline_counts WHERE thread_id='t1' AND bucket=2", [], "")? == "1"
+            if first(rtx, "SELECT sqlite_compileoption_used('ENABLE_FTS5')", [], "0")? == "1" {
+                assert first(rtx, "SELECT count(*) FROM tot_message_search WHERE tot_message_search MATCH 'sea AND rch'", [], "")? == "1"
+            }
+
+            // Now simulate a breaking future Blood schema (min_reader_version = 2 > 1).
+            run_sql(rtx, "UPDATE tot_execution_schema SET schema_version=2, min_reader_version=2 WHERE singleton=1", [])?
+            assert SQLite.close(rolled) == 0
+            let blocked = SQLite.open(path)
+            assert blocked != 0
+            defer { let _ = SQLite.close(blocked) }
+            let btx = Tx { db: blocked }
+            assert init_error_code(blocked) == 26
+            // Refused atomically: version row and future table remain intact.
+            assert first(btx, "SELECT schema_version || ':' || min_reader_version FROM tot_execution_schema WHERE singleton=1", [], "")? == "2:2"
+            assert first(btx, "SELECT note FROM tot_future_additive WHERE id='k1'", [], "")? == "keep-me"
+
+            // Corrupt metadata (min_reader_version > schema_version) is also refused.
+            run_sql(btx, "UPDATE tot_execution_schema SET schema_version=1, min_reader_version=2 WHERE singleton=1", [])?
+            assert init_error_code(blocked) == 26
+        })?
+    }
+}

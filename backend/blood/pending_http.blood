@@ -1,0 +1,84 @@
+namespace tot
+
+@derive(std.Json)
+priv struct QuestionList { requests: Vec<std.json.Value> }
+
+@derive(std.Json)
+priv struct QueuedQuestion { status: str, key: str }
+
+priv fn pending_list(host: Tx, tx: Tx, env: str, req: http.Request) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    let target = http.Form.get_cloned(query,"environmentId")
+    let thread = http.Form.get_cloned(query,"threadId")
+    if target.is_some() || thread.is_some() {
+        if !valid_id(target ?? "") || !valid_id(thread ?? "") || target != .Some(env.clone()) {
+            return denied(400,"Choose the exact worker thread and computer.")
+        }
+    }
+    let requests: Vec<std.json.Value> = Vec.new()
+    if env != "" {
+        let rows = statement(tx,r#"SELECT thread_id,run_id,json_object('key',key,'environmentId',environment_id,
+            'threadId',thread_id,'nativeRunId',run_id,'requestId',request_id,'title',title,
+            'schemaHash',schema_hash,'questions',json(questions),'status','pending','firstSeenAt',created_at,
+            'blocking',json(CASE WHEN key IN (SELECT key FROM tot_optional_inputs) THEN 'false' ELSE 'true' END),
+            'responding',json(CASE status WHEN 'pending' THEN 'false' ELSE 'true' END))
+            FROM tot_pending_inputs WHERE environment_id=?1 AND kind='question' AND request_id!=''
+            AND status IN ('pending','answering','sent') AND (?2='' OR thread_id=?2) ORDER BY created_at,key"#,
+            [env.clone(),thread ?? ""])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            if pending_visible(host,tx,column(rows,0)?,column(rows,1)?)? {
+                requests.push(std.json.decode<std.json.Value>(column(rows,2)?)?)
+            }
+        }
+    }
+    http.Response.json(200,QuestionList { requests })
+}
+
+// A queued answer is not a delivery receipt. The route waits for the live
+// provider write outside the transaction. Never queue a second response.
+priv fn submit_pending(host: Tx, tx: Tx, env: str, input: std.json.Value) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let key = attr(input,"key")
+    let hash = attr(input,"schemaHash")
+    if !valid_id(key) || !valid_id(hash) { return denied(400,"Refresh the question before answering.") }
+    let raw = first(tx,r#"SELECT json_object('thread',thread_id,'run',run_id,'status',status,
+        'schema',schema_hash,'questions',questions,'response',response) FROM tot_pending_inputs
+        WHERE key=? AND environment_id=? AND kind='question' AND request_id!=''
+          AND status IN ('pending','answering','sent','answered')"#,[key.clone(),env.clone()],"")?
+    if env == "" || raw == "" { return denied(409,"This question is no longer open.") }
+    let record = std.json.decode<std.json.Value>(raw)?
+    let thread = attr(record,"thread")
+    let run = attr(record,"run")
+    if !pending_visible(host,tx,thread,run)? { return denied(409,"This question no longer belongs to the current assignment.") }
+    let questions = attr(record,"questions")
+    if hash != attr(record,"schema") || digest(questions) != hash {
+        return denied(409,"The questions changed. Review the current version before sending.")
+    }
+    let response = pending_answers(tx,questions,input.get("answers") ?? std.json.Value.Null)?
+    if response == "" { return denied(400,"Answer the current questions using their available choices or allowed text.") }
+    let state = attr(record,"status")
+    if state == "answered" || state == "sent" {
+        if attr(record,"response") != digest(response) { return denied(409,"A different answer was already confirmed for this question.") }
+        if state == "answered" { return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"status":"resolved"}"#)?) }
+    } else if state == "answering" {
+        if attr(record,"response") != response { return denied(409,"An earlier answer is still being confirmed.") }
+    } else {
+        run_sql(tx,r#"UPDATE tot_pending_inputs SET status='answering',response=? WHERE key=? AND environment_id=?
+            AND thread_id=? AND run_id=? AND schema_hash=? AND kind='question' AND status='pending'"#,
+            [response,key.clone(),env.clone(),thread,run,hash])?
+        if first(tx,"SELECT changes()",[],"")? != "1" { return denied(409,"This question is no longer open.") }
+    }
+    http.Response.json(202,QueuedQuestion { status: "answering", key })
+}
+
+fn pending_http(host: Tx, tx: Tx, req: http.Request, answer: bool) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    if attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       first(tx,"SELECT id FROM tot_environment",[],"")? != env { env = "" }
+    if !answer { return pending_list(host,tx,env,req)? }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    submit_pending(host,tx,env,doc.root().to_value())?
+}

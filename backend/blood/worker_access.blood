@@ -1,0 +1,82 @@
+namespace tot
+
+// Delegation is capped at isolated workspace writes even when the main
+// conversation has a broader grant.
+fn worker_edits_enabled(host: Tx) -> bool needs { SQLite } fails { DbError } {
+    let mode = chat_access_mode(host)?
+    mode=="auto-accept-edits" || mode=="auto" || mode=="full-access"
+}
+
+// Recheck the execution reservation and the current host grant at delivery
+// and manual resume. The provider also verifies the Git link on disk.
+fn worker_edit_authorized(host: Tx, tx: Tx, env: str, thread: str, run: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if env == "" || !worker_edits_enabled(host)? ||
+       marked(host,"closed-worker:$env:$thread")? { return false }
+    let session = chat_owner(host,tx)?
+    // chat_owner validates any pending model change against the same chat.
+    // A model-only switch does not revoke the worker's accepted edit grant.
+    if session == "" || scalar(host,"SELECT ?->>'environmentId'",session,"")? != env { return false }
+    let key = "acting-for:$env:$thread"
+    let initial = setting(host,"$key:thread","")?
+    if initial == "" { return false }
+    let owner = std.json.decode<std.json.Value>(initial)?
+    let project = attr(owner,"projectId")
+    let parent = attr(owner,"parentThreadId")
+    let parent_run = attr(owner,"parentRunId")
+    let origin = attr(owner,"originId")
+    let first_run = attr(owner,"runId")
+    if origin == "" || held(host,origin)? || marked(host,"stopped-run:$parent_run")? ||
+       marked(host,"closed-worker:$env:$parent")? ||
+       setting(host,"$key:run:$first_run","")? != initial { return false }
+    let root = main_project_root(host,tx,project)?
+    let .Some(repo) = checkout_identity(root,thread) else { return false }
+    let selected = setting(host,"$key:run:$run","")?
+    let status = first(tx,r#"SELECT r.status FROM tot_delegations d
+        JOIN tot_worker_checkouts k USING(parent_run,request_id,identity_hash,thread_id)
+        JOIN tot_worker_results w ON w.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_threads lead ON lead.thread_id=d.parent_thread
+        JOIN orchestration_v2_projection_runs pr ON pr.thread_id=lead.thread_id AND pr.run_id=d.parent_run
+        JOIN orchestration_v2_projection_runs base ON base.thread_id=t.thread_id AND base.run_id=d.run_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE d.environment_id=?1 AND d.thread_id=?2 AND r.run_id=?3 AND d.binding=?4
+          AND w.chat_thread=?5->>'threadId' AND w.epoch=?5->>'epoch' AND w.message_id IS NULL
+          AND k.verified=1 AND k.workspace_root=?6 AND t.payload_json->>'worktreePath'=?7 AND t.payload_json->>'branch'=?8
+          AND t.runtime_mode='auto-accept-edits' AND t.interaction_mode='default'
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+          AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND lead.runtime_mode=?5->>'$.selection.runtimeMode' AND lead.interaction_mode='default'
+          AND lead.archived_at IS NULL AND lead.deleted_at IS NULL AND (pr.status IN ('running','completed')
+            OR (pr.status='waiting' AND EXISTS(SELECT 1 FROM tot_local_captures capture
+              WHERE capture.thread_id=pr.thread_id AND capture.run_id=pr.run_id
+                AND capture.effect_id='effect:checkpoint.capture:'||pr.run_id)))
+          AND d.binding->>'runtimeMode'=t.runtime_mode AND d.binding->>'projectId'=t.project_id
+          AND d.binding->>'threadId'=d.thread_id AND d.binding->>'environmentId'=d.environment_id
+          AND d.binding->>'runId'=d.run_id AND d.binding->>'messageId'=base.payload_json->>'userMessageId'
+          AND d.binding->>'parentThreadId'=d.parent_thread AND d.binding->>'parentRunId'=d.parent_run
+          AND coalesce(c.binding,d.binding)=?9
+          AND (c.run_id IS NULL OR EXISTS(SELECT 1 FROM tot_codex_resumes l
+            WHERE l.environment_id=?1 AND l.thread_id=?2 AND l.run_id=?3 AND l.command_id=r.payload_json->>'userMessageId'
+              AND c.binding=json_set(d.binding,'$.runId',?3,'$.dispatch',l.command_id,'$.boundAt',c.binding->>'boundAt')))
+          AND ((d.binding->>'route'='worker' AND d.binding->>'dispatch'='worker_t3_thread_launch'
+            AND d.parent_thread=w.chat_thread AND t.payload_json->>'$.lineage.parentThreadId' IS NULL)
+            OR (d.binding->>'route'='child' AND d.binding->>'dispatch'='delegate_task'
+              AND lead.project_id=t.project_id AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
+              AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
+              AND EXISTS(SELECT 1 FROM tot_project_chat b WHERE b.thread_id=d.parent_thread AND b.run_id=d.parent_run
+                AND b.project_id=t.project_id AND b.environment_id=?1 AND b.source_id=d.binding->>'originId'
+                AND b.message_id=pr.payload_json->>'userMessageId' AND b.bot_id=?10
+                AND EXISTS(SELECT 1 FROM tot_project_grants g WHERE g.thread_id=b.thread_id
+                  AND g.message_id=b.message_id AND g.mode=lead.runtime_mode
+                  AND g.session_id=?5->>'id' AND g.epoch=CAST(?5->>'epoch' AS TEXT)))))"#,
+        [env.clone(),thread.clone(),run.clone(),initial,session,root,repo.path,repo.branch,selected,bot_id(host,env,project)?],"")?
+    if status == "interrupted" {
+        let stop = stored_json(host,"stopped-run:$run")?
+        if attr(stop,"threadId") != thread || attr(stop,"stopMode") != "pause" ||
+           attr(stop,"retiredEnvironmentId") != "" { return false }
+    } else if (status != "starting" && status != "running") || marked(host,"stopped-run:$run")? { return false }
+    if attr(owner,"route") == "worker" { return main_human_input(tx,parent,parent_run)? == origin }
+    project_conversation(host,tx,env,project,parent)?
+}

@@ -1,0 +1,146 @@
+namespace tot
+
+fn coordinator_activity(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let work = query_arg(req,"workId","")
+    if !valid_id(work) { return denied(400,"Choose the exact Tot activity assignment.") }
+    let before = query_arg(req,"beforePosition","")
+    let after = if before == "" { query_arg(req,"afterPosition","") } else { "" }
+    for value in [before.clone(),after.clone()] {
+        if value != "" && (std.text.parse_u64(value) ?? 9007199254740992u64)>9007199254740991u64 {
+            return denied(400,"Invalid activity position.")
+        }
+    }
+    // Restored coordinator events are host records with their own sequence.
+    // Never interpret an unavailable external session as a local thread.
+    let source = stored_json(host,"work-source:$work")?
+    let backend = attr(source,"backend")
+    let explicit = stored_json(host,"work-activity-provider-session:$work")?.as_str() ?? ""
+    if backend == "tot-t3" || backend == "tot-provider" || explicit != "" {
+        let saved = saved_coordinator_page(host,work,source,explicit,before,after)?
+        if saved != "" { return http.Response.json(200,std.json.decode<std.json.Value>(saved)?) }
+        if backend != "tot-t3" || explicit != "" { return denied(403,"The saved Tot activity session is unavailable.") }
+    } else if !source.is_null() && backend != "legacy-t3" {
+        return denied(403,"The saved activity source is unavailable.")
+    }
+    let env = connected_environment(host)?
+    if env == "" || attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       first(tx,"SELECT id FROM tot_environment",[],"")? != env ||
+       stored_json(host,"work-environment:$work")?.as_str() != .Some(env.clone()) {
+        return denied(403,"This Tot activity is unavailable in this environment.")
+    }
+    let binding = first(host,r#"SELECT json_object('thread',w.thread_id,'run',w.run_id,'project',c.project_id,
+            'coordinator',c.id,'message',w.message_id,'status',w.status,'launch',c.launch_state)
+        FROM work w JOIN coordinators c ON c.id=w.coordinator_id AND c.thread_id=w.thread_id
+        LEFT JOIN settings s ON s.key='coordinator-environment:'||c.id
+        WHERE w.id=?1 AND w.thread_id!='' AND w.run_id!='' AND (s.key IS NULL OR s.value=json_quote(?2))"#,
+        [work.clone(),env.clone()],"")?
+    if binding == "" { return denied(403,"The exact coordinator thread is unavailable.") }
+    let entry = std.json.decode<std.json.Value>(binding)?
+    let thread = attr(entry,"thread")
+    let project = attr(entry,"project")
+    let run = attr(entry,"run")
+    let target = project.clone()
+    if (attr(source,"environmentId") != "" && attr(source,"environmentId") != env) ||
+       (attr(source,"threadId") != "" && attr(source,"threadId") != thread) ||
+       (attr(source,"runId") != "" && attr(source,"runId") != run) {
+        return denied(403,"The saved assignment changed.")
+    }
+    if backend == "tot-t3" {
+        let session = chat_owner(host,tx)?
+        if session == "" || project != WORKSPACE || attr(entry,"launch") != "tot-chat-owned" ||
+           first(host,r#"SELECT 1 WHERE ?1->>'threadId'=?2->>'thread' AND ?1->>'id'=?3->>'sessionId'
+            AND ?1->>'epoch'=?3->>'epoch' AND ?1->>'environmentId'=?3->>'environmentId'
+            AND ?1->>'threadId'=?3->>'threadId' AND ?2->>'coordinator'='tot-t3:'||(?1->>'id')
+            AND ?2->>'message'=?4 AND ?5->>'backend'='tot-t3' AND ?5->>'sessionId'=?1->>'id'
+            AND ?5->>'runId'=?2->>'run' AND ?5->>'workId'=?4 AND ?5->>'messageId'=?4"#,
+            [session.clone(),binding,std.json.encode(source),work.clone(),setting(host,"provider-input:$work","null")?],"")? == "" ||
+           first(tx,r#"SELECT 1 FROM tot_chat_inputs d JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+               WHERE d.thread_id=? AND d.run_id=? AND d.message_id=? AND m.role='user'"#,
+            [thread.clone(),run.clone(),work.clone()],"")? == "" { return denied(403,"This Tot chat assignment changed.") }
+        target = scalar(host,"SELECT ?->>'projectId'",session,"")?
+    } else if thread.starts_with("tot-chat:") || thread.starts_with("tot-project-bot:") ||
+        thread.starts_with("tot-persona:") || thread.starts_with("tot-voice-call:") ||
+        main_project_root(host,tx,project)? == "" {
+        return denied(403,"This coordinator is unavailable in this project.")
+    }
+    let status = first(tx,r#"SELECT r.status FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE t.thread_id=? AND r.run_id=? AND t.project_id=? AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND coalesce(t.payload_json->>'historyOrigin','native')='native'"#,[thread.clone(),run.clone(),target],"")?
+    if status == "" { return denied(403,"The Tot coordinator binding changed.") }
+    let page = coordinator_window(tx,thread,run,status,before,after)?
+    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}
+
+// Native cursors count the underlying thread items before the assignment and
+// privacy filters. Even a page containing only messages advances the cursor.
+priv fn coordinator_window(tx: Tx, thread: str, run: str, status: str, before: str, after: str) -> str
+    needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH timeline AS (
+        SELECT turn_item_id id,row_number() OVER (ORDER BY ordinal,turn_item_id)-1 pos
+        FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
+    ), bounds AS (
+        SELECT * FROM timeline WHERE (?4='' OR pos<CAST(?4 AS INTEGER)) AND (?5='' OR pos>CAST(?5 AS INTEGER))
+        ORDER BY CASE WHEN ?5='' THEN -pos ELSE pos END LIMIT 51
+    ), page AS (
+        SELECT * FROM bounds ORDER BY CASE WHEN ?5='' THEN -pos ELSE pos END LIMIT 50
+    ), visible AS (
+        SELECT pos,id,type,status,coalesce(payload_json->>'startedAt',payload_json->>'createdAt') stamp,
+            CASE type WHEN 'command_execution' THEN 'Command' WHEN 'file_change' THEN 'File change'
+              WHEN 'dynamic_tool' THEN 'Tool activity' WHEN 'notification' THEN 'Runtime event'
+              WHEN 'context_compaction' THEN 'Context compacted' END label
+        FROM page JOIN orchestration_v2_projection_turn_items ON turn_item_id=id
+        WHERE thread_id=?1 AND (run_id IS NULL OR run_id=?2)
+    ) SELECT json_object('title','Tot activity','status',?3,
+        'historyBefore',CASE WHEN ?5='' AND (SELECT count(*) FROM bounds)>50 THEN (SELECT min(pos) FROM page) END,
+        'nextPosition',coalesce((SELECT max(pos) FROM page),CAST(nullif(?5,'') AS INTEGER)),
+        'hasMore',json(CASE WHEN (SELECT count(*) FROM bounds)>50 THEN 'true' ELSE 'false' END),
+        'items',json((SELECT json_group_array(json_object('itemId',id,'position',pos,'type',type,'title',label,
+            'status',CASE WHEN length(status) BETWEEN 1 AND 40 AND status NOT GLOB '*[^a-zA-Z_-]*' THEN status END,
+            'createdAt',strftime('%Y-%m-%dT%H:%M:%fZ',stamp)) ORDER BY pos) FROM visible WHERE label IS NOT NULL)))"#,
+        [thread.clone(),run.clone(),status.clone(),before.clone(),after.clone()],"")?
+}
+
+// Restored provider records are read-only. Match the original session and
+// generation, including a saved control assignment speaking for this work.
+priv fn saved_coordinator_page(host: Tx, work: str, source: std.json.Value, explicit: str, before: str, after: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if first(host,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coordinator_events'",[],"")? == "" { return "" }
+    let sid = if explicit == "" { attr(source,"sessionId") } else { explicit.clone() }
+    if sid == "" { return "" }
+    let direct = explicit == "" || explicit == attr(source,"sessionId")
+    let owner = if direct { std.json.encode(source) } else {
+        first(host,r#"SELECT s.value FROM settings s JOIN work w ON s.key='work-source:'||w.id
+            WHERE s.value->>'assignmentWorkId'=?1 AND s.value->>'sessionId'=?2
+              AND w.coordinator_id=(s.value->>'backend')||':'||?2 ORDER BY w.created_at DESC LIMIT 1"#,
+            [work.clone(),sid.clone()],"null")?
+    }
+    let backend = scalar(host,"SELECT coalesce(?->>'backend','')",owner,"")?
+    if backend!="tot-provider" && backend!="tot-t3" { return "" }
+    let key = if backend=="tot-provider" { "provider-session:$sid" } else { "chat-session:$sid" }
+    let epoch = first(host,r#"SELECT value->>'epoch' FROM settings WHERE key=?1 AND value->>'id'=?2
+        AND value->>'epoch'=?3->>'epoch' AND coalesce(value->>'backend',?4)=?4
+        AND (?3->>'environmentId' IS NULL OR value->>'environmentId'=?3->>'environmentId')
+        AND (?3->>'threadId' IS NULL OR value->>'threadId'=?3->>'threadId')"#,[key,sid.clone(),owner,backend.clone()],"")?
+    if epoch == "" { return "" }
+    // A restored store may also contain new native turns without any
+    // coordinator_events. Select the source before applying page bounds.
+    if backend == "tot-t3" && explicit == "" && first(host,r#"SELECT 1 FROM coordinator_events
+        WHERE work_id=? AND session_id=? AND epoch=? LIMIT 1"#,[work.clone(),sid.clone(),epoch.clone()],"")? == "" { return "" }
+    first(host,r#"WITH page AS (
+        SELECT sequence,type,payload,created_at FROM coordinator_events
+        WHERE work_id=?1 AND session_id=?2 AND epoch=?3 AND type IN ('tool','plan','terminal','request')
+          AND sequence>CAST(?4 AS INTEGER) AND sequence<coalesce(CAST(nullif(?5,'') AS INTEGER),9007199254740991)
+        ORDER BY sequence DESC LIMIT 50
+    ) SELECT json_object('title',coalesce((SELECT value->>'nickname' FROM settings WHERE key='preferences'
+          AND length(value->>'nickname') BETWEEN 1 AND 32),'Tot')||' activity',
+        'status',w.status,'historyBefore',(SELECT min(sequence) FROM page),
+        'nextPosition',coalesce((SELECT max(sequence) FROM page),CAST(?4 AS INTEGER)),
+        'hasMore',json(CASE WHEN (SELECT count(*) FROM page)=50 THEN 'true' ELSE 'false' END),
+        'items',json((SELECT json_group_array(json_object('itemId','provider-event:'||sequence,'position',sequence,
+          'type',CASE type WHEN 'tool' THEN 'dynamic_tool' ELSE 'notification' END,
+          'title',CASE type WHEN 'tool' THEN payload->>'kind' ELSE type END,
+          'status',payload->>'status','createdAt',created_at) ORDER BY sequence) FROM page)))
+        FROM work w WHERE w.id=?1 AND (?6='false' OR w.coordinator_id=?7||':'||?2)"#,
+        [work.clone(),sid,epoch,after.clone(),before.clone(),"$direct",backend],"")?
+}

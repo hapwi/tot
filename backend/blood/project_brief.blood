@@ -1,0 +1,332 @@
+namespace tot
+
+@derive(std.Json)
+priv struct BriefFact {
+    key: str,
+    value: str,
+    @std.Json(rename: "updatedAt") updated_at: str,
+    @std.Json(rename: "fromUser") from_user: bool
+}
+
+@derive(std.Json)
+priv struct BriefGoal {
+    title: str,
+    stage: str,
+    next: Vec<str>
+}
+
+@derive(std.Json)
+priv struct BriefNote {
+    id: str,
+    kind: str,
+    text: str,
+    at: str
+}
+
+@derive(std.Json)
+priv struct BriefOutput {
+    id: str,
+    title: str,
+    @std.Json(rename: "createdAt") created_at: str
+}
+
+@derive(std.Json, Copy)
+priv struct BriefTokenTotals {
+    turns: i64,
+    @std.Json(rename: "inputTokens") input_tokens: i64,
+    @std.Json(rename: "outputTokens") output_tokens: i64
+}
+
+@derive(std.Json, Copy)
+priv struct BriefUsage {
+    @std.Json(rename: "last7Days") last7_days: BriefTokenTotals,
+    @std.Json(rename: "allTime") all_time: BriefTokenTotals,
+    threads: i64
+}
+
+priv struct BriefWorkRef {
+    id: str,
+    request: str,
+    created_at: str
+}
+
+@derive(std.Json)
+priv struct ProjectBrief {
+    @std.Json(rename: "projectId") project_id: str,
+    title: str,
+    direction: Vec<BriefFact>,
+    commitments: Vec<BriefFact>,
+    goals: Vec<BriefGoal>,
+    suggestions: Vec<str>,
+    recent: Vec<BriefNote>,
+    outputs: Vec<BriefOutput>,
+    usage: BriefUsage
+}
+
+priv fn brief_work_env(host: Tx, work_id: str) -> str needs { SQLite } fails { DbError } {
+    let w = setting(host, "work-worker-environment:$work_id", "null")?
+    if w != "null" {
+        let s = scalar(host, "SELECT CASE WHEN json_type(?1)='text' THEN ?1->>'$' ELSE '' END", w, "")?
+        if s != "" { return s }
+    }
+    let e = setting(host, "work-environment:$work_id", "null")?
+    if e != "null" {
+        let s = scalar(host, "SELECT CASE WHEN json_type(?1)='text' THEN ?1->>'$' ELSE '' END", e, "")?
+        if s != "" { return s }
+    }
+    ""
+}
+
+priv fn brief_owner_id(host: Tx, work_id: str) -> str needs { SQLite } fails { DbError } {
+    for key in ["work-goal:$work_id", "request-association:$work_id"] {
+        let raw = setting(host, key, "null")?
+        let val = scalar(host, "SELECT CASE WHEN json_type(?1)='text' THEN ?1->>'$' ELSE '' END", raw, "")?
+        if val != "" { return val }
+    }
+    let owner = setting(host, "request-owner:$work_id", "null")?
+    let val = scalar(host, "SELECT coalesce(?->>'ownerRequestId','')", owner, "")?
+    if val != "" { return val }
+    work_id.clone()
+}
+
+priv fn brief_goal_for_work(host: Tx, env: str, work: BriefWorkRef) -> Option<BriefGoal>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let work_id = work.id
+    let request_text = work.request
+    let created_at = work.created_at
+    let work_env = brief_work_env(host, work_id)?
+    if work_env == "" || work_env != env { return .None }
+    let goal_json = setting(host, "request-progress:$work_id", "null")?
+    if goal_json == "null" { goal_json = setting(host, "goal:$work_id", "null")? }
+    if goal_json == "null" {
+        if brief_owner_id(host, work_id)? != work_id { return .None }
+        let has_worker = first(host, r#"SELECT 1 FROM settings s, json_each(s.value) w
+            WHERE s.key=?1 AND length(coalesce(w.value->>'projectId',''))>0
+              AND w.value->>'environmentId'=?2 LIMIT 1"#, ["workers:$work_id", work_env.clone()], "")?
+        if has_worker != "1" { return .None }
+        let title_cut = scalar(host, "SELECT substr(?,1,240)", request_text, "")?
+        goal_json = first(host, r#"SELECT json_object('workId',?1,'title',?2,'stage',NULL,'next',json('[]'),
+            'revisions',json_array(json_object('workId',?1,'at',?3)))"#, [work_id.clone(), title_cut, created_at.clone()], "null")?
+    }
+    if goal_json == "null" || scalar(host, "SELECT json_type(?)", goal_json, "")? != "object" { return .None }
+    let summary = first(host, r#"WITH revs AS (
+            SELECT coalesce(value->>'workId', ?2) wid, key ord FROM json_each(?1, '$.revisions')
+        ), rev_list AS (
+            SELECT wid, ord FROM revs
+            UNION ALL SELECT ?2, 0 WHERE NOT EXISTS (SELECT 1 FROM revs)
+        ), last_rev AS (
+            SELECT wid FROM rev_list ORDER BY ord DESC LIMIT 1
+        ), queue_items AS (
+            SELECT j.value q FROM settings s, json_each(s.value) j WHERE s.key='queue'
+        ), shipped AS (
+            SELECT EXISTS(SELECT 1 FROM settings s, json_each(s.value) rel
+                WHERE s.key='release-events' AND rel.value->>'workId' IN (SELECT wid FROM rev_list)) yes
+        ), complete AS (
+            SELECT NOT EXISTS(SELECT 1 FROM rev_list r WHERE NOT EXISTS(
+                SELECT 1 FROM queue_items WHERE q->>'workId'=r.wid AND q->>'status'='completed' AND q->>'completion'='assessed_outcome')) yes
+        ), cur AS (
+            SELECT lr.wid,
+                (SELECT status FROM work WHERE id=lr.wid) w_status,
+                (SELECT q->>'status' FROM queue_items WHERE q->>'workId'=lr.wid LIMIT 1) q_status,
+                coalesce((SELECT json_array_length(value) FROM settings WHERE key='workers:'||lr.wid), 0) w_count,
+                EXISTS(SELECT 1 FROM settings s, json_each(s.value) w WHERE s.key='workers:'||lr.wid AND w.value->>'status'='running') w_running,
+                EXISTS(SELECT 1 FROM settings s, json_each(s.value) w WHERE s.key='workers:'||lr.wid AND w.value->>'status' IN ('preparing','starting','queued')) w_preparing
+            FROM last_rev lr
+        ), derived AS (
+            SELECT CASE WHEN cur.q_status='running' THEN cur.w_status ELSE coalesce(cur.q_status, cur.w_status, '') END st,
+                cur.w_running OR cur.w_status='running' exec,
+                cur.w_preparing prep,
+                cur.w_count cnt,
+                ?1->>'stage' g_stage,
+                (SELECT yes FROM shipped) is_shipped,
+                (SELECT yes FROM complete) is_complete
+            FROM cur
+        )
+        SELECT json_object(
+            'title', coalesce(nullif(trim(?1->>'title'),''), substr(?3,1,240)),
+            'stage', CASE
+                WHEN is_shipped AND is_complete THEN 'shipped'
+                WHEN st IN ('blocked','failed') THEN 'blocked'
+                WHEN st IN ('cancelled','interrupted') THEN 'stopped'
+                WHEN is_complete THEN CASE WHEN g_stage='local-review' THEN 'local-review' ELSE 'done' END
+                WHEN g_stage='local-review' AND NOT exec AND NOT prep THEN 'local-review'
+                WHEN exec THEN 'running'
+                WHEN prep THEN 'preparing'
+                WHEN cnt>0 AND st IN ('waiting_for_workers','waiting') THEN 'accepted'
+                WHEN st IN ('preparing','starting','sending') THEN 'preparing'
+                ELSE coalesce(g_stage, 'planned') END,
+            'next', json(coalesce((SELECT json_group_array(value) FROM (
+                SELECT value FROM json_each(?1,'$.next') WHERE type='text' LIMIT 3)), '[]')))
+        FROM derived"#, [goal_json, work_id.clone(), request_text.clone()], "")?
+    if summary == "" { return .None }
+    let goal = std.json.decode<BriefGoal>(summary)?
+    if goal.stage == "done" || goal.stage == "shipped" || goal.stage == "stopped" { return .None }
+    .Some(goal)
+}
+
+// Read-only living brief for one authorized project. Never starts work or writes to SQLite.
+fn project_brief_http(host: Tx, req: http.Request, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad, regex.Refused } {
+    let project_id = query_arg(req, "projectId", "")
+    if project_id == "" { return denied(400, "Choose a project.") }
+    if project_id == WORKSPACE || !authorized(host, project_id)? {
+        return denied(400, NOT_ALLOWED)
+    }
+    let secrets = regex.Matcher.compile(SECRET_PATTERN, .{})?
+    let title = scalar(host, r#"SELECT p.value->>'title' FROM settings s, json_each(s.value,'$.projects') p
+        WHERE s.key='discovery' AND p.value->>'id'=? LIMIT 1"#, project_id, "")?
+    if title == "" { title = project_id.clone() }
+
+    let direction: Vec<BriefFact> = Vec.new()
+    let commitments: Vec<BriefFact> = Vec.new()
+    let fstmt = statement(host, r#"SELECT key, category, value, status, source, updated_at FROM memory_facts
+        WHERE scope=? AND status IN ('current','open') AND category IN ('project','decision','commitment')
+        ORDER BY corrected DESC, updated_at DESC LIMIT 60"#, [project_id.clone()])?
+    defer { let _ = SQLite.finish(fstmt) }
+    while next_row(fstmt)? {
+        let key = column(fstmt, 0)?
+        let category = column(fstmt, 1)?
+        let value = column(fstmt, 2)?
+        let status = column(fstmt, 3)?
+        let source = column(fstmt, 4)?
+        let updated_at = column(fstmt, 5)?
+        if regex.is_match(secrets, value) { continue }
+        let kind = scalar(host, "SELECT CASE WHEN json_valid(?1) THEN coalesce(?1->>'kind','') ELSE '' END", source, "")?
+        let from_user = kind == "user" || kind == "correction"
+        if category == "project" || category == "decision" {
+            direction.push(BriefFact { key, value, updated_at, from_user })
+        } else if category == "commitment" && status == "open" {
+            commitments.push(BriefFact { key, value, updated_at, from_user })
+        }
+    }
+
+    let recent: Vec<BriefNote> = Vec.new()
+    let unfinished_notes: Vec<str> = Vec.new()
+    let nstmt = statement(host, r#"SELECT id, kind, text, created_at FROM memory_journal
+        WHERE scope=? AND kind IN ('result','unfinished','observation')
+        ORDER BY created_at DESC LIMIT 30"#, [project_id.clone()])?
+    defer { let _ = SQLite.finish(nstmt) }
+    while next_row(nstmt)? {
+        let id = column(nstmt, 0)?
+        let kind = column(nstmt, 1)?
+        let text = column(nstmt, 2)?
+        let at = column(nstmt, 3)?
+        if regex.is_match(secrets, text) { continue }
+        if kind == "unfinished" && unfinished_notes.len() < 4 { unfinished_notes.push(text.clone()) }
+        if recent.len() < 10 { recent.push(BriefNote { id, kind, text, at }) }
+    }
+
+    let env = attr(stored_json(host, "connection")?, "environmentId")
+    let work_ids: Vec<str> = Vec.new()
+    let work_reqs: Vec<str> = Vec.new()
+    let work_created: Vec<str> = Vec.new()
+    let work_updated: Vec<str> = Vec.new()
+    let wstmt = statement(host, r#"SELECT id, request, created_at, updated_at FROM work
+        WHERE project_id=? ORDER BY created_at DESC LIMIT 80"#, [project_id.clone()])?
+    defer { let _ = SQLite.finish(wstmt) }
+    while next_row(wstmt)? {
+        work_ids.push(column(wstmt, 0)?)
+        work_reqs.push(column(wstmt, 1)?)
+        work_created.push(column(wstmt, 2)?)
+        work_updated.push(column(wstmt, 3)?)
+    }
+
+    let goals: Vec<BriefGoal> = Vec.new()
+    let outputs: Vec<BriefOutput> = Vec.new()
+    let thread_set = std.Set.new<str>()
+    for i in 0..work_ids.len() {
+        let wid = work_ids[i].clone()
+        if goals.len() < 6 && env != "" {
+            if brief_goal_for_work(host, env, BriefWorkRef {
+                id: wid.clone(), request: work_reqs[i].clone(), created_at: work_created[i].clone()
+            })? is .Some(g) {
+                goals.push(move g)
+            }
+        }
+        let art_stmt = statement(host, r#"SELECT coalesce(a.value->>'id',''), coalesce(a.value->>'title',''),
+            coalesce(nullif(a.value->>'createdAt',''), ?2)
+            FROM settings s, json_each(s.value) a WHERE s.key=?1 AND a.type='object'"#,
+            ["artifacts:$wid", work_updated[i].clone()])?
+        defer { let _ = SQLite.finish(art_stmt) }
+        while next_row(art_stmt)? {
+            let aid = column(art_stmt, 0)?
+            let atitle = column(art_stmt, 1)?
+            let acreated = column(art_stmt, 2)?
+            if aid != "" { outputs.push(BriefOutput { id: aid, title: atitle, created_at: acreated }) }
+        }
+        let thr_stmt = statement(host, r#"SELECT w.value->>'threadId' FROM settings s, json_each(s.value) w
+            WHERE s.key=?1 AND length(coalesce(w.value->>'threadId',''))>0
+              AND (w.value->>'projectId' IS NULL OR w.value->>'projectId'='' OR w.value->>'projectId'=?2)"#,
+            ["workers:$wid", project_id.clone()])?
+        defer { let _ = SQLite.finish(thr_stmt) }
+        while next_row(thr_stmt)? {
+            let tid = column(thr_stmt, 0)?
+            let _ = thread_set.insert(tid)
+        }
+    }
+
+    outputs.sort_by(|a: BriefOutput, b: BriefOutput| -> std.Ordering {
+        std.text.cmp(b.created_at, a.created_at)
+    })
+    if outputs.len() > 12 { outputs.truncate(12) }
+
+    let suggestions: Vec<str> = Vec.new()
+    let seen = std.Set.new<str>()
+    for g in goals {
+        for step in g.next {
+            let trimmed = std.text.trim(step)
+            if trimmed != "" && suggestions.len() < 6 && seen.insert(trimmed.clone()) {
+                suggestions.push(trimmed)
+            }
+        }
+    }
+    for note in unfinished_notes {
+        let trimmed = std.text.trim(note)
+        if trimmed != "" && suggestions.len() < 6 && seen.insert(trimmed.clone()) {
+            suggestions.push(trimmed)
+        }
+    }
+    for c in commitments {
+        let trimmed = std.text.trim(c.value)
+        if trimmed != "" && suggestions.len() < 6 && seen.insert(trimmed.clone()) {
+            suggestions.push(trimmed)
+        }
+    }
+
+    let week_ms = now - 604800000i64
+    let thread_list: Vec<str> = Vec.new()
+    for t in thread_set.items_view() { thread_list.push(t.clone()) }
+    let threads_json = std.json.encode(thread_list)
+    let usage_raw = first(host, r#"WITH matched AS (
+            SELECT CASE WHEN json_valid(s.value) AND json_type(s.value)='object' THEN s.value END u
+            FROM settings s WHERE s.key GLOB 'run-usage:*'
+        ), filtered AS (
+            SELECT u,
+                CASE WHEN json_type(u,'$.inputTokens')='integer' AND CAST(u->>'inputTokens' AS INTEGER)>=0
+                    THEN CAST(u->>'inputTokens' AS INTEGER) ELSE 0 END inp,
+                CASE WHEN json_type(u,'$.outputTokens')='integer' AND CAST(u->>'outputTokens' AS INTEGER)>=0
+                    THEN CAST(u->>'outputTokens' AS INTEGER) ELSE 0 END outp,
+                CASE WHEN json_type(u,'$.recordedAt')='text'
+                    AND CAST(round(unixepoch(u->>'recordedAt','subsec')*1000) AS INTEGER)>=CAST(?2 AS INTEGER)
+                    THEN 1 ELSE 0 END in_week
+            FROM matched WHERE u IS NOT NULL AND u->>'threadId' IN (SELECT value FROM json_each(?1))
+        )
+        SELECT json_object(
+            'last7Days', json_object(
+                'turns', coalesce(sum(in_week), 0),
+                'inputTokens', coalesce(sum(CASE WHEN in_week=1 THEN inp ELSE 0 END), 0),
+                'outputTokens', coalesce(sum(CASE WHEN in_week=1 THEN outp ELSE 0 END), 0)),
+            'allTime', json_object(
+                'turns', count(*),
+                'inputTokens', coalesce(sum(inp), 0),
+                'outputTokens', coalesce(sum(outp), 0)),
+            'threads', json_array_length(?1))
+        FROM filtered"#,
+        [threads_json, "$week_ms"],
+        r#"{"last7Days":{"turns":0,"inputTokens":0,"outputTokens":0},"allTime":{"turns":0,"inputTokens":0,"outputTokens":0},"threads":0}"#)?
+    let usage = std.json.decode<BriefUsage>(usage_raw)?
+
+    http.Response.json(200, ProjectBrief {
+        project_id, title, direction, commitments, goals, suggestions, recent, outputs, usage
+    })
+}

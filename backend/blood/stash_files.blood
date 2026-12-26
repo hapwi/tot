@@ -1,0 +1,87 @@
+namespace tot
+
+// Rune saves each file before it posts the prompt. Keep unreferenced uploads
+// for the draft lifetime, then retain only files referenced by a saved entry.
+fn reconcile_stash_files(host: Tx) needs { SQLite } fails { DbError } {
+    run_sql(host,"DELETE FROM tot_stash_files WHERE pinned=0 AND saved<=unixepoch()-82800",[])?
+    run_sql(host,r#"DELETE FROM tot_stash_files AS f WHERE pinned=1 AND NOT EXISTS(
+        SELECT 1 FROM tot_stash_references r WHERE r.attachment_id=f.attachment_id
+          AND r.photo_id=f.photo_id AND r.environment_id=f.environment_id)"#,[])?
+    run_sql(host,r#"UPDATE tot_stash_files AS f SET pinned=1 WHERE pinned=0 AND EXISTS(
+        SELECT 1 FROM tot_stash_references r WHERE r.attachment_id=f.attachment_id
+          AND r.photo_id=f.photo_id AND r.environment_id=f.environment_id)"#,[])?
+}
+
+fn stash_file(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let action = field(doc.root(),"action")
+    if action!="save" && action!="restore" { return denied(400,"Unknown saved file action.") }
+    let device = chat_device(host,req)?
+    transaction(execution,true,|mut tx: Tx| -> http.Response {
+        let session = chat_owner(host,tx)?
+        if session=="" { return denied(409,"Reconnect to the original conversation to use its files.") }
+        let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2)",[session,device.clone()],"")?
+        reconcile_stash_files(host)?
+        if action=="save" { return save_stash_file(host,tx,owner,field(doc.root(),"photoId"))? }
+        restore_stash_file(host,tx,owner,field(doc.root(),"promptId"),field(doc.root(),"fileId"))?
+    })?
+}
+
+fn save_stash_file(host: Tx, tx: Tx, owner: str, id: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let row = statement(tx,r#"SELECT meta,data FROM tot_photos WHERE id=? AND owner=?
+        AND message_id IS NULL AND uploaded>unixepoch()-82800 AND meta->>'type'='file'
+        AND meta->>'id'=id AND typeof(data)='blob' AND length(data)=meta->>'sizeBytes'"#,
+        [id.clone(),owner.clone()])?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? { return denied(409,"Choose a file from this draft.") }
+    let meta = column(row,0)?
+    let attachment = first(host,r#"SELECT attachment_id FROM tot_stash_files
+        WHERE photo_id=?1 AND meta=?2 AND environment_id=?3->>2"#,[id.clone(),meta.clone(),owner.clone()],"")?
+    if attachment=="" {
+        if scalar(host,"SELECT 1 FROM tot_stash_files WHERE photo_id=?",id,"")?=="1" {
+            return denied(409,"This file belongs to another draft.")
+        }
+        attachment = std.Uuid.v4()?.text()
+        let bytes = file_bytes(row,1)?
+        let insert = prepare(host,r#"INSERT INTO tot_stash_files(attachment_id,photo_id,environment_id,meta,data,saved)
+            VALUES(?,?,?->>2,?,?,unixepoch())"#)?
+        defer { let _ = SQLite.finish(insert) }
+        check_db(SQLite.bind(insert,1,std.bytes.of_str(attachment)))?
+        check_db(SQLite.bind(insert,2,std.bytes.of_str(id)))?
+        check_db(SQLite.bind(insert,3,std.bytes.of_str(owner)))?
+        check_db(SQLite.bind(insert,4,std.bytes.of_str(meta)))?
+        check_db(SQLite.bind_blob(insert,5,bytes.view_of()))?
+        if next_row(insert)? { fail DbError { code: 19 } }
+    }
+    let result = first(host,"SELECT json_set(json_remove(?1,'$.type'),'$.attachmentId',?2,'$.environmentId',?3->>2)",
+        [meta,attachment,owner.clone()],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}
+
+fn restore_stash_file(host: Tx, tx: Tx, owner: str, prompt: str, id: str) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    // A shared draft can move between devices. Only the new pending upload
+    // belongs to the requesting device, with a fresh ID for each restoration.
+    let row = statement(host,r#"SELECT f.meta,f.data FROM tot_stash_files f
+        JOIN tot_stash_references r USING(attachment_id,photo_id,environment_id)
+        WHERE r.prompt_id=?1 AND f.photo_id=?2 AND f.environment_id=?3->>2 AND f.pinned=1
+          AND r.name=f.meta->>'name' AND r.mime=f.meta->>'mimeType' AND r.size=f.meta->>'sizeBytes'
+          AND r.size=length(f.data) AND typeof(f.data)='blob' AND f.meta->>'type'='file'"#,
+        [prompt.clone(),id.clone(),owner.clone()])?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? { return denied(409,"Reattach this file in its original conversation.") }
+    let bytes = file_bytes(row,1)?
+    let fresh = std.Uuid.v4()?.text()
+    let meta = first(host,"SELECT json_set(?,'$.id',?)",[column(row,0)?,fresh.clone()],"")?
+    let insert = prepare(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,?,unixepoch(),?,?)")?
+    defer { let _ = SQLite.finish(insert) }
+    check_db(SQLite.bind(insert,1,std.bytes.of_str(fresh)))?
+    check_db(SQLite.bind(insert,2,std.bytes.of_str(owner)))?
+    check_db(SQLite.bind(insert,3,std.bytes.of_str(meta)))?
+    check_db(SQLite.bind_blob(insert,4,bytes.view_of()))?
+    if next_row(insert)? { fail DbError { code: 19 } }
+    let view = scalar(tx,"SELECT json_set(?1,'$.url','/api/photo?id='||(?1->>'id'))",meta,"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(view)?)
+}

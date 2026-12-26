@@ -1,0 +1,113 @@
+namespace tot
+
+// A project conversation can outlive a chat session. Recheck the exact
+// direct input, its host delivery and its accepted grant before each launch.
+fn project_launch_mode(host: Tx, tx: Tx, plan: CodexStart) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    if !provider_slug(plan.instance) || plan.interaction!="default" || plan.message=="" || plan.binding=="" ||
+       plan.cwd=="" || plan.mode=="" || chat_access_mode(host)?!=plan.mode ||
+       !project_turn_authorized(host,tx,plan.thread,plan.run)? { return "" }
+    let project = first(tx,r#"SELECT b.project_id FROM tot_project_chat b
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
+          AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        WHERE b.thread_id=? AND b.run_id=? AND b.message_id=? AND r.status='starting'
+          AND r.provider_thread_id=? AND s.payload_json->>'cwd'=?"#,
+        [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.binding.clone(),plan.cwd.clone()],"")?
+    if project=="" { return "" }
+    let workspace = bench_workspace(host,tx,project,"")?
+    if workspace=="" || attr(std.json.decode<std.json.Value>(workspace)?,"root")!=plan.cwd { return "" }
+    plan.mode.clone()
+}
+
+fn project_turn_authorized(host: Tx, tx: Tx, thread: str, run: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    project_grant_matches(host,tx,thread,run,false)?
+}
+
+// A completed direct turn may host a main-chat terminal. Its receipt never
+// authorizes additional provider input, approvals or delegation.
+fn project_terminal_owner(host: Tx, tx: Tx, thread: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let run = scalar(tx,r#"SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1"#,thread,"")?
+    run!="" && chat_access_mode(host)?=="full-access" && project_grant_matches(host,tx,thread,run,true)?
+}
+
+fn project_grant_matches(host: Tx, tx: Tx, thread: str, run: str, allow_completed: bool) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let mode = chat_access_mode(host)?
+    if !thread.starts_with("tot-project-bot:") || run=="" || mode=="" || marked(host,"stopped-run:$run")? { return false }
+    let session = chat_owner(host,tx)?
+    if session=="" { return false }
+    let env = connected_environment(host)?
+    if env=="" || marked(host,"closed-worker:$env:$thread")? { return false }
+    let project = first(tx,"SELECT project_id FROM tot_project_chat WHERE thread_id=? AND run_id=?",[thread.clone(),run.clone()],"")?
+    if project=="" { return false }
+    let cwd = main_project_root(host,tx,project)?
+    if cwd=="" { return false }
+    // Grant-less deliveries predate editable project leads. They can only
+    // launch under the original approval-required policy.
+    // Each resumed turn replaces the thread's root scope projection.
+    // For a completed origin, verify its immutable scope event and checkpoint.
+    let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
+        'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
+        FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id,project_id)
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
+          AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        LEFT JOIN tot_project_grants g ON g.thread_id=b.thread_id AND g.message_id=b.message_id
+        WHERE b.thread_id=?1 AND b.run_id=?2 AND b.environment_id=?4 AND b.project_id=?7
+          AND b.environment_id=?5->>'environmentId' AND ?5->>'backend'='tot-t3'
+          AND ((g.message_id IS NULL AND ?6='approval-required') OR
+            (g.mode=?6 AND g.session_id=?5->>'id' AND g.epoch=CAST(?5->>'epoch' AS TEXT)))
+          AND t.runtime_mode=?6 AND t.payload_json->>'runtimeMode'=?6 AND t.interaction_mode='default'
+          AND t.provider_instance_id=r.provider_instance_id AND t.active_provider_thread_id=r.provider_thread_id
+          AND t.archived_at IS NULL AND t.deleted_at IS NULL AND t.payload_json->>'worktreePath' IS NULL
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND t.payload_json->>'$.lineage.parentThreadId' IS NULL
+          AND (s.payload_json->>'cwd'=?3 OR (?8='true' AND r.status='completed' AND s.scope_id IS NULL AND EXISTS(
+            SELECT 1 FROM orchestration_v2_projection_checkpoints c
+            JOIN orchestration_events e ON e.aggregate_kind='thread' AND e.stream_id=c.thread_id
+              AND e.event_type='checkpoint-scope.created' AND e.payload_json->>'id'=c.scope_id
+            WHERE c.thread_id=r.thread_id AND c.run_id=r.run_id AND c.checkpoint_id=r.payload_json->>'checkpointId'
+              AND e.payload_json->>'runId'=r.run_id AND e.payload_json->>'nodeId'=r.payload_json->>'rootNodeId'
+              AND e.payload_json->>'providerThreadId'=r.provider_thread_id AND e.payload_json->>'cwd'=?3)))
+          AND (r.status IN ('starting','running','waiting') OR (?8='true' AND r.status='completed'))
+          AND r.payload_json->>'userMessageId'=b.message_id
+          AND m.role='user' AND m.streaming=0 AND m.payload_json->>'createdBy'='user'
+          AND m.payload_json->>'creationSource'='server' AND m.payload_json->>'$.context.totDirectChat'=1
+          AND m.payload_json->>'$.context.totProjectContext' IS NOT NULL
+          AND m.payload_json->>'notification' IS NULL AND m.payload_json->>'senderThreadId' IS NULL
+          AND m.payload_json->>'scheduledTaskId' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
+            WHERE thread_id=?1 AND run_id=?2 AND type='run_interrupt_request')"#,
+        [thread.clone(),run.clone(),cwd,env.clone(),session.clone(),mode.clone(),project.clone(),"$allow_completed"],"")?
+    if record=="" || !project_conversation(host,tx,env,project,thread)? { return false }
+    project_input_authorized(host,session,record,thread,env,project)?
+}
+
+fn project_input_authorized(host: Tx, session: str, record: str, thread: str, env: str, project: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let row = std.json.decode<std.json.Value>(record)?
+    let source = attr(row,"source")
+    let message = attr(row,"message")
+    let bot = attr(row,"bot")
+    if source=="" || held(host,source)? || attr(row,"project")!=project ||
+       bot_id(host,env,project)?!=bot { return false }
+    let input = stored_json(host,"project-bot-input:$source")?.as_str() ?? ""
+    if input=="" || digest(input)!=attr(row,"hash") { return false }
+    let pair = first(host,"SELECT json_array(?,?)",[bot.clone(),source.clone()],"")?
+    if message!="persona:${digest(pair)}" { return false }
+    first(host,r#"SELECT 1 FROM settings d JOIN settings a ON a.key='acting-for:'||(?1->>'environmentId')||':'||?4||':message:'||?5
+        WHERE d.key='act-as-delivered:'||(?2->>'source') AND d.value->>'threadId'=?4 AND d.value->>'messageId'=?5
+          AND d.value->>'personaId'=?2->>'bot' AND a.value->>'route'='persona'
+          AND a.value->>'originId'=?2->>'source' AND a.value->>'environmentId'=?1->>'environmentId'
+          AND a.value->>'projectId'=?2->>'project' AND a.value->>'threadId'=?4 AND a.value->>'messageId'=?5
+          AND a.value->>'dispatch'='act-as-pending:'||(?2->>'bot')
+          AND ?3->>0=?1->>'id' AND ?3->>1=?1->>'epoch' AND ?3->>2=?1->>'environmentId'
+          AND ?3->>4=?2->>'bot' AND ?3->>5=?2->>'text' AND ?3->>10='project-chat'
+          AND (?6='null' OR ?6->>'$'=?2->>'project')"#,
+        [session.clone(),record.clone(),input,thread.clone(),message,setting(host,"chat-selected-project:$source","null")?],"")?=="1"
+}

@@ -1,0 +1,71 @@
+namespace tot
+
+// The caller holds both write transactions and has authorized a revision
+// of this review target. Do not fall back to a new thread or provider.
+fn revision_start(host: Tx, tx: Tx, target: str, command: str, reason: str) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if target=="" || !valid_id(command) || command.trim()=="" || reason.trim()=="" ||
+       read_receipt(tx,command)?.is_some() { return "" }
+    let item = std.json.decode<std.json.Value>(target)?
+    let env = attr(item,"environmentId")
+    let thread = attr(item,"threadId")
+    let source = attr(item,"runId")
+    let project = attr(item,"projectId")
+    let task = attr(item,"taskId")
+    if env=="" || thread=="" || source=="" || project=="" || task=="" { return "" }
+    let key = "acting-for:$env:$thread"
+    let current = setting(host,"$key:run:$source","")?
+    if current=="" { return "" }
+    let context = first(tx,r#"SELECT json_object('parent',d.parent_thread,'provider',t.active_provider_thread_id,
+            'cwd',coalesce(t.payload_json->>'worktreePath',p.workspace_root))
+        FROM tot_review_tasks q JOIN tot_delegations d ON d.run_id=q.worker_run
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN projection_projects p ON p.project_id=t.project_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE q.task_id=?1 AND d.environment_id=?2 AND t.thread_id=?3 AND t.project_id=?4
+          AND r.run_id=?5 AND r.status='completed' AND r.provider_thread_id=t.active_provider_thread_id
+          AND t.payload_json->>'activeProviderThreadId'=t.active_provider_thread_id
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND t.interaction_mode='default' AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND p.deleted_at IS NULL AND t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
+          AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
+          AND d.binding=?6 AND coalesce(c.binding,d.binding)=?7 AND d.binding->>'messageId'=?1
+          AND d.binding->>'route'='child' AND d.binding->>'parentThreadId'=d.parent_thread
+          AND ?7->>'threadId'=?3 AND ?7->>'projectId'=?4 AND ?7->>'environmentId'=?2 AND ?7->>'runId'=?5
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs x WHERE x.thread_id=?3
+            AND (x.ordinal>r.ordinal OR x.status IN ('queued','preparing','starting','running','waiting')))
+          AND r.run_id=(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=?3
+            AND (status!='cancelled' OR payload_json->>'startedAt' IS NOT NULL)
+            ORDER BY completed_at DESC,ordinal DESC LIMIT 1)
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?8)
+          AND NOT EXISTS(SELECT 1 FROM tot_codex_resumes WHERE source_run_id=?5 OR command_id=?8)"#,
+        [task.clone(),env.clone(),thread.clone(),project.clone(),source.clone(),setting(host,"$key:thread","")?,
+         current.clone(),command.clone()],"")?
+    if context=="" { return "" }
+    let info = std.json.decode<std.json.Value>(context)?
+    let now = worker_now(tx)?
+    let cwd = attr(info,"cwd")
+    let inst = scalar(tx,"SELECT coalesce(provider_instance_id,'codex') FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"codex")?
+    if cwd=="" || continuation_binding(tx,thread,source,attr(info,"provider"),inst,cwd,now,"completed","")?=="" {
+        return ""
+    }
+    let raw = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
+        'text',?3,'createdBy','agent','creationSource','mcp','senderThreadId',?4,
+        'dispatchMode',json_object('type','start_immediately'),'attachments',json_array())"#,
+        [thread.clone(),command.clone(),reason.clone(),attr(info,"parent")],"")?
+    let drv = execution_thread_driver(tx,thread,inst)?
+    let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(raw)?,
+        AdapterTarget { driver: drv, instance: inst, shared_session: true },now)?
+    let result = first(tx,r#"INSERT INTO tot_codex_resumes
+        SELECT ?1,?2,m.thread_id,m.run_id,?3,json_object('threadId',m.thread_id,'runId',m.run_id,'taskId',?5,
+            'messageId',?3,'status','accepted') FROM orchestration_v2_projection_messages m
+        JOIN tot_codex_starts s USING(thread_id,run_id) WHERE m.message_id=?3 AND m.thread_id=?4
+        RETURNING accepted_json"#,[source.clone(),env.clone(),command.clone(),thread.clone(),task],"")?
+    if result=="" { fail DbError { code: 19 } }
+    let run = attr(std.json.decode<std.json.Value>(result)?,"runId")
+    let previous = WorkerTarget { env: env.clone(), thread: thread.clone(), project, run: source.clone(), latest: source }
+    let binding = resume_binding(host,tx,previous,std.json.decode<std.json.Value>(current)?,result,run,now)?
+    save_run_owner(host,env,thread,run,binding)?
+    result
+}

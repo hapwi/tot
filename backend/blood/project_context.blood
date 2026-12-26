@@ -1,0 +1,68 @@
+namespace tot
+
+@derive(std.Json)
+struct ProjectDocument { id: str, name: str, text: str }
+
+@derive(std.Json)
+struct ProjectContext { revision: i64, instructions: str, documents: Vec<ProjectDocument> }
+
+fn valid_document(name: str, text: str) -> bool {
+    if name == "" || std.utf16.utf8_to_utf16(name).len() > 160 || std.text.trim(text) == "" { return false }
+    for b in std.bytes.of_str(name) {
+        if b < 32 || b == 127 || b == 47 || b == 92 { return false }
+    }
+    for b in std.bytes.of_str(text) {
+        if b < 32 && b != 9 && b != 10 && b != 13 { return false }
+    }
+    true
+}
+
+fn project_context(tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let doc = try { std.json.Doc.parse_bytes(req.body_bytes())? } catch { _ => return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    let id = field(input,"projectId")
+    let env = connected_environment(tx)?
+    if id == "" || env == "" || attr(stored_json(tx,"chat-t3-runtime")?,"environmentId") != env ||
+       scalar(tx,r#"SELECT p.value->>'id' FROM settings s,json_each(s.value,'$.projects') p
+          WHERE s.key='discovery' AND p.value->>'id'=?"#,id,"")? == "" {
+        return denied(404,"This project is unavailable on this host.")
+    }
+    let pair = first(tx,"SELECT json_array(?,?)",[env,id],"")?
+    let key = "project-context:$pair"
+    let state = std.json.decode<ProjectContext>(setting(tx,key,r#"{"revision":0,"instructions":"","documents":[]}"#)?)?
+    let .Some(change) = input.get("change") else { return http.Response.json(200,state) }
+    let revision: Option<i64> = if change.get("revision") is .Some(value) { value.as_i64() } else { .None }
+    if revision != .Some(state.revision) {
+        return denied(400,"Project context changed. Reopen Context before saving again.")
+    }
+    match field(change,"kind") {
+        "instructions" => {
+            let text: Option<str> = if change.get("text") is .Some(value) { value.as_str() } else { .None }
+            if text.is_none() || (text ?? "").len > 8192 { return denied(400,"Project instructions must be under 8 KiB.") }
+            state.instructions = std.text.trim(text ?? "")
+        },
+        "add" => {
+            let name = std.text.trim(field(change,"name"))
+            let text = field(change,"text")
+            if !valid_document(name,text) { return denied(400,"Choose a named, non-empty UTF-8 text document.") }
+            state.documents.push(ProjectDocument { id: std.Uuid.v4()?.text(), name, text })
+            if state.documents.len() > 12 || std.json.encode(state.documents).len > 24576 {
+                return denied(400,"A project can store up to 12 text documents totaling 24 KiB.")
+            }
+        },
+        "remove" => {
+            let target = field(change,"id")
+            let keep: Vec<ProjectDocument> = Vec.new()
+            for item in state.documents {
+                if item.id != target { keep.push(ProjectDocument { id: item.id.clone(), name: item.name.clone(), text: item.text.clone() }) }
+            }
+            if keep.len() == state.documents.len() { return denied(400,"This document is no longer in the project.") }
+            state.documents = keep
+        },
+        _ => return denied(400,"Unknown project context change.")
+    }
+    state.revision += 1
+    save_setting(tx,key,std.json.encode(state))?
+    http.Response.json(200,state)
+}

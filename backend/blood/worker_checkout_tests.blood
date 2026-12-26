@@ -1,0 +1,70 @@
+namespace tot
+
+priv fn checkout_fixture(dir: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.sys.Fs.resolve("$dir/test repo")?
+    std.sys.Fs.create_dir_mode(root,448u32)?
+    assert checkout_git(root,["init","-q","-b","main"]).is_some()
+    std.sys.write_text("$root/file","original")?
+    assert checkout_git(root,["add","file"]).is_some()
+    assert checkout_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"]).is_some()
+    root
+}
+
+test "worker checkout pins HEAD and verifies the linked branch on retry" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-checkout", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let original = clean_head(root)
+            assert original != ""
+            std.sys.Fs.make_dir_all("$root/.git/hooks")?
+            std.sys.write_text("$root/.git/hooks/post-checkout","#!/bin/sh\nexit 1\n")?
+            let chmod = std.sys.command("/bin/chmod")
+            std.sys.arg(mut chmod,"+x")
+            std.sys.arg(mut chmod,"$root/.git/hooks/post-checkout")
+            assert std.sys.run_bytes(chmod,1024)?.status is .Code { code: 0 }
+            let worker = allocate_worker_checkout(root,"first")
+            assert worker.is_some()
+            if worker is .Some(w) {
+                assert w.path != root && clean_head(w.path) == original
+                std.sys.write_text("${w.path}/file","worker")?
+                assert verify_worker_checkout(root,"first",w.path,w.branch)
+                assert !verify_worker_checkout(root,"other",w.path,w.branch)
+                assert allocate_worker_checkout(root,"first").is_none()
+                assert allocate_worker_checkout(root,"second").is_some()
+                assert checkout_git(w.path,["switch","-qc","changed"]).is_some()
+                assert !verify_worker_checkout(root,"first",w.path,w.branch)
+                assert std.sys.Fs.read_text("${w.path}/file")? == "worker"
+            }
+            assert std.sys.Fs.read_text("$root/file")? == "original"
+            assert clean_head(root) == original
+            assert checkout_git(root,["symbolic-ref","HEAD"]) == .Some("refs/heads/main\n")
+        })?
+    }
+}
+
+test "worker checkout refuses dirty or aliased roots and existing paths and refs" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-checkout", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            assert allocate_worker_checkout(root,"../bad").is_none()
+            std.sys.Fs.symlink(root,"$dir/alias")?
+            assert allocate_worker_checkout("$dir/alias","alias").is_none()
+            std.sys.Fs.create_dir_mode("$root-tot-empty",448u32)?
+            assert allocate_worker_checkout(root,"empty").is_none()
+            std.sys.Fs.symlink("$dir/missing","$root-tot-link")?
+            assert allocate_worker_checkout(root,"link").is_none()
+            assert !std.sys.Fs.exists("$dir/missing")?
+            assert checkout_git(root,["branch","tot/taken"]).is_some()
+            assert allocate_worker_checkout(root,"taken").is_none()
+            assert !std.sys.Fs.exists("$root-tot-taken")?
+            assert checkout_git(root,["config","filter.local.smudge","false"]).is_some()
+            assert allocate_worker_checkout(root,"filter").is_none()
+            assert !std.sys.Fs.exists("$root-tot-filter")?
+            assert checkout_git(root,["config","--unset","filter.local.smudge"]).is_some()
+            std.sys.write_text("$root/new","pending")?
+            assert allocate_worker_checkout(root,"dirty").is_none()
+            assert !std.sys.Fs.exists("$root-tot-dirty")?
+            assert std.sys.Fs.read_text("$root/new")? == "pending"
+        })?
+    }
+}

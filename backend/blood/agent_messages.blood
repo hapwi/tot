@@ -1,0 +1,101 @@
+namespace tot
+
+// Rune addresses ordinary workers by environment and thread. Never fall through
+// to a local thread for a remote environment, or expose private chat roots here.
+fn agent_messages(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let thread = query_arg(req,"threadId","")
+    let env = connected_environment(host)?
+    if env == "" || query_arg(req,"environmentId",env) != env ||
+       attr(stored_json(host,"chat-t3-runtime")?,"environmentId") != env ||
+       first(tx,"SELECT id FROM tot_environment",[],"")? != env {
+        return denied(403,"This worker computer is no longer connected.")
+    }
+    if !valid_id(thread) || thread.starts_with("tot-chat:") || thread.starts_with("tot-persona:") ||
+       thread.starts_with("tot-voice-call:") ||
+       scalar(host,"SELECT 1 FROM coordinators WHERE thread_id=?",thread,"")? != "" {
+        return denied(403,"Choose a worker thread from the agents list.")
+    }
+    let detail = req.route_id() == 31
+    let item = query_arg(req,"itemId","")
+    let view = query_arg(req,"view","")
+    if detail && !valid_id(item) { return denied(403,"Activity details are unavailable for this thread.") }
+    if (!detail && ((view != "messages" && view != "worker-progress") || item != "")) ||
+       query_arg(req,"attachmentId","") != "" || query_arg(req,"stream","") != "" {
+        return denied(400,"Choose a worker message window.")
+    }
+    let project = scalar(tx,r#"SELECT t.project_id FROM orchestration_v2_projection_threads t
+        JOIN projection_projects p USING(project_id)
+        WHERE t.thread_id=? AND t.deleted_at IS NULL AND p.deleted_at IS NULL"#,thread,"")?
+    if project == "" { return denied(404,"This thread is no longer available.") }
+    if first(host,r#"SELECT 1 FROM settings s,json_each(s.value,'$.projects') p
+        WHERE s.key='discovery' AND s.value->>'environmentId'=? AND p.value->>'id'=?"#,
+        [env.clone(),project.clone()],"")? != "1" {
+        return denied(403,"This conversation is no longer available.")
+    }
+    if thread.starts_with("tot-project-bot:") && (detail || view != "messages" ||
+       !project_conversation(host,tx,env,project,thread)?) {
+        return denied(403,"Choose an available project conversation.")
+    }
+    if detail { return worker_activity(tx,thread,item)? }
+    let recent = query_arg(req,"window","") == "recent"
+    let before = query_arg(req,"beforePosition","")
+    let after = query_arg(req,"afterPosition","")
+    for value in [before.clone(),after.clone()] {
+        if value != "" && (std.text.parse_u64(value) ?? 9007199254740992u64) > 9007199254740991u64 {
+            return denied(400,"Invalid thread position.")
+        }
+    }
+    if view == "worker-progress" {
+        return worker_window(tx,thread,query_arg(req,"detail","") == "messages",recent,before,after)?
+    }
+    let page = agent_message_page(tx,thread,recent,before,after)?
+    http.Response.json(200,std.json.decode<std.json.Value>(page)?)
+}
+
+fn agent_message_page(tx: Tx, thread: str, recent: bool, before: str, after: str) -> str needs { SQLite } fails { DbError } {
+    // Positions count visible messages, not sparse provider ordinals. Select
+    // the page and its cursors in the same snapshot, including partial replies.
+    // A queued project message has a run and a message but no started
+    // turn item. Keep the same client and item IDs when it starts.
+    first(tx,r#"WITH transcript AS (
+        SELECT i.turn_item_id,i.type,i.status,i.run_id,i.payload_json j,i.ordinal,0 pending,
+          b.source_id client,NULL queue,CASE WHEN i.payload_json->>'inputIntent'='steer' AND EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox e WHERE e.command_id='act-as:'||b.message_id
+              AND e.thread_id=i.thread_id AND e.effect_type='provider-turn.steer' AND e.status IN ('failed','cancelled'))
+            THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END delivery
+        FROM orchestration_v2_projection_turn_items i LEFT JOIN tot_project_inputs b
+          ON b.thread_id=i.thread_id AND b.run_id=i.run_id AND i.type='user_message'
+          AND b.message_id=i.payload_json->>'messageId'
+        WHERE i.thread_id=?1 AND i.type IN ('user_message','assistant_message')
+        UNION ALL
+        SELECT 'turn-item:message:'||replace(m.message_id,':','%3A'),'user_message','pending',r.run_id,
+          json_set(m.payload_json,'$.messageId',m.message_id),r.ordinal,1,b.source_id,
+          CASE WHEN r.payload_json->>'queueHeld'=1 THEN 'held' ELSE 'queued' END,NULL
+        FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+          JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE b.thread_id=?1 AND r.status='queued' AND m.role='user' AND m.message_id=r.payload_json->>'userMessageId'
+    ), visible AS (
+        SELECT *,row_number() OVER (ORDER BY pending,ordinal,turn_item_id)-1 pos FROM transcript
+    ), bounds AS (
+        SELECT count(*) total, CASE WHEN ?2='true' THEN max(0,count(*)-50)
+          WHEN ?3<>'' THEN max(0,CAST(?3 AS INTEGER)-50)
+          WHEN ?4<>'' THEN CAST(?4 AS INTEGER)+1 ELSE 0 END lo,
+          CASE WHEN ?2='false' AND ?3<>'' THEN CAST(?3 AS INTEGER) ELSE count(*) END hi FROM visible
+    ), page AS (
+        SELECT v.* FROM visible v,bounds WHERE v.pos>=lo AND v.pos<hi ORDER BY v.pos LIMIT 50
+    )
+    SELECT json_object('thread',json_object('threadId',thread_id,'projectId',project_id,'title',title,'itemCount',total),
+        'items',json((SELECT json_group_array(json_patch(json_object('itemId',turn_item_id,'position',pos,'type',type,
+          'status',status,'runId',run_id,'sourceThreadId',?1,'messageId',j->>'messageId',
+          'text',j->>'text','phase',j->>'phase','streaming',json(coalesce(j->'streaming','false')),
+          'startedAt',j->>'startedAt','completedAt',j->>'completedAt','updatedAt',j->>'updatedAt'),
+          json_object('clientRequestId',client,'photos',json((SELECT previews FROM tot_photo_sets photos
+              WHERE photos.thread_id=?1 AND photos.message_id=j->>'messageId' AND client IS NOT NULL)),'replyTo',(SELECT target_id FROM tot_chat_replies q
+              WHERE q.thread_id=?1 AND q.message_id=j->>'messageId'),'queueStatus',queue,'delivery',json(delivery),'createdBy',j->>'createdBy'))) FROM page)),
+        'historyBefore',CASE WHEN lo>0 AND lo<total THEN lo END,
+        'nextPosition',(SELECT max(pos) FROM page),
+        'hasMore',json(CASE WHEN (CASE WHEN ?2='true' OR ?3<>'' THEN lo>0 ELSE lo+50<total END)
+          THEN 'true' ELSE 'false' END))
+    FROM orchestration_v2_projection_threads,bounds WHERE thread_id=?1"#,
+        [thread.clone(),if recent { "true" } else { "false" },before.clone(),after.clone()],"")?
+}

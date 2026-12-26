@@ -1,0 +1,115 @@
+namespace tot
+
+// Host schema shared with Store, including FTS5, generated wake columns and triggers.
+const SCHEMA: str = r###"
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tot_stash_files (
+    attachment_id TEXT PRIMARY KEY, photo_id TEXT UNIQUE NOT NULL, environment_id TEXT NOT NULL,
+    meta TEXT NOT NULL, data BLOB NOT NULL, saved INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0
+);
+CREATE VIEW IF NOT EXISTS tot_stash_references AS
+    SELECT entry.value->>'id' prompt_id, file.value->>'id' photo_id, file.value->>'attachmentId' attachment_id,
+        file.value->>'environmentId' environment_id, file.value->>'name' name,
+        file.value->>'mimeType' mime, file.value->>'sizeBytes' size
+    FROM settings s, json_each(s.value,'$.entries') entry, json_each(entry.value,'$.files') file
+    WHERE s.key='prompt-stash' AND file.type='object';
+CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL,
+        text TEXT NOT NULL, work_id TEXT, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS coordinators (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, selection TEXT NOT NULL,
+        title TEXT NOT NULL, thread_id TEXT, launch_state TEXT NOT NULL DEFAULT 'new');
+CREATE TABLE IF NOT EXISTS work (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, coordinator_id TEXT NOT NULL,
+        request TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL,
+        thread_id TEXT, run_id TEXT, message_id TEXT, credential_id TEXT,
+        result TEXT, error TEXT, activity TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS knowledge (
+        project_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}');
+CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, created_at);
+CREATE INDEX IF NOT EXISTS work_run ON work(run_id);
+CREATE INDEX IF NOT EXISTS work_status ON work(status);
+CREATE INDEX IF NOT EXISTS work_project_recent ON work(project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS settings_brief_fingerprint ON settings(json_extract(value,'$.fingerprint'))
+        WHERE key GLOB 'developer-brief:*';
+CREATE INDEX IF NOT EXISTS settings_pending_task_wake ON settings(json_extract(value,'$.workId'), key)
+        WHERE key GLOB 'task-wake:*' AND json_extract(value,'$.phase') IS NOT 'obsolete'
+        AND json_extract(value,'$.phase') IS NOT 'accepted';
+CREATE INDEX IF NOT EXISTS messages_work ON messages(work_id);
+CREATE INDEX IF NOT EXISTS messages_timeline ON messages(created_at);
+CREATE INDEX IF NOT EXISTS settings_worker_report_run ON settings(
+      json_extract(value,'$.event.environmentId'), json_extract(value,'$.event.threadId'),
+      json_extract(value,'$.event.runId')) WHERE key GLOB 'worker-report:*';
+CREATE TABLE IF NOT EXISTS memory_facts (
+      scope TEXT NOT NULL, key TEXT NOT NULL, category TEXT NOT NULL, value TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'current', source TEXT NOT NULL, corrected INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(scope,key));
+CREATE TABLE IF NOT EXISTS memory_revisions (
+      id INTEGER PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, category TEXT NOT NULL,
+      value TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, corrected INTEGER NOT NULL,
+      recorded_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_journal (
+      id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+      source TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_facts_category ON memory_facts(scope,category,updated_at DESC);
+CREATE INDEX IF NOT EXISTS memory_current_by_category ON memory_facts(category, corrected DESC, updated_at DESC) WHERE status IN ('current','open');
+CREATE INDEX IF NOT EXISTS memory_notes_date ON memory_journal(scope,created_at DESC);
+CREATE INDEX IF NOT EXISTS memory_revision_key ON memory_revisions(scope,key,recorded_at DESC);
+CREATE TABLE IF NOT EXISTS memory_aliases (
+      scope TEXT NOT NULL, alias TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(scope,alias),
+      FOREIGN KEY(scope,key) REFERENCES memory_facts(scope,key) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS memory_proposals (
+      id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, previous_value TEXT NOT NULL,
+      value TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY(scope,key) REFERENCES memory_facts(scope,key) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS memory_proposals_key ON memory_proposals(scope,key);
+CREATE INDEX IF NOT EXISTS memory_commitment_request ON memory_facts(json_extract(source,'$.workId'))
+      WHERE category='commitment' AND status='open';
+CREATE TRIGGER IF NOT EXISTS memory_request_settled_0 AFTER INSERT ON settings
+      WHEN new.key GLOB 'chat-retained-request:*' AND json_extract(new.value,'$.retained')=1
+        AND json_extract(new.value,'$.status') IN ('addressed','cancelled')
+        AND json_extract(new.value,'$.pendingWorkerDelivery') IS NULL BEGIN
+        UPDATE memory_facts SET status=CASE json_extract(new.value,'$.status') WHEN 'addressed' THEN 'completed' ELSE 'cancelled' END,
+          updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE category='commitment' AND status='open' AND json_extract(source,'$.workId')=substr(new.key,length('chat-retained-request:')+1);
+      END;
+CREATE TRIGGER IF NOT EXISTS memory_request_settled_1 AFTER UPDATE OF value ON settings
+      WHEN new.key GLOB 'chat-retained-request:*' AND json_extract(new.value,'$.retained')=1
+        AND json_extract(new.value,'$.status') IN ('addressed','cancelled')
+        AND json_extract(new.value,'$.pendingWorkerDelivery') IS NULL BEGIN
+        UPDATE memory_facts SET status=CASE json_extract(new.value,'$.status') WHEN 'addressed' THEN 'completed' ELSE 'cancelled' END,
+          updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE category='commitment' AND status='open' AND json_extract(source,'$.workId')=substr(new.key,length('chat-retained-request:')+1);
+      END;
+CREATE TABLE IF NOT EXISTS knowledge_history (
+      id TEXT PRIMARY KEY, scope TEXT NOT NULL, text TEXT NOT NULL, details TEXT NOT NULL, recorded_at TEXT NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(scope UNINDEXED, kind UNINDEXED, entity UNINDEXED, text);
+CREATE TRIGGER IF NOT EXISTS memory_facts_insert AFTER INSERT ON memory_facts BEGIN
+      INSERT INTO memory_search VALUES(new.scope,'fact',new.key,new.key || ' ' || new.value); END;
+CREATE TRIGGER IF NOT EXISTS memory_facts_update AFTER UPDATE ON memory_facts BEGIN
+      DELETE FROM memory_search WHERE scope=old.scope AND kind='fact' AND entity=old.key;
+      INSERT INTO memory_search VALUES(new.scope,'fact',new.key,new.key || ' ' || new.value); END;
+CREATE TRIGGER IF NOT EXISTS memory_journal_insert AFTER INSERT ON memory_journal BEGIN
+      INSERT INTO memory_search VALUES(new.scope,'journal',new.id,new.text); END;
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_message_search USING fts5(text, content='messages', content_rowid='rowid');
+CREATE TRIGGER IF NOT EXISTS memory_messages_insert AFTER INSERT ON messages BEGIN
+      INSERT INTO memory_message_search(rowid,text) VALUES(new.rowid,new.text); END;
+CREATE TRIGGER IF NOT EXISTS memory_messages_delete AFTER DELETE ON messages BEGIN
+      INSERT INTO memory_message_search(memory_message_search,rowid,text) VALUES('delete',old.rowid,old.text); END;
+CREATE TRIGGER IF NOT EXISTS memory_messages_update AFTER UPDATE ON messages BEGIN
+      INSERT INTO memory_message_search(memory_message_search,rowid,text) VALUES('delete',old.rowid,old.text);
+      INSERT INTO memory_message_search(rowid,text) VALUES(new.rowid,new.text); END;
+CREATE TABLE IF NOT EXISTS worker_wakes (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      phase TEXT GENERATED ALWAYS AS (json_extract(value,'$.phase')) STORED,
+      work_id TEXT GENERATED ALWAYS AS (json_extract(value,'$.workId')) STORED,
+      run_id TEXT GENERATED ALWAYS AS (json_extract(value,'$.runId')) STORED,
+      environment_id TEXT GENERATED ALWAYS AS (json_extract(value,'$.environmentId')) STORED,
+      next_attempt_at TEXT GENERATED ALWAYS AS (json_extract(value,'$.nextAttemptAt')) STORED,
+      observed_at TEXT GENERATED ALWAYS AS (json_extract(value,'$.observedAt')) STORED);
+CREATE INDEX IF NOT EXISTS worker_wakes_phase ON worker_wakes(phase, next_attempt_at);
+CREATE INDEX IF NOT EXISTS worker_wakes_work ON worker_wakes(work_id);
+CREATE INDEX IF NOT EXISTS worker_wakes_run ON worker_wakes(run_id);
+"###

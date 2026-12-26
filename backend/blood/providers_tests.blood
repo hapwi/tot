@@ -1,0 +1,247 @@
+namespace tot
+
+test "provider cli args, home expansion, version parsing and plan labels" {
+    let args = tokenize_cli_args("  --profile 'work space' -c \"a=b\\\"c\" foo\\ bar ''  ")
+    assert args.len() == 6
+    assert args[0] == "--profile"
+    assert args[1] == "work space"
+    assert args[2] == "-c"
+    assert args[3] == "a=b\"c"
+    assert args[4] == "foo bar"
+    assert args[5] == ""
+    assert tokenize_cli_args("   ").len() == 0
+
+    assert expand_home_path("~", "/home/alice") == "/home/alice"
+    assert expand_home_path("~/.codex-work", "/home/alice") == "/home/alice/.codex-work"
+    assert expand_home_path("/opt/codex", "/home/alice") == "/opt/codex"
+    assert expand_home_path("~bob/.codex", "/home/alice") == "~bob/.codex"
+
+    assert parse_codex_version("codex-cli/0.114.0 (linux)") == "0.114.0"
+    assert parse_codex_version("offline/0.171.0") == "0.171.0"
+    assert parse_codex_version("offline") == ""
+    assert parse_codex_version("foo/") == ""
+
+    assert codex_plan_label("plus") == "ChatGPT Plus Subscription"
+    assert codex_plan_label("pro") == "ChatGPT Pro 20x Subscription"
+    assert codex_plan_label("business") == "ChatGPT Business Subscription"
+    assert codex_plan_label("unknown") == "ChatGPT Subscription"
+    assert codex_plan_label("unrecognized_tier") == ""
+}
+
+test "provider binary resolution and launch command environment" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tot-provider-bin-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let bin_dir = "$root/bin"
+        let home_dir = "$root/home"
+        let local_bin = "$home_dir/.local/bin"
+        std.sys.Fs.make_dir_all(bin_dir)?
+        std.sys.Fs.make_dir_all(local_bin)?
+
+        let exec_path = "$bin_dir/my-codex"
+        let nonexec_path = "$bin_dir/not-exec"
+        let local_exec = "$local_bin/local-codex"
+        std.sys.write_text(exec_path, "#!/bin/sh\nexit 0\n")?
+        std.sys.write_text(nonexec_path, "#!/bin/sh\nexit 0\n")?
+        std.sys.write_text(local_exec, "#!/bin/sh\nexit 0\n")?
+
+        let chmod = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod, "755")
+        std.sys.arg(mut chmod, exec_path)
+        std.sys.arg(mut chmod, local_exec)
+        let _ = std.sys.Process.run_status(chmod)?
+
+        let chmod2 = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod2, "644")
+        std.sys.arg(mut chmod2, nonexec_path)
+        let _ = std.sys.Process.run_status(chmod2)?
+
+        assert resolve_codex_binary_with_path("", exec_path, home_dir, bin_dir) == exec_path
+        assert resolve_codex_binary_with_path(exec_path, "", home_dir, "") == exec_path
+        assert resolve_codex_binary_with_path(nonexec_path, "", home_dir, "") == ""
+        assert resolve_codex_binary_with_path("./my-codex", "", home_dir, bin_dir) == ""
+        assert resolve_codex_binary_with_path("my-codex", "", home_dir, bin_dir) == exec_path
+        assert resolve_codex_binary_with_path("local-codex", "", home_dir, bin_dir) == local_exec
+        assert resolve_codex_binary_with_path("~/.local/bin/local-codex", "", home_dir, "") == local_exec
+
+        let base_env: Vec<(str, str)> = [("PATH", "/usr/bin:/bin"), ("CODEX_HOME", "/old/home"), ("KEEP", "1")]
+        let env_json = r#"[{"name":"CUSTOM_VAR","value":"ok","sensitive":false},{"name":"SECRET","value":"","sensitive":true,"valueRedacted":true}]"#
+        let cmd = codex_launch_command_with_env(exec_path, root, "~/.codex-work", "--profile 'work team'", env_json, home_dir, base_env.view_of())?
+        assert cmd.args.len() == 5
+        assert cmd.args[0] == "app-server"
+        assert cmd.args[1] == "--listen"
+        assert cmd.args[2] == "stdio://"
+        assert cmd.args[3] == "--profile"
+        assert cmd.args[4] == "work team"
+        let .Some(env_list) = cmd.env else { assert false; return }
+        assert env_list.contains("KEEP=1")
+        assert env_list.contains("CUSTOM_VAR=ok")
+        assert env_list.contains("CODEX_HOME=$home_dir/.codex-work")
+        assert !env_list.contains("CODEX_HOME=/old/home")
+        assert !env_list.contains("SECRET=")
+    }
+}
+
+test "provider maintenance view preserves unknown drivers, redacts secrets and checks in-use state" {
+    provide { SQLite } {
+        let host_db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert host_db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        defer { let _ = SQLite.close(exec_db) }
+        initialize(host_db)?
+        init_execution(exec_db)?
+        let host = Tx { db: host_db }
+        let exec_tx = Tx { db: exec_db }
+
+        run_sql(exec_tx, "INSERT INTO tot_environment VALUES(1,'env-1')", [])?
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env-1"}"#)?
+        save_setting(host, "chat-t3-runtime", r#"{"environmentId":"env-1","workspace":"/tmp/ws"}"#)?
+        save_setting(host, "provider-registry", r#"{
+            "enableProviderUpdateChecks": false,
+            "revision": 3,
+            "providerInstances": {
+                "codex": {
+                    "driver": "codex",
+                    "enabled": true,
+                    "displayName": "Codex Main",
+                    "config": {
+                        "binaryPath": "/opt/codex",
+                        "customModels": [{"id": "custom-1"}]
+                    },
+                    "environment": [
+                        {"name": "API_SECRET", "value": "super-secret-value", "sensitive": true}
+                    ]
+                },
+                "codex-work": {
+                    "driver": "codex",
+                    "enabled": true,
+                    "displayName": "Codex Work",
+                    "config": {"homePath": "/data/work"}
+                },
+                "muse": {
+                    "driver": "muse",
+                    "enabled": true,
+                    "config": {"binaryPath": "muse-cli"}
+                }
+            }
+        }"#)?
+        save_setting(host, "provider-snapshots", r#"{
+            "codex": {
+                "driver": "codex",
+                "enabled": true,
+                "installed": true,
+                "version": "0.114.0",
+                "status": "ready",
+                "auth": "authenticated",
+                "authType": "chatgpt",
+                "authLabel": "ChatGPT Plus Subscription",
+                "message": null,
+                "checkedAt": "2026-12-23T00:00:00.000Z",
+                "checkedAtMs": 1798000000000,
+                "models": [{"slug":"gpt-5.4","name":"GPT-5.4","isCustom":false,"isDefault":true,"supportsAudioInput":false,"capabilities":{"optionDescriptors":[]}}]
+            },
+            "codex-work": {
+                "driver": "codex",
+                "enabled": true,
+                "installed": true,
+                "version": "0.115.0",
+                "status": "ready",
+                "auth": "unknown",
+                "authType": "chatgpt",
+                "authLabel": "Should Be Redacted",
+                "message": null,
+                "checkedAt": "2026-12-23T00:00:00.000Z",
+                "checkedAtMs": 1798000000000,
+                "models": [{"slug":"gpt-5.4-work","name":"GPT-5.4 Work","isCustom":false,"isDefault":true,"supportsAudioInput":false,"capabilities":{"optionDescriptors":[]}}]
+            }
+        }"#)?
+        save_setting(host, "chat-selection", r#"{"providerId":"codex-work","modelId":"gpt-5.4-work","runtimeMode":"approval-required","environmentId":"env-1"}"#)?
+
+        let view_str = provider_maintenance_view(host, exec_tx, "test-host", "env-1", "")?
+        assert !view_str.contains("super-secret-value")
+        assert !view_str.contains("Should Be Redacted")
+        assert scalar(host, "SELECT ?->>'$.host.name'", view_str, "")? == "test-host"
+        assert scalar(host, "SELECT ?->>'$.updateChecks'", view_str, "")? == "0"
+        assert scalar(host, "SELECT json_array_length(?,'$.drivers')", view_str, "")? == "7"
+        assert scalar(host, "SELECT ?->>'$.drivers[0]'", view_str, "")? == "antigravity"
+        assert scalar(host, "SELECT ?->>'$.drivers[1]'", view_str, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'$.drivers[2]'", view_str, "")? == "codex"
+        assert scalar(host, "SELECT ?->>'$.drivers[3]'", view_str, "")? == "cursor"
+        assert scalar(host, "SELECT ?->>'$.drivers[4]'", view_str, "")? == "grok"
+        assert scalar(host, "SELECT ?->>'$.drivers[5]'", view_str, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'$.drivers[6]'", view_str, "")? == "pi"
+        assert scalar(host, "SELECT ?->>'$.providers[0].instanceId'", view_str, "")? == "codex"
+        assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view_str, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'$.providers[2].instanceId'", view_str, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'$.providers[3].instanceId'", view_str, "")? == "cursor"
+        assert scalar(host, "SELECT ?->>'$.providers[4].instanceId'", view_str, "")? == "grok"
+        assert scalar(host, "SELECT ?->>'$.providers[5].instanceId'", view_str, "")? == "pi"
+        assert scalar(host, "SELECT ?->>'$.providers[6].instanceId'", view_str, "")? == "antigravity"
+        assert scalar(host, "SELECT ?->>'$.providers[0].config.customModels'", view_str, "")? == "1"
+        assert scalar(host, "SELECT ?->>'$.providers[0].config.environment[0]'", view_str, "")? == "API_SECRET"
+        assert scalar(host, "SELECT ?->>'$.providers[0].inUse'", view_str, "")? == "0"
+        assert scalar(host, "SELECT ?->>'$.providers[0].canUpdate'", view_str, "")? == "0"
+
+        // codex-work is inUse, has auth=unknown so authLabel must be null
+        assert scalar(host, "SELECT p.value->>'inUse' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='codex-work'", view_str, "")? == "1"
+        assert scalar(host, "SELECT coalesce(json_type(p.value,'$.authLabel'),'null') FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='codex-work'", view_str, "")? == "null"
+
+        // Preserved unknown driver is honestly reported as error/uninstalled
+        assert scalar(host, "SELECT p.value->>'status' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='muse'", view_str, "")? == "error"
+        assert scalar(host, "SELECT p.value->>'installed' FROM json_each(?,'$.providers') p WHERE p.value->>'instanceId'='muse'", view_str, "")? == "0"
+
+        // Catalog sync exposes both ready codex instances to native_state and omits unprobed claudeAgent/opencode/cursor/grok/pi/antigravity & unknown muse
+        let _ = sync_chat_catalog(host, exec_tx, "env-1", "2026-12-23T00:00:00.000Z")?
+        let state = native_state(host, r#"{"messages":[]}"#, "")?
+        assert !state.contains("super-secret-value")
+        assert !state.contains("/opt/codex")
+        assert !state.contains("/data/work")
+        assert scalar(host, "SELECT json_array_length(?,'$.discovery.providers')", state, "")? == "2"
+        assert scalar(host, "SELECT ?->>'$.discovery.providers[0].providerInstanceId'", state, "")? == "codex"
+        assert scalar(host, "SELECT ?->>'$.discovery.providers[1].providerInstanceId'", state, "")? == "codex-work"
+    }
+}
+
+test "provider cold probe save and view path" {
+    provide { SQLite, std.sys.Host } {
+        let host_db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert host_db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(host_db) }
+        defer { let _ = SQLite.close(exec_db) }
+        initialize(host_db)?
+        init_execution(exec_db)?
+        let host = Tx { db: host_db }
+        let exec_tx = Tx { db: exec_db }
+        let dir = std.r#test.TempDir.with_prefix("tot-provider-cold-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let ws = dir.path()
+        run_sql(exec_tx, "INSERT INTO tot_environment VALUES(1,'env-cold')", [])?
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env-cold"}"#)?
+        save_setting(host, "chat-t3-runtime", first(host, "SELECT json_object('environmentId','env-cold','workspace',?)", [ws.clone()], "{}")?)?
+        let env = provider_env_id(host, exec_tx)?
+        assert env == "env-cold"
+        let missing = collect_probe_specs(host, ProviderFallbacks { codex: "", claude: "", opencode: "", cursor: "", grok: "", pi: "", antigravity: "" }, ws, true, "")?
+        assert missing.len() == 7
+        let now_iso = worker_now(host)?
+        let snaps: Vec<(str, str)> = []
+        for s in missing {
+            let snap = probe_provider_instance(host, s, ws, ws, now_iso, 1798000000000i64)?
+            snaps.push((s.instance_id.clone(), snap))
+        }
+        save_provider_snapshots(host, snaps)?
+        let _ = sync_chat_catalog(host, exec_tx, env, now_iso)?
+        let view = provider_maintenance_view(host, exec_tx, "h", env, "")?
+        assert scalar(host, "SELECT ?->>'$.providers[0].installed'", view, "")? == "0"
+        assert scalar(host, "SELECT ?->>'$.providers[0].status'", view, "")? == "error"
+        assert scalar(host, "SELECT ?->>'$.providers[1].instanceId'", view, "")? == "claudeAgent"
+        assert scalar(host, "SELECT ?->>'$.providers[1].installed'", view, "")? == "0"
+        assert scalar(host, "SELECT ?->>'$.providers[1].status'", view, "")? == "error"
+        assert scalar(host, "SELECT ?->>'$.providers[2].instanceId'", view, "")? == "opencode"
+        assert scalar(host, "SELECT ?->>'$.providers[2].installed'", view, "")? == "0"
+        assert scalar(host, "SELECT ?->>'$.providers[2].status'", view, "")? == "error"
+        let _ = std.json.decode<std.json.Value>(view)?
+    }
+}

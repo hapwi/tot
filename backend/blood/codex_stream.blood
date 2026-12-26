@@ -1,0 +1,293 @@
+namespace tot
+
+// Notifications can arrive before turn/start acknowledges the native id.
+// Drain those in order before touching the pipe again.
+fn codex_stream(db: u64, plan: CodexStart, started: CodexStarted, mut child: std.sys.IoChild,
+    mut wire: CodexWire, deadline: u64, mut usage: CodexTurnTokenUsageState) -> str
+    needs { SQLite, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } fails { CodexError, std.sys.IoError, std.json.Bad, std.Malformed, DbError, std.os.Errno } {
+    begin_codex_turn_token_usage(mut usage,started.native_turn)
+    wire.poll = true
+    let next_poll = 0u64
+    let interrupt_id = ""
+    let steer_id = ""
+    let steer_effect = ""
+    let tx = Tx { db }
+    loop {
+        let clock = std.sys.Clock.now()
+        if interrupt_id == "" && clock >= next_poll {
+            next_poll = clock + 100_000_000
+            if claim_interrupt(tx,plan,started)? {
+                wire.serial += 1
+                interrupt_id = "tot-${wire.serial}"
+                let request = first(tx,r#"SELECT json_object('id',?,'method','turn/interrupt',
+                    'params',json_object('threadId',?,'turnId',?))"#,
+                    [interrupt_id.clone(),started.native_thread.clone(),started.native_turn.clone()],"")?
+                codex_send(mut child,request,deadline)?
+            } else {
+                let response = take_decision(db,plan,started)?
+                if response!="" { codex_send(mut child,response,deadline)? }
+            }
+            if interrupt_id=="" && steer_id == "" {
+                let id = "tot-${wire.serial + 1}"
+                let data = if plan.thread.starts_with("tot-project-bot:") {
+                    claim_project_steer(tx,plan,started,id)?
+                } else { claim_steer(tx,plan,started,id)? }
+                if data != "" {
+                    wire.serial += 1
+                    steer_id = id.clone()
+                    let record = std.json.decode<std.json.Value>(data)?
+                    steer_effect = attr(record,"effect")
+                    codex_send(mut child,std.json.encode(record.get("request") ?? std.json.Value.Null),deadline)?
+                }
+            }
+        }
+        let frame = if wire.pending.len() > 0 {
+            let entry = wire.pending.remove(0) ?? std.json.Value.Null
+            wire.pending_bytes -= std.json.encode(entry).len()
+            entry
+        } else {
+            codex_receive(mut child,mut wire,deadline)?
+        }
+        if frame.is_null() { continue }
+        let method = attr(frame,"method")
+        if decision_method(method) && frame.get_view("id").is_some() {
+            let accepted = receive_decision(db,plan,started,frame)?
+            if !accepted {
+                let response = scalar(tx,r#"SELECT json_object('id',json(?->'id'),'error',
+                    json_object('code',-32602,'message','Unavailable or invalid request'))"#,std.json.encode(frame),"")?
+                codex_send(mut child,response,deadline)?
+            }
+            continue
+        }
+        if method == "item/tool/call" && frame.get_view("id").is_some() {
+            let response = tool_response(db,plan,started,frame)?
+            codex_send(mut child,response,deadline)?
+            continue
+        }
+        if method == "" && steer_id != "" && attr(frame,"id") == steer_id {
+            let result = frame.get("result") ?? std.json.Value.Null
+            let ok = !frame.get_view("error").is_some() && attr(result,"turnId") == started.native_turn
+            transaction(db,true,|mut t: Tx| -> () {
+                finish_steers(t,plan.thread,plan.run,steer_effect,if ok { "succeeded" } else { "failed" },worker_now(t)?)?
+            })?
+            steer_id = ""
+            continue
+        }
+        if method == "" && interrupt_id != "" && attr(frame,"id") == interrupt_id {
+            let outcome = if frame.get_view("error").is_some() { "failed" } else { "succeeded" }
+            finish_interrupt(tx,plan.thread,plan.run,outcome,worker_now(tx)?)?
+            continue
+        }
+        let params = frame.get("params") ?? std.json.Value.Null
+        if attr(params,"threadId") != started.native_thread { continue }
+        if method == "thread/tokenUsage/updated" {
+            let turn_id = attr(params,"turnId")
+            let token_usage = params.get("tokenUsage") ?? std.json.Value.Null
+            accumulate_codex_turn_token_usage(mut usage,turn_id,token_usage)
+            if turn_id == started.native_turn {
+                transaction(db,true,|mut tx: Tx| -> () {
+                    record_codex_live_token_usage(tx,plan,started,token_usage)?
+                })?
+            }
+            continue
+        }
+        if method=="serverRequest/resolved" {
+            run_sql(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='sent' THEN 'answered' ELSE 'cancelled' END,
+                response=CASE WHEN status='sent' THEN response ELSE '' END,
+                questions=CASE WHEN status='sent' THEN questions ELSE '[]' END,
+                title=CASE WHEN status='sent' THEN title ELSE '' END WHERE thread_id=? AND run_id=?
+                  AND native_thread=? AND native_turn=? AND rpc_id=? AND status IN ('pending','answering','sent')"#,
+                [plan.thread.clone(),plan.run.clone(),started.native_thread.clone(),started.native_turn.clone(),
+                 std.json.encode(params.get("requestId") ?? std.json.Value.Null)])?
+            continue
+        }
+        if method == "turn/completed" {
+            let turn = params.get("turn") ?? std.json.Value.Null
+            if attr(turn,"id") != started.native_turn { continue }
+            let status = attr(turn,"status")
+            if status != "completed" && status != "failed" && status != "interrupted" {
+                fail CodexError { reason: "invalid terminal status" }
+            }
+            let turn_usage = peek_codex_turn_token_usage(usage,started.native_turn,status == "completed")
+            transaction(db,true,|mut tx: Tx| -> () { settle_codex(tx,plan,started,status,turn_usage)? })?
+            let _ = complete_codex_turn_token_usage(mut usage,started.native_turn,status == "completed")
+            return status
+        }
+        if attr(params,"turnId") != started.native_turn { continue }
+        if method == "item/commandExecution/outputDelta" {
+            command_delta(tx,plan,started,attr(params,"itemId"),attr(params,"delta"))?
+        } else if method == "item/agentMessage/delta" {
+            transaction(db,true,|mut tx: Tx| -> () {
+                assistant_item(tx,plan,started,attr(params,"itemId"),attr(params,"delta"),"","delta")?
+            })?
+        } else if method == "item/started" || method == "item/completed" {
+            let item = params.get("item") ?? std.json.Value.Null
+            if attr(item,"type") == "commandExecution" || attr(item,"type") == "fileChange" {
+                transaction(db,true,|mut tx: Tx| -> () {
+                    codex_tool_item(tx,plan,started,item,method)?
+                    if method=="item/completed" {
+                        run_sql(tx,r#"UPDATE tot_pending_inputs SET status='cancelled',response='',title=''
+                            WHERE thread_id=? AND run_id=? AND item=? AND kind='permission'
+                              AND status IN ('pending','answering')"#,[plan.thread.clone(),plan.run.clone(),attr(item,"id")])?
+                    }
+                })?
+                continue
+            }
+            if attr(item,"type") == "subAgentActivity" ||
+               (method == "item/completed" && attr(item,"type") == "collabAgentToolCall" && attr(item,"tool") == "spawnAgent") {
+                mark_codex_turn_subagents(mut usage,started.native_turn)
+                continue
+            }
+            if attr(item,"type") != "agentMessage" { continue }
+            transaction(db,true,|mut tx: Tx| -> () {
+                assistant_item(tx,plan,started,attr(item,"id"),attr(item,"text"),attr(item,"phase"),method)?
+            })?
+        }
+        continue
+    }
+}
+
+fn active_provider_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
+    if started.provider_turn == "" && started.native_turn == "" { fail DbError { code: 19 } }
+    let data = first(tx,r#"SELECT r.payload_json FROM orchestration_v2_projection_runs r
+        JOIN orchestration_v2_projection_provider_threads p ON p.provider_thread_id=r.provider_thread_id AND p.thread_id=r.thread_id
+        JOIN orchestration_v2_projection_provider_turns v ON v.provider_thread_id=p.provider_thread_id
+            AND v.run_attempt_id=r.payload_json->>'activeAttemptId' AND v.node_id=r.payload_json->>'rootNodeId'
+        WHERE r.run_id=?1 AND r.thread_id=?2 AND p.provider_thread_id=?3 AND p.provider_instance_id=?4
+            AND p.payload_json->>'$.nativeThreadRef.nativeId'=?5
+            AND (?6='' OR v.provider_turn_id=?6)
+            AND (?7='' OR v.payload_json->>'$.nativeTurnRef.nativeId'=?7)
+            AND r.status='running' AND v.status='running'"#,
+        [plan.run.clone(),plan.thread.clone(),plan.binding.clone(),plan.instance.clone(),started.native_thread.clone(),started.provider_turn.clone(),started.native_turn.clone()],"")?
+    if data == "" { fail DbError { code: 19 } }
+    data
+}
+
+fn active_codex_run(tx: Tx, plan: CodexStart, started: CodexStarted) -> str needs { SQLite } fails { DbError } {
+    active_provider_run(tx,plan,started)?
+}
+
+// Repeated provider frames share one stable node and transcript position.
+fn native_item_node(tx: Tx, plan: CodexStart, run: str, suffix: str, turn: str, native: str, kind: str,
+    status: str, since: str, now: str) -> str needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
+        SELECT ?1,?2,max(ordinal)+1 FROM orchestration_v2_turn_item_positions WHERE thread_id=?1
+        HAVING max(ordinal)%1000000<999999 ON CONFLICT(thread_id,turn_item_id) DO NOTHING"#,
+        [plan.thread.clone(),"turn-item:$suffix"])?
+    first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'id',
+        'rootNodeId',?2->>'rootNodeId','parentNodeId',?2->>'rootNodeId','kind',?8,'status',?3,
+        'countsForRun',json('false'),'providerThreadId',?2->>'providerThreadId','providerTurnId',?4,
+        'nativeItemRef',json_object('driver',?9,'nativeId',?5,'strength','strong'),'runtimeRequestId',NULL,
+        'checkpointScopeId',NULL,'startedAt',?6,'completedAt',CASE WHEN ?3!='running' THEN ?7 END)"#,
+        ["node:$suffix",run.clone(),status.clone(),turn.clone(),native.clone(),since.clone(),now.clone(),kind.clone(),plan.driver.clone()],"")?
+}
+
+fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, text: str, phase: str, method: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if native == "" { fail DbError { code: 20 } }
+    let run = active_provider_run(tx,plan,started)?
+    let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+    let suffix = "provider:${plan.driver}:native-item:${provider_component(native)}"
+    let item_id = "turn-item:$suffix"
+    let message = "message:$suffix"
+    let turn = if started.provider_turn != "" {
+        started.provider_turn.clone()
+    } else {
+        "provider-turn:provider:${plan.driver}:native-turn:${provider_component(started.native_turn)}"
+    }
+    let previous = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?",item_id,"{}")?
+    let old = std.json.decode<std.json.Value>(previous)?
+    if previous != "{}" {
+        if attr(old,"threadId") != plan.thread || attr(old,"runId") != plan.run || attr(old,"providerTurnId") != turn || attr(old,"type") != "assistant_message" { fail DbError { code: 19 } }
+        if attr(old,"status") == "completed" || method == "item/started" { return }
+    }
+    let full = if method == "delta" { "${attr(old,"text")}$text" } else { text.clone() }
+    let done = method == "item/completed"
+    let status = if done { "completed" } else { "running" }
+    let since = if previous == "{}" { now.clone() } else { attr(old,"startedAt") }
+    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+    let record = native_item_node(tx,plan,run,suffix,turn,native,"assistant_message",status,since,now)?
+    let body = first(tx,r#"SELECT json_object('id',?1,'threadId',?2->>'threadId','runId',?2->>'runId',
+        'nodeId',?2->>'id','createdBy','agent','creationSource','provider','role','assistant','attachments',json_array(),
+        'text',?3,'streaming',json(CASE WHEN ?2->>'status'='completed' THEN 'false' ELSE 'true' END),
+        'createdAt',?2->>'startedAt','updatedAt',?4)"#,[message,record.clone(),full,now.clone()],"")?
+    let item = first(tx,r#"SELECT json_set(json_remove(?1,'$.rootNodeId','$.parentNodeId','$.countsForRun','$.kind',
+        '$.runtimeRequestId','$.checkpointScopeId'),'$.id',?2,'$.nodeId',?1->>'id','$.type','assistant_message',
+        '$.parentItemId',NULL,'$.ordinal',ordinal,'$.title',NULL,'$.text',?3->>'text','$.messageId',?3->>'id',
+        '$.streaming',json(?3->'streaming'),'$.updatedAt',?3->>'updatedAt') FROM orchestration_v2_turn_item_positions
+        WHERE turn_item_id=?2 AND thread_id=?1->>'threadId'"#,[record.clone(),item_id,body.clone()],"")?
+    let label = if phase == "" { attr(old,"phase") } else { phase.clone() }
+    if label == "commentary" || label == "partial_answer" || label == "final_answer" {
+        item = first(tx,"SELECT json_set(?,'$.phase',?)",[item,label],"")?
+    }
+    let _ = emit_thread(tx,cmd,"node.updated",record,plan.instance,plan.driver,now)?
+    let _ = emit_thread(tx,cmd,"message.updated",body,plan.instance,plan.driver,now)?
+    let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now)?
+}
+
+fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let run = active_provider_run(tx,plan,started)?
+    let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
+    let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?)",plan.thread,"")?)?
+    let attempt = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_run_attempts WHERE attempt_id=?1->>'activeAttemptId'",run,"")?
+    let node = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id=?1->>'rootNodeId'",run,"")?
+    let turn = scalar(tx,"SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id=?1->>'providerTurnId'",attempt,"")?
+    let provider = first(tx,"SELECT json_set(payload_json,'$.status','idle','$.updatedAt',?) FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?",
+        [now.clone(),plan.binding.clone()],"")?
+    close_codex_tools(tx,cmd,plan.run,plan.instance,status,now)?
+    close_partial_replies(tx,cmd,plan.run,plan.instance,plan.driver,status,now)?
+    for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
+        let payload = match kind {
+            "provider-turn.updated" => turn.clone(),
+            "run-attempt.updated" => attempt.clone(),
+            "node.updated" => node.clone(),
+            _ => run.clone()
+        }
+        let data = first(tx,"SELECT json_set(?,'$.status',?,'$.completedAt',?)",[payload,status.clone(),now.clone()],"")?
+        if kind == "provider-turn.updated" {
+            data = first(tx,"SELECT json_set(?,'$.turnTokenUsage',json(?))",[data,turn_usage.clone()],"")?
+        }
+        if status == "completed" && (kind == "node.updated" || kind == "run.updated") {
+            data = scalar(tx,"SELECT json_set(?,'$.status','waiting','$.completedAt',NULL)",data,"")?
+        }
+        let _ = emit_thread(tx,cmd,kind,data,plan.instance,plan.driver,now)?
+    }
+    let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,plan.instance,plan.driver,now)?
+    finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
+    finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?
+    if status != "failed" {
+        let request = first(tx,"SELECT json_object('type','checkpoint.capture','runId',?1,'scopeId',?2->>'checkpointScopeId')",
+            [plan.run.clone(),node],"")?
+        let id = "effect:checkpoint.capture:${plan.run}"
+        enqueue_effect(tx,id,"command:$id",plan.thread,request,now,now)?
+        run_sql(tx,r#"INSERT INTO tot_local_captures SELECT ?,thread_id,run_id FROM tot_codex_starts
+            WHERE run_id=? AND thread_id=?"#,[id,plan.run.clone(),plan.thread.clone()])?
+    }
+    run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=? AND thread_id=?",[plan.run.clone(),plan.thread.clone()])?
+}
+
+// A provider can disconnect after a delta but before the final item. Preserve
+// the partial transcript and close all three records in the terminal transaction.
+fn close_partial_replies(tx: Tx, cmd: std.json.Value, run: str, provider: str, driver: str, status: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    loop {
+        let row = first(tx,r#"SELECT json_object(
+            'message',json_set(m.payload_json,'$.streaming',json('false'),'$.updatedAt',?3),
+            'item',json_set(i.payload_json,'$.streaming',json('false'),'$.status',?4,'$.updatedAt',?3,'$.completedAt',?3),
+            'node',json_set(n.payload_json,'$.status',?4,'$.completedAt',?3))
+            FROM orchestration_v2_projection_messages m
+            JOIN orchestration_v2_projection_turn_items i USING(thread_id,run_id,node_id)
+            JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+            WHERE m.thread_id=?1 AND m.run_id=?2 AND m.role='assistant' AND m.streaming=1
+              AND i.type='assistant_message' AND i.payload_json->>'messageId'=m.message_id
+            ORDER BY i.ordinal LIMIT 1"#,[attr(cmd,"threadId"),run.clone(),now.clone(),status.clone()],"")?
+        if row == "" { break }
+        let value = std.json.decode<std.json.Value>(row)?
+        for key in ["node","message","item"] {
+            let kind = if key == "item" { "turn-item.updated" } else { "$key.updated" }
+            let data = std.json.encode(value.get(key) ?? std.json.Value.Null)
+            let _ = emit_thread(tx,cmd,kind,data,provider,driver,now)?
+        }
+    }
+}

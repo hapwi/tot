@@ -1,0 +1,189 @@
+namespace tot
+
+// Stored assignments retain their original identities. Only a local main-chat
+// delivery with the exact origin can supply additional execution evidence.
+priv fn work_native(tx: Tx, work: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT json_object('runId',r.run_id,'status',r.status,'purpose','request',
+        'workers',json((SELECT json_group_array(json_object('threadId',d.thread_id,'runId',child.run_id,
+          'environmentId',d.environment_id,'projectId',t.project_id,'projectTitle',p.title,
+          'title',t.title,'status',child.status,'modelSelection',json(child.payload_json->'modelSelection'),
+          'requestedAt',child.requested_at,'startedAt',child.payload_json->>'startedAt','completedAt',child.completed_at))
+          FROM tot_delegations d JOIN tot_worker_results report ON report.worker_run=d.run_id
+          JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+          JOIN projection_projects p ON p.project_id=t.project_id
+          LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+          JOIN orchestration_v2_projection_runs child ON child.thread_id=t.thread_id AND child.run_id=coalesce(c.run_id,d.run_id)
+          WHERE d.environment_id=o.environment_id AND d.parent_thread=o.thread_id AND d.parent_run=r.run_id
+            AND report.chat_thread=o.thread_id AND report.epoch=o.epoch AND d.binding->>'dispatch'='worker_t3_thread_launch'
+            AND d.binding->>'originId'=i.message_id AND d.binding->>'environmentId'=d.environment_id
+            AND d.binding->>'threadId'=d.thread_id AND d.binding->>'runId'=d.run_id AND d.binding->>'projectId'=t.project_id
+            AND d.binding->>'parentThreadId'=o.thread_id AND d.binding->>'parentRunId'=r.run_id
+            AND (c.worker_run IS NULL OR (c.binding->>'threadId'=d.thread_id AND c.binding->>'runId'=child.run_id
+              AND c.binding->>'environmentId'=o.environment_id AND c.binding->>'originId'=i.message_id
+              AND c.binding->>'projectId'=t.project_id))
+            AND t.deleted_at IS NULL AND p.deleted_at IS NULL)))
+        FROM tot_chat_origin o JOIN tot_environment e ON e.id=o.environment_id
+        JOIN tot_chat_inputs i ON i.thread_id=o.thread_id
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE o.environment_id=?1->>'environmentId' AND o.environment_id=?1->>'$.source.environmentId'
+          AND o.session_id=?1->>'$.source.sessionId' AND o.epoch=?1->>'$.source.epoch'
+          AND o.thread_id=?1->>'$.source.threadId' AND o.thread_id=?1->>'thread_id'
+          AND ?1->>'coordinator_id'='tot-t3:'||o.session_id AND ?1->>'project_id'='__workspace__'
+          AND i.run_id=?1->>'run_id' AND i.message_id=?1->>'id' AND i.message_id=?1->>'message_id'
+          AND m.role='user' AND m.payload_json->>'createdBy'='user' AND m.payload_json->>'notification' IS NULL
+          AND m.payload_json->>'text'=?1->>'request'"#,work,"{}")?
+}
+
+// Match workerIdentity using accepted selections and advertised models only.
+// A catalog default alone is not evidence of the reasoning effort used.
+priv fn work_identities(host: Tx, workers: str) -> str needs { SQLite } fails { DbError } {
+    if workers=="[]" { return "[]" }
+    first(host,r#"WITH recorded AS (
+        SELECT j.key pos,json_remove(j.value,'$.prompt','$.credential_id','$.credentialId') worker,
+          (SELECT s.value->'$.accepted.modelSelection' FROM settings s
+            WHERE (s.key GLOB 'native-mcp:*' OR s.key GLOB 'project-route:*')
+              AND s.value->>'$.accepted.threadId'=j.value->>'threadId'
+              AND json_type(s.value,'$.accepted.modelSelection.instanceId')='text'
+              AND (s.value->>'$.accepted.environmentId' IS NULL OR s.value->>'$.accepted.environmentId'=j.value->>'environmentId')
+            ORDER BY s.rowid DESC LIMIT 1) receipt
+        FROM json_each(?1) j WHERE j.type='object'
+    ), selected AS (
+        SELECT pos,json_set(worker,'$.title',coalesce(worker->>'title','Project work')) entry,
+          coalesce(worker->>'modelSelection',receipt) model,
+          coalesce(worker->>'$.modelSelection.options',receipt->>'options') options FROM recorded
+    ), identities AS (
+        SELECT *, (SELECT value FROM json_each(?2,'$.providers')
+            WHERE value->>'providerInstanceId'=model->>'instanceId' LIMIT 1) provider FROM selected
+    ), models AS (
+        SELECT *, (SELECT value FROM json_each(provider,'$.models')
+            WHERE value->>'id'=model->>'model' LIMIT 1) advertised FROM identities
+    ), descriptors AS (
+        SELECT *, (SELECT value FROM json_each(advertised,'$.options')
+            WHERE value->>'type'='select' AND json_type(value,'$.options')='array'
+              AND (lower(value) LIKE '%reason%' OR lower(value) LIKE '%effort%'
+                OR lower(value) LIKE '%thinking%level%' OR lower(value) LIKE '%thought%level%') LIMIT 1) descriptor FROM models
+    ), efforts AS (
+        SELECT *, (SELECT nullif(val,'') FROM (SELECT CASE WHEN type='object' THEN value->>'id' ELSE key END opt,
+              CASE WHEN type='object' THEN value->>'value' ELSE value END val FROM json_each(options))
+            WHERE CASE WHEN descriptor IS NOT NULL THEN opt=descriptor->>'id'
+              ELSE lower(opt) LIKE '%reason%' OR lower(opt) LIKE '%effort%' OR lower(opt) LIKE '%thinking%level%'
+                OR lower(opt) LIKE '%thought%level%' END LIMIT 1) effort FROM descriptors
+    ), labels AS (
+        SELECT pos,entry,model,descriptor,effort,json_set(entry,'$.providerInstanceId',model->>'instanceId',
+          '$.driverKind',provider->>'driverKind','$.providerName',coalesce(provider->>'displayName',provider->>'driverKind','Configured provider'),
+          '$.model',coalesce(advertised->>'label',model->>'model')) labeled FROM efforts
+    )
+    SELECT json_group_array(json(CASE WHEN coalesce(model->>'instanceId','')='' THEN entry
+        WHEN descriptor IS NULL AND effort IS NULL THEN labeled
+        ELSE json_set(labeled,'$.reasoning',json_object('effort',effort,'label',coalesce(
+          (SELECT value->>'label' FROM json_each(descriptor,'$.options') WHERE value->>'id'=effort LIMIT 1),
+          effort,'Effort unknown'))) END)) FROM (SELECT * FROM labels ORDER BY pos)"#,
+        [workers.clone(),setting(host,"discovery","{}")?],"[]")?
+}
+
+priv fn work_goal(host: Tx, work: str, progress: str, workers: str, queue: str) -> str needs { SQLite } fails { DbError } {
+    let goal = first(host,r#"SELECT coalesce(nullif(?2,'null'),(
+        SELECT json_object('workId',?1->>'id','projectId',value->>'projectId','ownerWorkId',?1->>'id',
+          'currentWorkId',?1->>'id','title',substr(?1->>'request',1,240),'summary','','done',json_array(),'next',json_array(),
+          'revisions',json_array(json_object('workId',?1->>'id','request',substr(?1->>'request',1,1000),'at',?1->>'created_at')),
+          'version',0,'createdAt',?1->>'created_at')
+        FROM json_each(?3) WHERE length(value->>'projectId')>0 AND value->>'environmentId'=?1->>'workerEnvironmentId'
+          AND coalesce(?1->>'goalWorkId',?1->>'id')=?1->>'id' LIMIT 1),'')
+        WHERE length(?1->>'workerEnvironmentId')>0 AND ?1->>'workerEnvironmentId'=?4->>'environmentId'"#,
+        [work.clone(),progress.clone(),workers.clone(),setting(host,"connection","null")?],"")?
+    if goal=="" { return "null" }
+    let id = scalar(host,"SELECT coalesce(?->>'workId','')",goal,"")?
+    let stopped = marked(host,"stop:$id")?
+    first(host,r#"WITH outcomes AS (
+        SELECT value item,value->>'workId' work FROM json_each(?2) GROUP BY work HAVING min(key)>=0
+    ), revisions AS (
+        SELECT j.key pos,j.value->>'workId' id,w.status,item,
+          coalesce(item->>'status'='completed' AND item->>'completion'='assessed_outcome',0) done
+        FROM json_each(?1,'$.revisions') j LEFT JOIN work w ON w.id=j.value->>'workId'
+        LEFT JOIN outcomes o ON o.work=j.value->>'workId'
+    ), current AS (SELECT * FROM revisions ORDER BY pos DESC LIMIT 1),
+    workers AS (SELECT j.value->>'status' status FROM settings s,json_each(s.value) j
+        WHERE s.key='workers:'||(SELECT id FROM current)),
+    facts AS (SELECT NOT EXISTS(SELECT 1 FROM revisions WHERE NOT done) complete,
+        EXISTS(SELECT 1 FROM json_each(?3) x JOIN revisions r ON x.value->>'workId'=r.id) shipped,
+        (SELECT CASE WHEN item->>'status'='running' THEN status ELSE coalesce(item->>'status',status) END FROM current) status,
+        EXISTS(SELECT 1 FROM workers WHERE status='running') OR EXISTS(SELECT 1 FROM current WHERE status='running') executing,
+        EXISTS(SELECT 1 FROM workers WHERE status IN ('preparing','starting','queued')) preparing,
+        coalesce(?4->>'title',?5->>'title',CASE WHEN ?1->>'version'>0 THEN nullif(?1->>'title','') END) title,
+        trim(coalesce(?1->>'$.revisions[0].request',?1->>'title')) request),
+    stage AS (SELECT *,CASE WHEN shipped AND complete THEN 'shipped'
+        WHEN status IN ('blocked','failed') THEN 'blocked' WHEN status IN ('cancelled','interrupted') THEN 'stopped'
+        WHEN complete THEN CASE WHEN ?1->>'stage'='local-review' THEN 'local-review' ELSE 'done' END
+        WHEN ?1->>'stage'='local-review' AND NOT executing AND NOT preparing THEN 'local-review'
+        WHEN executing THEN 'running' WHEN preparing THEN 'preparing'
+        WHEN EXISTS(SELECT 1 FROM workers) AND status IN ('waiting_for_workers','waiting') THEN 'accepted'
+        WHEN status IN ('preparing','starting','sending') THEN 'preparing' ELSE coalesce(?1->>'stage','planned') END stage
+        FROM facts)
+    SELECT json_set(CASE WHEN json_type(?1,'$.parts')='array' THEN json_set(?1,'$.parts',json((
+        SELECT json_group_array(json(CASE WHEN owner.item->>'status'='completed' AND source.item->>'status'='completed'
+          AND owner.item->>'completion'='assessed_outcome' AND source.item->>'completion'='assessed_outcome'
+          THEN json_set(part.value,'$.state','done','$.evidence',owner.item->>'evidence','$.blocker',NULL,'$.next',NULL)
+          ELSE part.value END)) FROM json_each(?1,'$.parts') part
+          LEFT JOIN outcomes owner ON owner.work=part.value->>'ownerWorkId'
+          LEFT JOIN outcomes source ON source.work=part.value->>'$.source.workId'))) ELSE ?1 END,
+        '$.stage',stage,'$.title',coalesce(title,upper(substr(request,1,1))||substr(request,2,min(59,instr(request||char(10),char(10))-2))),
+        '$.canRefine',json(CASE WHEN NOT complete AND stage!='stopped' AND ?6='false' AND EXISTS(
+          SELECT 1 FROM revisions WHERE status IN ('saved','sending','preparing','queued','starting','running','waiting',
+            'waiting_for_workers','recovering','blocked','failed')) THEN 'true' ELSE 'false' END),
+        '$.next',json(CASE WHEN complete THEN '[]' ELSE ?1->'next' END),
+        '$.completionEvidence',json((SELECT json_group_array(json_patch(json_object('workId',id),
+            json_object('evidence',substr(item->>'evidence',1,1000)))) FROM revisions WHERE complete)))
+        FROM stage"#,[goal,queue.clone(),setting(host,"release-events","[]")?,setting(host,"task-title:$id","null")?,
+        setting(host,"task-identity:$id","null")?, "$stopped"],"null")?
+}
+
+fn work_detail(host: Tx, tx: Tx, id: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    // Enumerate public columns. In particular do not select the saved prompt
+    // or credential, even for a full assignment read.
+    let work = scalar(host,r#"SELECT json_object('id',w.id,'project_id',project_id,'coordinator_id',coordinator_id,
+        'request',request,'status',status,'thread_id',thread_id,'run_id',run_id,'message_id',message_id,
+        'created_at',created_at,'updated_at',updated_at,'result',result,'error',error,'activity',json(activity),
+        'detailAvailable',json('true'),'source',json(src.value),'environmentId',env.value->>'$',
+        'workerEnvironmentId',coalesce(worker.value->>'$',env.value->>'$'),
+        'goalWorkId',coalesce(g.value->>'$',o.value->>'ownerRequestId',a.value->>'$'),
+        'threadActivity',json(CASE WHEN src.value->>'backend'='tot-t3' THEN activity ELSE '[]' END),
+        'retainedCoordinator',json(CASE WHEN retired.value NOT IN ('null','false','0','""') THEN 'true' ELSE 'false' END),
+        'usage',json_object('availability','unavailable','reason','The supported T3 thread API does not expose per-run tokens or cost.'))
+        FROM work w LEFT JOIN settings src ON src.key='work-source:'||w.id
+        LEFT JOIN settings env ON env.key='work-environment:'||w.id LEFT JOIN settings worker ON worker.key='work-worker-environment:'||w.id
+        LEFT JOIN settings g ON g.key='work-goal:'||w.id LEFT JOIN settings o ON o.key='request-owner:'||w.id
+        LEFT JOIN settings a ON a.key='request-association:'||w.id LEFT JOIN settings retired ON retired.key='runtime-retired:'||w.coordinator_id
+        WHERE w.id=? AND NOT EXISTS(SELECT 1 FROM settings WHERE key='work-kind:'||w.id AND value->>'$' IN ('provider-control','request-control'))"#,id,"")?
+    if work=="" { return denied(404,"This assignment is unavailable.") }
+    let native = if scalar(host,"SELECT coalesce(?->>'$.source.backend','')",work,"")?=="tot-t3" { work_native(tx,work)? } else { "{}" }
+    let workers = setting(host,"workers:$id","[]")?
+    if workers=="[]" { workers = scalar(host,"SELECT coalesce(?->'workers','[]')",native,"[]")? }
+    workers = work_identities(host,workers)?
+    let progress = setting(host,"request-progress:$id","null")?
+    if progress=="null" { progress = setting(host,"goal:$id","null")? }
+    let queue = setting(host,"queue","[]")?
+    let goal = work_goal(host,work,progress,workers,queue)?
+    let result = first(host,r#"WITH observed AS (
+        SELECT coalesce(nullif(c.run_id,''),?1->>'run_id') run,
+            CASE WHEN c.id IS NULL AND ?2->>'runId' IS NOT NULL THEN json_remove(?2,'$.workers') ELSE s.value END observation
+        FROM (SELECT 1) LEFT JOIN settings k ON k.key='provider-current-control:'||(?1->>'id')
+        LEFT JOIN work c ON c.id=k.value->>'$'
+        LEFT JOIN settings s ON s.key='run-state:'||coalesce(c.id,?1->>'id')
+    ), coordinator AS (SELECT CASE WHEN observation->>'runId'=run THEN observation END state FROM observed),
+    runs AS (SELECT value->>'status' status,0 lead FROM json_each(?3) WHERE length(value->>'runId')>0
+        UNION ALL SELECT state->>'status',1 FROM coordinator WHERE length(state->>'runId')>0)
+    SELECT json_set(?1,'$.workers',json(?3),'$.goal',json(?4),
+      '$.kind',CASE WHEN ?5!='null' OR length(?1->>'goalWorkId')>0 OR json_array_length(?3)>0 THEN 'assignment' ELSE 'chat' END,
+      '$.outcome',json((SELECT value FROM json_each(?6) WHERE value->>'workId'=?1->>'id' LIMIT 1)),
+      '$.execution',json_object('coordinator',json(state),'phase',CASE
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status IN ('preparing','starting','running') AND lead=0) THEN 'running'
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status IN ('preparing','starting','running')) THEN
+            CASE WHEN state->>'purpose'='report' THEN 'reporting' ELSE 'running' END
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status='waiting') THEN 'waiting'
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status='queued') THEN 'queued'
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status='unverified') OR EXISTS(SELECT 1 FROM json_each(?3) WHERE coalesce(value->>'runId','')='')
+          OR (state IS NULL AND ?1->>'status' IN ('preparing','starting','running','queued','waiting','saved','sending','recovering','waiting_for_workers'))
+          THEN 'unknown' ELSE 'idle' END)) FROM coordinator"#,[work,native,workers,goal,progress,queue],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}

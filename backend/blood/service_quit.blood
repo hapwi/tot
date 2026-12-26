@@ -1,0 +1,64 @@
+namespace tot
+
+// Called with both write locks, in the same order used for result delivery.
+// Archived and held runs still own work even if the visible chat is idle.
+fn native_idle(host: Tx, tx: Tx, instance: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if instance=="" || stored_json(host,"pairing:instanceId")?.as_str()!=.Some(instance.clone()) { return false }
+    let _ = worker_environment(host,tx)?
+    if setting(host,"chat-current-session","null")? != "null" {
+        let session = chat_owner(host,tx)?
+        if session=="" || scalar(host,r#"SELECT 1 WHERE ?1->>'state'='idle'
+            AND ?1->>'activeRunId' IS NULL AND ?1->>'activeInputId' IS NULL"#,session,"")? != "1" { return false }
+    }
+    if first(host,"SELECT 1 FROM settings WHERE key LIKE 'stop:%' AND value->>'completed'=0 LIMIT 1",[],"")? != "" { return false }
+    if first(tx,r#"SELECT 1 WHERE
+        EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
+        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_threads
+            WHERE payload_json->>'activeRunId' IS NOT NULL OR payload_json->>'status' IN ('preparing','queued','starting','running','waiting')
+            OR json_array_length(payload_json,'$.pendingBackgroundTasks')>0)
+        OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE status IN ('pending','answering','sent'))
+        OR EXISTS(SELECT 1 FROM tot_codex_starts)
+        OR EXISTS(SELECT 1 FROM tot_local_captures)
+        OR EXISTS(SELECT 1 FROM tot_terminals WHERE status IN ('starting','running'))
+        OR EXISTS(SELECT 1 FROM tot_terminal_leases)
+        OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')
+            AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
+                'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))"#,[],"")? != "" { return false }
+    for table in ["orchestration_v2_projection_subagents","orchestration_v2_projection_runtime_requests"] {
+        if scalar(tx,"SELECT 1 FROM sqlite_schema WHERE name=?",table,"")? == "" { continue }
+        let condition = if table=="orchestration_v2_projection_subagents" {
+            "status NOT IN ('completed','failed','interrupted','cancelled','rolled_back')"
+        } else { "status='pending'" }
+        if first(tx,"SELECT 1 FROM $table WHERE $condition LIMIT 1",[],"")? != "" { return false }
+    }
+    true
+}
+
+// Only the owning supervisor has the other end of the private stdin socket.
+// Keep HTTP intake paused and writes locked until Rune accepts with a commit byte.
+// If Rune abandons the request, resume without cancelling any work.
+fn prepare_native_quit(db: u64, execution: u64, instance: str, request: str) -> bool
+    needs { SQLite, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
+    let result: Option<bool> = try transaction(db,true,|mut host: Tx| -> bool {
+        transaction(execution,true,|mut tx: Tx| -> bool {
+            if request!="quit $instance\n" || !native_idle(host,tx,instance)? { return false }
+            let poll = std.sys.Poll.open()?
+            defer { std.sys.Poll.close(mut poll) ?? () }
+            std.sys.Poll.register(mut poll,0,std.sys.Token { raw: 1u64 },std.sys.Interest.of(.Readable))?
+            let events: Vec<std.sys.PollEvent> = Vec.new()
+            if std.os.Libc.write(0,"Y")?!=1 { return false }
+            if std.sys.Poll.wait(mut poll,mut events,.Some(3000000000u64))?==0 { return false }
+            let bytes = std.bytes.Bytes.new()
+            if std.sys.Stdio.read_in(mut bytes)?!=1 || (bytes.to_str() ?? "")!="C" { return false }
+            run_sql(tx,"INSERT INTO tot_quit_guard VALUES(1)",[])?
+            true
+        })?
+    })
+    if result is .Some(true) {
+        let _ = std.os.Libc.write(0,"D") ?? 0
+        return true
+    }
+    let _ = std.os.Libc.write(0,"N") ?? 0
+    false
+}

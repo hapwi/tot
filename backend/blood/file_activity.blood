@@ -1,0 +1,97 @@
+namespace tot
+
+struct ActivityPaths { files: Vec<str>, preview: Vec<str>, count: u64, hidden: bool }
+
+// Check the complete path, including the part that will be shortened for Rune.
+priv fn display_path(tx: Tx, raw: str, secrets: regex.Matcher, private_path: regex.Matcher) -> str
+    needs { SQLite } fails { DbError } {
+    let path = std.text.replace(raw.trim(),"\\","/")
+    if path == "" || units(path)>1024 || regex.is_match(secrets,path) || regex.is_match(private_path,path) ||
+       path.contains("\n") || path.contains("\t") { return "" }
+    if !path.starts_with("/") && units(path)<=120 { return path }
+    let parts = std.text.split(path,"/")
+    let start = if parts.len()>3 { parts.len()-3 } else { 0u64 }
+    let index = 0u64
+    let roots: Vec<str> = ["src","apps","backend","packages","test","tests","docs","scripts","web","public"]
+    for part in parts {
+        if roots.contains(part) {
+            start = index
+            break
+        }
+        index += 1
+    }
+    let shown: Vec<str> = Vec.new()
+    while start < parts.len() {
+        if parts[start] != "" { shown.push(parts[start].clone()) }
+        start += 1
+    }
+    scalar(tx,"SELECT substr(?,-120)",std.text.join(shown,"/"),"")?
+}
+
+fn file_filter() -> regex.Matcher fails { DbError } {
+    let .Ok(private_path) = try regex.Matcher.compile(r#"(?i)(^|[./_-])(auth|private|settings|ssh|aws|kube|gnupg|keychain|keyring|pem|p12|pfx|jks|npmrc|netrc|pypirc|id_rsa|id_ed25519)([./_-]|$)"#,.{}) else { fail DbError { code: 20 } }
+    private_path
+}
+
+priv fn activity_paths(tx: Tx, record: str, secrets: regex.Matcher, private_path: regex.Matcher) -> ActivityPaths
+    needs { SQLite } fails { DbError } {
+    let paths = ActivityPaths { files: [], preview: [], count: 0, hidden: false }
+    let original = scalar(tx,"SELECT coalesce(?->>'fileName','')",record,"")?
+    if original != "" && display_path(tx,original,secrets,private_path)? == "" { paths.hidden = true }
+    let limit = if scalar(tx,"SELECT ?->>'type'",record,"")? == "checkpoint" { 30u64 } else { 20u64 }
+    let rows = statement(tx,r#"SELECT coalesce(value->>'path',''),coalesce(value->>'oldPath','')
+        FROM json_each(CASE WHEN ?1->>'type'='checkpoint' THEN ?1->'files'
+          WHEN json_array_length(?1,'$.changes')>0 THEN ?1->'changes'
+          ELSE json_array(json_object('path',?1->>'fileName')) END)
+        WHERE type='object' ORDER BY key"#,[record.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        paths.count += 1
+        let safe = display_path(tx,column(rows,0)?,secrets,private_path)?
+        let old = column(rows,1)?
+        if safe == "" || (old != "" && display_path(tx,old,secrets,private_path)? == "") {
+            paths.hidden = true
+            continue
+        }
+        if paths.count<=limit && !paths.files.contains(safe) { paths.files.push(safe.clone()) }
+        if paths.count<=8 && paths.preview.len()<3 && !paths.preview.contains(safe) { paths.preview.push(safe.clone()) }
+    }
+    paths
+}
+
+fn file_summary(tx: Tx, record: str, secrets: regex.Matcher, private_path: regex.Matcher) -> str needs { SQLite } fails { DbError } {
+    let paths = activity_paths(tx,record,secrets,private_path)?
+    let preview = std.text.join(paths.preview,", ")
+    let count = paths.count
+    first(tx,r#"SELECT json_object('title','File edit','workerContext',json_object(
+        'preview',nullif(?1,''),'detail',CASE WHEN CAST(?2 AS INTEGER)>1 THEN ?2||' files reported' END))"#,
+        [preview,"$count"],"")?
+}
+
+fn file_detail(tx: Tx, thread: str, item: str) -> str needs { SQLite } fails { DbError } {
+    let record = first(tx,r#"SELECT payload_json FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=? AND turn_item_id=? AND type IN ('file_change','checkpoint')"#,
+        [thread.clone(),item.clone()],"")?
+    if record == "" { return "" }
+    let secrets = activity_filter()?
+    let paths = activity_paths(tx,record,secrets,file_filter()?)?
+    let checkpoint = scalar(tx,"SELECT ?->>'type'",record,"")? == "checkpoint"
+    let files = std.text.join(paths.files,"\n")
+    if checkpoint && files == "" { return "" }
+    let diff = if checkpoint { "" } else {
+        scalar(tx,"SELECT coalesce(nullif(?1->>'diffStr',''),?1->>'newStr','')",record,"")?.trim()
+    }
+    if !checkpoint && (paths.hidden || files == "" || diff.len()>65536 || regex.is_match(secrets,diff)) {
+        return r#"{"detail":{"label":"Diff","state":"hidden"}}"#
+    }
+    if diff == "" {
+        let label = if checkpoint { "Checkpoint files" } else { "Files" }
+        let truncated = paths.count>paths.files.len()
+        return first(tx,r#"SELECT json_object('detail',json_object('label',?,'state','visible','text',?,
+            'truncated',json(?),'redacted',json('false')))"#,[label,files,"$truncated"],"")?
+    }
+    first(tx,r#"SELECT json_object('detail',json_object('label','Diff','state','visible',
+        'inputLabel','Files','input',substr(?1,1,4096),'text',substr(?2,1,8192),
+        'truncated',json(CASE WHEN length(?2)>8192 THEN 'true' ELSE 'false' END),'redacted',json('false')))"#,
+        [files,diff],"")?
+}

@@ -1,0 +1,51 @@
+namespace tot
+
+fn review_safe(text: str) -> bool {
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return false }
+    !regex.is_match(secrets,text)
+}
+
+priv fn review_tail(text: str) -> str {
+    let chars = std.utf16.utf8_to_utf16(text)
+    if chars.len()<=360 { return text.clone() }
+    let start = chars.len()-360
+    if chars[start]>=0xdc00 && chars[start]<=0xdfff { start += 1 }
+    std.utf16.utf16_to_utf8_lossy(chars.view_of()[start..chars.len()])
+}
+
+// Keep evidence transient. Inspect both complete fields before taking an
+// excerpt and keep looking if a newer item is unsafe or inconclusive.
+fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { fail DbError { code: 20 } }
+    let rows = statement(tx,r#"SELECT turn_item_id,type,payload_json
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=? AND run_id=? AND status='completed'
+          AND (type='file_change' OR (type='command_execution'
+            AND json_type(payload_json,'$.exitCode') IN ('integer','real')
+            AND payload_json->>'exitCode'=0 AND coalesce(payload_json->>'outputIndicatesFailure',0)=0))
+        ORDER BY ordinal DESC,turn_item_id DESC"#,[thread.clone(),run.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let file = ""
+    let check = ""
+    while (file=="" || check=="") && next_row(rows)? {
+        let change = column(rows,1)?=="file_change"
+        if (change && file!="") || (!change && check!="") { continue }
+        let item = std.json.decode<std.json.Value>(column(rows,2)?)?
+        let key = if change { "fileName" } else { "input" }
+        let .Some(name) = (item.get(key) ?? std.json.Value.Null).as_str() else { continue }
+        let text = if change { attr(item,"diffStr") } else { attr(item,"output") }
+        if change && text=="" { text=attr(item,"newStr") }
+        if text=="" || (!change && text.trim()=="") || regex.is_match(secrets,name) || regex.is_match(secrets,text) { continue }
+        if change {
+            file=first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
+                [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?
+        } else {
+            check=first(tx,"SELECT json_object('id',?,'command',?,'excerpt',?)",
+                [column(rows,0)?,reply_excerpt(name,120),review_tail(text)],"")?
+        }
+    }
+    let result: Vec<str> = Vec.new()
+    if file!="" { result.push(file) }
+    if check!="" { result.push(check) }
+    "[${std.text.join(result,",")}]"
+}

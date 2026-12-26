@@ -1,0 +1,485 @@
+namespace tot
+
+priv fn bg_test_setup(host: Tx, tx: Tx) -> std.json.Value
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+    save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+    save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+    let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready",
+        "models":[{"slug":"first","name":"First"}]}]}"#
+    save_setting(host,"chat-catalog",catalog)?
+    let selection = r#"{"providerId":"codex","modelId":"first","runtimeMode":"full-access"}"#
+    let res = select_chat(host,tx.db,selection,catalog,"/chat","env")?
+    assert res.status == 200
+    std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+}
+
+priv fn bg_complete_user_turn(host: Tx, tx: Tx, session: std.json.Value, msg_id: str, text: str,
+    status: str, with_interrupt: bool) -> str needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let thread = attr(session,"threadId")
+    let now = worker_now(tx)?
+    let cmd = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:'||?1,
+        'threadId',?2,'messageId',?1,'text',?3,'attachments',json_array(),
+        'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+        [msg_id.clone(),thread.clone(),text.clone()],"")?
+    let _ = start_native_turn(tx,std.json.decode<std.json.Value>(cmd)?,
+        AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+    let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
+        [thread.clone(),msg_id.clone()],"")?
+    run_sql(tx,"INSERT INTO tot_chat_delivery(message_id,thread_id,run_id,identity_hash,device_id) VALUES(?,?,?,?,'')",
+        [msg_id.clone(),thread.clone(),run.clone(),digest(cmd)])?
+    sync_chat(host,tx,session)?
+    let provider_thread = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",[thread.clone(),run.clone()],"")?
+    let root = scalar(tx,"SELECT payload_json->>'rootNodeId' FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+    let attempt = scalar(tx,"SELECT payload_json->>'activeAttemptId' FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+    let ord = scalar(tx,"SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id=?",run,"1")?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
+        payload_json=json_set(payload_json,'$.status','idle','$.lastRunOrdinal',CAST(?2 AS INTEGER),
+          '$.nativeThreadRef',json_object('driver','codex','nativeId','native-thread','strength','strong'))
+        WHERE provider_thread_id=?1"#,[provider_thread.clone(),ord])?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status=?2,
+        payload_json=json_set(payload_json,'$.status',?2,'$.nativeThreadId','native-thread','$.completedAt',?3)
+        WHERE attempt_id=?1"#,[attempt,status.clone(),now.clone()])?
+    let cp_id = "checkpoint:$run"
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints
+        (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,status,captured_at,payload_json)
+        VALUES(?1,?2,?3,?4,?5,1,'ready',?6,'{"status":"ready"}')"#,
+        [cp_id.clone(),thread.clone(),scope,run.clone(),root.clone(),now.clone()])?
+    if with_interrupt {
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id,thread_id,run_id,node_id,provider_thread_id,ordinal,type,status,updated_at,payload_json)
+            VALUES('int-'||?1,?2,?1,?3,?4,2,'run_interrupt_request','completed',?5,json_object('startedAt',?5))"#,
+            [run.clone(),thread.clone(),root,provider_thread,now.clone()])?
+    }
+    run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=?",[run.clone()])?
+    run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded',completed_at=?2 WHERE thread_id=?1 AND status='pending'",
+        [thread.clone(),now.clone()])?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status=?2,completed_at=?3,
+        payload_json=json_set(payload_json,'$.status',?2,'$.completedAt',?3,'$.checkpointId',?4)
+        WHERE run_id=?1"#,[run.clone(),status.clone(),now,cp_id])?
+    sync_chat(host,tx,session)?
+    run
+}
+
+test "unfinished-request checks queue after reply, respect pause, deduplicate, batch and recover" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        assert exec != 0
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let sid = attr(session,"id")
+        let epoch = attr(session,"epoch")
+        let thread = attr(session,"threadId")
+
+        // 1. Ordinary conversation input finishes without queuing an unfinished-request check.
+        let _ = bg_complete_user_turn(host,tx,session,"ordinary-0001","Hello Tot","completed",false)?
+        assert scalar(host,"SELECT status FROM work WHERE id=?","ordinary-0001","")? == "completed"
+        assert attr(stored_json(host,"chat-retained-request:ordinary-0001")?,"status") == "addressed"
+        assert first(host,"SELECT count(*) FROM settings WHERE key GLOB 'chat-request-review:*'",[],"")? == "0"
+        assert !deliver_background_work(host,tx)?
+
+        // 2. Explicitly retained request stays pending and queues a check after turn ends.
+        let now = worker_now(tx)?
+        let cmd2 = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:retained-0001',
+            'threadId',?1,'messageId','retained-0001','text','Do two checks','attachments',json_array(),
+            'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+            [thread.clone()],"")?
+        let _ = start_native_turn(tx,std.json.decode<std.json.Value>(cmd2)?,
+            AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        let r2 = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id='retained-0001'",
+            [thread.clone()],"")?
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('retained-0001',?,?,?,'')",[thread.clone(),r2.clone(),digest(cmd2)])?
+        sync_chat(host,tx,session)?
+        // Retain explicitly while turn is active.
+        save_setting(host,"chat-retained-request:retained-0001",first(host,
+            r#"SELECT json_set(value,'$.retained',json('true'),'$.retention','explicit','$.revision',1,'$.reason','Need second check')
+            FROM settings WHERE key='chat-retained-request:retained-0001'"#,[],"")?)?
+        // While main chat is busy, background work must NOT dispatch!
+        assert !deliver_background_work(host,tx)?
+
+        // Complete the user turn; sync_chat moves work to awaiting_request_review and queues review.
+        let provider_thread = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+        let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",[thread.clone(),r2.clone()],"")?
+        let root = scalar(tx,"SELECT payload_json->>'rootNodeId' FROM orchestration_v2_projection_runs WHERE run_id=?",r2,"")?
+        let attempt = scalar(tx,"SELECT payload_json->>'activeAttemptId' FROM orchestration_v2_projection_runs WHERE run_id=?",r2,"")?
+        let ord = scalar(tx,"SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id=?",r2,"2")?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
+            payload_json=json_set(payload_json,'$.status','idle','$.lastRunOrdinal',CAST(?2 AS INTEGER))
+            WHERE provider_thread_id=?1"#,[provider_thread.clone(),ord])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status='completed',
+            payload_json=json_set(payload_json,'$.status','completed','$.nativeThreadId','native-thread','$.completedAt',?2)
+            WHERE attempt_id=?1"#,[attempt,now.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints
+            (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,status,captured_at,payload_json)
+            VALUES('cp-'||?1,?2,?3,?1,?4,2,'ready',?5,'{"status":"ready"}')"#,
+            [r2.clone(),thread.clone(),scope,root,now.clone()])?
+        run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=?",[r2.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded',completed_at=?2 WHERE thread_id=?1 AND status='pending'",
+            [thread.clone(),now.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=?2,
+            payload_json=json_set(payload_json,'$.status','completed','$.completedAt',?2,'$.checkpointId','cp-'||?1)
+            WHERE run_id=?1"#,[r2.clone(),now.clone()])?
+        sync_chat(host,tx,session)?
+        assert scalar(host,"SELECT status FROM work WHERE id=?","retained-0001","")? == "awaiting_request_review"
+        assert attr(stored_json(host,"chat-request-review:$sid:$r2")?,"phase") == "pending"
+
+        // 3. Automation pause blocks unfinished-request checks; stop wins tie-break.
+        observe_automation(host,sid,"2026-12-23T12:00:00.000Z",false)?
+        observe_automation(host,sid,"2026-12-23T12:00:00.000Z",true)?
+        assert !deliver_background_work(host,tx)?
+        assert attr(stored_json(host,"chat-request-review:$sid:$r2")?,"phase") == "pending"
+        // Strictly newer user input resumes automation.
+        observe_automation(host,sid,"2026-12-23T12:00:01.000Z",false)?
+
+        // 4. Add a duplicate overlapping review covering the same workId and verify absorption + single dispatch.
+        save_setting(host,"chat-request-review:$sid:overlap-dup",first(host,
+            r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId','overlap-dup','workIds',json_array('retained-0001'),'phase','pending')"#,
+            [sid.clone(),epoch.clone()],"")?)?
+        assert deliver_background_work(host,tx)?
+        assert attr(stored_json(host,"chat-request-review:$sid:$r2")?,"phase") == "sent"
+        assert attr(stored_json(host,"chat-request-review:$sid:overlap-dup")?,"phase") == "sent"
+        let check_msg = first(tx,"SELECT message_id FROM tot_background_deliveries WHERE kind='request-control'",[],"")?
+        assert check_msg.starts_with("request-control-")
+        assert stored_json(host,"work-kind:$check_msg")?.as_str() == .Some("request-control")
+        assert stored_json(host,"chat-request-control:$check_msg")?.as_str() == .Some(r2.clone())
+        // Verify check runs in read-only approval-required mode even though main chat is full-access!
+        let .Some(job) = claim_effect(exec,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+        let plan = load_codex_start(tx,job)?
+        assert checked_codex_mode(host,exec,job,plan)? == "approval-required"
+        assert main_human_input(tx,thread,plan.run)? == ""
+
+        // 5. Unchanged basis skips duplicate check; changing revision/reason re-arms it.
+        run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=?",[plan.run.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded',completed_at=?2 WHERE effect_id=?1",[job.id,now.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at=?2,
+            payload_json=json_set(payload_json,'$.status','completed','$.completedAt',?2,'$.checkpointId','cp-'||?1)
+            WHERE run_id=?1"#,[plan.run.clone(),now.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status='completed',
+            payload_json=json_set(payload_json,'$.status','completed','$.nativeThreadId','native-thread','$.completedAt',?2)
+            WHERE run_id=?1"#,[plan.run.clone(),now.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints
+            (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,status,captured_at,payload_json)
+            SELECT 'cp-'||run_id,thread_id,scope_id,run_id,node_id,3,'ready',?2,'{"status":"ready"}'
+            FROM orchestration_v2_projection_checkpoint_scopes WHERE run_id=?1"#,[plan.run.clone(),now.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
+            payload_json=json_set(payload_json,'$.status','idle','$.lastRunOrdinal',3) WHERE provider_thread_id=?1"#,
+            [provider_thread.clone()])?
+        sync_chat(host,tx,session)?
+        // Because the check did not settle the explicit request, rearm_request_review_after_turn armed a backoff retry!
+        let rearmed = stored_json(host,"chat-request-review:$sid:$r2")?
+        assert attr(rearmed,"phase") == "pending"
+        assert (std.text.parse_i64(scalar(host,"SELECT coalesce(?->>'retryAt',0)",std.json.encode(rearmed),"0")?) ?? 0i64) > window_now(host)?
+        // Not due yet!
+        assert !deliver_background_work(host,tx)?
+        // Another immediate review with UNCHANGED basis is skipped as a no-op!
+        save_setting(host,"chat-request-review:$sid:same-basis",first(host,
+            r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId','same-basis','workIds',json_array('retained-0001'),'phase','pending')"#,
+            [sid.clone(),epoch.clone()],"")?)?
+        assert !deliver_background_work(host,tx)?
+        assert attr(stored_json(host,"chat-request-review:$sid:same-basis")?,"phase") == "sent"
+        // Updating the request's revision/reason changes the basis and re-arms dispatch!
+        save_setting(host,"chat-retained-request:retained-0001",first(host,
+            r#"SELECT json_set(value,'$.revision',2,'$.reason','New evidence arrived')
+            FROM settings WHERE key='chat-retained-request:retained-0001'"#,[],"")?)?
+        save_setting(host,"chat-request-review:$sid:changed-basis",first(host,
+            r#"SELECT json_object('sessionId',?1,'epoch',?2,'runId','changed-basis','workIds',json_array('retained-0001'),'phase','pending')"#,
+            [sid.clone(),epoch.clone()],"")?)?
+        assert deliver_background_work(host,tx)?
+        assert attr(stored_json(host,"chat-request-review:$sid:changed-basis")?,"phase") == "sent"
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='request-control'",[],"")? == "2"
+    }
+}
+
+test "cut-off turn triggers unfinished-request check while user-stopped turn does not" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        assert exec != 0
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let sid = attr(session,"id")
+        let thread = attr(session,"threadId")
+        let now = worker_now(tx)?
+
+        // Start a user turn, retain it explicitly, then end it interrupted WITHOUT run_interrupt_request (cut-off!).
+        let cmd = first(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:cutoff-0001',
+            'threadId',?1,'messageId','cutoff-0001','text','Finish migration','attachments',json_array(),
+            'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+            [thread.clone()],"")?
+        let _ = start_native_turn(tx,std.json.decode<std.json.Value>(cmd)?,
+            AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        let run = first(tx,"SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id='cutoff-0001'",
+            [thread.clone()],"")?
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('cutoff-0001',?,?,?,'')",[thread.clone(),run.clone(),digest(cmd)])?
+        sync_chat(host,tx,session)?
+        save_setting(host,"chat-retained-request:cutoff-0001",first(host,
+            r#"SELECT json_set(value,'$.retained',json('true'),'$.retention','explicit','$.revision',1,'$.reason','Cut off mid-reply')
+            FROM settings WHERE key='chat-retained-request:cutoff-0001'"#,[],"")?)?
+        let provider_thread = scalar(tx,"SELECT active_provider_thread_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+        let scope = first(tx,"SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes WHERE thread_id=? AND run_id=?",[thread.clone(),run.clone()],"")?
+        let root = scalar(tx,"SELECT payload_json->>'rootNodeId' FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+        let attempt = scalar(tx,"SELECT payload_json->>'activeAttemptId' FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
+            payload_json=json_set(payload_json,'$.status','idle','$.lastRunOrdinal',1,
+              '$.nativeThreadRef',json_object('driver','codex','nativeId','native-thread','strength','strong'))
+            WHERE provider_thread_id=?1"#,[provider_thread.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status='interrupted',
+            payload_json=json_set(payload_json,'$.status','interrupted','$.nativeThreadId','native-thread','$.completedAt',?2)
+            WHERE attempt_id=?1"#,[attempt,now.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints
+            (checkpoint_id,thread_id,scope_id,run_id,node_id,ordinal_within_scope,status,captured_at,payload_json)
+            VALUES('cp-'||?1,?2,?3,?1,?4,1,'ready',?5,'{"status":"ready"}')"#,
+            [run.clone(),thread.clone(),scope,root,now.clone()])?
+        run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id=?",[run.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded',completed_at=?2 WHERE thread_id=?1 AND status='pending'",
+            [thread.clone(),now.clone()])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status='interrupted',completed_at=?2,
+            payload_json=json_set(payload_json,'$.status','interrupted','$.completedAt',?2,'$.checkpointId','cp-'||?1)
+            WHERE run_id=?1"#,[run.clone(),now.clone()])?
+        sync_chat(host,tx,session)?
+        // Cut-off turn (no stopped-run) sets awaiting_request_review and queues a check!
+        assert !marked(host,"stopped-run:$run")?
+        assert scalar(host,"SELECT status FROM work WHERE id=?","cutoff-0001","")? == "awaiting_request_review"
+        assert attr(stored_json(host,"chat-request-review:$sid:$run")?,"phase") == "pending"
+        assert deliver_background_work(host,tx)?
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='request-control'",[],"")? == "1"
+
+        // Now verify a user-stopped turn (WITH run_interrupt_request) pauses automation and never queues a check!
+        let db2 = SQLite.open(c":memory:")
+        assert db2 != 0
+        defer { let _ = SQLite.close(db2) }
+        let exec2 = SQLite.open(c":memory:")
+        assert exec2 != 0
+        defer { let _ = SQLite.close(exec2) }
+        initialize(db2)?
+        init_execution(exec2)?
+        let host2 = Tx { db: db2 }
+        let tx2 = Tx { db: exec2 }
+        let session2 = bg_test_setup(host2,tx2)?
+        let sid2 = attr(session2,"id")
+        let stopped_run = bg_complete_user_turn(host2,tx2,session2,"stopped-0001","Stop me","interrupted",true)?
+        assert marked(host2,"stopped-run:$stopped_run")?
+        assert scalar(host2,"SELECT coalesce(?->>'paused',0)",setting(host2,"chat-automation:$sid2","{}")?,"")? == "1"
+        assert first(host2,"SELECT count(*) FROM settings WHERE key GLOB 'chat-request-review:*'",[],"")? == "0"
+        assert !deliver_background_work(host2,tx2)?
+    }
+}
+
+test "durable notification delivery preserves external references and respects dismissal, ownership and dedup" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        assert exec != 0
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let epoch = attr(session,"epoch")
+        let thread = attr(session,"threadId")
+        let now = worker_now(tx)?
+        save_setting(host,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+        run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+            VALUES('p','Project','/p','[]','now','now')"#,[])?
+        let parent_run = bg_complete_user_turn(host,tx,session,"origin-0001","Run checks in project p","completed",false)?
+
+        // Pre-seed external environment references that MUST stay untouched!
+        let ext_wake = r#"{"key":"worker-wake:report-ext1","environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","workId":"ext-work","status":"completed","observedAt":"2020-01-01T00:00:00.000Z","phase":"pending","event":{"environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","workId":"ext-work","status":"completed","update":{"kind":"completed","text":"External result"}}}"#
+        let ext_report = r#"{"key":"worker-wake:report-ext1","phase":"pending","observedAt":"2020-01-01T00:00:00.000Z","event":{"environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","workId":"ext-work","update":{"kind":"completed"}}}"#
+        let ext_owner = r#"{"originId":"ext-work","environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","projectId":"ext-proj"}"#
+        save_setting(host,"worker-wake:report-ext1",ext_wake)?
+        save_setting(host,"worker-report:ext1",ext_report)?
+        save_setting(host,"acting-for:ext-env:ext-thread:run:ext-run",ext_owner)?
+        save_setting(host,"workers:ext-work",r#"[{"environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","status":"running"}]"#)?
+
+        // Create TWO local delegated workers: w1 (will be delivered) and w2 (will be dismissed).
+        for wid in ["w1","w2"] {
+            let w_run = "run-$wid"
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
+                (?1,'p','Task '||?1,'codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[wid.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
+                (?1,?2,1,'codex','codex',NULL,'completed',?3,?3,'{}')"#,[w_run.clone(),wid.clone(),now.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+                ('ans-'||?1,?2,?1,?2,NULL,NULL,NULL,1,'assistant_message','completed',?3,
+                 json_object('status','completed','text','Result from '||?2))"#,
+                [w_run.clone(),wid.clone(),now.clone()])?
+            let binding = first(tx,r#"SELECT json_object('originId','origin-0001','environmentId','env','threadId',?1,
+                'runId',?2,'parentThreadId',?3,'parentRunId',?4,'projectId','p','route','worker',
+                'dispatch','worker_t3_thread_launch')"#,[wid.clone(),w_run.clone(),thread.clone(),parent_run.clone()],"")?
+            run_sql(tx,"INSERT INTO tot_delegations VALUES('env',?,?,?,'h'||?,?,?,?)",
+                [thread.clone(),parent_run.clone(),"req-$wid",wid.clone(),wid.clone(),w_run.clone(),binding.clone()])?
+            save_run_owner(host,"env",wid,w_run,binding)?
+            run_sql(tx,"INSERT INTO tot_worker_results VALUES(?,?,?,NULL)",[w_run,thread.clone(),epoch.clone()])?
+        }
+
+        // Dismiss w2 BEFORE delivery!
+        save_setting(host,"closed-worker:env:w2",r#"{"dismissedByUser":true}"#)?
+        save_setting(host,"dismissed-worker:env:w2",r#"{"threadId":"w2"}"#)?
+        // Also seed a stale local wake and a foreign-session local wake to confirm retirement.
+        save_setting(host,"worker-wake:old-local",r#"{"key":"worker-wake:old-local","environmentId":"env","threadId":"w-old","runId":"r-old","workId":"origin-0001","status":"completed","observedAt":"2020-01-01T00:00:00.000Z","phase":"pending"}"#)?
+        // Seed an uncertain local wake that MUST NEVER be duplicated!
+        save_setting(host,"provider-input:worker:uncertain-1",r#"{"id":"worker:uncertain-1","phase":"uncertain"}"#)?
+        save_setting(host,"worker-wake:uncertain-1",r#"{"key":"worker-wake:uncertain-1","environmentId":"env","threadId":"w-unc","runId":"r-unc","workId":"origin-0001","status":"completed","observedAt":"2026-12-23T00:00:00.000Z","phase":"uncertain","inputId":"worker:uncertain-1"}"#)?
+
+        // Deliver! Only w1 should be captured & delivered; w2 dismissed; old-local -> historical; uncertain-1 stays uncertain.
+        assert deliver_background_work(host,tx)?
+        assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE worker_run='run-w1' AND message_id GLOB 'worker:*'",[],"")? == "1"
+        assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE worker_run='run-w2' AND message_id IS NULL",[],"")? == "1"
+        let delivered_id = first(tx,"SELECT message_id FROM tot_worker_results WHERE worker_run='run-w1'",[],"")?
+        assert first(host,"SELECT count(*) FROM worker_wakes WHERE environment_id='env' AND phase='delivered' AND value->>'inputId'=?",[delivered_id.clone()],"")? == "1"
+        assert first(host,"SELECT count(*) FROM settings WHERE key GLOB 'worker-report:*' AND value->>'phase'='delivered' AND value->>'toldAt' IS NOT NULL AND value->>'inputId'=?",[delivered_id.clone()],"")? == "1"
+        assert attr(stored_json(host,"worker-wake:old-local")?,"phase") == "historical"
+        assert attr(stored_json(host,"worker-wake:uncertain-1")?,"phase") == "uncertain"
+
+        // Second call deduplicates: zero duplicate turns!
+        assert !deliver_background_work(host,tx)?
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='provider-control'",[],"")? == "1"
+
+        // Simulate crash between execution commit and host commit: reset local wake back to pending!
+        run_sql(host,"UPDATE worker_wakes SET value=json_set(value,'$.phase','pending') WHERE environment_id='env' AND phase='delivered'",[])?
+        // Reconcile marks it delivered again via tot_worker_results.message_id WITHOUT creating a second turn!
+        assert !deliver_background_work(host,tx)?
+        assert first(host,"SELECT count(*) FROM worker_wakes WHERE environment_id='env' AND phase='delivered'",[],"")? == "1"
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='provider-control'",[],"")? == "1"
+
+        // External environment references are 100% preserved byte-for-byte!
+        assert setting(host,"worker-wake:report-ext1","")? == ext_wake
+        assert setting(host,"worker-report:ext1","")? == ext_report
+        assert setting(host,"acting-for:ext-env:ext-thread:run:ext-run","")? == ext_owner
+        assert setting(host,"workers:ext-work","")? == r#"[{"environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","status":"running"}]"#
+    }
+}
+
+test "settle_told_tasks and settle_finished_task_requests respect told reports, dismissal and dedup" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        assert exec != 0
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let sid = attr(session,"id")
+        let epoch = attr(session,"epoch")
+        let thread = attr(session,"threadId")
+        let now = "2026-12-23T07:00:00.000Z"
+
+        run_sql(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+            VALUES('t1','__workspace__','tot-t3:'||?1,'Build feature','','waiting_for_workers',?2,'r1','t1',?3,?3),
+                  ('t2','__workspace__','tot-t3:'||?1,'Dismissed task','','awaiting_request_review',?2,'r2','t2',?3,?3)"#,
+            [sid.clone(),thread.clone(),now.clone()])?
+        save_setting(host,"workers:t1",r#"[{"environmentId":"env","threadId":"wt1","runId":"wr1","status":"completed","completedAt":"2026-12-23T06:59:00.000Z"}]"#)?
+        save_setting(host,"chat-retained-request:t1",first(host,
+            r#"SELECT json_object('workId','t1','sessionId',?1,'epoch',?2,'threadId',?3,'runId','r1','retained',json('true'),'retention','delegated','status','pending','reason','Working','revision',1)"#,
+            [sid.clone(),epoch.clone(),thread.clone()],"")?)?
+        save_setting(host,"chat-retained-request:t2",first(host,
+            r#"SELECT json_object('workId','t2','sessionId',?1,'epoch',?2,'threadId',?3,'runId','r2','retained',json('true'),'retention','explicit','status','pending','reason','Wait','revision',1)"#,
+            [sid.clone(),epoch.clone(),thread.clone()],"")?)?
+        let scope2 = task_scope(host,"t2")?
+        save_setting(host,"task-dismissal:t2",first(host,
+            r#"SELECT json_object('taskId','t2','scopeBasis',?1,'reason','No longer needed','recordedAt',?2)"#,
+            [scope2,now.clone()],"")?)?
+
+        settle_told_tasks(host,now)?
+        settle_finished_task_requests(host,now)?
+        assert scalar(host,"SELECT status FROM work WHERE id=?","t1","")? == "waiting_for_workers"
+        assert scalar(host,"SELECT status FROM work WHERE id=?","t2","")? == "completed"
+        assert attr(stored_json(host,"chat-retained-request:t2")?,"status") == "addressed"
+        assert first(host,"SELECT count(*) FROM settings WHERE key GLOB 'chat-request-review:*'",[],"")? == "0"
+
+        save_setting(host,"worker-report:t1",r#"{"phase":"delivered","toldAt":"2026-12-23T06:59:30.000Z","event":{"environmentId":"env","threadId":"wt1","runId":"wr1","workId":"t1","update":{"kind":"completed"}}}"#)?
+        settle_told_tasks(host,now)?
+        settle_finished_task_requests(host,now)?
+        settle_finished_task_requests(host,now)?
+        assert scalar(host,"SELECT status FROM work WHERE id=?","t1","")? == "completed"
+        assert first(host,"SELECT count(*) FROM settings WHERE key GLOB 'chat-request-review:'||?||':task-result-*'",[sid],"")? == "1"
+    }
+}
+
+test "ordered follow-through waits for exact user evidence and delivers one server notification per revision" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let exec = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(exec) }
+        initialize(db)?
+        init_execution(exec)?
+        let host = Tx { db }
+        let tx = Tx { db: exec }
+        let session = bg_test_setup(host,tx)?
+        let sid = attr(session,"id")
+        let _ = bg_complete_user_turn(host,tx,session,"origin-0001","First inspect then ask","completed",false)?
+        let args = std.json.decode<std.json.Value>(r#"{"version":0,"evidence":"then ask","items":[
+            {"id":"first","title":"Inspect","request":"Check","finishCriteria":"Read","gate":"continue","completion":"outcome"},
+            {"id":"second","title":"Next","request":"Ask","finishCriteria":"Answered","gate":"check","completion":"outcome"}]}"#)?
+        assert order_request(host,"origin-0001","First inspect then ask",args)?!=""
+        let plan = setting(host,"ordered-work","")?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.source.epoch','old')",plan,"")?)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.source.evidence','never said')",plan,"")?)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[0].gate','deferred')",plan,"")?)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",plan)?
+        let current = std.json.decode<std.json.Value>(chat_owner(host,tx)?)?
+        assert scalar(host,"SELECT ?->>'$.event.action'",ordered_candidate(host,tx,current)?,"")?=="continue"
+        // A bound prerequisite needs current local V2 evidence even after user acceptance.
+        save_setting(host,"discovery",r#"{"environmentId":"env","projects":[{"id":"p"}]}"#)?
+        run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('w','p','c','Inspect','','completed','now','now')",[])?
+        save_setting(host,"work-environment:w",std.json.encode("env"))?
+        save_setting(host,"workers:w",r#"[{"projectId":"p","threadId":"t","runId":"r","environmentId":"env","status":"completed"}]"#)?
+        save_setting(host,"ordered-work",scalar(host,"SELECT json_set(?,'$.items[0].workId','w')",plan,"")?)?
+        save_setting(host,"task-user-acceptance:w",scalar(host,"SELECT json_object('scopeBasis',?)",task_scope(host,"w")?,"")?)?
+        assert ordered_candidate(host,tx,current)?==""
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_threads VALUES('t','p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')",[])?
+        run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('r','t',1,'codex','codex',NULL,'completed','now','now','{}')",[])?
+        assert scalar(host,"SELECT ?->>'$.event.itemId'",ordered_candidate(host,tx,current)?,"")?=="second"
+        save_setting(host,"pending-input-records",r#"[{"environmentId":"env","threadId":"t","status":"unverified"}]"#)?
+        assert ordered_candidate(host,tx,current)?==""
+        save_setting(host,"pending-input-records","[]")?
+        save_setting(host,"work-environment:w",std.json.encode("remote"))?
+        assert ordered_candidate(host,tx,current)?==""
+        save_setting(host,"ordered-work",plan)?
+        save_setting(host,"task-activity:ordered:first",scalar(host,"SELECT json_object('state','done','targetBasis',?)",digest(r#"["first",1]"#),"")?)?
+        save_setting(host,"chat-automation:$sid",r#"{"paused":true}"#)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"chat-automation:$sid","{}")?
+        assert background_work_pending(host,tx)?
+        assert deliver_background_work(host,tx)?
+        assert first(tx,r#"SELECT count(*) FROM orchestration_v2_projection_messages m
+            JOIN tot_background_deliveries b USING(message_id) WHERE b.message_id GLOB 'ordered-*'
+            AND m.payload_json->>'createdBy'='agent' AND m.payload_json->>'creationSource'='server'
+            AND json_extract(m.payload_json->>'$.notification.detail','$[0].action')='ask'
+            AND json_extract(m.payload_json->>'$.notification.detail','$[0].prerequisite.title')='Inspect'"#,[],"")?=="1"
+        assert first(host,"SELECT count(*) FROM messages WHERE role='user'",[],"")?=="1"
+        let saved = setting(host,"ordered-work","")?
+        assert scalar(host,"SELECT ?->>'$.items[1].delivery.phase'",saved,"")?=="accepted"
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"ordered-work",plan)?
+        assert deliver_ordered_work(host,tx,current,worker_now(tx)?)?
+        assert setting(host,"ordered-work","")?==saved
+        assert first(tx,"SELECT count(*) FROM tot_background_deliveries",[],"")?=="1"
+    }
+}

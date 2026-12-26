@@ -1,0 +1,111 @@
+namespace tot
+
+test "editable worker access follows the exact checkout, grant and current run" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        let selection = r#"{"modelId":"offline","providerId":"codex","runtimeMode":"auto-accept-edits"}"#
+        let session = r#"{"backend":"tot-t3","id":"s","epoch":"epoch","environmentId":"env",
+            "threadId":"tot-chat:s","projectId":"tot-chat-project:env","selection":{"modelId":"offline","providerId":"codex","runtimeMode":"auto-accept-edits"}}"#
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+        save_setting(tx,"chat-access-ceiling",std.json.encode("auto-accept-edits"))?
+        save_setting(tx,"chat-selection",selection)?
+        save_setting(tx,"chat-session:s",session)?
+        save_setting(tx,"chat-current-session",std.json.encode("s"))?
+        save_setting(tx,"coordinator-backend",std.json.encode("tot-t3"))?
+        save_setting(tx,"chat-handoff",r#"{"epoch":"epoch","phase":"active","to":{"threadId":"tot-chat:s"}}"#)?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        run_sql(tx,"INSERT INTO tot_chat_origin VALUES('env','s','epoch','tot-chat:s',?,'now')",[selection.clone()])?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('tot-chat-project:env','Tot','/chat','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('tot-chat:s','tot-chat-project:env',
+            'Tot','codex','auto-accept-edits','default','binding','now','now',NULL,NULL,'{"modelSelection":{"model":"offline"}}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('run','tot-chat:s',1,'codex','codex',
+            'binding','running','now',NULL,'{"rootNodeId":"root","userMessageId":"msg"}')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('msg','tot-chat:s','run','root','user',
+            0,'now','now','{"createdBy":"user","creationSource":"web","text":"request"}')"#,[])?
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('msg','tot-chat:s','run','hash','')",[])?
+        save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex','auto-accept-edits',
+            'default','w','now','now',NULL,NULL,'{"worktreePath":"/p-tot-worker","branch":"tot/worker"}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('first','worker',1,'codex','codex',
+            'w','starting','now',NULL,'{"userMessageId":"task"}')"#,[])?
+        let binding = r#"{"originId":"msg","environmentId":"env","projectId":"p","route":"worker","threadId":"worker","runId":"first","messageId":"task","parentThreadId":"tot-chat:s","parentRunId":"run","boundAt":"now","dispatch":"worker_t3_thread_launch","runtimeMode":"auto-accept-edits"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-chat:s','run','job','hash','worker','first',?)",[binding.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('first','tot-chat:s','epoch',NULL)",[])?
+        run_sql(tx,"INSERT INTO tot_worker_checkouts VALUES('run','job','hash','worker','/p',1)",[])?
+        save_setting(tx,"acting-for:env:worker:thread",binding)?
+        save_run_owner(tx,"env","worker","first",binding)?
+        assert worker_edit_authorized(tx,tx,"env","worker","first")?
+        // A completed provider turn temporarily waits for its own Git checkpoint.
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='waiting' WHERE run_id='run'",[])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"INSERT INTO tot_local_captures VALUES('effect:checkpoint.capture:run','tot-chat:s','run')",[])?
+        assert worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"DELETE FROM tot_local_captures",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='run'",[])?
+        for change in [
+            "UPDATE tot_worker_checkouts SET verified=0",
+            "UPDATE tot_worker_checkouts SET identity_hash='other'",
+            "UPDATE tot_worker_results SET epoch='old'",
+            "UPDATE orchestration_v2_projection_threads SET payload_json='{}' WHERE thread_id='worker'",
+            "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.createdBy','agent')",
+            "DELETE FROM settings WHERE key='chat-access-ceiling'",
+            "DELETE FROM settings WHERE key='chat-selection'",
+            "DELETE FROM settings WHERE key='acting-for:env:worker:run:first'"
+        ] {
+            run_sql(tx,"SAVEPOINT change",[])?
+            run_sql(tx,change,[])?
+            assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+            run_sql(tx,"ROLLBACK TO change",[])?
+            run_sql(tx,"RELEASE change",[])?
+        }
+        run_sql(tx,"SAVEPOINT project",[])?
+        let bot = bot_id(tx,"env","p")?
+        save_setting(tx,"act-as-thread:$bot",std.json.encode("tot-project-bot:p"))?
+        save_setting(tx,"project-bot-thread:tot-project-bot:p",std.json.encode(bot))?
+        save_setting(tx,"act-as-thread-project:tot-project-bot:p",std.json.encode("p"))?
+        run_sql(tx,"INSERT INTO tot_project_chat VALUES('source','hash','env',?,'p','tot-project-bot:p','input','lead','now')",[bot])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('tot-project-bot:p','p','Lead','codex',
+            'approval-required','default','b','now','now',NULL,NULL,'{}','codex')"#,[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('lead','tot-project-bot:p',1,'codex','codex',
+            'b','completed','now','now','{"userMessageId":"input"}')"#,[])?
+        run_sql(tx,r#"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.lineage',
+            json_object('parentThreadId','tot-project-bot:p','relationshipToParent','subagent')) WHERE thread_id='worker'"#,[])?
+        let child = scalar(tx,r#"SELECT json_set(?,'$.originId','source','$.route','child','$.dispatch','delegate_task',
+            '$.parentThreadId','tot-project-bot:p','$.parentRunId','lead')"#,binding,"")?
+        save_setting(tx,"acting-for:env:worker:thread",child)?
+        save_run_owner(tx,"env","worker","first",child)?
+        run_sql(tx,"UPDATE tot_worker_checkouts SET parent_run='lead'",[])?
+        run_sql(tx,"UPDATE tot_delegations SET parent_thread='tot-project-bot:p',parent_run='lead',binding=?",[child])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='auto-accept-edits' WHERE thread_id='tot-project-bot:p'",[])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"INSERT INTO tot_project_grants VALUES('tot-project-bot:p','input','auto-accept-edits','s','epoch')",[])?
+        assert worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"DELETE FROM settings WHERE key='project-bot-thread:tot-project-bot:p'",[])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        run_sql(tx,"ROLLBACK TO project",[])?
+        run_sql(tx,"RELEASE project",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='interrupted' WHERE run_id='first'",[])?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        save_setting(tx,"stopped-run:first",r#"{"threadId":"worker","stopMode":"pause"}"#)?
+        assert worker_edit_authorized(tx,tx,"env","worker","first")?
+        let target = WorkerTarget { env: "env", project: "p", thread: "worker", run: "first", latest: "first" }
+        let result = r#"{"threadId":"worker","runId":"next","messageId":"resume"}"#
+        run_sql(tx,"INSERT INTO tot_codex_resumes VALUES('first','env','worker','next','resume',?)",[result.clone()])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('next','worker',2,'codex','codex',
+            'w','starting','now',NULL,'{"userMessageId":"resume"}')"#,[])?
+        let resumed = resume_binding(tx,tx,target,std.json.decode<std.json.Value>(binding)?,result,"next","later")?
+        save_run_owner(tx,"env","worker","next",resumed)?
+        assert !worker_edit_authorized(tx,tx,"env","worker","first")?
+        assert worker_edit_authorized(tx,tx,"env","worker","next")?
+        save_setting(tx,"stop:msg","true")?
+        assert !worker_edit_authorized(tx,tx,"env","worker","next")?
+    }
+}

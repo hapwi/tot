@@ -1,0 +1,153 @@
+namespace tot
+
+// Execution database only. Workspace normalization and child-thread deletion
+// belong to the calling service, before dispatching a ProjectCommand.
+fn init_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
+    migrate_execution(db)?
+}
+
+fn apply_project(tx: Tx, event: Event) needs { SQLite } fails { DbError } {
+    if event.kind != "project" || event.stream != attr(event.payload, "projectId") { fail DbError { code: 20 } }
+    let data = std.json.encode(event.payload)
+    if event.event_type == "project.created" {
+        run_sql(tx, r#"INSERT INTO projection_projects(project_id,title,workspace_root,default_model_selection_json,
+            default_thread_env_mode,auto_pull,favicon_path,project_icon_json,scripts_json,created_at,updated_at,deleted_at)
+            VALUES(?1->>'projectId',?1->>'title',?1->>'workspaceRoot',?1->>'defaultModelSelection',
+            ?1->>'defaultThreadEnvMode',0,?1->>'faviconPath',?1->>'projectIcon',?1->>'scripts',?1->>'createdAt',?1->>'updatedAt',NULL)
+            ON CONFLICT(project_id) DO UPDATE SET
+            title=excluded.title, workspace_root=excluded.workspace_root,
+            default_model_selection_json=excluded.default_model_selection_json,
+            default_thread_env_mode=excluded.default_thread_env_mode,
+            auto_pull=excluded.auto_pull, favicon_path=excluded.favicon_path,
+            project_icon_json=excluded.project_icon_json, scripts_json=excluded.scripts_json,
+            created_at=excluded.created_at, updated_at=excluded.updated_at, deleted_at=NULL"#, [data])?
+    } else if event.event_type == "project.deleted" {
+        run_sql(tx, "UPDATE projection_projects SET deleted_at=?1,updated_at=?1 WHERE project_id=?2",
+            [attr(event.payload, "deletedAt"), event.stream.clone()])?
+    } else if event.event_type == "project.meta-updated" {
+        // Missing keys keep their value. An explicit JSON null clears a nullable column.
+        run_sql(tx, r#"UPDATE projection_projects SET
+            title=coalesce(?1->>'title',title), workspace_root=coalesce(?1->>'workspaceRoot',workspace_root),
+            default_model_selection_json=CASE WHEN ?1->'defaultModelSelection' IS NULL THEN default_model_selection_json ELSE ?1->>'defaultModelSelection' END,
+            default_thread_env_mode=CASE WHEN ?1->'defaultThreadEnvMode' IS NULL THEN default_thread_env_mode ELSE ?1->>'defaultThreadEnvMode' END,
+            auto_pull=coalesce(?1->>'autoPull',auto_pull),
+            favicon_path=CASE WHEN ?1->'faviconPath' IS NULL THEN favicon_path ELSE ?1->>'faviconPath' END,
+            project_icon_json=CASE WHEN ?1->'projectIcon' IS NULL THEN project_icon_json ELSE ?1->>'projectIcon' END,
+            scripts_json=coalesce(?1->>'scripts',scripts_json), updated_at=?1->>'updatedAt'
+            WHERE project_id=?1->>'projectId'"#, [data])?
+    } else { fail DbError { code: 20 } }
+}
+
+fn rebuild_projects(db: u64) needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, true, |mut tx: Tx| -> () {
+        run_sql(tx, "DELETE FROM projection_projects", [])?
+        let cursor = 0i64
+        loop {
+            let batch = read_events(tx, EventFilter { after: cursor, projects_only: true })?
+            if batch.len() == 0 { break }
+            for row in batch {
+                apply_project(tx, row.event)?
+                cursor = row.sequence
+            }
+        }
+    })?
+}
+
+fn project_rejection(tx: Tx, cmd: std.json.Value) -> Option<str> needs { SQLite } fails { DbError } {
+    let id = attr(cmd, "projectId")
+    let op = attr(cmd, "type")
+    let root = attr(cmd, "workspaceRoot")
+    let active = scalar(tx, "SELECT deleted_at IS NULL FROM projection_projects WHERE project_id=?", id, "")?
+    let detail = ""
+    if op == "project.create" {
+        if active != "" { detail = "Project '$id' already exists and cannot be created twice." }
+    } else if active != "1" {
+        return .Some(first(tx, "SELECT json_object('_tag','ProjectCommandMissingProjectError','commandType',?,'projectId',?)",
+            [op, id], "")?)
+    } else if op == "project.meta.update" {
+        let icon = cmd.get("projectIcon") ?? std.json.Value.Null
+        if attr(icon,"kind") == "monogram" && std.text.grapheme_count(attr(icon,"text")) > 2 {
+            detail = "Project monograms must contain at most two characters."
+        }
+        let invalid = first(tx, r#"SELECT length(s.value->>'id') FROM json_each(?1,'$.scripts') s
+            WHERE (length(s.value->>'id') NOT BETWEEN 1 AND 24 OR s.value->>'id' GLOB '*[^a-z0-9-]*'
+                   OR s.value->>'id' NOT GLOB '[a-z0-9]*')
+            AND NOT EXISTS (SELECT 1 FROM projection_projects p,json_each(p.scripts_json) old
+              WHERE p.project_id=?2 AND old.value->>'id'=s.value->>'id') LIMIT 1"#, [std.json.encode(cmd),id.clone()], "")?
+        if invalid != "" && detail == "" {
+            detail = "Script IDs must be 1-24 lowercase letters, digits or hyphens, starting with a letter or digit (got $invalid characters)."
+        }
+    }
+    if detail != "" {
+        return .Some(first(tx, "SELECT json_object('_tag','ProjectCommandInvariantError','commandType',?,'detail',?)",
+            [op, detail], "")?)
+    }
+    if root != "" && op != "project.delete" {
+        let conflict = first(tx, r#"SELECT json_object('_tag','ProjectWorkspaceConflictError','workspaceRoot',workspace_root,
+            'conflictingProjectId',project_id) FROM projection_projects WHERE workspace_root=? AND project_id<>? AND deleted_at IS NULL
+            ORDER BY created_at,project_id LIMIT 1"#, [root,id], "")?
+        if conflict != "" { return .Some(conflict) }
+    }
+    .None
+}
+
+fn dispatch_project_tx(tx: Tx, cmd: std.json.Value, event_id: str, now: str) -> Receipt
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = attr(cmd,"projectId")
+    let key = attr(cmd,"commandId")
+    let op = attr(cmd,"type")
+    if key == "" || id == "" || (op != "project.create" && op != "project.meta.update" && op != "project.delete") {
+        fail DbError { code: 20 }
+    }
+    if read_receipt(tx,key)? is .Some(old) {
+        if old.target != id || old.kind != "project" || old.command_type != op { fail DbError { code: 19 } }
+        return old
+    }
+    let rejection = project_rejection(tx,cmd)?
+    let sequence = 0i64
+    if rejection.is_none() {
+        let payload = std.json.object()
+        payload.push("projectId", .Str(id.clone()))
+        let name = "project.meta-updated"
+        if op == "project.delete" {
+            name = "project.deleted"
+            payload.push("deletedAt", .Str(now.clone()))
+        } else {
+            payload.push("updatedAt", .Str(now.clone()))
+            if op == "project.create" {
+                name = "project.created"
+                payload.push("createdAt", .Str(now.clone()))
+                payload.push("title", .Str(attr(cmd,"title")))
+                payload.push("workspaceRoot", .Str(attr(cmd,"workspaceRoot")))
+                payload.push("defaultModelSelection", .Null)
+                payload.push("faviconPath", .Null)
+                payload.push("projectIcon", .Null)
+                payload.push("scripts", cmd.get("scripts") ?? std.json.decode<std.json.Value>("[]")?)
+            } else {
+                for field in ["title","workspaceRoot","defaultModelSelection","defaultThreadEnvMode","autoPull","faviconPath","projectIcon","scripts"] {
+                    if (try cmd.get(field)) is .Ok(value) { payload.push(field, value) }
+                }
+            }
+        }
+        let actor = if key.starts_with("server:") { "server" } else if key.starts_with("provider:") { "provider" } else { "client" }
+        let event = Event { id: event_id.clone(), kind: "project", stream: id.clone(), event_type: name,
+            occurred: now.clone(), actor, command: .Some(key.clone()), correlation: .Some(key.clone()),
+            payload: std.json.ObjectBuilder.finish(move payload), metadata: std.json.decode<std.json.Value>("{}")? }
+        sequence = append_event(tx,event)?
+        apply_project(tx,event)?
+    } else {
+        let latest = first(tx, "SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='project' OR (aggregate_kind='thread' AND application_event_version=2)", [], "")?
+        sequence = try { std.text.parse_i64(latest)? } catch { _ => fail DbError { code: 20 } }
+    }
+    let receipt = Receipt { command: key.clone(), kind: "project", target: id.clone(), command_type: op.clone(),
+        accepted: now.clone(), sequence, status: if rejection.is_none() { "accepted" } else { "rejected" }, error: rejection }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    receipt
+}
+
+fn dispatch_project(db: u64, cmd: std.json.Value, event_id: str, now: str) -> Receipt
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, true, |mut tx: Tx| -> Receipt {
+        dispatch_project_tx(tx, cmd, event_id, now)?
+    })?
+}

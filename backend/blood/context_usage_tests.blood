@@ -1,0 +1,245 @@
+namespace tot
+
+test "Codex live tokenUsage parsing handles normal, unavailable, zero, and malformed limits" {
+    let now = "2026-02-03T12:00:00.000Z"
+
+    // Normal reading uses last call window, never cumulative total.
+    let normal = std.json.decode<std.json.Value>(r#"{
+        "total":{"totalTokens":9000,"inputTokens":8000,"cachedInputTokens":4000,"outputTokens":1000,"reasoningOutputTokens":100},
+        "last":{"totalTokens":2500,"inputTokens":2000,"cachedInputTokens":1200,"outputTokens":500,"reasoningOutputTokens":50},
+        "modelContextWindow":258400
+    }"#)?
+    let .Some(encoded) = parse_codex_live_token_usage(normal, now) else { assert false }
+    let parsed = std.json.decode<std.json.Value>(encoded)?
+    assert safe_token_count(parsed, "usedTokens") == .Some(2500)
+    assert safe_token_count(parsed, "maxTokens") == .Some(258400)
+    assert safe_token_count(parsed, "inputTokens") == .Some(2000)
+    assert safe_token_count(parsed, "cachedInputTokens") == .Some(1200)
+    assert safe_token_count(parsed, "outputTokens") == .Some(500)
+    assert safe_token_count(parsed, "reasoningOutputTokens") == .Some(50)
+    assert attr(parsed, "updatedAt") == now
+
+    // Unavailable limit (null, omitted, or negative) becomes JSON null.
+    for raw in [
+        r#"{"last":{"totalTokens":100,"inputTokens":80,"cachedInputTokens":20,"outputTokens":20,"reasoningOutputTokens":0},"modelContextWindow":null}"#,
+        r#"{"last":{"totalTokens":100,"inputTokens":80,"cachedInputTokens":20,"outputTokens":20,"reasoningOutputTokens":0}}"#,
+        r#"{"last":{"totalTokens":100,"inputTokens":80,"cachedInputTokens":20,"outputTokens":20,"reasoningOutputTokens":0},"modelContextWindow":-1}"#
+    ] {
+        let .Some(out) = parse_codex_live_token_usage(std.json.decode<std.json.Value>(raw)?, now) else { assert false }
+        let v = std.json.decode<std.json.Value>(out)?
+        assert safe_token_count(v, "usedTokens") == .Some(100)
+        assert (v.get("maxTokens") ?? std.json.Value.Null).is_null()
+    }
+
+    // Zero modelContextWindow preserves 0 (clients treat <=0 as unavailable).
+    let zero_lim = std.json.decode<std.json.Value>(
+        r#"{"last":{"totalTokens":100,"inputTokens":80,"cachedInputTokens":0,"outputTokens":20,"reasoningOutputTokens":0},"modelContextWindow":0}"#
+    )?
+    let .Some(zero_out) = parse_codex_live_token_usage(zero_lim, now) else { assert false }
+    assert safe_token_count(std.json.decode<std.json.Value>(zero_out)?, "maxTokens") == .Some(0)
+
+    // Malformed / negative last counts are rejected cleanly.
+    let bad = std.json.decode<std.json.Value>(
+        r#"{"last":{"totalTokens":-1,"inputTokens":80,"cachedInputTokens":0,"outputTokens":20,"reasoningOutputTokens":0},"modelContextWindow":200000}"#
+    )?
+    assert parse_codex_live_token_usage(bad, now).is_none()
+}
+
+test "project_turn preserves live tokenUsage when terminal update omits it and across replay" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        let cmd = std.json.decode<std.json.Value>(r#"{"threadId":"t-usage"}"#)?
+        let now = "2026-08-29T00:00:00.000Z"
+
+        let _ = emit_thread(tx, cmd, "thread.created", r#"{
+            "id":"t-usage","projectId":"p1","title":"Usage","providerInstanceId":"codex",
+            "runtimeMode":"approval-required","interactionMode":"default",
+            "activeProviderThreadId":"pt-1","createdAt":"2026-08-29T00:00:00.000Z",
+            "updatedAt":"2026-08-29T00:00:00.000Z","archivedAt":null,"deletedAt":null
+        }"#, "codex", "codex", now)?
+        let _ = emit_thread(tx, cmd, "provider-thread.updated", r#"{
+            "id":"pt-1","driver":"codex","providerInstanceId":"codex","providerSessionId":"ps-1",
+            "appThreadId":"t-usage","ownerNodeId":null,"nativeThreadRef":null,"status":"active",
+            "firstRunOrdinal":1,"lastRunOrdinal":1,"handoffIds":[],"forkedFrom":null,
+            "contextUsage":null,"createdAt":"2026-08-29T00:00:00.000Z","updatedAt":"2026-08-29T00:00:00.000Z"
+        }"#, "codex", "codex", now)?
+        let _ = emit_thread(tx, cmd, "provider-turn.updated", r#"{
+            "id":"turn-1","providerThreadId":"pt-1","nodeId":"n-1","runAttemptId":"a-1",
+            "nativeTurnRef":null,"ordinal":1,"status":"running",
+            "startedAt":"2026-08-29T00:00:00.000Z","completedAt":null,
+            "tokenUsage":{"usedTokens":50000,"maxTokens":200000,"inputTokens":40000,"cachedInputTokens":10000,"outputTokens":10000,"reasoningOutputTokens":500,"updatedAt":"2026-08-29T00:00:00.000Z"}
+        }"#, "codex", "codex", now)?
+        // Terminal update omits tokenUsage, mirroring ProviderTurnTokenUsage.test.ts.
+        let _ = emit_thread(tx, cmd, "provider-turn.updated", r#"{
+            "id":"turn-1","providerThreadId":"pt-1","nodeId":"n-1","runAttemptId":"a-1",
+            "nativeTurnRef":null,"ordinal":1,"status":"completed",
+            "startedAt":"2026-08-29T00:00:00.000Z","completedAt":"2026-08-29T00:00:05.000Z",
+            "turnTokenUsage":{"usageStatus":"complete","usageScope":"main_agent","inputTokens":40000,"cachedInputTokens":10000,"outputTokens":10000,"reasoningTokens":500,"hasSubagents":false}
+        }"#, "codex", "codex", "2026-08-29T00:00:05.000Z")?
+
+        let row = first(tx, "SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id='turn-1'", [], "")?
+        assert scalar(tx, "SELECT ?->>'status'", row, "")? == "completed"
+        assert scalar(tx, "SELECT ?->>'$.tokenUsage.usedTokens'", row, "")? == "50000"
+        assert scalar(tx, "SELECT ?->>'$.tokenUsage.maxTokens'", row, "")? == "200000"
+        assert scalar(tx, "SELECT ?->>'$.turnTokenUsage.usageStatus'", row, "")? == "complete"
+
+        // Replay must preserve both tokenUsage and turnTokenUsage identically.
+        replay_thread(db, "t-usage")?
+        let replayed = first(tx, "SELECT payload_json FROM orchestration_v2_projection_provider_turns WHERE provider_turn_id='turn-1'", [], "")?
+        assert scalar(tx, "SELECT ?->>'$.tokenUsage.usedTokens'", replayed, "")? == "50000"
+        assert scalar(tx, "SELECT ?->>'$.tokenUsage.maxTokens'", replayed, "")? == "200000"
+        assert scalar(tx, "SELECT ?->>'$.turnTokenUsage.inputTokens'", replayed, "")? == "40000"
+    }
+}
+
+test "context snapshot matches context-usage.ts transcript fallback, compaction, and total-only windows" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+
+        // Mirror test/context-usage.test.ts first scenario.
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,archived_at,deleted_at,payload_json,provider_instance_id) VALUES(
+            't1','p1','Chat','codex','approval-required','default','active',
+            '2026-01-01','2026-02-03',NULL,NULL,'{"id":"t1","activeProviderThreadId":"active"}','codex')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,owner_node_id,provider,provider_session_id,status,first_run_ordinal,last_run_ordinal,updated_at,payload_json,driver,provider_instance_id) VALUES
+            ('active','t1',NULL,'codex',NULL,'idle',1,3,'2026-02-03','{"id":"active","driver":"codex","providerInstanceId":"codex"}','codex','codex'),
+            ('other','t1',NULL,'codex',NULL,'idle',1,7,'2026-02-03','{"id":"other","driver":"codex","providerInstanceId":"codex"}','codex','codex')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_turns(provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,completed_at,payload_json) VALUES
+            ('pt-o7','t1','other','n-o',NULL,7,'completed','2026-02-03','2026-02-03','{"id":"pt-o7","providerThreadId":"other","ordinal":7,"tokenUsage":{"usedTokens":999,"updatedAt":"2026-02-03"}}'),
+            ('pt-a3','t1','active','node',NULL,3,'completed','2026-02-03','2026-02-03','{"id":"pt-a3","providerThreadId":"active","nodeId":"node","ordinal":3,"tokenUsage":{"usedTokens":100,"maxTokens":200,"inputTokens":80,"cachedInputTokens":40,"reasoningOutputTokens":10,"updatedAt":"2026-02-03","private":"secret"}}'),
+            ('pt-a1','t1','active','n-1',NULL,1,'completed','2026-01-01','2026-01-01','{"id":"pt-a1","providerThreadId":"active","nodeId":"n-1","ordinal":1,"tokenUsage":{"usedTokens":170,"updatedAt":"2026-01-01"}}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json) VALUES
+            ('m1','t1',NULL,'node','user',0,'2026-02-02','2026-02-02','{"id":"m1","nodeId":"node","role":"user","text":"secret!!","createdAt":"2026-02-02"}')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,node_id,provider_thread_id,provider_turn_id,parent_item_id,ordinal,type,status,updated_at,payload_json) VALUES
+            ('i1','t1',NULL,NULL,'active',NULL,NULL,1,'compaction','completed','2026-02-01','{"type":"compaction","providerThreadId":"active","status":"completed","completedAt":"2026-02-01"}'),
+            ('i2','t1',NULL,NULL,'active',NULL,NULL,2,'command_execution','completed','2026-01-01','{"type":"command_execution","providerThreadId":"active","input":"secret","startedAt":"2026-01-01"}'),
+            ('i3','t1',NULL,NULL,'active',NULL,NULL,3,'dynamic_tool','completed','2026-02-02','{"type":"dynamic_tool","providerThreadId":"active","input":{"private":"secret"},"startedAt":"2026-02-02"}')"#, [])?
+        let snap = build_context_snapshot(tx, "t1", false)?
+        assert snap.used == .Some(100)
+        assert snap.limit == .Some(200)
+        assert snap.input == .Some(80)
+        assert snap.cached == .Some(40)
+        let cats_str = std.json.encode(snap.categories)
+        let turns_str = std.json.encode(snap.turns)
+        assert !cats_str.contains("secret")
+        assert !turns_str.contains("secret")
+        // Turns sorted ascending: [170, 100]
+        assert snap.turns.len() == 2
+        assert safe_token_count(snap.turns.at(0)?, "used") == .Some(170)
+        assert safe_token_count(snap.turns.at(1)?, "used") == .Some(100)
+        // Categories sorted descending: Unattributed, Thinking, Tools, Messages; sum == 100
+        assert snap.categories.len() == 4
+        assert attr(snap.categories.at(0)?, "label") == "Unattributed"
+        assert attr(snap.categories.at(1)?, "label") == "Thinking"
+        assert attr(snap.categories.at(2)?, "label") == "Tools"
+        assert attr(snap.categories.at(3)?, "label") == "Messages"
+        let sum = 0i64
+        for i in 0..4u64 { sum += safe_token_count(snap.categories.at(i)?, "tokens") ?? 0i64 }
+        assert sum == 100
+
+        // Meter-only skips categories and turns payload details.
+        let meter = build_context_snapshot(tx, "t1", true)?
+        assert meter.used == .Some(100)
+        assert meter.limit == .Some(200)
+        assert meter.categories.len() == 0
+
+        // Total-only provider thread snapshot fallback (e.g. non-Codex / restored contextUsage).
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,archived_at,deleted_at,payload_json,provider_instance_id) VALUES(
+            't2','p1','TotalOnly','antigravity','approval-required','default','pt-ag',
+            '2026-02-01','2026-02-01',NULL,NULL,'{"id":"t2","activeProviderThreadId":"pt-ag"}','antigravity')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_provider_threads(provider_thread_id,thread_id,owner_node_id,provider,provider_session_id,status,first_run_ordinal,last_run_ordinal,updated_at,payload_json,driver,provider_instance_id) VALUES
+            ('pt-ag','t2',NULL,'antigravity',NULL,'idle',1,1,'2026-02-01',
+             '{"id":"pt-ag","driver":"antigravity","providerInstanceId":"antigravity","contextUsage":{"usedTokens":23611,"maxTokens":1048576}}',
+             'antigravity','antigravity')"#, [])?
+        run_sql(tx, r#"INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,node_id,role,streaming,created_at,updated_at,payload_json) VALUES
+            ('m-ag','t2',NULL,NULL,'user',0,'2026-02-01','2026-02-01',
+             '{"id":"m-ag","role":"user","text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","createdAt":"2026-02-01"}')"#, [])?
+        let ag = build_context_snapshot(tx, "t2", false)?
+        assert ag.used == .Some(23611)
+        assert ag.limit == .Some(1048576)
+        assert ag.input.is_none()
+        assert ag.cached.is_none()
+        assert ag.turns.len() == 0
+        assert ag.categories.len() == 2
+        assert attr(ag.categories.at(0)?, "label") == "Unattributed"
+        assert safe_token_count(ag.categories.at(0)?, "tokens") == .Some(23597)
+        assert attr(ag.categories.at(1)?, "label") == "Messages"
+        assert safe_token_count(ag.categories.at(1)?, "tokens") == .Some(14)
+    }
+}
+
+test "codex_context replays matching rollout, rejects mismatches, and preserves privacy" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.with_prefix("tot-ctx-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let home = dir.path()
+        let id = "019c235f-b200-7000-8000-000000000001"
+        assert parse_uuid_v7_ms(id) == .Some(1770120000000)
+        assert parse_iso_ms("2026-02-03T12:00:00Z") == .Some(1770120000000)
+        let folder = "$home/sessions/2026/02/03"
+        std.sys.Fs.make_dir_all(folder)?
+        let path = "$folder/rollout-2026-02-03T12-00-00-$id.jsonl"
+        let lines: Vec<str> = [
+            r#"{"type":"session_meta","payload":{"id":"019c235f-b200-7000-8000-000000000001","base_instructions":{"text":"secret rules"}}}"#,
+            r#"{"type":"turn_context","payload":{"turn_id":"current"}}"#,
+            r#"{"type":"response_item","payload":{"type":"additional_tools","tools":[{"name":"secret"}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"apply_patch","arguments":"secretsecret"}}"#,
+            r#"{"type":"compacted","payload":{"replacement_history":[{"type":"message","role":"developer","content":[{"text":"secret rules"},{"text":"<skills_instructions>secret"}]},{"type":"message","role":"user","content":[{"text":"secret!!"}]}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"test","call_id":"id"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"id","output":"secret!!"}}"#,
+            r#"{"type":"response_item","payload":{"type":"additional_tools","tools":[{"name":"mcp__tot","tools":[{"name":"tot_browser_open","description":"secretsecretsecret"},{"name":"tot_project_read","description":"secret"}]}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"additional_tools","tools":[{"name":"mcp__tot","tools":[{"name":"tot_browser_open","description":"secret"}]}]}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"tot_project_read","arguments":"secret","call_id":"read"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"read","output":"secretsecret"}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-02-03T12:00:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":100,"input_tokens":85,"cached_input_tokens":40,"output_tokens":15,"reasoning_output_tokens":5},"total_token_usage":{"total_tokens":700}}}}"#
+        ]
+        std.sys.write_text(path, std.text.join(lines, "\n"))?
+        let reading = ContextReading {
+            used: 100, input: 85, cached: .Some(40), output: 15, reasoning: .Some(5),
+            updated: "2026-02-03T12:00:00Z"
+        }
+        let dates: Vec<str> = ["2026-02-03"]
+        let .Some(res) = codex_context(id, reading, home, .Some("current"), dates) else { assert false }
+        let cats = context_breakdown_json(.Some(100), res.report, .Some(res.thinking), true)
+        let encoded = std.json.encode(cats)
+        assert !encoded.contains("secret")
+        assert !encoded.contains("tot_project_read")
+        assert !encoded.contains("tot_browser_open")
+        let sum = 0i64
+        let saw_system = false
+        let saw_shell = false
+        let saw_catalog = false
+        for i in 0..cats.len() {
+            let item = cats.at(i)?
+            let label = attr(item, "label")
+            let tok = safe_token_count(item, "tokens") ?? 0i64
+            sum += tok
+            if label == "System" { assert tok == 3; saw_system = true }
+            if label == "Shell" { assert tok == 3; saw_shell = true }
+            if label == "Tool catalog" { saw_catalog = true }
+            assert label != "Files"
+        }
+        assert sum == 100 && saw_system && saw_shell && saw_catalog
+
+        // Wrong turn ID must reject and fall back.
+        let reading2 = ContextReading {
+            used: 100, input: 85, cached: .Some(40), output: 15, reasoning: .Some(5),
+            updated: "2026-02-03T12:00:00Z"
+        }
+        assert codex_context(id, reading2, home, .Some("different"), ["2026-02-03"]).is_none()
+
+        // Timestamp outside +/-5s window must reject.
+        let reading3 = ContextReading {
+            used: 100, input: 85, cached: .Some(40), output: 15, reasoning: .Some(5),
+            updated: "2026-02-03T12:00:10Z"
+        }
+        assert codex_context(id, reading3, home, .Some("current"), ["2026-02-03"]).is_none()
+    }
+}

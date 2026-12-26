@@ -1,0 +1,77 @@
+namespace tot
+
+// Rune sends opaque message IDs. Resolve the excerpt from the active native
+// thread, never from the request or a similarly named external conversation.
+fn reply_excerpt(text: str, limit: u64) -> str {
+    let chars = std.utf16.utf8_to_utf16(text)
+    if chars.len() <= limit { return text.clone() }
+    // Keep the UTF-16 budget without splitting a surrogate pair.
+    let end = limit
+    if limit > 0 {
+        let last = chars.get(limit - 1) ?? 0u16
+        if last >= 55296 && last <= 56319 { end -= 1 }
+    }
+    chars.truncate(end)
+    std.utf16.utf16_to_utf8_lossy(chars.view_of())
+}
+
+fn main_reference(host: Tx, tx: Tx, session: std.json.Value, target: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if target == "" { return "" }
+    let sid = attr(session,"id")
+    let thread = attr(session,"threadId")
+    let env = attr(session,"environmentId")
+    let source = setting(host,"message-source:$target","null")?
+    let row = first(host,r#"SELECT json_object('work',w.id,'request',w.request,'text',m.text,
+            'message',?2->>'messageId','run',w.run_id)
+        FROM messages m JOIN work w ON m.work_id=w.id
+        JOIN settings s ON s.key='work-source:'||w.id
+        WHERE m.id=?1 AND m.role='assistant' AND m.project_id='__workspace__'
+          AND w.project_id=m.project_id AND w.coordinator_id='tot-t3:'||?3 AND w.thread_id=?4
+          AND ?1='tot-chat-message:'||?5||':'||(?2->>'messageId')
+          AND ?2->>'backend'='tot-t3' AND ?2->>'sessionId'=?3 AND ?2->>'threadId'=?4
+          AND ?2->>'environmentId'=?5 AND ?2->>'runId'=w.run_id AND ?2->>'streaming'=0
+          AND s.value->>'backend'='tot-t3' AND s.value->>'sessionId'=?3 AND s.value->>'threadId'=?4
+          AND s.value->>'environmentId'=?5 AND s.value->>'epoch'=?6"#,
+        [target.clone(),source,sid,thread.clone(),env,attr(session,"epoch")],"")?
+    if row == "" { return "" }
+    let record = std.json.decode<std.json.Value>(row)?
+    let text = attr(record,"text")
+    if text == "" { return "" }
+    let provider_text = first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
+        JOIN tot_chat_delivery d USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages u ON u.thread_id=d.thread_id AND u.run_id=d.run_id AND u.message_id=d.message_id
+        WHERE m.thread_id=?1 AND m.run_id=?2->>'run' AND m.message_id=?2->>'message'
+          AND d.message_id=?2->>'work' AND u.payload_json->>'text'=?2->>'request'
+          AND m.role='assistant' AND m.streaming=0 AND json_type(m.payload_json,'$.text')='text'"#,[thread,row],"")?
+    if live_reply_text(provider_text)!=text { return "" }
+    first(tx,r#"SELECT json_object('kind','message','messageId',?1,'workId',?2,'projectId','__workspace__',
+        'environmentId',NULL,'excerpt',?3,'truncated',json(?4),'source',json_object('runId',?5),
+        'originalRequest',?6)"#,[target.clone(),attr(record,"work"),reply_excerpt(text,1600),
+          if units(text)>1600 { "true" } else { "false" },attr(record,"run"),reply_excerpt(attr(record,"request"),1200)],"")?
+}
+
+fn project_reference(tx: Tx, thread: str, bot: str, target: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if target == "" || thread == "" { return "" }
+    let raw = first(tx,r#"SELECT json_object('run',m.run_id,'message',m.message_id,'text',m.payload_json->>'text')
+        FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_messages m
+          ON m.thread_id=i.thread_id AND m.run_id=i.run_id AND m.message_id=i.payload_json->>'messageId'
+        JOIN tot_project_chat b ON b.run_id=m.run_id AND b.thread_id=m.thread_id AND b.bot_id=?2
+        WHERE i.thread_id=?1 AND i.type='assistant_message' AND i.status='completed'
+          AND m.role='assistant' AND m.streaming=0 AND length(m.payload_json->>'text')>0
+          AND (i.turn_item_id=?3 OR m.message_id=?3 OR ('act-as-reply:'||m.run_id=?3 AND i.payload_json->>'phase'='final_answer'))
+        ORDER BY i.ordinal DESC LIMIT 1"#,[thread.clone(),bot.clone(),target.clone()],"")?
+    if raw == "" { return "" }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let text = attr(row,"text")
+    first(tx,r#"SELECT json_object('kind','message','messageId',?1,'excerpt',?2,'truncated',json(?3),
+        'source',json_object('runId',?4,'messageId',?5))"#,
+        [target.clone(),reply_excerpt(text,1600),if units(text)>1600 { "true" } else { "false" },
+         attr(row,"run"),attr(row,"message")],"")?
+}
+
+fn save_reference(tx: Tx, thread: str, message: str, reference: str) needs { SQLite } fails { DbError } {
+    if reference == "" { return }
+    run_sql(tx,"INSERT INTO tot_chat_replies(thread_id,message_id,target_id,reference_json) VALUES(?1,?2,?3->>'messageId',?3)",
+        [thread.clone(),message.clone(),reference.clone()])?
+}

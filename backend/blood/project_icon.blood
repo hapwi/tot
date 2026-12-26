@@ -1,0 +1,153 @@
+namespace tot
+
+struct IconAsset {
+    file: str,
+    mime: str,
+    version: str
+}
+
+priv fn icon_mime(path: str) -> str {
+    let lower = std.text.lower(path)
+    if lower.ends_with(".ico") { return "image/x-icon" }
+    if lower.ends_with(".png") { return "image/png" }
+    if lower.ends_with(".svg") { return "image/svg+xml" }
+    if lower.ends_with(".webp") { return "image/webp" }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return "image/jpeg" }
+    ""
+}
+
+priv fn inside_root(root: str, path: str) -> bool {
+    if root == "" || path == "" || path == root { return false }
+    if root == "/" { return path.starts_with("/") }
+    path.starts_with("$root/")
+}
+
+// Resolve an image path strictly inside the project's canonical checkout.
+fn safe_project_icon(root: str, candidate: str) -> Option<IconAsset> needs { std.sys.Fs } {
+    if root == "" || candidate == "" || candidate.contains("\0") { return .None }
+    let target = std.path.normalize(std.path.join(root, candidate))
+    let file = std.sys.Fs.resolve(target) ?? ""
+    if !inside_root(root, file) { return .None }
+    let mime = icon_mime(file)
+    if mime == "" { return .None }
+    let .Ok(st) = try std.sys.Fs.stat(file) else { return .None }
+    if st.kind != .File || st.len > 8388608u64 { return .None }
+    let stamp_parts: Vec<str> = Vec.new()
+    stamp_parts.push(file.clone())
+    stamp_parts.push("${st.dev}")
+    stamp_parts.push("${st.inode}:${st.inode_hi}")
+    stamp_parts.push("${st.len}")
+    stamp_parts.push("${st.modified.ns}")
+    stamp_parts.push("${st.changed.ns}")
+    let stamp = std.json.encode(stamp_parts)
+    let version = digest(stamp)[0..24].clone()
+    .Some(IconAsset { file, mime, version })
+}
+
+priv fn plugin_project_icon(root: str) -> Option<IconAsset> needs { std.sys.Fs } {
+    let manifest = std.path.join(root, "plugin.json")
+    let .Ok(st) = try std.sys.Fs.lstat(manifest) else { return .None }
+    if st.kind != .File || st.len > 262144u64 { return .None }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(manifest, 262144u64) else { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(raw.view_of()) else { return .None }
+    let .Some(ext) = doc.root().get("extensions") else { return .None }
+    let .Some(openai) = ext.get("com.openai") else { return .None }
+    let .Some(ui) = openai.get("interface") else { return .None }
+    for key in ["composerIcon", "logo"] {
+        let candidate = field(ui, key)
+        if candidate == "" || candidate.starts_with("/") { continue }
+        let found = safe_project_icon(root, candidate)
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+priv fn resolve_project_icon(root: str, configured: str) -> Option<IconAsset> needs { std.sys.Fs } {
+    let canonical = std.sys.Fs.resolve(root) ?? ""
+    if canonical == "" || !is_folder(canonical) { return .None }
+    if configured != "" {
+        let chosen = safe_project_icon(canonical, configured)
+        if chosen.is_some() { return chosen }
+    }
+    let declared = plugin_project_icon(canonical)
+    if declared.is_some() { return declared }
+    for stem in [
+        "favicon", "public/favicon", "app/favicon", "app/icon",
+        "src/favicon", "src/app/favicon", "src/app/icon",
+        "assets/icon", "assets/logo", ".idea/icon"
+    ] {
+        for ext in [".svg", ".ico", ".png"] {
+            let found = safe_project_icon(canonical, "$stem$ext")
+            if found.is_some() { return found }
+        }
+    }
+    .None
+}
+
+priv fn project_icon_lookup(host: Tx, tx: Tx, project_id: str, requested_env: str) -> Option<IconAsset>
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if project_id == "" { return .None }
+    let env = channel_environment(host, tx)?
+    if env == "" || (requested_env != "" && requested_env != env) { return .None }
+    let row = first(host, r#"SELECT json_object('root',p.value->>'workspaceRoot','favicon',coalesce(p.value->>'faviconPath',''))
+        FROM settings s, json_each(s.value,'$.projects') p
+        WHERE s.key='discovery' AND s.value->>'environmentId'=?1 AND p.value->>'id'=?2"#,
+        [env.clone(), project_id.clone()], "")?
+    if row == "" { return .None }
+    let parsed = std.json.decode<std.json.Value>(row)?
+    let root = attr(parsed, "root")
+    if root == "" { return .None }
+    if first(tx, "SELECT 1 FROM projection_projects WHERE project_id=? AND workspace_root=? AND deleted_at IS NULL",
+        [project_id.clone(), root.clone()], "")? != "1" { return .None }
+    resolve_project_icon(root, attr(parsed, "favicon"))
+}
+
+fn project_icon_http(host: Tx, tx: Tx, req: http.Request, instance: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let project_id = query_arg(req, "projectId", "")
+    let requested_env = query_arg(req, "environmentId", "")
+    let version = query_arg(req, "version", "")
+    let .Some(icon) = project_icon_lookup(host, tx, project_id, requested_env)? else {
+        return denied(404, "No project icon available.")
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Tot-Instance", instance)
+    }
+    if version != "" && version != icon.version {
+        return denied(404, "No project icon available.")
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Tot-Instance", instance)
+    }
+    let cache = if version != "" { "private, max-age=31536000, immutable" } else { "private, no-cache" }
+    let etag = "\"${icon.version}\""
+    if req.header("If-None-Match") == .Some(etag.clone()) {
+        return http.Response.empty(304)
+            .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            .with_header("Cache-Control", cache)
+            .with_header("Vary", "Origin, Authorization, Cookie")
+            .with_header("ETag", etag)
+            .with_header("X-Tot-Instance", instance)
+    }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(icon.file, 8388608u64) else {
+        return denied(404, "No project icon available.")
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Tot-Instance", instance)
+    }
+    // Never cache changed bytes under the version from before the read.
+    let .Some(after) = project_icon_lookup(host, tx, project_id, requested_env)? else {
+        return denied(404, "No project icon available.")
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Tot-Instance", instance)
+    }
+    if after.version != icon.version {
+        return denied(404, "No project icon available.")
+            .with_header("Cache-Control", "private, no-store")
+            .with_header("X-Tot-Instance", instance)
+    }
+    http.Response.bytes(200, std.bytes.Bytes.into_vec(move bytes))
+        .with_content_type(icon.mime)
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .with_header("Cache-Control", cache)
+        .with_header("Vary", "Origin, Authorization, Cookie")
+        .with_header("ETag", etag)
+        .with_header("X-Tot-Instance", instance)
+}

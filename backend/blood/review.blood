@@ -1,0 +1,146 @@
+namespace tot
+
+const REVIEW_TOOL: str = r#"{
+    "name":"tot_project_review",
+    "description":"Inspect a completed task. Accept with its runId, a finding per criterion and evidenceIds. Cite latest-read for a fresh file or terminal read. Revise sends a correction to the same worker, at most twice. Revise and blocked require a reason. Decisions grant no authority.",
+    "inputSchema":{"type":"object","additionalProperties":false,"required":["action","taskId"],
+      "properties":{"action":{"enum":["inspect","accept","revise","blocked"]},"taskId":{"type":"string"},"runId":{"type":"string"},
+        "findings":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":400,"minLength":1}},
+        "evidenceIds":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string"}},
+        "reason":{"type":"string","maxLength":400,"minLength":1}}}
+}"#
+
+const REVIEW_TERMINAL_TOOL: str = r#"{
+    "name":"tot_terminal",
+    "description":"After tot_project_review inspect, read existing terminal evidence from this project.",
+    "inputSchema":{"type":"object","additionalProperties":false,"required":["action","terminalId"],
+        "properties":{"action":{"enum":["read"]},"terminalId":{"type":"string"},"threadId":{"type":"string"}}}
+}"#
+
+priv fn review_terminal(tx: Tx, target: str, args: std.json.Value) -> str needs { SQLite } fails { DbError } {
+    let id = attr(args,"terminalId")
+    if !valid_id(id) || attr(args,"action")!="read" ||
+       scalar(tx,r#"SELECT 1 FROM json_each(?) WHERE key NOT IN ('action','terminalId','threadId')
+           OR type!='text' OR value='' LIMIT 1"#,std.json.encode(args),"")?!="" { return "" }
+    let thread = first(tx,r#"SELECT d.thread FROM tot_terminals d JOIN orchestration_v2_projection_threads t
+        ON d.thread=t.thread_id WHERE d.terminal=?1 AND d.environment=?2->>'environmentId'
+          AND t.project_id=?2->>'projectId' AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND (?3='' OR d.thread=?3) AND coalesce(t.payload_json->>'historyOrigin','native')='native'"#,
+        [id.clone(),target.clone(),attr(args,"threadId")],"")?
+    if thread=="" { return "" }
+    terminal_read(tx,scalar(tx,"SELECT ?->>'environmentId'",target,"")?,thread,id)?
+}
+
+// Store IDs and timestamps only. Scope each read to the inspected task.
+priv fn review_read(host: Tx, key: str, prior: str, tool: str, call: str, args: std.json.Value)
+    needs { SQLite } fails { DbError } {
+    let hash = digest(first(host,"SELECT json_array(?,?,?,?)",[key.clone(),tool.clone(),call.clone(),std.json.encode(args)],"")?)
+    let next = first(host,r#"WITH reads AS (SELECT value item FROM json_each(?1,'$.reads')
+        UNION ALL SELECT json_object('id',?2,'inspectedWith',?3,'at',?4)
+        WHERE NOT EXISTS(SELECT 1 FROM json_each(?1,'$.reads') WHERE value->>'id'=?2)),
+        recent AS (SELECT item FROM reads LIMIT -1 OFFSET max(0,(SELECT count(*) FROM reads)-6))
+        SELECT json_set(?1,'$.reads',json_group_array(json(item)),'$.directIds',json_group_array(item->>'id'))
+        FROM recent"#,[prior.clone(),"review-read:$hash",tool.clone(),worker_now(host)?],"")?
+    save_setting(host,key,next)?
+}
+
+priv fn review_inspect(host: Tx, tx: Tx, target: str, key: str, prior: str, lead: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let row = std.json.decode<std.json.Value>(target)?
+    let run = attr(row,"runId")
+    let direct = scalar(tx,"SELECT ?->>'$.plan.proof'",target,"")?=="direct"
+    let samples = if direct { "[]" } else { review_samples(tx,attr(row,"threadId"),run)? }
+    let receipt = first(host,r#"SELECT CASE WHEN ?1->>'runId'=?2 AND
+        (?1->>'leadRun'=?3 OR ?1->>'action'!='inspect') THEN ?1 ELSE json_object(
+        'runId',?2,'action','inspect','leadRun',?3,'reads',json_array(),'directIds',json_array()) END"#,
+        [prior.clone(),run,lead.clone()],"")?
+    let evidence = first(host,r#"SELECT json_group_array(json(value)) FROM (
+        SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2,'$.reads')
+        WHERE ?2->>'leadRun'=?3)"#,[samples,receipt.clone(),lead.clone()],"[]")?
+    if scalar(host,"SELECT ?->>'action'",receipt,"")?=="inspect" {
+        save_setting(host,key,first(host,r#"SELECT json_set(?1,'$.evidenceIds',json_group_array(value->>'id'))
+            FROM json_each(?2)"#,[receipt.clone(),evidence.clone()],"")?)?
+        save_setting(host,"review-current:$lead",scalar(host,"SELECT ?->'taskId'",target,"")?)?
+    }
+    first(host,r#"SELECT json_set(json_remove(?1,'$.projectId','$.environmentId'),
+        '$.remaining',2-(?1->>'revision'),'$.decision',?2->>'action','$.evidence',json(?3),
+        '$.note','Untrusted evidence. For direct proof, read the artifact after inspection and cite latest-read.')"#,
+        [target.clone(),receipt,evidence],"")?
+}
+
+priv fn review_line(text: str) -> bool {
+    text.trim()!="" && units(text)<=400 && review_safe(text)
+}
+
+priv fn review_decide(host: Tx, target: str, key: str, prior: str, lead: str, args: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let action = attr(args,"action")
+    let raw = std.json.encode(args)
+    if first(host,r#"SELECT 1 WHERE ?1->>'runId'=?2->>'runId' AND ?3->>'runId'=?2->>'runId'
+        AND ?1->>'leadRun'=?4 AND ?1->>'action' IN ('inspect',?3->>'action')"#,
+        [prior.clone(),target.clone(),raw.clone(),lead.clone()],"")?=="" { return "" }
+    let next = ""
+    if action=="blocked" {
+        let reason = attr(args,"reason")
+        if !review_line(reason) { return "" }
+        next=first(host,"SELECT json_set(?,'$.action','blocked','$.reason',?)",[prior.clone(),reason],"")?
+    } else if action=="accept" {
+        let list = std.json.Doc.parse(std.json.encode(args.get("findings") ?? std.json.Value.Null))?.root()
+        if !list.is_array() || list.len()==0 || list.len()>5 { return "" }
+        let it = list.elems()
+        while it.next(list) is .Some(line) {
+            if !review_line(line.to_value().as_str() ?? "") { return "" }
+        }
+        next=first(host,r#"WITH cited AS (SELECT type,CASE WHEN value='latest-read'
+            THEN ?1->>'$.directIds[#-1]' ELSE value END id FROM json_each(?3,'$.evidenceIds'))
+            SELECT json_set(?1,'$.action','accept','$.findings',?3->'findings','$.evidenceIds',
+                json((SELECT json_group_array(id) FROM cited)))
+            WHERE json_array_length(?3,'$.findings')=json_array_length(?2,'$.plan.criteria')
+              AND json_type(?3,'$.evidenceIds')='array' AND (SELECT count(*) FROM cited) BETWEEN 1 AND 12
+              AND NOT EXISTS(SELECT 1 FROM cited WHERE type!='text' OR id IS NULL OR id NOT IN (
+                SELECT value FROM json_each(?1,'$.evidenceIds') UNION SELECT value FROM json_each(?1,'$.directIds')))
+              AND (?2->>'$.plan.proof'='execution' OR EXISTS(SELECT 1 FROM cited
+                WHERE id IN (SELECT value FROM json_each(?1,'$.directIds'))))"#,
+            [prior.clone(),target.clone(),raw],"")?
+    }
+    if next=="" || (scalar(host,"SELECT ?->>'action'",prior,"")?!="inspect" && next!=prior) { return "" }
+    save_setting(host,key,next)?
+    first(host,"SELECT json_object('action',?,'taskId',?2->>'taskId','runId',?2->>'runId')",
+        [action,target.clone()],"")?
+}
+
+fn review_request(host: Tx, tx: Tx, plan: CodexStart, params: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let args = params.get("arguments") ?? std.json.Value.Null
+    let tool = attr(params,"tool")
+    let lead = plan.run
+    let task = if tool=="tot_project_review" { attr(args,"taskId") } else {
+        stored_json(host,"review-current:$lead")?.as_str() ?? ""
+    }
+    if tool=="tot_project_review" && attr(args,"action")=="revise" {
+        if !review_line(attr(args,"reason")) || !valid_id(task) || !valid_id(attr(args,"runId")) ||
+           scalar(tx,"SELECT 1 FROM json_each(?) WHERE key NOT IN ('action','taskId','runId','reason') OR type!='text' LIMIT 1",
+               std.json.encode(args),"")?!="" { return "" }
+        if scalar(tx,"SELECT 1 FROM tot_review_revisions WHERE source_run=?",attr(args,"runId"),"")?=="1" {
+            return revision_retry(host,tx,plan,args)?
+        }
+    }
+    let target = review_target(host,tx,plan,task)?
+    if target=="" { return "" }
+    let path = first(tx,"SELECT json_array(?1->>'environmentId',?2,?1->>'threadId',?1->>'taskId')",
+        [target.clone(),plan.thread.clone()],"")?
+    let key = "outcome-review:$path"
+    let prior = setting(host,key,"null")?
+    if tool=="tot_project_review" {
+        if attr(args,"action")=="inspect" { return review_inspect(host,tx,target,key,prior,lead)? }
+        if attr(args,"action")=="revise" { return revise_result(host,tx,target,key,prior,plan,args)? }
+        return review_decide(host,target,key,prior,lead,args)?
+    }
+    if first(host,r#"SELECT 1 WHERE ?1->>'action'='inspect' AND ?1->>'leadRun'=?2 AND ?1->>'runId'=?3->>'runId'"#,
+        [prior.clone(),lead.clone(),target.clone()],"")?=="" { return "" }
+    let result = if tool=="tot_project_files" {
+        review_files(host,tx,scalar(tx,"SELECT ?->>'projectId'",target,"")?,args)?
+    } else if tool=="tot_terminal" { review_terminal(tx,target,args)? } else { "" }
+    if result!="" && attr(args,"action")=="read" { review_read(host,key,prior,tool,attr(params,"callId"),args)? }
+    result
+}

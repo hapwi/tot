@@ -1,0 +1,146 @@
+namespace tot
+
+const EMPTY: str = r#"{"revision":0,"entries":[],"removed":[]}"#
+
+@derive(std.Json)
+struct Revision { revision: i64 }
+
+@derive(std.Json)
+struct Snapshot { revision: i64, entries: Vec<std.json.Value> }
+
+@derive(std.Json)
+struct Stash { revision: i64, entries: Vec<std.json.Value>, removed: Vec<str> }
+
+fn read_stash(tx: Tx) -> Stash needs { SQLite } fails { DbError, std.json.Bad } {
+    std.json.decode<Stash>(setting(tx, "prompt-stash", EMPTY)?)?
+}
+
+fn stash(db: u64, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.method() == .Post { return update_stash(db, req.body_bytes())? }
+    let state = transaction(db, false, |mut tx: Tx| -> Stash { read_stash(tx)? })?
+    let query = std.bytes.to_str(req.query()) ?? ""
+    let known = http.Form.get_cloned(http.Form.parse(query), "revision")
+    let Stash { revision, entries, removed: _ } = move state
+    if known == .Some("$revision") { return http.Response.json(200, Revision { revision }) }
+    http.Response.json(200, Snapshot { revision, entries })
+}
+
+struct Prompt { id: str, payload: std.json.Value }
+struct Change { put: Vec<Prompt>, remove: Vec<str> }
+
+// Match JavaScript string limits, including surrogate pairs for non-BMP scalars.
+fn units(s: str) -> u64 {
+    let n = 0u64
+    for byte in std.bytes.of_str(s) {
+        if byte < 128u8 || byte >= 192u8 { n += 1u64 }
+        if byte >= 240u8 { n += 1u64 }
+    }
+    n
+}
+
+fn field(node: std.json.DocNode, name: str) -> str {
+    if node.get(name) is .Some(v) { return v.as_str() ?? "" }
+    ""
+}
+
+fn array_field(node: std.json.DocNode, name: str) -> bool {
+    if node.get(name) is .Some(v) { return v.is_array() }
+    false
+}
+
+fn parse_change(root: std.json.DocNode) -> Result<Change, str> {
+    let put: Vec<Prompt> = Vec.new()
+    let remove: Vec<str> = Vec.new()
+    if !root.is_object() { return .Err("Expected a JSON object.") }
+    if root.get("put") is .Some(list) {
+        if !list.is_array() || list.len() > 20 { return .Err("Those stashed prompts are not valid.") }
+        let it = list.elems()
+        while it.next(list) is .Some(entry) {
+            let id = field(entry, "id")
+            let created = field(entry, "createdAt")
+            let payload = entry.encode()
+            if id == "" || units(id) > 200 || created == "" || units(created) > 64 ||
+               !array_field(entry, "attachments") || !array_field(entry, "droppedImageNames") ||
+               units(payload) > 16777216 {
+                return .Err("That stashed prompt is not valid.")
+            }
+            let .Some(prompt) = entry.get("prompt") else { return .Err("That stashed prompt is not valid.") }
+            if !prompt.is_str() { return .Err("That stashed prompt is not valid.") }
+            put.push(Prompt { id, payload: entry.to_value() })
+        }
+    }
+    if root.get("remove") is .Some(list) {
+        if !list.is_array() { return .Err("Those stashed prompt ids are not valid.") }
+        let it = list.elems()
+        while it.next(list) is .Some(entry) {
+            let id = entry.as_str() ?? ""
+            if id == "" || units(id) > 200 { return .Err("Those stashed prompt ids are not valid.") }
+            remove.push(move id)
+        }
+    }
+    .Ok(Change { put, remove })
+}
+
+fn update_stash(db: u64, body: [u8]) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let doc = try { std.json.Doc.parse_bytes(body)? } catch {
+        _ => return http.Response.json(400, Failure { error: "Invalid JSON." })
+    }
+    let change = match parse_change(doc.root()) {
+        .Ok(value) => value,
+        .Err(error) => return http.Response.json(400, Failure { error })
+    }
+    let revision = transaction(db, true, |mut tx: Tx| -> i64 {
+        let state = read_stash(tx)?
+        let before = std.json.encode(state)
+        merge_change(mut state, change)
+        if before != std.json.encode(state) {
+            state.revision += 1
+            save_setting(tx, "prompt-stash", std.json.encode(state))?
+            reconcile_stash_files(tx)?
+        }
+        state.revision
+    })?
+    http.Response.json(200, Revision { revision })
+}
+
+fn attr(value: std.json.Value, name: str) -> str {
+    let v = value.get(name) ?? std.json.Value.Null
+    if v is .Str { value: text } { return text }
+    ""
+}
+
+fn merge_change(mut state: Stash, change: Change) {
+    // Removals win over writes, even in the same batch.
+    let removed = std.Set.new<str>()
+    for id in state.removed { let _ = removed.insert(id.clone()) }
+    for id in change.remove {
+        if removed.insert(id.clone()) { state.removed.push(id.clone()) }
+    }
+    let entries: Vec<std.json.Value> = Vec.new()
+    for entry in state.entries {
+        if !removed.contains(attr(entry, "id")) { entries.push(entry.clone()) }
+    }
+    for item in change.put {
+        if removed.contains(item.id) { continue }
+        for i in 0..entries.len() {
+            if attr(entries[i], "id") == item.id {
+                let _ = entries.remove(i) ?? std.json.Value.Null
+                break
+            }
+        }
+        entries.push(item.payload.clone())
+    }
+    entries.sort_by(|a: std.json.Value, b: std.json.Value| -> std.Ordering {
+        std.text.cmp(attr(b, "createdAt"), attr(a, "createdAt")).then(std.text.cmp(attr(b, "id"), attr(a, "id")))
+    })
+    if entries.len() > 20 {
+        for i in 20u64..entries.len() { state.removed.push(attr(entries[i], "id")) }
+        entries.truncate(20)
+    }
+    state.entries = move entries
+    if state.removed.len() > 400 {
+        let recent: Vec<str> = Vec.new()
+        for i in (state.removed.len() - 400)..state.removed.len() { recent.push(state.removed[i].clone()) }
+        state.removed = move recent
+    }
+}

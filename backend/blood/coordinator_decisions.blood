@@ -1,0 +1,74 @@
+namespace tot
+
+fn coordinator_decisions(host: Tx, tx: Tx, req: http.Request, answer: bool) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let session = chat_owner(host,tx)?
+    let thread = ""
+    let env = ""
+    if session!="" {
+        let parsed = std.json.decode<std.json.Value>(session)?
+        thread = attr(parsed,"threadId")
+        env = attr(parsed,"environmentId")
+    }
+    if !answer {
+        let pending = "[]"
+        let rows = statement(tx,r#"SELECT run_id,json_object('key',key,'summary',title,'kind','permission',
+            'allowedDecisions',json(coalesce((SELECT choices FROM tot_permission_choices x WHERE x.key=q.key),
+                '["accept","decline","cancel"]')),
+            'blocking',json('true'),'live',json('true'),'status',CASE WHEN status='pending' THEN 'pending' ELSE 'responding' END)
+            FROM tot_pending_inputs q WHERE environment_id=? AND thread_id=? AND kind='permission'
+              AND status IN ('pending','answering','sent') ORDER BY created_at,key"#,[env,thread.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            if pending_visible(host,tx,thread,column(rows,0)?)? {
+                pending = first(tx,"SELECT json_insert(?,'$[#]',json(?))",[pending,column(rows,1)?],"")?
+            }
+        }
+        let raw = first(tx,r#"SELECT json_object('backend','tot-t3','session',json(CASE WHEN ?1='' THEN 'null'
+            ELSE json_object('id',?1->>'id','epoch',?1->>'epoch','environmentId',?1->>'environmentId',
+              'threadId',?1->>'threadId','activeRunId',?1->>'activeRunId','state',CASE WHEN ?2='[]' THEN ?1->>'state' ELSE 'waiting' END)
+            END),'pending',json(?2),'workerPermissions',json(?3))"#,[session,pending,worker_permissions(host,tx)?],"")?
+        return http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid decision.") }
+    let input = doc.root().to_value()
+    let key = attr(input,"key")
+    let choice = attr(input,"decision")
+    if key=="" || (choice!="accept" && choice!="decline" && choice!="cancel") ||
+       scalar(tx,"SELECT 1 FROM json_each(?) WHERE key NOT IN ('key','decision') LIMIT 1",std.json.encode(input),"")? != "" {
+        return denied(400,"Choose one explicit permission decision.")
+    }
+    let run = first(tx,r#"SELECT run_id FROM tot_pending_inputs WHERE key=? AND environment_id=? AND thread_id=?
+        AND kind='permission' AND status IN ('pending','answering','sent')"#,[key.clone(),env,thread.clone()],"")?
+    if run=="" || !pending_visible(host,tx,thread,run)? { return denied(409,"This permission request is no longer live.") }
+    queue_permission(tx,key,choice)?
+}
+
+// Callers have already checked the exact live owner and request kind.
+// Repeated choices are idempotent while waiting for provider acknowledgement.
+fn queue_permission(tx: Tx, key: str, choice: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if choice!="accept" && choice!="decline" && choice!="cancel" { return denied(400,"Choose a single decision.") }
+    if first(tx,r#"SELECT 1 FROM tot_permission_choices WHERE key=?1
+        AND NOT EXISTS(SELECT 1 FROM json_each(choices) WHERE value=?2)"#,[key.clone(),choice.clone()],"")?=="1" {
+        return denied(400,"Choose a decision offered for this request.")
+    }
+    let response = scalar(tx,"SELECT json_object('decision',?)",choice,"")?
+    if first(tx,r#"UPDATE tot_pending_inputs SET status=CASE WHEN status='pending' THEN 'answering' ELSE status END,
+        response=CASE WHEN status='pending' THEN ?2 ELSE response END WHERE key=?1 AND kind='permission' AND (status='pending'
+        OR (status='answering' AND response=?2) OR (status='sent' AND response=?3)) RETURNING key"#,
+        [key.clone(),response.clone(),digest(response)],"")? != key { return denied(409,"A different decision is already pending.") }
+    http.Response.json(200,std.json.decode<std.json.Value>(r#"{"state":"awaiting-provider-ack"}"#)?)
+}
+
+fn await_question(tx: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes(req.body_bytes())?
+    let key = field(doc.root(),"key")
+    let until = std.sys.Clock.now()+5_000_000_000
+    while std.sys.Clock.now()<until {
+        let status = scalar(tx,"SELECT status FROM tot_pending_inputs WHERE key=?",key,"")?
+        if status=="answered" { return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"status":"resolved"}"#)?) }
+        if status!="sent" && status!="answering" { return denied(409,"The provider closed this question.") }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    denied(504,"The provider has not confirmed this answer. Refresh to check its status.")
+}

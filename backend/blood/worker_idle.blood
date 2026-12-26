@@ -1,0 +1,63 @@
+namespace tot
+
+// Inspect all runs inside the deletion transaction. The latest run alone
+// cannot account for held messages or provider effects still being delivered.
+fn worker_delete_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let busy = worker_turn_block(tx,thread)?
+    if busy!="" { return busy }
+    worker_child_block(tx,thread)?
+}
+
+// A lead may review one finished task while siblings are still running.
+fn worker_turn_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let block = scalar(tx,r#"WITH runs AS (
+        SELECT status,payload_json FROM orchestration_v2_projection_runs WHERE thread_id=?1
+    ) SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status='queued' AND payload_json->>'queueHeld'=1)
+            THEN 'This worker has held messages. Review them in the queued-message controls before deleting.'
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status='queued')
+            THEN 'This worker has queued messages. Let them finish or review them before deleting.'
+        WHEN EXISTS(SELECT 1 FROM runs WHERE status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
+          OR EXISTS(SELECT 1 FROM tot_codex_starts WHERE thread_id=?1)
+          OR EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=?1)
+          OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND status IN ('pending','running')
+            AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
+                'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))
+            THEN 'This worker is still active. Let it finish or stop it separately before deleting.'
+        ELSE '' END"#,thread,"")?
+    if block != "" { return block }
+
+    // Existing V2 databases can also contain native request and subagent
+    // projections. Fresh Blood stores use local inputs and linked threads.
+    // A restored provider session requires a detach effect before deletion.
+    // Blood has no owner for that external session.
+    if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_provider_session_bindings b
+        LEFT JOIN orchestration_v2_projection_threads t USING(thread_id)
+        LEFT JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
+        WHERE b.thread_id=? AND coalesce(s.status,'unknown') NOT IN ('stopped','error')
+          AND (b.provider_session_id!='provider-session:provider-instance:'||coalesce(t.provider_instance_id,'codex')||':shared'
+            OR s.driver NOT IN ('codex','claudeAgent','opencode','cursor','grok','pi','antigravity') OR s.provider_instance_id IS NOT coalesce(t.provider_instance_id,'codex')) LIMIT 1"#,thread,"")? != "" {
+        return "This worker still has a connected provider session."
+    }
+    let requests = "orchestration_v2_projection_runtime_requests"
+    if scalar(tx,"SELECT 1 FROM tot_pending_inputs WHERE thread_id=? AND status IN ('pending','answering','sent') LIMIT 1",thread,"")? != "" ||
+       (scalar(tx,"SELECT 1 FROM sqlite_schema WHERE name=?",requests,"")? != "" &&
+        scalar(tx,"SELECT 1 FROM $requests WHERE thread_id=? AND status='pending' LIMIT 1",thread,"")? != "") {
+        return "This worker has a pending decision. Resolve it before deleting."
+    }
+    ""
+}
+
+priv fn worker_child_block(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let children = "orchestration_v2_projection_subagents"
+    if scalar(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE t.payload_json->>'$.lineage.parentThreadId'=? AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
+          AND r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') LIMIT 1"#,thread,"")? != "" ||
+       (scalar(tx,"SELECT 1 FROM sqlite_schema WHERE name=?",children,"")? != "" &&
+        scalar(tx,"SELECT 1 FROM $children WHERE thread_id=? AND status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') LIMIT 1",
+            thread,"")? != "") {
+        return "This worker still has unfinished child work. Review it before deleting."
+    }
+    ""
+}

@@ -1,0 +1,20 @@
+Package {
+    name: "tot"
+    version: "0.1.0"
+    entry: "tot.main"
+    ffi: Ffi {
+        symbols: ["fchdir", "umask", "tot_open", "tot_prepare", "tot_bind", "tot_bind_blob", "tot_copy", "tot_exec",
+                  "sqlite3_bind_parameter_count", "sqlite3_close", "sqlite3_step", "sqlite3_finalize", "sqlite3_column_bytes"]
+        common: Link { c_sources: ["sqlite.c"], libs: ["sqlite3"] }
+    }
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    deps: [
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

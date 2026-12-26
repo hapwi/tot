@@ -1,0 +1,150 @@
+namespace tot
+
+priv fn permission_call(tx: Tx, body: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad, http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len()}\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+    rx.push_str(body)
+    worker_permission_answer(tx,tx,http.Request { head, body_span: span, rx: move rx })?
+}
+
+fn permission_owner_fixture(tx: Tx) needs { SQLite } fails { DbError, std.json.Bad } {
+    pending_owner_fixture(tx)?
+    save_setting(tx,"chat-access-ceiling",std.json.encode("auto-accept-edits"))?
+    run_sql(tx,"UPDATE settings SET value=json_set(value,'$.runtimeMode','auto-accept-edits') WHERE key='chat-selection'",[])?
+    run_sql(tx,"UPDATE settings SET value=json_set(value,'$.selection.runtimeMode','auto-accept-edits') WHERE key='chat-session:s'",[])?
+    run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='auto-accept-edits' WHERE thread_id='tot-chat:s'",[])?
+    run_sql(tx,"UPDATE tot_chat_origin SET selection_json=json_set(selection_json,'$.runtimeMode','auto-accept-edits')",[])?
+    save_setting(tx,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/p"}]}"#)?
+    run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/p','[]','now','now')",[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex','auto-accept-edits',
+        'default','w','now','now',NULL,NULL,'{"worktreePath":"/p-tot-worker","branch":"tot/worker"}','codex')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('first','worker',1,'codex','codex',
+        'w','running','now',NULL,'{"userMessageId":"task","rootNodeId":"w","activeAttemptId":"w"}')"#,[])?
+    let binding = r#"{"originId":"msg","environmentId":"env","projectId":"p","route":"worker","threadId":"worker","runId":"first","messageId":"task","parentThreadId":"tot-chat:s","parentRunId":"run","boundAt":"now","dispatch":"worker_t3_thread_launch","runtimeMode":"auto-accept-edits"}"#
+    run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-chat:s','run','job','hash','worker','first',?)",[binding.clone()])?
+    run_sql(tx,"INSERT INTO tot_worker_results VALUES('first','tot-chat:s','epoch',NULL)",[])?
+    run_sql(tx,"INSERT INTO tot_worker_checkouts VALUES('run','job','hash','worker','/p',1)",[])?
+    save_setting(tx,"acting-for:env:worker:thread",binding)?
+    save_run_owner(tx,"env","worker","first",binding)?
+    run_sql(tx,"INSERT INTO tot_codex_starts VALUES('w','worker','first','w')",[])?
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_run_attempts VALUES('w','worker','first',1,'w','codex','codex','w','w','running','{}')",[])?
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_threads VALUES('w','worker',NULL,'codex','w','running',1,1,'now','{}','codex','codex')",[])?
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_turns VALUES('w','worker','w','w','w',1,'running','now',NULL,'{}')",[])?
+}
+
+test "worker permission requires a current isolated grant and exact decision target" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        permission_owner_fixture(tx)?
+        run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status,kind)
+            VALUES('permit','env','worker','first','item','hash','[]','Allow edit','now','pending','permission'),
+                  ('lead','env','tot-chat:s','run','item','hash','[]','Allow edit','now','pending','permission'),
+                  ('ask','env','worker','first','item','hash','[]','Question','now','pending','question')"#,[])?
+        let answer = r#"{"key":"permit","decision":"accept","environmentId":"env","projectId":"p","threadId":"worker","runId":"first"}"#
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1)=1 AND ?1->>'$[0].key'='permit'
+            AND ?1->'$[0].allowedDecisions'='["accept","decline","cancel"]'
+            AND ?1->>'$[0].status'='pending' AND ?1->>'$[0].projectTitle'='Project' AND ?1->>'$[0].title'='Task'
+            AND ?1->>'$[0].summary'='Allow edit' AND ?1->>'$[0].live'=1 AND ?1->>'$[0].blocking'=1"#,worker_permissions(tx,tx)?,"")? == "1"
+        run_sql(tx,r#"INSERT INTO tot_permission_choices VALUES('permit','["accept","decline"]')"#,[])?
+        assert scalar(tx,"SELECT ?->'$[0].allowedDecisions'",worker_permissions(tx,tx)?,"")? == r#"["accept","decline"]"#
+        assert permission_call(tx,answer.replace("accept","always"))?.status == 400
+        assert permission_call(tx,answer.replace("runId","other"))?.status == 400
+        assert permission_call(tx,answer.replace("}",r#","key":"permit"}"#))?.status == 400
+        for field_name in ["key","environmentId","projectId","threadId","runId"] {
+            let changed = first(tx,"SELECT json_set(?,?,'other')",[answer.clone(),"$.$field_name"],"")?
+            assert permission_call(tx,changed)?.status == 409
+        }
+        run_sql(tx,"UPDATE tot_worker_checkouts SET verified=0",[])?
+        assert worker_permissions(tx,tx)? == "[]"
+        assert permission_call(tx,answer)?.status == 409
+        run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1",[])?
+        assert permission_call(tx,answer)?.status == 200
+        assert permission_call(tx,answer)?.status == 200
+        assert permission_call(tx,answer.replace("accept","decline"))?.status == 409
+        assert scalar(tx,"SELECT ?->>'$[0].status'",worker_permissions(tx,tx)?,"")? == "responding"
+        save_setting(tx,"closed-worker:env:worker","true")?
+        assert worker_permissions(tx,tx)? == "[]"
+        assert permission_call(tx,answer)?.status == 409
+    }
+}
+
+test "project permission binds a one-time answer to the live project grant and exact item" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let message = pending_project_fixture(tx)?
+        let plan = CodexStart { thread:"tot-project-bot:p", run:"lead", binding:"tot-project-bot:p",
+            instance:"codex", model:"offline", native:"", cwd:"/p", mode:"approval-required",
+            interaction:"default", effort:"", text:"request", message }
+        let started = CodexStarted { native_thread:"project-native", native_turn:"project-turn" }
+        assert decision_authorized(tx,tx,plan)?
+        let frame = std.json.decode<std.json.Value>(r#"{"method":"item/commandExecution/requestApproval","id":7,
+            "params":{"threadId":"project-native","turnId":"project-turn","itemId":"item","cwd":"/p",
+                "command":"check project","availableDecisions":["accept","cancel"]}}"#)?
+        assert !register_decision(tx,plan,started,frame)?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES(
+            'turn-item:provider:codex:native-item:item','tot-project-bot:p','lead','tot-project-bot:p',
+            'tot-project-bot:p','provider-turn:provider:codex:native-turn:project-turn',NULL,1,'command_execution',
+            'running','now','{"input":"check project"}')"#,[])?
+        assert register_decision(tx,plan,started,frame)?
+        let key = first(tx,"SELECT key FROM tot_pending_inputs",[],"")?
+        let answer = scalar(tx,r#"SELECT json_object('key',?,'decision','accept','environmentId','env',
+            'threadId','tot-project-bot:p','projectId','p','runId','lead')"#,key,"")?
+        let cards = worker_permissions(tx,tx)?
+        assert scalar(tx,"SELECT ?->>'$[0].summary'",cards,"")?=="Run once in /p\ncheck project"
+        assert scalar(tx,"SELECT ?->'$[0].allowedDecisions'",cards,"")?==r#"["accept","cancel"]"#
+        assert permission_call(tx,answer.replace("lead","other"))?.status==409
+        assert permission_call(tx,answer.replace("accept","decline"))?.status==400
+        assert permission_call(tx,answer)?.status==200
+        let question = std.json.decode<std.json.Value>(r#"{"method":"item/tool/requestUserInput","id":8,
+            "params":{"threadId":"project-native","turnId":"project-turn","itemId":"ask",
+                "questions":[{"id":"q","header":"Next","question":"Which?","options":null}]}}"#)?
+        assert register_decision(tx,plan,started,question)?
+        let submit = first(tx,"SELECT json_object('key',key,'schemaHash',schema_hash,'answers',json_object('q','Yes')) FROM tot_pending_inputs WHERE kind='question'",[],"")?
+        let ask = scalar(tx,"SELECT ?->>'key'",submit,"")?
+        assert question_call(tx,"",submit)?.status==202
+        for change in [
+            "UPDATE tot_project_grants SET epoch='old'",
+            "UPDATE tot_project_grants SET session_id='other'",
+            "UPDATE tot_project_grants SET mode='full-access'",
+            "UPDATE settings SET value=json_quote('auto') WHERE key='chat-access-ceiling'",
+            "DELETE FROM settings WHERE key='project-bot-input:source'",
+            "UPDATE projection_projects SET workspace_root='/other' WHERE project_id='p'",
+            "INSERT INTO settings VALUES('stop:source','true')"
+        ] {
+            run_sql(tx,"SAVEPOINT change",[])?
+            run_sql(tx,change,[])?
+            assert !decision_authorized(tx,tx,plan)?
+            assert question_call(tx,"","")?.body==.Text(r#"{"requests":[]}"#)
+            assert question_call(tx,"",submit)?.status==409
+            assert pending_reply(tx,tx,plan,started,ask,false)?==""
+            assert worker_permissions(tx,tx)?=="[]"
+            assert permission_call(tx,answer)?.status==409
+            assert pending_reply(tx,tx,plan,started,key,true)?==""
+            run_sql(tx,"ROLLBACK TO change",[])?
+            run_sql(tx,"RELEASE change",[])?
+        }
+        run_sql(tx,"SAVEPOINT change",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_object('input','changed')",[])?
+        let altered: Option<str> = try pending_reply(tx,tx,plan,started,key,true)
+        assert altered.is_none()
+        run_sql(tx,"ROLLBACK TO change",[])?
+        run_sql(tx,"RELEASE change",[])?
+        assert pending_reply(tx,tx,plan,started,ask,false)?.contains("Yes")
+        assert pending_reply(tx,tx,plan,started,key,true)?==r#"{"id":7,"result":{"decision":"accept"}}"#
+        assert pending_reply(tx,tx,plan,started,key,true)?==""
+    }
+}

@@ -735,6 +735,8 @@ pub struct PendingInputRequest {
     #[serde(default)]
     pub responding: bool,
     #[serde(default)]
+    pub blocking: Option<bool>,
+    #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
     pub first_seen_at: Option<String>,
@@ -770,6 +772,8 @@ pub struct CoordinatorSession {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoordinatorPendingRequest {
+    #[serde(default, deserialize_with = "provided_decisions")]
+    pub allowed_decisions: Option<Vec<String>>,
     pub key: String,
     #[serde(default)]
     pub kind: String,
@@ -789,12 +793,38 @@ pub struct CoordinatorPendingRequest {
     pub questions: Vec<DecisionQuestion>,
 }
 
+// Only an omitted field means a legacy host. An explicit null or malformed
+// list must never restore choices the provider did not offer.
+fn provided_decisions<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Vec<String>>, D::Error> {
+    let value = Value::deserialize(de)?;
+    Ok(Some(serde_json::from_value(value).unwrap_or_default()))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptSuggestion {
     pub thread_id: String,
     pub run_id: String,
     pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct WorkerPermission {
+    pub allowed_decisions: Vec<String>,
+    pub key: String,
+    pub kind: String,
+    pub status: String,
+    pub live: bool,
+    pub blocking: bool,
+    pub summary: String,
+    pub environment_id: String,
+    pub project_id: String,
+    pub thread_id: String,
+    pub run_id: String,
+    pub title: String,
+    pub project_title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Default)]
@@ -807,6 +837,8 @@ pub struct CoordinatorStatus {
     pub session: Option<CoordinatorSession>,
     #[serde(default)]
     pub pending: Vec<CoordinatorPendingRequest>,
+    #[serde(default)]
+    pub worker_permissions: Vec<WorkerPermission>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1546,6 +1578,34 @@ impl Host {
             ),
         }
     }
+    pub fn answer_worker_permission(
+        &self,
+        key: &str,
+        choice: ApprovalChoice,
+        environment_id: &str,
+        project_id: &str,
+        thread_id: &str,
+        run_id: &str,
+    ) -> Result<CoordinatorAnswerReceipt, String> {
+        if [key, environment_id, project_id, thread_id, run_id].iter().any(|id| id.trim().is_empty()) {
+            return Err("Choose the exact worker permission.".into());
+        }
+        let receipt: Value = self.execute(
+            self.client
+                .post(self.origin.join("/api/worker-permission/answer").unwrap())
+                .header("x-tot-request", "1")
+                .json(&json!({
+                    "key": key, "decision": choice.wire_value(),
+                    "environmentId": environment_id, "projectId": project_id,
+                    "threadId": thread_id, "runId": run_id,
+                })),
+        )?;
+        if receipt.get("state").and_then(Value::as_str) != Some("awaiting-provider-ack") {
+            return Err("Worker permission was not confirmed. Check status before retrying.".into());
+        }
+        Ok(CoordinatorAnswerReceipt::AwaitingProviderAck)
+    }
+
     pub fn answer_coordinator_approval(
         &self,
         key: &str,
