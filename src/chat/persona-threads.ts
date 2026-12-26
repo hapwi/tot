@@ -2413,7 +2413,9 @@ export class PersonaThreads {
               );
           if (!visuals.ready) continue;
           // Earlier commentary is progress, not part of the completed outcome.
-          const finalReply = completedReply(replies);
+          // An image-only reply can already have a progress receipt even without a final text phase.
+          const finalReply = completedReply(replies) ??
+            replies.findLast((item) => !item.text.trim() && item.attachments.length > 0);
           const notice = projectBot && !awaitingWorker && run.status === "completed"
             ? reviewNotice(this.main.store, this.main.requireSession().environmentId, projection, run.id) : "";
           const reply = (researchStatus === "incomplete" ? "Research coverage could not be verified.\n\n" : "") +

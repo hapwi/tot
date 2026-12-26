@@ -8,6 +8,7 @@ import { Store } from "../src/store.ts";
 import { StateProjector } from "../src/state-feed.ts";
 import { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { renewalLeadMs } from "../src/chat/t3-client.ts";
 import type { ChatCommand, ChatProjection } from "../src/chat/contracts.ts";
 import {
   nativeMessage,
@@ -210,9 +211,10 @@ for (const savedBeforeDisconnect of [false, true]) {
       environmentId: "owned",
       endpoint,
       accessToken: "fixture",
-      expiresAt: Date.now() + 60_000,
+      expiresAt: Date.now() + renewalLeadMs + 60_000,
       scopes: [
         "orchestration:read",
+        "diagnostics:read",
         "orchestration:operate",
         "settings:write",
         "providers:manage",

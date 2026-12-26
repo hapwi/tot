@@ -293,7 +293,9 @@ test("Live pages finds an interface-bound HTTP preview for its bot and worker, n
   const ip = "127.0.0.2";
   const port = await launch(ip);
   const loopbackPort = await launch("127.0.0.1");
-  const nextPort = await launch("0.0.0.0", "next-server (v16)");
+  // Keep the closing parenthesis within Linux's 15-byte comm limit. Bookworm's
+  // lsof skips processes whose truncated names have unmatched parentheses.
+  const nextPort = await launch("0.0.0.0", "next-server (1)");
   const unknownPort = await launch("0.0.0.0");
   t.after(() => rm(root, { recursive: true, force: true }));
   const host = "fixture.example.ts.net";

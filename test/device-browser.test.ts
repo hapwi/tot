@@ -1031,15 +1031,17 @@ test("browser command transport handles split UTF-8 messages and rejects malform
 
 test("an existing backend grant without browser permission is renewed", (t) => {
   const { store } = fixture(t);
-  store.set("chat-t3-runtime", {
+  const runtime = {
     endpoint: "http://127.0.0.1:4319",
     environmentId: "owned",
-  } as never);
+  };
+  store.set("chat-t3-runtime", runtime as never);
   const auth = {
-    environmentId: "owned",
+    ...runtime,
     expiresAt: Date.now() + 60000,
     scopes: [
       "orchestration:read",
+      "diagnostics:read",
       "orchestration:operate",
       "settings:write",
       "providers:manage",

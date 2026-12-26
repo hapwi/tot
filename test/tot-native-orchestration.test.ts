@@ -1960,7 +1960,7 @@ async function verifyVoiceProjectResult(
   const workId = "voice-calendar-fixture";
   const request = "Ask Main to verify Atlas's build and report back.";
   await voice.submit(request, workId);
-  const send = () => actAs.command({ action: "send", id: bot.id, message: request }, workId);
+  const send = () => actAs.command({ action: "send", id: bot.id, message: request, clientRequestId: workId }, workId);
   const sent = await send() as { messageId: string; threadId: string; delivered: boolean };
   assert.equal(sent.threadId, threadId);
   assert.equal(sent.delivered, true);
@@ -4101,7 +4101,7 @@ test("an earlier completed run's coordination question does not block an authori
   assert.deepEqual(sends, [input.message]);
 });
 
-test("a project bot discovers and calls shared connections granted to its exact session", async (t) => {
+test("a project bot cannot execute shared connections even with an exact session grant", async (t) => {
   const f = signedWorkerFixture(t);
   const bot = f.projections.get(f.botId)!;
   (bot.providerThreads[0] as { driver?: string }).driver = "cursor";
@@ -4123,8 +4123,8 @@ test("a project bot discovers and calls shared connections granted to its exact 
   } as unknown as AppConnections;
   const list = async () => (await f.invoke(undefined, {}, { threadId: f.botId, runtimeProviderSessionId: "bot-session" }))
     .result.tools.map((tool: { name: string }) => tool.name);
-  assert.ok((await list()).includes("app_fixture_lookup"));
-  assert.equal((await f.call("app_fixture_lookup", {})).result.content[0].text, "project service result");
+  assert.ok(!(await list()).includes("app_fixture_lookup"));
+  assert.match((await f.call("app_fixture_lookup", {})).result.content[0].text, /owning worker thread/);
   allowed = false;
   assert.ok(!(await list()).includes("app_fixture_lookup"));
   assert.equal((await f.call("app_fixture_lookup", {})).result.isError, true);
@@ -4132,7 +4132,7 @@ test("a project bot discovers and calls shared connections granted to its exact 
   f.store.set("stopped-run:bot-run", { requestedAt: "now" });
   assert.equal((await f.call("app_fixture_lookup", {})).result.isError, true);
   f.store.set("stopped-run:bot-run", null);
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
   // Execution tools stay with the project's workers.
   assert.match((await f.call("device_open", {})).result.content[0].text, /owning worker thread/);
 });
@@ -6874,6 +6874,7 @@ test("a coordinator reply resumes only its verified cross-project handoff", asyn
     f.parent.runs[0]!.userMessageId = work.id;
     f.parent.messages.push(nativeMessage(work.id, { role: "user", createdBy: "agent", runId: "run" }));
   });
+  f.chat.saveSession({ ...f.session, state: "idle", activeInputId: null, activeRunId: null });
   assert.equal(f.chat.personaTot.deliverNext(), true);
   await new Promise<void>((resolve) => setImmediate(resolve));
   const reply = "Retry the verified handoff and report the actual receipt.";
@@ -8686,11 +8687,15 @@ test("signed conversation and worker browser calls wait for the same exact nativ
       } as never;
       const claims = { threadId, ...(role === "worker" && { kind: "project-apps" }) };
       const listed = (await f.invoke(undefined, {}, claims)).result.tools;
-      assert.ok(listed.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+      assert.equal(listed.some((tool: { name: string }) => tool.name === "tot_browser_open"), role !== "project bot");
       assert.equal(listed.some((tool: { name: string }) => tool.name === "device_list"), role !== "project bot");
       if (role === "project bot") {
         const simulator = (await f.invoke("device_list", {}, claims)).result;
         assert.match(simulator.content[0].text, /owning worker thread/);
+        const browser = (await f.invoke("tot_browser_open", { url: "https://fixture.test/" }, claims)).result;
+        assert.match(browser.content[0].text, /owning worker thread/);
+        assert.deepEqual(routes, []);
+        return;
       }
       const lateLink = setTimeout(() => {
         f.store.set("work-client:input", { browserClientId: "exact-desktop", nativePreview: true });
@@ -8946,6 +8951,7 @@ test("resolved native async answers preserve the live tool source and original b
     revision: 1,
   });
   f.parent.runs[0] = { ...f.parent.runs[0]!, status: "completed" };
+  f.chat.receiveRun(f.parent.runs[0]!);
   f.parent.runs.push(
     nativeRun("answer-run", "thread", "running", {
       ordinal: 2,

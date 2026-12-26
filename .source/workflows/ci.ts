@@ -59,7 +59,7 @@ export default defineWorkflow('ci', {
   .job('build', {
     image,
     user: 'nonroot',
-    egress: registry,
+    egress: ['deb.debian.org', 'github.com', 'release-assets.githubusercontent.com', 'codeload.github.com', ...registry],
     timeoutMinutes: 20,
     steps: [
       setupVp,

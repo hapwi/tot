@@ -137,13 +137,18 @@ test("helpers share the requesting device's signed-in browser while each thread 
       projectId: projection.thread.projectId,
       lineage: { parentThreadId: thread, relationshipToParent: "subagent", rootThreadId: thread },
     }),
-    runs: [nativeRun("child-run", "project-child", "running")],
+    runs: [nativeRun("child-run", "project-child", "running", { delegatedTaskId: "child-task" })],
   });
-  projection.subagents.push({
+  const delegation = {
+    id: "child-task",
+    threadId: thread,
     childThreadId: "project-child",
     origin: "app_owned",
     runId: "run-2",
-  } as ChatProjection["subagents"][number]);
+  } as ChatProjection["subagents"][number];
+  projection.subagents.push({ ...delegation, threadId: "other-parent" });
+  await assert.rejects(status(projectChild, "child-run"), /no unambiguous accepted browser computer/);
+  projection.subagents.push(delegation);
   await status(projectChild, "child-run");
   assert.deepEqual(calls.at(-1), { client: "linux-browser", thread: "project-child" });
   // A private child acting for the original Mac request reaches the same Mac browser profile
