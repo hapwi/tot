@@ -1,5 +1,16 @@
 namespace tot
 
+test "project bot IDs stay compatible with stored conversations" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        assert bot_id(tx, "env", "p")? == "project-bot-f1a31c8eecfd330d90c4f56c"
+        assert bot_id(tx, "env\"北", "café\\app\n📁")? == "project-bot-e5c7f8b141266a9b57bb9561"
+    }
+}
+
 test "project catalog refreshes an old Codex chat and registers folders from the same conversation" {
     provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-catalog", |dir: str| -> () { wh_case(dir,"project_catalog")? })?

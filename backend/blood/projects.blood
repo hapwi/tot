@@ -2,7 +2,7 @@ namespace tot
 
 fn bot_id(tx: Tx, env: str, project: str) -> str needs { SQLite } fails { DbError } {
     let hash = digest(first(tx, "SELECT json_array(?,?)", [env.clone(), project.clone()], "")?)
-    scalar(tx, "SELECT 'project-bot-' || substr(?,1,24)", hash, "")?
+    "project-bot-${hash[0..24]}"
 }
 
 fn connected_environment(tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
