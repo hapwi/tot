@@ -158,7 +158,8 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
     if c.subscription=="" || c.awaiting { return }
     let thread = scalar(host,"SELECT ?->>'threadId'",c.binding,"")?
     let tail = std.text.parse_i64(scalar(tx,"SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?",thread,"")?) ?? 0i64
-    let revision = digest(conversation_children(tx,thread)?)
+    let children = conversation_children(tx,thread)?
+    let revision = digest(children)
     if c.revision=="" && c.after>=0 {
         // Swift holds all replay until synchronized. Bound its pending batch
         // too, even when an old cursor still exists in the log.
@@ -176,7 +177,7 @@ fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQL
             return
         }
     }
-    let snapshot = conversation_snapshot(tx,thread)?
+    let snapshot = conversation_snapshot(tx,thread,.Some(move children))?
     if snapshot=="" {
         conversation_text(mut c,socket_rejected(c.subscription))
         c.subscription=""

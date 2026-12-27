@@ -2,8 +2,8 @@ namespace tot
 
 // Build only the fields used by the phone projection. Provider requests,
 // reasoning, command output and background control prompts stay on the host.
-fn conversation_snapshot(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
-    conversation_page(tx,thread,"")?
+fn conversation_snapshot(tx: Tx, thread: str, move children: Option<str> = .None) -> str needs { SQLite } fails { DbError } {
+    conversation_page(tx,thread,"",move children)?
 }
 
 fn conversation_children(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
@@ -24,7 +24,7 @@ fn conversation_children(tx: Tx, thread: str) -> str needs { SQLite } fails { Db
 }
 
 // Keyset pagination keeps the boundary stable when a new message arrives.
-fn conversation_page(tx: Tx, thread: str, cursor: str) -> str needs { SQLite } fails { DbError } {
+fn conversation_page(tx: Tx, thread: str, cursor: str, move children: Option<str> = .None) -> str needs { SQLite } fails { DbError } {
     let rows = statement(tx,r#"WITH boundary AS (
         SELECT created_at stamp,0 kind,rowid pos FROM orchestration_v2_projection_messages
           WHERE thread_id=?1 AND message_id=substr(?2,3) AND substr(?2,1,2)='m:'
@@ -110,6 +110,7 @@ fn conversation_page(tx: Tx, thread: str, cursor: str) -> str needs { SQLite } f
         first(tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND run_id=? AND type IN ('compaction','run_interrupt_request') AND status='running'",[thread.clone(),active.clone()],"")?=="" {
         active_turn_binding(tx,thread,active)?
     } else { "" }
+    let subagents = children ?? conversation_children(tx,thread)?
     let data = first(tx,r#"WITH runs AS (SELECT * FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND
         (run_id IN (SELECT value->>'runId' FROM json_each(?2)) OR run_id IN (
           SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND message_id=?6) OR status IN ('running','queued','waiting','preparing','starting')))
@@ -130,7 +131,7 @@ fn conversation_page(tx: Tx, thread: str, cursor: str) -> str needs { SQLite } f
           'providerTurns',json((SELECT json_group_array(json_object('id',provider_turn_id,'runAttemptId',run_attempt_id,'nodeId',node_id,'status',status))
               FROM orchestration_v2_projection_provider_turns WHERE thread_id=?1 AND provider_turn_id=?5->>'providerTurnId')),
           'subagents',json(?4)),
-        'turnItemsOmitLocalVisible',json('true'))"#,[thread.clone(),"[$raw]",page,conversation_children(tx,thread)?,if steering=="" { "{}" } else { steering },deferred.clone()],"")?
+        'turnItemsOmitLocalVisible',json('true'))"#,[thread.clone(),"[$raw]",page,subagents,if steering=="" { "{}" } else { steering },deferred.clone()],"")?
     if deferred!="" { data=scalar(tx,"SELECT json_set(?,'$.loadNewestPage',json('true'))",data,"")? }
     if data.len()>1000000 { "" } else { data }
 }
