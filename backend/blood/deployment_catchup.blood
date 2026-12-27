@@ -165,6 +165,7 @@ priv fn scan_deployments(host: Tx, tx: Tx, p: LocalProject, repo: str, owner: st
 
 fn deployment_tick(host: Tx, tx: Tx, scan: bool, now: i64)
     needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if !scan && first(host,"SELECT 1 FROM deployment_notices LIMIT 1",[],"")?=="" { return }
     let owner = deploy_owner(host,tx)?
     if owner=="" { return }
     if scan {
