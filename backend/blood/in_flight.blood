@@ -39,7 +39,7 @@ fn flight_items(host: Tx, tx: Tx, env: str, routes: str, controls: bool) -> str
         FROM settings s JOIN json_each(s.value,'$.items') i
         LEFT JOIN settings t ON t.key='task-title:ordered:'||(i.value->>'id')
         WHERE s.key='ordered-work' AND coalesce(i.value->>'workId','')='' AND i.value->>'gate' IN ('check','deferred'))
-        SELECT item,coalesce(title,'') FROM tasks ORDER BY CASE item->>'state'
+        SELECT item,coalesce(title,''),item->>'id' FROM tasks ORDER BY CASE item->>'state'
             WHEN 'working' THEN 0 WHEN 'checking' THEN 1 WHEN 'needs-input' THEN 2 WHEN 'budget-wait' THEN 3
             WHEN 'queued' THEN 4 WHEN 'blocked' THEN 5 WHEN 'failed' THEN 6 WHEN 'partial' THEN 7
             WHEN 'ready-to-test' THEN 8 ELSE 9 END,item->>'updatedAt' DESC"#,[tasks])?
@@ -47,7 +47,7 @@ fn flight_items(host: Tx, tx: Tx, env: str, routes: str, controls: bool) -> str
     let items: Vec<std.json.Value> = Vec.new()
     while next_row(rows)? {
         let task = column(rows,0)?
-        let id = scalar(host,"SELECT ?->>'id'",task,"")?
+        let id = column(rows,2)?
         if task_dismissed(host,id)? || task_accepted(host,id)? { continue }
         let title = column(rows,1)?
         if title != "" { task = first(host,"SELECT json_set(?,'$.title',?)",[task,flight_plain(title)?],"")? }
