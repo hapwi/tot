@@ -100,10 +100,9 @@ fn channel_catalog(host: Tx, tx: Tx, now: i64, flight: bool, startup: bool) -> h
             AND (m.work_id IS NULL OR m.id!=m.work_id||':result' OR NOT EXISTS(
                 SELECT 1 FROM messages item JOIN settings src ON src.key='message-source:'||item.id
                 WHERE item.work_id=m.work_id AND item.text=m.text AND src.value->>'itemId' IS NOT NULL))
-          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1))"#,
-        ["$now",env.clone(),inventory],"")?
-    page = first(host,"SELECT json_set(?,'$.orderedPersonaDelivery',json('true'),'$.personas',json(?),'$.groups',json(?))",
-        [page,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?)],"")?
+          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1),
+        '$.orderedPersonaDelivery',json('true'),'$.personas',json(?4),'$.groups',json(?5))"#,
+        ["$now",env.clone(),inventory,std.json.encode(persona_entries(host,tx,env)?),std.json.encode(group_list(host,tx)?)],"")?
     if startup && env!="" {
         page = first(host,"SELECT json_set(?,'$$.pullEvents',json(?))",[page,saved_pull_events(host,tx,env)?],"")?
     }
