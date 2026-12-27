@@ -52,16 +52,23 @@ fn main_reference(host: Tx, tx: Tx, session: std.json.Value, target: str) -> str
           if units(text)>1600 { "true" } else { "false" },attr(record,"run"),reply_excerpt(attr(record,"request"),1200)],"")?
 }
 
-fn project_reference(tx: Tx, thread: str, bot: str, target: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+fn project_reference(host: Tx, tx: Tx, thread: str, bot: str, target: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
     if target == "" || thread == "" { return "" }
+    // An image-only relay quotes the last image it actually showed, never
+    // unrelated progress or a draft from a failed run.
+    let photo = if target.starts_with("act-as-reply:") {
+        scalar(host,"SELECT value->>'$[#-1].id' FROM settings WHERE key=?","native-photo-previews:$target","")?
+    } else { "" }
     let raw = first(tx,r#"SELECT json_object('run',m.run_id,'message',m.message_id,'text',m.payload_json->>'text')
         FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_messages m
           ON m.thread_id=i.thread_id AND m.run_id=i.run_id AND m.message_id=i.payload_json->>'messageId'
         JOIN tot_project_chat b ON b.run_id=m.run_id AND b.thread_id=m.thread_id AND b.bot_id=?2
         WHERE i.thread_id=?1 AND i.type='assistant_message' AND i.status='completed'
           AND m.role='assistant' AND m.streaming=0 AND length(m.payload_json->>'text')>0
-          AND (i.turn_item_id=?3 OR m.message_id=?3 OR ('act-as-reply:'||m.run_id=?3 AND i.payload_json->>'phase'='final_answer'))
-        ORDER BY i.ordinal DESC LIMIT 1"#,[thread.clone(),bot.clone(),target.clone()],"")?
+          AND (i.turn_item_id=?3 OR m.message_id=?3 OR ('act-as-reply:'||m.run_id=?3 AND
+            CASE WHEN ?4='' THEN i.payload_json->>'phase'='final_answer'
+              ELSE m.message_id=(SELECT message_id FROM tot_photos WHERE id=?4 AND thread_id=?1 AND owner='published') END))
+        ORDER BY i.ordinal DESC LIMIT 1"#,[thread.clone(),bot.clone(),target.clone(),photo],"")?
     if raw == "" { return "" }
     let row = std.json.decode<std.json.Value>(raw)?
     let text = attr(row,"text")

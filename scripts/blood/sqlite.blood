@@ -15,6 +15,7 @@ fn sqlite_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
     let cache = "backend/blood/.blood/sqlite"
     let output = "$cwd/.blood/sqlite"
     std.sys.Fs.make_dir_all(output)?
+    let missing: Vec<str> = []
     for name in ["sqlite3.c","sqlite3.h"] {
         let path = "$cache/$name"
         let expected = attr(lock,name)
@@ -28,11 +29,23 @@ fn sqlite_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
             }
         }
         require(fetch,"Missing or changed SQLite input $name. Run scripts/tot deps.")?
-        let tmp = invoke("mktemp",["$cache/.download.XXXXXXXX"],".",true)?.trim()
-        defer { let _ = try std.sys.Fs.remove(tmp) }
-        let url = "https://raw.githubusercontent.com/rusqlite/rusqlite/$rev/libsqlite3-sys/sqlite3/$name"
-        run("curl",["-q","-fsS","--proto","=https","--retry","2","--max-time","90","-o",tmp.clone(),url],".")?
-        require(sha(std.sys.Fs.read(tmp)?.view_of())==expected,"SQLite checksum mismatch for $name.")?
-        std.sys.Fs.rename(tmp,path)?
+        missing.push(name.clone())
+    }
+    if missing.len()==0 { return }
+
+    // Source CI allows GitHub source archives. Fetch the locked revision once
+    // and verify each requested file before moving it into the cache.
+    let tmp = invoke("mktemp",["-d","$cache/.download.XXXXXXXX"],".",true)?.trim()
+    defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+    let url = "https://codeload.github.com/rusqlite/rusqlite/tar.gz/$rev"
+    run("curl",["-q","-fsS","--proto","=https","--retry","2","--max-time","90","-o","source.tar.gz",url],tmp)?
+    let args: Vec<str> = ["-xzf","source.tar.gz","--strip-components=3"]
+    for name in missing { args.push("rusqlite-$rev/libsqlite3-sys/sqlite3/$name") }
+    run("tar",args.view_of(),tmp)?
+    for name in missing {
+        let path = "$tmp/$name"
+        regular(path)?
+        require(sha(std.sys.Fs.read(path)?.view_of())==attr(lock,name),"SQLite checksum mismatch for $name.")?
+        std.sys.Fs.rename(path,"$cache/$name")?
     }
 }

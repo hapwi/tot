@@ -173,7 +173,7 @@ fn accept_project_message(host: Tx, tx: Tx, send: ProjectSend, enabled: bool) ->
     }
     let attachments = pending_photos(tx,send.ids,send.session,send.device)?
     if attachments == "" { return denied(409,"Choose available uploads from this session.") }
-    let reference = project_reference(tx,target,bot,send.reply)?
+    let reference = project_reference(host,tx,target,bot,send.reply)?
     if send.reply != "" && reference == "" {
         return denied(409,"Choose a completed response in this project conversation.")
     }

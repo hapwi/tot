@@ -186,7 +186,7 @@ fn relay_answers(host: Tx, tx: Tx, write: bool) -> bool needs { SQLite } fails {
             if has_text(told,item.run) { continue }
             changed = true
             if !write { return true }
-            tell_answer(host,saved,item)?
+            tell_answer(host,tx,saved,item)?
             told.push(item.run.clone())
         }
         if waiting {
@@ -202,14 +202,37 @@ fn relay_answers(host: Tx, tx: Tx, write: bool) -> bool needs { SQLite } fails {
     changed
 }
 
-priv fn tell_answer(host: Tx, saved: std.json.Value, item: Answer) needs { SQLite } fails { DbError, std.json.Bad } {
+priv fn tell_answer(host: Tx, tx: Tx, saved: std.json.Value, item: Answer) needs { SQLite } fails { DbError, std.json.Bad } {
     let name = attr(saved,"name")
     let bot = attr(saved,"bot")
-    let text = if item.status != "completed" { "$name could not finish (${item.status})." } else if item.text.trim() == "" { "$name finished without a reply." } else { item.text.trim() }
+    let text = item.text.trim()
+    let photos = ""
+    if item.status != "completed" {
+        text = "$name could not finish (${item.status})."
+    } else if text == "" {
+        // tot_attach_file posts commentary. Only its published images can stand
+        // in for a final answer. Keep each caption once, in posting order.
+        let images = statement(tx,r#"WITH images AS (
+            SELECT i.ordinal,i.payload_json->>'text' caption,p.id,p.meta,p.position,
+                row_number() OVER (PARTITION BY i.turn_item_id ORDER BY p.position) seq
+            FROM orchestration_v2_projection_turn_items i JOIN tot_photos p
+              ON p.thread_id=i.thread_id AND p.message_id=i.payload_json->>'messageId'
+            WHERE i.thread_id=? AND i.run_id=? AND i.type='assistant_message' AND i.status='completed'
+              AND p.owner='published' AND p.meta->>'type'='image')
+            SELECT group_concat(caption,char(10) ORDER BY ordinal) FILTER (WHERE seq=1),
+                json_group_array(json_set(meta,'$.url','/api/photo?id='||id) ORDER BY ordinal,position)
+            FROM images HAVING count(*)>0"#,[attr(saved,"thread"),item.run.clone()])?
+        defer { let _ = SQLite.finish(images) }
+        if next_row(images)? {
+            text = column(images,0)?
+            photos = column(images,1)?
+        } else { text = "$name finished without a reply." }
+    }
     let id = "act-as-reply:${item.run}"
     // Several messages can share one run. Its answer appears once.
     if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at) VALUES(?1,'__workspace__','assistant',?2,NULL,?3)
         ON CONFLICT(id) DO NOTHING RETURNING id"#,[id.clone(),"[[act-as:$bot]]\n\n$text",worker_now(host)?],"")? == "" { return }
+    if photos != "" { save_setting(host,"native-photo-previews:$id",photos)? }
     save_setting(host,"act-as-relay:$id",first(host,"SELECT json_object('id',?,'threadId',?)",[bot,attr(saved,"thread")],"")?)?
     add_note(host,name,if item.status == "completed" { "answered" } else { "failed" },text)?
 }

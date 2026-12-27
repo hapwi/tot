@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- When a project bot or persona replies with just images, Tot shows them in chat instead of saying the bot finished without a reply. You can reply directly to those images.
 - Worker threads show which project bot sent each prompt, including earlier assignments and follow-ups.
 - Project chats show prompts on the right, sender labels in the center and replies on the left. Internal review instructions and raw worker output stay out of the conversation.
 - Chat shows which project bot Tot messaged and who replied. Expand either row to read the exchange. Pull request cards now follow Source projects even when they also have a GitHub mirror.
