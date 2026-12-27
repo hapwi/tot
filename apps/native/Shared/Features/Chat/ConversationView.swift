@@ -30,13 +30,11 @@ struct ConversationView: View {
     @State private var visibleHistoryAnchor: String?
     @State private var dockViewport = ComposerDockViewport()
     @Binding var questionTarget: String?
-    private let callDock: AnyView?
     private let composerCovered: Bool
     private let openActivity: () -> Void
-    init(questionTarget: Binding<String?> = .constant(nil), callDock: AnyView? = nil,
+    init(questionTarget: Binding<String?> = .constant(nil),
          composerCovered: Bool = false, openActivity: @escaping () -> Void) {
         _questionTarget = questionTarget
-        self.callDock = callDock
         self.composerCovered = composerCovered
         self.openActivity = openActivity
     }
@@ -47,9 +45,6 @@ struct ConversationView: View {
 
     var body: some View {
         transcript
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                callDock?.transformAnchorPreference(key: TranscriptBoundsKey.self, value: .bounds) { $0.voice = $1 }
-            }
             .safeAreaBar(edge: .bottom, spacing: 0) { composerDock }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let returnedSince, readingKey == restoredReadingKey {
@@ -77,9 +72,8 @@ struct ConversationView: View {
                         let cards = bounds.cards.map { surface[$0] }
                         let cardTop = cards.flatMap { $0.height > 1 ? $0.minY : nil }
                         let composerTop = bounds.composer.map { surface[$0].minY } ?? surface[dock].minY
-                        let voiceTop = bounds.voice.map { surface[$0] }.flatMap { $0.height > 1 ? $0.minY : nil }
-                        let readableBottom = min(cardTop ?? .infinity, voiceTop ?? .infinity, composerTop)
-                        let dockTop = min(cardTop ?? .infinity, voiceTop ?? .infinity, surface[dock].minY)
+                        let readableBottom = min(cardTop ?? .infinity, composerTop)
+                        let dockTop = min(cardTop ?? .infinity, surface[dock].minY)
                         let latestBottom = bounds.latest.map { surface[$0].maxY }
                         let latestIsReadable = latestBottom.map { $0 <= readableBottom + 2 }
                         TranscriptJumpButton(tail: tail, latestIsReadable: latestIsReadable) {
@@ -799,7 +793,6 @@ struct TranscriptBoundsKey: PreferenceKey {
         var composer: Anchor<CGRect>?
         var activityInsets: EdgeInsets?
         var cards: Anchor<CGRect>?
-        var voice: Anchor<CGRect>?
     }
 
     static var defaultValue: Bounds { Bounds() }
@@ -811,7 +804,6 @@ struct TranscriptBoundsKey: PreferenceKey {
         value.composer = next.composer ?? value.composer
         value.activityInsets = next.activityInsets ?? value.activityInsets
         value.cards = next.cards ?? value.cards
-        value.voice = next.voice ?? value.voice
     }
 }
 

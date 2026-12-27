@@ -50,7 +50,7 @@ Rune snapshots include H.264/AAC support for ordinary MP4 and Media Source Exten
 playback state for up to four visible top-level video elements. They do not read media URLs,
 streams or frames. Compare `currentTime` across observations to check playback. A single
 pause or empty video list does not identify a site or codec failure. The
-[Linux AppImage media check](desktop-install.md#package-assets-locally) tests the reference
+[Linux AppImage media check](desktop-install.md#linux-display-and-media) tests the reference
 system components separately.
 
 Queued Rune page input is revoked on takeover, tab reassignment or connection loss before

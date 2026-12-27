@@ -1,0 +1,178 @@
+namespace tools
+
+enum DesktopMode {
+    Local,
+    Check,
+    Host { mac: str },
+    Connect { port: str, instance: str }
+}
+
+priv fn ssh_alias(name: str) -> bool {
+    if name=="" { return false }
+    for i in 0..name.len() {
+        let b=std.bytes.of_str(name)[i]
+        if (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) { continue }
+        if i==0 || (b!=45 && b!=46 && b!=95) { return false }
+    }
+    true
+}
+
+fn dev_uuid(id: str) -> bool {
+    if id.len()!=36 { return false }
+    for i in 0..36 {
+        let b=std.bytes.of_str(id)[i]
+        if i==8 || i==13 || i==18 || i==23 {
+            if b!=45 { return false }
+        } else if !((b>=48 && b<=57) || (b>=97 && b<=102)) { return false }
+    }
+    true
+}
+
+fn desktop_options(args: [str]) -> DesktopMode fails { Failure } {
+    if args.len()==0 { return .Local }
+    if args.len()==1 && args[0]=="--check" { return .Check }
+    if args[0]=="--host-only" {
+        if args.len()==1 { return .Host { mac:"" } }
+        if args.len()==3 && args[1]=="--mac" && ssh_alias(args[2]) { return .Host { mac:args[2].clone() } }
+    }
+    if args.len()==3 && args[0]=="--connect" {
+        let port=std.text.parse_u64(args[1]) ?? 0u64
+        let id=args[2].lower()
+        if port>=1024 && port<=65535 && args[1]=="$port" && dev_uuid(id) {
+            return .Connect { port:"$port", instance:id }
+        }
+    }
+    fail Failure { message:"Usage: scripts/tot desktop-dev [--check | --host-only [--mac SSH_ALIAS] | --connect PORT INSTANCE_ID]" }
+}
+
+fn desktop_port() -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let host=std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer { let _ = try std.sys.Net.close(move host) }
+    "${std.sys.Net.local_port(host)?}"
+}
+
+// Fingerprint just the inputs for this build. A local edit is a valid dev
+// revision, but it must not masquerade as a clean commit on a second machine.
+fn dev_revision(viewers: bool) -> str needs { std.sys.Host } fails { Failure,std.sys.IoError } {
+    let head=invoke("git",["rev-parse","--verify","HEAD"],".",true)?.trim()
+    require(head.len()==40,"No development revision found.")?
+    let args: Vec<str> = ["status","--porcelain=v1","--no-renames","-z","--untracked-files=all","--",
+        "native-viewers","src/shared","public/assets","scripts/client-build-source.ts","vite.config.ts","package.json","bun.lock","LICENSE"]
+    if !viewers {
+        for dir in ["backend/blood","apps/rune","apps/cef","vendor","network/tailnet","scripts/blood","scripts/tot"] { args.push(dir.clone()) }
+    }
+    let changed=invoke("git",args.view_of(),".",true)?
+    if changed=="" { return head.clone() }
+    let bytes=std.bytes.Bytes.new()
+    bytes.push_str(head)
+    for row in changed.split("\0") {
+        if row.len()<4 { continue }
+        let path=row[3..row.len()].clone()
+        bytes.push_str("\0$path\0")
+        if row[0..1]=="D" || row[1..2]=="D" { bytes.push_str("deleted"); continue }
+        let meta=std.sys.Fs.lstat(path)?
+        if meta.kind==.File { bytes.push_str(sha(std.sys.Fs.read(path)?.view_of())) }
+        else if meta.kind!=.Dir { bytes.push_str(std.sys.Fs.read_link(path)?) }
+    }
+    sha(bytes.view_of())[0..40].clone()
+}
+
+fn dev_profile(base: str, checkout: str) -> str {
+    let id=sha(std.bytes.of_str(checkout))
+    "$base/tot-development/${id[0..16]}"
+}
+
+priv fn private_dir(path: str) needs { std.sys.Fs } fails { Failure,std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path,448u32)? }
+    let info=std.sys.Fs.lstat(path)?
+    require(info.kind==.Dir && (info.mode & 63u16)==0,"Expected a private dev directory: $path")?
+}
+
+struct DevLaunch {
+    root: str, port: str, app: str, target: str, mode: DesktopMode,
+    source: Map<str,str>, client: Map<str,str>
+}
+
+struct DevBuild { revision: str, env: Map<str,str> }
+
+// A second build never overwrites the running executable or the release dist.
+// The viewer cache has its own key so a host edit does not rebuild the web assets.
+priv fn build_dev_host(dev: DevLaunch, revision: str, mut env: Map<str,str>, signals: std.sys.SignalWatcher)
+    needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let root=dev.root
+    let key=dev_revision(true)?
+    let resources="$root/resources"
+    // A failed parallel Rune build might have left a completed viewer build.
+    // Only promote assets selected by this attempt, even after a revert.
+    if std.sys.Fs.exists("$root/next/version")? { std.sys.Fs.remove("$root/next/version")? }
+    let ready=std.sys.Fs.read_text("$resources/version") ?? ""
+    if ready!=key || !std.sys.Fs.exists("$resources/dist/office.html")? || !std.sys.Fs.exists("$resources/dist/pdf-preview.html")? {
+        let viewer=dev.client.clone()
+        viewer.insert("TOT_BUILD_DIR","$root/next/dist")
+        let build=dev_process("bun",["--bun","node_modules/vite-plus/bin/vp","build"],".",viewer,false)?
+        defer std.sys.IoChild.abort(move build)
+        let _=prepare_dev("$root/next",dev.port,revision,dev.source,mut env)?
+        wait_build(mut build,"Document viewer",signals)?
+        require(dev_revision(true)?==key,"Viewer inputs changed during the build.")?
+        let manifest=std.json.decode<std.json.Value>(std.sys.Fs.read_text("$root/next/dist/tot-client-build.json")?)?
+        let files=manifest.get("files") ?? .Null
+        require((manifest.get("hosted") ?? .Null).as_bool()==.Some(false) && attr(files,"office.html")!="" && attr(files,"pdf-preview.html")!="",
+            "Missing PDF or Office viewer.")?
+        std.sys.write_text("$root/next/version",key)?
+    } else {
+        let _=prepare_dev("$root/next",dev.port,revision,dev.source,mut env)?
+    }
+    env.insert("TOT_RESOURCES",resources)
+    env.insert("TOT_APP_SERVICE_LEASE","1")
+    if dev.mode is .Local { env.insert("TOT_DEV_RELOAD","1") }
+}
+
+fn dev_build(dev: DevLaunch, revision: str, signals: std.sys.SignalWatcher) -> DevBuild
+    needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let host_env=desktop_host_env(dev.client,dev.source)
+    if dev.mode is .Host { .. } {
+        build_dev_host(dev,revision,mut host_env,signals)?
+    } else {
+        let cargo=dev_process("cargo",["build","--locked","--manifest-path","apps/rune/Cargo.toml",
+            "--target-dir",dev.target.clone(),"--bin","tot-rune","--features=blood-orb"],".",dev.client,false)?
+        defer std.sys.IoChild.abort(move cargo)
+        if !(dev.mode is .Connect { .. }) { build_dev_host(dev,revision,mut host_env,signals)? }
+        wait_build(mut cargo,"Rune",signals)?
+    }
+    require(dev_revision(false)?==revision,"Development inputs changed during the build.")?
+    DevBuild { revision:revision.clone(), env:move host_env }
+}
+
+fn desktop_dev(args: [str], watch: bool) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let mode=desktop_options(args)?
+    require(!watch || mode is .Local,"Use desktop-dev for a one-shot, host-only or connected session.")?
+    let source=inherited_vars()
+    let fresh=mode is .Check
+    let base=source.get("XDG_DATA_HOME") ?? "${source.get("HOME")?}/.local/share"
+    require(base.starts_with("/"),"Development profiles require an absolute data path.")?
+    let root=if fresh { scratch()? } else { dev_profile(base,std.sys.Fs.resolve(".")?) }
+    defer { if fresh { let _ = try std.sys.Fs.remove_tree(root) } }
+    std.sys.Fs.make_dir_all(std.path.parent(root)?)?
+    private_dir(root)?
+    let lock=std.sys.Fs.open("$root/session.lock",.ReadWriteCreateNoFollow)?
+    defer { let _ = try std.sys.Fs.close(move lock) }
+    require((try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_ok(),"Tot Dev is already running for this checkout.")?
+    for name in ["host","client","browser","tmp","config","data","cache","state","resources","next"] {
+        private_dir("$root/$name")?
+    }
+    if !std.sys.Fs.exists("$root/resources/vendor")? {
+        std.sys.Fs.symlink(std.sys.Fs.resolve("vendor")?,"$root/resources/vendor")?
+    }
+    let port=if mode is .Connect { port,.. } { port.clone() } else { desktop_port()? }
+    let target=source.get("TOT_RUNE_TARGET_DIR") ?? (source.get("CARGO_TARGET_DIR") ?? "apps/rune/target")
+    let client=desktop_env(root,port,source)
+    let dev=DevLaunch { root:root.clone(), port:port.clone(), app:"$target/debug/tot-rune", target, mode, source, client }
+    let signals=std.sys.Signals.open([.Int,.Term,.Hup])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    let build=dev_build(dev,dev_revision(false)?,signals)?
+    loop {
+        let next=dev_session(dev,build,watch,signals)?
+        let .Some(updated)=move next else { return }
+        build=move updated
+    }
+}

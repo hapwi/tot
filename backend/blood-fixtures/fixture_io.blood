@@ -1,0 +1,50 @@
+namespace fixture_io
+
+// Discovery uses the plain app server. Conversation turns use Tot's
+// managed Hapstack catalog, without enabling a second, global plugin.
+pub fn check_codex_launch(args: [str], turn: bool) {
+    assert args.len()>=3 && args[0]=="app-server" && args[1]=="--listen" && args[2]=="stdio://"
+    if turn {
+        assert args.len()==5 && args[3]=="-c" && args[4]=="plugins.hapstack@hapstack.enabled=false"
+    } else { assert args.len()==3 }
+}
+
+pub fn delivery_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = try { std.sys.Fs.read_text("deliveries")? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return 0
+        _ => ?
+    }
+    text.lines().len()
+}
+
+// A second peer can finish between counting and recording our delivery.
+pub fn append(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    let result = try std.sys.Fs.write_all(fd, "$line\n")
+    std.sys.Fs.close(move fd)?
+    if result is .Err(err) { fail err }
+}
+
+pub fn read_line(mut buf: std.bytes.Bytes, mut offset: u64) -> str
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        if offset == buf.len() {
+            buf.clear()
+            offset = 0
+            if std.sys.Stdio.read_in(mut buf)? == 0 { break }
+        }
+        let view = buf.view_of()
+        let end = offset
+        while end < view.len && view[end] != 10u8 { end += 1 }
+        line.push_bytes(view[offset..end])
+        offset = end
+        if end < view.len {
+            offset += 1
+            let s = line.to_str() ?? ""
+            if std.text.trim(s) != "" { return std.text.trim(s).clone() }
+            line.clear()
+        }
+    }
+    (line.to_str() ?? "").clone()
+}

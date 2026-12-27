@@ -1,0 +1,101 @@
+namespace tot
+
+test "github offline pull request reader and actions" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-github", |dir: str| -> () { wh_case(dir,"github")? })?
+    }
+}
+
+const GH_HEAD: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+fn gh_command(root: str) -> std.sys.Command needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    std.sys.Fs.make_dir_all("$root/bin")?
+    if !std.sys.Fs.exists("$root/bin/gh")? { wh_process("cp",[".blood/worker_gh","$root/bin/gh"])? }
+    let cmd = wh_start(root)?
+    cmd.env = .Some(["HOME=$root/home","PATH=$root/bin:/usr/bin:/bin","TOT_BLOOD_CODEX=$root/codex","TOT_BLOOD_CLAUDE=$root/claude","TOT_BLOOD_PORT=0"])
+    cmd
+}
+
+fn gh_calls(h: HandoffHost) -> Vec<std.json.Value> needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let out: Vec<std.json.Value> = []
+    for line in std.sys.Fs.read_text("${h.root}/bin/calls.jsonl")?.lines() { out.push(wh_json(line)?) }
+    out
+}
+
+fn gh_get(h: HandoffHost, request: str, status: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let parts = request.split("?")
+    let query = if parts.len() == 1 { "" } else { "&${parts[1]}" }
+    wh_call(h,"workbench/github/${parts[0]}?projectId=${h.project}$query","",status)?
+}
+
+fn gh_checks(item: std.json.Value, expected: str) fails { std.json.Bad, NotFound } {
+    let actual = item.get("checks")?
+    assert actual.len() == 4
+    for key in ["total","passed","failed","pending"] { assert actual.get(key)? == wh_json(expected)?.get(key)? }
+}
+
+fn gh_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    let path = "$root/bin/answers.json"
+    let answers = std.sys.Fs.read_text("github_answers.json")?
+    std.sys.write_text(path,answers)?
+    let closed = gh_get(h,"pull-requests?state=closed&limit=500",200)?
+    let log = gh_calls(h)?
+    let call = log[log.len()-1]
+    let args = strings_of(call.get("args")?)
+    assert attr(call,"cwd") == h.repo && attr(call,"prompt") == "1" && args.contains("limit=100")
+    let states: Vec<str> = []
+    for arg in args { if arg.starts_with("states[]") { states.push(arg.clone()) } }
+    assert text_array(states)? == text_array(["states[]=CLOSED","states[]=MERGED"])?
+    let pulls = closed.get("pullRequests")?
+    assert flag(closed,"hasMore") && pulls.len() == 2
+    assert pulls.at(0)?.get("number")? == wh_json("9")? && attr(pulls.at(0)?,"status") == "merged"
+    assert pulls.at(1)?.get("number")? == wh_json("8")? && attr(pulls.at(1)?,"status") == "closed"
+    gh_checks(pulls.at(0)?,r#"{"total":1,"passed":1,"failed":0,"pending":0}"#)?
+    assert pulls.at(1)?.get("author")? == .Null
+    let found = gh_get(h,"pull-requests?state=open&search=fix%20is%3Aclosed",200)?
+    assert found.get("pullRequests")?.len() == 1 && found.get("pullRequests")?.at(0)?.get("number")? == wh_json("5")?
+    assert attr(found,"repository") == "acme/demo"
+    let search = gh_calls(h)?
+    assert strings_of(search[search.len()-1].get("args")?).contains("q=( fix is:closed ) repo:acme/demo type:pr")
+    let _ = gh_get(h,"pull-requests?search=fix",200)?
+    let open = gh_calls(h)?
+    assert strings_of(open[open.len()-1].get("args")?).contains("q=( fix ) repo:acme/demo state:open type:pr")
+    let detail = gh_get(h,"pull-request?number=7",200)?
+    assert attr(detail,"status") == "draft" && flag(detail,"canWrite")
+    gh_checks(detail,r#"{"total":5,"passed":2,"failed":1,"pending":2}"#)?
+    let timeline = detail.get("timeline")?
+    let events = [("review","2026-10-01T09:30:00Z:bob"),("commit","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ("comment","c1"),("commit",GH_HEAD),("review","r3")]
+    assert timeline.len() == events.len()
+    for i in 0u64..timeline.len() {
+        assert attr(timeline.at(i)?,"kind") == events[i].0 && attr(timeline.at(i)?,"id") == events[i].1
+    }
+    let reviewers = detail.get("reviewers")?
+    let people = [("carol",""),("ada","changes-requested"),("Core team",""),("bob","approved")]
+    assert reviewers.len() == people.len()
+    for i in 0u64..people.len() {
+        let person = reviewers.at(i)?
+        assert person.len() == 2 && attr(person,"login") == people[i].0
+        assert person.get("state")? == (if people[i].1 == "" { std.json.Value.Null } else { json_text(people[i].1) })
+    }
+    assert detail.get("mergeMethods")? == text_array(["squash","rebase"])?
+    let diff = gh_get(h,"pull-request/diff?number=7",200)?
+    assert attr(diff,"patch").starts_with("diff --git") && attr(diff,"patch").contains("“x”")
+    let views = 0u64
+    for entry in gh_calls(h)? {
+        let args = strings_of(entry.get("args")?)
+        if args[0] == "repo" && args[1] == "view" { views += 1 }
+    }
+    assert views == 1
+    gh_actions(h,wh_json(answers)?)?
+    wh_stop(mut child)?
+    let repo = wh_json(answers)?.get("repo view")?.get("json")?
+    let read = with_member(repo,"viewerPermission",json_text("READ"))
+    std.sys.write_text(path,std.json.encode(with_member(wh_json(answers)?,"repo view",wh_json("{\"json\":$read}")?)))?
+    let next = std.sys.spawn_io(gh_command(root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move next)
+    h.origin = read_origin(mut next)?
+    let (answer,_) = gh_act(h,r#"{"action":"close"}"#,403)?
+    assert attr(answer,"error").contains("can’t change")
+}

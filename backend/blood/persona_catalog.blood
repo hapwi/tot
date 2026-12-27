@@ -1,0 +1,73 @@
+namespace tot
+
+// Personas and their conversations for the sidebar. `attention` names the
+// decision a waiting conversation needs.
+fn persona_entries(host: Tx, tx: Tx, env: str) -> std.json.Value
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
+    let out: Vec<std.json.Value> = Vec.new()
+    if env != "" {
+        for p in personas()? {
+            let main = stored_json(host,"act-as-thread:${p.id}")?.as_str() ?? ""
+            let threads: Vec<str> = Vec.new()
+            for thread in persona_threads(host,p.id)? {
+                if marked(host,"group-member-thread:$thread")? { continue }
+                let project = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
+                if !persona_conversation(host,tx,env,project,thread)? { continue }
+                let entry = persona_thread(host,tx,env,thread,thread == main)?
+                if entry != "" { threads.push(entry) }
+            }
+            let routines = scalar(host,r#"SELECT json_group_array(id) FROM (SELECT id FROM tot_routines WHERE value->>'deletedAt' IS NULL
+                AND value->>'actAs'=? ORDER BY rowid)"#,p.id,"[]")?
+            let raw = first(host,r#"WITH t AS (SELECT value FROM json_each('['||?2||']'))
+                SELECT json_set(json_patch(?1,json_object('threadId',nullif(?3,''))),
+                  '$.threadId',nullif(?3,''),'$.routineIds',json(?4),'$.icon',?1->>'icon',
+                  '$.model',json((SELECT value->'selection' FROM settings WHERE key='project-bot-model:'||(?1->>'id'))),
+                  '$.latestReplyId',(SELECT value->>'latestReplyId' FROM t WHERE value->>'threadId'=?3),
+                  '$.latestReplyAt',(SELECT value->>'latestReplyAt' FROM t WHERE value->>'threadId'=?3),
+                  '$.activeRunId',(SELECT value->>'activeRunId' FROM t WHERE value->>'threadId'=?3),
+                  '$.startedAt',(SELECT min(value->>'startedAt') FROM t),
+                  '$.working',json(CASE WHEN EXISTS(SELECT 1 FROM t WHERE value->>'working'=1) THEN 'true' ELSE 'false' END),
+                  '$.queued',json(CASE WHEN EXISTS(SELECT 1 FROM t WHERE value->>'queued'=1) THEN 'true' ELSE 'false' END),
+                  '$.attention',(SELECT min(value->>'attention') FROM t),
+                  '$.threads',json((SELECT json_group_array(json(value)) FROM t)),
+                  '$.threadIds',json((SELECT json_group_array(value->>'threadId') FROM t)),
+                  '$.imageGenerations',json_array(),'$.workers',json_array())"#,
+                [std.json.encode(persona_json(p)?),std.text.join(threads,","),main,routines],"")?
+            out.push(std.json.decode<std.json.Value>(raw)?)
+        }
+    }
+    std.json.decode<std.json.Value>(std.json.encode(out))?
+}
+
+priv fn persona_thread(host: Tx, tx: Tx, env: str, thread: str, main: bool) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"WITH active AS (
+          SELECT run_id,status,coalesce(payload_json->>'startedAt',requested_at) started
+          FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND status IN ('preparing','starting','running','waiting')
+          ORDER BY ordinal DESC LIMIT 1
+        ), reply AS (
+          SELECT m.message_id,m.updated_at FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+          WHERE m.thread_id=?1 AND m.role='assistant' AND m.streaming=0 AND r.status IN ('completed','failed','interrupted','cancelled')
+            AND length(trim(m.payload_json->>'text'))>0 ORDER BY m.updated_at DESC,m.rowid DESC LIMIT 1
+        )
+        SELECT json_object('threadId',t.thread_id,'title',?2,'latestReplyId',(SELECT message_id FROM reply),
+          'latestReplyAt',(SELECT updated_at FROM reply),'activeRunId',a.run_id,'startedAt',a.started,
+          'working',json(CASE WHEN a.run_id IS NULL THEN 'false' ELSE 'true' END),
+          'executing',json(CASE WHEN a.status='running' THEN 'true' ELSE 'false' END),
+          'queued',json(CASE WHEN EXISTS(SELECT 1 FROM orchestration_v2_projection_runs q WHERE q.thread_id=?1 AND q.status='queued') THEN 'true' ELSE 'false' END))
+        FROM orchestration_v2_projection_threads t LEFT JOIN active a ON true
+        WHERE t.thread_id=?1 AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,
+        [thread.clone(),if main { "Main conversation" } else { "Side conversation" }],"")?
+    if raw == "" { return "" }
+    let run = scalar(tx,"SELECT coalesce(?->>'activeRunId','')",raw,"")?
+    let kind = if run == "" { "" } else { scalar(tx,"SELECT CASE WHEN kind='question' THEN 'question' ELSE 'approval' END FROM tot_pending_inputs WHERE run_id=? AND status='pending' ORDER BY kind='question' LIMIT 1",run,"")? }
+    first(host,r#"SELECT json_patch(json_set(?1,'$.unread',json(CASE WHEN ?1->>'latestReplyId' IS NOT NULL AND NOT EXISTS(SELECT 1 FROM settings
+        WHERE key='persona-read:'||?2||':'||?3 AND value=json_quote(?1->>'latestReplyId')) THEN 'true' ELSE 'false' END)),
+        json_object('attention',nullif(?4,'')))"#,[raw,env.clone(),thread.clone(),kind],"")?
+}
+
+fn persona_latest_reply(host: Tx, tx: Tx, env: str, thread: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let project = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
+    if !persona_conversation(host,tx,env,project,thread)? { return "" }
+    let raw = persona_thread(host,tx,env,thread,true)?
+    if raw == "" { "" } else { scalar(tx,"SELECT coalesce(?->>'latestReplyId','')",raw,"")? }
+}

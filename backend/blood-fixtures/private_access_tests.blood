@@ -1,0 +1,149 @@
+namespace private_test
+
+priv const SYSTEM: str = "desk.example.ts.net:8443"
+priv const BUILTIN: str = "tot-mine.example.ts.net"
+priv const ON: str = r#"{"enabled":true,"port":443,"mode":"embedded","hostname":"tot-mine"}"#
+priv const OFF: str = r#"{"enabled":false,"port":443,"mode":"embedded","hostname":"tot-mine"}"#
+priv const OTHER: str = r#"{"Web":{"desk.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9"}}}},"TCP":{"443":{"HTTPS":true}}}"#
+
+priv fn forwarded(s: Site, name: str, via: str, status: u16) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let _ = request(s,false,"GET","/api/device-access",
+        "Host: $name\nOrigin: https://$name\nX-Forwarded-Proto: https\nX-Forwarded-Host: $via\nX-Forwarded-For: 100.64.0.9","",status)?
+}
+
+priv fn builtin(s: Site, state: str) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let until = std.sys.Clock.now()+10000000000
+    loop {
+        let v = machine(s)?.get("builtinNetwork")?
+        if v.get("available")?.as_bool()==.Some(true) && field(v,"state")==state { return v }
+        pause_until(until)
+    }
+}
+
+priv fn initial(dir: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let child = std.sys.spawn_io(host(dir,[]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let s = Site { root: dir.clone(), local: announce(mut child)? }
+    let now = machine(s)?
+    assert now.get("networkManaged")?.as_bool()==.Some(false) && field(now,"endpoint")==s.local
+    let network = now.get("network")?
+    assert network.get("available")?.as_bool()==.Some(true) && network.get("enabled")?.as_bool()==.Some(false)
+    assert field(network,"address")=="https://$SYSTEM" && std.json.encode(network.get("port")?)=="8443"
+    assert field(builtin(s,"disabled")?,"hostname").starts_with("tot-")
+    forwarded(s,SYSTEM,SYSTEM,403)?
+    let log = std.sys.Fs.read_text("$dir/tailscale.log")?
+    let info = read_json(local(s,"/api/machines?identity=1","",200)?.body)?
+    assert (try info.get("host")?.get("network")).is_err() && std.sys.Fs.read_text("$dir/tailscale.log")?==log
+    for body in ["{}",r#"{"enabled":1,"port":443}"#,r#"{"enabled":true,"port":0}"#,
+        r#"{"enabled":true,"port":"443"}"#,r#"{"enabled":true,"port":443,"mode":"x"}"#] {
+        let _ = configure(s,body,400)?
+    }
+    std.sys.write_text("$dir/serve.json",OTHER)?
+    for flag in ["true","false"] {
+        assert configure(s,"{\"enabled\":$flag,\"port\":443}",400)?.contains("Another app")
+    }
+    assert configure(s,DISABLE,400)?.contains("does not own")
+    std.sys.write_text("$dir/ignore","")?
+    assert configure(s,ENABLE,400)?.contains("did not confirm")
+    std.sys.Fs.remove("$dir/ignore")?
+    assert std.sys.Fs.read_text("$dir/serve.json")?==OTHER && field(machine(s)?,"endpoint")==s.local
+    let _ = configure(s,ENABLE,200)?
+    let on = machine(s)?
+    assert on.get("network")?.get("enabled")?.as_bool()==.Some(true) && field(on,"endpoint")=="https://$SYSTEM"
+    forwarded(s,SYSTEM,SYSTEM,200)?
+    forwarded(s,"evil.ts.net","evil.ts.net",403)?
+    forwarded(s,SYSTEM,"evil.ts.net",403)?
+    let _ = local(s,"/api/machines/invite","{\"origin\":\"https://$SYSTEM\",\"access\":\"read\",\"label\":\"Desk\"}",200)?
+    let _ = local(s,"/api/host-links","",200)?
+    assert configure(s,r#"{"enabled":true,"port":10000}"#,409)?.contains("Turn off")
+    assert configure(s,r#"{"enabled":true,"port":443,"mode":"embedded"}"#,409)?.contains("Turn off")
+}
+
+priv fn helper_pid(s: Site) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let lines = std.sys.Fs.read_text("${s.root}/helper.log")?.lines()
+    let last = lines[lines.len()-1]
+    let pid = last.split(" ")[0]
+    assert last=="$pid [\"--state-dir\",\"${s.root}/host/tailnet\",\"--hostname\",\"tot-mine\",\"--upstream\",\"${s.local}\"]"
+    assert (std.num.parse_u32(pid) ?? 0)>0
+    pid.clone()
+}
+
+priv fn gone(pid: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now()+6000000000
+    while std.sys.Fs.exists("/proc/$pid")? { pause_until(until) }
+}
+
+priv fn restart(dir: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let child = std.sys.spawn_io(host(dir,[]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let s = Site { root: dir.clone(), local: announce(mut child)? }
+    forwarded(s,SYSTEM,SYSTEM,200)?
+    let until = std.sys.Clock.now()+10000000000
+    while (target(dir) ?? "")!=s.local || sql(dir,"","SELECT count(*) FROM tot_network_setup")?!="0" { pause_until(until) }
+    std.sys.write_text("$dir/broken","")?
+    let view = machine(s)?.get("network")?
+    assert view.get("available")?.as_bool()==.Some(false) && field(view,"error").contains("Check that it is running")
+    std.sys.Fs.remove("$dir/broken")?
+    let _ = configure(s,DISABLE,200)?
+    assert std.sys.Fs.read_text("$dir/serve.json")?==OTHER && field(machine(s)?,"endpoint")==s.local
+    forwarded(s,SYSTEM,SYSTEM,403)?
+
+    std.sys.write_text("$dir/mode","login")?
+    let _ = configure(s,r#"{"enabled":true,"port":8443,"mode":"embedded"}"#,400)?
+    let _ = configure(s,r#"{"enabled":true,"port":443,"mode":"embedded","hostname":"-bad"}"#,400)?
+    let _ = configure(s,ON,200)?
+    let login = builtin(s,"needs_login")?
+    assert field(login,"authUrl")=="https://login.tailscale.com/a/fixture" && login.get("enabled")?.as_bool()==.Some(true)
+    assert field(machine(s)?,"endpoint")==s.local
+    let pid = helper_pid(s)?
+    assert (std.sys.Fs.stat("$dir/host/tailnet")?.mode & 511u16)==448u16
+    std.sys.write_text("$dir/mode","ready")?
+    let ready = builtin(s,"ready")?
+    // Ready and the published endpoint are written separately.
+    let published = std.sys.Clock.now()+10000000000
+    while field(machine(s)?,"endpoint")!="https://$BUILTIN" { pause_until(published) }
+    assert (try ready.get("authUrl")).is_err() && field(ready,"address")=="https://$BUILTIN"
+    forwarded(s,BUILTIN,BUILTIN,200)?
+    assert configure(s,r#"{"enabled":true,"port":443,"mode":"embedded","hostname":"tot-other"}"#,409)?.contains("changing Tot’s device name")
+    let _ = configure(s,OFF,200)?
+    let _ = builtin(s,"disabled")?
+    gone(pid)?
+    forwarded(s,BUILTIN,BUILTIN,403)?
+    for mode in ["bad","exit"] {
+        std.sys.write_text("$dir/mode",mode)?
+        let count = std.sys.Fs.read_text("$dir/helper.log")?.lines().len()
+        let _ = configure(s,ON,200)?
+        assert field(builtin(s,"error")?,"error").contains("stopped")
+        assert !std.json.encode(machine(s)?).contains("evil")
+        let deadline = std.sys.Clock.now()+15000000000
+        while std.sys.Fs.read_text("$dir/helper.log")?.lines().len()<count+2 { pause_until(deadline) }
+        let _ = configure(s,OFF,200)?
+        assert (try builtin(s,"disabled")?.get("authUrl")).is_err()
+    }
+    std.sys.write_text("$dir/mode","ready")?
+    let _ = configure(s,ON,200)?
+    let _ = builtin(s,"ready")?
+    let active = helper_pid(s)?
+    let started = std.sys.Clock.now()
+    let _ = output(command(dir,["kill","-TERM","${child.pid()}"]))?
+    assert child.wait_within(2500000000)?.is_some() && std.sys.Clock.now()-started<2500000000
+    gone(active)?
+}
+
+test "private network system and embedded access" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("private-access", |dir: str| -> () {
+            init(dir)?
+            std.sys.Fs.symlink(binary("TOT_TEST_NETWORK_PEER"),"$dir/helper")?
+            initial(dir)?
+            restart(dir)?
+            let fixed = "https://fixed.example.ts.net"
+            let child = std.sys.spawn_io(host(dir,["TOT_PUBLIC_ORIGIN=$fixed"]),std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let s = Site { root: dir.clone(), local: announce(mut child)? }
+            let now = machine(s)?
+            assert now.get("networkManaged")?.as_bool()==.Some(true) && field(now,"endpoint")==fixed
+            assert configure(s,r#"{"enabled":true,"port":443}"#,409)?.contains("TOT_PUBLIC_ORIGIN")
+        })?
+    }
+}

@@ -1,7 +1,66 @@
 # Changelog
 
 ## Unreleased
-Candidate: 2.30.2
+
+- Worker threads show which project bot sent each prompt, including earlier assignments and follow-ups.
+- Project chats show prompts on the right, sender labels in the center and replies on the left. Internal review instructions and raw worker output stay out of the conversation.
+- Chat shows which project bot Tot messaged and who replied. Expand either row to read the exchange. Pull request cards now follow Source projects even when they also have a GitHub mirror.
+- Tot queues follow-ups that arrive while it saves a finished reply or worker report. You can keep typing without waiting for the save to finish.
+- Independent changes now start in a separate Git worktree by default. Tot prepares dependencies there, keeps follow-ups in the same thread and can safely fast-forward a clean main folder after a merge. Your local edits stay in place.
+- A busy database no longer interrupts a terminal command while Tot saves its output. Project leads get specific instructions for correcting missing verification evidence.
+- Project leads can verify a thread after a tool update, read files from its actual checkout and distinguish failed checks from successful reruns, including checks that write to a log.
+- The sidebar opens with the last 28-day token count and chart for this host while fresh usage loads in the background.
+- Moving an existing host to Blood now keeps the original installation and copies conversations, projects, settings and attachments. After the one-time desktop install, choose **Upgrade this computer** on the host.
+- Host updates prepare files while Tot is running, wait for active work and back up both databases before switching. If a question or approval is holding up the update, **Review decision** opens the matching thread.
+- Ask Tot to add a folder or create a project from chat. Follow-up questions and tasks go to the project lead without asking you to repeat the path. Existing chats pick up updated tools while keeping their history.
+- Tot installs and updates its own copy of Hapstack on the host. Chat, project leads and workers can use local skills by name, including “catchup”, and keep using the managed copy offline.
+- Tot Dev uses the host’s GitHub and TanStack Source sign-ins. Tot can load your Source skill and use the appropriate CLI for each project.
+- Tot now tracks GitHub production deployments without getting stuck on the first check or skipping later updates. Past results stay out of chat.
+- Projects on TanStack Source keep their deployment history when builds run on a linked GitHub mirror.
+- Tot Dev on Mac and Linux has a liquid red orb that moves with Tot’s activity. When you select Tot, paint seeps from behind the button and runs down the sidebar. Smaller drops stretch out of the stream beside Chats and Personas, break away at different times and splash at the bottom before slowly drying. Reduced motion keeps the orb still and turns off the drips.
+- Tot sends changes, builds and tests to a project thread through the same lead you can message directly. If a report leaves requested fixes unfinished, Tot can send them back to the same project and keep your instructions in place.
+- Project work shows recent threads, including failed and interrupted runs. You can open a thread after it finishes and find older ones in Thread history.
+- Follow-ups can steer Tot, the project lead and the worker while they’re still working. Rapid messages keep their order even when they arrive out of order. Tot reports the latest reviewed result.
+- Tot Dev keeps a separate workspace per checkout. It builds local edits in the background, waits for active work to finish and keeps the previous session open if compilation fails. A Mac window can connect to a Linux development host.
+- Tot now runs project work and the optional webhook relay in Blood. The desktop no longer installs or starts a Node server. The relay keeps queued events across restarts.
+- The Linux AppImage now includes SQLite inside Tot’s host, so an older system SQLite no longer prevents startup.
+- Tot Dev now recognizes signed-in Codex installations managed by Vite Plus while keeping development data separate.
+- Tot gives shorter answers about its capabilities and checks for named folders on the host even when no projects are registered.
+- The development chat and runtime commands now use the Blood host directly. Developers can benchmark state refreshes with a temporary local database.
+
+- OpenCode supports remote HTTPS servers. On the host desktop, Providers can download a verified Antigravity CLI, start Google sign-in and check for updates to recognized installations. Updates require confirmation.
+
+- Repeated chat refreshes reuse unchanged state while still checking for new messages and edits.
+- Development launches reuse unchanged Blood builds and compile the host alongside the desktop app. The computer’s Tailscale works without compiling Go. Set `TOT_BUILD_TAILNET=1` for a separate Tot device in development.
+- Source and desktop development now run the Blood host with separate development data. The embedded Tailscale helper also builds with the pinned Go toolchain under `~/.local/opt`.
+- Account limits can show Claude, Grok, OpenCode Go and Antigravity usage without a Codex sign-in.
+- Fresh installs start directly in Tot Chat. The runtime command reports chat status and no longer offers obsolete coordinator setup actions.
+- The Blood host can now open saved Markdown results, show league avatars, and handle worktree cleanup decisions from iPhone.
+- Work windows can open project previews and browse pull requests from a registered Source or GitHub repository.
+- Chat can send draft attachments over a native connection and download files from conversation history.
+
+- Private network settings warn when this computer’s Tailscale address changes and devices need to pair again.
+
+- On iPhone, a large latest message can load automatically when reconnecting to native chat.
+
+- The composer now shows an error if the host cannot save a model change.
+
+- Switching models in an open conversation is instant. Picking the first model still checks that the provider is signed in.
+
+- Fixed starting a separate-checkout thread in a project that has never had one.
+
+- Fixed pending questions failing to load on devices that cannot answer private requests.
+
+
+- The context usage ring has moved. It now appears only in the model strip below the composer, not in the top window toolbar.
+
+- Removed the Cursor provider. Any host with Cursor saved as its active provider will still start and show its history, but cannot run new Cursor turns.
+
+- Removed Live Voice calls and their settings. The composer microphone still supports on-device dictation.
+
+- Decisions now identify the project and worker requesting approval and show the command or file changes. Only available one-time choices appear.
+
+- Optional worker questions stay available in Decisions without adding an urgent badge. Questions that need an answer still flag the waiting worker.
 
 - The work area slides more gently over longer distances. Chat text wraps once at the start, then the conversation moves together without blurring.
 
@@ -343,6 +402,16 @@ Candidate: 2.30.2
 
 - iPhone navigation groups pinned projects and uses system search. Chats, Review, activity and usage open in native screens with standard controls and system colors.
 - The iPhone Live Voice orb responds to audio and shows the current call state.
+
+## 2.30.2 - 2026-12-17
+
+### Fixed
+
+- Desktop Latest can read Tot’s signed GitHub update feed. Stable is still the default.
+
+<!--
+Verified GitHub release 481557218 and Source tag v2.30.2 at 4717806fd5c54881e9b009ac8fa4d6ae6f3e1078.
+-->
 
 ## 2.30.1 - 2026-12-14
 

@@ -1,0 +1,165 @@
+{
+  "source": {
+    "environmentId": "b2e4823e-1e7b-4cd6-af06-d94fd8138551",
+    "sessionId": "54482069-57fe-45ca-a6ff-1ec91a580688",
+    "chat": "tot-chat:54482069-57fe-45ca-a6ff-1ec91a580688",
+    "project": "tot-project:f2ef0e83-9862-487e-9fca-3c4a5bb0941f",
+    "repo": "@ROOT@/source/repo",
+    "worker": "af5d747f-020a-4793-9e46-52b2964c2309",
+    "live": "21deedb9-9e59-42a7-bf85-9e453c17867c",
+    "finished": "run:thread:af5d747f-020a-4793-9e46-52b2964c2309:ordinal:1",
+    "latest": "run:thread:af5d747f-020a-4793-9e46-52b2964c2309:ordinal:2",
+    "photo": "ee69041f-0ed6-45ff-baae-58c337906c40",
+    "running": "run:thread:21deedb9-9e59-42a7-bf85-9e453c17867c:ordinal:1",
+    "runs": [
+      "run:thread:tot-chat%3A54482069-57fe-45ca-a6ff-1ec91a580688:ordinal:1",
+      "run:thread:tot-chat%3A54482069-57fe-45ca-a6ff-1ec91a580688:ordinal:2"
+    ],
+    "home": "@ROOT@/source/home",
+    "persona": "tot-persona:8e3de639-55dc-48d7-949f-c1c6daa5640e",
+    "personaRun": "run:thread:tot-persona%3A8e3de639-55dc-48d7-949f-c1c6daa5640e:ordinal:1"
+  },
+  "group": {
+    "room": {
+      "id": "group-bcf5a022-d902-41dc-b92b-b5d205276923",
+      "name": "Kitchen",
+      "memberIds": [
+        "coach",
+        "tot"
+      ],
+      "goal": "Eat well",
+      "createdAt": "2026-12-26T21:46:59.171Z",
+      "updatedAt": "2026-12-26T21:46:59.174Z",
+      "routing": true,
+      "members": [
+        {
+          "id": "coach",
+          "name": "Coach"
+        },
+        {
+          "id": "tot",
+          "name": "Ink"
+        }
+      ],
+      "project": null,
+      "working": [],
+      "latest": {
+        "text": "Just a note.",
+        "at": "2026-12-26T21:46:59.174Z",
+        "author": "You"
+      }
+    },
+    "messages": [
+      {
+        "id": "group-upgrade-0001",
+        "author": {
+          "kind": "user",
+          "id": "owner"
+        },
+        "text": "Just a note.",
+        "createdAt": "2026-12-26T21:46:59.174Z",
+        "hop": 0
+      }
+    ]
+  },
+  "routines": [
+    {
+      "id": "routine-87455ee5721f9d6d888e2a8f3106be2c5f6fc62b",
+      "title": "Routine 1",
+      "prompt": "Check.",
+      "timeZone": "America/Sao_Paulo",
+      "enabled": true,
+      "nextRunAt": "2098-12-27T02:10:00.000Z",
+      "nextEventAt": null,
+      "schedule": {
+        "type": "fixed_time",
+        "timeOfDay": "23:10"
+      },
+      "lastRunAt": "2026-01-01T00:00:00.000Z",
+      "lastRunStatus": "running",
+      "lastRunErrorCode": null,
+      "watchErrorCode": null
+    },
+    {
+      "id": "routine-322049e4c32815e1e08ae09fb69b76367041bb65",
+      "title": "Routine 2",
+      "prompt": "Check.",
+      "timeZone": "UTC",
+      "enabled": true,
+      "nextRunAt": "2098-12-27T21:46:59.191Z",
+      "nextEventAt": null,
+      "schedule": {
+        "type": "interval",
+        "everyMs": 86400000
+      },
+      "lastRunAt": null,
+      "lastRunStatus": "never",
+      "lastRunErrorCode": null,
+      "watchErrorCode": null
+    },
+    {
+      "id": "routine-89a8dc020ee4e8215aa7154b5b9368c33bed5462",
+      "title": "Routine 0",
+      "prompt": "Check.",
+      "timeZone": "Pacific/Auckland",
+      "enabled": true,
+      "nextRunAt": "2098-12-28T17:45:00.000Z",
+      "nextEventAt": null,
+      "schedule": {
+        "type": "fixed_time",
+        "timeOfDay": "06:45",
+        "weekdays": [
+          2,
+          4
+        ]
+      },
+      "lastRunAt": null,
+      "lastRunStatus": "never",
+      "lastRunErrorCode": null,
+      "watchErrorCode": null
+    },
+    {
+      "id": "routine-419c571645502cd5a5fc4a3262a620d73bbe771d",
+      "title": "Routine 4",
+      "prompt": "Check.",
+      "timeZone": "Asia/Tokyo",
+      "enabled": true,
+      "nextRunAt": "2099-01-01T21:34:05.000Z",
+      "nextEventAt": null,
+      "schedule": {
+        "type": "once"
+      },
+      "lastRunAt": null,
+      "lastRunStatus": "never",
+      "lastRunErrorCode": null,
+      "watchErrorCode": null
+    },
+    {
+      "id": "routine-7640d833001f8c50f7e90ef6772f246f4713ab9d",
+      "title": "Routine 3",
+      "prompt": "Check.",
+      "timeZone": "Europe/London",
+      "enabled": true,
+      "nextRunAt": null,
+      "nextEventAt": null,
+      "schedule": {
+        "type": "event",
+        "event": "webhook"
+      },
+      "webhookSetup": "webhook",
+      "lastRunAt": null,
+      "lastRunStatus": "never",
+      "lastRunErrorCode": null,
+      "watchErrorCode": null
+    }
+  ],
+  "files": {
+    "codex.jsonl": "{\"event\":\"thread/start\",\"thread\":\"00f9780d-f7c0-4267-b8ad-c6ab1e51672c\",\"known\":false,\"cwd\":\"@ROOT@/source/tot/chat/workspace\"}\n{\"event\":\"turn\",\"thread\":\"00f9780d-f7c0-4267-b8ad-c6ab1e51672c\",\"count\":1,\"text\":\"Remember the marker ALPHA-42.\",\"model\":\"gpt-5.4\"}\n{\"event\":\"turn\",\"thread\":\"00f9780d-f7c0-4267-b8ad-c6ab1e51672c\",\"count\":2,\"text\":\"What did I ask first?\",\"model\":\"gpt-5.4\"}\n{\"event\":\"thread/start\",\"thread\":\"a6f7c7d9-4de5-4caa-bc3f-fbcbd7102f6b\",\"known\":false,\"cwd\":\"@ROOT@/source/repo\"}\n{\"event\":\"turn\",\"thread\":\"a6f7c7d9-4de5-4caa-bc3f-fbcbd7102f6b\",\"count\":1,\"text\":\"Inspect the project.\",\"model\":\"gpt-5.4\"}\n{\"event\":\"turn\",\"thread\":\"a6f7c7d9-4de5-4caa-bc3f-fbcbd7102f6b\",\"count\":2,\"text\":\"Now check the tests.\",\"model\":\"gpt-5.4\"}\n{\"event\":\"thread/start\",\"thread\":\"952573b2-f9e1-4853-a017-142ba3ffa208\",\"known\":false,\"cwd\":\"@ROOT@/source/repo\"}\n{\"event\":\"turn\",\"thread\":\"952573b2-f9e1-4853-a017-142ba3ffa208\",\"count\":1,\"text\":\"HOLD the long task.\",\"model\":\"gpt-5.4\"}\n{\"event\":\"thread/start\",\"thread\":\"9e2a0810-ba85-4ade-bac2-0cef9c0062c6\",\"known\":false,\"cwd\":\"@ROOT@/source/tot/chat/workspace\"}\n{\"event\":\"turn\",\"thread\":\"9e2a0810-ba85-4ade-bac2-0cef9c0062c6\",\"count\":1,\"text\":\"Remember the marker KILO-7.\",\"model\":\"gpt-5.4\"}\n",
+    "threads/00f9780d-f7c0-4267-b8ad-c6ab1e51672c": "\"Remember the marker ALPHA-42.\"\n\"What did I ask first?\"\n",
+    "threads/952573b2-f9e1-4853-a017-142ba3ffa208": "\"HOLD the long task.\"\n",
+    "threads/9e2a0810-ba85-4ade-bac2-0cef9c0062c6": "\"Remember the marker KILO-7.\"\n",
+    "threads/a6f7c7d9-4de5-4caa-bc3f-fbcbd7102f6b": "\"Inspect the project.\"\n\"Now check the tests.\"\n",
+    "source/tot/act-as/coach/SKILL.md": "---\nname: coach\ndescription: \"Plans training.\"\nmetadata:\n  title: \"Coach\"\n  icon: \"\"\n  color: \"slate\"\n  routines: []\n  updated: \"2026-12-26T21:46:59.006Z\"\n---\n\nBe brief.\n",
+    "source/tot/act-as/coach/plan.md": "Monday: rest"
+  }
+}

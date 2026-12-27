@@ -1,0 +1,68 @@
+namespace tot
+
+test "folder picker handles home and absolute paths without following symlinks" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-folders", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let home = "$root/home"
+            std.sys.Fs.make_dir_all("$home/zeta/.git")?
+            std.sys.Fs.make_dir_all("$home/alpha")?
+            std.sys.Fs.make_dir_all("$home/.hidden")?
+            std.sys.Fs.make_dir_all("$root/other")?
+            std.sys.write_text("$home/file","")?
+            std.sys.write_text("$root/other/.git","gitdir: example")?
+            std.sys.Fs.symlink("$root/other","$home/alias")?
+            std.sys.Fs.symlink("$home/zeta/.git","$home/alpha/.git")?
+            let result = folder_listing(home,"")
+            assert result.is_some()
+            if result is .Some(list) {
+                assert list.home == home && list.path == home && list.parent == .Some(root.clone())
+                assert list.folders.len() == 2 && !list.repository
+                assert list.folders[0].name == "zeta" && list.folders[0].repository
+                assert list.folders[1].path == "$home/alpha" && !list.folders[1].repository
+            }
+            assert folder_listing(home,"alias").is_none()
+            assert folder_listing(home,"missing").is_none()
+            assert folder_listing(home,"file").is_none()
+            for path in ["../other","$root/other"] {
+                let other = folder_listing(home,path)
+                assert other.is_some()
+                if other is .Some(list) { assert list.repository && list.path == "$root/other" }
+            }
+        })?
+    }
+}
+
+test "inspection counts current project activity and refuses internal and deleted projects" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+        run_sql(tx,"CREATE TABLE work(id TEXT PRIMARY KEY)",[])?
+        run_sql(tx,"INSERT INTO work VALUES('w')",[])?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(tx,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(tx,"chat-t3-runtime",r#"{"environmentId":"env","baseDir":"/private","workspace":"/private/chat"}"#)?
+        save_setting(tx,"workers:w",r#"[{"projectId":"p","status":"queued"},{"projectId":"p","status":"running","environmentId":"other"}]"#)?
+        run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Example','/repo','[]','now','now')",[])?
+        for id in ["open","closed","deleted"] {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?1,'p','task','codex','approval-required','default',
+                NULL,'now','now',CASE WHEN ?1='closed' THEN 'now' END,CASE WHEN ?1='deleted' THEN 'now' END,'{}','codex')"#,[id.clone()])?
+            run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES(?1,?1,1,'codex','codex',NULL,'running','now',NULL,'{}')",[id.clone()])?
+        }
+        let response = project_inspection(tx,tx,"p")?
+        assert response.status == 200
+        assert response.body == .Text(r#"{"projectId":"p","title":"Example","workspaceRoot":"/repo","threads":1,"archivedThreads":1,"activeWork":3}"#)
+        for root in ["/private/chat","/private/scratch"] {
+            run_sql(tx,"UPDATE projection_projects SET workspace_root=?",[root.clone()])?
+            assert project_inspection(tx,tx,"p")?.status == 403
+        }
+        run_sql(tx,"UPDATE projection_projects SET deleted_at='now'",[])?
+        assert project_inspection(tx,tx,"p")?.status == 404
+        run_sql(tx,"UPDATE tot_environment SET id='other'",[])?
+        assert project_inspection(tx,tx,"p")?.status == 400
+    }
+}

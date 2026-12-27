@@ -1,0 +1,65 @@
+namespace tot
+
+// Preserve the same HTTP and SSE parsers, limits and cancellation on both transports.
+enum OpenCodeWire { Local(std.os.Fd), Secure(std.sys.IoChild), Closed }
+
+priv fn oc_quote(value: str) -> str {
+    value.replace("\\","\\\\").replace("\"","\\\"").replace("\r","\\r").replace("\n","\\n").replace("\t","\\t")
+}
+
+priv fn oc_open(url: OpenCodeUrl, spec: OpenCodeHttpRequest, accept: str, deadline: u64) -> OpenCodeWire
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock } fails { CodexError, std.sys.IoError } {
+    if !url.secure {
+        let fd = opencode_connect_fd(url.addr,deadline)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        let req = opencode_build_http_request(url,spec,accept)
+        opencode_send_all(fd,req.view_of(),deadline)?
+        return .Local(move fd)
+    }
+    let _ = time_left(deadline)?
+    let cmd = std.sys.command("/usr/bin/curl")
+    for arg in ["-q","--proto","=https","--noproxy","*","--http1.1","--globoff","--silent","--include","--no-buffer","--raw","--connect-timeout","10","--request",spec.method.clone(),"--config","-"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    // Pass sensitive data on stdin. No redirects, curlrc or plaintext fallback.
+    let target = "https://${url.host}:${url.port}${url.base_path}${spec.path_and_query}"
+    let config = "url = \"${oc_quote(target)}\"\nheader = \"Accept: $accept\"\nheader = \"Connection: close\"\nheader = \"Expect:\"\n"
+    if spec.auth_header!="" { config.push("header = \"Authorization: ${oc_quote(spec.auth_header)}\"\n") }
+    if spec.directory!="" { config.push("header = \"x-opencode-directory: ${opencode_percent_encode(spec.directory)}\"\n") }
+    if spec.body!="" || spec.method=="POST" || spec.method=="PUT" || spec.method=="PATCH" {
+        config.push("header = \"Content-Type: application/json\"\ndata-raw = \"${oc_quote(spec.body)}\"\n")
+    }
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    errdefer child.abort()
+    child.write_all(std.bytes.of_str(config).view_of())?
+    child.close_stdin()
+    .Secure(move child)
+}
+
+priv fn oc_read(mut wire: OpenCodeWire, mut buf: std.bytes.Bytes, limit: u64) -> u64
+    needs { std.sys.Net, std.sys.Process } fails { std.sys.IoError } {
+    match std.mem.replace(mut wire,.Closed) {
+        .Local(fd) => {
+            let result = try std.sys.Net.recv_upto(fd,mut buf,limit)
+            oc_close(std.mem.replace(mut wire,.Local(move fd)))
+            result?
+        },
+        .Secure(child) => {
+            let result = try child.read_stdout_within(mut buf,1000000)
+            oc_close(std.mem.replace(mut wire,.Secure(move child)))
+            if result is .Err(std.sys.IoError { kind: .TimedOut, .. }) {
+                fail std.sys.IoError { kind: .WouldBlock, path: "OpenCode HTTPS" }
+            }
+            result?
+        },
+        .Closed => 0
+    }
+}
+
+priv fn oc_close(move wire: OpenCodeWire) needs { std.sys.Process, std.sys.Net } {
+    match move wire {
+        .Local(fd) => std.sys.Net.close_quiet(move fd),
+        .Secure(child) => child.abort(),
+        .Closed => ()
+    }
+}

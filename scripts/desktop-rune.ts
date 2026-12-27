@@ -90,7 +90,7 @@ export function selectTarget(
   const chosen = value ?? defaultTarget(host, arch);
   if (!(chosen in targets))
     throw new Error(
-      "Usage: node scripts/desktop-rune.ts build [linux-x64|darwin-arm64]. Intel Mac and universal builds are unsupported.",
+      "Usage: bun scripts/desktop-rune.ts build [linux-x64|darwin-arm64]. Intel Mac and universal builds are unsupported.",
     );
   const spec = targets[chosen as Target];
   if (spec.platform !== host)
@@ -137,7 +137,7 @@ export function infoPlist(version: string, displayName = "Tot") {
     ["LSMinimumSystemVersion", MAC_MINIMUM],
     ["NSBluetoothAlwaysUsageDescription", "Connect to a nearby phone or tablet for passkey sign-in."],
     ["NSPrincipalClass", "NSApplication"],
-    ["NSMicrophoneUsageDescription", "Dictate a message or talk with Tot in Live Voice."],
+    ["NSMicrophoneUsageDescription", "Dictate a message or record audio for Tot."],
   ];
   const body = entries
     .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${plistValue(value)}</string>`)
@@ -223,7 +223,6 @@ export function resolveBuildIdentity({
     if (
       target !== "darwin-arm64" ||
       !(
-        sourceBranch === "feat/tot-0.4.0-local-review" ||
         (sourceBranch === "main" && environment.GITHUB_EVENT_NAME === "workflow_dispatch")
       ) ||
       environment.GITHUB_REPOSITORY !== "hapwi/tot" ||
@@ -579,7 +578,7 @@ export async function verifyRune({
 } = {}) {
   const target = (requested ?? defaultTarget()) as Target;
   if (!(target in targets))
-    throw new Error("Usage: node scripts/desktop-rune.ts verify [linux-x64|darwin-arm64]");
+    throw new Error("Usage: bun scripts/desktop-rune.ts verify [linux-x64|darwin-arm64]");
   const metadataPath = resolve(
     artifactPath ?? environment.TOT_RUNE_ARTIFACT ?? join(root, `out/rune-desktop-artifact-${target}.json`),
   );
@@ -1016,13 +1015,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   else if (command === "run" || command === "test")
     runRuneDevelopment(command, rest[0] === "--" ? rest.slice(1) : rest);
   else
-    console.log(`Usage: node scripts/desktop-rune.ts <build [linux-x64|darwin-arm64] | verify [linux-x64|darwin-arm64] | install | run [-- tot-rune options] | test [-- cargo test options]>
+    console.log(`Usage: bun scripts/desktop-rune.ts <build [linux-x64|darwin-arm64] | verify [linux-x64|darwin-arm64] | install | run [-- tot-rune options] | test [-- cargo test options]>
 
-vp run desktop            Run the standalone Tot window from source (cargo run).
-vp run desktop:build      Build a standalone window artifact for this computer (linux-x64 or darwin-arm64).
-vp run desktop:build:mac  Build a standalone window artifact for Apple Silicon Mac (darwin-arm64).
-vp run desktop:verify     Verify the packaged standalone window archive, manifest, checksums and provenance.
-vp run desktop:install    Install that artifact for this user (tot-rune on Linux; ~/Applications/Tot Rune.app and tot-rune on Mac), without launching it.
+bun run desktop            Run the standalone Tot window from source (cargo run).
+bun run desktop:build      Build a standalone window artifact for this computer (linux-x64 or darwin-arm64).
+bun run desktop:build:mac  Build a standalone window artifact for Apple Silicon Mac (darwin-arm64).
+bun run desktop:verify     Verify the packaged standalone window archive, manifest, checksums and provenance.
+bun run desktop:install    Install that artifact for this user (tot-rune on Linux; ~/Applications/Tot Rune.app and tot-rune on Mac), without launching it.
 
 The window opens this computer's installed Tot host, or a host it paired with through
 tot-rune --pair. It does not install or update the host.`);

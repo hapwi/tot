@@ -9,8 +9,10 @@ use serde::Deserialize;
 use std::{borrow::Cow, rc::Rc, time::Instant};
 
 const GITHUB: &str = "https://github.com/";
+const SOURCE: &str = "https://source.tanstack.com/";
 
 struct PullRequest<'a> {
+    host: &'static str,
     repository: &'a str,
     number: u64,
 }
@@ -21,15 +23,20 @@ impl PullRequest<'_> {
     }
 
     fn matches(&self, proof: &MergedPullRequest) -> bool {
-        self.number == proof.number && self.repository.eq_ignore_ascii_case(&proof.repository)
+        self.host == "github.com" && self.number == proof.number && self.repository.eq_ignore_ascii_case(&proof.repository)
     }
 }
 
-fn exact_github_pull(url: &str) -> Option<PullRequest<'_>> {
-    if !url.get(..GITHUB.len())?.eq_ignore_ascii_case(GITHUB) {
+fn exact_pull(url: &str) -> Option<PullRequest<'_>> {
+    let (host, path) = if url.get(..GITHUB.len())?.eq_ignore_ascii_case(GITHUB) {
+        ("github.com", &url[GITHUB.len()..])
+    } else if url.get(..SOURCE.len())?.eq_ignore_ascii_case(SOURCE) {
+        let path = &url[SOURCE.len()..];
+        ("source.tanstack.com", path.strip_prefix('@').unwrap_or(path))
+    } else {
         return None;
-    }
-    let (repository, number) = url[GITHUB.len()..].rsplit_once("/pull/")?;
+    };
+    let (repository, number) = path.rsplit_once("/pull/")?;
     let (owner, repo) = repository.split_once('/')?;
     let slug = |part: &str| {
         !matches!(part, "" | "." | "..")
@@ -40,13 +47,20 @@ fn exact_github_pull(url: &str) -> Option<PullRequest<'_>> {
     {
         return None;
     }
-    Some(PullRequest { repository, number: number.parse().ok()? })
+    Some(PullRequest { host, repository, number: number.parse().ok()? })
+}
+
+pub(crate) fn source_link(url: &str, number: u64) -> bool {
+    exact_pull(url).is_some_and(|pr| pr.host == "source.tanstack.com" && pr.number == number)
 }
 
 /// Only an explicit click can trigger a read. Resolve through a registered project,
 /// never a host or checkout supplied by the message.
 pub(crate) fn open(s: &mut State, url: &str) -> bool {
-    let Some(pr) = exact_github_pull(url) else { return false };
+    let Some(pr) = exact_pull(url) else { return false };
+    // Source uses the ordinary Work area browser. The detail API and its
+    // comment and merge actions are specific to GitHub.
+    if pr.host != "github.com" { return false; }
     let current = match &s.page {
         Page::Project(id) | Page::Worker { project: id, .. } => s.catalog.project_bots.iter()
             .find(|bot| &bot.id == id).and_then(|bot| bot.project_id.as_deref()),
@@ -69,14 +83,14 @@ pub(crate) fn open(s: &mut State, url: &str) -> bool {
 
 pub(super) fn verified_urls(message: &Message) -> impl Iterator<Item = &str> {
     message.merged_pull_requests.iter().filter_map(|pr| {
-        (message.role == "notification" && exact_github_pull(&pr.url)?.matches(pr))
+        (message.role == "notification" && exact_pull(&pr.url)?.matches(pr))
             .then_some(pr.url.as_str())
     })
 }
 
-pub(super) fn contains_github(body: &str) -> bool {
-    body.contains("://")
-        && body.as_bytes().windows(GITHUB.len()).any(|s| s.eq_ignore_ascii_case(GITHUB.as_bytes()))
+pub(super) fn contains_pull_host(body: &str) -> bool {
+    body.contains("://") && [GITHUB, SOURCE].iter().any(|prefix|
+        body.as_bytes().windows(prefix.len()).any(|s| s.eq_ignore_ascii_case(prefix.as_bytes())))
 }
 
 pub(super) fn merged_tone(c: &Colors) -> Color {
@@ -169,10 +183,11 @@ impl<'a> LiveRefs<'a> {
     fn exact(self, url: &str, pr: &PullRequest<'_>) -> Option<Status> {
         let (scope, _, rows) = self.snapshot?;
         let mut found = None;
-        for obs in rows.iter().filter(|obs| obs.host.eq_ignore_ascii_case("github.com")
+        for obs in rows.iter().filter(|obs| obs.host.eq_ignore_ascii_case(pr.host)
             && obs.observed_at > 0 && !obs.project_id.is_empty()
             && obs.number == pr.number && obs.repository.eq_ignore_ascii_case(pr.repository)
-            && obs.url.eq_ignore_ascii_case(url)
+            && (obs.url.eq_ignore_ascii_case(url) || (pr.host == "source.tanstack.com" && exact_pull(&obs.url)
+                .is_some_and(|other| other.host == pr.host && other.number == pr.number && other.repository.eq_ignore_ascii_case(pr.repository))))
             && match scope { Scope::Main => true, Scope::Project(id) => obs.project_id == id })
         {
             let status = obs.status()?;
@@ -202,7 +217,7 @@ pub(super) fn statuses(body: &str, live: LiveRefs<'_>, merged: &[&str]) -> Rc<[L
     let mut out = Vec::<LiveStatus>::new();
     let mut inspect = |inline: &Inline| {
         for (_, _, url) in &inline.links {
-            let Some(pr) = exact_github_pull(url) else { continue };
+            let Some(pr) = exact_pull(url) else { continue };
             if out.len() >= 64 || merged.iter().any(|candidate| candidate.eq_ignore_ascii_case(url))
                 || out.iter().any(|entry| entry.url.eq_ignore_ascii_case(url))
             {
@@ -251,7 +266,7 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
                 return Some((Span::new(0, 0).color(bot).weight(500.),
                     LinkPaint::new().bg(bot.alpha(0.12)).underline(bot)));
             }
-            exact_github_pull(url)?;
+            exact_pull(url)?;
             let (ink, fill, bg, hover) = match lifecycle(url, &verified, &live) {
                 Some(Lifecycle::Merged) => (merged, merged, 0.11, 0.19),
                 Some(Lifecycle::Open) => (open, open, 0.11, 0.19),
@@ -268,7 +283,7 @@ pub(super) fn decorate(markdown: Markdown, c: &Colors, verified: &[&str], live: 
         })
         .link_help(move |url| {
             if url.starts_with("tot-bot:") { return Some("Open conversation".into()); }
-            let pr = exact_github_pull(url)?;
+            let pr = exact_pull(url)?;
             let kind = lifecycle(url, &proof_for_help, &live_for_help).map_or("Pull request", Lifecycle::help);
             let failure = live_for_help.iter().find(|entry| entry.url.eq_ignore_ascii_case(url))
                 .filter(|entry| entry.status.checks_failing).map_or(String::new(), |entry| {
@@ -309,7 +324,7 @@ pub(super) fn compact_labels(body: &str) -> Cow<'_, str> {
     let mut cursor = 0;
     for (event, range) in Parser::new_ext(body, pulldown_cmark::Options::ENABLE_TABLES).into_offset_iter() {
         let Event::Start(Tag::Link { dest_url, link_type, .. }) = event else { continue };
-        let Some(pr) = exact_github_pull(&dest_url) else { continue };
+        let Some(pr) = exact_pull(&dest_url) else { continue };
         let Some(raw) = body.get(range.clone()) else { continue };
         if range.start < cursor { continue; }
         if link_type == LinkType::Autolink && raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')) == Some(dest_url.as_ref()) {
@@ -335,9 +350,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_links_keep_their_own_status_when_github_has_the_same_number() {
+        let source = "https://source.tanstack.com/@acme/demo/pull/1";
+        let github = "https://github.com/acme/demo/pull/1";
+        let rows: Vec<Observation> = serde_json::from_value(serde_json::json!([
+            {"host":"github.com","projectId":"demo","repository":"acme/demo","number":1,
+             "url":github,"state":"merged","isDraft":false,"observedAt":1},
+            {"host":"source.tanstack.com","projectId":"demo","repository":"acme/demo","number":1,
+             "url":source,"state":"open","isDraft":false,"observedAt":1}
+        ])).unwrap();
+        let live = LiveRefs { draft_rows: &[], snapshot: Some((Scope::Main, Instant::now(), &rows)) };
+        let body = format!("[Source]({source}) [GitHub]({github})");
+        let refs = statuses(&body, live, &[]);
+        assert_eq!(refs[0].status.lifecycle, Lifecycle::Open);
+        assert_eq!(refs[1].status.lifecycle, Lifecycle::Merged);
+        assert!(source_link(source, 1));
+        assert!(!source_link(github, 1));
+        assert!(!source_link("https://source.tanstack.com.attacker.example/@acme/demo/pull/1", 1));
+        let plain = "https://source.tanstack.com/acme/demo/pull/1";
+        assert_eq!(live.exact(plain, &exact_pull(plain).unwrap()).unwrap().lifecycle, Lifecycle::Open);
+    }
+
+    #[test]
     fn pr_reference_requires_an_exact_github_repository_and_number() {
-        assert_eq!(exact_github_pull("HTTPS://GitHub.com/Example/tot-demo/pull/23").unwrap().label(), "Example/tot-demo #23");
-        assert_eq!(exact_github_pull("https://github.com/example/pull/pull/23").unwrap().label(), "example/pull #23");
+        assert_eq!(exact_pull("HTTPS://GitHub.com/Example/tot-demo/pull/23").unwrap().label(), "Example/tot-demo #23");
+        assert_eq!(exact_pull("https://github.com/example/pull/pull/23").unwrap().label(), "example/pull #23");
         for path in [
             "https://github.com.evil.example/example/tot/pull/23",
             "https://github.com@evil.example/example/tot/pull/23",
@@ -352,7 +389,7 @@ mod tests {
             "https://github.com/example/tot/pull/+23",
             "https://github.com/example/tot/pull/",
         ] {
-            assert!(exact_github_pull(path).is_none(), "{path}");
+            assert!(exact_pull(path).is_none(), "{path}");
         }
     }
 

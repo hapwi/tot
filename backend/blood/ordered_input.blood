@@ -1,0 +1,70 @@
+namespace tot
+
+// A desktop can have several sends in flight. Only the explicit, pre-insert
+// predecessor conflict may wait. Never retry an ambiguous write or a decision.
+@derive(std.Json)
+priv struct MissingInput { error: str, afterMessageId: str }
+
+fn missing_predecessor(after: str, error: str) -> http.Response {
+    http.Response.json(409,MissingInput { error: error.clone(), afterMessageId: after.clone() })
+}
+
+struct OrderedInput {
+    id: http.ConnId, req: http.Request, date: std.bytes.Bytes, endpoint: str,
+    scope: str, receipt: str, until: u64
+}
+
+priv fn intake_scope(host: Tx) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT json_array(c.value->>'id',c.value->>'epoch',c.value->>'environmentId')
+        FROM settings s JOIN settings c ON c.key='chat-session:'||(s.value->>'$')
+        WHERE s.key='chat-current-session'"#,[],"")?
+}
+
+fn defer_input(host: Tx, mut pending: Vec<OrderedInput>, id: http.ConnId, mut req: http.Request,
+    reply: http.Response, endpoint: str, date: [u8]) -> bool needs { SQLite, std.sys.Clock } {
+    let route = req.route_id()
+    if pending.len()>=64 || (route!=35 && route!=32 && route!=136) { return false }
+    let .Text(body) = reply.body else { return false }
+    let .Ok(doc) = try std.json.Doc.parse(body) else { return false }
+    let after = field(doc.root(),"afterMessageId")
+    if !intake_id(after) { return false }
+    let scope = intake_scope(host) ?? ""
+    let receipt = if route==35 { "provider-input:$after" } else { "project-bot-input:$after" }
+    if scope=="" || (marked(host,receipt) ?? true) { return false }
+    let sent = std.bytes.Bytes.new()
+    sent.push_bytes(date)
+    pending.push(OrderedInput { id, req: take_request(mut req), date: sent, endpoint: endpoint.clone(),
+        scope, receipt, until: std.sys.Clock.now()/1000000+10000 })
+    true
+}
+
+// No database lock, provider or HTTP worker waits on a predecessor. Run the
+// original handler after acceptance to recheck device, thread and session.
+fn deliver_ordered_inputs(host: Tx, mut pending: Vec<OrderedInput>, instance: str, mut reactor: http.Reactor,
+    sockets: http.SocketTransport, ms: u64, mut sending: Vec<http.ConnId>)
+    needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    if pending.is_empty() { return }
+    let scope = intake_scope(host) ?? ""
+    let i = 0u64
+    while i<pending.len() {
+        let id = pending[i].id
+        if reactor.stream_queued(id).is_none() {
+            let .Ok(_) = try pending.swap_remove(i) else { return }
+            continue
+        }
+        let changed = scope!=pending[i].scope
+        let arrived = marked(host,pending[i].receipt) ?? false
+        if !changed && !arrived && ms<pending[i].until { i+=1; continue }
+        let .Ok(item) = try pending.swap_remove(i) else { return }
+        let result = if changed { denied(409,"The conversation changed. Retry in the current conversation.") }
+            else if !arrived { denied(409,"The earlier message has no confirmed delivery. Check it before retrying.") }
+            else { http.App.handle(mut item.req) }
+        let reply = finalize_response(host.db,item.req,move result,item.endpoint,instance,std.sys.Clock.wall().ns/1000000)
+        let bytes = std.bytes.Bytes.new()
+        http.write_response(mut bytes,move reply,item.date.view_of(),true,.Full)
+        let sent = reactor.push_sse_raw_sockets(sockets,id,bytes.view_of(),ms)
+        if sent==.Sent || sent==.Queued { sending.push(id) }
+        // A single dispatch can release an entire burst in reverse arrival order.
+        if arrived { i=0 }
+    }
+}

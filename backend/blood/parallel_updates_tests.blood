@@ -1,0 +1,397 @@
+namespace tot
+
+priv fn updates_test_req(head_raw: str, body: str, route: u32) -> http.Request fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(head_raw)
+    let head = http.parse_head(rx.view_of(), rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+    if body != "" { rx.push_str(body) }
+    http.Request { head, route_id: route, body_span: span, rx: move rx }
+}
+
+priv fn updates_test_post(path: str, route: u32, body: str, extra_headers: str) -> http.Request fails { http.Rejected } {
+    let len = body.len()
+    let head_raw = "POST $path HTTP/1.1\r\nHost: 127.0.0.1:4317\r\nOrigin: http://127.0.0.1:4317\r\nContent-Type: application/json\r\nContent-Length: $len\r\nX-Tot-Request: 1\r\n$extra_headers\r\n"
+    updates_test_req(head_raw, body, route)?
+}
+
+priv fn updates_test_setup_db(db: u64, instance_id: str) needs { SQLite } fails { DbError, std.Malformed } {
+    initialize(db)?
+    updates_init(db)?
+    let tx = Tx { db }
+    save_setting(tx, "pairing:instanceId", std.json.encode(instance_id))?
+}
+
+priv fn updates_test_ctrl(host: Tx, execution: u64, body_json: str, rel: UpdatesHostReleaseInfo, now: i64) -> Result<std.json.Value, UpdatesRejection>
+    needs { SQLite, std.sys.Env, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let doc = std.json.Doc.parse(body_json)?
+    updates_host_controller_apply(host, execution, doc.root(), rel, "fixture-host", now)?
+}
+
+test "updates version ordering, alpha-to-stable transition, commit and snapshot validation" {
+    assert updates_release_version("0.1.0")
+    assert updates_release_version("2.30.1")
+    assert updates_release_version("0.6.0-alpha.7")
+    for bad in ["", "01.0.0", "1.0", "1.0.0-alpha.0", "1.0.0-alpha.01", "1.0.0-beta.1", "v1.0.0"] {
+        assert !updates_release_version(bad)
+    }
+
+    assert updates_newer_version("0.1.0", "0.99.9-alpha.99")
+    assert !updates_newer_version("0.99.9-alpha.99", "0.1.0")
+    assert updates_newer_version("2.19.0", "2.18.2")
+    assert !updates_newer_version("2.18.2", "2.18.2")
+    assert updates_newer_version("0.6.0-alpha.7", "0.6.0-alpha.6")
+    assert updates_release_feed_name("0.6.0-alpha.7") == "alpha-linux.yml"
+    assert updates_release_feed_name("2.19.0") == "latest-linux.yml"
+
+    let good_commit = "0123456789abcdef0123456789abcdef01234567"
+    assert updates_is_commit(good_commit)
+    assert !updates_is_commit("0123456789ABCDEF0123456789abcdef01234567")
+    assert !updates_is_commit("short")
+
+    let snap_doc = std.json.Doc.parse("{\"version\":\"2.30.2\",\"sourceCommit\":\"$good_commit\",\"sequence\":42}")?
+    let .Some(snap) = updates_parse_snapshot_node(snap_doc.root()) else { assert false; return }
+    assert snap.version == "2.30.2" && snap.sequence == 42u64
+
+    let bad_snap_doc = std.json.Doc.parse("{\"version\":\"2.30.2-alpha.1\",\"sourceCommit\":\"$good_commit\",\"sequence\":42}")?
+    assert updates_parse_snapshot_node(bad_snap_doc.root()).is_none()
+    let zero_seq_doc = std.json.Doc.parse("{\"version\":\"2.30.2\",\"sourceCommit\":\"$good_commit\",\"sequence\":0}")?
+    assert updates_parse_snapshot_node(zero_seq_doc.root()).is_none()
+}
+
+test "updates download URL allowlist, feed YAML validation and desktop release view" {
+    assert updates_release_download_url("https://release-assets.githubusercontent.com/github-production-release-asset/1?sig=ok").is_ok()
+    assert updates_release_download_url("https://objects.githubusercontent.com/github-production-release-asset/2").is_ok()
+    for bad_url in [
+        "",
+        "http://release-assets.githubusercontent.com/asset",
+        "https://release-assets.githubusercontent.com:443/asset",
+        "https://user:pass@release-assets.githubusercontent.com/asset",
+        "https://evil.example/asset",
+        "https://release-assets.githubusercontent.com.evil.example/asset",
+        "https://127.0.0.1/asset",
+    ] {
+        assert updates_release_download_url(bad_url).is_err()
+    }
+
+    let good_yml = "version: 2.30.0\nfiles:\n  - url: Tot-2.30.0-linux-x64.AppImage\n    sha512: abc\npath: Tot-2.30.0-linux-x64.AppImage\n"
+    assert updates_validate_feed_yml(good_yml, "2.30.0")
+    assert !updates_validate_feed_yml(good_yml.replace("Tot-2.30.0-linux-x64.AppImage", "https://evil.invalid/app.AppImage"), "2.30.0")
+    assert !updates_validate_feed_yml(good_yml.replace("Tot-2.30.0-linux-x64.AppImage", "../escape.AppImage"), "2.30.0")
+    assert !updates_validate_feed_yml("version: 2.30.0\npath: Tot-2.30.0-linux-x64.AppImage\n", "2.30.0")
+
+    let catalog_raw = r#"[
+        {"id":1,"tag_name":"v2.18.0","draft":false,"prerelease":false,"published_at":"2026-10-01T00:00:00Z","body":"Old","assets":[]},
+        {"id":2,"tag_name":"v2.19.0","draft":false,"prerelease":false,"published_at":"2026-11-01T00:00:00Z","body":"Mid","assets":[]},
+        {"id":3,"tag_name":"v2.20.0","draft":true,"prerelease":false,"published_at":"2026-12-01T00:00:00Z","body":"Draft","assets":[]},
+        {"id":4,"tag_name":"v2.20.1","draft":false,"prerelease":true,"published_at":"2026-12-02T00:00:00Z","body":"Pre","assets":[]},
+        {"id":5,"tag_name":"v2.19.1","draft":false,"prerelease":false,"published_at":"2026-11-15T00:00:00Z","body":"Latest stable","assets":[
+            {"id":501,"name":"Tot-2.19.1-linux-x64.AppImage","size":1024,"digest":"sha256:deadbeef"},
+            {"id":502,"name":"evil.sh","size":10}
+        ]}
+    ]"#
+    let releases = updates_parse_releases_array(catalog_raw)
+    let view_legacy = updates_format_desktop_view(releases.view_of(), "2.18.2")?
+    assert (view_legacy.get("available") ?? std.json.Value.Null).as_bool() == .Some(true)
+    assert attr(view_legacy, "version") == "2.19.1"
+    assert attr(view_legacy, "releaseUrl") == "https://github.com/hapwi/tot/releases/tag/v2.19.1"
+    let between = view_legacy.get("releases") ?? std.json.Value.Null
+    assert between.is_array() && between.len() == 2
+    assert attr(between.at(0) ?? std.json.Value.Null, "version") == "2.19.1"
+    assert attr(between.at(1) ?? std.json.Value.Null, "version") == "2.19.0"
+
+    let view_modern = updates_format_desktop_view(releases.view_of(), "2.18.3")?
+    assert attr(view_modern, "releaseUrl") == "https://github.com/hapwi/tot-releases/releases/tag/v2.19.1"
+
+    let .Some(latest_rel) = updates_published_release(releases.view_of()) else { assert false; return }
+    assert updates_release_asset(latest_rel, "Tot-2.19.1-linux-x64.AppImage").is_ok()
+    assert updates_release_asset(latest_rel, "evil.sh").is_err()
+    assert updates_release_asset(latest_rel, "Tot-2.19.1-darwin-arm64.dmg").is_err()
+}
+
+test "updates host controller liveness, remote request lifecycle, verified completion after a restart" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-updates", |dir: str| -> () {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            updates_test_setup_db(db, "same-host")?
+            let tx = Tx { db }
+            save_setting(tx, "chat-t3-runtime", "{\"environmentId\":\"env-1\",\"baseDir\":\"$dir\"}")?
+            let rel_old = UpdatesHostReleaseInfo { version: "1.14.1", source_commit: .None }
+            let rel_new = UpdatesHostReleaseInfo { version: "1.15.0", source_commit: .None }
+
+            // No controller yet -> request rejected.
+            assert updates_host_request_commit_tx(tx, "1.15.0", false, .None, "", .Some("1.15.0"), rel_old, "box", 1000i64)?.is_err()
+
+            // Wrong instanceId on controller -> 409.
+            assert updates_test_ctrl(tx, 0u64, r#"{"id":"desktop","instanceId":"other","version":"1.14.1"}"#, rel_old, 1000i64)?.is_err()
+
+            // Register controller, reject competing desktop while lease active.
+            let c1 = updates_test_ctrl(tx, 0u64, r#"{"id":"desktop","instanceId":"same-host","version":"1.14.1"}"#, rel_old, 1000i64)?
+            assert c1.is_ok()
+            assert updates_test_ctrl(tx, 0u64, r#"{"id":"other","instanceId":"same-host","version":"1.14.1"}"#, rel_old, 5000i64)?.is_err()
+
+            // Queue update, idempotent repeat keeps same ID, different version rejected.
+            let .Ok(q1) = updates_host_request_commit_tx(tx, "1.15.0", false, .None, "desktop", .Some("1.15.0"), rel_old, "box", 2000i64)? else { assert false; return }
+            let req_id = attr(q1.get("request") ?? std.json.Value.Null, "id")
+            assert req_id != ""
+            let .Ok(q2) = updates_host_request_commit_tx(tx, "1.15.0", false, .None, "desktop", .Some("1.15.0"), rel_old, "box", 2000i64)? else { assert false; return }
+            assert attr(q2.get("request") ?? std.json.Value.Null, "id") == req_id
+            assert updates_host_request_commit_tx(tx, "1.16.0", false, .None, "desktop", .Some("1.16.0"), rel_old, "box", 2000i64)?.is_err()
+
+            // Progress queued -> downloading -> installing.
+            let .Ok(dl) = updates_test_ctrl(tx, 0u64, "{\"id\":\"desktop\",\"version\":\"1.14.1\",\"requestId\":\"$req_id\",\"phase\":\"downloading\",\"progress\":47.6}", rel_old, 3000i64)? else { assert false; return }
+            assert attr(dl.get("request") ?? std.json.Value.Null, "phase") == "downloading"
+            assert ((dl.get("request") ?? std.json.Value.Null).get("progress") ?? std.json.Value.Null).as_i64() == .Some(48i64)
+
+            let .Ok(inst) = updates_test_ctrl(tx, 0u64, "{\"id\":\"desktop\",\"version\":\"1.14.1\",\"requestId\":\"$req_id\",\"phase\":\"installing\"}", rel_old, 4000i64)? else { assert false; return }
+            assert attr(inst.get("request") ?? std.json.Value.Null, "phase") == "installing"
+
+            // A responding candidate alone cannot complete the install.
+            let commit = "0123456789abcdef0123456789abcdef01234567"
+            rel_new.source_commit = .Some(commit.clone())
+            let variables = std.sys.EnvMap.from([("TOT_SUPERVISOR","$dir/supervisor"),("TOT_NATIVE_INSTANCE","same-host")])?
+            provide { std.sys.Env.Fixed(variables) } {
+                assert !updates_release_selected(rel_new)
+                let saved = r#"{"product":"Tot","runtime":"blood","instanceId":"same-host","version":"1.15.0","sourceCommit":"COMMIT"}"#.replace("COMMIT",commit)
+                std.sys.write_text("$dir/installation.json",saved.replace("same-host","different"))?
+                assert !updates_release_selected(rel_new)
+                std.sys.write_text("$dir/installation.json",saved.replace("1.15.0","1.14.1"))?
+                let .Ok(held) = updates_test_ctrl(tx, 0u64, r#"{"id":"new-desktop","version":"1.15.0"}"#, rel_new, 5000i64)? else { assert false; return }
+                assert attr(held.get("request") ?? std.json.Value.Null, "phase") == "installing"
+                std.sys.write_text("$dir/installation.json",saved)?
+                assert updates_release_selected(rel_new)
+                let .Ok(done) = updates_test_ctrl(tx, 0u64, r#"{"id":"new-desktop","version":"1.15.0"}"#, rel_new, 6000i64)? else { assert false; return }
+                assert attr(done.get("request") ?? std.json.Value.Null, "phase") == "completed"
+            }
+        })?
+    }
+}
+
+test "a waiting update identifies the current mandatory decision without its contents" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        permission_owner_fixture(tx)?
+        run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status,kind)
+            VALUES ('foreign','elsewhere','worker','first','foreign-id','x','[]','private','1','pending','question'),
+                   ('optional','env','worker','first','optional-id','x','[]','private','2','pending','question'),
+                   ('wanted','env','worker','first','current-id','x','[]','private','3','pending','permission')"#,[])?
+        run_sql(tx,"INSERT INTO tot_optional_inputs VALUES('optional')",[])?
+        let .Some(found) = updates_read_blocking_decision(tx,db)? else { assert false; return }
+        assert attr(found,"projectId")=="p" && attr(found,"threadId")=="worker" && attr(found,"requestId")=="current-id"
+        assert attr(found,"botId")==bot_id(tx,"env","p")?
+        assert !std.json.encode(found).contains("private")
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='sent' WHERE key='wanted'",[])?
+        assert updates_read_blocking_decision(tx,db)?.is_none()
+    }
+}
+
+test "updates host staging lifecycle, cancellation, controller disappearance and Latest snapshots" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        updates_test_setup_db(db, "stage-host")?
+        let tx = Tx { db }
+        let rel = UpdatesHostReleaseInfo { version: "1.14.1", source_commit: .None }
+
+        // Non-staging controller cannot prepare.
+        assert updates_test_ctrl(tx, 0u64, r#"{"id":"desk","version":"1.14.1"}"#, rel, 1000i64)?.is_ok()
+        assert updates_host_stage_commit_tx(tx, "prepare", "1.15.0", "", .None, "desk", .Some("1.15.0"), rel, "box", 1000i64)?.is_err()
+
+        // Enable staging -> prepare -> staging -> prepared -> commit -> installing.
+        assert updates_test_ctrl(tx, 0u64, r#"{"id":"desk","version":"1.14.1","staging":true}"#, rel, 1000i64)?.is_ok()
+        let .Ok(prep) = updates_host_stage_commit_tx(tx, "prepare", "1.15.0", "", .None, "desk", .Some("1.15.0"), rel, "box", 1000i64)? else { assert false; return }
+        let req_id = attr(prep.get("request") ?? std.json.Value.Null, "id")
+        assert attr(prep.get("request") ?? std.json.Value.Null, "phase") == "preparing"
+
+        // Commit before prepared is rejected; direct request while preparing is rejected.
+        assert updates_host_stage_commit_tx(tx, "commit", "1.15.0", req_id, .None, "", .None, rel, "box", 1100i64)?.is_err()
+        assert updates_host_request_commit_tx(tx, "1.15.0", false, .None, "", .Some("1.15.0"), rel, "box", 1100i64)?.is_err()
+
+        let .Ok(st) = updates_test_ctrl(tx, 0u64, "{\"id\":\"desk\",\"version\":\"1.14.1\",\"staging\":true,\"requestId\":\"$req_id\",\"phase\":\"staging\",\"progress\":51}", rel, 1200i64)? else { assert false; return }
+        assert attr(st.get("request") ?? std.json.Value.Null, "phase") == "staging"
+        // Staging phases stay hidden from hostUpdateNotice.
+        assert (updates_host_notice_from_view(st).get("request") ?? std.json.Value.Null).is_null()
+
+        let .Ok(rd) = updates_test_ctrl(tx, 0u64, "{\"id\":\"desk\",\"version\":\"1.14.1\",\"staging\":true,\"requestId\":\"$req_id\",\"phase\":\"prepared\"}", rel, 1300i64)? else { assert false; return }
+        assert attr(rd.get("request") ?? std.json.Value.Null, "phase") == "prepared"
+
+        // Wrong requestId commit rejected; exact requestId enters committing.
+        assert updates_host_stage_commit_tx(tx, "commit", "1.15.0", "wrong-id", .None, "", .None, rel, "box", 1400i64)?.is_err()
+        let .Ok(cm) = updates_host_stage_commit_tx(tx, "commit", "1.15.0", req_id, .None, "", .None, rel, "box", 1400i64)? else { assert false; return }
+        assert attr(cm.get("request") ?? std.json.Value.Null, "phase") == "committing"
+        assert attr(updates_host_notice_from_view(cm).get("request") ?? std.json.Value.Null, "phase") == "queued"
+
+        // Controller disappears (>45s) during committing -> replacement sees error, never authorizes restart.
+        let .Ok(lost) = updates_test_ctrl(tx, 0u64, r#"{"id":"replacement","version":"1.14.1","staging":true}"#, rel, 50000i64)? else { assert false; return }
+        assert attr(lost.get("request") ?? std.json.Value.Null, "phase") == "error"
+
+        // Cancel clears preparing state.
+        let .Ok(p2) = updates_host_stage_commit_tx(tx, "prepare", "1.15.0", "", .None, "replacement", .Some("1.15.0"), rel, "box", 50100i64)? else { assert false; return }
+        let id2 = attr(p2.get("request") ?? std.json.Value.Null, "id")
+        let .Ok(cancelled) = updates_host_stage_commit_tx(tx, "cancel", "1.15.0", id2, .None, "", .None, rel, "box", 50200i64)? else { assert false; return }
+        assert (cancelled.get("request") ?? std.json.Value.Null).is_null()
+
+        // Latest channel exact snapshot staging & offer change rejection.
+        let installed_commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let offer_commit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let newer_commit = "cccccccccccccccccccccccccccccccccccccccc"
+        let rel_latest = UpdatesHostReleaseInfo { version: "1.14.1", source_commit: .Some(installed_commit.clone()) }
+        let snap = UpdatesSnapshotTarget { version: "1.14.1", source_commit: offer_commit.clone(), sequence: 12u64 }
+        let offer_body = "{\"id\":\"latest-desk\",\"version\":\"1.14.1\",\"staging\":true,\"latestStaging\":true,\"channel\":\"latest\",\"installedChannel\":\"latest\",\"sequence\":11,\"sourceCommit\":\"$installed_commit\",\"latestCheck\":{\"offer\":{\"version\":\"1.14.1\",\"sourceCommit\":\"$offer_commit\",\"sequence\":12},\"expiresAt\":190000}}"
+        let .Ok(lv) = updates_test_ctrl(tx, 0u64, offer_body, rel_latest, 100000i64)? else { assert false; return }
+        assert attr(lv.get("latestOffer") ?? std.json.Value.Null, "sourceCommit") == offer_commit
+
+        let .Ok(lp) = updates_host_stage_commit_tx(tx, "prepare", "1.14.1", "", .Some(snap.clone()), "", .None, rel_latest, "box", 100100i64)? else { assert false; return }
+        let lreq_id = attr(lp.get("request") ?? std.json.Value.Null, "id")
+        assert attr(lp.get("request") ?? std.json.Value.Null, "sourceCommit") == offer_commit
+        assert updates_test_ctrl(tx, 0u64, "{\"id\":\"latest-desk\",\"version\":\"1.14.1\",\"staging\":true,\"latestStaging\":true,\"channel\":\"latest\",\"installedChannel\":\"latest\",\"sequence\":11,\"sourceCommit\":\"$installed_commit\",\"requestId\":\"$lreq_id\",\"phase\":\"staging\"}", rel_latest, 100200i64)?.is_ok()
+        assert updates_test_ctrl(tx, 0u64, "{\"id\":\"latest-desk\",\"version\":\"1.14.1\",\"staging\":true,\"latestStaging\":true,\"channel\":\"latest\",\"installedChannel\":\"latest\",\"sequence\":11,\"sourceCommit\":\"$installed_commit\",\"requestId\":\"$lreq_id\",\"phase\":\"prepared\"}", rel_latest, 100300i64)?.is_ok()
+
+        // Offer advances to seq 13 -> committing old seq 12 must be rejected.
+        let newer_body = "{\"id\":\"latest-desk\",\"version\":\"1.14.1\",\"staging\":true,\"latestStaging\":true,\"channel\":\"latest\",\"installedChannel\":\"latest\",\"sequence\":11,\"sourceCommit\":\"$installed_commit\",\"latestCheck\":{\"offer\":{\"version\":\"1.14.1\",\"sourceCommit\":\"$newer_commit\",\"sequence\":13},\"expiresAt\":195000}}"
+        assert updates_test_ctrl(tx, 0u64, newer_body, rel_latest, 100400i64)?.is_ok()
+        assert updates_host_stage_commit_tx(tx, "commit", "1.14.1", lreq_id, .Some(snap), "", .None, rel_latest, "box", 100500i64)?.is_err()
+    }
+}
+
+test "updates local return-to-stable enforces migration preflight gate" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(db); let _ = SQLite.close(exec_db) }
+        updates_test_setup_db(db, "stable-return-host")?
+        let tx = Tx { db }
+        let etx = Tx { db: exec_db }
+        run_sql(etx, "CREATE TABLE tot_execution_schema(singleton INTEGER PRIMARY KEY, schema_version INTEGER, min_reader_version INTEGER)", [])?
+        run_sql(etx, "INSERT INTO tot_execution_schema VALUES(1, 1, 1)", [])?
+        run_sql(etx, "CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY, name TEXT NOT NULL)", [])?
+        run_sql(etx, "INSERT INTO effect_sql_migrations VALUES(72, 'MessageSearch')", [])?
+
+        let commit = "dddddddddddddddddddddddddddddddddddddddd"
+        let rel = UpdatesHostReleaseInfo { version: "2.30.0", source_commit: .Some(commit.clone()) }
+        let return_body = "{\"id\":\"desk\",\"version\":\"2.30.0\",\"channel\":\"stable\",\"installedChannel\":\"latest\",\"sourceCommit\":\"$commit\",\"sequence\":20,\"localTarget\":\"2.30.0\",\"localTargetCommit\":\"$commit\",\"localReturnToStable\":true}"
+
+        // Valid schema + matching commit -> allowed.
+        let .Ok(ok_ret) = updates_test_ctrl(tx, exec_db, return_body, rel, 1000i64)? else { assert false; return }
+        assert attr(ok_ret.get("request") ?? std.json.Value.Null, "phase") == "installing"
+
+        // Unknown future migration 73 -> blocked with 409.
+        run_sql(etx, "INSERT INTO effect_sql_migrations VALUES(73, 'FutureBreakingMigration')", [])?
+        let blocked = updates_stable_preflight(tx, exec_db, .Some(commit.clone()))?
+        assert blocked.contains("migration 73")
+    }
+}
+
+test "updates host policy enforces full control, active-update lock, availability and paused project count" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        updates_test_setup_db(db, "policy-host")?
+        let tx = Tx { db }
+        save_setting(tx, "project-settings-overrides", r#"{"p1":{"continueThreadsAfterServerUpdate":false},"p2":{"continueThreadsAfterServerUpdate":true},"p3":{"continueThreadsAfterServerUpdate":false}}"#)?
+
+        let get_req = updates_test_req("GET /api/host-app-update-policy HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n", "", 196u32)?
+        let r0 = updates_policy_http(db, get_req, "http://127.0.0.1:4317", "policy-host", DEV_HOST, 1000i64)?
+        assert r0.status == 200
+        let .Text(raw0) = r0.body else { assert false; return }
+        let v0 = std.json.decode<std.json.Value>(raw0)?
+        assert (v0.get("available") ?? std.json.Value.Null).as_bool() == .Some(true)
+        assert (v0.get("enabled") ?? std.json.Value.Null).as_bool() == .Some(false)
+        assert (v0.get("pausedProjects") ?? std.json.Value.Null).as_u64() == .Some(2u64)
+
+        // Wrong instanceId -> 409.
+        let bad_inst = updates_test_post("/api/host-app-update-policy", 197u32, r#"{"instanceId":"other","enabled":true}"#, "")?
+        assert updates_policy_http(db, bad_inst, "http://127.0.0.1:4317", "policy-host", DEV_HOST, 1000i64)?.status == 409
+
+        // Valid enable -> 200 and preserves pausedProjects.
+        let enable_req = updates_test_post("/api/host-app-update-policy", 197u32, r#"{"instanceId":"policy-host","enabled":true}"#, "")?
+        let r1 = updates_policy_http(db, enable_req, "http://127.0.0.1:4317", "policy-host", DEV_HOST, 1000i64)?
+        assert r1.status == 200
+        let .Text(raw1) = r1.body else { assert false; return }
+        let v1 = std.json.decode<std.json.Value>(raw1)?
+        assert (v1.get("enabled") ?? std.json.Value.Null).as_bool() == .Some(true)
+        assert (v1.get("pausedProjects") ?? std.json.Value.Null).as_u64() == .Some(2u64)
+
+        // Active queued update locks policy changes -> 409.
+        save_setting(tx, "host-app-update", r#"{"request":{"id":"r1","version":"2.0.0","phase":"queued"}}"#)?
+        let locked_req = updates_test_post("/api/host-app-update-policy", 197u32, r#"{"instanceId":"policy-host","enabled":false}"#, "")?
+        assert updates_policy_http(db, locked_req, "http://127.0.0.1:4317", "policy-host", DEV_HOST, 1000i64)?.status == 409
+
+        // Unavailable capability -> 409.
+        save_setting(tx, "host-app-update", "{}")?
+        save_setting(tx, "host-app-update-policy", r#"{"available":false,"continueThreadsAfterServerUpdate":false}"#)?
+        let unavail_req = updates_test_post("/api/host-app-update-policy", 197u32, r#"{"instanceId":"policy-host","enabled":true}"#, "")?
+        assert updates_policy_http(db, unavail_req, "http://127.0.0.1:4317", "policy-host", DEV_HOST, 1000i64)?.status == 409
+    }
+}
+
+test "updates authorization gates separate local host control from paired full-control and read-only devices" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        updates_test_setup_db(db, "auth-host")?
+        let tx = Tx { db }
+        let local_ep = "http://127.0.0.1:4317"
+        let full_tok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let read_tok = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let now = 1700000000000i64
+        let list: Vec<Credential> = Vec.new()
+        list.push(Credential {
+            device: Device {
+                device_id: "dev-full", invitation_id: .None, instance_id: "auth-host",
+                endpoint: local_ep.clone(), origin: local_ep.clone(), label: "Admin",
+                device_label: "Mac", scopes: scopes(true), created: now - 1000, expires: .None, revoked: .None,
+            },
+            hash: digest(full_tok),
+        })
+        list.push(Credential {
+            device: Device {
+                device_id: "dev-read", invitation_id: .None, instance_id: "auth-host",
+                endpoint: local_ep.clone(), origin: local_ep.clone(), label: "Viewer",
+                device_label: "Phone", scopes: scopes(false), created: now - 1000, expires: .None, revoked: .None,
+            },
+            hash: digest(read_tok),
+        })
+        save_setting(tx, "pairing:devices", std.json.encode(list))?
+
+        // Local loopback without bearer is host control + device control.
+        let local_req = updates_test_post("/api/host-app-update", 194u32, r#"{"action":"controller","id":"d","version":"1.0.0"}"#, "")?
+        assert updates_is_host_control(local_req, local_ep)
+        assert updates_is_device_control(tx, local_req, local_ep)?
+
+        // Paired full-control device has device control, NOT host control -> cannot own controller.
+        let full_hdrs = "Authorization: Bearer $full_tok\r\nX-Tot-Instance: auth-host\r\n"
+        let paired_ctrl = updates_test_post("/api/host-app-update", 194u32, r#"{"action":"controller","id":"d","version":"1.0.0"}"#, full_hdrs)?
+        assert !updates_is_host_control(paired_ctrl, local_ep)
+        assert updates_is_device_control(tx, paired_ctrl, local_ep)?
+
+        // Read-only paired device has neither host control nor device control.
+        let read_hdrs = "Authorization: Bearer $read_tok\r\nX-Tot-Instance: auth-host\r\n"
+        let read_pol = updates_test_post("/api/host-app-update-policy", 197u32, r#"{"instanceId":"auth-host","enabled":true}"#, read_hdrs)?
+        assert !updates_is_device_control(tx, read_pol, local_ep)?
+        assert updates_policy_http(db, read_pol, local_ep, "auth-host", DEV_HOST, now)?.status == 403
+    }
+}
+
+test "updates host notice projection handles waiting-for-provider-session and stale completed" {
+    let v_wait = std.json.decode<std.json.Value>(r#"{"instanceId":"h1","backendVersion":"1.0.0","appVersion":"1.0.0","request":{"id":"r1","version":"1.1.0","phase":"installing","detail":"Waiting for active work to save a resumable provider session."}}"#)?
+    let n_wait = updates_host_notice_from_view(v_wait)
+    assert attr(n_wait.get("request") ?? std.json.Value.Null, "phase") == "queued"
+
+    let v_stale_done = std.json.decode<std.json.Value>(r#"{"instanceId":"h1","backendVersion":"1.0.0","appVersion":"1.1.0","request":{"id":"r1","version":"1.1.0","phase":"completed"}}"#)?
+    assert (updates_host_notice_from_view(v_stale_done).get("request") ?? std.json.Value.Null).is_null()
+
+    let v_done = std.json.decode<std.json.Value>(r#"{"instanceId":"h1","backendVersion":"1.1.0","appVersion":"1.1.0","request":{"id":"r1","version":"1.1.0","phase":"completed"}}"#)?
+    assert attr(updates_host_notice_from_view(v_done).get("request") ?? std.json.Value.Null, "phase") == "completed"
+}

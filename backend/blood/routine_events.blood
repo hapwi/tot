@@ -1,0 +1,244 @@
+namespace tot
+
+// Events come from outside Tot. Pass on only values with an expected shape,
+// and never forward raw text from a sender into a prompt.
+fn fact_name(s: str, extra: str) -> bool {
+    if s == "" || s.len() > 200 { return false }
+    for b in std.bytes.of_str(s) {
+        if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95 { continue }
+        let allowed = false
+        for e in std.bytes.of_str(extra) { if e == b { allowed = true } }
+        if !allowed { return false }
+    }
+    true
+}
+priv fn commit_id(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for b in std.bytes.of_str(s) { if !(b >= 48 && b <= 57 || b >= 97 && b <= 102 || b >= 65 && b <= 70) { return false } }
+    true
+}
+priv fn one_of(s: str, choices: [str]) -> bool {
+    for c in choices { if c == s { return true } }
+    false
+}
+priv fn whole(v: std.json.Value) -> bool { if v.as_i64() is .Some(n) { n >= 0 } else { false } }
+
+priv fn pull_url(value: str, repository: str) -> str {
+    let tail = "/$repository/pull/"
+    if repository == "" || value.len() > 500 || !value.starts_with("https://") && !value.starts_with("http://") || value.contains("@") { return "" }
+    let lower = std.text.lower(value)
+    let .Ok(at) = try lower.find(std.text.lower(tail)) else { return "" }
+    let number = value[at + tail.len()..value.len()].clone()
+    if number == "" || number.len() > 9 || (std.text.parse_i64(number) ?? 0i64) < 1 { "" } else { value.clone() }
+}
+
+priv fn event_fact(event: std.json.Value) -> std.json.Value {
+    let kind = attr(event,"kind")
+    let data = member(event,"data")
+    let out = std.json.object()
+    out.push("kind",json_text(kind))
+    let repository = attr(event,"repository")
+    if fact_name(repository,"~+@/") { out.push("repository",json_text(repository)) }
+    if fact_name(attr(event,"branch"),"~+@/") { out.push("branch",member(event,"branch")) }
+    if fact_name(attr(event,"taskId"),":/") { out.push("taskId",member(event,"taskId")) }
+    if kind == "github-push" {
+        for key in ["before","after"] { if commit_id(attr(data,key)) { out.push(key,json_text(std.text.lower(attr(data,key)))) } }
+        for key in ["created","deleted","forced"] { if member(data,key).is_bool() { out.push(key,member(data,key)) } }
+    } else if kind == "github-issues" {
+        if one_of(attr(data,"action"),["opened","closed","reopened","edited","labeled","unlabeled","assigned","unassigned"]) { out.push("action",member(data,"action")) }
+        if whole(member(data,"number")) { out.push("number",member(data,"number")) }
+        if one_of(attr(data,"state"),["open","closed"]) { out.push("state",member(data,"state")) }
+    } else if kind == "file-changed" {
+        // Eight 300-character paths can exceed the bound for one event.
+        let list = member(data,"changes")
+        let kept: Vec<std.json.Value> = Vec.new()
+        let size = 0u64
+        for i in 0u64..std.num.min(list.len(),8u64) {
+            let item = list.at(i) ?? std.json.Value.Null
+            if !watch_path(attr(item,"path")) || !one_of(attr(item,"change"),["created","modified","deleted"]) { continue }
+            size += std.json.encode(item).len()
+            if size > 2800 { out.push("pathsOmitted",std.json.Value.from_u64(list.len() - i)); break }
+            kept.push(item)
+        }
+        out.push("changes",std.json.decode<std.json.Value>(std.json.encode(kept)) ?? std.json.Value.Null)
+    } else if kind == "webhook" {
+        let known = 0u64
+        if one_of(attr(data,"status"),["queued","in_progress","completed","success","failure","failed","cancelled"]) { out.push("status",member(data,"status")); known += 1 }
+        if one_of(attr(data,"conclusion"),["success","failure","cancelled","skipped","neutral","timed_out","action_required"]) { out.push("conclusion",member(data,"conclusion")); known += 1 }
+        if whole(member(data,"runId")) { out.push("runId",member(data,"runId")); known += 1 }
+        if data.is_object() && data.len() > known { out.push("otherDataOmitted",.Bool(true)) }
+    } else {
+        let url = pull_url(attr(event,"prUrl"),repository)
+        if url != "" { out.push("prUrl",json_text(url)) }
+        if commit_id(attr(data,"headCommit")) { out.push("headCommit",json_text(std.text.lower(attr(data,"headCommit")))) }
+        if one_of(attr(data,"state"),["open","closed","merged","draft"]) { out.push("state",member(data,"state")) }
+        let review = std.text.lower(attr(data,"review")).replace("_","-")
+        if one_of(review,["approved","changes-requested","review-required"]) { out.push("review",json_text(review)) }
+        if member(data,"conflict").is_bool() { out.push("conflict",member(data,"conflict")) }
+        let checks = std.json.object()
+        let any = false
+        for key in ["passed","failed","pending","total"] {
+            let n = member(member(data,"checks"),key)
+            if whole(n) { checks.push(key,n); any = true }
+        }
+        if any { out.push("checks",std.json.ObjectBuilder.finish(move checks)) }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+fn event_facts(event: std.json.Value, grouped: std.json.Value) -> str {
+    let facts: Vec<std.json.Value> = Vec.new()
+    let ids: Vec<str> = Vec.new()
+    ids.push(attr(event,"id"))
+    let omitted = 0u64
+    facts.push(event_fact(event))
+    let size = std.json.encode(facts).len()
+    let count = grouped.len()
+    for i in 0u64..count {
+        if count > 5 && i < count - 5 { omitted += 1; continue }
+        let item = grouped.at(i) ?? std.json.Value.Null
+        if ids.contains(attr(item,"id")) { continue }
+        ids.push(attr(item,"id"))
+        let fact = event_fact(item)
+        size += std.json.encode(fact).len()
+        if size > 3072 { omitted += 1 } else { facts.push(fact) }
+    }
+    let out = std.json.object()
+    out.push("triggers",std.json.decode<std.json.Value>(std.json.encode(facts)) ?? std.json.Value.Null)
+    if omitted > 0 { out.push("otherEventsOmitted",std.json.Value.from_u64(omitted)) }
+    std.json.encode(std.json.ObjectBuilder.finish(move out)).replace("<","\\u003c").replace(">","\\u003e")
+}
+
+priv fn watched_entry(root: str, path: str) -> Result<Option<std.sys.Stat>, str> needs { std.sys.Fs } {
+    if !((std.sys.Fs.resolve(root) ?? "") == root) { return .Err("The registered project folder is no longer canonical.") }
+    let target = root.clone()
+    let parts = path.split("/")
+    for i in 0u64..parts.len() {
+        target = "$target/${parts[i]}"
+        if !(std.sys.Fs.exists(target) ?? true) { return .Ok(.None) }
+        let .Ok(info) = try std.sys.Fs.lstat(target) else { return .Err("Could not read the watched project files.") }
+        let last = i == parts.len() - 1
+        if if last { info.kind != .File || info.nlink != 1 } else { info.kind != .Dir } {
+            return .Err("Watch paths must be ordinary project files, without symlinks or hard links.")
+        }
+        if last { return .Ok(.Some(info)) }
+    }
+    .Ok(.None)
+}
+
+// An empty hash means that the file does not exist.
+fn watched_file(root: str, path: str) -> Result<str, str> needs { std.sys.Fs } {
+    if !watch_path(path) { return .Err("Choose a project-relative watch path.") }
+    let before = match watched_entry(root,path) { .Ok(.Some(info)) => info, .Ok(.None) => return .Ok(""), .Err(e) => return .Err(e.clone()) }
+    if before.len > 262144 { return .Err("A watched file exceeds 256 KiB.") }
+    let .Ok(data) = try std.sys.Fs.read("$root/$path") else { return .Err("Could not read the watched project files.") }
+    match watched_entry(root,path) {
+        .Ok(.Some(after)) if after == before && data.len() == before.len => .Ok(std.enc.hex_32(std.crypto.sha256(data))),
+        _ => .Err("A watched file changed while it was being read.")
+    }
+}
+
+priv fn json_body(status: u16, body: str) -> http.Response fails { std.json.Bad } {
+    http.Response.json(status,std.json.decode<std.json.Value>(body)?)
+}
+
+priv fn github_delivery(id: str) -> bool {
+    let parts = id.split("-")
+    if id.len() != 36 || parts.len() != 5 || parts[0].len() != 8 || parts[1].len() != 4 || parts[2].len() != 4 || parts[3].len() != 4 { return false }
+    for part in parts { for b in std.bytes.of_str(part) { if !(b >= 48 && b <= 57 || b >= 97 && b <= 102 || b >= 65 && b <= 70) { return false } } }
+    true
+}
+
+// Routines keep no raw GitHub payload, only these checked fields.
+priv struct SignedEvent { status: u16, event: std.json.Value, hash: str }
+priv fn github_payload(req: http.Request) -> SignedEvent {
+    let refuse = SignedEvent { status: 400, event: .Null, hash: "" }
+    let ignore = SignedEvent { status: 200, event: .Null, hash: "" }
+    let .Ok(body) = try std.json.Value.parse_bytes(req.body_bytes()) else { return refuse }
+    let kind = req.header("X-GitHub-Event") ?? ""
+    if !body.is_object() { return refuse }
+    if kind != "push" && kind != "issues" { return ignore }
+    let repository = attr(member(body,"repository"),"full_name")
+    if repository.len() > 200 || !repository_name(repository) { return refuse }
+    let data = std.json.object()
+    let out = std.json.object()
+    out.push("id",json_text("github:delivery:${std.text.lower(req.header("X-GitHub-Delivery") ?? "")}"))
+    out.push("kind",json_text(if kind == "push" { "github-push" } else { "github-issues" }))
+    out.push("repository",json_text(std.text.lower(repository)))
+    if kind == "push" {
+        let ref = attr(body,"ref")
+        if !commit_id(attr(body,"before")) || !commit_id(attr(body,"after")) || ref == "" || body.get_view("issue").is_some() || body.get_view("action").is_some() { return refuse }
+        for key in ["created","deleted","forced"] { if !member(body,key).is_bool() { return refuse } }
+        let .Ok(branch) = try std.text.strip_prefix(ref,"refs/heads/") else { return ignore }
+        if branch == "" || units(branch) > 200 { return refuse }
+        out.push("branch",json_text(branch))
+        for key in ["before","after","created","deleted","forced"] { data.push(key,member(body,key)) }
+    } else {
+        let issue = member(body,"issue")
+        let number = member(issue,"number").as_i64() ?? 0i64
+        if attr(body,"action") == "" || number < 1 || body.get_view("ref").is_some() || body.get_view("comment").is_some() ||
+           issue.get_view("pull_request").is_some() || (attr(issue,"state") != "open" && attr(issue,"state") != "closed") { return refuse }
+        if !one_of(attr(body,"action"),["opened","closed","reopened","edited","labeled","unlabeled","assigned","unassigned"]) { return ignore }
+        data.push("action",member(body,"action"))
+        data.push("number",member(issue,"number"))
+        data.push("state",member(issue,"state"))
+    }
+    out.push("data",std.json.ObjectBuilder.finish(move data))
+    SignedEvent { status: 202, event: std.json.ObjectBuilder.finish(move out), hash: std.enc.hex_32(std.crypto.sha256(req.body_bytes())) }
+}
+
+// These two routes have no device access. Only a routine's own credential
+// admits a delivery, and it is checked in the transaction that accepts it.
+fn routine_hook(host: Tx, tx: Tx, req: http.Request, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let id = req.param(0u64) ?? ""
+    let github = req.route_id() == 133
+    let known = id.len() <= 100 && fact_name(id,"") && !id.contains(".") && !id.contains("_")
+    let event: std.json.Value = .Null
+    let replay = ""
+    if github {
+        let signature = req.header("X-Hub-Signature-256") ?? ""
+        let key = if known { stored_json(host,"routine-github-webhook:$id")?.as_str() ?? "" } else { "" }
+        let .Ok(given) = try std.enc.hex_decode_vec(std.text.strip_prefix(signature,"sha256=") ?? "") else { return denied(401,"Invalid webhook signature.") }
+        if key == "" || given.len() != 32 { return denied(401,"Invalid webhook signature.") }
+        if !github_delivery(req.header("X-GitHub-Delivery") ?? "") { return denied(400,"Invalid GitHub delivery.") }
+        let kind = std.text.lower(req.header("Content-Type") ?? "").replace(" ","")
+        if (kind != "application/json" && kind != "application/json;charset=utf-8") || (req.header("Content-Encoding") ?? "identity") != "identity" { return denied(415,"Send the webhook as JSON.") }
+        if req.body_bytes().len > 1048576 { return denied(413,"The webhook is too large.") }
+        let mac = std.crypto.HmacSha256.new(std.bytes.of_str(key))
+        mac.update(req.body_bytes())
+        if !std.crypto.ct_eq(given,mac.finish()) { return denied(401,"Invalid webhook signature.") }
+        let signed = github_payload(req)
+        if signed.status == 200 { return json_body(200,r#"{"outcome":"ignored"}"#)? }
+        if signed.status != 202 { return denied(signed.status,"Invalid GitHub delivery.") }
+        event = signed.event
+        replay = signed.hash.clone()
+    } else {
+        let auth = req.header("Authorization") ?? ""
+        let saved = if known { stored_json(host,"routine-webhook:$id")?.as_str() ?? "" } else { "" }
+        let token = std.text.strip_prefix(auth,"Bearer ") ?? ""
+        if saved == "" || token == "" || auth.len() > 200 || !std.crypto.ct_eq(std.bytes.of_str(digest(token)),std.bytes.of_str(saved)) {
+            return denied(401,"Invalid webhook key.")
+        }
+        if req.body_bytes().len > 32000 { return denied(413,"The webhook is too large.") }
+        let .Ok(input) = try std.json.Value.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let key = attr(input,"id")
+        if key == "" || units(key) > 200 { return denied(400,"Provide a stable event id for deduplication.") }
+        let out = std.json.object()
+        out.push("id",json_text(key))
+        out.push("kind",json_text("webhook"))
+        out.push("repository",json_text(attr(input,"repository")))
+        if attr(input,"branch") != "" { out.push("branch",member(input,"branch")) }
+        if input.get_view("data").is_some() { out.push("data",member(input,"data")) }
+        event = std.json.ObjectBuilder.finish(move out)
+    }
+    let result = admit_webhook(host,tx,id,event,replay,now)?
+    let body = result.body.clone()
+    if !github {
+        body = first(host,r#"SELECT CASE ?1->>'outcome' WHEN 'accepted' THEN json_set(?1,'$.runs',json_array(json_object('id',?1->>'runId','status',?1->>'status')))
+            WHEN 'ignored' THEN json_set(?1,'$.runs',json_array()) WHEN 'paused' THEN json_set(?1,'$.error','The routine is paused.')
+            WHEN 'not_found' THEN json_set(?1,'$.error','This webhook routine no longer exists.') ELSE ?1 END"#,[body],"")?
+    }
+    let response = json_body(result.status,body)?
+    if result.retry > 0 { response.with_header("Retry-After","${result.retry}") } else { response }
+}

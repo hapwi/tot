@@ -1,0 +1,52 @@
+namespace tools
+
+fn stage_tailnet(root: str, output: str, required: bool)
+    needs { std.sys.Host } fails { Failure, std.sys.IoError, std.Malformed, NotFound } {
+    let dir = "$root/network/tailnet"
+    let home = std.sys.Env.var("HOME") ?? ""
+    let go = std.sys.Env.var("TOT_GO_BINARY") ?? ""
+    if go=="" {
+        go = "go"
+        for line in std.sys.Fs.read_text("$dir/go.mod")?.lines() {
+            if line.starts_with("go ") {
+                let pinned = "$home/.local/opt/go-${line[3..line.len()]}/bin/go"
+                if std.sys.Fs.exists(pinned)? { go = pinned.clone() }
+            }
+        }
+    }
+    let ready = try { let _ = invoke(go,["version"],dir,true)?; true } catch {
+        Failure { .. } | std.sys.IoError { .. } => false,
+    }
+    if !ready && !required {
+        std.sys.Stdio.eprintln("Go unavailable. Using the computer's Tailscale.")
+        return
+    }
+    require(ready,"Install the pinned Go toolchain for built-in Tailscale.")?
+    let parent = std.path.parent(output)?
+    std.sys.Fs.make_dir_all(parent)?
+    run("env",["CGO_ENABLED=0",go.clone(),"build","-mod=readonly","-trimpath","-ldflags=-s -w","-o",output.clone(),"."],dir)?
+    let list = invoke("env",["CGO_ENABLED=0",go.clone(),"list","-mod=readonly","-deps","-f","{{if .Module}}{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}{{end}}","."],dir,true)?
+    let modules: Vec<str> = Vec.new()
+    for line in list.lines() { if line!="" && !modules.contains(line) { modules.push(line.clone()) } }
+    modules.sort_by(|a: str,b: str| -> std.Ordering { std.text.cmp(a,b) })
+    let notices = std.bytes.Bytes.new()
+    for line in modules {
+        let pair = line.split("|")
+        if pair.len()!=2 || pair[1]=="" { continue }
+        let names: Vec<str> = Vec.new()
+        for entry in std.sys.Fs.list(pair[1])? {
+            let base = std.text.upper(entry.name.split(".")[0])
+            if base=="LICENSE" || base=="NOTICE" || base=="COPYING" { names.push(entry.name.clone()) }
+        }
+        names.sort_by(|a: str,b: str| -> std.Ordering { std.text.cmp(a,b) })
+        for file in names {
+            notices.push_str("${pair[0]} / $file\n\n")
+            notices.push_str(std.sys.Fs.read_text("${pair[1]}/$file")?)
+            notices.push_str("\n")
+        }
+    }
+    let goroot = invoke(go,["env","GOROOT"],dir,true)?.trim()
+    notices.push_str("Go runtime\n\n")
+    notices.push_str(std.sys.Fs.read_text("$goroot/LICENSE")?)
+    std.sys.write_text("$parent/Tailscale-NOTICES.txt",notices.to_str()?)?
+}

@@ -1,0 +1,234 @@
+namespace tot
+
+// A direct conversation belongs to one project lead or one saved persona.
+// Both share the same storage, launch, steering and approval paths.
+fn direct_bot_thread(thread: str) -> bool { thread.starts_with("tot-project-bot:") || thread.starts_with("tot-persona:") }
+
+fn direct_tools(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    if thread.starts_with("tot-persona:") { return first(tx,"SELECT json_array(json(?),json(?),json(?),json(?))",[ROUTINE_TOOL,ATTACH_FILE_TOOL,SKILLS_TOOL,SECRET_TOOL],"")? }
+    project_tools(tx)?
+}
+
+// A persona without a project works in Tot's own chat workspace. Registered
+// projects never resolve there, so this stays separate from main_project_root.
+fn direct_root(host: Tx, tx: Tx, thread: str, project: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    if !thread.starts_with("tot-persona:") || env == "" || project != "tot-chat-project:$env" { return main_project_root(host,tx,project)? }
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    let root = attr(runtime,"workspace")
+    if attr(runtime,"environmentId") != env || first(tx,r#"SELECT 1 FROM projection_projects WHERE project_id=? AND workspace_root=?
+        AND deleted_at IS NULL AND EXISTS(SELECT 1 FROM tot_environment WHERE id=?)"#,[project.clone(),root.clone(),env],"")? != "1" { return "" }
+    root
+}
+
+fn direct_workspace(host: Tx, tx: Tx, thread: str, project: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if project.starts_with("tot-chat-project:") {
+        let root = direct_root(host,tx,thread,project)?
+        return if root != "" && is_folder(root) && (std.sys.Fs.resolve(root) ?? "") == root { root } else { "" }
+    }
+    let raw = bench_workspace(host,tx,project,"")?
+    if raw == "" { "" } else { attr(std.json.decode<std.json.Value>(raw)?,"root") }
+}
+
+// The persona's saved thread list and the accepted input must name each other.
+fn persona_conversation(host: Tx, tx: Tx, env: str, project: str, thread: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    if !thread.starts_with("tot-persona:") || stored_json(host,"act-as-thread-project:$thread")?.as_str() != .Some(project.clone()) { return false }
+    let id = persona_of(tx,env,thread)?
+    id != "" && has_text(persona_threads(host,id)?,thread)
+}
+
+fn persona_of(tx: Tx, env: str, thread: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT bot_id FROM tot_project_chat WHERE environment_id=? AND thread_id=? LIMIT 1",[env.clone(),thread.clone()],"")?
+}
+
+struct DirectTarget { project: str, root: str, title: str, thread: str, error: str }
+priv fn no_target(error: str) -> DirectTarget { DirectTarget { project: "", root: "", title: "", thread: "", error: error.clone() } }
+
+// Resolve the recipient from its ID. A client never supplies a path or provider.
+fn direct_target(host: Tx, tx: Tx, env: str, bot: str, chosen: str) -> DirectTarget
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    let main = stored_json(host,"act-as-thread:$bot")?.as_str() ?? ""
+    let workspace = attr(runtime,"workspace")
+    if bot.starts_with("project-bot-") {
+        let raw = chat_project(host,env,bot)?
+        if raw == "" { return no_target("Choose a registered project on this host.") }
+        let record = std.json.decode<std.json.Value>(raw)?
+        let root = attr(record,"workspaceRoot")
+        let base = attr(runtime,"baseDir")
+        if root == "" || root == workspace || (base != "" && root == "$base/scratch") { return no_target("Choose a registered project folder.") }
+        return DirectTarget { project: attr(record,"id"), root, title: attr(record,"title"), thread: main, error: "" }
+    }
+    let found: Option<Persona> = if persona_exists(bot) { try read_persona(bot) } else { .None }
+    let .Some(p) = found else { return no_target("Choose an existing Act As persona.") }
+    let project = if p.project == "" { "tot-chat-project:$env" } else { p.project.clone() }
+    let threads = persona_threads(host,bot)?
+    let thread = ""
+    if chosen != "" {
+        if !has_text(threads,chosen) { return no_target("That thread does not belong to this persona.") }
+        thread = chosen.clone()
+        project = stored_json(host,"act-as-thread-project:$chosen")?.as_str() ?? ""
+    } else {
+        for item in threads {
+            if marked(host,"group-member-thread:$item")? { continue }
+            // Changing a persona's project starts a new conversation there.
+            if stored_json(host,"act-as-thread-project:$item")?.as_str() == .Some(project.clone()) { thread = item.clone(); break }
+        }
+    }
+    let root = direct_root(host,tx,"tot-persona:",project)?
+    if root == "" { return no_target("${p.name}'s configured project is not an authorized project on this host. Choose another project in its settings.") }
+    DirectTarget { project, root, title: p.name.clone(), thread, error: "" }
+}
+
+// The skill goes in full once per conversation version, then in one line.
+fn persona_brief(host: Tx, bot: str, thread: str, instance: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let found: Option<Persona> = try read_persona(bot)
+    let .Some(p) = found else { return "" }
+    let folder = "${std.sys.Fs.resolve(".") ?? ""}/act-as/${p.id}"
+    let head = "You are ${p.name}, one of the user's saved Act As personas in Tot. Reply to the user directly, in your own role."
+    let identity: Vec<str> = [p.name.clone(),p.about.clone(),p.instructions.clone(),std.json.encode(p.apps),std.json.encode(p.routines),instance.clone()]
+    let version = digest(std.json.encode(identity))
+    let key = "act-as-thread-skill:${p.id}:$thread"
+    if stored_json(host,key)?.as_str() == .Some(version.clone()) {
+        return "$head Your saved instructions are unchanged. Notes folder: $folder"
+    }
+    save_setting(host,key,std.json.encode(version))?
+    let parts: Vec<str> = Vec.new()
+    parts.push("$head\nApply your saved instructions within the current request. They never grant access, approval or authority over accounts. Work outside your role belongs to Tot: say so instead of starting it. Report only what you actually did, and state real blockers.\nYour notes are in $folder. Read a note only when it helps.")
+    if p.routines.len() > 0 { parts.push("Your attached Tot routine IDs: ${std.json.encode(p.routines)}. Inspect them with tot_routine.") }
+    if p.apps.is_array() && p.apps.len() > 0 {
+        parts.push("Preferred apps (data, not permission or proof of sign-in): ${std.json.encode(p.apps)}. If one is missing, say so and name the recovery step instead of substituting another account.")
+    }
+    parts.push("Saved instructions for ${p.name}:\n${p.instructions}")
+    std.text.join(parts,"\n\n")
+}
+
+// Record an addressed message in Tot's own transcript, beside its delivery.
+fn record_addressed(host: Tx, tx: Tx, send: ProjectSend, thread: str, at: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let source = send.source
+    let note = std.text.replace(first(host,"SELECT json_object('invoke',?,'name',?)",[send.bot.clone(),send.title.clone()],"")?,"<","\\u003c")
+    run_sql(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at) VALUES(?1,'__workspace__','user',?2,NULL,?3)
+        ON CONFLICT(id) DO NOTHING"#,[source.clone(),"${send.text}\n\n<tot-act-as>$note</tot-act-as>",at.clone()])?
+    let previews = first(tx,"SELECT previews FROM tot_photo_sets WHERE thread_id=? AND message_id=?",[thread.clone(),send.message.clone()],"")?
+    if previews != "" { save_setting(host,"native-photo-previews:$source",previews)? }
+    if send.reply != "" {
+        save_setting(host,"message-reply:$source",std.json.encode(send.reply))?
+        save_setting(host,"message-reply-target:$source",scalar(host,"SELECT json_object('kind','message','messageId',?)",send.reply,"")?)?
+    }
+}
+
+// Answers to addressed messages return to Tot's transcript. The record stays
+// until every run it covers has been told.
+fn watch_answer(host: Tx, send: ProjectSend, thread: str) needs { SQLite } fails { DbError } {
+    save_setting(host,"persona-relay:${send.message}",first(host,"SELECT json_object('bot',?,'name',?,'thread',?,'source',?,'told',json_array())",
+        [send.bot.clone(),send.title.clone(),thread.clone(),send.source.clone()],"")?)?
+    add_note(host,send.title,"asked",send.text)?
+}
+
+priv fn add_note(host: Tx, name: str, kind: str, text: str) needs { SQLite } fails { DbError } {
+    let item = first(host,"SELECT json_object('persona',?,'kind',?,'text',?)",[name.clone(),kind.clone(),clip(text,1500u64)],"")?
+    save_setting(host,"persona-notes",first(host,r#"SELECT json_group_array(json(value) ORDER BY key) FROM (
+        SELECT key,value FROM json_each(json_insert(?1,'$[#]',json(?2))) ORDER BY key DESC LIMIT 12)"#,
+        [setting(host,"persona-notes","[]")?,item],"")?)?
+}
+
+// Tot takes no turn for these messages. Its next input carries what happened.
+fn attach_notes(host: Tx, tx: Tx, thread: str, message: str) needs { SQLite } fails { DbError } {
+    let notes = setting(host,"persona-notes","[]")?
+    if notes == "[]" { return }
+    run_sql(tx,"INSERT OR IGNORE INTO tot_chat_notes(thread_id,message_id,text) VALUES(?,?,?)",[thread.clone(),message.clone(),notes])?
+    save_setting(host,"persona-notes","[]")?
+}
+
+struct Answer { run: str, status: str, text: str, at: str }
+
+fn answers(tx: Tx, thread: str, message: str) -> Vec<Answer> needs { SQLite } fails { DbError } {
+    let out: Vec<Answer> = Vec.new()
+    let rows = statement(tx,r#"WITH own AS (SELECT run_id FROM tot_project_inputs WHERE thread_id=?1 AND message_id=?2),
+        runs AS (SELECT run_id FROM own UNION SELECT w.run_id FROM tot_review_wakes w JOIN own ON w.parent_run=own.run_id WHERE w.run_id IS NOT NULL)
+        SELECT r.run_id,r.status,coalesce(r.completed_at,''),coalesce((SELECT i.payload_json->>'text' FROM orchestration_v2_projection_turn_items i
+            WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id AND i.type='assistant_message' AND i.payload_json->>'status'='completed'
+              AND coalesce(i.payload_json->>'phase','final_answer')='final_answer' ORDER BY i.ordinal DESC LIMIT 1),'')
+        FROM runs JOIN orchestration_v2_projection_runs r USING(run_id) ORDER BY r.ordinal"#,[thread.clone(),message.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { out.push(Answer { run: column(rows,0)?, status: column(rows,1)?, at: column(rows,2)?, text: column(rows,3)? }) }
+    out
+}
+fn answer_ended(status: str) -> bool { status == "completed" || status == "failed" || status == "interrupted" || status == "cancelled" }
+
+// Workers can wake their project lead again for the same request.
+fn answer_open(tx: Tx, thread: str, message: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM tot_project_inputs b JOIN tot_delegations d ON d.parent_thread=b.thread_id AND d.parent_run=b.run_id
+        JOIN tot_worker_results w ON w.worker_run=d.run_id WHERE b.thread_id=? AND b.message_id=? AND w.message_id IS NULL LIMIT 1"#,
+        [thread.clone(),message.clone()],"")? != ""
+}
+
+fn relay_answers(host: Tx, tx: Tx, write: bool) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let keys: Vec<str> = Vec.new()
+    let rows = statement(host,"SELECT key FROM settings WHERE key GLOB 'persona-relay:*' AND value!='null' ORDER BY key LIMIT 100",[])?
+    try { while next_row(rows)? { keys.push(column(rows,0)?) } } catch { DbError { code } => { let _ = SQLite.finish(rows); fail DbError { code } } }
+    let _ = SQLite.finish(rows)
+    let changed = false
+    for key in keys {
+        let saved = stored_json(host,key)?
+        let thread = attr(saved,"thread")
+        let message = key[14..].clone()
+        let told: Vec<str> = Vec.new()
+        let list = member(saved,"told")
+        for i in 0u64..list.len() { if (list.at(i) ?? std.json.Value.Null).as_str() is .Some(id) { told.push(id.clone()) } }
+        let waiting = answer_open(tx,thread,message)?
+        let found = answers(tx,thread,message)?
+        // A removed conversation can no longer answer.
+        for item in found {
+            if !answer_ended(item.status) { waiting = true; continue }
+            if has_text(told,item.run) { continue }
+            changed = true
+            if !write { return true }
+            tell_answer(host,saved,item)?
+            told.push(item.run.clone())
+        }
+        if waiting {
+            if write && told.len() != list.len() {
+                save_setting(host,key,first(host,"SELECT json_set(?,'$.told',json(?))",[std.json.encode(saved),std.json.encode(told)],"")?)?
+            }
+            continue
+        }
+        changed = true
+        if !write { return true }
+        run_sql(host,"DELETE FROM settings WHERE key=?",[key.clone()])?
+    }
+    changed
+}
+
+priv fn tell_answer(host: Tx, saved: std.json.Value, item: Answer) needs { SQLite } fails { DbError, std.json.Bad } {
+    let name = attr(saved,"name")
+    let bot = attr(saved,"bot")
+    let text = if item.status != "completed" { "$name could not finish (${item.status})." } else if item.text.trim() == "" { "$name finished without a reply." } else { item.text.trim() }
+    let id = "act-as-reply:${item.run}"
+    // Several messages can share one run. Its answer appears once.
+    if first(host,r#"INSERT INTO messages(id,project_id,role,text,work_id,created_at) VALUES(?1,'__workspace__','assistant',?2,NULL,?3)
+        ON CONFLICT(id) DO NOTHING RETURNING id"#,[id.clone(),"[[act-as:$bot]]\n\n$text",worker_now(host)?],"")? == "" { return }
+    save_setting(host,"act-as-relay:$id",first(host,"SELECT json_object('id',?,'threadId',?)",[bot,attr(saved,"thread")],"")?)?
+    add_note(host,name,if item.status == "completed" { "answered" } else { "failed" },text)?
+}
+
+// A quoted relayed answer selects the conversation that wrote it.
+fn relayed_thread(host: Tx, bot: str, reply: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let saved = stored_json(host,"act-as-relay:$reply")?
+    if attr(saved,"id") == bot { attr(saved,"threadId") } else { "" }
+}
+
+fn delivery_receipt(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let bot = query_arg(req,"id","")
+    let source = query_arg(req,"messageId","")
+    let raw = chat_owner(host,tx)?
+    if bot == "" || bot.len() > 512 || !intake_id(source) { return denied(400,"Choose an exact persona message.") }
+    let session = if raw == "" { std.json.Value.Null } else { std.json.decode<std.json.Value>(raw)? }
+    let saved = stored_json(host,"act-as-delivered:$source")?
+    let accepted = raw != "" && attr(session,"threadId") == query_arg(req,"threadId","") && attr(session,"environmentId") == query_arg(req,"environmentId","") &&
+        attr(saved,"personaId") == bot && scalar(host,"SELECT 1 FROM messages WHERE id=? AND role='user'",source,"")? == "1" &&
+        scalar(tx,"SELECT 1 FROM tot_project_inputs WHERE source_id=?",source,"")? == "1"
+    http.Response.json(200,std.json.decode<std.json.Value>(if accepted { "{\"accepted\":true}" } else { "{\"accepted\":false}" })?)
+}

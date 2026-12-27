@@ -1,0 +1,352 @@
+namespace tot
+
+// Saved personas are skill folders under `act-as/`, named by their /command.
+// The files keep the TypeScript host's exact layout, so either can read them.
+struct Refused { error: str }
+
+struct Persona {
+    id: str, name: str, about: str, instructions: str, icon: str, color: str, routines: Vec<str>,
+    apps: std.json.Value, capabilities: std.json.Value, provider: std.json.Value, project: str, updated: str
+}
+
+priv const PERSONA_ICONS: str = " acting bot football soccer basketball fitness health heart mail chat calendar time daily tasks notes ideas goals research news reading study work team marketing design code web launch security chart money invest crypto shopping travel car events home family cooking food plants nature music photo gaming "
+priv const PERSONA_COLORS: str = " slate red orange amber green teal blue indigo violet pink "
+priv const PERSONA_RESERVED: str = " actas act-as customize tot help new clear stop "
+
+priv fn listed(words: str, word: str) -> bool { word != "" && !word.contains(" ") && words.contains(" $word ") }
+priv fn spaced(words: str) -> str { std.text.replace(words.trim()," ",", ") }
+
+fn persona_id(id: str) -> bool {
+    if id == "" || id.len() > 40 { return false }
+    let first = true
+    for b in std.bytes.of_str(id) {
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b == 45 && !first)) { return false }
+        first = false
+    }
+    true
+}
+
+fn persona_exists(id: str) -> bool needs { std.sys.Fs } {
+    persona_id(id) && (std.sys.Fs.exists("act-as/$id/SKILL.md") ?? false)
+}
+
+fn strings_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if v.is_array() { for i in 0u64..v.len() { if (v.at(i) ?? std.json.Value.Null).as_str() is .Some(s) { out.push(s.clone()) } } }
+    out
+}
+fn text_array(items: Vec<str>) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(std.json.encode(items))? }
+
+// Standard skill frontmatter: top-level keys and one nested `metadata:` map.
+priv fn frontmatter(source: str) -> (std.json.Value, str) {
+    let fields = std.json.object()
+    if !source.starts_with("---\n") { return (std.json.ObjectBuilder.finish(move fields),source.trim()) }
+    let .Ok(parts) = try std.text.split_once(source[4..].clone(),"\n---") else { return (std.json.ObjectBuilder.finish(move fields),source.trim()) }
+    for line in std.text.lines(parts.before) {
+        let .Ok(pair) = try std.text.split_once(line,":") else { continue }
+        let raw = pair.after.trim()
+        if pair.before.trim() == "" || raw == "" { continue }
+        fields.push(pair.before.trim(),try { std.json.decode<std.json.Value>(raw)? } catch { std.json.Bad { .. } => json_text(raw) })
+    }
+    (std.json.ObjectBuilder.finish(move fields),parts.after.trim())
+}
+
+fn read_persona(id: str) -> Persona needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (fields, body) = frontmatter(std.sys.Fs.read_text("act-as/$id/SKILL.md")?)
+    let icon = attr(fields,"icon")
+    let kind = member(fields,"provider")
+    let name = attr(fields,"title")
+    let color = attr(fields,"color")
+    Persona {
+        id: id.clone(), name: if name == "" { id.clone() } else { name }, about: attr(fields,"description"), instructions: body,
+        icon: if (icon.starts_with("hi:") && listed(PERSONA_ICONS,icon[3..].clone())) || icon_type(icon) != "" { icon } else { "" },
+        color: if listed(PERSONA_COLORS,color) { color } else { "slate" }, routines: strings_of(member(fields,"routines")),
+        apps: member(fields,"apps"), capabilities: member(fields,"capabilities"),
+        provider: if attr(kind,"instanceId") != "" && attr(kind,"model") != "" { kind } else { std.json.Value.Null },
+        project: attr(fields,"project"), updated: attr(fields,"updated")
+    }
+}
+
+fn personas() -> Vec<Persona> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Persona> = Vec.new()
+    if !std.sys.Fs.exists("act-as")? { return out }
+    for entry in std.sys.Fs.list("act-as")? {
+        if entry.kind != .Dir || !persona_exists(entry.name) { continue }
+        // One unreadable note must not hide every other persona.
+        let found: Option<Persona> = try read_persona(entry.name)
+        if found is .Some(p) { out.push(p) }
+    }
+    out.sort_by(|a: Persona, b: Persona| -> std.Ordering { std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.id,b.id)) })
+    out
+}
+
+fn find_persona(id: str) -> Persona needs { std.sys.Fs } fails { Refused, std.sys.IoError, std.Malformed } {
+    if !persona_exists(id) { fail Refused { error: "Choose an existing Act As persona." } }
+    read_persona(id)?
+}
+
+fn persona_json(p: Persona) -> std.json.Value fails { std.json.Bad } {
+    let out = std.json.object()
+    out.push("id",json_text(p.id))
+    out.push("name",json_text(p.name))
+    out.push("description",json_text(p.about))
+    if !p.capabilities.is_null() { out.push("capabilities",p.capabilities) }
+    out.push("instructions",json_text(p.instructions))
+    out.push("icon",nullable(p.icon))
+    out.push("color",json_text(p.color))
+    out.push("routineIds",text_array(p.routines)?)
+    if !p.apps.is_null() { out.push("apps",p.apps) }
+    if !p.provider.is_null() { out.push("provider",p.provider) }
+    if p.project != "" { out.push("projectId",json_text(p.project)) }
+    out.push("updatedAt",json_text(p.updated))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn write_persona(host: Tx, p: Persona) needs { SQLite, std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.json.Bad, DbError, std.os.Errno } {
+    make_private("act-as/${p.id}")?
+    let about = if p.about == "" { "Act as ${p.name} for Tot's user." } else { p.about.clone() }
+    let head: Vec<str> = Vec.new()
+    head.push("---\nname: ${p.id}\ndescription: ${std.json.encode(about)}\nmetadata:\n  title: ${std.json.encode(p.name)}")
+    head.push("  icon: ${std.json.encode(p.icon)}\n  color: ${std.json.encode(p.color)}\n  routines: ${std.json.encode(p.routines)}")
+    if !p.apps.is_null() { head.push("  apps: ${std.json.encode(p.apps)}") }
+    if !p.capabilities.is_null() { head.push("  capabilities: ${std.json.encode(p.capabilities)}") }
+    if !p.provider.is_null() { head.push("  provider: ${std.json.encode(p.provider)}") }
+    if p.project != "" { head.push("  project: ${std.json.encode(p.project)}") }
+    head.push("  updated: ${std.json.encode(p.updated)}\n---\n\n${p.instructions}\n")
+    save_note("act-as/${p.id}/SKILL.md",std.text.join(head,"\n"))?
+    persona_changed(host)?
+}
+
+fn persona_changed(host: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    save_setting(host,"act-as-revision",std.json.encode(std.Uuid.v4()?.text()))?
+}
+
+priv fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("act-as")? { std.sys.Fs.create_dir_mode("act-as",448u32)? }
+    if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path,448u32)? }
+}
+priv fn save_note(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path,std.bytes.of_str(text))?
+}
+
+priv fn icon_type(icon: str) -> str {
+    match icon {
+        "file:icon.png" => "image/png", "file:icon.jpg" => "image/jpeg",
+        "file:icon.webp" => "image/webp", "file:icon.gif" => "image/gif", _ => ""
+    }
+}
+
+// Selected integrations are preferences, never permission to use an account.
+fn app_references(value: std.json.Value) -> std.json.Value fails { Refused, std.json.Bad } {
+    if !value.is_array() || value.len() > 12 { fail Refused { error: "Choose up to 12 app references." } }
+    let out: Vec<std.json.Value> = Vec.new()
+    let seen: Vec<str> = Vec.new()
+    for i in 0u64..value.len() {
+        let item = value.at(i) ?? std.json.Value.Null
+        let .Object { keys, .. } = item else { fail Refused { error: "Each app reference must be an object." } }
+        for n in 0u64..keys.len() { if !listed(" instanceId profileKey kind id name ",keys[n]) {
+            fail Refused { error: "App references contain only instanceId, profileKey, kind, id and name." }
+        } }
+        let ref = std.json.object()
+        for (name, limit) in [("instanceId",200u64),("profileKey",200u64),("kind",10u64),("id",500u64),("name",160u64)] {
+            let text = attr(item,name)
+            let plain = true
+            for b in std.bytes.of_str(text) { if b < 32 || b == 127 { plain = false } }
+            if text == "" || text.trim() != text || units(text) > limit || !plain {
+                fail Refused { error: "App reference $name must contain 1–$limit characters without surrounding whitespace or control characters." }
+            }
+            ref.push(name,json_text(text))
+        }
+        if !listed(" app plugin mcp skill ",attr(item,"kind")) { fail Refused { error: "Choose an app, plugin, mcp or skill reference." } }
+        let done = std.json.ObjectBuilder.finish(move ref)
+        let identity: Vec<str> = [attr(item,"instanceId"),attr(item,"profileKey"),attr(item,"kind"),attr(item,"id")]
+        let key = std.json.encode(identity)
+        if has_text(seen,key) { continue }
+        seen.push(key)
+        out.push(done)
+    }
+    std.json.decode<std.json.Value>(std.json.encode(out))?
+}
+
+fn has_text(items: Vec<str>, wanted: str) -> bool {
+    for item in items { if item == wanted { return true } }
+    false
+}
+
+priv fn bounded(value: std.json.Value, label: str, limit: u64) -> str fails { Refused } {
+    let text = (value.as_str() ?? "").trim()
+    if text == "" || units(text) > limit { fail Refused { error: "$label must contain 1–$limit characters." } }
+    text
+}
+
+priv fn note_name(name: str) -> bool {
+    if name.len() < 4 || name.len() > 66 || std.text.lower(name) == "skill.md" || name.starts_with(".") || name.starts_with("-") || name.starts_with("_") { return false }
+    for b in std.bytes.of_str(name) {
+        if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45) { return false }
+    }
+    let lower = std.text.lower(name)
+    lower.ends_with(".md") || lower.ends_with(".txt") || lower.ends_with(".json")
+}
+
+fn save_persona(host: Tx, input: std.json.Value) -> Persona needs { SQLite, std.sys.Fs, std.sys.Random }
+    fails { Refused, std.sys.IoError, std.Malformed, std.json.Bad, DbError, std.os.Errno } {
+    let id = std.text.lower(bounded(member(input,"id"),"The /command",40u64)?)
+    if listed(PERSONA_RESERVED,id) || id.starts_with("project-bot-") { fail Refused { error: "/$id is reserved. Choose another /command." } }
+    if !persona_id(id) { fail Refused { error: "Use a short lowercase /command: letters, numbers and dashes." } }
+    let from = attr(input,"previousId")
+    let source = if from != "" && from != id {
+        if persona_exists(id) { fail Refused { error: "/$id is already taken." } }
+        if persona_exists(from) { from } else { id.clone() }
+    } else { id.clone() }
+    let blank = Persona { id: id.clone(), name: "", about: "", instructions: "", icon: "", color: "slate", routines: Vec.new(),
+        apps: .Null, capabilities: .Null, provider: .Null, project: "", updated: "" }
+    let known = persona_exists(source)
+    let p = if known { read_persona(source)? } else { blank }
+    if !known && personas()?.len() >= 50 { fail Refused { error: "Tot supports up to 50 Act As personas." } }
+    p.id = id.clone()
+    p.name = bounded(member(input,"name"),"The name",60u64)?
+    if member(input,"description").as_str() is .Some(text) { p.about = clip(text.trim(),300u64) }
+    if input.get_view("instructions").is_some() || p.instructions == "" { p.instructions = bounded(member(input,"instructions"),"The instructions",20000u64)? }
+    if input.get_view("routineIds").is_some() {
+        let ids = strings_of(member(input,"routineIds"))
+        if !member(input,"routineIds").is_array() || ids.len() != member(input,"routineIds").len() || ids.len() > 20 { fail Refused { error: "Choose up to 20 existing Tot routines." } }
+        p.routines = Vec.new()
+        for item in ids {
+            if scalar(host,"SELECT 1 FROM tot_routines WHERE id=? AND value->>'deletedAt' IS NULL",item,"")? == "" {
+                fail Refused { error: "Create the Tot routine first, then attach its id." }
+            }
+            if !has_text(p.routines,item) { p.routines.push(item.clone()) }
+        }
+    }
+    if input.get_view("icon").is_some() {
+        let icon = attr(input,"icon").trim()
+        let key = std.text.strip_prefix(icon,"hi:") ?? icon.clone()
+        if key == "" { p.icon = "" }
+        else if !key.starts_with("file:") {
+            if !listed(PERSONA_ICONS,key) { fail Refused { error: "Choose an icon from: ${spaced(PERSONA_ICONS)}." } }
+            p.icon = "hi:$key"
+        }
+    }
+    if input.get_view("color").is_some() {
+        p.color = attr(input,"color")
+        if !listed(PERSONA_COLORS,p.color) { fail Refused { error: "Choose a color from: ${spaced(PERSONA_COLORS)}." } }
+    }
+    if input.get_view("apps").is_some() { p.apps = app_references(member(input,"apps"))? }
+    if input.get_view("capabilities").is_some() {
+        let labels = strings_of(member(input,"capabilities"))
+        let kept: Vec<str> = Vec.new()
+        for label in labels { if regex.is_match(activity_filter()?,label) || label.trim() == "" { fail Refused { error: "Use up to eight short, non-sensitive expertise labels." } }
+            if !has_text(kept,label.trim()) { kept.push(label.trim()) } }
+        if !member(input,"capabilities").is_array() || labels.len() != member(input,"capabilities").len() || labels.len() > 8 {
+            fail Refused { error: "Use up to eight short, non-sensitive expertise labels." }
+        }
+        p.capabilities = text_array(kept)?
+    }
+    if input.get_view("provider").is_some() {
+        let choice = member(input,"provider")
+        p.provider = if choice.is_null() || choice.as_str() == .Some("") { std.json.Value.Null } else {
+            let instance = attr(choice,"instanceId").trim()
+            let model = attr(choice,"model").trim()
+            if instance == "" { fail Refused { error: "provider needs an exact provider instanceId and model." } }
+            if model == "" { fail Refused { error: "provider.model must be that provider's exact model id." } }
+            with_member(with_member(std.json.decode<std.json.Value>("{}")?,"instanceId",json_text(clip(instance,200u64))),"model",json_text(clip(model,200u64)))
+        }
+    }
+    if input.get_view("projectId").is_some() {
+        let project = member(input,"projectId")
+        p.project = if project.is_null() || project.as_str() == .Some("") { "" } else { bounded(project,"The project",200u64)? }
+    }
+    let notes: Vec<(str, str)> = Vec.new()
+    if input.get_view("files").is_some() {
+        let .Object { keys, values } = member(input,"files") else { fail Refused { error: "files maps note file names to their text." } }
+        if keys.len() > 20 { fail Refused { error: "Write up to 20 notes at once." } }
+        for i in 0u64..keys.len() {
+            if !note_name(keys[i]) { fail Refused { error: "${keys[i]} is not an allowed note name. Use a short .md, .txt or .json name." } }
+            let .Some(text) = values[i].as_str() else { fail Refused { error: "${keys[i]} must be text under 100 KB." } }
+            if units(text) > 100000 { fail Refused { error: "${keys[i]} must be text under 100 KB." } }
+            notes.push((keys[i].clone(),text.clone()))
+        }
+    }
+    // Everything is checked. Only now move or write files.
+    if source != id { std.sys.Fs.rename("act-as/$source","act-as/$id")? }
+    make_private("act-as/$id")?
+    for (name, text) in notes {
+        if text == "" { std.sys.Fs.remove_tree("act-as/$id/$name")? } else { save_note("act-as/$id/$name",text)? }
+    }
+    if p.icon.starts_with("file:") && !std.sys.Fs.exists("act-as/$id/${p.icon[5..]}")? { p.icon = "" }
+    p.updated = worker_now(host)?
+    write_persona(host,p)?
+    p
+}
+
+fn persona_threads(host: Tx, id: str) -> Vec<str> needs { SQLite } fails { DbError, std.json.Bad } {
+    let out: Vec<str> = Vec.new()
+    let main = stored_json(host,"act-as-thread:$id")?.as_str() ?? ""
+    if main != "" { out.push(main) }
+    for thread in strings_of(stored_json(host,"act-as-threads:$id")?) { if thread != "" && !has_text(out,thread) { out.push(thread.clone()) } }
+    out
+}
+
+fn persona_detail(host: Tx, p: Persona) -> std.json.Value needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
+    let folder = "${std.sys.Fs.resolve(".")?}/act-as/${p.id}"
+    let files: Vec<str> = Vec.new()
+    for entry in std.sys.Fs.list("act-as/${p.id}")? { if entry.kind == .File && note_name(entry.name) { files.push(entry.name.clone()) } }
+    let threads = persona_threads(host,p.id)?
+    let out = with_member(persona_json(p)?,"threadId",stored_json(host,"act-as-thread:${p.id}")?)
+    out = with_member(out,"threadIds",text_array(threads)?)
+    with_member(with_member(out,"folder",json_text(folder)),"files",text_array(files)?)
+}
+
+fn personas_http(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs, std.sys.Random }
+    fails { DbError, std.json.Bad, std.sys.IoError, std.Malformed, std.os.Errno } {
+    try {
+        if req.route_id() == 134 {
+            let p = find_persona(query_arg(req,"id",""))?
+            let mime = icon_type(p.icon)
+            if mime == "" { return denied(404,"This persona has no picture.") }
+            let bytes = std.sys.Fs.read("act-as/${p.id}/${p.icon[5..]}")?
+            return http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+                .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+        }
+        let .Ok(input) = try std.json.Value.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        if req.route_id() == 135 { return http.Response.json(200,persona_json(set_persona_picture(host,input)?)?) }
+        let action = attr(input,"action")
+        if action == "save" {
+            let project = attr(input,"projectId")
+            if project != "" && main_project_root(host,tx,project)? == "" { return denied(400,"Choose a registered local project for this persona.") }
+            return http.Response.json(200,persona_detail(host,save_persona(host,input)?)?)
+        }
+        if action == "delete" { return http.Response.json(200,delete_persona(host,attr(input,"id"))?) }
+        denied(400,"Save or delete an Act As persona.")
+    } catch { Refused { error } => denied(400,error), other => fail other }
+}
+
+// Its conversation, routines and running work stay. Only the skill goes.
+fn delete_persona(host: Tx, id: str) -> std.json.Value needs { SQLite, std.sys.Fs, std.sys.Random }
+    fails { Refused, DbError, std.json.Bad, std.sys.IoError, std.Malformed, std.os.Errno } {
+    let p = find_persona(id)?
+    std.sys.Fs.remove_tree("act-as/${p.id}")?
+    persona_changed(host)?
+    let out = std.json.object()
+    out.push("deleted",json_text(p.id))
+    out.push("routinesUnchanged",.Bool(true))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn set_persona_picture(host: Tx, input: std.json.Value) -> Persona needs { SQLite, std.sys.Fs, std.sys.Random }
+    fails { Refused, DbError, std.json.Bad, std.sys.IoError, std.Malformed, std.os.Errno } {
+    let p = find_persona(attr(input,"id"))?
+    let wrong = "Use a PNG, JPEG, WebP or GIF picture under 2 MB."
+    let .Ok(parts) = try std.text.split_once(attr(input,"dataUrl"),";base64,") else { fail Refused { error: wrong } }
+    let mime = std.text.strip_prefix(parts.before,"data:") ?? ""
+    let .Ok(bytes) = try std.enc.base64_decode_vec(std.bytes.of_str(parts.after),.Standard) else { fail Refused { error: wrong } }
+    if bytes.len() > 2097152 || !image_type(bytes.view_of(),mime) { fail Refused { error: wrong } }
+    let name = "icon.${if mime == "image/jpeg" { "jpg" } else { mime[6..].clone() }}"
+    std.sys.Fs.write("act-as/${p.id}/$name",bytes)?
+    for other in ["icon.png","icon.jpg","icon.webp","icon.gif"] { if other != name { std.sys.Fs.remove_tree("act-as/${p.id}/$other")? } }
+    p.icon = "file:$name"
+    p.updated = worker_now(host)?
+    write_persona(host,p)?
+    p
+}

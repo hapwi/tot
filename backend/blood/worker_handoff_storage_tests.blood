@@ -1,0 +1,81 @@
+namespace tot
+
+priv fn wh_storage_review(h: HandoffHost, path: str) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let report = wh_call(h,"projects/storage-review","{\"projectId\":\"${h.project}\",\"preview\":true}",200)?
+    let entries = report.get("entries")?
+    if path == "" { return entries }
+    for i in 0..entries.len() {
+        let entry = entries.at(i)?
+        if attr(entry,"path") == path { return entry }
+    }
+    fail NotFound {}
+}
+
+priv fn wh_remove(h: HandoffHost, path: str) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    wh_call(h,"projects/storage-review","{\"projectId\":\"${h.project}\",\"preview\":false,\"paths\":[\"$path\"]}",200)?
+}
+
+fn wh_storage(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = h.repo.clone()
+    std.sys.write_text("$repo/.gitignore","node_modules/\n.env\n")?
+    let _ = fixture_git(repo,["add","."])?
+    let _ = fixture_git(repo,["commit","-qm","ignore"])?
+    let workers: Vec<HandoffWorker> = []
+    let paths: Vec<str> = []
+    for name in ["one","two"] {
+        let w = wh_launch(mut h,"WRITE part $name",true)?
+        let _ = wh_settled(h,w.thread,1)?
+        wh_reported(h,w.thread)?
+        let path = wh_checkout(h,w.thread)?
+        assert path.starts_with("${h.root}/repo-tot-")
+        for file in std.sys.Fs.list(path)? {
+            if file.name.ends_with(".txt") { std.sys.Fs.remove("$path/${file.name}")? }
+        }
+        paths.push(move path)
+        workers.push(move w)
+    }
+    let one = paths[0]
+    let two = paths[1]
+    let w = workers[0]
+    assert flag(wh_storage_review(h,one)?,"eligible")
+    std.sys.write_text("$one/note.txt","unsaved")?
+    assert attr(wh_storage_review(h,one)?,"reason").contains("uncommitted")
+    let kept = wh_remove(h,one)?
+    assert kept.get("kept")? == wh_json("1")? && kept.get("removed")? == wh_json("0")? && std.sys.Fs.stat(one)?.kind == .Dir
+    let _ = fixture_git(one,["add","note.txt"])?
+    let _ = fixture_git(one,["commit","-qm","work"])?
+    let row = wh_storage_review(h,one)?
+    assert attr(row,"reason").contains("not in the project") && row.get("eligible")? == .Bool(false)
+    let _ = fixture_git(repo,["merge","-q","--ff-only",fixture_git(one,["rev-parse","HEAD"])?.trim()])?
+    std.sys.write_text("$one/.env","TOKEN=1")?
+    assert attr(wh_storage_review(h,one)?,"reason").contains("ignored")
+    assert wh_remove(h,one)?.get("kept")? == wh_json("1")? && std.sys.Fs.exists("$one/.env")?
+    std.sys.Fs.remove("$one/.env")?
+    std.sys.Fs.make_dir_all("$one/node_modules")?
+    std.sys.write_text("$one/node_modules/x.js","x")?
+    let _ = fixture_git(one,["update-index","--skip-worktree","note.txt"])?
+    assert attr(wh_storage_review(h,one)?,"reason").contains("hide changes")
+    let _ = fixture_git(one,["update-index","--no-skip-worktree","note.txt"])?
+    let route = "projects/storage-review"
+    for extra in [r#","preview":false,"paths":[]"#,"",r#","preview":false,"paths":[1]"#] {
+        let _ = wh_call(h,route,"{\"projectId\":\"${h.project}\"$extra}",400)?
+    }
+    let outside = wh_call(h,route,"{\"projectId\":\"${h.project}\",\"preview\":false,\"paths\":[\"$repo\",\"${h.root}\",\"/\"]}",200)?
+    assert outside.get("entries")? == wh_json("[]")? && std.sys.Fs.stat(repo)?.kind == .Dir
+    assert wh_call(h,route,r#"{"projectId":"absent","preview":true}"#,404)?.len() > 0
+    let done = wh_remove(h,one)?
+    assert done.get("removed")? == wh_json("1")? && attr(done.get("entries")?.at(0)?,"outcome") == "removed" && !std.sys.Fs.exists(one)?
+    assert std.sys.Fs.stat(two)?.kind == .Dir && std.sys.Fs.read_text("$repo/note.txt")? == "unsaved"
+    let branches = fixture_git(repo,["branch","--format=%(refname:short)"])?.lines()
+    assert branches.len() == 2 && !branches.contains("tot/${w.thread}") && !fixture_git(repo,["worktree","list"])?.contains(one)
+    let entries = wh_storage_review(h,"")?
+    assert entries.len() == 1 && attr(entries.at(0)?,"path") == two
+    let first = wh_runs(h,w.thread)?.at(0)?
+    assert attr(first,"id") == w.run && attr(first,"status") == "completed"
+    let active = wh_launch(mut h,"HOLD in here",true)?
+    let _ = wh_event(h,"holding",0)?
+    let busy = wh_checkout(h,active.thread)?
+    assert attr(wh_storage_review(h,busy)?,"reason").contains("unfinished")
+    assert wh_remove(h,busy)?.get("kept")? == wh_json("1")? && std.sys.Fs.stat(busy)?.kind == .Dir
+    std.sys.write_text("${h.root}/release","")?
+}

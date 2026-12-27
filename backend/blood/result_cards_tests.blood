@@ -1,0 +1,23 @@
+namespace tot
+
+test "native cards omit duplicate teams and verify the exact accepted result before showing it" {
+    provide { SQLite } {
+        let host = Tx { db: SQLite.open(c":memory:") }
+        assert host.db!=0
+        defer { let _ = SQLite.close(host.db) }
+        initialize(host.db)?
+        assert league_id("01234567890123") && !league_id("1234567890/other")
+        let teams = league_avatars(host,r#"[{"metadata":{"team_name":" A ","avatar":"http://invalid"},"avatar":"1234567890abcdef1234567890abcdef"},
+            {"metadata":{"team_name":"B","avatar":"https://example.com/a"}},{"metadata":{"team_name":" B "}},
+            {"metadata":{"team_name":"C","avatar":"https://user:pass@example.com/image"}}]"#)?
+        assert teams==r#"{"A":"https://sleepercdn.com/avatars/thumbs/1234567890abcdef1234567890abcdef"}"#
+        save_setting(host,"chat-result-previews",r#"[{"id":"i","title":"Plan","displayWorkId":"d","workId":"w","environmentId":"e","threadId":"t","projectId":"p","runId":"r","path":"private.md"}]"#)?
+        assert result_cards(host,"e","i")?==""
+        save_setting(host,"workers:w",r#"[{"environmentId":"e","threadId":"t","projectId":"p","runId":"r"}]"#)?
+        assert result_cards(host,"other","i")?==""
+        assert result_cards(host,"e","")?==r#"[{"id":"i","title":"Plan","workId":"w","displayWorkId":"d"}]"#
+        assert result_cards(host,"e","i")?.contains("private.md")
+        save_setting(host,"workers:w",r#"[{"environmentId":"e","threadId":"t","projectId":"p","runId":"new"}]"#)?
+        assert result_cards(host,"e","i")?==""
+    }
+}

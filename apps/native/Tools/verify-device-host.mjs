@@ -1,12 +1,9 @@
 import { spawn } from 'node:child_process';
-import { pairingCommand } from '../../../src/pairing.ts';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { readMachines, invite } from './host-api.mjs';
 
 const repair = process.argv.includes('--repair');
-const directory = process.env.TOT_DATA_DIR ?? join(homedir(), '.local/share/tot');
-const machine = await fetch('http://127.0.0.1:4317/api/machines').then(r => { if (!r.ok) throw new Error(`Host read failed: ${r.status}`); return r.json(); });
-const invitation = await pairingCommand(directory, { command: 'grant', origin: machine.host.endpoint, label: 'Tot native iPhone', access: 'control' });
+const machine = await readMachines();
+const invitation = await invite(machine.host.endpoint, 'Tot native iPhone', 'control');
 const link = invitation.origin + '/#tot-pair=' + encodeURIComponent(JSON.stringify(invitation));
 const python = `import json,os,subprocess,sys,re
 v=json.load(sys.stdin)

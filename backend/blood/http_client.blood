@@ -1,0 +1,322 @@
+namespace tot
+
+struct OutboundError {
+    status: u16,
+    message: str,
+    network: bool,
+    timeout: bool
+}
+
+struct OutboundResponse {
+    status: u16,
+    headers: http.ClientHeaders,
+    body: str
+}
+
+priv layer TotTlsRoots(move ca_file: str): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if ca_file != "" {
+            let raw = std.sys.Fs.read(ca_file)?
+            let bytes = std.bytes.Bytes.with_capacity(raw.len())
+            bytes.push_bytes(raw.view_of())
+            return std.sys.RootSource.Pem { bytes }
+        }
+        std.sys.TlsRoots.system_roots()?
+    }
+}
+
+priv layer TotHostLookup(move host_map: str): http.HostLookup needs { std.sys.Dns } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host_map != "" {
+            let lower_host = std.text.lower(host)
+            for pair in std.text.split(host_map, ",") {
+                let trimmed = std.text.trim(pair)
+                if trimmed == "" { continue }
+                let parts = std.text.splitn(trimmed, "=", 2)
+                if parts.len() == 2 && std.text.lower(std.text.trim(parts[0])) == lower_host {
+                    let ip = std.text.trim(parts[1])
+                    if ip != "" {
+                        let out: Vec<str> = Vec.new()
+                        out.push(ip)
+                        return out
+                    }
+                }
+            }
+        }
+        provide { http.DnsLookup } { http.HostLookup.resolve(host)? }
+    }
+}
+
+priv fn outbound_ca_file() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TOT_HOST_RELEASE") == .Some("1") { return "" }
+    std.text.trim(std.sys.Env.var("SSL_CERT_FILE") ?? "")
+}
+
+priv fn outbound_host_map() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TOT_HOST_RELEASE") == .Some("1") { return "" }
+    std.text.trim(std.sys.Env.var("TOT_HOST_MAP") ?? "")
+}
+
+priv fn valid_dns_host(host: str) -> bool {
+    if host == "" || host.len() > 253 { return false }
+    let labels = std.text.split(host, ".")
+    for label in labels {
+        if label == "" || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for b in std.bytes.of_str(label) {
+            if !(b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45) { return false }
+        }
+    }
+    true
+}
+
+priv fn split_host_port(authority: str) -> (str, str) {
+    if authority.starts_with("[") {
+        let .Ok(close) = try authority.find("]") else { return ("", "") }
+        let host = std.text.lower(authority[0..close + 1].clone())
+        let rest = authority[close + 1..authority.len()].clone()
+        if rest == "" { return (host, "") }
+        if !rest.starts_with(":") { return ("", "") }
+        return (host, rest[1..rest.len()].clone())
+    }
+    let parts = std.text.split(authority, ":")
+    if parts.len() == 1 { return (std.text.lower(parts[0]), "") }
+    if parts.len() == 2 { return (std.text.lower(parts[0]), parts[1].clone()) }
+    ("", "")
+}
+
+priv fn parse_canonical_port(raw: str, default_port: u16) -> Option<u16> {
+    if raw == "" { return .Some(default_port) }
+    if raw.len() > 5 || raw.starts_with("0") { return .None }
+    for b in std.bytes.of_str(raw) {
+        if b < 48 || b > 57 { return .None }
+    }
+    let port = std.num.parse_u16(raw) ?? 0
+    if port == 0 { return .None }
+    .Some(port)
+}
+
+priv fn parse_origin_with_paths(raw: str, allow_mcp_path: bool) -> (str, str, u16) {
+    let text = std.text.trim(raw)
+    if text == "" || text.len() > 2048 || text.contains("@") || text.contains("?") || text.contains("#") {
+        return ("", "", 0)
+    }
+    for b in std.bytes.of_str(text) {
+        if b <= 32 || b >= 127 { return ("", "", 0) }
+    }
+    let scheme = ""
+    let rest = ""
+    if (try std.text.strip_prefix(text, "https://")) is .Ok(after) {
+        scheme = "https"
+        rest = after
+    } else if (try std.text.strip_prefix(text, "http://")) is .Ok(after) {
+        scheme = "http"
+        rest = after
+    } else {
+        return ("", "", 0)
+    }
+    let authority = rest.clone()
+    if (try rest.find("/")) is .Ok(slash) {
+        let path = rest[slash..rest.len()].clone()
+        if path != "/" && !(allow_mcp_path && path == "/mcp") { return ("", "", 0) }
+        authority = rest[0..slash].clone()
+    }
+    if authority == "" { return ("", "", 0) }
+    let (host, port_str) = split_host_port(authority)
+    if host == "" { return ("", "", 0) }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
+    let .Some(port) = parse_canonical_port(port_str, default_port) else { return ("", "", 0) }
+    (scheme, host, port)
+}
+
+priv fn format_origin(scheme: str, host: str, port: u16) -> str {
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
+    if port == default_port { "$scheme://$host" } else { "$scheme://$host:$port" }
+}
+
+priv fn is_loopback_host(host: str) -> bool {
+    host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
+}
+
+fn pairing_origin(raw: str) -> str {
+    let (scheme, host, port) = parse_origin_with_paths(raw, false)
+    if scheme == "" { return "" }
+    if scheme == "http" {
+        if !is_loopback_host(host) { return "" }
+        return format_origin(scheme, host, port)
+    }
+    if host == "127.0.0.1" || host == "[::1]" { return format_origin(scheme, host, port) }
+    if !valid_dns_host(host) { return "" }
+    format_origin(scheme, host, port)
+}
+
+fn validate_remote_endpoint(raw: str) -> str {
+    let (scheme, host, port) = parse_origin_with_paths(raw, true)
+    if scheme != "https" { return "" }
+    if is_loopback_host(host) || host == "0.0.0.0" || host == "[::]" ||
+       host.starts_with("169.254.") || host.starts_with("[fe80:") ||
+       !host.contains(".") || host.ends_with(".local") || host.ends_with(".localhost") {
+        return ""
+    }
+    if !valid_dns_host(host) { return "" }
+    format_origin(scheme, host, port)
+}
+
+fn validate_t3_endpoint(raw: str, allow_ts_net: bool, allowed_public: str) -> str {
+    let (scheme, host, port) = parse_origin_with_paths(raw, true)
+    if scheme == "" { return "" }
+    let origin = format_origin(scheme, host, port)
+    if scheme == "http" {
+        if !is_loopback_host(host) { return "" }
+        return origin
+    }
+    if allowed_public != "" && origin == allowed_public { return origin }
+    if allow_ts_net && host.ends_with(".ts.net") && valid_dns_host(host) { return origin }
+    ""
+}
+
+fn origin_hostname(origin: str) -> str {
+    let (_, host, _) = parse_origin_with_paths(origin, false)
+    if host == "" { "local" } else { host }
+}
+
+fn redact_remote_error(raw: str) -> str {
+    let line = raw.clone()
+    if (try line.find("\n")) is .Ok(at) { line = line[0..at].clone() }
+    if (try line.find("\r")) is .Ok(at) { line = line[0..at].clone() }
+    let out = ""
+    let words = std.text.split(line, " ")
+    let skip_next = false
+    for i in 0..words.len() {
+        if i > 0 { out.push(" ") }
+        let word = words[i]
+        if skip_next {
+            out.push("[redacted]")
+            skip_next = false
+            continue
+        }
+        if word == "Bearer" || word == "bearer" {
+            out.push("[redacted]")
+            skip_next = true
+            continue
+        }
+        if word.starts_with("sk-") || (word.len() >= 43 && is_token_like(word)) {
+            out.push("[redacted]")
+        } else {
+            out.push(word)
+        }
+    }
+    if out.len() > 400 {
+        let cut = out.floor_char_boundary(400)
+        return out[0..cut].clone()
+    }
+    out
+}
+
+priv fn is_token_like(word: str) -> bool {
+    if word.len() < 43 { return false }
+    for b in std.bytes.of_str(word) {
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95) {
+            return false
+        }
+    }
+    true
+}
+
+fn outbound_http(method: http.Method, url: str, headers: [(str, str)], body: str,
+    timeout_ms: u64, allow_http: bool, max_bytes: u64) -> OutboundResponse
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { OutboundError } {
+    let req = http.ClientRequest.new(method, url)
+    for pair in headers {
+        req = try { req.with_header(pair.0, pair.1)? } catch {
+            _ => fail OutboundError { status: 0, message: "Invalid outbound HTTP header.", network: false, timeout: false }
+        }
+    }
+    if body != "" {
+        req = req.with_text_body(body)
+    }
+    req = req.with_max_response_bytes(max_bytes)
+    req = req.with_timeout(http.ClientTimeout {
+        connect_ms: timeout_ms,
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms,
+        idle_ms: timeout_ms,
+    })
+    let ca_file = outbound_ca_file()
+    let host_map = outbound_host_map()
+    let cfg = http.ClientFetchConfig { allow_http, allow_private_ips: true }
+    provide { TotTlsRoots(ca_file), TotHostLookup(host_map), http.ClientFetch(cfg), http.Call.FromClient } {
+        let resp = try { http.Call.execute(req)? } catch {
+            err => {
+                let is_timeout = match err {
+                    .Request { kind: .Timeout { .. }, .. } => true,
+                    _ => false
+                }
+                let is_large = match err {
+                    .Response { kind: .BodyTooLarge { .. }, .. } => true,
+                    _ => false
+                }
+                let msg = if is_large {
+                    "The remote response exceeded its supported bound."
+                } else if is_timeout {
+                    "The remote request timed out."
+                } else {
+                    "The remote host could not be reached."
+                }
+                fail OutboundError { status: 0, message: msg, network: !is_large, timeout: is_timeout }
+            }
+        }
+        let text = try { std.text.from_utf8(resp.body)? } catch {
+            _ => fail OutboundError { status: resp.status, message: "The remote host returned invalid UTF-8.", network: false, timeout: false }
+        }
+        OutboundResponse { status: resp.status, headers: resp.headers, body: text }
+    }
+}
+
+fn percent_encode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let hex = "0123456789ABCDEF"
+    for b in std.bytes.of_str(s) {
+        let unreserved = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+            (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46 || b == 126
+        if unreserved {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+fn form_encode(pairs: [(str, str)]) -> str {
+    let out = ""
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("&") }
+        out.push(percent_encode(pairs[i].0))
+        out.push("=")
+        out.push(percent_encode(pairs[i].1))
+    }
+    out
+}
+
+// A sender cannot select an upstream, supply credentials in a URL or
+// redirect a routine delivery to another Tot endpoint.
+fn relay_url(url: str, wake: bool, plain: bool) -> bool {
+    let prefix=if wake { "/wake" } else { "/hooks/routines/" }
+    let .Ok(pos)=try url.find(prefix) else { return false }
+    let base=url[0..pos]
+    let (scheme,host,_)=parse_origin_with_paths(base,false)
+    if scheme=="" || base.ends_with("/") || base.ends_with(":") || base.trim()!=base ||
+        !(valid_dns_host(host) || host=="[::1]") { return false }
+    let loopback=is_loopback_host(host) || ((relay_address(host) ?? 0u32)>>24)==127
+    if scheme!="https" && !loopback && !plain { return false }
+    let suffix=url[pos+prefix.len()..url.len()]
+    if wake { return suffix=="" }
+    if suffix=="" { return false }
+    for b in std.bytes.of_str(suffix) {
+        if !(b==45 || (b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122)) { return false }
+    }
+    true
+}

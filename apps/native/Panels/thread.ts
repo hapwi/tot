@@ -2,15 +2,15 @@
 import {
   applyOrchestrationV2ProjectionEvent,
   type Projection,
-} from "../../../native-viewers/src/lib/chat/projection";
-import { internalBackgroundItem } from "../../../native-viewers/src/lib/chat/background-visibility";
-import { mergeOlderHistoryIntoProjection } from "../../../native-viewers/src/lib/chat/history";
-import { stripReplyLink } from "../../../native-viewers/src/lib/chat/reply-context";
+} from "./lib/chat/projection";
+import { internalBackgroundItem } from "./lib/chat/background-visibility";
+import { mergeOlderHistoryIntoProjection } from "./lib/chat/history";
+import { stripReplyLink } from "./lib/chat/reply-context";
 import { isRecord } from "../../../src/shared/json";
-import type { ChatThreadEvent } from "../../../src/chat/contracts";
+import type { ChatThreadEvent } from "./model/chat-contracts";
 import { visualContent, visualKind } from "./conversation-visuals";
-import { personaSetupMessages, type SetupPersona } from "../../../native-viewers/src/lib/persona-setup";
-import { asyncAnswerRequestId, questionAnswerPairs } from "../../../src/shared/question-answer";
+import { personaSetupMessages, type SetupPersona } from "./lib/persona-setup";
+import { asyncAnswerRequestId, questionAnswerPairs } from "./model/question-answer";
 
 type VisibleItem = Projection["visibleTurnItems"][number]["item"];
 type VisibleRow = Projection["visibleTurnItems"][number];

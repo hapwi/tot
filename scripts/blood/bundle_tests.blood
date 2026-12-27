@@ -1,0 +1,121 @@
+namespace tools
+
+test "only clean matching viewer assets enter the staged host" {
+    provide { std.sys.Host } {
+        let root = scratch()?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let cli = std.sys.Fs.resolve(".blood/tot-tools")?
+        let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        for dir in ["tools","dist/static","vendor/hapstack","vendor/shadcn","scripts","backend/blood/.blood/pkgs"] {
+            std.sys.Fs.make_dir_all("$root/$dir")?
+        }
+        for file in ["scripts/UPGRADE.md","LICENSE","backend/LICENSE","backend/blood/Blood-NOTICES.txt","vendor/hapstack/SOURCE.json","vendor/shadcn/SOURCE.json"] {
+            std.sys.write_text("$root/$file",file)?
+        }
+        std.sys.write_text("$root/package.json",r#"{"version":"1.2.3"}"#)?
+        let sqlite = "$root/backend/blood/.blood/sqlite"
+        std.sys.Fs.make_dir_all(sqlite)?
+        let hash = sha(std.bytes.of_str("source fixture"))
+        for name in ["sqlite3.c","sqlite3.h"] { std.sys.write_text("$sqlite/$name","source fixture")? }
+        let lock = r#"{"revision":"REV","sqlite3.c":"HASH","sqlite3.h":"HASH"}"#.replace("REV",commit).replace("HASH",hash)
+        std.sys.write_text("$root/backend/blood/sqlite.lock",lock)?
+        run("tar",["-cf","source.tar","backend/blood/sqlite.lock","package.json","scripts/UPGRADE.md","vendor","LICENSE","backend/LICENSE","backend/blood/Blood-NOTICES.txt"],root)?
+        let files = std.json.object()
+        for file in ["office.html","pdf-preview.html","static/viewer.js"] {
+            std.sys.write_text("$root/dist/$file",file)?
+            files.push(file,.Str(sha(std.bytes.of_str(file))))
+        }
+        std.sys.write_text("$root/dist/index.html","unrelated")?
+        std.sys.write_text("$root/dist/static/stale.js","stale")?
+        let manifest = r#"{"sourceCommit":"COMMIT","sourceDirty":false,"hosted":false,"files":FILES}"#.replace("COMMIT",commit).replace("FILES",std.json.encode(std.json.ObjectBuilder.finish(move files)))
+        std.sys.write_text("$root/dist/tot-client-build.json",manifest)?
+        std.sys.write_text("$root/tools/git",r#"#!/bin/sh
+case "$1" in
+rev-parse) echo COMMIT ;;
+status) exit 0 ;;
+archive) cp source.tar "${3#--output=}" ;;
+*) exit 1 ;;
+esac
+"#.replace("COMMIT",commit))?
+        std.sys.write_text("$root/tools/blood",r#"#!/bin/sh
+case "$1" in
+--version) echo 'blood 0.0.22' ;;
+pkg) exit 0 ;;
+build) echo changed > "$FIXTURE/dist/office.html"; cp /usr/bin/true "$4" ;;
+*) exit 1 ;;
+esac
+"#)?
+        run("chmod",["700","tools/git","tools/blood"],root)?
+        let host = "$root/host"
+        for name in ["changed-sqlite","host","tampered","missing"] {
+            if name=="changed-sqlite" {
+                if !(std.os.target() is .Linux) { continue }
+                std.sys.write_text("$sqlite/sqlite3.c","modified")?
+            }
+            if name=="missing" { run("rm",["dist/tot-client-build.json"],root)? }
+            let cmd = std.sys.command(cli)
+            std.sys.arg(mut cmd,"stage")
+            std.sys.arg(mut cmd,"$root/$name")
+            cmd.env = .Some(["PATH=$root/tools:/usr/bin:/bin","TMPDIR=$root","FIXTURE=$root","TOT_GO_BINARY=$root/no-go"])
+            cmd.cwd = root.clone()
+            let result = std.sys.Process.run_status(cmd)?
+            if name!="host" {
+                assert !(result.status is .Code { code:0 })
+                assert !std.sys.Fs.exists("$root/$name")?
+                if name=="changed-sqlite" {
+                    assert result.stderr.contains("changed SQLite input sqlite3.c")
+                    std.sys.write_text("$sqlite/sqlite3.c","source fixture")?
+                }
+                if name=="tampered" { assert result.stderr.contains("asset changed") }
+                continue
+            }
+            if !(result.status is .Code { code:0 }) { std.sys.Stdio.eprintln(result.stderr) }
+            assert result.status is .Code { code:0 }
+            verify_host(host)?
+            let dist = "$host/resources/dist"
+            assert std.sys.Fs.list("$host/bin")?.len()==1
+            assert std.sys.Fs.list(dist)?.len()==4
+            assert std.sys.Fs.list("$dist/static")?.len()==1
+            assert std.sys.Fs.read_text("$dist/office.html")?=="office.html"
+            assert std.sys.Fs.read_text("$dist/tot-client-build.json")?==manifest
+            let source = std.bytes.Bytes.new()
+            std.sys.Fs.read_into("$root/source.tar",mut source)?
+            source.push_str(manifest)
+            let doc = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$host/tot-host-release.json")?)?
+            assert attr(doc,"sourceDigest")==sha(source.view_of())
+            for file in ["bin/node","runtime/tot-chat/index.js","src/server.js","resources/dist/server.js",
+                         "resources/bin/tot-tailnet","resources/hapstack/node_modules/pkg/index.js","resources/dist/static/dev.map"] {
+                std.sys.Fs.make_dir_all(std.path.parent("$host/$file")?)?
+                std.sys.write_text("$host/$file","")?
+                assert try { verify_host(host)?; false } catch { Failure { .. } => true, _ => ? }
+                run("rm",[file.clone()],host)?
+            }
+            run("rm",["-r","resources/hapstack/node_modules"],host)?
+            std.sys.write_text("$host/resources/bin/tot-tailnet","")?
+            std.sys.write_text("$host/resources/bin/Tailscale-NOTICES.txt","")?
+            verify_host(host)?
+            run("ln",["-s","../../other-host","resources/hapstack/link"],host)?
+            assert try { verify_host(host)?; false } catch { Failure { .. } => true, _ => ? }
+            run("rm",["resources/hapstack/link"],host)?
+            for invalid in [manifest.replace(commit,"older"),manifest.replace("false","true"),
+                            manifest.replace("office.html","other"),manifest.replace("pdf-preview.html","other"),
+                            manifest.replace("static/viewer.js","../viewer.js")] {
+                std.sys.write_text("$dist/tot-client-build.json",invalid)?
+                assert try { verify_host(host)?; false } catch { Failure { .. } => true, _ => ? }
+            }
+            std.sys.write_text("$dist/tot-client-build.json",manifest)?
+            std.sys.write_text("$dist/static/viewer.js","//# sourceMappingURL = data:abc")?
+            assert try { validate_tree(host,"")?; false } catch { Failure { .. } => true, _ => ? }
+            std.sys.write_text("$dist/static/viewer.js","static/viewer.js")?
+            verify_host(host)?
+            std.sys.write_text("$host/bin/tot-host","changed")?
+            assert try { verify_host(host)?; false } catch { Failure { .. } => true, _ => ? }
+        }
+    }
+}
+
+test "viewer paths and release versions stay inside the packaging contract" {
+    for path in ["../office.html","static/../bad","static//bad","static/node_modules/a","assets/pwa/icon","static/x.webmanifest","static/a\\b"] { assert !asset(path) }
+    for version in ["1.2","1..3","1.2.3-alpha.0","1.02.3","1.2.3-alpha.1.2"] { assert !stage_version(version) }
+    assert stage_version("0.1.0-alpha.12")
+}

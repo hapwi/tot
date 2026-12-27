@@ -1,0 +1,71 @@
+namespace tot
+
+test "flight item binds controls and navigation to the verified project and run" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        let task = r#"{"id":"login","title":"Fix login","state":"blocked","label":"Blocked","workIds":["login"],
+            "projectId":"app","threads":[{"projectId":"app","threadId":"worker","environmentId":"env"}],
+            "reason":"**Resolve** the conflict (run:123). Then check."}"#
+        let routes = r#"[{"projectId":"app","botId":"bot","threadId":"chat"}]"#
+        let base = flight_item(host,task,"[]","env",routes,false)?
+        assert base==r#"{"id":"login","title":"Fix login","status":"Blocked","reason":"Resolve the conflict.","projectId":"app","target":{"kind":"worker","threadId":"worker"}}"#
+        assert flight_item(host,task,"[]","other",routes,true)?==""
+        assert flight_item(host,task,"[]","env","[]",true)?==""
+        let card = r#"[{"state":"open","url":"https://github.com/project/app/pull/1","associations":[
+            {"environmentId":"env","workId":"login","projectId":"app","threadId":"worker"}]}]"#
+        save_setting(host,"pull-request-cards",card)?
+        let item = flight_item(host,task,"[]","env",routes,true)?
+        assert item.contains("pull-request") && item.contains("project-chat")
+        let basis = first(host,r#"SELECT json_array('env',json_array('app'),?,'Blocked','Resolve the conflict.',
+            json_object('kind','available'),json_object('kind','project-chat','botId','bot','threadId','chat'))"#,[task_scope(host,"login")?],"")?
+        assert item.contains(digest(basis))
+        save_setting(host,"pull-request-cards",card.replace("github","user@github"))?
+        assert flight_item(host,task,"[]","env",routes,false)?==base
+        let pending = r#"[{"environmentId":"env","threadId":"worker"}]"#
+        assert flight_item(host,task,pending,"env",routes,true)?.contains("Respond to the pending decision")
+        save_setting(host,"dismissed-worker:env:worker","true")?
+        assert flight_item(host,task,"[]","env",routes,true)?==""
+    }
+}
+
+test "flight item handles deferred plans and protected reviews" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        save_setting(host,"ordered-work",r#"{"items":[{"id":"install","gate":"deferred"}]}"#)?
+        let task = r#"{"id":"ordered:install","title":"Install","state":"working","isWorking":true,"workIds":[],"threads":[]}"#
+        let item = flight_item(host,task,"[]","env","[]",true)?
+        assert item.contains("On hold") && item.contains("original hold")
+        assert flight_item(host,task.replace("working","needs-input"),"[]","env","[]",true)?==""
+        let review = r#"{"id":"check","state":"ready-to-test","review":{},"title":"Check","reason":"Check."}"#
+        let result = flight_item(host,review,"[]","env","[]",true)?
+        assert result.contains("In review") && result.contains("No reason was recorded.") && result.contains("Continue the review")
+    }
+}
+
+test "flight item refuses ambiguous retry and protects active and stopped worker runs" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        run_sql(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at)
+            VALUES('work','app','lead','Fix','','completed','now','now')"#,[])?
+        let task = r#"{"id":"work","state":"partial","blocked":true,"title":"Fix","workIds":["work"],"threads":[]}"#
+        let routes = r#"[{"projectId":"app","threadId":"chat","botId":"bot"},{"projectId":"app","threadId":"two","botId":"other"}]"#
+        let item = flight_item(host,task,"[]","env",routes,true)?
+        assert item.contains("No single project chat") && item.contains("\"projectId\":\"app\"")
+        save_setting(host,"workers:work",r#"[{"threadId":"worker","environmentId":"env","runId":"run","status":"running"}]"#)?
+        assert flight_item(host,task,"[]","env",routes,true)?.contains("Work is still active")
+        save_setting(host,"stopped-run:run","true")?
+        assert flight_item(host,task,"[]","env",routes,true)?.contains("This work was stopped")
+    }
+}

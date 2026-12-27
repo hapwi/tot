@@ -38,8 +38,8 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
     // A loaded or replaced image invalidates this reply, not every animation frame.
     let family = super::thread_font(state, super::BODY).family;
     rune::memo::memo(&scope, (body, participants, c.dark, palette, &expanded, (&versions, &message_id), streaming, family, verified_merges, live_prs.version()), || {
-        let has_github = !streaming && super::pull_request_links::contains_github(body);
-        let labels = if has_github {
+        let has_pull_host = !streaming && super::pull_request_links::contains_pull_host(body);
+        let labels = if has_pull_host {
             super::pull_request_links::compact_labels(body)
         } else {
             std::borrow::Cow::Borrowed(body)
@@ -47,7 +47,7 @@ pub(super) fn markdown(body: &str, style: &MarkdownStyle, c: &Colors, state: &St
         let labels = bot_mentions(&labels, participants);
         let mut markdown = decorated(&labels, *c, scope.clone(), expanded.iter()
             .map(|id| (*id).to_owned()).collect(), message_id.clone());
-        let statuses = has_github.then(|| {
+        let statuses = has_pull_host.then(|| {
             super::pull_request_links::statuses(&labels, live_prs, verified_merges)
         });
         if !participants.is_empty() || statuses.is_some() {

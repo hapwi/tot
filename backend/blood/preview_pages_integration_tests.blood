@@ -1,0 +1,126 @@
+namespace tot
+
+test "preview pages discover checkout worktree and reachable remote addresses" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-pages", |dir: str| -> () { offline_project(dir,true)? })?
+    }
+}
+
+priv fn preview_listener(dir: str, kind: str, bind: str) -> std.sys.IoChild needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let cmd = std.sys.command(std.sys.Fs.resolve(".blood/preview_server")?)
+    cmd.cwd = dir.clone()
+    std.sys.arg(mut cmd,kind)
+    std.sys.arg(mut cmd,bind)
+    std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+}
+
+priv fn preview_fresh(h: HandoffHost, path: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    run_sql(h.host,"DELETE FROM tot_pages",[])?
+    std.json.encode(wh_call(h,path,"",200)?)
+}
+
+
+fn preview_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    let servers = "workbench/servers?projectId=${h.project}"
+    let live = "workbench/live-pages"
+    let empty = preview_fresh(h,servers)?
+    assert scalar(h.host,r#"SELECT ?1->'servers'='[]' AND ?1->'incomplete'='false' AND ?1->'notice' IS NULL
+        AND ?1->>'protocol'='tot-project-previews-v1'"#,empty,"")?=="1"
+    let inner = "${h.repo}/packages/inner"
+    std.sys.Fs.make_dir_all(inner)?
+    let _ = fixture_git(inner,["init","-qb","main"])?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Inner\",\"workspaceRoot\":\"$inner\"}",0)?
+    let other = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",inner,"")?
+    let web = preview_listener("${h.repo}/web","page","127.0.0.1")?
+    defer std.sys.IoChild.abort(move web)
+    let page = read_origin(mut web)?
+    let ipv6 = preview_listener(h.repo,"page","::1")?
+    defer std.sys.IoChild.abort(move ipv6)
+    let six = read_origin(mut ipv6)?
+    let sub = preview_listener(inner,"page","127.0.0.1")?
+    defer std.sys.IoChild.abort(move sub)
+    let nested = read_origin(mut sub)?
+    let big = preview_listener(h.repo,"big","0.0.0.0")?
+    defer std.sys.IoChild.abort(move big)
+    let wide = read_origin(mut big)?
+    let outside = preview_listener("$root/elsewhere","page","127.0.0.1")?
+    defer std.sys.IoChild.abort(move outside)
+    assert read_origin(mut outside)?!=""
+    let now = preview_fresh(h,servers)?
+    assert first(h.host,r#"SELECT count(*)=3 AND count(DISTINCT value->>'url')=3 AND min(value->>'title'='Café & Co')
+        AND min(value->>'url' IN (?2,?3,?4)) AND ?1->'incomplete'='false' FROM json_each(?1,'$.servers')"#,
+        [now,"http://127.0.0.1:$page/","http://[::1]:$six/","http://127.0.0.1:$wide/"],"")?=="1"
+    assert first(h.host,r#"SELECT count(*)=4 AND count(DISTINCT value->>'port')=4 AND min(
+        (value->>'projectId'=?2 AND value->'port' IN (?3,?4,?5)) OR (value->>'projectId'=?6 AND value->'port'=?7))
+        FROM json_each(?1)"#,[preview_fresh(h,live)?,h.project.clone(),page.clone(),six.clone(),wide.clone(),other,nested],"")?=="1"
+    let tree = "$root/tree"
+    run_sql(h.tx,r#"INSERT INTO orchestration_v2_projection_threads SELECT 'thread-tree',?1,title,default_provider,
+        runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,NULL,NULL,
+        json_set(payload_json,'$.id','thread-tree','$.projectId',?1,'$.worktreePath',?2),provider_instance_id
+        FROM orchestration_v2_projection_threads LIMIT 1"#,[h.project.clone(),tree.clone()])?
+    let linked = preview_listener(tree,"page","127.0.0.1")?
+    defer std.sys.IoChild.abort(move linked)
+    let port = read_origin(mut linked)?
+    assert first(h.host,"SELECT value->>'threadId' FROM json_each(?) WHERE value->'port'=?",[preview_fresh(h,live)?,port.clone()],"")?=="thread-tree"
+    assert first(h.host,"SELECT 1 FROM json_each(?,'$.servers') WHERE value->'port'=?",[preview_fresh(h,servers)?,port.clone()],"")?==""
+    let dns = "desk.example.ts.net"
+    let public = "https://$dns:9443"
+    std.sys.write_text("$root/bin/serve.json",first(h.host,r#"SELECT json_object('Web',json_object(
+        'desk.example.ts.net:443',json_object('Handlers',json_object('/app',json_object('Proxy',?))),
+        'desk.example.ts.net:8443',json_object('Handlers',json_object('/',json_object('Proxy',?)))))"#,
+        ["http://127.0.0.1:$page","http://localhost:$port/"],"")?)?
+    wh_stop(mut child)?
+    let next = std.sys.spawn_io(offline_command(root,"$root/bin:/usr/bin:/bin",public)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move next)
+    h.origin = read_origin(mut next)?
+    let invite = wh_call(h,"machines/invite","{\"origin\":\"$public\",\"access\":\"read\",\"label\":\"Phone\"}",200)?
+    let _ = offline_http(h,"/api/machines?identity=1","",["Origin: ${h.origin}"],200)?
+    let instance = ""
+    for line in std.sys.Fs.read_text("$root/headers")?.lines() {
+        if std.text.lower(line).starts_with("x-tot-instance:") { instance=line.split(":")[1].trim() }
+    }
+    assert instance!=""
+    let headers: Vec<str> = ["Host: $dns:9443","Origin: $public","X-Forwarded-Proto: https","X-Forwarded-Host: $dns:9443","X-Forwarded-For: 100.64.0.9"]
+    headers.push("X-Tot-Instance: $instance")
+    let grant = offline_http(h,"/pairing/exchange","{\"code\":\"${attr(invite,"code")}\",\"deviceLabel\":\"Phone\"}",headers,201)?
+    let _ = headers.pop()?
+    headers.push("Cookie: tot-device=${attr(grant,"accessToken")}")
+    headers.push("Sec-Fetch-Site: same-origin")
+    run_sql(h.host,"DELETE FROM tot_pages",[])?
+    let remote = offline_http(h,"/api/$live","",headers,200)?
+    assert first(h.host,r#"SELECT count(*)=3 AND count(DISTINCT value->>'port')=3
+        AND min(value->>'url'=CASE value->'port' WHEN ?2 THEN ?3 WHEN ?4 THEN ?5 WHEN ?6 THEN ?7 ELSE '' END)
+        FROM json_each(?1)"#,[std.json.encode(remote),page.clone(),"https://$dns/app",port,"https://$dns:8443/",wide.clone(),"http://$dns:$wide/"],"")?=="1"
+    let api = preview_listener(h.repo,"api","127.0.0.1")?
+    defer std.sys.IoChild.abort(move api)
+    assert read_origin(mut api)?!=""
+    let result = wh_json(preview_fresh(h,servers)?)?
+    assert result.get("servers")?.len()==3 && result.get("incomplete")? == .Bool(false) && attr(result,"notice").contains("could not be verified")
+    let redirect = preview_listener(h.repo,"redirect","127.0.0.1")?
+    defer std.sys.IoChild.abort(move redirect)
+    assert read_origin(mut redirect)?!=""
+    let hang = preview_listener(h.repo,"hang","127.0.0.1")?
+    defer std.sys.IoChild.abort(move hang)
+    assert read_origin(mut hang)?!=""
+    let start = std.sys.Clock.now()
+    assert wh_json(preview_fresh(h,servers)?)?.get("incomplete")? == .Bool(true) && std.sys.Clock.now()-start<3000000000
+    let cached = std.sys.Clock.now()
+    let _ = wh_call(h,live,"",200)?
+    assert std.sys.Clock.now()-cached<300000000
+    let _ = wh_download(h,"/api/workbench/servers?projectId=nope",404,"")?
+    wh_stop(mut next)?
+    let tools = "$root/tools"
+    std.sys.Fs.make_dir_all(tools)?
+    for tool in ["git","sh","env","cat"] { std.sys.Fs.symlink("/usr/bin/$tool","$tools/$tool")? }
+    let last = std.sys.spawn_io(offline_command(root,tools,public)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move last)
+    h.origin = read_origin(mut last)?
+    let missing = wh_json(preview_fresh(h,servers)?)?
+    assert attr(missing,"unavailable")!="" && missing.get("servers")?.len()==0 && preview_fresh(h,live)?=="[]"
+    std.sys.write_text("$tools/listeners","p${web.pid()}\nn127.0.0.1:$page\nn[::1]:$six\n")?
+    wh_process("cp",[".blood/preview_tools","$tools/lsof"])?
+    assert first(h.host,r#"SELECT json_group_array(value->>'port')=json_array(min(CAST(?2 AS INT),CAST(?3 AS INT)),max(CAST(?2 AS INT),CAST(?3 AS INT)))
+        FROM json_each(?1,'$.servers')"#,[preview_fresh(h,servers)?,page,six],"")?=="1"
+}

@@ -43,22 +43,6 @@ mod persona_icons;
 pub(crate) mod composer_stash;
 pub(crate) mod message_actions;
 pub(crate) mod turn_control;
-#[cfg(not(target_os = "ios"))]
-pub(crate) mod voice_strip;
-/// The iPhone app runs Live Voice natively in SwiftUI.
-#[cfg(target_os = "ios")]
-pub(crate) mod voice_strip {
-    use super::{Colors, State};
-    pub(crate) type Call = std::convert::Infallible;
-    pub(crate) type Overview = std::convert::Infallible;
-    #[derive(Default)]
-    pub(crate) struct OverlayPosition;
-    pub(super) fn sidebar_call_button(_: &State, _: &Colors) -> Option<rune::El> { None }
-    pub(crate) fn poll(_: &mut State, _: &mut rune::Tx) -> bool { false }
-    pub(super) fn docked(_: &State, _: &Colors) -> Option<rune::El> { None }
-    pub(super) fn overview_status(_: &State, _: &Colors) -> Option<rune::El> { None }
-    pub(super) fn overlay(_: &State, _: &Colors, _: (f32, f32), _: [f32; 4]) -> Option<rune::El> { None }
-}
 
 const TITLE: TextStyle = TextStyle::new(14., 600.).lh(19.);
 const BODY: TextStyle = TextStyle::new(14., 400.).lh(22.5);
@@ -297,11 +281,16 @@ fn handoff_toggle(s: &State, key: String, button: El, c: &Colors) -> El {
         })
 }
 
-fn tot_activity(s: &State, key: String, direction: &str, name: &str, c: &Colors) -> El {
-    handoff_toggle(s, key, row().label(format!("{direction} {name}"))
+fn tot_activity(s: &State, key: String, direction: &str, c: &Colors) -> El {
+    let name = crate::main_chat_name();
+    col().w_full().items_center().child(row().key(key).label(format!("{direction} {name}"))
+        .role("button").focusable(true).press_on_return().help("Open main chat")
+        .items_center().gap(6.).min_h(30.).px(7.).radius(7.).hover_fill(c.hover).cursor(Cursor::Pointer)
+        .on_press(|s: &mut State| s.open(Page::Main))
         .child(label(direction, META, c.secondary))
         .child(mark(s, None, 17., c))
-        .child(label(name, SECTION, c.secondary).shrink().min_w(0.).max_lines(1)), c)
+        .child(label(name, SECTION, c.secondary).shrink().min_w(0.).max_lines(1))
+        .child(glyph(&icons::CHEVRON_RIGHT, 12., c.muted)))
 }
 
 fn project_exchanges(s: &State, message: &crate::transcript::Message, id: &str, c: &Colors) -> El {
@@ -947,10 +936,8 @@ fn unread_dot(s: &State, key: &str, reply: Option<&str>, c: &Colors) -> Option<E
             .fill(c.accent.alpha(0.85)).role("image").label("Unread reply").help("Unread reply"))
 }
 
-/// The phone sits before the unread dot so the dot keeps the row's trailing edge.
 fn home_trailing(s: &State, c: &Colors) -> El {
     row().items_center().gap(4.)
-        .children(voice_strip::sidebar_call_button(s, c))
         .children(unread_dot(s, "main", s.catalog.latest_reply_id.as_deref(), c))
 }
 
@@ -1271,6 +1258,7 @@ fn sidebar_activity(s: &State, c: &Colors, projects: El) -> El {
 fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> El {
     let row_h = if s.embedded { 44. } else { SIDEBAR_HOME_H };
     let pad = if narrow { 4. } else { 8. };
+    let top = if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. };
     let mut shell = col()
         .key("channels")
         .w(width)
@@ -1278,7 +1266,7 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         .min_h(0.)
         .pl(pad)
         .pr(if narrow { pad } else { RAIL_TRAILING_PAD })
-        .pt(if !narrow { DESKTOP_RAIL_TOP } else if s.embedded { 6. } else { 0. });
+        .pt(top);
 
     let activity_rail = !s.embedded;
     let mut nav = col().w_full().grow(1.).min_h(0.);
@@ -1548,9 +1536,6 @@ fn navigation(s: &State, c: &Colors, width: f32, narrow: bool, height: f32) -> E
         };
     }
     let mut nav = shell.child(nav);
-    if narrow || !s.rail_hidden {
-        nav = nav.children(voice_strip::docked(s, c));
-    }
     if s.phone_host.is_some() {
         nav = nav.child(phone_sidebar_footer(c));
     } else if shows_sidebar_footer(s) {
@@ -1805,20 +1790,6 @@ pub(crate) fn message_row_id(message: &crate::transcript::Message) -> Option<&st
     } else {
         message.id.as_deref()
     }
-}
-
-fn voice_overview_message<'a>(message: &crate::transcript::Message, body: &'a str) -> Option<(&'a str, bool, &'a str)> {
-    let overview = |id: &str| id.starts_with("voice-call-overview:") ||
-        id.strip_prefix("tot-chat-message:").and_then(|id| id.split_once(':'))
-            .is_some_and(|(_, source)| source.starts_with("voice-call-overview:"));
-    if !message.delivery_id.as_deref().is_some_and(overview) && !message.id.as_deref().is_some_and(overview) { return None; }
-    let (heading, summary) = body.split_once("\n\n")?;
-    let heading = heading.strip_prefix("**Voice call overview** · ")?;
-    let (duration, interrupted) = match heading.strip_prefix("Call interrupted · ") {
-        Some(duration) => (duration, true),
-        None => (heading.strip_prefix("Call ended · ").unwrap_or(heading), false),
-    };
-    Some((duration, interrupted, summary))
 }
 
 /// A worker's saved result, shown as a compact card: outcome, subject and first lines.
@@ -2677,7 +2648,7 @@ fn project_team(
             .child(label(name, SECTION, c.secondary))
     };
     if !roster.current {
-        list = list.child(section("Worker status unavailable"));
+        list = list.child(section("Thread status unavailable"));
     }
     let worker_busy = s.worker_action.is_pending();
     type ProjectJobRow<'a> = (&'a crate::host::ProjectJob, Vec<(&'a Worker, Option<&'a str>)>);
@@ -2867,7 +2838,7 @@ fn project_team(
     list = list.children(settled_workers::section(s, p, c));
     if roster.current && roster.workers.is_empty() && p.settled_workers().is_empty() {
         list = list.child(row().key("team-empty").w_full().px(8.).py(10.)
-            .child(label("No workers running", LABEL, c.secondary)));
+            .child(label("No project threads yet", LABEL, c.secondary)));
     }
     let face = (!popover).then(|| panel_frame(
         el().key("team-inset-pane").pin(Some(0.), Some(0.), Some(0.), Some(0.)), c,
@@ -2974,6 +2945,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Keep the strip at its open width even while parked. The actions move back
     // into this space on close, but the outgoing tabs must not reflow under them.
     let tabs_end = if bench.split() { toggle_x } else { actions_x } - GROUP_GAP;
+    #[cfg(feature = "blood-orb")]
+    let paint = s.orb.sidebar_paint(
+        cx,
+        !s.embedded && (rail || nav_only) && conversation_shown(s) && s.page == Page::Main
+            && s.insights.home() && s.surfaces.motion_enabled(),
+        window_size.1 - bottom.max(keyboard) - 1.,
+        RAIL_ROW_PAD + 11.,
+    );
     let frame = |root: El| {
         let mut window = col()
             .w_full()
@@ -2982,23 +2961,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .pt(content_y)
             .pb(bottom.max(keyboard) + inset);
         window = window.child(root);
+        #[cfg(feature = "blood-orb")]
+        if let Some(layers) = paint { window = window.children(layers); }
         let settings_open = s.surfaces.active() == Some(DesktopSurface::Settings);
         let settings_top = if window_band { chrome_y + SETTINGS_CHROME_BAND_H } else { content_y };
         let settings_safe = [settings_top, right, bottom.max(keyboard), left];
         let settings_dialog = settings_open && settings_uses_dialog(s, window_size, settings_safe);
         if settings_open {
-            s.browser.voice_overlay(None);
             s.browser.occlude(Some([0., 0., window_size.0, window_size.1]));
         } else {
-            let voice_overlay = if !(rail || narrow && s.sidebar) {
-                voice_strip::overlay(s, &c, window_size, [content_y, right, bottom.max(keyboard), left])
-            } else {
-                None
-            };
-            if voice_overlay.is_none() {
-                s.browser.voice_overlay(None);
-            }
-            window = window.children(voice_overlay);
             if s.surfaces.sidebar_update_open() || s.surfaces.previewing_update() {
                 window = window.child(sidebar_update_overlay(s, &c, window_size));
             }
@@ -3030,17 +3001,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(if show_work_tabs { lane } else { lane.inert() }));
             window = window.child(chrome_actions(s, &c).absolute(actions_x, action_y).frame_motion(work_motion))
                 .child(work_area_toggle(s, &c).absolute(toggle_x, action_y));
-            // Usage belongs to the conversation. A full-width Work pane covers it.
             let thread_x = (width - right - inset - content_width).max(chrome_start);
             let mut thread_end = actions_x - GROUP_GAP;
-            if !narrow && (!s.work_area || bench_split)
-                && thread_end - thread_x >= 68.
-                && let Some(meter) = composer_model::context_button(s, &c, true, true)
-            {
-                window = window.child(meter.absolute(thread_end - 68., chrome_y + (CHROME_BAND_H - 26.) / 2.)
-                    .frame_motion(work_motion));
-                thread_end -= 68. + GROUP_GAP;
-            }
             if !narrow && (!s.work_area || bench_split)
                 && let Some((pins, pins_w, popup)) = pinned_usage(s, &c, thread_x, content_y, (actions_x, window_size.1))
                 && thread_x + pins_w <= thread_end
@@ -3292,7 +3254,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let worker_status_slot = 24.;
     let worker_status = || matches!(s.page, Page::Worker { .. }).then(|| {
-        let status = worker.map_or(if finished_worker.is_some() { "Settled" } else { "Idle" }, |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
+        let status = worker.map_or_else(|| finished_worker.map_or("Idle", |w| w.status_label()), |w| s.decisions.reconcile_run_activity(&w.thread_id, &w.run)
             .unwrap_or_else(|| w.run.status_label()));
         activity::status_slot(&s.activity, status, 16., worker_status_slot, &c)
             .key("worker-header-status").role("status").label(status)
@@ -3904,7 +3866,10 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let paced_body = paced_slice(&message.text, body, paced);
         let handoff = message.is_handoff();
         let mine = message.is_own_message();
-        let trailing = mine || in_worker && handoff;
+        let from_main = project_chat && handoff && matches!(message.sender_identity(),
+            Some(crate::transcript::SenderIdentity::Main { .. }));
+        let project_prompt = project_chat && handoff;
+        let trailing = mine || project_prompt || in_worker && handoff;
         let sender_id = message.assistant_sender();
         let main = s.page == Page::Main;
         let main_assistant = main && message.role == "assistant";
@@ -3935,47 +3900,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             && reply_run.is_some_and(|run| {
                 latest_user_run.is_some_and(|latest| latest != run) && user_runs.contains(run)
             });
-        let from_main = project_chat && handoff && matches!(message.sender_identity(),
-            Some(crate::transcript::SenderIdentity::Main { .. }));
-        let request = message.project_request.as_deref().filter(|_| project_chat && message.role == "assistant");
-        if (from_main || request.is_some()) && message.photos.is_empty() && message.queue_status.is_none() {
-            let mut activity = col().key(entry.clone()).w(column).items_center().gap(4.);
-            let name = crate::main_chat_name();
-            let found = s.chat_find.current.as_deref() == Some(&entry);
-            let first = request.filter(|_| message.thread_run().is_none_or(|run| shown_requests.insert(run)));
-            if let Some(text) = first {
-                matches.record(&entry, &format!("{text}\n{paced_body}"));
-            } else {
-                matches.record(&entry, paced_body);
-            }
-            if let Some(text) = first.or(from_main.then_some(paced_body)) {
-                let key = format!("received/{entry}");
-                activity = activity.child(tot_activity(s, key.clone(), "Message from", name, &c));
-                if found || s.expanded_messages.contains(&key) {
-                    activity = activity.child(well(col().w_full().max_w(490.).padding(10.)
-                        .child(label(text, NAV, c.text).w_full().wrap_anywhere()), &c, 11.));
-                }
-            }
-            if let Some(text) = request {
-                let key = format!("messaged/{entry}");
-                activity = activity.child(tot_activity(s, key.clone(), "Messaged", name, &c));
-                if found || s.expanded_messages.contains(&key) {
-                    activity = activity.child(well(col().w_full().max_w(490.).padding(10.).gap(6.)
-                        .child(label(name, META, c.secondary))
-                        .child(label(text, NAV, c.text).w_full().wrap_anywhere())
-                        .child(label(speaker, META, c.secondary))
-                        .child(label(paced_body, NAV, c.text).w_full().wrap_anywhere())
-                        .child(feed_action("Open main chat", &crate::hugeicons::MESSAGE_SQUARE_TEXT, &c,
-                            |s| s.open(Page::Main))), &c, 11.));
-                }
-            }
-            transcript = transcript.child(activity.fold_glide(RAIL_MOTION).fold_feather(0.));
-            previous_speaker = None;
-            previous_project_reply = None;
-            merge_run = None;
-            rendered_entries += 1;
-            continue;
-        }
+        // A review can answer on a different run. Count the real prompt once,
+        // even while queued or carrying photos, before considering a report.
+        let report = message.project_request.as_deref().filter(|_| project_chat && message.role == "assistant");
+        let delivery = if from_main { &message.delivery_id } else { &message.project_request_id };
+        let first_request = (from_main || report.is_some()) && delivery.as_deref().map(|id| ("delivery", id))
+            .or_else(|| message.thread_run()).is_none_or(|key| shown_requests.insert(key));
+        // Older hosts and partial history may only have the report.
+        let missing_prompt = report.filter(|_| first_request);
         let project_reply = if project_chat && message.role == "assistant" {
             message.thread_run().map(|run| (run, sender_id))
         } else {
@@ -3986,13 +3918,17 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Search jumps must address the outer virtual row even when its contents are offscreen.
         let continuation = (follows_merge || continues_project_reply).then(|| format!("continuation/{entry}"));
         let row_key = continuation.as_deref().unwrap_or(&entry);
-        matches.record(row_key, paced_body);
+        if let Some(request) = missing_prompt {
+            matches.record(row_key, &format!("{request}\n{paced_body}"));
+        } else {
+            matches.record(row_key, paced_body);
+        }
         let found = s.chat_find.current.as_deref() == Some(row_key);
         if !follows_merge { merge_run = None; }
         let verified_merges = if message.role == "assistant" {
             message.thread_run().and_then(|run| merged_pr_runs.get(&run)).map(Vec::as_slice).unwrap_or_default()
         } else { &[] };
-        let live_prs = if message.role == "assistant" && !streaming && pull_request_links::contains_github(body) {
+        let live_prs = if message.role == "assistant" && !streaming && pull_request_links::contains_pull_host(body) {
             chat_live_prs
         } else { Default::default() };
         if let Some(deployment) = &message.deployment {
@@ -4028,7 +3964,15 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             if trailing {
                 item = item.items_end();
             }
-            if handoff {
+            if let Some(request) = missing_prompt {
+                item = item.child(tot_activity(s, format!("received/{entry}"), "Message from", &c))
+                    .child(col().w_full().items_end().child(user_text_bubble(s, request,
+                        BubbleKeys { ident: &entry, entry: &entry }, false, bubble_width, &c, None)));
+            }
+            if project_prompt {
+                item = item.child(col().key(format!("received/{entry}")).w_full().items_center()
+                    .child(handoff_sender(s, message, speaker, project, &entry, column, &c)));
+            } else if handoff {
                 let width = if trailing { bubble_width } else { column };
                 item = item.child(handoff_sender(s, message, speaker, project, &entry, width, &c));
             }
@@ -4041,7 +3985,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }
                 if !body.is_empty() {
                     let ident = message_row_id(message).unwrap_or(body);
-                    let bubble = user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff, bubble_width, &c,
+                    let bubble = user_text_bubble(s, body, BubbleKeys { ident, entry: &entry }, handoff && in_worker, bubble_width, &c,
                         message.question_answers.as_deref().filter(|answers| !answers.is_empty()));
                     item = item.child(bubble);
                 }
@@ -4063,15 +4007,13 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .help("Message saved. Tot did not resend it."));
                 }
             } else {
-                let overview = voice_overview_message(message, body);
-                let result = overview.is_none().then(|| worker_result_message(message, body)).flatten();
-                let inset = handoff && overview.is_none() && result.is_none();
-                let shown = overview.map_or(paced_body, |(_, _, body)| body);
-                let shown = result.as_ref().map_or(shown, |result| result.details.as_str());
+                let result = worker_result_message(message, body);
+                let inset = handoff && result.is_none();
+                let shown = result.as_ref().map_or(paced_body, |result| result.details.as_str());
                 let content = result_cards::markdown(shown, &prose, &c, s, result_cards::ReplyKeys {
                     entry: &entry, palette: &palette.id, verified_merges, live_prs, participants: &participants,
                 }, message, streaming);
-                if overview.is_none() && main_assistant && !same_speaker_group {
+                if main_assistant && !same_speaker_group {
                     let mut heading = row().key(format!("{entry}/sender")).min_h(22.).items_center().gap(7.);
                     if let Some(id) = sender_id {
                         let to = composer_commands::Recipient::lookup(&s.catalog, id).unwrap_or_else(|| composer_commands::Recipient {
@@ -4095,7 +4037,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     }
                     item = item.child(heading);
                 } else if !handoff {
-                    if overview.is_none() && speaker != assistant && !same_speaker_group {
+                    if speaker != assistant && !same_speaker_group {
                         item = item.child(role_pill(speaker, &c));
                     }
                     if earlier_request {
@@ -4139,16 +4081,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                             label(&result.summary, thread_body, c.secondary).w_full().wrap().max_lines(2)))
                     };
                     item = item.child(well(card.child(toggle), &c, 14.));
-                } else if let Some((duration, interrupted, _)) = overview {
-                    let heading = row().key(format!("{entry}/voice-overview")).gap(6.).items_center().justify_center()
-                        .child(glyph(&icons::PHONE, 14., c.secondary).a11y_hidden())
-                        .child(label("Voice call overview", LABEL, c.text))
-                        .child(label(duration, META, c.secondary));
-                    let card = col().key(format!("{entry}/voice-overview-card")).w_full().gap(10.).px(14.).py(14.)
-                        .child(heading.w_full())
-                        .children(interrupted.then(|| row().w_full().justify_center().child(label("Interrupted", META, c.waiting))))
-                        .child(content.w_full());
-                    item = item.child(well(card, &c, 14.));
                 } else if inset && (!body.is_empty() || show_files) {
                     let mut bubble = col().key(format!("{entry}/agent-inset")).w(bubble_width).gap(8.);
                     if !body.is_empty() {
@@ -4165,11 +4097,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     item = item.child(composer_files::sent_files(s, &entry, &message.photos, column, false, &c));
                 }
             }
+            if report.is_some() {
+                item = item.child(tot_activity(s, format!("messaged/{entry}"), "Messaged", &c));
+            }
             message_actions::attach(item, s, &entry, message.id.as_deref(), body, (s.page == Page::Main).then_some(sender_id).flatten(), &c)
         };
         // A draft edit need not rebuild durable rows. Media and attributed rows can change
         // independently of text, so leave their previews, badges and names live.
-        let stable = message.photos.is_empty() && sender_id.is_none() && !handoff
+        let stable = message.photos.is_empty() && sender_id.is_none() && !handoff && report.is_none()
             && !(mine && s.page == Page::Main && message.addressed_recipient().is_some())
             && !body.contains("![") && !body.contains("tot-result");
         let item = if stable {
@@ -4333,10 +4268,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             body = body.child(row().w(column).px(12.).py(8.).role("status")
                 .child(label(error, META, c.waiting).w_full().wrap_anywhere()));
         }
-    }
-
-    if !compact && let Some(status) = voice_strip::overview_status(s, &c) {
-        body = body.child(col().w_full().px(margin).items_center().child(col().w(column).child(status)));
     }
 
     // Open questions and approvals for this conversation, pinned above the composer.

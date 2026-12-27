@@ -1,13 +1,10 @@
 import { spawn } from 'node:child_process';
-import { pairingCommand } from '../../../src/pairing.ts';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { readMachines, invite, revoke } from './host-api.mjs';
 
-const directory = process.env.TOT_DATA_DIR ?? join(homedir(), '.local/share/tot');
-const machine = await fetch('http://127.0.0.1:4317/api/machines').then(r => { if (!r.ok) throw new Error(`Host read failed: ${r.status}`); return r.json(); });
+const machine = await readMachines();
 const origin = machine.host.endpoint;
 if (!origin.startsWith('https://')) throw new Error('The existing host needs its approved HTTPS endpoint.');
-const invitation = await pairingCommand(directory, { command: 'grant', origin, label: 'Tot iOS transport check', access: 'read' });
+const invitation = await invite(origin, 'Tot iOS transport check', 'read');
 let record;
 try {
   const response = await fetch(`${origin}/pairing/exchange`, {
@@ -32,7 +29,7 @@ try {
   if (result.code !== 0) throw new Error(`Mac live transport check failed (${result.code}).`);
 } finally {
   if (record?.deviceId) {
-    await pairingCommand(directory, { command: 'revoke', deviceId: record.deviceId });
+    await revoke(record.deviceId);
     console.log('Temporary read verification grant revoked. No credentials written to disk.');
   }
 }

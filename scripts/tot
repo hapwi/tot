@@ -1,0 +1,12 @@
+#!/bin/sh
+# Bootstrap the development CLI without sharing release artifacts.
+set -eu
+cd "$(dirname "$0")/.."
+unset BLOOD_DB BLOOD_TARGET BLOOD_DAEMON
+(cd scripts/blood && mkdir -p .blood && blood build --dev -o .blood/tot-tools >&2)
+if [ "${1-}" = relay ]; then
+  shift
+  scripts/blood/.blood/tot-tools build-relay >&2
+  exec backend/blood/.blood/tot-relay "$@"
+fi
+exec scripts/blood/.blood/tot-tools "$@"

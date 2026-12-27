@@ -1,0 +1,136 @@
+namespace context_peer
+
+struct Reader { buf: std.bytes.Bytes, pos: u64 = 0 }
+
+priv fn read(mut input: Reader, method: str) -> std.json.Value
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let line = fixture_io.read_line(mut input.buf,mut input.pos)?
+    if line == "" { return .Null }
+    let frame = std.json.decode<std.json.Value>(line)?
+    if method != "" { assert frame.get("method")? == .Str(method.clone()) }
+    frame
+}
+
+priv fn send(raw: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$raw\n")?
+}
+
+priv fn reply(request: std.json.Value, result: str) needs { std.sys.Stdio } fails { std.sys.IoError, NotFound } {
+    send("{\"id\":${request.get("id")?},\"result\":$result}")?
+}
+
+priv fn tokens(input: u64, cached: u64, output: u64, reasoning: u64) -> str {
+    "{\"totalTokens\":${input+output},\"inputTokens\":$input,\"cachedInputTokens\":$cached,\"outputTokens\":$output,\"reasoningOutputTokens\":$reasoning}"
+}
+
+priv fn usage(thread: str, turn: str, total: str, last: str, limit: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let window = if limit == "" { "" } else { ",\"modelContextWindow\":$limit" }
+    send("{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"tokenUsage\":{\"total\":$total,\"last\":$last$window}}}")?
+}
+
+priv fn live(mut input: Reader, root: str, thread: str, turn: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let foreign = tokens(88888,0,11111,0)
+    usage("019c235f-b200-7000-8000-999999999999",turn,foreign,foreign,"200000")?
+    let total = tokens(11000,4500,2100,300)
+    usage(thread,turn,total,tokens(10000,4000,2000,300),"200000")?
+    usage(thread,"native-turn-stale",total,tokens(77777,0,22222,0),"999999")?
+    let base = "\"threadId\":\"$thread\",\"turnId\":\"$turn\""
+    send("{\"method\":\"item/agentMessage/delta\",\"params\":{$base,\"itemId\":\"m-live-1\",\"delta\":\"Working on it... \"}}")?
+    let deadline = std.sys.Clock.now()+30000000000
+    while !std.sys.Fs.exists("$root/main-release-step2")? {
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+
+    // Compaction resets cumulative usage, but the per-run receipt still includes both steps.
+    let reset = tokens(3800,1200,700,150)
+    usage(thread,turn,reset,reset,"200000")?
+    send("{\"id\":1,\"method\":\"item/tool/call\",\"params\":{$base,\"tool\":\"tot_projects\",\"callId\":\"c-proj\",\"arguments\":{}}}")?
+    let projects = read(mut input,"")?.get("result")?
+    assert projects.get("success")? == .Bool(true)
+    let text = projects.get("contentItems")?.at(0)?.get("text")?.as_str() ?? ""
+    let project = std.json.decode<std.json.Value>(text)?.get("projects")?.at(0)?.get("projectId")?
+    let args = "{\"projectId\":$project,\"brief\":\"Check context.\"}"
+    send("{\"id\":2,\"method\":\"item/tool/call\",\"params\":{$base,\"tool\":\"tot_project_handoff\",\"callId\":\"c-launch\",\"arguments\":$args}}")?
+    assert read(mut input,"")?.get("result")?.get("success")? == .Bool(true)
+}
+
+priv fn run() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, std.os.Errno } {
+    let args = std.os.args()
+    let root = std.sys.Env.var("TOT_CTX_PEER_DIR") ?? ""
+    let home = std.sys.Env.var("CODEX_HOME") ?? ""
+    assert root != "" && home != ""
+    let input = Reader { buf: std.bytes.Bytes.new() }
+    reply(read(mut input,"initialize")?,r#"{"userAgent":"offline-context/0.171.0"}"#)?
+    let _ = read(mut input,"initialized")?
+    let req = read(mut input,"")?
+    if req == .Null { return }
+    fixture_io.check_codex_launch(args,(req.get("method")?.as_str() ?? "").starts_with("thread/"))
+    if req.get("method")? == .Str("account/read") {
+        reply(req,r#"{"account":{"type":"chatgpt","email":"offline@example.invalid"},"requiresOpenaiAuth":true}"#)?
+        req = read(mut input,"model/list")?
+        if req == .Null { return }
+    }
+    if req.get("method")? == .Str("model/list") {
+        reply(req,r#"{"data":[{"model":"offline","displayName":"Offline","isDefault":true}],"nextCursor":null}"#)?
+        req = read(mut input,"")?
+        if req == .Null { return }
+    }
+    assert req.get("method")? == .Str("thread/start") || req.get("method")? == .Str("thread/resume")
+    let thread = (req.get("params")?.get("threadId") ?? .Null).as_str() ?? ""
+    if thread == "" { thread = std.Uuid.v7()?.text() }
+    reply(req,"{\"thread\":{\"id\":\"$thread\"}}")?
+    let start = read(mut input,"turn/start")?
+    if start == .Null { return }
+    let items = start.get("params")?.get("input")?
+    let prompt = ""
+    for i in 0..items.len() {
+        let item = items.at(i)?
+        if item.get("type")? == .Str("text") { prompt.push(item.get("text")?.as_str() ?? "") }
+    }
+    let turn = "native-turn-${std.Uuid.v4()?.text()}"
+    let lead = prompt.contains("MAIN_LIVE_AND_STALE") && prompt.contains("Project coordination context supplied by Tot")
+    let main = !lead && prompt.contains("MAIN_LIVE_AND_STALE")
+    if main {
+        // Late data before the acknowledgement sets only the baseline for per-run usage.
+        let previous = tokens(1000,500,100,0)
+        usage(thread,"native-turn-prior",previous,previous,"200000")?
+    }
+    reply(start,"{\"turn\":{\"id\":\"$turn\"}}")?
+    let (id,text) = if main {
+        live(mut input,root,thread,turn)?
+        ("m-live-1","Working on it... Done with secret alpha.")
+    } else if prompt.contains("MAIN_UNAVAILABLE_LIMIT") {
+        rollout(root,home,thread,turn)?
+        usage(thread,turn,tokens(8800,3700,1900,550),tokens(5000,2500,1200,400),"null")?
+        ("m-unavail-2","Limit unavailable.")
+    } else if lead || prompt.starts_with("A worker finished.") {
+        if lead {
+            let task = "{\"task\":\"WORKER_CTX_TURN\",\"title\":\"Inspect context\",\"clientRequestId\":\"req-ctx-w1\",\"isolation\":\"shared\"}"
+            send("{\"id\":3,\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"tool\":\"tot_thread_start\",\"callId\":\"c-task\",\"arguments\":$task}}")?
+            assert read(mut input,"")?.get("result")?.get("success")?==.Bool(true)
+        }
+        let sample = tokens(100,0,20,0)
+        usage(thread,turn,sample,sample,"200000")?
+        ("m-lead-$turn",if lead { "Started." } else { "Reviewed." })
+    } else if prompt.contains("WORKER_CTX_TURN") {
+        let worker = tokens(1400,600,300,80)
+        usage(thread,turn,worker,worker,"128000")?
+        ("m-w-1","Worker secret output.")
+    } else if prompt.contains("PROJECT_CTX_TURN") {
+        let project = tokens(2200,900,400,50)
+        usage(thread,turn,project,project,"")?
+        ("m-p-1","Project secret output.")
+    } else {
+        let report = tokens(5100,2600,1250,410)
+        usage(thread,turn,report,report,"200000")?
+        ("m-bg-$turn","Worker reported.")
+    }
+    send("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"item\":{\"type\":\"agentMessage\",\"id\":\"$id\",\"phase\":\"final_answer\",\"text\":\"$text\"}}}")?
+    send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"$turn\",\"status\":\"completed\"}}}")?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("offline context peer failed"); 1u8 } }
+}

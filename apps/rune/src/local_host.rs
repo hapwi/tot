@@ -1,7 +1,10 @@
 //! The Tot host installed on this computer: its receipt, identity and service lifecycle.
 //!
-use crate::host_session::{HostSession, Operation, RelaunchTarget};
+use crate::host_session::{Change, HostSession, Operation, RelaunchTarget};
 use crate::supervisor;
+#[path = "native_host.rs"]
+mod native_host;
+pub(crate) use native_host::service_for_start;
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -12,6 +15,8 @@ pub struct Receipt {
     pub origin: String,
     pub instance_id: String,
     base: PathBuf,
+    pub is_blood: bool,
+    pub digest: String,
 }
 
 pub fn host_base() -> Result<PathBuf, &'static str> {
@@ -56,6 +61,7 @@ pub fn receipt() -> Result<Option<Receipt>, &'static str> {
     #[serde(rename_all = "camelCase")]
     struct Raw {
         origin: String,
+        runtime: Option<String>,
         #[serde(default)]
         instance_id: String,
     }
@@ -68,7 +74,12 @@ pub fn receipt() -> Result<Option<Receipt>, &'static str> {
             "The local host receipt has no instance. Open Tot's host setup to finish installing it.",
         );
     }
+    if raw.runtime.as_deref().is_some_and(|v| !matches!(v, "blood" | "node")) {
+        return Err("The installed Tot host has an unknown runtime. Its files were preserved.");
+    }
     Ok(Some(Receipt {
+        is_blood: raw.runtime.as_deref() == Some("blood"),
+        digest: native_host::sha(text.as_bytes()),
         origin,
         instance_id: raw.instance_id,
         base,
@@ -135,10 +146,6 @@ pub fn selected_receipt(instance: &str) -> Result<Receipt, String> {
         return Err(CHANGED.into());
     }
     Ok(receipt)
-}
-
-pub fn requires_setup() -> bool {
-    host_base().is_ok_and(|base| !base.join("supervisor/tot-local.service.json").is_file())
 }
 
 // Older windows may stop accepting requests before they release the socket. A status
@@ -235,6 +242,9 @@ fn start_supervised(directory: &Path, instance: &str, grace: Duration) -> Result
 
 /// Starts or reuses the installed host and waits for its exact identity.
 pub fn ensure_running(receipt: &Receipt) -> Result<bool, String> {
+    if !receipt.is_blood {
+        return Err("Use Upgrade this computer before starting this host.".into());
+    }
     let client = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
@@ -307,29 +317,41 @@ pub fn bundled_host() -> Option<PathBuf> {
     }
     candidates.into_iter().find(|root| is_host_bundle(root))
 }
-fn host_installer(root: &Path) -> std::path::PathBuf {
-    let compiled = root.join("scripts/host-install.js");
-    if compiled.is_file() { compiled } else { root.join("scripts/host-install.ts") }
-}
-
 fn is_host_bundle(root: &Path) -> bool {
-    root.is_absolute()
-        && root.join("bin/node").is_file()
-        && host_installer(root).is_file()
+    tot_rune::blood_host_release(root).is_ok()
 }
 
-/// Installs or repairs this computer's host from the window's bundled host program files, as
-/// the app's Host setup does: the bundled installer runs under a Tot supervisor and reports the
-/// installed local address. Its output goes to a private diagnostic file, never the window.
-pub fn set_up(bundle: &Path, diagnostic: &Path) -> Result<(), String> {
-    set_up_host(bundle, diagnostic, false).map_err(String::from)
+pub fn set_up(bundle: &Path) -> Result<(), String> {
+    check_native_target(bundle, &host_base()?)?;
+    set_up_host(bundle, Change::Setup).map_err(String::from)
 }
 
-fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<(), HostUpdateInstallError> {
+pub fn migrate(bundle: &Path, instance: String, receipt: String) -> Result<(), String> {
+    set_up_host(bundle, Change::Migrate { instance, receipt }).map_err(String::from)
+}
+
+// Existing installations need a separately authorized copy. Refuse before
+// creating a supervisor or submitting an installation to an older owner.
+fn check_native_target(bundle: &Path, base: &Path) -> Result<(), String> {
     if !is_host_bundle(bundle) {
-        return Err("This copy of Tot has no host program files to set up this computer.".into());
+        return Err("This copy of Tot has no native host program files.".into());
     }
-    let directory = host_base()?.join("supervisor");
+    for file in [base.join("installation.json"), base.join("state"), base.join("native"),
+                 base.with_file_name("tot").join("tot.sqlite")] {
+        match file.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err("Existing Tot files were preserved. Restore the original installation receipt to upgrade this host.".into()),
+        }
+    }
+    Ok(())
+}
+
+fn set_up_host(bundle: &Path, change: Change) -> Result<(), HostUpdateInstallError> {
+    let base = host_base()?;
+    if !is_host_bundle(bundle) {
+        return Err("This package has no compatible Blood host.".into());
+    }
+    let directory = base.join("supervisor");
     let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
     if matches!(*owned, Ownership::Unclaimed) {
         *owned =
@@ -340,8 +362,7 @@ fn set_up_host(bundle: &Path, diagnostic: &Path, stable_return: bool) -> Result<
     };
     session.request_outcome(Operation::Install {
         bundle: bundle.into(),
-        diagnostic: diagnostic.into(),
-        stable_return,
+        change,
     })
 }
 
@@ -354,10 +375,7 @@ pub fn quit_when_idle(instance: &str) -> Result<(), String> {
             Err(supervisor::RequestError::NotRunning),
         ))
     {
-        let bundle = bundled_host()
-            .ok_or("Tot couldn’t verify that the host is idle without its bundled host files.")?;
         session.request(Operation::PrepareQuit {
-            bundle,
             instance: instance.into(),
         })?;
     }
@@ -365,35 +383,12 @@ pub fn quit_when_idle(instance: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn prepare_quit(bundle: &Path, directory: &Path, instance: &str) -> Result<(), String> {
-    let output = std::process::Command::new(bundle.join("bin/node"))
-        .args([
-            host_installer(bundle).as_os_str(),
-            "--prepare-quit".as_ref(),
-            instance.as_ref(),
-        ])
-        .current_dir(bundle)
-        .env("TOT_SUPERVISOR", directory)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|_| "Tot couldn’t check whether the host is idle.")?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let error = String::from_utf8_lossy(&output.stdout);
-        Err(serde_json::from_str::<String>(&error).unwrap_or_else(|_| {
-            "Tot couldn’t verify that the host is idle. It is still running.".into()
-        }))
-    }
-}
-
 pub(crate) fn run_installer(
+    owner: &supervisor::Supervisor,
     bundle: &Path,
     directory: &Path,
-    diagnostic: &Path,
-    stable_return: bool,
+    change: Change,
 ) -> Result<(), HostUpdateInstallError> {
-    use std::process::{Command, Stdio};
     if !is_host_bundle(bundle) {
         return Err("This copy of Tot has no host program files to set up this computer.".into());
     }
@@ -408,52 +403,14 @@ pub(crate) fn run_installer(
     if let Some(existing) = std::env::var_os("PATH") {
         path.extend(std::env::split_paths(&existing));
     }
-    let log = open_private(diagnostic)?;
-    let mut command = Command::new(bundle.join("bin/node"));
-    command.arg(host_installer(bundle));
-    if stable_return {
-        command.arg("--stable-return");
+    if directory != host_base()?.join("supervisor") {
+        return Err("The selected host is not owned by this desktop.".into());
     }
-    let output = command
-        .current_dir(bundle)
-        .env("TOT_SUPERVISOR", &directory)
-        .env(
-            "PATH",
-            std::env::join_paths(path).map_err(|_| "Invalid PATH.")?,
-        )
-        .stdin(Stdio::null())
-        .stderr(log)
-        .output()
-        .map_err(|_| "Tot could not start its host setup.")?;
-    let result = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .last()
-        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok());
-    let reported = result
-        .as_ref()
-        .and_then(|result| result["origin"].as_str().and_then(loopback_origin));
-    if !output.status.success() || reported.is_none() {
-        return Err(format!(
-            "Tot could not set up this computer's host. Its existing files were preserved. Details are in {}.",
-            diagnostic.display()
-        ).into());
-    }
-    if !receipt()?.is_some_and(|receipt| Some(&receipt.origin) == reported.as_ref()) {
-        return Err(
-            "The host setup finished without a matching install record. Its files were preserved."
-                .into(),
-        );
-    }
-    if let Some(deferred) = result.as_ref().and_then(|result| result.get("deferred"))
-        && let Some(reason) = deferred["reason"].as_str()
-    {
-        if deferred["retry"] == "provider-session" {
-            return Err(HostUpdateInstallError::WaitingForWork { reason: reason.into() });
-        }
-        return Err(reason.into());
-    }
-    Ok(())
+    let path = std::env::join_paths(path.into_iter().filter(|p| p.is_absolute()))
+        .map_err(|_| "Invalid provider search path.")?;
+    native_host::install(owner, bundle, directory, &home, &path, 4317, change)
 }
+
 /// Only an exact on-host coordinated update may activate a different bundled release.
 pub fn install_update(
     bundle: &Path,
@@ -473,11 +430,14 @@ pub fn install_update(
     if metadata["version"] != version {
         return Err("The bundled host version does not match the requested update.".into());
     }
-    set_up_host(
-        bundle,
-        &current.base.join("supervisor/host-update.log"),
+    if !current.is_blood {
+        return Err("Use Upgrade this computer before updating this host.".into());
+    }
+    set_up_host(bundle, Change::Update {
+        instance: instance.into(),
+        receipt: current.digest,
         stable_return,
-    )?;
+    })?;
     let installed: serde_json::Value = std::fs::read(current.base.join("installation.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -520,28 +480,40 @@ pub fn install_update(
 fn supports_host_relaunch(metadata: &serde_json::Value) -> bool {
     metadata["runeHostRelaunch"].as_u64() == Some(1)
 }
-fn open_private(path: &Path) -> Result<std::fs::File, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Some(dir) = path.parent() {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(dir)
-            .map_err(|_| "Could not create Tot's settings folder.")?;
-    }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|_| "Could not write Tot's host setup diagnostic.".into())
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_setup_never_replaces_existing_state_or_performs_an_implicit_rollback() {
+        let root = std::env::temp_dir().join(format!("tot-guard-{}", uuid::Uuid::new_v4()));
+        let bundle = root.join("host");
+        let base = root.join("tot-host");
+        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        std::fs::write(bundle.join("bin/node"), b"fixture").unwrap();
+        std::fs::create_dir(bundle.join("scripts")).unwrap();
+        std::fs::write(bundle.join("scripts/host-install.js"), b"fixture").unwrap();
+        assert!(check_native_target(&bundle, &base).is_err());
+        std::fs::write(bundle.join("bin/tot-host"), b"fixture").unwrap();
+        std::fs::write(bundle.join("tot-host-release.json"), b"{}").unwrap();
+        assert!(check_native_target(&bundle, &base).is_err());
+        std::fs::remove_file(bundle.join("bin/node")).unwrap();
+        std::fs::remove_file(bundle.join("scripts/host-install.js")).unwrap();
+        assert!(check_native_target(&bundle, &base).is_err());
+        std::fs::write(
+            bundle.join("tot-host-release.json"),
+            br#"{"product":"Tot","hostProgram":"blood-v1"}"#,
+        ).unwrap();
+        assert!(check_native_target(&bundle, &base).is_ok());
+        std::fs::create_dir(root.join("tot")).unwrap();
+        let original = root.join("tot/tot.sqlite");
+        std::fs::write(&original, b"original").unwrap();
+        assert!(check_native_target(&bundle, &base).is_err());
+        assert_eq!(std::fs::read(original).unwrap(), b"original");
+        assert!(!base.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_a_compatible_replacement_may_hold_host_ownership() {

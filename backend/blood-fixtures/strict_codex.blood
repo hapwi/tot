@@ -1,0 +1,173 @@
+namespace strict_codex
+
+// Replay recorded Codex frames, keeping thread history beside the executable
+// so a second host can resume the same native conversation.
+priv fn attr(v: std.json.Value, key: str) -> str {
+    (v.get(key) ?? .Null).as_str() ?? ""
+}
+
+priv fn set_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key && keys[i] != "emittedAtMs" { out.push(keys[i], values[i]) }
+        }
+    }
+    if key != "" { out.push(key, value) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn uuid() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let b = std.sys.Random.bytes(16)?
+    b[6] = (b[6] & 15) | 64
+    b[8] = (b[8] & 63) | 128
+    let h = std.enc.hex_str(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+priv fn send(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn scripted_reply(path: str, words: str) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let pairs = std.json.decode<std.json.Value>(std.sys.Fs.read_text(path)?)?
+    for i in 0..pairs.len() {
+        let pair = pairs.at(i)?
+        if words.contains(pair.at(0)?.as_str() ?? "") { return pair.at(1)?.as_str() ?? "" }
+    }
+    ""
+}
+
+// Synthetic protocol frames only. No recorded session content.
+const FRAMES: str = r#"{"type":"emit_inbound","label":"initialize","frame":{"id":1,"result":{"userAgent":"fixture"}}}
+{"type":"emit_inbound","label":"thread/start","frame":{"id":1,"result":{"thread":{"id":"fixture-thread","cwd":"/fixture","turns":[]}}}}
+{"type":"emit_inbound","label":"turn/start","frame":{"id":1,"result":{"turn":{"id":"fixture-turn","items":[],"status":"inProgress"}}}}
+{"type":"emit_inbound","label":"turn/started","frame":{"method":"turn/started","params":{"threadId":"fixture-thread","turnId":"fixture-turn","turn":{"id":"fixture-turn","items":[],"status":"inProgress"}}}}
+{"type":"emit_inbound","label":"item/started","frame":{"method":"item/started","params":{"threadId":"fixture-thread","turnId":"fixture-turn","item":{"id":"fixture-item","type":"agentMessage","phase":"final_answer","text":""}}}}
+{"type":"emit_inbound","label":"item/agentMessage/delta","frame":{"method":"item/agentMessage/delta","params":{"threadId":"fixture-thread","turnId":"fixture-turn","itemId":"fixture-item","delta":""}}}
+{"type":"emit_inbound","label":"item/completed","frame":{"method":"item/completed","params":{"threadId":"fixture-thread","turnId":"fixture-turn","item":{"id":"fixture-item","type":"agentMessage","phase":"final_answer","text":""}}}}
+{"type":"emit_inbound","label":"thread/tokenUsage/updated","frame":{"method":"thread/tokenUsage/updated","params":{"threadId":"fixture-thread","turnId":"fixture-turn","tokenUsage":{"total":{"inputTokens":10,"outputTokens":1,"totalTokens":11,"cachedInputTokens":0,"reasoningOutputTokens":0},"last":{"inputTokens":10,"outputTokens":1,"totalTokens":11,"cachedInputTokens":0,"reasoningOutputTokens":0}}}}}
+{"type":"emit_inbound","label":"turn/completed","frame":{"method":"turn/completed","params":{"threadId":"fixture-thread","turnId":"fixture-turn","turn":{"id":"fixture-turn","items":[],"status":"completed"}}}}"#
+
+priv fn run() needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, std.os.Errno } {
+    let args = std.os.args()
+    if args.contains("--version") { send("codex-cli 0.160.0")?; return }
+    if !args.contains("app-server") { fail NotFound {} }
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let log = "$root/codex.jsonl"
+    std.sys.Fs.make_dir_all("$root/threads")?
+    let frames = Map.new<str, std.json.Value>()
+    for line in FRAMES.lines() {
+        let entry = std.json.decode<std.json.Value>(line)?
+        if attr(entry,"type") != "emit_inbound" { continue }
+        let label = attr(entry,"label")
+        let frame = entry.get("frame")?
+        if label == "item/started" || label == "item/completed" {
+            if attr(frame.get("params")?.get("item")?, "type") != "agentMessage" { continue }
+        }
+        if !frames.contains(label) { frames.insert(label.clone(), frame.clone()) }
+    }
+    let original = frames.get("thread/start")?.get("result")?.get("thread")?
+    let recorded_thread = attr(original,"id")
+    let recorded_cwd = std.json.encode(attr(original,"cwd"))
+    let recorded_turn = attr(frames.get("turn/start")?.get("result")?.get("turn")?,"id")
+    let item = attr(frames.get("item/agentMessage/delta")?.get("params")?,"itemId")
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buf, mut pos)?
+        if line == "" { break }
+        let request = std.json.decode<std.json.Value>(line)?
+        let method = attr(request,"method")
+        let id = request.get("id") ?? .Null
+        if id == .Null || method == "" { continue }
+        let params = request.get("params") ?? .Null
+        let thread = attr(params,"threadId")
+        let cwd = attr(params,"cwd")
+        if cwd == "" { cwd = std.sys.Fs.resolve(".")? }
+        match method {
+            "initialize" => send(std.json.encode(set_field(frames.get(method)?,"id",id)))?,
+            "account/read" => send("{\"id\":$id,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"t@example.invalid\",\"planType\":\"pro\"},\"requiresOpenaiAuth\":true}}")?,
+            "skills/list" => send("{\"id\":$id,\"result\":{\"data\":[]}}")?,
+            "model/list" => {
+                let model = r#"{"id":"gpt-5.4","model":"gpt-5.4","displayName":"GPT-5.4","description":"Offline","hidden":false,"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low","description":"low"},{"reasoningEffort":"medium","description":"medium"},{"reasoningEffort":"high","description":"high"}],"inputModalities":["text","image"]}"#
+                send("{\"id\":$id,\"result\":{\"data\":[$model],\"nextCursor\":null}}")?
+            }
+            "thread/start" | "thread/resume" => {
+                if thread == "" { thread = uuid()? }
+                let path = "$root/threads/$thread"
+                let known = std.sys.Fs.exists(path)?
+                let folder = params.get("cwd") ?? .Null
+                fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"known\":$known,\"cwd\":$folder}")?
+                if method == "thread/resume" && !known {
+                    send("{\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"no rollout found for thread id $thread\"}}")?
+                    continue
+                }
+                std.sys.Fs.close(move std.sys.Fs.open(path,.Append)?)?
+                let start = set_field(frames.get("thread/start")?,"id",id)
+                send(std.json.encode(start).replace(recorded_thread,thread).replace(recorded_cwd,std.json.encode(cwd)))?
+            }
+            "turn/start" => {
+                let input = params.get("input")?
+                let parts: Vec<str> = []
+                for i in 0..input.len() { parts.push(attr(input.at(i)?,"text")) }
+                let words = std.text.join(parts,"\n")
+                let history = "$root/threads/$thread"
+                fixture_io.append(history,std.json.encode(words))?
+                let count = std.sys.Fs.read_text(history)?.lines().len()
+                let model = params.get("model") ?? .Null
+                fixture_io.append(log,"{\"event\":\"turn\",\"thread\":\"$thread\",\"count\":$count,\"text\":${std.json.encode(words)},\"model\":$model}")?
+                let turn = uuid()?
+                let message = "msg_${turn.replace("-","")}"
+                let cues = words.split("[Historical ")
+                words = cues[cues.len()-1].clone()
+                let script = scripted_reply("$root/replies.json",words)?
+                if script != "" { words = script.clone() }
+                let reply = if script != "" && !script.contains("TOOL::") { script.clone() } else { "Reply $count on ${thread[0..8]}" }
+                for label in ["turn/start","turn/started","item/started","item/agentMessage/delta","item/completed","thread/tokenUsage/updated","turn/completed"] {
+                    let raw = std.json.encode(frames.get(label)?).replace(recorded_thread,thread).replace(recorded_turn,turn).replace(item,message).replace(recorded_cwd,std.json.encode(cwd))
+                    let frame = std.json.decode<std.json.Value>(raw)?
+                    if label == "turn/start" { send(std.json.encode(set_field(frame,"id",id)))?; continue }
+                    let p = frame.get("params")?
+                    if label == "item/agentMessage/delta" { p = set_field(p,"delta",.Str(reply.clone())) }
+                    if label == "item/completed" { p = set_field(p,"item",set_field(p.get("item")?,"text",.Str(reply.clone()))) }
+                    if label == "turn/completed" { p = set_field(p,"turn",set_field(p.get("turn")?,"items",std.json.decode<std.json.Value>("[]")?)) }
+                    send(std.json.encode(set_field(frame,"params",p)))?
+                    if label != "turn/started" { continue }
+                    if words.contains("HOLD") { break }
+                    if words.contains("TOOL::") {
+                        let bytes = std.bytes.of_str(words[words.find("TOOL::")?+6..words.len()])
+                        let call = std.json.decode<std.json.Value>(std.text.from_utf8_slice(std.json.Cursor.new(bytes).raw()?)?)?
+                        let tool = set_field(set_field(set_field(call,"threadId",.Str(thread.clone())),"turnId",.Str(turn.clone())),"callId",.Str("call-$turn"))
+                        send("{\"id\":\"tool-1\",\"method\":\"item/tool/call\",\"params\":$tool}")?
+                        loop {
+                            let answer = std.json.decode<std.json.Value>(fixture_io.read_line(mut buf,mut pos)?)?
+                            if attr(answer,"id") != "tool-1" { continue }
+                            let result = answer.get("result")?
+                            let ok = result.get("success")?
+                            let text = result.get("contentItems")?.at(0)?.get("text")?
+                            fixture_io.append(log,"{\"event\":\"tool\",\"ok\":$ok,\"text\":$text}")?
+                            break
+                        }
+                    }
+                }
+            }
+            "turn/interrupt" => {
+                send("{\"id\":$id,\"result\":{}}")?
+                let raw = std.json.encode(frames.get("turn/completed")?).replace(recorded_thread,thread).replace(recorded_turn,attr(params,"turnId"))
+                let frame = std.json.decode<std.json.Value>(raw)?
+                let p = frame.get("params")?
+                let turn = set_field(set_field(p.get("turn")?,"status",.Str("interrupted")),"items",std.json.decode<std.json.Value>("[]")?)
+                send(std.json.encode(set_field(frame,"params",set_field(p,"turn",turn))))?
+            }
+            _ => send("{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unsupported offline method\"}}")?,
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("Codex replay failed"); 1u8 } }
+}

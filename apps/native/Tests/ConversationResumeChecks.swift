@@ -26,6 +26,23 @@ import Foundation
         }, onAvailability: { ready = $0 })
         defer { socket.close(); api.close() }
 
+        let deferred: [String: Any] = [
+            "kind": "snapshot", "loadNewestPage": true, "historyCursor": "inclusive:large",
+            "projection": ["thread": ["id": "chat"], "visibleTurnItems": []] as [String: Any]
+        ]
+        let large = String(repeating: "a", count: 1_100_000)
+        let page = try JSONSerialization.data(withJSONObject: [
+            "items": [["sourceThreadId": "chat", "item": ["messageId": "large", "text": large]]],
+            "hasMoreHistory": true, "nextCursor": "m:large"
+        ] as [String: Any])
+        let restored = try ConversationSocket.restoringNewestPage(page, in: deferred, thread: "chat")
+        let projection = restored["projection"] as? [String: Any]
+        let rows = projection?["visibleTurnItems"] as? [[String: Any]]
+        precondition((rows?.first?["item"] as? [String: String])?["text"] == large)
+        precondition(restored["historyCursor"] as? String == "m:large" && restored["loadNewestPage"] == nil)
+        let wrongThread = try? ConversationSocket.restoringNewestPage(page, in: deferred, thread: "other")
+        precondition(wrongThread == nil)
+
         let marker: [String: Any] = ["kind": "synchronized"]
         func event(_ sequence: Int) -> [String: Any] {
             ["kind": "event", "sequence": sequence, "event": [

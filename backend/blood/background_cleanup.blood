@@ -1,0 +1,36 @@
+namespace tot
+
+// Only discharge an explicit dismissal receipt for the exact deleted worker.
+// A merged pull alone is insufficient evidence for deleting a local checkout.
+fn cleanup_dismissed(host: Tx, tx: Tx, env: str)
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if env=="" || channel_environment(host,tx)?!=env { return }
+    let pending = scalar(host,r#"SELECT json_group_array(json(value)) FROM settings
+        WHERE key='managed-worker-delete:'||?1||':'||(value->>'threadId')
+        AND key GLOB 'managed-worker-delete:*'"#,env,"[]")?
+    for item in std.json.decode<Vec<std.json.Value>>(pending)? {
+        let thread = attr(item,"threadId")
+        let project = attr(item,"projectId")
+        if thread=="" || project=="" || owned_project_row(host,tx,project)? is .Err(_) { continue }
+        let key = "managed-worker-delete:$env:$thread"
+        for row in storage_rows(tx,project)? {
+            if row.thread!=thread || row.path!=attr(item,"path") || row.branch!=attr(item,"branch") || row.pinned { continue }
+            if !marked(host,"dismissed-worker:$env:$thread")? || storage_block(tx,row)?!="" || storage_keep(row)!="" { continue }
+            let head = storage_head(row.path)
+            if head=="" || checkout_git(row.root,["merge-base","--is-ancestor",head.clone(),"refs/remotes/origin/HEAD"]).is_none() { continue }
+            let claimed = transaction(tx.db,true,|mut t: Tx| -> bool {
+                if first(t,r#"SELECT 1 FROM orchestration_v2_projection_threads t JOIN tot_worker_checkouts k USING(thread_id)
+                    WHERE thread_id=?1 AND project_id=?2 AND deleted_at IS NOT NULL AND k.workspace_root=?3
+                    AND t.payload_json->>'worktreePath'=?4 AND t.payload_json->>'branch'=?5 AND t.payload_json->>'pinnedAt' IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM tot_quit_guard)"#,[thread.clone(),project.clone(),row.root.clone(),row.path.clone(),row.branch.clone()],"")?=="" { return false }
+                storage_claim(t,row)?==""
+            })?
+            if !claimed { continue }
+            if storage_head(row.path)==head && storage_remove(row)=="" {
+                run_sql(host,"DELETE FROM settings WHERE key=? AND value->>'path'=? AND value->>'branch'=?",[key.clone(),row.path.clone(),row.branch.clone()])?
+            } else if verify_worker_checkout(row.root,thread,row.path,row.branch) {
+                run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1 WHERE thread_id=?",[thread.clone()])?
+            }
+        }
+    }
+}

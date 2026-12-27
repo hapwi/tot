@@ -1,0 +1,31 @@
+namespace worker_gh
+
+priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.Malformed } {
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let args = std.os.args()
+    let input = "null"
+    if args.contains("--body-file") {
+        let bytes = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut bytes)? != 0 { }
+        input = std.json.encode(bytes.to_str()?)
+    }
+    let cwd = std.json.encode(std.sys.Fs.resolve(".")?)
+    let prompt = std.json.encode(std.sys.Env.var("GH_PROMPT_DISABLED"))
+    fixture_io.append("$root/calls.jsonl","{\"args\":${std.json.encode(args)},\"stdin\":$input,\"cwd\":$cwd,\"prompt\":$prompt}")?
+    let data = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$root/answers.json")?)?
+    let key = "${args[0]} ${args[1]}"
+    for arg in args { if arg.starts_with("q=") { key = "search" } }
+    let answer = data.get(key) ?? .Null
+    if answer.get_view("error").is_some() {
+        std.sys.Stdio.eprintln(answer.get("error")?.as_str() ?? "")
+        return 1
+    }
+    let value = answer.get("json") ?? std.json.Value.Null
+    let text = (answer.get("text") ?? .Null).as_str() ?? (if value == .Null { "{}" } else { std.json.encode(value) })
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()? } catch { _ => { std.sys.Stdio.eprintln("offline gh fixture failed"); 1u8 } }
+}

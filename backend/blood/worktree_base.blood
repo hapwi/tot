@@ -1,0 +1,117 @@
+namespace tot
+
+// Pin a commit before creating a checkout. Neither a working tree nor a
+// remote URL belongs in a provider prompt or a persisted start receipt.
+priv struct WorktreeBase { head: str, branch: str, source: str, origin: str }
+
+priv fn worktree_ref(root: str, name: str) -> str needs { std.sys.Process } {
+    let sha = (checkout_git(root,["--no-replace-objects","rev-parse","--verify","--quiet","--end-of-options","$name^{commit}"]) ?? "").trim()
+    if full_commit(sha) { sha } else { "" }
+}
+
+priv fn worktree_origin(root: str) -> str needs { std.sys.Process } {
+    let url = (checkout_git(root,["config","--get-all","remote.origin.url"]) ?? "").trim()
+    if url=="" || url.contains("\n") || url.contains("\r") { return "" }
+    url
+}
+
+priv fn worktree_transport(root: str, url: str) -> str needs { std.sys.Process } {
+    // Fetch only the registered origin. Keep the user's login helpers, but
+    // don't let a checkout choose a command for SSH, credentials or transport.
+    let .Some(raw) = checkout_git(root,["config","--name-only","--null","--list"]) else { return "" }
+    for key in raw.split("\0") {
+        if key.starts_with("credential.") || key.starts_with("url.") || key.starts_with("protocol.") ||
+           key=="core.sshcommand" || key=="core.gitproxy" || key=="core.askpass" || key=="core.alternaterefscommand" ||
+           key=="remote.origin.uploadpack" || key=="remote.origin.vcs" || key.starts_with("http.") && key.ends_with("extraheader") {
+            return ""
+        }
+    }
+    if url.starts_with("https://") { return "https" }
+    if url.starts_with("ssh://") || url.starts_with("git@") && url.contains(":") { return "ssh" }
+    if url.starts_with("/") || url.starts_with("file:///") { return "file" }
+    ""
+}
+
+priv fn origin_command(root: str, protocol: str, args: [str]) -> Option<str>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let argv: Vec<str> = ["--no-replace-objects","-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
+        "-c","submodule.recurse=false","-c","maintenance.auto=false","-c","gc.auto=0","-c","fetch.writeCommitGraph=false"]
+    for arg in args { argv.push(arg.clone()) }
+    let vars: Vec<(str,str)> = []
+    for pair in std.sys.Env.vars() {
+        if !pair.0.starts_with("GIT_") && pair.0!="SSH_ASKPASS" && pair.0!="DISPLAY" { vars.push(pair.clone()) }
+    }
+    let fixed = std.sys.EnvMap.from(vars.view_of()) ?? return .None
+    provide { std.sys.Env.Fixed(fixed) } {
+        let result = run_tool("/usr/bin/git",argv.view_of(),root,.None,
+            [("GIT_ALLOW_PROTOCOL",protocol.clone()),("GIT_TERMINAL_PROMPT","0"),("GIT_OPTIONAL_LOCKS","0"),
+             ("GIT_NO_LAZY_FETCH","1"),("GIT_SSH_COMMAND","ssh -oBatchMode=yes -oConnectTimeout=5")],8000000000,4096)
+        if result.code!=0 || result.timed_out { return .None }
+        .Some(result.out)
+    }
+}
+
+// The advertised object and fetched ref must agree. An offline or moving
+// remote can still provide a cached starting point, never proof of a merge.
+priv fn fresh_worktree_base(root: str, url: str) -> Option<WorktreeBase>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let protocol = worktree_transport(root,url)
+    if protocol=="" { return .None }
+    let .Some(advert) = origin_command(root,protocol,["ls-remote","--symref","origin","HEAD"]) else { return .None }
+    // Git matches patterns against ref tails, so a non-bare remote can
+    // also advertise refs/remotes/*/HEAD. Only HEAD names its default.
+    let rows: Vec<str> = []
+    for line in advert.lines() { if line.ends_with("\tHEAD") { rows.push(line.clone()) } }
+    let prefix = "ref: refs/heads/"
+    if rows.len()!=2 || !rows[0].starts_with(prefix) || !rows[0].ends_with("\tHEAD") { return .None }
+    let branch = rows[0][prefix.len()..rows[0].len()-5]
+    let head = rows[1].split("\t")[0].clone()
+    if branch=="" || branch=="HEAD" || !full_commit(head) || rows[1]!="$head\tHEAD" ||
+       checkout_git(root,["check-ref-format","refs/heads/$branch"]).is_none() { return .None }
+    let tracking = "refs/remotes/origin/$branch"
+    if checkout_git(root,["symbolic-ref","-q",tracking.clone()]).is_some() || worktree_origin(root)!=url { return .None }
+    if worktree_ref(root,tracking)!=head && origin_command(root,protocol,
+        ["fetch","--quiet","--no-tags","--no-recurse-submodules","--no-auto-maintenance","--no-write-fetch-head",
+         "--no-prune","--refmap=","origin","+refs/heads/$branch:$tracking"]).is_none() { return .None }
+    if worktree_ref(root,tracking)!=head || worktree_origin(root)!=url { return .None }
+    if checkout_git(root,["symbolic-ref","-q","refs/remotes/origin/HEAD"])!=.Some("$tracking\n") {
+        let _ = checkout_git(root,["remote","set-head","origin",branch.clone()])
+    }
+    .Some(WorktreeBase { head, branch: branch.clone(), source: "origin", origin: digest(url) })
+}
+
+priv fn select_worktree_base(root: str, refresh: bool, requested: str) -> Option<WorktreeBase>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    if checkout_repository(root).is_none() { return .None }
+    let url = worktree_origin(root)
+    let origin = if url=="" { "" } else { digest(url) }
+    if requested!="" {
+        // Stacked work can start at a known local branch or commit. A bad
+        // explicit base is never silently replaced with the default branch.
+        let name = if full_commit(requested) { requested } else { "refs/heads/$requested" }
+        if !full_commit(requested) && checkout_git(root,["check-ref-format",name.clone()]).is_none() { return .None }
+        let head = worktree_ref(root,name)
+        if head=="" { return .None }
+        return .Some(WorktreeBase { head, branch: requested.clone(), source: "requested", origin })
+    }
+    let local = (checkout_git(root,["symbolic-ref","--short","-q","HEAD"]) ?? "").trim()
+    if url!="" {
+        if refresh {
+            if fresh_worktree_base(root,url) is .Some(base) { return .Some(base.clone()) }
+        }
+        let prefix = "refs/remotes/origin/"
+        let cached = (checkout_git(root,["symbolic-ref","-q","refs/remotes/origin/HEAD"]) ?? "").trim()
+        let name = if cached.starts_with(prefix) { cached[prefix.len()..cached.len()].clone() } else { "" }
+        for branch in [name,"main","master",local.clone()] {
+            if branch=="" { continue }
+            let head = worktree_ref(root,"$prefix$branch")
+            if head!="" { return .Some(WorktreeBase { head, branch: branch.clone(), source: "cached", origin }) }
+        }
+    }
+    for branch in ["main","master",local.clone(),"HEAD"] {
+        if branch=="" { continue }
+        let head = worktree_ref(root,if branch=="HEAD" { "HEAD" } else { "refs/heads/$branch" })
+        if head!="" { return .Some(WorktreeBase { head, branch: branch.clone(), source: "local", origin }) }
+    }
+    .None
+}

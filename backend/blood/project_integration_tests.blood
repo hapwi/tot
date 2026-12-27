@@ -1,0 +1,25 @@
+namespace tot
+
+test "worker integration rejects divergent commits and unsafe configuration" {
+    provide { std.sys.Host, std.mem.Arena } {
+        assert !full_commit("HEAD") && !full_commit("012345678901234567890123456789012345678G")
+        std.r#test.with_temp_dir("tot-integrate", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let .Some(worker) = allocate_worker_checkout(root,"writer") else { assert false; return }
+            for repo in [worker.path.clone(),root.clone()] {
+                std.sys.write_text("$repo/file",repo)?
+                assert checkout_git(repo,["-c","user.name=Tot","-c","user.email=tot@localhost",
+                    "commit","-qam","diverge"]).is_some()
+                assert integration_clean(repo)
+            }
+            let head = integration_head(root)
+            let result = integration_head(worker.path)
+            assert full_commit(head) && full_commit(result) && head!=result
+            let args = std.json.decode<std.json.Value>("{\"expectedBranch\":\"refs/heads/main\",\"workerCommit\":\"$result\",\"expectedHead\":\"$head\"}")?
+            assert integration_status(root,worker.path,args)==""
+            assert integration_head(root)==head && std.sys.Fs.read_text("$root/file")?==root
+            assert checkout_git(root,["config","branch.main.mergeOptions","--autostash"]).is_some()
+            assert !integration_clean(root)
+        })?
+    }
+}

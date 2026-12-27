@@ -62,11 +62,11 @@ fn cross_project_host_update_review_opens_the_exact_decision_thread() {
     state.page = crate::Page::Project("other-bot".into());
     state.surfaces.updates_data = Some(UpdatesSnapshot {
         host_update: Some(serde_json::from_value(json!({
-            "request":{"id":"update-attempt", "phase":"error"},
+            "request":{"id":"update-attempt", "phase":"installing"},
             "blockingDecision":{
                 "environmentId":"owned", "projectId":"bbp", "botId":"bbp-bot", "projectTitle":"BBP",
                 "threadId":"bbp-worker", "threadTitle":"Check the roster", "requestId":"bbp-live-question",
-                "kind":"user_input"
+                "kind":"question"
             }
         })).unwrap()),
         release_check: None,
@@ -255,6 +255,8 @@ fn sample_manifest_json(
     json!({
         "schemaVersion": 1,
         "shell": "rune-native",
+        "hostProgram": "blood-v1",
+        "serviceMode": "supervised-native",
         "product": "Tot",
         "version": version,
         "platform": platform,
@@ -321,6 +323,41 @@ fn version_comparison_and_notes_sanitization() {
 // 2. Manifest, checksum, archive entry & extracted tree security validation
 // ---------------------------------------------------------------------------
 
+// The publication verifier uses the same manifest, extraction and platform
+// checks as the updater. No installed app, provider or user state is involved.
+#[test]
+#[ignore = "requires the published assets and an Apple Silicon Mac"]
+fn verify_published_mac_archive() {
+    assert!(cfg!(all(target_os = "macos", target_arch = "aarch64")));
+    let version = std::env::var("TOT_TEST_UPDATE_VERSION").unwrap();
+    assert!(is_release_version(&version));
+    let assets = PathBuf::from(std::env::var_os("TOT_TEST_UPDATE_ASSETS").unwrap());
+    let scratch = ScratchDir::new("published");
+    let stage = scratch.path().join("stage");
+    let platform = TargetPlatform::DarwinArm64;
+    let names = asset_names(&version, platform).unwrap();
+    let metadata = |name: &str| {
+        let path = assets.join(name);
+        assert!(fs::metadata(&path).unwrap().len() <= MAX_METADATA_BYTES);
+        fs::read_to_string(path).unwrap()
+    };
+    let expected = parse_checksums(&metadata(&names.checksums), &names).unwrap();
+    let text = metadata(&names.manifest);
+    assert_eq!(sha256_file(&assets.join(&names.manifest)).unwrap(), expected.manifest);
+    let manifest: ReleaseManifest = serde_json::from_str(&text).unwrap();
+    verify_manifest(&manifest, &version, platform, &names, &expected.archive, true).unwrap();
+    let archive = assets.join(&names.archive);
+    let bytes = fs::metadata(&archive).unwrap().len();
+    assert!(bytes <= MAX_ARCHIVE_BYTES && manifest.archive_size.is_none_or(|n| n == bytes));
+    assert_eq!(sha256_file(&archive).unwrap(), expected.archive);
+    unpack_update(&archive, &stage, platform, &DownloadProgressTracker::default()).unwrap();
+    let executable = manifest.executable_sha256.as_deref().unwrap();
+    let (app, _) = verify_mac_bundle(&stage, &version, executable, None).unwrap();
+    let host = app.join("Contents/Resources/app/host");
+    assert!(host.join("bin/tot-host").is_file() && host.join("tot-host-release.json").is_file());
+    assert!(!host.join("bin/node").exists() && !host.join("runtime").exists());
+}
+
 #[test]
 fn manifest_checksum_archive_and_tree_validation() {
     let names = asset_names("0.81.0", TargetPlatform::DarwinArm64).unwrap();
@@ -353,6 +390,14 @@ fn manifest_checksum_archive_and_tree_validation() {
     .unwrap();
     verify_manifest(&valid_mac, "0.81.0", TargetPlatform::DarwinArm64, &names, &arch_sha, true)
         .unwrap();
+
+    for (program, mode) in [(None, None), (Some("node"), Some("supervised-native")), (Some("blood-v1"), Some("legacy"))] {
+        let mut retired = valid_mac.clone();
+        retired.host_program = program.map(String::from);
+        retired.service_mode = mode.map(String::from);
+        assert!(verify_manifest(&retired, "0.81.0", TargetPlatform::DarwinArm64, &names, &arch_sha, true)
+            .unwrap_err().contains("Blood host"));
+    }
 
     // Developer ID downgrade to ad-hoc is rejected!
     let adhoc_mac: ReleaseManifest = serde_json::from_str(&sample_manifest_json(
@@ -499,6 +544,49 @@ fn direct_download_enforces_auth_instance_and_no_redirect_credential_leak() {
 // 4. Realistic E2E Linux package update (old -> new, Rune UI, launch & verify version)
 // ---------------------------------------------------------------------------
 
+fn write_linux_host_fixture(root: &Path, version: &str) {
+    let host = root.join("resources/app/host");
+    fs::create_dir_all(host.join("bin")).unwrap();
+    let binary = host.join("bin/tot-host");
+    fs::write(&binary, b"stub-blood").unwrap();
+    fs::write(
+        host.join("tot-host-release.json"),
+        json!({
+            "product": "Tot",
+            "hostProgram": "blood-v1",
+            "version": version,
+            "sourceCommit": valid_commit(),
+            "binarySha256": sha256_file(&binary).unwrap(),
+        }).to_string(),
+    ).unwrap();
+}
+
+#[test]
+fn packaged_blood_host_must_match_the_desktop_release() {
+    let scratch = ScratchDir::new("host-identity");
+    let root = scratch.path();
+    let host = root.join("resources/app/host");
+    let mut manifest: ReleaseManifest = serde_json::from_str(&sample_manifest_json(
+        "0.81.0", "linux", "x64", "fixture.zip", &"a".repeat(64), &"b".repeat(64), "fixture",
+    )).unwrap();
+    write_linux_host_fixture(root, "0.81.0");
+    verify_packaged_identity(root, &host, &manifest, None).unwrap();
+    manifest.source_commit = Some("0".repeat(40));
+    assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
+    manifest.source_commit = Some(valid_commit());
+    write_linux_host_fixture(root, "0.80.0");
+    assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
+    write_linux_host_fixture(root, "0.81.0");
+    let path = host.join("tot-host-release.json");
+    let mut release = blood_host_release(&host).unwrap();
+    release["hostProgram"] = json!("node");
+    fs::write(&path, release.to_string()).unwrap();
+    assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
+    write_linux_host_fixture(root, "0.81.0");
+    fs::write(host.join("bin/node"), b"obsolete").unwrap();
+    assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
+}
+
 #[test]
 fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
     if TargetPlatform::current() != TargetPlatform::LinuxX64 {
@@ -533,20 +621,13 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
     // 2. Build realistic v0.81.0 Linux release package (zip + manifest.json + sha256).
     let build_dir = scratch.path().join("pkg-build");
     let new_pkg_dir = build_dir.join("Tot-linux-x64");
-    fs::create_dir_all(new_pkg_dir.join("resources/app/host/bin")).unwrap();
-    fs::create_dir_all(new_pkg_dir.join("resources/app/host/scripts")).unwrap();
+    write_linux_host_fixture(&new_pkg_dir, "0.81.0");
     let new_exe = new_pkg_dir.join("tot");
     compile_test_elf(&new_exe, "0.81.0");
     let new_exe_sha = sha256_file(&new_exe).unwrap();
     fs::write(
-        new_pkg_dir.join("resources/tot-release.json"),
+        new_pkg_dir.join("tot-release.json"),
         json!({ "product": "Tot", "version": "0.81.0", "platform": "linux", "arch": "x64" }).to_string(),
-    )
-    .unwrap();
-    fs::write(new_pkg_dir.join("resources/app/host/bin/node"), b"stub-node").unwrap();
-    fs::write(
-        new_pkg_dir.join("resources/app/host/scripts/host-install.ts"),
-        b"// host-install",
     )
     .unwrap();
 
@@ -804,9 +885,10 @@ fn linux_e2e_package_update_old_to_new_verifies_version_and_preserves_state() {
         "tot-rune 0.81.0"
     );
     assert_eq!(fs::read_to_string(&marker_file).unwrap().trim(), "0.81.0");
-    assert!(app_dir.join("resources/app/host/scripts/host-install.ts").is_file());
+    assert!(app_dir.join("resources/app/host/bin/tot-host").is_file());
+    assert!(!app_dir.join("resources/app/host/bin/node").exists());
     let release_json: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(app_dir.join("resources/tot-release.json")).unwrap())
+        serde_json::from_str(&fs::read_to_string(app_dir.join("tot-release.json")).unwrap())
             .unwrap();
     assert_eq!(release_json["version"], "0.81.0");
 
@@ -1159,14 +1241,14 @@ fn compile_failing_in_appimage_elf(out_path: &Path, version: &str) {
 }
 
 fn make_app_dir(dir: &Path, version: &str, failing: bool) {
-    fs::create_dir_all(dir.join("resources/app")).unwrap();
+    write_linux_host_fixture(dir, version);
     if failing {
         compile_failing_in_appimage_elf(&dir.join("tot"), version);
     } else {
         compile_test_elf(&dir.join("tot"), version);
     }
     fs::write(
-        dir.join("resources/tot-release.json"),
+        dir.join("tot-release.json"),
         json!({ "product": "Tot", "version": version, "platform": "linux", "arch": "x64" }).to_string(),
     )
     .unwrap();

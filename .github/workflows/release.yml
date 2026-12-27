@@ -33,10 +33,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Verify the approved main commit on both forges
+        shell: bash
+        run: |
+          for repo in https://source.tanstack.com/hapwi/tot.git https://github.com/hapwi/tot.git; do
+            head=$(git ls-remote --exit-code --refs "$repo" refs/heads/main | cut -f1)
+            [[ $head == "$GITHUB_SHA" ]] || { echo "Check the main branch at $repo before releasing."; exit 1; }
+          done
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - name: Prepare an unpublished exact-source release draft
         id: draft
         env:
@@ -44,12 +49,12 @@ jobs:
           TOT_RELEASE_TAG: ${{ inputs.releaseTag || github.ref_name }}
           VERIFY_MAC_VERSION: ${{ inputs.verifyMacVersion }}
         run: |
-          node --input-type=module <<'NODE'
+          bun - <<'BUN'
           import { assertReleaseSource } from './scripts/release-source.ts';
           if (process.env.VERIFY_MAC_VERSION) throw new Error('Choose publication or published Mac verification, not both.');
           assertReleaseSource(process.env.TOT_RELEASE_TAG, process.env.GITHUB_SHA);
-          NODE
-          node scripts/release-draft.ts prepare "$TOT_RELEASE_TAG" "$GITHUB_SHA"
+          BUN
+          bun scripts/release-draft.ts prepare "$TOT_RELEASE_TAG" "$GITHUB_SHA"
 
   package:
     needs: prepare
@@ -70,7 +75,6 @@ jobs:
     # Mac releases wait for Apple's notarization, which can take several minutes.
     timeout-minutes: 60
     env:
-      NODE_OPTIONS: --max-old-space-size=4096
       TOT_RELEASE_TAG: ${{ needs.prepare.result == 'success' && (inputs.releaseTag || github.ref_name) || '' }}
       TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
       TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
@@ -84,38 +88,33 @@ jobs:
         if: matrix.target == 'linux-x64' && runner.environment == 'github-hosted'
         shell: bash
         run: bash scripts/prepare-linux-package-runner.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.3'
           cache-dependency-path: network/tailnet/go.sum
-      # Vite+ installs with the pinned package managers (Bun for Tot, pnpm for the backend).
-      # Keep setup-node's runtime: the host bundle ships that Node binary.
-      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
-        with:
-          node-manager: false
-          run-install: false
       - name: Verify exact release version and main ancestry
         shell: bash
         run: |
-          node --input-type=module <<'NODE'
+          bun - <<'BUN'
           import fs from 'node:fs';
           const version = JSON.parse(fs.readFileSync('package.json')).version;
           if (!/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) || (process.env.GITHUB_REF.startsWith('refs/tags/') && process.env.GITHUB_REF !== `refs/tags/v${version}`)) throw new Error('Tag and package version must match.');
-          NODE
+          BUN
           if [[ -n "$TOT_RELEASE_TAG" ]]; then git merge-base --is-ancestor "$GITHUB_SHA" origin/main; fi
       - name: Install native browser development libraries
         if: matrix.target == 'linux-x64'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev libsqlite3-dev clang sqlite3 socat curl
+      - name: Provide the host smoke test relay
+        if: matrix.target == 'darwin-arm64'
+        run: command -v socat || brew install socat
       - name: Install locked dependencies without lifecycle scripts
-        run: vp install --frozen-lockfile --ignore-scripts
-      - name: Build the document viewers and pinned backend
-        run: |
-          vp run build
-          vp run chat:build
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Prepare the pinned Blood compiler and locked host packages
+        run: bash scripts/ci-blood.sh
+      - name: Build the document viewers
+        run: bun run build
       # Cache Cargo dependencies only. Rebuild Tot with this commit's embedded identity.
       - name: Restore Rust dependencies for the desktop client
         if: github.ref == 'refs/heads/main'
@@ -139,19 +138,19 @@ jobs:
       - name: Package exact release client
         env:
           TARGET: ${{ matrix.target }}
-        run: node scripts/desktop-build.ts "$TARGET"
+        run: bun scripts/desktop-build.ts "$TARGET"
       - name: Package the Linux updater
         if: matrix.target == 'linux-x64'
-        run: node scripts/release-build.ts
+        run: bun scripts/release-build.ts
       - name: Verify packaged assets
         env:
           TARGET: ${{ matrix.target }}
-        run: node scripts/release-verify.ts "$TARGET"
-      - name: Start the packaged host and native backend with isolated state
+        run: bun scripts/release-verify.ts "$TARGET"
+      - name: Exercise the packaged Blood host with isolated state
         timeout-minutes: 5
         env:
           TARGET: ${{ matrix.target }}
-        run: node scripts/release-smoke.ts "$TARGET"
+        run: bun scripts/release-smoke.ts "$TARGET"
       - name: Remove the signing keychain and notarization key
         if: always() && matrix.target == 'darwin-arm64'
         shell: bash
@@ -177,7 +176,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
           TOT_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-        run: node scripts/release-draft.ts upload "$TOT_RELEASE_TAG" "$GITHUB_SHA" "$TARGET"
+        run: bun scripts/release-draft.ts upload "$TOT_RELEASE_TAG" "$GITHUB_SHA" "$TARGET"
 
   verify-published-mac:
     if: github.event_name == 'workflow_dispatch' && inputs.verifyMacVersion != '' && !inputs.releaseTag
@@ -186,15 +185,11 @@ jobs:
       matrix:
         runner: [macos-15, macos-latest]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
       - name: Stage the exact published package through the real updater
         env:
           GH_TOKEN: ${{ github.token }}
@@ -207,7 +202,9 @@ jobs:
           gh release download "v$VERSION" --repo hapwi/tot --dir "$assets" \
             --pattern "Tot-$VERSION-darwin-arm64.*"
           sw_vers
-          node scripts/verify-mac-update.ts "$VERSION" "$assets"
+          export TOT_TEST_UPDATE_VERSION="$VERSION" TOT_TEST_UPDATE_ASSETS="$assets"
+          cargo test --locked --manifest-path apps/rune/Cargo.toml --no-default-features --lib \
+            verify_published_mac_archive -- --ignored --nocapture
 
   publish:
     needs: [prepare, package]
@@ -222,19 +219,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - name: Verify complete draft, create the immutable tag and publish stable release
         env:
           GH_TOKEN: ${{ github.token }}
           TOT_RELEASES_TOKEN: ${{ secrets.TOT_RELEASES_TOKEN }}
           TOT_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           TOT_RELEASE_TAG: ${{ inputs.releaseTag || github.ref_name }}
-        run: node scripts/release-draft.ts publish "$TOT_RELEASE_TAG" "$GITHUB_SHA"
+        run: bun scripts/release-draft.ts publish "$TOT_RELEASE_TAG" "$GITHUB_SHA"
       - name: Remove temporary packages after verified publication
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-cleanup.ts "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF_NAME"
+        run: bun scripts/release-cleanup.ts "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF_NAME"

@@ -1,0 +1,129 @@
+namespace tot
+
+// Only the boot connection can issue or renew tokens. Other connections
+// need just the public window record and the digest of the issued token.
+fn init_windows(host: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    run_sql(host,r#"CREATE TABLE IF NOT EXISTS tot_windows(
+        client TEXT PRIMARY KEY, device TEXT NOT NULL, environment TEXT NOT NULL,
+        window_hash TEXT, token_hash TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL,
+        data TEXT NOT NULL, UNIQUE(device,environment,window_hash))"#,[])?
+    run_sql(host,"DELETE FROM tot_windows",[])?
+    run_sql(host,"CREATE TEMP TABLE IF NOT EXISTS window_boot(id TEXT,secret TEXT)",[])?
+    run_sql(host,"DELETE FROM temp.window_boot",[])?
+    run_sql(host,"INSERT INTO temp.window_boot VALUES(?,?)",[std.Uuid.v4()?.text(),std.Uuid.v4()?.text()])?
+}
+
+priv fn window_environment(host: Tx) -> str needs { SQLite } fails { DbError } {
+    first(host,"SELECT value->>'environmentId' FROM settings WHERE key='connection' AND value->>'owner'='tot'",[],"")?
+}
+
+fn window_session(host: Tx, token: str, device: str, now: i64) -> str needs { SQLite } fails { DbError } {
+    if token.len()!=64 || device=="" { return "" }
+    first(host,"SELECT data FROM tot_windows WHERE token_hash=? AND device=? AND environment=? AND expires>?",
+        [digest(token),device.clone(),window_environment(host)?,"$now"],"")?
+}
+
+fn window_for(host: Tx, work: str, now: i64) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT w.data FROM settings s JOIN tot_windows w ON w.client=s.value->>'clientId'
+        AND w.data->>'bootId'=s.value->>'bootId' AND w.environment=s.value->>'environmentId'
+        WHERE s.key=? AND w.environment=? AND w.expires>?"#,["work-client:$work",window_environment(host)?,"$now"],"")?
+}
+
+priv fn valid_window_key(key: str) -> bool {
+    if key.len()!=36 { return false }
+    for i in 0..36 {
+        let c = key.byte(i)
+        if i==8 || i==13 || i==18 || i==23 {
+            if c!=45 { return false }
+        } else if !(c>=48 && c<=57 || c>=97 && c<=102) { return false }
+    }
+    true
+}
+
+fn window_register(host: Tx, input: str, device: str, now: i64) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse(input) else { return "" }
+    let node = doc.root()
+    let env = window_environment(host)?
+    if !node.is_object() || device=="" || env=="" { return "" }
+    let key = field(node,"windowKey")
+    if node.get("windowKey").is_some() && !valid_window_key(key) { return "" }
+    // A native browser ID is a pending claim only. No connected browser
+    // capability can be issued by registering a work window.
+    let pending = field(node,"browserClientId")
+    if node.get("browserClientId").is_some() && (pending.len()!=64 ||
+       scalar(host,"SELECT ? NOT GLOB '*[^a-f0-9]*'",pending,"")? != "1" ||
+       scalar(host,"SELECT json_type(?,'$.nativePreview')",input,"")? != "true") { return "" }
+    run_sql(host,"DELETE FROM tot_windows WHERE expires<=? - 86400000",["$now"])?
+    let token = field(node,"clientToken")
+    let client = first(host,"SELECT client FROM tot_windows WHERE device=? AND environment=? AND token_hash=?",
+        [device.clone(),env.clone(),digest(token)],"")?
+    if key!="" {
+        let existing = first(host,"SELECT client FROM tot_windows WHERE device=? AND environment=? AND window_hash=?",
+            [device.clone(),env.clone(),digest(key)],"")?
+        if client!="" && ((existing!="" && existing!=client) ||
+            first(host,"SELECT 1 FROM tot_windows WHERE client=? AND window_hash!=?",[client.clone(),digest(key)],"")?=="1") { return "" }
+        if client=="" { client = existing }
+    }
+    if client=="" {
+        run_sql(host,r#"DELETE FROM tot_windows WHERE client IN (SELECT client FROM tot_windows
+            WHERE expires<=? ORDER BY expires LIMIT (SELECT max(0,count(*)-63) FROM tot_windows))"#,["$now"])?
+        if first(host,"SELECT count(*)>=64 FROM tot_windows",[],"")?=="1" { return "" }
+        client = std.Uuid.v4()?.text()
+    }
+    let boot = first(host,"SELECT id FROM temp.window_boot",[],"")?
+    let secret = first(host,"SELECT secret FROM temp.window_boot",[],"")?
+    if boot=="" || secret=="" { return "" }
+    let issued = std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(secret),std.bytes.of_str(client)))
+    let window_hash = if key=="" { "" } else { digest(key) }
+    run_sql(host,r#"INSERT INTO tot_windows(client,device,environment,window_hash,token_hash,expires,data)
+        VALUES(?1,?2,?3,nullif(?4,''),?5,?6+30000,json_patch(json_object(
+            'clientId',?1,'device',?2,'bootId',?7,'environmentId',?3,
+            'registeredAt',coalesce((SELECT data->>'registeredAt' FROM tot_windows WHERE client=?1),CAST(?6 AS INTEGER)),
+            'expiresAt',?6+30000,'nativePreview',json(CASE WHEN json_type(?8,'$.nativePreview')='true' THEN 'true' ELSE 'false' END),
+            'sharedBrowser',json(CASE WHEN json_type(?8,'$.sharedBrowser')='true' AND json_type(?8,'$.nativePreview') IS NOT 'true' THEN 'true' ELSE 'false' END),
+            'visible',json(CASE WHEN json_type(?8,'$.visible')='true' THEN 'true' ELSE 'false' END),
+            'open',json(CASE WHEN json_type(?8,'$.open')='true' THEN 'true' ELSE 'false' END),
+            'projectId',(SELECT p.value->>'id' FROM settings s,json_each(s.value,'$.projects') p
+                WHERE s.key='discovery' AND s.value->>'environmentId'=?3 AND p.value->>'id'=?8->>'projectId' LIMIT 1)),
+            CASE WHEN ?9='' THEN '{}' ELSE json_object('pendingBrowserId',?9) END))
+        ON CONFLICT(client) DO UPDATE SET window_hash=coalesce(excluded.window_hash,window_hash),
+            expires=excluded.expires,data=excluded.data"#,
+        [client.clone(),device.clone(),env,window_hash,digest(issued),"$now",boot.clone(),input.clone(),pending])?
+    first(host,"SELECT json_object('clientToken',?,'clientId',?,'bootId',?)",[issued,client,boot],"")?
+}
+
+fn bind_window(host: Tx, work: str, input: str, device: str, now: i64) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    if work.len()<16 || work.len()>80 || work.contains("\0") || device=="" ||
+       scalar(host,"SELECT ? GLOB '*[^a-zA-Z0-9-]*'",work,"")?=="1" { return false }
+    let .Ok(doc) = try std.json.Doc.parse(input) else { return false }
+    let node = doc.root()
+    if !node.is_object() { return false }
+    let token = field(node,"clientToken")
+    let browser = field(node,"clientBrowser")
+    if node.get("clientBrowser").is_some() && browser!="none" { return false }
+    if node.get("chatWindow") is .Some(window) {
+        if !window.is_object() || !valid_window_key(field(window,"windowKey")) || window.get("clientToken").is_some() ||
+           node.get("clientToken").is_some() || node.get("clientBrowser").is_some() { return false }
+        let response = window_register(host,std.json.encode(window.to_value()),device,now)?
+        if response=="" { return false }
+        token = scalar(host,"SELECT ?->>'clientToken'",response,"")?
+    } else if node.get("clientToken") is .Some(value) && value.as_str().is_none() { return false }
+    let binding = ""
+    if token!="" {
+        let session = window_session(host,token,device,now)?
+        if session=="" { return false }
+        binding = scalar(host,r#"SELECT json_patch(json_object('clientId',?1->>'clientId','nativePreview',json(?1->'nativePreview'),
+            'bootId',?1->>'bootId','environmentId',?1->>'environmentId'),
+            CASE WHEN ?1->>'nativePreview'=1 THEN json_patch(json_object('browserClientId','disconnected:'||(?1->>'clientId')),
+                CASE WHEN ?1->>'pendingBrowserId' IS NULL THEN '{}' ELSE json_object('pendingBrowser',
+                    json_object('id',?1->>'pendingBrowserId','deviceId',?1->>'device')) END) ELSE '{}' END)"#,session,"")?
+    } else if browser=="none" {
+        binding = first(host,r#"SELECT json_object('clientId',?,'nativePreview',json('false'),'bootId',id,
+            'environmentId',?) FROM temp.window_boot"#,["browserless:$device",window_environment(host)?],"")?
+    } else { return true }
+    if binding=="" { return false }
+    run_sql(host,"INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING",["work-client:$work",binding])?
+    true
+}

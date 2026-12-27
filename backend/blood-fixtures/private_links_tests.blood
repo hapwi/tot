@@ -1,0 +1,118 @@
+namespace private_test
+
+priv fn connect(a: Site, b: Site, env: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let _ = local(b,"/api/machines/invite",r#"{"origin":"http://not-loopback.example","access":"control","label":"Bad"}"#,400)?
+    let invitation = invite(b,a.public,"control")?
+    let cors = request(b,true,"OPTIONS","/api/fleet","Origin: ${a.public}\nAccess-Control-Request-Method: POST\nAccess-Control-Request-Headers: authorization, content-type, x-tot-instance","",204)?
+    assert header(cors,"Access-Control-Allow-Origin")==a.public
+    let _ = request(b,true,"OPTIONS","/api/fleet","Origin: https://evil.invalid\nAccess-Control-Request-Method: POST","",403)?
+    let path = "/api/host-links/connect"
+    let body = "{\"link\":\"${link(invitation)}\"}"
+    let reader = invite(a,a.local,"read")?
+    let headers = "Origin: ${a.local}\nX-Tot-Request: 1\nX-Tot-Instance: ${a.id}"
+    let paired = request(a,false,"POST","/pairing/exchange",headers,"{\"code\":\"${field(reader,"code")}\",\"deviceLabel\":\"RO\"}",201)?
+    let token = field(read_json(paired.body)?,"accessToken")
+    let _ = request(a,false,"POST",path,"$headers\nAuthorization: Bearer $token",body,403)?
+    let raw = local(a,path,body,200)?.body
+    let connected = read_json(raw)?
+    assert field(connected,"origin")==a.public && connected.get("hosts")?.len()==1
+    let view = connected.get("hosts")?.at(0)?
+    assert field(view,"endpoint")==b.public && field(view,"instanceId")==b.id && field(view,"environmentId")==env
+    assert view.get("control")?.as_bool()==.Some(true) && view.get("available")?.as_bool()==.Some(true)
+    assert !raw.contains("accessToken") && !raw.contains("deviceId")
+    let duplicate = link(invite(b,a.public,"read")?)
+    assert local(a,path,"{\"link\":\"$duplicate\"}",400)?.body.contains("already linked")
+    let self_link = link(invite(a,a.public,"control")?)
+    assert local(a,path,"{\"link\":\"$self_link\"}",400)?.body.contains("current Tot host")
+    field(view,"id")
+}
+
+struct Fleet { site: Site, auth: str, env: str }
+
+priv fn call(f: Fleet, op: str, extra: str, status: u16) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let body = "{\"operation\":\"$op\",\"environmentId\":\"${f.env}\"$extra}"
+    read_json(request(f.site,true,"POST","/api/fleet",f.auth,body,status)?.body)?
+}
+
+priv fn operations(f: Fleet, a: Site, project: str, chat: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let info = remote(f.site,"/api/fleet",f.auth,"",200)?
+    assert header(info,"Set-Cookie")==""
+    let desc = read_json(info.body)?
+    assert field(desc,"product")=="Tot" && field(desc,"protocol")=="tot-fleet-v1" && field(desc,"environmentId")==f.env
+    assert includes(call(f,"projects","",200)?.get("projects")?,"id",project)
+    assert includes(call(f,"threads","",200)?.get("threads")?,"threadId","worker-a")
+    let items = call(f,"thread",",\"threadId\":\"worker-a\"",200)?.get("items")?
+    assert items.len()==1 && field(items.at(0)?,"text").contains("initial worker reply")
+    let _ = call(f,"capabilities","",200)?.get("providers")?
+    let overview = call(f,"project_overview",r#","reportDay":{"date":"2026-12-25","timeZone":"UTC"}"#,200)?
+    assert (overview.get("projectCount")?.as_i64() ?? 0)>=1
+    let source = "{\"hostId\":\"${a.id}\",\"environmentId\":\"$chat\",\"sessionId\":\"sess-1\",\"epoch\":\"ep-1\",\"workId\":\"work-1\",\"runId\":\"run-1\"}"
+    let key = ",\"clientRequestId\":\"req-assign-1\""
+    let intent = "$key,\"assignment\":{\"taskId\":\"task-1\",\"projectId\":\"$project\",\"source\":$source,\"taskRevision\":"
+    let result = call(f,"reserve_assignment","${intent}1}",200)?
+    let res = result.get("reservation")?
+    assert result.get("execution")?.as_bool()==.Some(false) && field(res,"state")=="reserved"
+    assert field(res,"threadId").starts_with("tot-worker:")
+    let id = res.get("id")?
+    assert call(f,"reserve_assignment","${intent}1}",200)?.get("reservation")?.get("id")?==id
+    let _ = call(f,"reserve_assignment","${intent}2}",409)?
+    assert call(f,"assignment_reservation",key,200)?.get("reservation")?.get("id")?==id
+    let _ = call(f,"organize",r#","threadId":"worker-a","action":"pin","clientRequestId":"req-pin-1""#,200)?.get("sequence")?
+}
+
+priv fn environments(a: Site, chat: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    assert !chat.contains("'")
+    let registry = r#"INSERT OR REPLACE INTO settings(key,value) VALUES
+        ('environment-registry','{"version":1,"localEnabled":true,"remotes":[
+          {"slot":"env-kept000001","label":"Kept","endpoint":"https://kept.invalid","enabled":false,"addedAt":1},
+          {"slot":"env-drop000002","label":"Drop","endpoint":"https://drop.invalid","enabled":true,"addedAt":2}]}'),
+        ('connection:env-kept000001','{"environmentId":"ext-env-1","expiresAt":1,"endpoint":"https://kept.invalid"}'),
+        ('connection:env-drop000002','{"environmentId":"ext-env-2","expiresAt":1,"endpoint":"https://drop.invalid"}'),
+        ('work-worker-environment:w-ext','"ext-env-1"');
+        INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+        VALUES('w-ext','p','c','r','p','completed','ext-thread','ext-run','now','now');"#
+    let _ = sql(a.root,"","BEGIN; $registry INSERT INTO settings(key,value) VALUES('work-environment:w-ext','\"$chat\"'); COMMIT;")?
+    let _ = local(a,"/api/environments/remove",r#"{"slot":"env-kept000001"}"#,409)?
+    // Tot refreshes only its own projects. Exercise legacy discovery separately.
+    assert read_json(local(a,"/api/environments/discover","{}",200)?.body)?.get("failures")?.len()==0
+    let _ = sql(a.root,"","UPDATE settings SET key='saved-connection' WHERE key='connection'")?
+    let discovered = read_json(local(a,"/api/environments/discover","{}",200)?.body)?
+    assert includes(discovered.get("failures")?,"slot","env-drop000002")
+    let _ = sql(a.root,"","UPDATE settings SET key='connection' WHERE key='saved-connection'")?
+    assert read_json(local(a,"/api/environments/remove",r#"{"slot":"env-drop000002"}"#,200)?.body)?==read_json("{\"ok\":true}")?
+    assert sql(a.root,"","SELECT thread_id,run_id FROM work WHERE id='w-ext'")?=="ext-thread|ext-run"
+}
+
+fn links(a: Site, b: Site) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let _ = local(a,"/api/voice/settings","",404)?
+    let _ = local(a,"/api/voice/settings",r#"{"model":"gpt-realtime-2.1"}"#,404)?
+    let _ = local(a,"/api/voice/key",r#"{"action":"status"}"#,404)?
+    let project = seed(b)?
+    let env = sql(b.root,"","SELECT value->>'environmentId' FROM settings WHERE key='connection'")?
+    let chat = field(read_json(local(a,"/api/machines","",200)?.body)?,"chatEnvironmentId")
+    let id = connect(a,b,env)?
+    let stored = read_json(sql(a.root,"","SELECT value FROM settings WHERE key='tot-host-links'")?)?
+    assert stored.len()==1
+    let auth = bearer(Site { root: "", public: a.public.clone(), id: b.id.clone() },stored.at(0)?)
+    operations(Fleet { site: b.clone(), auth: auth.clone(), env: env.clone() },a,project,chat)?
+    let events = std.sys.spawn_io(stream(b,"/api/fleet/events?environmentId=$env",auth),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move events)
+    let pending = ""
+    opened(b,mut events,mut pending,false)?
+    for kind in ["snapshot-start","snapshot-part","snapshot-end"] {
+        let frame = part(mut events,mut pending,"\n\n")?
+        let ev = read_json(std.text.strip_prefix(frame,"data: ")?)?
+        assert field(ev,"environmentId")==env && field(ev,"kind")==kind
+    }
+    let removed = local(a,"/api/host-links/remove","{\"id\":\"$id\"}",200)?
+    assert read_json(removed.body)?.get("hosts")?.len()==0
+    closed(mut events,mut pending)?
+    let _ = remote(b,"/api/fleet",auth,"",401)?
+    environments(a,chat)?
+}
+
+test "private network host links fleet revocation and retained environments" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("links", |dir: str| -> () { pair_hosts(dir,true)? })?
+    }
+}

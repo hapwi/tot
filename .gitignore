@@ -9,3 +9,7 @@ node_modules/
 dist/
 out/
 /apps/rune/target/
+backend/blood/__pycache__/
+backend/blood/background_fixture
+backend/blood/task_activity_fixture
+backend/blood/worker_fixture

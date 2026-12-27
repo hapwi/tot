@@ -1,0 +1,78 @@
+namespace tot
+
+// Use platform OpenSSL for P-256 signatures and curl's verified HTTP/2
+// transport. Credentials, bearer token, device and payload stay off argv.
+struct ApplePush { routing: str, jwt: str, issued: i64 }
+
+fn apple_push(host: Tx, now: i64) -> ApplePush
+    needs { SQLite, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { DbError } {
+    let off = ApplePush { routing: "null", jwt: "", issued: now }
+    let .Some(path) = std.sys.Env.var("TOT_APNS_CREDENTIALS_FILE") else { return off }
+    let contents: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(raw) = contents else { return off }
+    let .Ok(keys) = try std.json.decode<std.json.Value>(raw) else { return off }
+    let key = attr(keys,"privateKey")
+    let kid = attr(keys,"keyId")
+    let team = attr(keys,"teamId")
+    let topic = std.sys.Env.var("TOT_APNS_TOPIC") ?? "dev.tot.native"
+    let env = std.sys.Env.var("TOT_APNS_ENVIRONMENT") ?? "development"
+    if (env!="production" && env!="development") || key.len()>8192 || topic.contains("\0") || kid.contains("\0") || team.contains("\0") ||
+        first(host,r#"SELECT 1 WHERE length(?1)=10 AND length(?2)=10 AND (?1||?2) NOT GLOB '*[^A-Z0-9]*'
+            AND length(?3) BETWEEN 1 AND 200 AND ?3 NOT GLOB '*[^a-zA-Z0-9_.-]*'"#, [kid.clone(),team.clone(),topic.clone()],"")?=="" { return off }
+    let pubkey = run_tool("/usr/bin/openssl",["pkey","-passin","pass:","-noout","-text_pub"],"/",.Some(key.clone()),[],3000000000,4096)
+    if pubkey.code!=0 || !pubkey.out.contains("ASN1 OID: prime256v1") { return off }
+    let curl = run_tool("/usr/bin/curl",["-q","--version"],"/",.None,[],3000000000,4096)
+    if curl.code!=0 || !curl.out.contains("HTTP2") { return off }
+    let jwt = sign_apple(key,kid,team,now)
+    if jwt=="" { return off }
+    ApplePush { routing: first(host,"SELECT json_object('environment',?,'topic',?)",[env,topic],"null")?, jwt, issued: now }
+}
+
+fn sign_apple(key: str, kid: str, team: str, now: i64) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let header = std.enc.base64_str(std.bytes.of_str("{\"alg\":\"ES256\",\"kid\":\"$kid\"}"),.UrlNoPad)
+    let claims = std.enc.base64_str(std.bytes.of_str("{\"iss\":\"$team\",\"iat\":${now/1000}}"),.UrlNoPad)
+    let content = "$header.$claims"
+    let signed = run_tool("/bin/sh",["-c",r#"exec 3<&0; printf %s "$1" | /usr/bin/openssl dgst -sha256 -sign /dev/fd/3 -passin pass: | /usr/bin/openssl base64 -A"#,"apns",content.clone()],"/",.Some(key.clone()),[],3000000000,1024)
+    if signed.code!=0 { return "" }
+    let .Ok(der) = try std.enc.base64_decode_vec(std.bytes.of_str(signed.out),.Standard) else { return "" }
+    // JOSE encodes the two ASN.1 INTEGERs as fixed-width unsigned fields.
+    if der.len()<8 || der[0]!=48 || der[1].to_u64()+2!=der.len() { return "" }
+    let pos = 2u64
+    let raw = std.bytes.Bytes.new()
+    for _ in 0u64..2 {
+        if pos+2>=der.len() || der[pos]!=2 { return "" }
+        let size = der[pos+1].to_u64()
+        pos += 2
+        if size==0 || size>33 || pos+size>der.len() || (size==33 && der[pos]!=0) { return "" }
+        if size<32 { for _ in size..32 { raw.push_byte(0) } }
+        let start = if size==33 { pos+1 } else { pos }
+        raw.push_bytes(der[start..pos+size])
+        pos += size
+    }
+    if pos!=der.len() { return "" }
+    "$content.${std.enc.base64_str(raw.view_of(),.UrlNoPad)}"
+}
+
+priv fn send_apple(push: ApplePush, token: str, payload: str, activity: bool, urgent: bool, now: i64) -> i64
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if push.jwt=="" || token.len()<32 || token.len()>512 || payload.len()>4096 { return 0 }
+    for b in std.bytes.of_str(token) { if !(b>=48 && b<=57 || b>=97 && b<=102) { return 0 } }
+    let .Ok(config) = try std.json.decode<std.json.Value>(push.routing) else { return 0 }
+    let server = if attr(config,"environment")=="production" { "api.push.apple.com" } else { "api.sandbox.push.apple.com" }
+    let topic = attr(config,"topic")
+    if activity { topic.push(".push-type.liveactivity") }
+    let kind = if activity { "liveactivity" } else { "alert" }
+    let priority = if urgent { "10" } else { "5" }
+    let cfg = """
+        url = "https://$server/3/device/$token"
+        header = "authorization: bearer ${push.jwt}"
+        header = "apns-topic: $topic"
+        header = "apns-push-type: $kind"
+        header = "apns-priority: $priority"
+        header = "apns-expiration: ${now/1000+3600}"
+        header = "content-type: application/json"
+        data-raw = ${std.json.encode(payload)}
+        """
+    let res = run_tool("/usr/bin/curl",["-q","--http2","--max-time","10","--silent","--output","/dev/null","--write-out","%{http_code}","--config","-"],"/",.Some(cfg),[],12000000000,64)
+    if res.code==0 { std.text.parse_i64(res.out) ?? 0i64 } else { 0i64 }
+}

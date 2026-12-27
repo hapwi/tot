@@ -1,0 +1,121 @@
+namespace tot
+
+fn relay_retry_ms(text: str, now: i64) -> i64 {
+    let value=text.trim()
+    if value=="" { return 0 }
+    let digits=true
+    let seconds=0i64
+    for b in std.bytes.of_str(value) {
+        if b<48 || b>57 { digits=false; break }
+        seconds=std.num.min(172800i64,10*seconds+(b-48).to_i64())
+    }
+    if digits { return std.num.max(1i64,seconds)*1000 }
+    let .Some(date)=http.parse_date(value) else { return 0 }
+    std.num.min(172800000i64,std.num.max(1000i64,date.ns/1000000-now))
+}
+
+priv fn relay_backoff(limits: RelayLimits, failures: i64, jitter: i64) -> i64 {
+    let delay=limits.min_delay
+    let step=1i64
+    while step<failures && delay<limits.max_delay { delay=std.num.min(limits.max_delay,2*delay); step+=1 }
+    std.num.max(1i64,std.num.min(limits.max_delay,(delay*(80+jitter%41)+50)/100))
+}
+
+struct RelayReply { status: u16, retry: str = "" }
+
+// One attempt, with a fixed destination and no redirects. A requester
+// cannot change the URL or add its own authentication headers.
+fn relay_send(url: str, token: str, body: str, timeout: u64) -> RelayReply
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let result=try outbound_http(.Post,url,[("authorization","Bearer $token"),("content-type","application/json"),
+        ("user-agent","tot-routine-webhook-relay")],body,timeout,url.starts_with("http://"),65536)
+    match result {
+        .Ok(r) => RelayReply {status:r.status,retry:r.headers.get("retry-after") ?? ""},
+        .Err(_) => RelayReply {status:0}
+    }
+}
+
+// Delivery never holds a SQL lock across the network. A concurrent wake
+// preserves the active sequence number and cannot overwrite its outcome.
+fn relay_finish(db: u64, job: RelayJob, reply: RelayReply, now: i64, limits: RelayLimits, jitter: i64) -> str
+    needs { SQLite } fails { DbError } {
+    transaction(db,true,|mut tx: Tx| -> str {
+        let seq=job.seq
+        if scalar(tx,"DELETE FROM relay_state WHERE key='active' AND value=? RETURNING value",seq,"")?!=seq {
+            fail DbError {code:19}
+        }
+        let status=reply.status
+        if status>=200 && status<300 {
+            relay_delivered(tx,seq,now,limits)?
+            run_sql(tx,"DELETE FROM relay_state WHERE key='failures'",[])?
+            return "delivered"
+        }
+        let reason=""
+        let event=""
+        let gate=""
+        let delay=0i64
+        let retry=relay_retry_ms(reply.retry,now)
+        if (status>=300 && status<400) || status==401 || status==403 || status==404 || status==405 || status==410 {
+            reason="Tot refused the destination or key."
+            event="blocked"
+            run_sql(tx,"INSERT OR REPLACE INTO relay_state VALUES('blocked',?)",["{\"status\":$status,\"at\":$now}"])?
+        } else if status==409 {
+            event="paused"
+            reason="The routine is paused."
+            gate="paused"
+            delay=limits.max_delay
+        } else if (status==429 || status==503) && retry>0 {
+            event="busy"
+            reason="Tot asked the relay to retry later."
+            gate="retry-after"
+            delay=retry
+        } else if status==0 || status==408 || status==425 || status==429 || status==502 || status==503 || status==504 {
+            event=if status==429 { "busy" } else { "unreachable" }
+            reason=if status==0 { "Tot is unreachable." } else { "Retry after HTTP $status." }
+            let n=1+(std.num.parse_i64(first(tx,"SELECT value FROM relay_state WHERE key='failures'",[],"0")?) ?? 0)
+            run_sql(tx,"INSERT OR REPLACE INTO relay_state VALUES('failures',?)",["$n"])?
+            gate="backoff"
+            delay=relay_backoff(limits,n,jitter)
+        } else {
+            let n=job.attempts+1
+            let rejected=status>=400 && status<500
+            reason=if rejected { "Tot rejected this payload." } else { "Tot could not handle this delivery." }
+            run_sql(tx,"DELETE FROM relay_state WHERE key='failures'",[])?
+            if rejected || n>=limits.attempts {
+                event=if rejected { "rejected" } else { "dead" }
+                run_sql(tx,"UPDATE relay_queue SET state='dead',attempts=?,settled_at=? WHERE seq=?",["$n","$now",seq.clone()])?
+            } else {
+                event="retry"
+                let at=now+relay_backoff(limits,n,jitter)
+                run_sql(tx,"UPDATE relay_queue SET attempts=?,next_attempt_at=? WHERE seq=?",["$n","$at",seq.clone()])?
+            }
+        }
+        if gate!="" {
+            run_sql(tx,"INSERT OR REPLACE INTO relay_state VALUES('gate',?)",["{\"kind\":\"$gate\",\"until\":${now+delay}}"])?
+        }
+        run_sql(tx,"UPDATE relay_queue SET last_status=nullif(?, '0'),last_error=? WHERE seq=?",["$status",reason,seq.clone()])?
+        event
+    })?
+}
+
+fn relay_pump(db: u64, config: RelayConfig, wake: std.sync.Channel<u8>, handle: http.ServerHandle)
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { DbError, std.sys.IoError } {
+    while !handle.is_stopping() && !handle.is_done() {
+        let now=std.sys.Clock.wall().ns/1000000
+        match relay_next(db,now)? {
+            .Park => { let _=try wake.recv() },
+            .Wait {until} => {
+                let ms=std.num.min(3600000i64,std.num.max(1i64,until-now))
+                let _=wake.recv_timeout((std.text.parse_u64("$ms") ?? 1u64)*1000000)
+            },
+            .Send {job} => {
+                let reply=relay_send(config.upstream,config.token,job.body,std.text.parse_u64("${config.timeout}") ?? 10000u64)
+                let at=std.sys.Clock.wall().ns/1000000
+                let jitter=(at%41)
+                let event=relay_finish(db,job,reply,at,config.limits,jitter)?
+                std.sys.Stdio.write_out("{\"event\":\"$event\",\"seq\":${job.seq},\"status\":${reply.status}}\n")?
+            }
+        }
+    }
+}

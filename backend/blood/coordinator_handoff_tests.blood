@@ -1,0 +1,39 @@
+namespace tot
+
+// ProviderHandoff requires a live ProviderCoordinator and authenticated WorkerStream.
+// Its targetSetupAck and sourceAcks cannot establish a Tot Chat origin or prove that
+// the external source and its accepted children are still quiescent.
+test "legacy provider handoff receipts cannot transfer an external run into Tot Chat" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let host = Tx { db }
+        let record = r#"{"epoch":"e","phase":"awaiting-ack","direction":"tot-provider",
+            "from":[{"environmentId":"external","threadId":"t","coordinatorId":"c","projectId":"p"}],
+            "sourceAcks":[{"environmentId":"external","threadId":"t","coordinatorId":"c","runId":"r"}],
+            "to":{"backend":"tot-provider","sessionId":"s","coordinatorId":"tot-provider:s"},
+            "targetSetupAck":{"sessionId":"s","nativeThreadId":"native","instructionHash":"hash"}}"#
+        save_setting(host,"provider-handoff",record)?
+        save_setting(host,"provider-current-session",std.json.encode("s"))?
+        save_setting(host,"provider-session:s",r#"{"backend":"tot-provider","id":"s","epoch":"e","state":"idle","nativeThreadId":"native","instructionHash":"hash"}"#)?
+        save_setting(host,"coordinator-backend",std.json.encode("legacy-t3"))?
+        run_sql(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,message_id,created_at,updated_at)
+            VALUES('w','p','c','request','','running','t','r','m','now','now')"#,[])?
+        save_setting(host,"work-environment:w",std.json.encode("external"))?
+        let raw = r#"{"epoch":"e"}"#
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(raw))?
+        assert handoff_prepare(host,host)?.status == 409
+        assert handoff_activate(host,host,doc.root(),raw)?.status == 409
+        assert handoff_pause(host,host,doc.root(),raw)?.status == 409
+        assert handoff_resume(host,host,doc.root(),raw)?.status == 409
+        assert chat_owner(host,host)? == ""
+        assert setting(host,"provider-handoff","")? == record
+        assert stored_json(host,"coordinator-backend")?.as_str() == .Some("legacy-t3")
+        assert stored_json(host,"work-environment:w")?.as_str() == .Some("external")
+        assert first(host,"SELECT 1 FROM work WHERE id='w' AND coordinator_id='c' AND thread_id='t' AND run_id='r' AND message_id='m' AND status='running'",[],"")? == "1"
+        assert first(host,"SELECT count(*) FROM orchestration_v2_effect_outbox",[],"")? == "0"
+    }
+}

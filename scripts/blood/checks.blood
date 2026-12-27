@@ -1,0 +1,95 @@
+namespace tools
+
+// File targets fail on rename and select tests that actually reach each module.
+// Keep named subsets available locally. CI can build both groups in one pass.
+fn host_targets(group: str) -> Vec<str> fails { Failure } {
+    let tests: Vec<str> = []
+    let all = group=="host" || group=="local"
+    if group=="workspace" || group=="milestone" || all {
+        for name in ["main_projects","project_management","project_handoff","project_access","agent_stream"] {
+            tests.push("${name}_tests.blood")
+        }
+    }
+    if group=="milestone" || all {
+        for name in ["first_turn","worker","live_snapshot","coordinator_handoff","context_handoff",
+            "execution_migrations","host_release","native_update","parallel_updates","worker_selection","native_cards","pending_owner","result_cards"] {
+            tests.push("${name}_tests.blood")
+        }
+    }
+    if group=="transport" || group=="harness" || all {
+        for name in ["tailscale","browser_session","host_links","host_connections","live_subscription","environment_auth"] {
+            tests.push("${name}_tests.blood")
+        }
+    }
+    if group=="harness" || all {
+        for name in ["eval","relay","worker_handoff","private_requests","worker_permissions","worker_access","worker_checkout",
+            "background_work","background_jobs","background_runtime","task_activity","conversation_socket",
+            "conversation_loopback","codex_usage","project_review","project_review_gate",
+            "project_review_accept","review_integration","preview_pages_integration","github_integration",
+            "provider_host","provider_handoff","skills_integration","skills_tool","chat_access",
+            "ordered_work","agent_stream","runtime_mode","context_usage","state_cache","main_tool_request"] {
+            let file = "${name}_tests.blood"
+            if !tests.contains(file) { tests.push(file.clone()) }
+        }
+    }
+    require(tests.len()>0,"Choose workspace, milestone, harness, transport, host or local.")?
+    tests
+}
+
+fn prepare_tests() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    dependencies()?
+    run("blood",["build","--dev","-o","./tot"],"backend/blood")?
+    run("blood",["build","--dev","relay.main","-o",".blood/tot-relay"],"backend/blood")?
+    fixtures()?
+}
+
+fn run_host_tests(args: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    prepare_tests()?
+    let root = std.sys.Fs.resolve(".")?
+    // Some tests start external fixture peers. A compiler verdict from an
+    // earlier executable cannot establish that the current pair works.
+    let command: Vec<str> = ["-u","TOT_EVAL_CASE","-u","TOT_EVAL_CLI","TOT_TEST_HOST=$root/backend/blood/tot","BLOOD_NO_VERDICT_CACHE=1","blood","test"]
+    for arg in args { command.push(arg.clone()) }
+    run("env",command.view_of(),"backend/blood")?
+}
+
+fn suite(group: str) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    let targets = host_targets(group)?
+    targets.push("--timeout")
+    targets.push("120")
+    run_host_tests(targets.view_of())?
+    if group=="local" {
+        run("bun",["run","test:client"],".")?
+    }
+}
+
+test "named host checks target the current Blood host" {
+    let host = host_targets("host")?
+    for group in ["workspace","milestone","transport","harness","local"] {
+        let files = host_targets(group)?
+        assert files.len()>0
+        for file in files { assert file.ends_with("_tests.blood") && host.contains(file) }
+    }
+    assert (try host_targets("missing")).is_err()
+}
+
+// Keep the full local check sequential so compilers and hosted tests do not
+// compete for the same memory and build directories.
+fn verify_project() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    run("bun",["run","typecheck"],".")?
+    run("bun",["--bun","node_modules/vite-plus/bin/vp","lint","--deny-warnings","--threads","3"],".")?
+    run("cargo",["clippy","--locked","--manifest-path","apps/rune/Cargo.toml","--jobs","3","--lib","--no-deps","--","-D","warnings"],".")?
+    run("blood",["test"],"scripts/blood")?
+    run_host_tests(["--timeout","120"])?
+    run("bun",["run","test:client"],".")?
+    run("cargo",["test","--locked","--manifest-path","apps/rune/Cargo.toml","--jobs","3","--","--test-threads=3"],".")?
+}
+
+fn check_host_sources() needs { std.sys.Host } fails { std.sys.IoError,Failure } {
+    // Check tracked inputs, so an ignored compiler cache cannot trip the gate.
+    let rejected=invoke("git",["ls-files","--","backend/apps","backend/packages","backend/scripts",
+        "backend/package.json","backend/pnpm-lock.yaml","src/server*","src/chat","src/engine.ts",
+        "src/coordinator*","scripts/host-install.ts","scripts/node-runtime.ts","scripts/tot-chat-*.ts",
+        "backend/*.ts","backend/*.js","backend/*.mjs","backend/*.cjs","evals/*.ts","evals/*.js","evals/*.mjs"],".",true)?
+    require(rejected=="","Unexpected server or evaluation source outside Blood:\n$rejected")?
+}

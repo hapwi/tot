@@ -1,0 +1,67 @@
+namespace tot
+
+fn gh_act(h: HandoffHost, raw: str, status: u64) -> (std.json.Value,Vec<std.json.Value>) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let before = gh_calls(h)?.len()
+    let body = with_member(wh_json(raw)?,"projectId",json_text(h.project))
+    if body.get_view("number").is_none() { body = with_member(body,"number",wh_json("7")?) }
+    let answer = wh_call(h,"workbench/github/pull-request/action",std.json.encode(body),status)?
+    let calls = gh_calls(h)?
+    let sent: Vec<std.json.Value> = []
+    for i in before..calls.len() {
+        let args = strings_of(calls[i].get("args")?)
+        if args[0] != "pr" || args[1] != "view" { sent.push(calls[i].clone()) }
+    }
+    (answer,move sent)
+}
+
+fn gh_actions(h: HandoffHost, answers: std.json.Value) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let (_,comment) = gh_act(h,r#"{"action":"comment","body":"Look: `$(x)`\n"}"#,200)?
+    assert comment[0].get("args")? == text_array(["pr","comment","7","--repo","acme/demo","--body-file","-"])?
+    assert comment[0].get("stdin")? == json_text(r#"Look: `$(x)`
+"#)
+    let (_,approve) = gh_act(h,r#"{"action":"approve"}"#,200)?
+    let args = strings_of(approve[0].get("args")?)
+    assert args.len() == 8 && args[5] == "--approve" && args[6] == "--body-file" && args[7] == "-" && approve[0].get("stdin")? == json_text("")
+    let (_,changes) = gh_act(h,r#"{"action":"request-changes","body":"No"}"#,200)?
+    let flags = strings_of(changes[0].get("args")?)
+    assert flags[1] == "review" && flags.contains("--request-changes")
+    let merge = "{\"action\":\"merge\",\"method\":\"squash\",\"headSha\":\"$GH_HEAD\"}"
+    let (merged,actions) = gh_act(h,merge,200)?
+    assert actions[0].get("args")? == text_array(["pr","merge","7","--repo","acme/demo","--squash","--match-head-commit",GH_HEAD])?
+    assert merged.get("number")? == wh_json("7")?
+    for (action,verb) in [("ready","ready"),("draft","ready"),("close","close"),("reopen","reopen")] {
+        let (_,sent) = gh_act(h,"{\"action\":\"$action\"}",200)?
+        assert strings_of(sent[0].get("args")?)[1] == verb
+    }
+    let log = gh_calls(h)?
+    let last = strings_of(log[log.len()-4].get("args")?)
+    assert last[last.len()-1] == "acme/demo"
+    let long = "x"
+    for _ in 0..65536 { long.push("x") }
+    for (reason,body) in [("Write a comment",r#"{"action":"comment","body":" "}"#),("doesn’t allow",merge.replace("squash","merge")),
+        ("Reload",merge.replace(GH_HEAD,"main")),("merge method",merge.replace("squash","--admin")),
+        ("action",r#"{"action":"delete"}"#),("action","{}"),("too long","{\"action\":\"comment\",\"body\":\"$long\"}"),
+        ("number",r#"{"action":"close","number":"--web"}"#)] {
+        let (answer,sent) = gh_act(h,body,400)?
+        assert attr(answer,"error").contains(reason) && sent.len() == 0
+    }
+    assert attr(gh_get(h,"pull-request?number=0",400)?,"error").contains("number")
+    let _ = wh_call(h,"workbench/github/pull-requests?projectId=absent","",403)?
+    for (key,value,status,reason) in [
+        ("pr diff","HTTP 406: Sorry, the diff exceeded the maximum number of files",413u64,"too large"),
+        ("pr merge","GraphQL: Head branch was modified",502u64,"modified"),
+        ("api graphql","none of the git remotes configured for this repository point to a known GitHub host",404u64,"no GitHub remote"),
+        ("api graphql","To get started with GitHub CLI, please run:  gh auth login",503u64,"Sign in"),
+        ("api graphql","<html>",502u64,"unreadable")] {
+        let field = if value == "<html>" { "text" } else { "error" }
+        let response = with_member(wh_json("{}")?,field,json_text(value))
+        std.sys.write_text("${h.root}/bin/answers.json",std.json.encode(with_member(answers,key,response)))?
+        if key == "pr merge" {
+            let (answer,_) = gh_act(h,merge,status)?
+            assert attr(answer,"error").contains(reason)
+        } else {
+            let request = if key == "pr diff" { "pull-request/diff?number=7" } else { "pull-requests" }
+            assert attr(gh_get(h,request,status)?,"error").contains(reason)
+        }
+    }
+}

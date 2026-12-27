@@ -1,0 +1,2117 @@
+namespace tot
+
+// Native Blood implementation of Provider Plugins API.
+// Implements the exact Rune client and TS contracts from:
+//   src/provider-plugins.ts, src/provider-plugin-metadata.ts, src/codex-app-server.ts,
+//   src/plugin-setup.ts, src/shared/provider-plugins.ts, src/server.ts.
+//
+// Route IDs reserved: 182..=185
+//   182: GET  /api/provider-plugins
+//   183: GET  /api/provider-plugins/detail
+//   184: POST /api/provider-plugins/action
+//   185: POST /api/provider-plugins/refresh-session
+
+const PLUGIN_NOTICE: str = "Changes apply to this host's provider profile and can affect other apps using it. Complete configuration, sign-in and tool approvals in the provider. Use Refresh conversation tools to request a supported native refresh in the existing conversation. Tot does not restart sessions. MCP registration and a queued refresh do not confirm authenticated access."
+const PLUGIN_SESSION_NOTICE: str = "After setup, refresh conversation tools and send a read-only access check here. Codex applies the refresh on this conversation's next turn, without a new chat. Supported Claude runtimes reload plugins in the existing conversation. Other providers may require their native refresh flow. A queued refresh or metadata listing does not confirm authentication or successful access."
+const PLUGIN_LISTING_FRESH_MS: i64 = 60000
+const PLUGIN_CACHE_KEY: str = "provider-plugins-cache-v1"
+const PLUGIN_CLI_TIMEOUT_NS: u64 = 90000000000
+const PLUGIN_CLI_MAX_BYTES: u64 = 16777216
+const PLUGIN_CONFIG_MAX_BYTES: u64 = 2097152
+const PLUGIN_ICON_BUDGET: u64 = 2097152
+
+priv struct PluginHttpError {
+    status: u16,
+    message: str
+}
+
+priv struct PluginProfile {
+    instance_id: str,
+    driver: str,
+    version: str,
+    installed: bool,
+    enabled: bool,
+    incompatible: bool,
+    binary: str,
+    home: str,
+    cwd: str,
+    env: Vec<(str, str)>,
+    profile_key: str,
+    profile_path: str,
+    launch_blocked: bool,
+    base_home: str,
+    skills_json: str
+}
+
+priv struct PluginConfigState {
+    existed: bool,
+    bytes: str,
+    json: str,
+    mode: u32
+}
+
+// ---------------------------------------------------------------------------
+// Identifier, URL, and text sanitizers
+// ---------------------------------------------------------------------------
+
+priv fn plugin_clean_text(raw: str, limit: u64) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for b in bytes {
+        if b < 32 || b == 127 { out.push_byte(32u8) } else { out.push_byte(b) }
+    }
+    let trimmed = std.text.trim(out.to_str() ?? "")
+    if trimmed.len() <= limit { return trimmed }
+    let cut = trimmed.floor_char_boundary(limit)
+    trimmed[0..cut].clone()
+}
+
+priv fn plugin_valid_name(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() == 0 || bytes.len() > 100 { return false }
+    let b0 = bytes[0]
+    let first_ok = (b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || (b0 >= 48 && b0 <= 57)
+    if !first_ok { return false }
+    for i in 1u64..bytes.len() {
+        let b = bytes[i]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn plugin_valid_selector(s: str) -> bool {
+    let .Ok(parts) = try std.text.split_once(s, "@") else { return false }
+    if parts.after.contains("@") { return false }
+    plugin_valid_name(parts.before) && plugin_valid_name(parts.after)
+}
+
+priv fn plugin_valid_npm_part(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() == 0 || bytes.len() > 100 { return false }
+    let b0 = bytes[0]
+    if !((b0 >= 97 && b0 <= 122) || (b0 >= 48 && b0 <= 57)) { return false }
+    for i in 1u64..bytes.len() {
+        let b = bytes[i]
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95 || b == 45) { return false }
+    }
+    true
+}
+
+priv fn plugin_valid_semver(s: str) -> bool {
+    let base = s.clone()
+    let pre = ""
+    if (try std.text.split_once(s, "-")) is .Ok(p) {
+        base = p.before
+        pre = p.after
+        if pre == "" { return false }
+        for b in std.bytes.of_str(pre) {
+            if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45) {
+                return false
+            }
+        }
+    }
+    let segs = std.text.split(base, ".")
+    if segs.len() != 3 { return false }
+    for seg in segs {
+        if seg == "" { return false }
+        for b in std.bytes.of_str(seg) {
+            if b < 48 || b > 57 { return false }
+        }
+    }
+    true
+}
+
+priv fn plugin_valid_npm(raw: str) -> bool {
+    if raw == "" || raw.len() > 210 { return false }
+    let rest = raw.clone()
+    if rest.starts_with("@") {
+        let .Ok(scoped) = try std.text.split_once(rest[1..rest.len()].clone(), "/") else { return false }
+        if !plugin_valid_npm_part(scoped.before) { return false }
+        rest = scoped.after
+    }
+    if (try std.text.split_once(rest, "@")) is .Ok(ver) {
+        return plugin_valid_npm_part(ver.before) && plugin_valid_semver(ver.after)
+    }
+    plugin_valid_npm_part(rest)
+}
+
+priv fn plugin_valid_cache_segment(s: str) -> bool {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() == 0 || bytes.len() > 200 { return false }
+    for b in bytes {
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 45
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn plugin_is_digits_and_dots(s: str) -> bool {
+    if s == "" { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= 48 && b <= 57) || b == 46) { return false }
+    }
+    true
+}
+
+fn plugin_native_icon_url(raw: str) -> str {
+    let text = std.text.trim(raw)
+    if text == "" || text.len() > 2048 || text.contains("?") || text.contains("#") { return "" }
+    let .Ok(parsed) = app_parse_https_url(text) else { return "" }
+    if parsed.query != "" { return "" }
+    let h = parsed.host
+    if h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") ||
+       h.starts_with("[") || plugin_is_digits_and_dots(h) || (try std.sys.IpAddr.parse(h)).is_ok() {
+        return ""
+    }
+    parsed.href
+}
+
+fn plugin_codex_setup_url(raw: str) -> str {
+    let text = std.text.trim(raw)
+    if text == "" || text.len() > 2048 || text.contains("?") || text.contains("#") || text.contains("@") {
+        return ""
+    }
+    let .Ok(after) = try std.text.strip_prefix(text, "https://chatgpt.com") else { return "" }
+    if !after.starts_with("/apps/") { return "" }
+    for b in std.bytes.of_str(after) {
+        if b <= 32 || b >= 127 { return "" }
+    }
+    text
+}
+
+priv fn plugin_valid_mcp_url(raw: str) -> Result<str, PluginHttpError> {
+    let text = std.text.trim(raw)
+    if text == "" || text.len() > 2000 || text.contains("?") || text.contains("#") || text.contains("@") {
+        return .Err(PluginHttpError {
+            status: 400u16,
+            message: "Use an HTTPS MCP endpoint without credentials, query parameters or fragments. Set up credentials manually in the provider."
+        })
+    }
+    for b in std.bytes.of_str(text) {
+        if b <= 32 || b >= 127 {
+            return .Err(PluginHttpError { status: 400u16, message: "Enter the service's official HTTPS MCP endpoint." })
+        }
+    }
+    let .Ok(after) = try std.text.strip_prefix(text, "https://") else {
+        return .Err(PluginHttpError {
+            status: 400u16,
+            message: "Use an HTTPS MCP endpoint without credentials, query parameters or fragments. Set up credentials manually in the provider."
+        })
+    }
+    if after == "" || after.starts_with("/") {
+        return .Err(PluginHttpError { status: 400u16, message: "Enter the service's official HTTPS MCP endpoint." })
+    }
+    .Ok(text)
+}
+
+priv fn plugin_docs_url(driver: str) -> str {
+    match driver {
+        "codex" => "https://learn.chatgpt.com/docs/cli/reference",
+        "claudeAgent" => "https://code.claude.com/docs/en/plugins/cli-reference",
+        "cursor" => "https://cursor.com/docs/cli/mcp",
+        "grok" => "https://docs.x.ai/build/features/skills-plugins-marketplaces",
+        "opencode" => "https://opencode.ai/docs/plugins/",
+        "antigravity" => "https://www.antigravity.google/docs/plugins?tab=cli",
+        "pi" => "https://pi.dev/docs/latest/packages",
+        "muse" => "https://meta-models.github.io/muse-code-sdk/next/guides/plugins/reference/cli/",
+        _ => "https://agentclientprotocol.com/protocol/session-setup"
+    }
+}
+
+priv fn plugin_default_binary(driver: str) -> str {
+    match driver {
+        "codex" => "codex",
+        "claudeAgent" => "claude",
+        "grok" => "grok",
+        "pi" => "pi",
+        "muse" => "muse",
+        "antigravity" => "agy",
+        "cursor" => "cursor-agent",
+        "opencode" => "opencode",
+        _ => driver.clone()
+    }
+}
+
+priv fn plugin_driver_actions(driver: str) -> Vec<str> {
+    match driver {
+        "codex" | "pi" | "opencode" => ["install", "remove"],
+        "claudeAgent" | "muse" => ["install", "remove", "enable", "disable", "update"],
+        "grok" => ["remove", "enable", "disable", "update"],
+        "antigravity" => ["install", "enable", "disable", "remove"],
+        _ => Vec.new()
+    }
+}
+
+priv fn plugin_driver_mcp_manage(driver: str) -> bool {
+    driver == "codex" || driver == "pi" || driver == "cursor" || driver == "opencode"
+}
+
+priv fn plugin_driver_discovery(driver: str) -> bool {
+    driver == "codex" || driver == "claudeAgent" || driver == "grok" || driver == "muse"
+}
+
+priv fn plugin_native_id(driver: str, id: str) -> str {
+    if driver == "muse" || driver == "antigravity" {
+        if (try std.text.split_once(id, "@")) is .Ok(p) { return p.before }
+    }
+    id.clone()
+}
+
+priv fn plugin_scope_normalize(raw: str) -> str {
+    if raw == "user" || raw == "project" || raw == "local" || raw == "managed" || raw == "session" {
+        raw.clone()
+    } else {
+        "unknown"
+    }
+}
+
+priv fn plugin_env_get(env: [(str, str)], key: str) -> str {
+    for pair in env {
+        if pair.0 == key { return pair.1.clone() }
+    }
+    ""
+}
+
+priv fn plugin_env_set(mut env: Vec<(str, str)>, key: str, val: str) {
+    let match_idx: Option<u64> = .None
+    for i in 0u64..env.len() {
+        if env[i].0 == key { match_idx = .Some(i); break }
+    }
+    if match_idx is .Some(idx) {
+        let pair = (key.clone(), val.clone())
+        let _ = try env.replace(idx, move pair)
+    } else {
+        env.push((key.clone(), val.clone()))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Profile resolution (mirrors ProviderPlugins.resolveProfile)
+// ---------------------------------------------------------------------------
+
+priv fn plugin_resolve_profile(host: Tx, instance_id: str, fallbacks: ProviderFallbacks, base_home: str) -> Result<PluginProfile, PluginHttpError>
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    if instance_id == "" {
+        return .Err(PluginHttpError { status: 404u16, message: "This provider instance is not configured on the Tot host." })
+    }
+    let registry = read_provider_registry(host)?
+    let inst = first(host, "SELECT value FROM json_each(?1,'$.providerInstances') WHERE key=?2",
+        [registry, instance_id.clone()], "")?
+    if inst == "" {
+        return .Err(PluginHttpError { status: 404u16, message: "This provider instance is not configured on the Tot host." })
+    }
+    let driver = scalar(host, "SELECT coalesce(?->>'$.driver','')", inst, "")?
+    let enabled = scalar(host, r#"SELECT CASE WHEN json_type(?1,'$.enabled')='false' OR json_type(?1,'$.config.enabled')='false' THEN '0' ELSE '1' END"#, inst, "1")? == "1"
+    let snapshots = setting(host, "provider-snapshots", "{}")?
+    let snap = first(host, "SELECT CASE WHEN json_type(?1,'$.\"' || ?2 || '\"')='object' THEN json_extract(?1,'$.\"' || ?2 || '\"') ELSE 'null' END",
+        [snapshots, instance_id.clone()], "null")?
+    let version = if snap != "null" { scalar(host, "SELECT coalesce(?->>'$.version','')", snap, "")? } else { "" }
+    let installed_snap = snap != "null" && scalar(host, "SELECT CASE WHEN coalesce(?->>'$.installed',0)=1 THEN '1' ELSE '0' END", snap, "0")? == "1"
+    let compat_status = if snap != "null" { scalar(host, "SELECT coalesce(?->>'$.compatibilityAdvisory.status','')", snap, "")? } else { "" }
+    let incompatible = compat_status == "broken" || compat_status == "unsupported"
+    let skills_json = if snap != "null" {
+        scalar(host, "SELECT CASE WHEN json_type(?1,'$.skills')='array' THEN ?1->'$.skills' ELSE '[]' END", snap, "[]")?
+    } else { "[]" }
+
+    let ambient_home = std.sys.Env.var("HOME") ?? ""
+    let isolated_home = base_home != "" && base_home != ambient_home
+    let env: Vec<(str, str)> = Vec.new()
+    for pair in std.sys.Env.vars() {
+        let k = pair.0
+        if isolated_home && (k == "HOME" || k == "XDG_CONFIG_HOME" || k == "XDG_DATA_HOME" ||
+            k == "OPENCODE_CONFIG" || k == "OPENCODE_CONFIG_DIR" ||
+            k == "CLAUDE_CONFIG_DIR" || k == "CODEX_HOME" || k == "PI_CODING_AGENT_DIR") {
+            continue
+        }
+        env.push((k.clone(), pair.1.clone()))
+    }
+    if base_home != "" {
+        plugin_env_set(mut env, "HOME", base_home.clone())
+    }
+    let env_arr = scalar(host, "SELECT CASE WHEN json_type(?1,'$.environment')='array' THEN ?1->'$.environment' ELSE '[]' END", inst, "[]")?
+    let env_rows = statement(host, r#"SELECT coalesce(value->>'$.name',''),
+        CASE WHEN json_type(value,'$.valueRedacted')='true' OR json_type(value,'$.value')!='text' THEN '1' ELSE '0' END,
+        coalesce(value->>'$.value','')
+        FROM json_each(?) WHERE type='object'"#, [env_arr])?
+    defer { let _ = SQLite.finish(env_rows) }
+    while next_row(env_rows)? {
+        let name = column(env_rows, 0)?
+        let redacted = column(env_rows, 1)? == "1"
+        let val = column(env_rows, 2)?
+        if redacted {
+            return .Err(PluginHttpError {
+                status: 409u16,
+                message: "This provider has private environment overrides. Its native management must run in the provider backend, which does not yet expose that API. Use the native CLI with the same profile."
+            })
+        }
+        if name != "" {
+            let final_val = if name == "CODEX_HOME" || name == "CLAUDE_CONFIG_DIR" {
+                expand_home_path(val, base_home)
+            } else { val }
+            plugin_env_set(mut env, name, final_val)
+        }
+    }
+    let env_home_override = plugin_env_get(env.view_of(), "HOME")
+    if env_home_override != "" && !env_home_override.starts_with("/") {
+        return .Err(PluginHttpError { status: 409u16, message: "The native HOME override must be absolute. Manage this profile natively." })
+    }
+    let cli_home = if env_home_override != "" { env_home_override } else { base_home.clone() }
+    let explicit_home = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.homePath')='text' THEN ?1->>'$.config.homePath' END,'')", inst, "")?
+    let shadow_home = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.shadowHomePath')='text' THEN ?1->>'$.config.shadowHomePath' END,'')", inst, "")?
+    let binary_cfg = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.binaryPath')='text' THEN ?1->>'$.config.binaryPath' END,'')", inst, "")?
+    let launch_args = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.launchArgs')='text' THEN ?1->>'$.config.launchArgs' END,'')", inst, "")?
+    let server_url = scalar(host, "SELECT coalesce(CASE WHEN json_type(?1,'$.config.serverUrl')='text' THEN ?1->>'$.config.serverUrl' END,'')", inst, "")?
+
+    let driver_env_home = match driver {
+        "codex" => plugin_env_get(env.view_of(), "CODEX_HOME"),
+        "claudeAgent" => plugin_env_get(env.view_of(), "CLAUDE_CONFIG_DIR"),
+        "pi" => plugin_env_get(env.view_of(), "PI_CODING_AGENT_DIR"),
+        "opencode" => plugin_env_get(env.view_of(), "OPENCODE_CONFIG_DIR"),
+        _ => ""
+    }
+    let exp_explicit = expand_home_path(explicit_home, base_home)
+    let exp_shadow = expand_home_path(shadow_home, base_home)
+    let exp_bin_cfg = expand_home_path(binary_cfg, base_home)
+    if (explicit_home != "" && !exp_explicit.starts_with("/")) ||
+       (shadow_home != "" && !exp_shadow.starts_with("/")) ||
+       (driver_env_home != "" && !driver_env_home.starts_with("/")) ||
+       (binary_cfg.contains("/") && !exp_bin_cfg.starts_with("/")) {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "Relative provider paths depend on the backend working directory. Use native management or an absolute configured path."
+        })
+    }
+
+    let xdg_config = plugin_env_get(env.view_of(), "XDG_CONFIG_HOME")
+    let xdg_data = plugin_env_get(env.view_of(), "XDG_DATA_HOME")
+    let profile_home = if explicit_home != "" { std.path.normalize(exp_explicit) } else { base_home.clone() }
+    match driver {
+        "codex" => {
+            if explicit_home == "" {
+                profile_home = std.path.normalize(if driver_env_home != "" { driver_env_home } else { "$cli_home/.codex" })
+            }
+            plugin_env_set(mut env, "CODEX_HOME", profile_home.clone())
+        },
+        "claudeAgent" => {
+            if explicit_home == "" {
+                profile_home = std.path.normalize(if driver_env_home != "" { driver_env_home } else { "$cli_home/.claude" })
+            }
+            plugin_env_set(mut env, "CLAUDE_CONFIG_DIR", profile_home.clone())
+        },
+        "pi" => {
+            profile_home = std.path.normalize(if driver_env_home != "" { driver_env_home } else { "$cli_home/.pi/agent" })
+        },
+        "opencode" => {
+            let cfg_base = if xdg_config != "" { xdg_config } else { "$cli_home/.config" }
+            profile_home = std.path.normalize(if driver_env_home != "" { driver_env_home } else { "$cfg_base/opencode" })
+        },
+        "cursor" => {
+            profile_home = std.path.normalize("$cli_home/.cursor")
+        },
+        "muse" => {
+            let data_base = if xdg_data != "" { xdg_data } else { "$cli_home/.local/share" }
+            profile_home = std.path.normalize("$data_base/muse")
+        },
+        "antigravity" => {
+            profile_home = std.path.normalize("$cli_home/.gemini/antigravity-cli")
+        },
+        "grok" => {
+            profile_home = std.path.normalize("$cli_home/.grok")
+        },
+        _ => {}
+    }
+    plugin_env_set(mut env, "DISABLE_AUTOUPDATER", "1")
+    plugin_env_set(mut env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+    plugin_env_set(mut env, "MUSE_NO_AUTO_UPDATE", "1")
+    plugin_env_set(mut env, "PI_OFFLINE", "1")
+
+    let fallback_exec = match driver {
+        "codex" => fallbacks.codex.clone(),
+        "claudeAgent" => fallbacks.claude.clone(),
+        "opencode" => fallbacks.opencode.clone(),
+        "grok" => fallbacks.grok.clone(),
+        "pi" => fallbacks.pi.clone(),
+        "antigravity" => fallbacks.antigravity.clone(),
+        _ => ""
+    }
+    let path_env = plugin_env_get(env.view_of(), "PATH")
+    let resolved_bin = if binary_cfg != "" {
+        resolve_codex_binary_with_path(binary_cfg, fallback_exec, base_home, path_env)
+    } else if fallback_exec != "" {
+        resolve_codex_binary_with_path("", fallback_exec, base_home, path_env)
+    } else {
+        resolve_codex_binary_with_path(plugin_default_binary(driver), "", base_home, path_env)
+    }
+    let binary = if resolved_bin != "" { resolved_bin } else if exp_bin_cfg != "" { exp_bin_cfg } else { plugin_default_binary(driver) }
+    let installed = installed_snap || resolved_bin != ""
+    let oc_cfg_env = plugin_env_get(env.view_of(), "OPENCODE_CONFIG")
+    let oc_content = plugin_env_get(env.view_of(), "OPENCODE_CONFIG_CONTENT")
+    let launch_blocked = std.text.trim(launch_args) != "" || std.text.trim(shadow_home) != "" || server_url != "" ||
+        (driver == "opencode" && (oc_content != "" || (oc_cfg_env != "" && !oc_cfg_env.starts_with("/"))))
+    let profile_path = if driver == "opencode" && oc_cfg_env != "" { oc_cfg_env } else { profile_home.clone() }
+
+    // Stable profile key hash over canonical profile fields and sorted env.
+    let sorted_env: Vec<str> = Vec.new()
+    for pair in env { sorted_env.push("${pair.0}=${pair.1}") }
+    sorted_env.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a, b) })
+    let key_input = first(host, "SELECT json_array(?1,?2,?3,?4,?5,json(?6))",
+        [instance_id.clone(), driver.clone(), version.clone(), binary.clone(), profile_home.clone(), std.json.encode(sorted_env)], "[]")?
+    let profile_key = digest(key_input)
+
+    .Ok(PluginProfile {
+        instance_id: instance_id.clone(), driver, version, installed, enabled, incompatible,
+        binary, home: profile_home, cwd: base_home.clone(), env, profile_key, profile_path,
+        launch_blocked, base_home: base_home.clone(), skills_json
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Native CLI execution (withholding raw output on errors) & atomic config I/O
+// ---------------------------------------------------------------------------
+
+priv fn plugin_run_native(p: PluginProfile, args: [str]) -> Result<str, PluginHttpError>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let res = run_tool(p.binary, args, p.cwd, .None, p.env.view_of(), PLUGIN_CLI_TIMEOUT_NS, PLUGIN_CLI_MAX_BYTES)
+    if res.found && !res.timed_out && res.code == 0 {
+        return .Ok(res.out)
+    }
+    let reason = if res.timed_out {
+        "timeout"
+    } else if !res.found {
+        "ENOENT"
+    } else if res.code > 0 {
+        "exit ${res.code}"
+    } else {
+        "launch failure"
+    }
+    .Err(PluginHttpError {
+        status: 502u16,
+        message: "Native provider $reason. Its change may be incomplete. Refresh the list before retrying. Use the provider CLI on the host for diagnostics or interactive approval. Native output is withheld because it may contain credentials."
+    })
+}
+
+priv fn plugin_help_check(p: PluginProfile, cmd_args: [str], required_flags: [str]) -> Result<(), PluginHttpError>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let args: Vec<str> = Vec.new()
+    for a in cmd_args { args.push(a.clone()) }
+    args.push("--help")
+    let output = match plugin_run_native(p, args.view_of()) {
+        .Ok(o) => o,
+        .Err(e) => return .Err(e)
+    }
+    for flag in required_flags {
+        if !output.contains(flag) {
+            return .Err(PluginHttpError {
+                status: 409u16,
+                message: "This provider version does not expose the required native command flags. Use its CLI or choose a compatible version in Providers."
+            })
+        }
+    }
+    .Ok(())
+}
+
+priv fn plugin_parse_cli_json(raw: str) -> Result<std.json.Value, PluginHttpError> {
+    match (try std.json.decode<std.json.Value>(raw)) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err(PluginHttpError {
+            status: 502u16,
+            message: "The native provider returned an unsupported listing. Refresh or manage it with its CLI."
+        })
+    }
+}
+
+priv fn plugin_opencode_config_file(p: PluginProfile) -> Result<str, PluginHttpError>
+    needs { std.sys.Fs } {
+    let explicit = plugin_env_get(p.env.view_of(), "OPENCODE_CONFIG")
+    if explicit != "" { return .Ok(explicit) }
+    let jsonc = "${p.home}/opencode.jsonc"
+    if (try std.sys.Fs.lstat(jsonc)).is_ok() {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "This OpenCode profile has a JSONC config. Manage it natively to preserve its comments and precedence."
+        })
+    }
+    .Ok("${p.home}/opencode.json")
+}
+
+priv fn plugin_read_config(file: str) -> Result<PluginConfigState, PluginHttpError>
+    needs { std.sys.Fs } {
+    let st = match (try std.sys.Fs.lstat(file)) {
+        .Ok(info) => info,
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => {
+            return .Ok(PluginConfigState { existed: false, bytes: "", json: "{}", mode: 384u32 })
+        },
+        .Err(_) => {
+            return .Err(PluginHttpError {
+                status: 409u16,
+                message: "Native config must be a regular JSON file under 2 MB. Manage this profile natively."
+            })
+        }
+    }
+    if st.kind != .File || st.len > PLUGIN_CONFIG_MAX_BYTES {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "Native config must be a regular JSON file under 2 MB. Manage this profile natively."
+        })
+    }
+    let .Ok(raw_bytes) = try std.sys.Fs.read_regular_bounded_nofollow(file, PLUGIN_CONFIG_MAX_BYTES) else {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "Native config must be a regular JSON file under 2 MB. Manage this profile natively."
+        })
+    }
+    let .Ok(text) = try raw_bytes.to_str() else {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "Native config is not a JSON object. Manage it natively."
+        })
+    }
+    let .Ok(val) = try std.json.decode<std.json.Value>(text) else {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "Native config is not a JSON object. Manage it natively."
+        })
+    }
+    if !val.is_object() {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "Native config is not a JSON object. Manage it natively."
+        })
+    }
+    let mode = st.mode.to_u32() & 511u32
+    .Ok(PluginConfigState { existed: true, bytes: text, json: std.json.encode(val), mode })
+}
+
+priv fn plugin_write_config_atomic(file: str, before: PluginConfigState, next_json: str) -> Result<(), PluginHttpError>
+    needs { std.sys.Fs, std.sys.Random } fails { std.os.Errno } {
+    let pretty = std.json.format_pretty(next_json) ?? next_json.clone()
+    let payload = "$pretty\n"
+    if (try std.path.parent(file)) is .Ok(parent) {
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() {
+            return .Err(PluginHttpError { status: 500u16, message: "Could not create provider config directory." })
+        }
+    }
+    let temp = "$file.tot-${std.Uuid.v4()?.text()}"
+    defer { let _ = try std.sys.Fs.remove(temp) }
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .CreateNew, before.mode) else {
+        return .Err(PluginHttpError { status: 500u16, message: "Could not stage provider config update." })
+    }
+    let write_ok = (try std.sys.Fs.write_all(fd, std.bytes.of_str(payload).view_of())).is_ok()
+    let _ = try std.sys.Fs.close(move fd)
+    if !write_ok {
+        return .Err(PluginHttpError { status: 500u16, message: "Could not write provider config update." })
+    }
+    let current = match plugin_read_config(file) {
+        .Ok(c) => c,
+        .Err(e) => return .Err(e)
+    }
+    if current.existed != before.existed || current.bytes != before.bytes {
+        return .Err(PluginHttpError {
+            status: 409u16,
+            message: "The provider config changed during this action. Refresh before trying again."
+        })
+    }
+    if (try std.sys.Fs.rename(temp, file)).is_err() {
+        return .Err(PluginHttpError { status: 500u16, message: "Could not commit provider config update." })
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Presentation & Metadata (mirrors src/provider-plugin-metadata.ts)
+// ---------------------------------------------------------------------------
+
+priv fn plugin_presentation_from_json(host: Tx, row_json: str) -> str needs { SQLite } fails { DbError } {
+    let name_raw = scalar(host, r#"SELECT coalesce(
+        CASE WHEN json_type(?1,'$.interface.displayName')='text' THEN ?1->>'$.interface.displayName' END,
+        CASE WHEN json_type(?1,'$.displayName')='text' THEN ?1->>'$.displayName' END,
+        CASE WHEN json_type(?1,'$.name')='text' THEN ?1->>'$.name' END, ''
+    )"#, row_json, "")?
+    let desc_raw = scalar(host, r#"SELECT coalesce(
+        CASE WHEN json_type(?1,'$.interface.shortDescription')='text' THEN ?1->>'$.interface.shortDescription' END,
+        CASE WHEN json_type(?1,'$.description')='text' THEN ?1->>'$.description' END, ''
+    )"#, row_json, "")?
+    let icon_raw = scalar(host, r#"SELECT coalesce(
+        CASE WHEN json_type(?1,'$.interface.logo')='text' THEN ?1->>'$.interface.logo' END,
+        CASE WHEN json_type(?1,'$.interface.composerIcon')='text' THEN ?1->>'$.interface.composerIcon' END,
+        CASE WHEN json_type(?1,'$.icon')='text' THEN ?1->>'$.icon' END, ''
+    )"#, row_json, "")?
+    let name = plugin_clean_text(name_raw, 160)
+    let desc = plugin_clean_text(desc_raw, 1000)
+    let icon = plugin_native_icon_url(icon_raw)
+    let out = "{}"
+    if name != "" { out = first(host, "SELECT json_set(?1,'$.name',?2)", [out.clone(), name], "{}")? }
+    if desc != "" { out = first(host, "SELECT json_set(?1,'$.description',?2)", [out.clone(), desc], out.clone())? }
+    if icon != "" { out = first(host, "SELECT json_set(?1,'$.icon',?2)", [out.clone(), icon], out.clone())? }
+    out
+}
+
+priv fn plugin_bounded_subfile(root: str, rel_path: str, limit: u64) -> Option<std.bytes.Bytes>
+    needs { std.sys.Fs } {
+    let .Ok(base) = try std.sys.Fs.resolve(root) else { return .None }
+    let candidate = std.path.normalize(std.path.join(base, rel_path))
+    let .Ok(file) = try std.sys.Fs.resolve(candidate) else { return .None }
+    if !file.starts_with("$base/") { return .None }
+    let .Ok(st) = try std.sys.Fs.stat(file) else { return .None }
+    if st.kind != .File || st.len > limit { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(file, limit) else { return .None }
+    .Some(move bytes)
+}
+
+priv fn plugin_image_mime(bytes: [u8]) -> str {
+    if bytes.len >= 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71 &&
+       bytes[4] == 13 && bytes[5] == 10 && bytes[6] == 26 && bytes[7] == 10 {
+        return "image/png"
+    }
+    if bytes.len >= 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 {
+        return "image/jpeg"
+    }
+    if bytes.len >= 12 && bytes[0] == 82 && bytes[1] == 73 && bytes[2] == 70 && bytes[3] == 70 &&
+       bytes[8] == 87 && bytes[9] == 69 && bytes[10] == 66 && bytes[11] == 80 {
+        return "image/webp"
+    }
+    ""
+}
+
+priv fn plugin_package_presentation(host: Tx, root: str) -> str needs { SQLite, std.sys.Fs } fails { DbError } {
+    let data = ""
+    if plugin_bounded_subfile(root, ".codex-plugin/plugin.json", 1048576u64) is .Some(raw) {
+        if (try raw.to_str()) is .Ok(text) && (try std.json.decode<std.json.Value>(text)).is_ok() {
+            data = text
+        }
+    }
+    if data == "" {
+        if plugin_bounded_subfile(root, ".claude-plugin/plugin.json", 1048576u64) is .Some(raw) {
+            if (try raw.to_str()) is .Ok(text) && (try std.json.decode<std.json.Value>(text)).is_ok() {
+                data = text
+            }
+        }
+    }
+    if data == "" || scalar(host, "SELECT coalesce(json_type(?),'')", data, "")? != "object" { return "{}" }
+    let out = plugin_presentation_from_json(host, data)?
+    if scalar(host, "SELECT coalesce(?->>'$.icon','')", out, "")? == "" {
+        let rel_icon = scalar(host, r#"SELECT coalesce(
+            CASE WHEN json_type(?1,'$.interface.logo')='text' THEN ?1->>'$.interface.logo' END,
+            CASE WHEN json_type(?1,'$.interface.composerIcon')='text' THEN ?1->>'$.interface.composerIcon' END, ''
+        )"#, data, "")?
+        if rel_icon.starts_with("./") {
+            if plugin_bounded_subfile(root, rel_icon, 131072u64) is .Some(img) {
+                let mime = plugin_image_mime(img.view_of())
+                if mime != "" {
+                    let b64 = std.enc.base64_str(img.view_of(), .Standard)
+                    out = first(host, "SELECT json_set(?1,'$.icon',?2)", [out.clone(), "data:$mime;base64,$b64"], out.clone())?
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn plugin_cached_presentation(host: Tx, home: str, marketplace: str, name: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    if !plugin_valid_cache_segment(marketplace) || !plugin_valid_cache_segment(name) { return "{}" }
+    let root = "$home/plugins/cache/$marketplace/$name"
+    let .Ok(entries) = try std.sys.Fs.list(root) else { return "{}" }
+    let versions: Vec<str> = Vec.new()
+    for e in entries {
+        if e.kind == .Dir && !e.name.starts_with(".") { versions.push(e.name.clone()) }
+    }
+    if versions.len() == 0 { return "{}" }
+    versions.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(b, a) })
+    let ver_root = "$root/${versions[0]}"
+    let .Some(raw) = plugin_bounded_subfile(ver_root, ".codex-plugin/plugin.json", 1048576u64) else { return "{}" }
+    let .Ok(text) = try raw.to_str() else { return "{}" }
+    if (try std.json.decode<std.json.Value>(text)).is_err() { return "{}" }
+    if scalar(host, "SELECT coalesce(json_type(?),'')", text, "")? != "object" { return "{}" }
+    let out = plugin_presentation_from_json(host, text)?
+    let category = plugin_clean_text(scalar(host, "SELECT coalesce(?->>'$.interface.category','')", text, "")?, 60)
+    let dev = plugin_clean_text(scalar(host, "SELECT coalesce(nullif(?1->>'$.interface.developerName',''),?1->>'$.author.name','')", text, "")?, 120)
+    if category != "" { out = first(host, "SELECT json_set(?1,'$.category',?2)", [out.clone(), category], out.clone())? }
+    if dev != "" { out = first(host, "SELECT json_set(?1,'$.developer',?2)", [out.clone(), dev], out.clone())? }
+    if scalar(host, "SELECT coalesce(?->>'$.icon','')", out, "")? == "" {
+        let site = scalar(host, "SELECT coalesce(?->>'$.interface.websiteURL','')", text, "")?
+        if site != "" {
+            if app_parse_https_url(site) is .Ok(parsed) {
+                let fav = plugin_native_icon_url("https://${parsed.host}/favicon.ico")
+                if fav != "" { out = first(host, "SELECT json_set(?1,'$.icon',?2)", [out.clone(), fav], out.clone())? }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Codex App Server RPC (mirrors src/codex-app-server.ts + src/plugin-setup.ts)
+// ---------------------------------------------------------------------------
+
+priv fn plugin_codex_spawn(p: PluginProfile) -> std.sys.IoChild
+    needs { std.sys.Process } fails { PluginHttpError } {
+    let cmd = std.sys.command(p.binary)
+    std.sys.arg(mut cmd, "app-server")
+    cmd.cwd = p.cwd.clone()
+    let env_vec: Vec<str> = Vec.new()
+    for pair in p.env { env_vec.push("${pair.0}=${pair.1}") }
+    cmd.env = .Some(env_vec)
+    let .Ok(child) = try codex_spawn(cmd) else {
+        fail PluginHttpError {
+            status: 502u16,
+            message: "Codex's app server could not start. Check the provider executable on the host."
+        }
+    }
+    move child
+}
+
+priv fn plugin_codex_installed_apps(host: Tx, p: PluginProfile) -> Result<str, PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Clock } fails { DbError } {
+    let .Ok(child) = try plugin_codex_spawn(p) else {
+        return .Err(PluginHttpError {
+            status: 502u16,
+            message: "Codex's app server could not start. Check the provider executable on the host."
+        })
+    }
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 5000000000u64
+    let res = try {
+        let _ = codex_initialize_agent(mut child, mut wire, deadline)?
+        let empty = std.json.decode<std.json.Value>(r#"{"forceRefresh":false}"#)?
+        let installed_val = codex_call(mut child, mut wire, "app/installed", empty, deadline)?
+        let installed_json = std.json.encode(installed_val)
+        if scalar(host, "SELECT coalesce(json_type(?,'$.apps'),'')", installed_json, "")? != "array" {
+            fail CodexError { reason: "invalid app/installed" }
+        }
+        // Validate every app entry has id, enabled, callable.
+        let ids_json = "[]"
+        let entries_json = "[]"
+        let rows = statement(host, "SELECT value FROM json_each(?,'$.apps')", [installed_json])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let row = column(rows, 0)?
+            let valid = scalar(host, r#"SELECT CASE WHEN json_type(?1)='object'
+                AND json_type(?1,'$.id')='text' AND length(?1->>'$.id')>0
+                AND json_type(?1,'$.enabled') IN ('true','false')
+                AND json_type(?1,'$.callable') IN ('true','false')
+                AND json_type(?1,'$.runtimeName') IN ('null','text') THEN '1' ELSE '0' END"#, row, "0")? == "1"
+            if !valid { fail CodexError { reason: "invalid app entry" } }
+            let aid = scalar(host, "SELECT ?->>'$.id'", row, "")?
+            let rname = scalar(host, "SELECT coalesce(?->>'$.runtimeName','')", row, "")?
+            let enabled = scalar(host, "SELECT CASE WHEN json_type(?,'$.enabled')='true' THEN '1' ELSE '0' END", row, "0")? == "1"
+            let callable = scalar(host, "SELECT CASE WHEN json_type(?,'$.callable')='true' THEN '1' ELSE '0' END", row, "0")? == "1"
+            let name = if rname != "" { rname } else { aid.clone() }
+            let desc = if callable { "App tools provided by Codex" } else { "Codex is not exposing this app’s tools" }
+            let state = if enabled { "configured" } else { "disabled" }
+            let entry = first(host, r#"SELECT json_object('id',?1,'name',?2,'description',?3,'kind','app','scope','user','state',?4,'runtimeCallable',json(?5),'version',NULL,'actions',json('[]'))"#,
+                [aid.clone(), name, desc, state, std.json.encode(callable)], "{}")?
+            entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+            ids_json = first(host, "SELECT json_insert(?1,'$[#]',?2)", [ids_json.clone(), aid], ids_json.clone())?
+        }
+        // Best-effort metadata decoration via app/read.
+        let count = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", ids_json, "0")?) ?? 0
+        if count > 0 {
+            let read_deadline = std.sys.Clock.now() + 2000000000u64
+            let capped_deadline = if read_deadline < deadline { read_deadline } else { deadline }
+            let req_params = first(host, "SELECT json_object('appIds',json(?1),'includeTools',json('false'))", [ids_json], "{}")?
+            let meta_opt: Option<std.json.Value> = try {
+                let req_val = std.json.decode<std.json.Value>(req_params)?
+                codex_call(mut child, mut wire, "app/read", req_val, capped_deadline)?
+            }
+            if meta_opt is .Some(meta_val) {
+                let meta_json = std.json.encode(meta_val)
+                if scalar(host, "SELECT coalesce(json_type(?,'$.apps'),'')", meta_json, "")? == "array" {
+                    let mrows = statement(host, "SELECT value FROM json_each(?,'$.apps') WHERE type='object'", [meta_json])?
+                    defer { let _ = SQLite.finish(mrows) }
+                    while next_row(mrows)? {
+                        let m = column(mrows, 0)?
+                        let mid = scalar(host, "SELECT coalesce(?->>'$.id','')", m, "")?
+                        if mid == "" { continue }
+                        let mname = std.text.trim(scalar(host, "SELECT coalesce(?->>'$.name','')", m, "")?)
+                        let mdesc = std.text.trim(scalar(host, "SELECT coalesce(?->>'$.description','')", m, "")?)
+                        let icon1 = plugin_native_icon_url(scalar(host, "SELECT coalesce(?->>'$.iconUrl','')", m, "")?)
+                        let icon2 = if icon1 != "" { icon1 } else { plugin_native_icon_url(scalar(host, "SELECT coalesce(?->>'$.iconUrlDark','')", m, "")?) }
+                        entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(
+                            CASE WHEN value->>'$.id'=?2 THEN
+                                json_patch(
+                                    json_patch(
+                                        json_patch(json(value), CASE WHEN ?3!='' THEN json_object('name',?3) ELSE '{}' END),
+                                        CASE WHEN ?4!='' THEN json_object('description',?4) ELSE '{}' END
+                                    ),
+                                    CASE WHEN ?5!='' THEN json_object('icon',?5) ELSE '{}' END
+                                )
+                            ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+                            [entries_json.clone(), mid, mname, mdesc, icon2], entries_json.clone())?
+                    }
+                }
+            }
+        }
+        entries_json
+    } catch {
+        _ => return .Err(PluginHttpError { status: 502u16, message: "Connected Codex apps could not be read." })
+    }
+    .Ok(res)
+}
+
+priv fn plugin_codex_catalog(host: Tx, p: PluginProfile) -> Result<str, PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Clock } fails { DbError } {
+    let .Ok(child) = try plugin_codex_spawn(p) else {
+        return .Err(PluginHttpError {
+            status: 502u16,
+            message: "Codex's app server could not start. Check the provider executable on the host."
+        })
+    }
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 15000000000u64
+    let res = try {
+        let _ = codex_initialize_agent(mut child, mut wire, deadline)?
+        let val = codex_call(mut child, mut wire, "plugin/list", std.json.decode<std.json.Value>("{}")?, deadline)?
+        std.json.encode(val)
+    } catch {
+        _ => return .Err(PluginHttpError { status: 502u16, message: "Codex catalog could not be read." })
+    }
+    let _ = host
+    .Ok(res)
+}
+
+priv fn plugin_codex_detail_rpc(p: PluginProfile, plugin_name: str, marketplace: str, marketplace_path: str, is_remote: bool) -> Result<str, PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Clock } {
+    let .Ok(child) = try plugin_codex_spawn(p) else {
+        return .Err(PluginHttpError {
+            status: 502u16,
+            message: "Codex's app server could not start. Check the provider executable on the host."
+        })
+    }
+    defer std.sys.IoChild.abort(move child)
+    let wire = codex_wire()
+    let deadline = std.sys.Clock.now() + 15000000000u64
+    let res = try {
+        let _ = codex_initialize_agent(mut child, mut wire, deadline)?
+        let params_obj = std.json.object()
+        params_obj.push("pluginName", .Str { value: plugin_name.clone() })
+        if is_remote {
+            params_obj.push("remoteMarketplaceName", .Str { value: marketplace.clone() })
+        } else if marketplace_path != "" {
+            params_obj.push("marketplacePath", .Str { value: marketplace_path.clone() })
+        }
+        let val = codex_call(mut child, mut wire, "plugin/read", std.json.ObjectBuilder.finish(move params_obj), deadline)?
+        std.json.encode(val)
+    } catch {
+        _ => return .Err(PluginHttpError { status: 502u16, message: "Codex plugin details could not be read." })
+    }
+    .Ok(res)
+}
+
+fn plugin_setup_json(host: Tx, id: str, installed: bool, auth_policy: str, apps_json: str, unavailable: bool) -> str
+    needs { SQLite } fails { DbError } {
+    let icloud = id == "icloud-calendar@openai-curated-remote" ||
+        first(host, "SELECT 1 FROM json_each(?) WHERE value->>'$.id'='connector_6a99cb684648819088fe4d6a0e373614' LIMIT 1", [apps_json.clone()], "")? == "1"
+    let links: Vec<str> = Vec.new()
+    let rows = statement(host, "SELECT coalesce(value->>'$.name',''), coalesce(value->>'$.installUrl','') FROM json_each(?) WHERE type='object'", [apps_json.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let aname = column(rows, 0)?
+        let aurl = plugin_codex_setup_url(column(rows, 1)?)
+        if aurl != "" {
+            links.push(first(host, "SELECT json_object('label',?1,'url',?2)", ["Set up $aname", aurl], "{}")?)
+        }
+    }
+    if icloud {
+        if links.len() == 0 {
+            links.push(r#"{"label":"Set up iCloud Calendar","url":"https://chatgpt.com/apps/icloud-calendar/connector_6a99cb684648819088fe4d6a0e373614"}"#)
+        }
+        links.push(r#"{"label":"iCloud connection guide","url":"https://help.openai.com/en/articles/20001494-connecting-and-managing-app-accounts-in-chatgpt"}"#)
+        links.push(r#"{"label":"Apple app-specific passwords","url":"https://support.apple.com/en-us/102654"}"#)
+    }
+    let required = auth_policy == "ON_INSTALL"
+    let state = if unavailable { "unavailable" } else if required { "required" } else { "unverified" }
+    let detail = if unavailable {
+        "Setup information could not be loaded. Retry, or open the plugin in your provider to complete its configuration and sign-in."
+    } else if required {
+        if installed {
+            "This plugin requires provider setup. The package is installed. Tot has not verified account access."
+        } else {
+            "This plugin requires provider setup. Add the package first. Tot has not verified account access."
+        }
+    } else {
+        "Complete any configuration, account sign-in and tool approvals in the provider. Tot has not verified service access."
+    }
+    let instructions = if icloud {
+        r#"["Open the iCloud Calendar connection form using the setup link. Use the same ChatGPT account and workspace as this Codex provider.","Enter your primary Apple Account email and an Apple app-specific password in that form. Your iCloud Mail address may be different. Never enter your regular Apple password or share a password in chat.","Complete the provider's access approval, then return here. To check access, ask Tot to list calendars without changing any events."]"#
+    } else {
+        r#"["Use the provider's setup flow for required configuration and permissions. Keep credentials in that flow, never in chat."]"#
+    }
+    let links_arr = "[${std.text.join(links, ",")}]"
+    first(host, r#"SELECT json_object('state',?1,'detail',?2,'links',json(?3),'instructions',json(?4),'sessionNotice',?5)"#,
+        [state, detail, links_arr, instructions, PLUGIN_SESSION_NOTICE], "{}")?
+}
+
+// ---------------------------------------------------------------------------
+// Capabilities & Per-Driver Extension Listing
+// ---------------------------------------------------------------------------
+
+priv fn plugin_capabilities_json(host: Tx, driver: str, downgrade_manual: bool) -> str needs { SQLite } fails { DbError } {
+    let acts = if downgrade_manual { Vec.new<str>() } else { plugin_driver_actions(driver) }
+    let plugin_support = if acts.len() > 0 { "manage" } else if driver == "grok" && !downgrade_manual { "read-only" } else { "manual" }
+    let plugin_detail = match driver {
+        "codex" => "Native marketplace packages. Install and remove with the Codex CLI; enable/disable remains in native config. Browse may contact configured marketplaces.",
+        "claudeAgent" => "Native marketplace packages. User-scope install, enable, disable, update and remove. Native dependencies and policy checks still apply. Removal preserves saved data.",
+        "grok" => "Browse native marketplaces and inspect inherited plugins. Manage Grok-owned installs; inherited entries stay read-only. New installations require Grok’s native trust step, which Tot does not bypass.",
+        "muse" => "Native marketplace packages. Hooks and MCP capabilities require separate native review even after installation. Built-ins cannot be changed here.",
+        "antigravity" => "Installed plugin list and official marketplace installs through agy. No machine-readable discovery API was verified; enter an official plugin ID.",
+        "pi" => "Pi npm package declarations. Only npm sources can be installed here. Existing local/git declarations are read-only. Packages can execute extension code.",
+        "opencode" => "npm package configuration. Adding a reference queues native installation at the next OpenCode start. It does not prove a package downloaded or loaded. JSONC configs require manual editing.",
+        "cursor" => "Manage plugin packages in Cursor's Customize page. This CLI exposes marketplace commands but no verified plugin install/list API.",
+        "acpRegistry" => "ACP Registry agents have provider-specific formats. ACP session MCP injection is not a persistent plugin installation API. Manage extensions in the selected agent.",
+        _ => "No verified native plugin adapter for this provider."
+    }
+    let mcp_manage = !downgrade_manual && plugin_driver_mcp_manage(driver)
+    let mcp_support = if mcp_manage { "manage" } else { "manual" }
+    let mcp_actions = if mcp_manage { r#"["install","remove"]"# } else { "[]" }
+    let mcp_docs = match driver {
+        "pi" => "https://pi.dev/docs/latest/mcp",
+        "opencode" => "https://opencode.ai/docs/mcp-servers/",
+        "claudeAgent" => "https://code.claude.com/docs/en/mcp",
+        _ => plugin_docs_url(driver)
+    }
+    let docs = plugin_docs_url(driver)
+    first(host, r#"SELECT json_array(
+        json_object('kind','plugin','support',?1,'actions',json(?2),'detail',?3,'docs',?4),
+        json_object('kind','mcp','support',?5,'actions',json(?6),
+            'detail','Register an HTTPS MCP endpoint without credentials. Registration never signs in or checks connectivity. Other transports, credentials and OAuth remain in the provider''s own controls.',
+            'docs',?7),
+        json_object('kind','skill','support','read-only','actions',json('[]'),
+            'detail','Personal skills and skills from this provider. Skills are instructions and resources, not service connections. Install standalone skills with the provider''s own documented workflow.',
+            'docs',?4)
+    )"#, [plugin_support, std.json.encode(acts), plugin_detail, docs, mcp_support, mcp_actions, mcp_docs], "[]")?
+}
+
+priv fn plugin_grok_list(host: Tx, p: PluginProfile, discover: bool) -> Result<str, PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    let flags: Vec<str> = if discover { ["--json", "--available"] } else { ["--json"] }
+    let help_cmd: Vec<str> = ["plugin", "list"]
+    match plugin_help_check(p, help_cmd.view_of(), flags.view_of()) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e)
+    }
+    let run_args: Vec<str> = if discover { ["plugin", "list", "--json", "--available"] } else { ["plugin", "list", "--json"] }
+    let raw_out = match plugin_run_native(p, run_args.view_of()) {
+        .Ok(o) => o,
+        .Err(e) => return .Err(e)
+    }
+    let raw_val = match plugin_parse_cli_json(raw_out) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e)
+    }
+    if !raw_val.is_array() {
+        return .Err(PluginHttpError { status: 502u16, message: "Unsupported Grok plugin listing. Use its native extensions controls." })
+    }
+    let inspected_json = "[]"
+    let insp_help: Vec<str> = ["inspect"]
+    let insp_flags: Vec<str> = ["--json"]
+    if plugin_help_check(p, insp_help.view_of(), insp_flags.view_of()).is_ok() {
+        let insp_args: Vec<str> = ["inspect", "--json"]
+        if plugin_run_native(p, insp_args.view_of()) is .Ok(io) {
+            if plugin_parse_cli_json(io) is .Ok(iv) {
+                let ij = std.json.encode(iv)
+                inspected_json = scalar(host, "SELECT CASE WHEN json_type(?1,'$.plugins')='array' THEN ?1->'$.plugins' ELSE '[]' END", ij, "[]")?
+            }
+        }
+    }
+    let items: Vec<str> = Vec.new()
+    let seen_installed = std.Set.new<str>()
+    let rows = statement(host, "SELECT value FROM json_each(?) WHERE type='object'", [std.json.encode(raw_val)])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let row = column(rows, 0)?
+        let name = scalar(host, "SELECT coalesce(?->>'$.name','')", row, "")?
+        if !plugin_valid_name(name) { continue }
+        let status = scalar(host, "SELECT coalesce(?->>'$.status','')", row, "")?
+        let ver = scalar(host, "SELECT coalesce(?->>'$.version','')", row, "")?
+        let pres = plugin_presentation_from_json(host, row)?
+        if status == "available" {
+            let market = clip(scalar(host, "SELECT coalesce(?->>'$.marketplace','')", row, "")?, 100)
+            if market == "" { continue }
+            let entry = first(host, r#"SELECT json_patch(json_object('id',?1,'kind','plugin','scope','user','state','available','version',nullif(?2,''),'actions',json('[]')),json(?3))"#,
+                ["$name@$market", ver, pres], "{}")?
+            items.push(entry)
+        } else if status == "installed" {
+            let repo_key = scalar(host, "SELECT coalesce(?->>'$.repo_key','')", row, "")?
+            let ppath = scalar(host, "SELECT coalesce(?->>'$.path','')", row, "")?
+            if repo_key == "" || !ppath.starts_with("/") { continue }
+            let en_str = first(host, r#"SELECT CASE WHEN json_type(value,'$.enabled')='true' THEN 'true'
+                WHEN json_type(value,'$.enabled')='false' THEN 'false' ELSE '' END
+                FROM json_each(?1) WHERE type='object' AND value->>'$.name'=?2 AND value->>'$.scope'='user'
+                  AND (value->>'$.path'=?3 OR value->>'$.path' LIKE ?3 || '/%') LIMIT 1"#,
+                [inspected_json.clone(), name.clone(), ppath.clone()], "")?
+            let state = if en_str == "false" { "disabled" } else { "installed" }
+            let acts = if en_str == "true" { r#"["remove","update","disable"]"# }
+                else if en_str == "false" { r#"["remove","update","enable"]"# }
+                else { r#"["remove","update"]"# }
+            let pkg_pres = plugin_package_presentation(host, ppath)?
+            let merged = first(host, "SELECT json_patch(json(?1),json(?2))", [pres.clone(), pkg_pres], pres.clone())?
+            let entry = first(host, r#"SELECT json_patch(json_object('id',?1,'kind','plugin','scope','user','state',?2,'version',nullif(?3,''),'actions',json(?4)),json(?5))"#,
+                [name.clone(), state, ver, acts, merged], "{}")?
+            let _ = seen_installed.insert(name)
+            items.push(entry)
+        }
+    }
+    let irows = statement(host, "SELECT value FROM json_each(?) WHERE type='object'", [inspected_json])?
+    defer { let _ = SQLite.finish(irows) }
+    while next_row(irows)? {
+        let row = column(irows, 0)?
+        let name = scalar(host, "SELECT coalesce(?->>'$.name','')", row, "")?
+        if !plugin_valid_name(name) || seen_installed.contains(name) { continue }
+        let sc = plugin_scope_normalize(scalar(host, "SELECT coalesce(?->>'$.scope','')", row, "")?)
+        let state = if scalar(host, "SELECT CASE WHEN json_type(?,'$.enabled')='false' THEN '1' ELSE '0' END", row, "0")? == "1" { "disabled" } else { "installed" }
+        let pres = plugin_presentation_from_json(host, row)?
+        let entry = first(host, r#"SELECT json_patch(json_object('id',?1,'kind','plugin','scope',?2,'state',?3,'version',NULL,'actions',json('[]')),json(?4))"#,
+            [name, sc, state, pres], "{}")?
+        items.push(entry)
+    }
+    .Ok("[${std.text.join(items, ",")}]")
+}
+
+priv fn plugin_cli_list(host: Tx, p: PluginProfile, discover: bool, with_presentation: bool) -> Result<str, PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    if p.driver == "grok" { return plugin_grok_list(host, p, discover)? }
+    let root = if p.driver == "muse" { "plugins" } else { "plugin" }
+    let use_avail = discover && p.driver != "antigravity"
+    let help_cmd: Vec<str> = [root.clone(), "list"]
+    let flags: Vec<str> = if use_avail { ["--json", "--available"] } else { ["--json"] }
+    match plugin_help_check(p, help_cmd.view_of(), flags.view_of()) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e)
+    }
+    let run_args: Vec<str> = if use_avail { [root.clone(), "list", "--json", "--available"] } else { [root.clone(), "list", "--json"] }
+    let raw_out = match plugin_run_native(p, run_args.view_of()) {
+        .Ok(o) => o,
+        .Err(e) => return .Err(e)
+    }
+    let raw_val = match plugin_parse_cli_json(raw_out) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e)
+    }
+    let raw_json = std.json.encode(raw_val)
+    let installed_src = if p.driver == "muse" && discover {
+        let m_args: Vec<str> = [root.clone(), "list", "--json"]
+        match plugin_run_native(p, m_args.view_of()) {
+            .Ok(mo) => match plugin_parse_cli_json(mo) {
+                .Ok(mv) => std.json.encode(mv),
+                .Err(e) => return .Err(e)
+            },
+            .Err(e) => return .Err(e)
+        }
+    } else { raw_json.clone() }
+
+    let format_ok = raw_val.is_array() ||
+        scalar(host, "SELECT CASE WHEN json_type(?1,'$.installed')='array' OR json_type(?1,'$.plugins')='array' THEN '1' ELSE '0' END", raw_json, "0")? == "1" ||
+        (p.driver == "muse" && scalar(host, "SELECT CASE WHEN json_type(?1,'$.available')='array' THEN '1' ELSE '0' END", raw_json, "0")? == "1")
+    if !format_ok {
+        return .Err(PluginHttpError { status: 502u16, message: "The native plugin listing format is not supported. Use the CLI for this version." })
+    }
+    let installed_arr = first(host, r#"SELECT CASE
+        WHEN json_type(?1)='array' THEN ?1
+        WHEN json_type(?1,'$.installed')='array' THEN ?1->'$.installed'
+        WHEN json_type(?1,'$.plugins')='array' THEN ?1->'$.plugins'
+        ELSE '[]' END"#, [installed_src], "[]")?
+    let entries_json = "[]"
+    let driver_acts = plugin_driver_actions(p.driver)
+
+    let rows = statement(host, "SELECT value FROM json_each(?) WHERE type='object'", [installed_arr])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let wrapper = column(rows, 0)?
+        let row = if p.driver == "muse" && scalar(host, "SELECT coalesce(json_type(?,'$.record'),'')", wrapper, "")? == "object" {
+            scalar(host, "SELECT ?->'$.record'", wrapper, "{}")?
+        } else { wrapper.clone() }
+        let id = scalar(host, "SELECT coalesce(nullif(?1->>'$.pluginId',''),nullif(?1->>'$.id',''),?1->>'$.name','')", row, "")?
+        if id == "" || id.len() > 201 {
+            return .Err(PluginHttpError { status: 502u16, message: "The native plugin listing contains an unsupported identifier. Manage this version natively." })
+        }
+        let native_scope = if p.driver == "codex" || p.driver == "muse" || p.driver == "antigravity" {
+            "user"
+        } else {
+            plugin_scope_normalize(scalar(host, "SELECT coalesce(?->>'$.scope','')", row, "")?)
+        }
+        let pkg_owned = if p.driver == "claudeAgent" {
+            let suffix = if (try std.text.split_once(id, "@")) is .Ok(sp) { sp.after } else { "" }
+            suffix != "skills-dir" && suffix != "synced" && suffix != "inline"
+        } else { true }
+        let builtin_muse = p.driver == "muse" &&
+            (id == "muse-core" || id == "loop" || scalar(host, "SELECT coalesce(?->>'$.active_scope','')", wrapper, "")? == "built-in")
+        let owned = native_scope == "user" && pkg_owned && !builtin_muse
+        let en_type = scalar(host, "SELECT coalesce(json_type(?,'$.enabled'),'')", row, "")?
+        let has_err = first(host, "SELECT CASE WHEN (json_type(?1,'$.errors')='array' AND json_array_length(?1,'$.errors')>0) OR json_type(?2,'$.valid')='false' THEN '1' ELSE '0' END", [row.clone(), wrapper.clone()], "0")? == "1"
+        let valid_id = if p.driver == "codex" || p.driver == "claudeAgent" { plugin_valid_selector(id) } else { plugin_valid_name(id) }
+        let src_str = scalar(host, "SELECT coalesce(?->>'$.source','')", row, "")?
+        let acts: Vec<str> = Vec.new()
+        if owned && valid_id && src_str != "built-in" && src_str != "builtin" && src_str != "managed" {
+            for a in driver_acts {
+                if a == "install" { continue }
+                if a == "enable" && en_type != "false" { continue }
+                if a == "disable" && en_type != "true" { continue }
+                acts.push(a.clone())
+            }
+        }
+        let state = if has_err { "error" } else if en_type == "false" { "disabled" } else { "installed" }
+        let ver = scalar(host, "SELECT coalesce(?->>'$.version','')", row, "")?
+        let pres = plugin_presentation_from_json(host, row)?
+        if p.driver == "muse" && scalar(host, "SELECT coalesce(json_type(?,'$.plugin'),'')", wrapper, "")? == "object" {
+            let p2 = plugin_presentation_from_json(host, scalar(host, "SELECT ?->'$.plugin'", wrapper, "{}")?)?
+            pres = first(host, "SELECT json_patch(json(?1),json(?2))", [pres.clone(), p2], pres.clone())?
+        }
+        let entry = first(host, r#"SELECT json_patch(json_object('id',?1,'kind','plugin','scope',?2,'state',?3,'version',nullif(?4,''),'actions',json(?5)),json(?6))"#,
+            [id, native_scope, state, ver, std.json.encode(acts), pres], "{}")?
+        entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+    }
+
+    // Merge available marketplace entries.
+    if scalar(host, "SELECT coalesce(json_type(?,'$.available'),'')", raw_json, "")? == "array" {
+        let arows = statement(host, "SELECT value FROM json_each(?,'$.available') WHERE type='object'", [raw_json])?
+        defer { let _ = SQLite.finish(arows) }
+        while next_row(arows)? {
+            let row = column(arows, 0)?
+            let explicit_id = scalar(host, "SELECT coalesce(?->>'$.pluginId','')", row, "")?
+            let id = if explicit_id != "" {
+                explicit_id
+            } else {
+                let nm = scalar(host, "SELECT coalesce(?->>'$.name','')", row, "")?
+                let mk = scalar(host, "SELECT coalesce(nullif(?1->>'$.marketplaceName',''),?1->>'$.marketplace','')", row, "")?
+                "$nm@$mk"
+            }
+            let st = scalar(host, "SELECT coalesce(?->>'$.status','')", row, "")?
+            if !plugin_valid_selector(id) || (st != "" && st != "available") { continue }
+            let pres = plugin_presentation_from_json(host, row)?
+            let exists_id = first(host, "SELECT 1 FROM json_each(?1) WHERE value->>'$.id'=?2 LIMIT 1", [entries_json.clone(), id.clone()], "")? == "1"
+            if exists_id {
+                entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(
+                    CASE WHEN value->>'$.id'=?2 THEN json_patch(json(value),json(?3)) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+                    [entries_json.clone(), id, pres], entries_json.clone())?
+                continue
+            }
+            let ver = scalar(host, "SELECT coalesce(?->>'$.version','')", row, "")?
+            let pol = scalar(host, "SELECT coalesce(?->>'$.installPolicy','')", row, "")?
+            let acts = if p.driver == "grok" || pol == "NOT_AVAILABLE" { "[]" } else { r#"["install"]"# }
+            let entry = first(host, r#"SELECT json_patch(json_object('id',?1,'kind','plugin','scope','user','state','available','version',nullif(?2,''),'actions',json(?3)),json(?4))"#,
+                [id, ver, acts, pres], "{}")?
+            entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+        }
+    }
+
+    // Optional presentation enrichment from cached Codex manifests.
+    if with_presentation && p.driver == "codex" {
+        let erows = statement(host, "SELECT coalesce(value->>'$.id','') FROM json_each(?)", [entries_json.clone()])?
+        defer { let _ = SQLite.finish(erows) }
+        while next_row(erows)? {
+            let eid = column(erows, 0)?
+            let .Ok(sp) = try std.text.split_once(eid, "@") else { continue }
+            let meta = plugin_cached_presentation(host, p.home, sp.after, sp.before)?
+            if meta != "{}" {
+                entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(
+                    CASE WHEN value->>'$.id'=?2 THEN json_patch(json(value),json(?3)) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+                    [entries_json.clone(), eid, meta], entries_json.clone())?
+            }
+        }
+    }
+
+    // Optional presentation enrichment from Codex app-server catalog when discovering.
+    if with_presentation && p.driver == "codex" && discover {
+        if plugin_codex_catalog(host, p)? is .Ok(cat_json) {
+            let featured_json = scalar(host, "SELECT CASE WHEN json_type(?1,'$.featuredPluginIds')='array' THEN ?1->'$.featuredPluginIds' ELSE '[]' END", cat_json, "[]")?
+            let mrows = statement(host, "SELECT value FROM json_each(?,'$.marketplaces') WHERE type='object'", [cat_json])?
+            defer { let _ = SQLite.finish(mrows) }
+            while next_row(mrows)? {
+                let market = column(mrows, 0)?
+                if scalar(host, "SELECT coalesce(json_type(?,'$.plugins'),'')", market, "")? != "array" { continue }
+                let prows = statement(host, "SELECT value FROM json_each(?,'$.plugins') WHERE type='object'", [market])?
+                defer { let _ = SQLite.finish(prows) }
+                while next_row(prows)? {
+                    let plug = column(prows, 0)?
+                    let pid = scalar(host, "SELECT coalesce(?->>'$.id','')", plug, "")?
+                    if pid == "" { continue }
+                    let inst_b = scalar(host, "SELECT CASE WHEN json_type(?,'$.installed')='true' THEN '1' ELSE '0' END", plug, "0")? == "1"
+                    let en_b = scalar(host, "SELECT CASE WHEN json_type(?,'$.enabled')='true' THEN '1' ELSE '0' END", plug, "0")? == "1"
+                    let auth_pol = scalar(host, "SELECT coalesce(?->>'$.authPolicy','')", plug, "")?
+                    let inst_pol = scalar(host, "SELECT coalesce(?->>'$.installPolicy','')", plug, "")?
+                    let setup_req = auth_pol == "ON_INSTALL" && !inst_b
+                    let dname = plugin_clean_text(scalar(host, "SELECT coalesce(?->>'$.interface.displayName','')", plug, "")?, 160)
+                    let sdesc = plugin_clean_text(scalar(host, "SELECT coalesce(?->>'$.interface.shortDescription','')", plug, "")?, 1000)
+                    let cat = plugin_clean_text(scalar(host, "SELECT coalesce(?->>'$.interface.category','')", plug, "")?, 60)
+                    let dev = plugin_clean_text(scalar(host, "SELECT coalesce(?->>'$.interface.developerName','')", plug, "")?, 120)
+                    let icon1 = plugin_native_icon_url(scalar(host, "SELECT coalesce(?->>'$.interface.logoUrl','')", plug, "")?)
+                    let icon = if icon1 != "" { icon1 } else { plugin_native_icon_url(scalar(host, "SELECT coalesce(?->>'$.interface.composerIconUrl','')", plug, "")?) }
+                    let is_feat = first(host, "SELECT 1 FROM json_each(?1) WHERE value=?2 LIMIT 1", [featured_json.clone(), pid.clone()], "")? == "1"
+                    let pres = first(host, "SELECT json_object('setupRequired',json(?1))", [std.json.encode(setup_req)], "{}")?
+                    if dname != "" { pres = first(host, "SELECT json_set(?1,'$.name',?2)", [pres.clone(), dname], pres.clone())? }
+                    if sdesc != "" { pres = first(host, "SELECT json_set(?1,'$.description',?2)", [pres.clone(), sdesc], pres.clone())? }
+                    if cat != "" { pres = first(host, "SELECT json_set(?1,'$.category',?2)", [pres.clone(), cat], pres.clone())? }
+                    if dev != "" { pres = first(host, "SELECT json_set(?1,'$.developer',?2)", [pres.clone(), dev], pres.clone())? }
+                    if icon != "" { pres = first(host, "SELECT json_set(?1,'$.icon',?2)", [pres.clone(), icon], pres.clone())? }
+                    if is_feat { pres = first(host, "SELECT json_set(?1,'$.featured',json('true'))", [pres.clone()], pres.clone())? }
+                    let exists_id = first(host, "SELECT 1 FROM json_each(?1) WHERE value->>'$.id'=?2 LIMIT 1", [entries_json.clone(), pid.clone()], "")? == "1"
+                    if exists_id {
+                        entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(
+                            CASE WHEN value->>'$.id'=?2 THEN json_patch(json(value),json(?3)) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+                            [entries_json.clone(), pid, pres], entries_json.clone())?
+                    } else {
+                        let st = if inst_b { if en_b { "installed" } else { "disabled" } } else { "available" }
+                        let ver = scalar(host, "SELECT coalesce(?->>'$.version','')", plug, "")?
+                        let acts = if inst_b { r#"["remove"]"# } else if inst_pol == "NOT_AVAILABLE" { "[]" } else { r#"["install"]"# }
+                        let entry = first(host, r#"SELECT json_patch(json_object('id',?1,'kind','plugin','scope','user','state',?2,'version',nullif(?3,''),'actions',json(?4)),json(?5))"#,
+                            [pid, st, ver, acts, pres], "{}")?
+                        entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+                    }
+                }
+            }
+        }
+    }
+    let _ = PLUGIN_ICON_BUDGET
+    .Ok(entries_json)
+}
+
+priv fn plugin_local_skills_entries(host: Tx, p: PluginProfile, entries_in: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    let entries_json = entries_in.clone()
+    let shown = std.Set.new<str>()
+    let srows = statement(host, "SELECT coalesce(value->>'$.name',''), coalesce(value->>'$.scope',''), CASE WHEN json_type(value,'$.enabled')='false' THEN '1' ELSE '0' END FROM json_each(?) WHERE type='object'", [p.skills_json.clone()])?
+    defer { let _ = SQLite.finish(srows) }
+    while next_row(srows)? {
+        let name = clip(column(srows, 0)?, 200)
+        if name == "" { continue }
+        let sc = plugin_scope_normalize(column(srows, 1)?)
+        let state = if column(srows, 2)? == "1" { "disabled" } else { "installed" }
+        let _ = shown.insert(std.text.lower(name))
+        let entry = first(host, r#"SELECT json_object('id',?1,'kind','skill','scope',?2,'state',?3,'version',NULL,'actions',json('[]'))"#,
+            [name, sc, state], "{}")?
+        entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+    }
+    let dirs: Vec<str> = Vec.new()
+    if p.base_home.starts_with("/") { dirs.push("${p.base_home}/.agents/skills") }
+    if p.home.starts_with("/") { dirs.push("${p.home}/skills") }
+    if p.base_home.starts_with("/") && p.driver == "claudeAgent" { dirs.push("${p.base_home}/.claude/skills") }
+    for dir in dirs {
+        let .Ok(list) = try std.sys.Fs.list(dir) else { continue }
+        for item in list {
+            if item.kind == .File || item.name.starts_with(".") { continue }
+            let .Ok(root) = try std.sys.Fs.resolve("$dir/${item.name}") else { continue }
+            let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow("$root/SKILL.md", 262144u64) else { continue }
+            let .Ok(text) = try raw.to_str() else { continue }
+            let head = skill_head(text)
+            let label = std.text.lower(if head.name == "" { item.name.clone() } else { head.name.clone() })
+            if head.hidden || !skill_name(label) || label.starts_with("hapstack:") { continue }
+            if !shown.insert(label.clone()) { continue }
+            let about = first_sentence(if head.about == "" { label.clone() } else { head.about })
+            let entry = first(host, r#"SELECT json_object('id',?1,'kind','skill','scope','user','state','installed','description',?2,'version',NULL,'actions',json('[]'))"#,
+                [label, clip(about, 1024)], "{}")?
+            entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+        }
+    }
+    entries_json
+}
+
+priv fn plugin_build_view(host: Tx, p: PluginProfile, discover: bool, with_presentation: bool) -> Result<str, PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { DbError } {
+    let blocked = !p.installed || !p.enabled || p.launch_blocked || p.incompatible
+    let caps_json = plugin_capabilities_json(host, p.driver, blocked)?
+    let entries_json = "[]"
+    let notice = PLUGIN_NOTICE.clone()
+    let warnings: Vec<str> = Vec.new()
+    if blocked {
+        let prefix = if !p.installed || !p.enabled {
+            "Install and enable this provider first."
+        } else if p.launch_blocked {
+            "Custom launch arguments, auth-overlay homes or remote/inline config cannot be reproduced safely here. Use native management."
+        } else {
+            "This version is outside Tot's supported runtime contract. Use native management."
+        }
+        notice = "$prefix $PLUGIN_NOTICE"
+    } else {
+        let driver = p.driver
+        let account_apps = "[]"
+        if driver == "codex" && !discover {
+            match plugin_codex_installed_apps(host, p)? {
+                .Ok(apps_arr) => {
+                    account_apps = apps_arr.clone()
+                    entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(json(value)) FROM (
+                        SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))),'[]')"#,
+                        [entries_json.clone(), apps_arr], entries_json.clone())?
+                },
+                .Err(_) => {
+                    warnings.push("Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged.")
+                    notice = "Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged. $PLUGIN_NOTICE"
+                }
+            }
+        }
+        if driver == "codex" || driver == "claudeAgent" || driver == "grok" || driver == "muse" || driver == "antigravity" {
+            let plug_res = plugin_cli_list(host, p, discover, with_presentation)?
+            let final_plug_res: Result<str, PluginHttpError> = match plug_res {
+                .Ok(arr) => .Ok(arr),
+                .Err(err) => {
+                    if discover {
+                        match plugin_cli_list(host, p, false, with_presentation)? {
+                            .Ok(fallback_arr) => {
+                                notice = "Marketplace discovery is unavailable. Installed extensions are still listed. $PLUGIN_NOTICE"
+                                .Ok(fallback_arr)
+                            },
+                            .Err(err2) => .Err(err2)
+                        }
+                    } else { .Err(err) }
+                }
+            }
+            match final_plug_res {
+                .Ok(arr) => {
+                    entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(json(value)) FROM (
+                        SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))),'[]')"#,
+                        [entries_json.clone(), arr], entries_json.clone())?
+                },
+                .Err(err) => {
+                    warnings.push("Installed plugins could not be read. Refresh to retry; the displayed list may be incomplete.")
+                    caps_json = first(host, r#"SELECT json_set(?1,'$[0].support','manual','$[0].actions',json('[]'),'$[0].detail',?2)"#,
+                        [caps_json.clone(), err.message], caps_json.clone())?
+                }
+            }
+        }
+        // Carry matched Codex account app icon onto plugin entries of the same display name.
+        if account_apps != "[]" {
+            let arows = statement(host, "SELECT lower(trim(coalesce(value->>'$.name',''))), coalesce(value->>'$.icon','') FROM json_each(?) WHERE coalesce(value->>'$.icon','')!=''", [account_apps])?
+            defer { let _ = SQLite.finish(arows) }
+            while next_row(arows)? {
+                let aname = column(arows, 0)?
+                let aicon = column(arows, 1)?
+                if aname == "" || aicon == "" { continue }
+                entries_json = first(host, r#"SELECT coalesce((SELECT json_group_array(
+                    CASE WHEN value->>'$.kind'='plugin' AND lower(trim(coalesce(value->>'$.name','')))=?2
+                      THEN json_set(json(value),'$.icon',?3) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+                    [entries_json.clone(), aname, aicon], entries_json.clone())?
+            }
+        }
+        if driver == "pi" {
+            let cfg = match plugin_read_config("${p.home}/settings.json") {
+                .Ok(c) => c,
+                .Err(e) => return .Err(e)
+            }
+            if scalar(host, "SELECT coalesce(json_type(?,'$.packages'),'')", cfg.json, "")? == "array" {
+                let prows = statement(host, "SELECT CASE WHEN type='text' THEN value WHEN type='object' THEN coalesce(value->>'$.source','') ELSE '' END FROM json_each(?,'$.packages')", [cfg.json])?
+                defer { let _ = SQLite.finish(prows) }
+                while next_row(prows)? {
+                    let pid = column(prows, 0)?
+                    if pid == "" { continue }
+                    let removable = (try std.text.strip_prefix(pid, "npm:")) is .Ok(pkg) && plugin_valid_npm(pkg)
+                    let acts = if removable { r#"["remove"]"# } else { "[]" }
+                    let entry = first(host, r#"SELECT json_object('id',?1,'kind','plugin','scope','user','state','configured','version',NULL,'actions',json(?2))"#,
+                        [pid, acts], "{}")?
+                    entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+                }
+            }
+        }
+        if driver == "opencode" {
+            let file = match plugin_opencode_config_file(p) {
+                .Ok(f) => f,
+                .Err(e) => return .Err(e)
+            }
+            let cfg = match plugin_read_config(file) {
+                .Ok(c) => c,
+                .Err(e) => return .Err(e)
+            }
+            if scalar(host, "SELECT coalesce(json_type(?,'$.plugin'),'')", cfg.json, "")? == "array" {
+                let prows = statement(host, "SELECT value FROM json_each(?,'$.plugin') WHERE type='text'", [cfg.json])?
+                defer { let _ = SQLite.finish(prows) }
+                while next_row(prows)? {
+                    let pid = column(prows, 0)?
+                    let acts = if plugin_valid_npm(pid) { r#"["remove"]"# } else { "[]" }
+                    let entry = first(host, r#"SELECT json_object('id',?1,'kind','plugin','scope','user','state','configured','version',NULL,'actions',json(?2))"#,
+                        [pid, acts], "{}")?
+                    entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+                }
+            }
+        }
+        if driver == "pi" || driver == "cursor" || driver == "opencode" {
+            let file = if driver == "opencode" {
+                match plugin_opencode_config_file(p) {
+                    .Ok(f) => f,
+                    .Err(e) => return .Err(e)
+                }
+            } else { "${p.home}/mcp.json" }
+            let cfg = match plugin_read_config(file) {
+                .Ok(c) => c,
+                .Err(e) => return .Err(e)
+            }
+            let mkey = if driver == "opencode" { "mcp" } else { "mcpServers" }
+            if first(host, "SELECT coalesce(json_type(?1,'$.' || ?2),'')", [cfg.json.clone(), mkey.clone()], "")? == "object" {
+                let mrows = statement(host, "SELECT key, value FROM json_each(?1,'$.' || ?2)", [cfg.json, mkey])?
+                defer { let _ = SQLite.finish(mrows) }
+                while next_row(mrows)? {
+                    let mid = column(mrows, 0)?
+                    let mval = column(mrows, 1)?
+                    let st = if scalar(host, "SELECT CASE WHEN json_type(?,'$.enabled')='false' THEN '1' ELSE '0' END", mval, "0")? == "1" { "disabled" } else { "configured" }
+                    let acts = if plugin_valid_name(mid) { r#"["remove"]"# } else { "[]" }
+                    let entry = first(host, r#"SELECT json_object('id',?1,'kind','mcp','scope','user','state',?2,'version',NULL,'actions',json(?3))"#,
+                        [mid, st, acts], "{}")?
+                    entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+                }
+            }
+        }
+        if driver == "codex" {
+            let hcmd: Vec<str> = ["mcp", "list"]
+            let hflg: Vec<str> = ["--json"]
+            let rargs: Vec<str> = ["mcp", "list", "--json"]
+            let mcp_res: Result<str, PluginHttpError> = match plugin_help_check(p, hcmd.view_of(), hflg.view_of()) {
+                .Err(e) => .Err(e),
+                .Ok(_) => match plugin_run_native(p, rargs.view_of()) {
+                    .Err(e) => .Err(e),
+                    .Ok(out) => match plugin_parse_cli_json(out) {
+                        .Err(e) => .Err(e),
+                        .Ok(val) => if val.is_array() { .Ok(std.json.encode(val)) } else {
+                            .Err(PluginHttpError { status: 502u16, message: "Unsupported Codex MCP listing." })
+                        }
+                    }
+                }
+            }
+            match mcp_res {
+                .Ok(arr) => {
+                    let mrows = statement(host, "SELECT value FROM json_each(?) WHERE type='object'", [arr])?
+                    defer { let _ = SQLite.finish(mrows) }
+                    while next_row(mrows)? {
+                        let row = column(mrows, 0)?
+                        let mid = scalar(host, "SELECT coalesce(?->>'$.name','')", row, "")?
+                        if !plugin_valid_name(mid) { continue }
+                        let st = if scalar(host, "SELECT CASE WHEN json_type(?,'$.enabled')='false' THEN '1' ELSE '0' END", row, "0")? == "1" { "disabled" } else { "configured" }
+                        let entry = first(host, r#"SELECT json_object('id',?1,'kind','mcp','scope','user','state',?2,'version',NULL,'actions',json('["remove"]'))"#,
+                            [mid, st], "{}")?
+                        entries_json = first(host, "SELECT json_insert(?1,'$[#]',json(?2))", [entries_json.clone(), entry], entries_json.clone())?
+                    }
+                },
+                .Err(err) => {
+                    warnings.push("Configured MCP servers could not be read. Refresh to retry; the displayed list may be incomplete.")
+                    caps_json = first(host, r#"SELECT json_set(?1,'$[1].support','manual','$[1].actions',json('[]'),'$[1].detail',?2)"#,
+                        [caps_json.clone(), err.message], caps_json.clone())?
+                }
+            }
+        }
+    }
+    entries_json = plugin_local_skills_entries(host, p, entries_json)?
+    let view = first(host, r#"SELECT json_object(
+        'instanceId',?1,'driver',?2,'version',nullif(?3,''),
+        'profile',?4,'profileKey',?5,'scope','user',
+        'capabilities',json(?6),'entries',json(?7),
+        'notice',?8,'discovery',json(?9)
+    )"#, [p.instance_id.clone(), p.driver.clone(), p.version.clone(), p.profile_path.clone(),
+          p.profile_key.clone(), caps_json, entries_json, notice, std.json.encode(plugin_driver_discovery(p.driver))], "{}")?
+    if warnings.len() > 0 {
+        view = first(host, "SELECT json_set(?1,'$.warnings',json(?2))", [view.clone(), std.json.encode(warnings)], view.clone())?
+    }
+    .Ok(view)
+}
+
+// ---------------------------------------------------------------------------
+// Apply Native Mutations (mirrors ProviderPlugins.apply)
+// ---------------------------------------------------------------------------
+
+priv fn plugin_apply_action(host: Tx, p: PluginProfile, kind: str, action: str, id: str, url_raw: str, before_view_json: str) -> Result<(), PluginHttpError>
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { DbError, std.os.Errno } {
+    let driver = p.driver
+    if kind == "mcp" {
+        if !plugin_valid_name(id) {
+            return .Err(PluginHttpError { status: 400u16, message: "Use an MCP name containing letters, numbers, dots, dashes or underscores." })
+        }
+        let url = ""
+        if action == "install" {
+            match plugin_valid_mcp_url(url_raw) {
+                .Ok(u) => { url = u },
+                .Err(e) => return .Err(e)
+            }
+        }
+        if driver == "codex" {
+            let sub = if action == "install" { "add" } else { "remove" }
+            let hcmd: Vec<str> = ["mcp", sub.clone()]
+            let hflg: Vec<str> = if action == "install" { ["--url"] } else { Vec.new() }
+            match plugin_help_check(p, hcmd.view_of(), hflg.view_of()) {
+                .Ok(_) => {},
+                .Err(e) => return .Err(e)
+            }
+            let args: Vec<str> = if action == "install" { ["mcp", "add", id.clone(), "--url", url] } else { ["mcp", "remove", id.clone()] }
+            match plugin_run_native(p, args.view_of()) {
+                .Ok(_) => return .Ok(()),
+                .Err(e) => return .Err(e)
+            }
+        }
+        if driver == "pi" {
+            let hcmd: Vec<str> = ["mcp"]
+            let hflg: Vec<str> = ["--url"]
+            match plugin_help_check(p, hcmd.view_of(), hflg.view_of()) {
+                .Ok(_) => {},
+                .Err(e) => return .Err(e)
+            }
+            let args: Vec<str> = if action == "install" { ["mcp", "add", id.clone(), "--url", url] } else { ["mcp", "remove", id.clone()] }
+            match plugin_run_native(p, args.view_of()) {
+                .Ok(_) => return .Ok(()),
+                .Err(e) => return .Err(e)
+            }
+        }
+        let file = if driver == "opencode" {
+            match plugin_opencode_config_file(p) {
+                .Ok(f) => f,
+                .Err(e) => return .Err(e)
+            }
+        } else { "${p.home}/mcp.json" }
+        let before = match plugin_read_config(file) {
+            .Ok(b) => b,
+            .Err(e) => return .Err(e)
+        }
+        let mkey = if driver == "opencode" { "mcp" } else { "mcpServers" }
+        let path_entry = "$.$mkey.\"$id\""
+        let next_json = if action == "install" {
+            if first(host, "SELECT CASE WHEN json_type(?1,?2) IS NOT NULL THEN '1' ELSE '0' END", [before.json.clone(), path_entry.clone()], "0")? == "1" {
+                return .Err(PluginHttpError { status: 409u16, message: "This MCP name already exists. Refresh first." })
+            }
+            let entry_val = if driver == "opencode" {
+                first(host, "SELECT json_object('type','remote','url',?1,'enabled',json('true'))", [url], "{}")?
+            } else {
+                first(host, "SELECT json_object('url',?1)", [url], "{}")?
+            }
+            let ensured = first(host, r#"SELECT CASE WHEN json_type(?1,'$.' || ?2)='object' THEN ?1 ELSE json_set(?1,'$.' || ?2,json('{}')) END"#,
+                [before.json.clone(), mkey], before.json.clone())?
+            first(host, "SELECT json_set(?1,?2,json(?3))", [ensured, path_entry, entry_val], before.json.clone())?
+        } else {
+            first(host, "SELECT json_remove(?1,?2)", [before.json.clone(), path_entry], before.json.clone())?
+        }
+        return plugin_write_config_atomic(file, before, next_json)?
+    }
+
+    if driver == "pi" || driver == "opencode" {
+        let source = if driver == "pi" {
+            match (try std.text.strip_prefix(id, "npm:")) {
+                .Ok(rest) => rest,
+                .Err(_) => return .Err(PluginHttpError { status: 400u16, message: "Enter an npm package name, optionally pinned to an exact version. Pi sources must start with npm:." })
+            }
+        } else { id.clone() }
+        if !plugin_valid_npm(source) {
+            return .Err(PluginHttpError { status: 400u16, message: "Enter an npm package name, optionally pinned to an exact version. Pi sources must start with npm:." })
+        }
+        if driver == "pi" {
+            let sub = if action == "install" { "install" } else { "remove" }
+            let hcmd: Vec<str> = [sub.clone()]
+            let hflg: Vec<str> = ["--no-approve"]
+            match plugin_help_check(p, hcmd.view_of(), hflg.view_of()) {
+                .Ok(_) => {},
+                .Err(e) => return .Err(e)
+            }
+            let args: Vec<str> = [sub, id.clone(), "--no-approve"]
+            match plugin_run_native(p, args.view_of()) {
+                .Ok(_) => return .Ok(()),
+                .Err(e) => return .Err(e)
+            }
+        }
+        let file = match plugin_opencode_config_file(p) {
+            .Ok(f) => f,
+            .Err(e) => return .Err(e)
+        }
+        let before = match plugin_read_config(file) {
+            .Ok(b) => b,
+            .Err(e) => return .Err(e)
+        }
+        let ptype = scalar(host, "SELECT coalesce(json_type(?,'$.plugin'),'null')", before.json, "null")?
+        if ptype != "null" && ptype != "array" {
+            return .Err(PluginHttpError { status: 409u16, message: "This OpenCode plugin configuration needs native editing." })
+        }
+        if ptype == "array" && first(host, "SELECT 1 FROM json_each(?,'$.plugin') WHERE type!='text' LIMIT 1", [before.json.clone()], "")? == "1" {
+            return .Err(PluginHttpError { status: 409u16, message: "This OpenCode plugin configuration needs native editing." })
+        }
+        let cur_arr = if ptype == "array" { scalar(host, "SELECT ?->'$.plugin'", before.json, "[]")? } else { "[]" }
+        let next_arr = if action == "install" {
+            first(host, "SELECT json_insert(?1,'$[#]',?2)", [cur_arr, id.clone()], "[]")?
+        } else {
+            first(host, "SELECT coalesce((SELECT json_group_array(value) FROM json_each(?1) WHERE value!=?2),'[]')", [cur_arr, id.clone()], "[]")?
+        }
+        let next_json = first(host, "SELECT json_set(?1,'$.plugin',json(?2))", [before.json.clone(), next_arr], before.json.clone())?
+        return plugin_write_config_atomic(file, before, next_json)?
+    }
+
+    if driver == "codex" || driver == "claudeAgent" || driver == "muse" {
+        let qualified = action == "install" || driver != "muse"
+        let id_ok = if qualified { plugin_valid_selector(id) } else { plugin_valid_name(id) }
+        if !id_ok {
+            return .Err(PluginHttpError { status: 400u16, message: "Use the exact native plugin identifier shown in the list." })
+        }
+        if action == "install" {
+            let avail_ok = first(host, r#"SELECT 1 FROM json_each(?1,'$.entries') e
+                WHERE e.value->>'$.kind'='plugin' AND e.value->>'$.id'=?2 AND e.value->>'$.state'='available'
+                  AND EXISTS(SELECT 1 FROM json_each(e.value,'$.actions') a WHERE a.value='install') LIMIT 1"#,
+                [before_view_json.clone(), id.clone()], "")? == "1"
+            if !avail_ok {
+                return .Err(PluginHttpError {
+                    status: 409u16,
+                    message: "This plugin is not available from the current native marketplaces. Browse and review its exact identifier first."
+                })
+            }
+        }
+    } else if !plugin_valid_name(id) && !(driver == "antigravity" && plugin_valid_selector(id)) {
+        return .Err(PluginHttpError { status: 400u16, message: "Use the exact native plugin name." })
+    }
+    if driver == "antigravity" && action == "install" && !id.ends_with("@antigravity-plugins-official") {
+        return .Err(PluginHttpError {
+            status: 400u16,
+            message: "Use plugin-name@antigravity-plugins-official for an official Antigravity marketplace plugin."
+        })
+    }
+
+    let root = if driver == "muse" { "plugins" } else { "plugin" }
+    let cmd_name = if action == "remove" {
+        if driver == "codex" || driver == "muse" { "remove" } else { "uninstall" }
+    } else if driver == "codex" && action == "install" {
+        "add"
+    } else {
+        action.clone()
+    }
+    let flags: Vec<str> = Vec.new()
+    if driver == "claudeAgent" {
+        flags.push("--scope")
+        flags.push("user")
+        flags.push("--json")
+        if action == "remove" { flags.push("--keep-data") }
+    } else if driver == "codex" || driver == "muse" {
+        flags.push("--json")
+    } else if driver == "grok" && action == "remove" {
+        flags.push("--keep-data")
+    }
+    let help_flags: Vec<str> = Vec.new()
+    for f in flags { if f.starts_with("--") { help_flags.push(f.clone()) } }
+    let hcmd: Vec<str> = [root.clone(), cmd_name.clone()]
+    match plugin_help_check(p, hcmd.view_of(), help_flags.view_of()) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e)
+    }
+    let run_args: Vec<str> = [root, cmd_name, id.clone()]
+    for f in flags { run_args.push(f.clone()) }
+    let output = match plugin_run_native(p, run_args.view_of()) {
+        .Ok(o) => o,
+        .Err(e) => return .Err(e)
+    }
+    if driver == "claudeAgent" || driver == "codex" || driver == "muse" {
+        let parsed = match plugin_parse_cli_json(output) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e)
+        }
+        let pj = std.json.encode(parsed)
+        let failed = scalar(host, r#"SELECT CASE WHEN json_type(?1,'$.success')='false'
+            OR (json_type(?1,'$.error') IS NOT NULL AND json_type(?1,'$.error')!='null' AND coalesce(?1->>'$.error','')!='')
+            OR (json_type(?1,'$.failureCode') IS NOT NULL AND json_type(?1,'$.failureCode')!='null' AND coalesce(?1->>'$.failureCode','')!='')
+            THEN '1' ELSE '0' END"#, pj, "0")? == "1"
+        if failed {
+            return .Err(PluginHttpError {
+                status: 409u16,
+                message: "The provider did not complete this change. Use its native CLI for required permissions, dependency setup, policy or authentication. Refresh before retrying."
+            })
+        }
+    }
+    .Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Listing Cache & Profile Lock Helpers
+// ---------------------------------------------------------------------------
+
+priv fn plugin_cache_clear(db: u64) needs { SQLite } fails { DbError } {
+    transaction(db, true, |mut tx: Tx| -> () {
+        save_setting(tx, PLUGIN_CACHE_KEY, "{}")?
+    })?
+}
+
+priv fn plugin_cache_read(host: Tx, cache_key: str, now: i64) -> Option<str> needs { SQLite } fails { DbError } {
+    let raw = setting(host, PLUGIN_CACHE_KEY, "{}")?
+    if scalar(host, "SELECT coalesce(json_type(?),'')", raw, "")? != "object" { return .None }
+    let entry = first(host, "SELECT CASE WHEN json_type(?1,'$.\"' || ?2 || '\"')='object' THEN json_extract(?1,'$.\"' || ?2 || '\"') ELSE '' END",
+        [raw, cache_key.clone()], "")?
+    if entry == "" { return .None }
+    let at = std.num.parse_i64(scalar(host, "SELECT coalesce(CAST(?->>'$.at' AS INTEGER),0)", entry, "0")?) ?? 0
+    if now - at > PLUGIN_LISTING_FRESH_MS { return .None }
+    let view = scalar(host, "SELECT CASE WHEN json_type(?1,'$.view')='object' THEN ?1->'$.view' ELSE '' END", entry, "")?
+    if view == "" { .None } else { .Some(view) }
+}
+
+priv fn plugin_cache_write(db: u64, cache_key: str, view_json: str, now: i64) needs { SQLite } fails { DbError } {
+    transaction(db, true, |mut tx: Tx| -> () {
+        let raw = setting(tx, PLUGIN_CACHE_KEY, "{}")?
+        let base = if scalar(tx, "SELECT coalesce(json_type(?),'')", raw, "")? == "object" { raw } else { "{}" }
+        let entry = first(tx, "SELECT json_object('at',CAST(?1 AS INTEGER),'view',json(?2))", ["$now", view_json.clone()], "{}")?
+        let next = first(tx, "SELECT json_set(?1,'$.\"' || ?2 || '\"',json(?3))", [base, cache_key.clone(), entry], "{}")?
+        save_setting(tx, PLUGIN_CACHE_KEY, next)?
+    })?
+}
+
+priv fn plugin_lock_acquire(db: u64, lock_key: str, now: i64) -> bool needs { SQLite } fails { DbError } {
+    let skey = "provider-plugin-lock:${digest(lock_key)}"
+    transaction(db, true, |mut tx: Tx| -> bool {
+        let existing = setting(tx, skey, "")?
+        if existing != "" {
+            let at = std.num.parse_i64(existing) ?? 0
+            if now - at < 120000 { return false }
+        }
+        save_setting(tx, skey, "$now")?
+        true
+    })?
+}
+
+priv fn plugin_lock_release(db: u64, lock_key: str) needs { SQLite } fails { DbError } {
+    let skey = "provider-plugin-lock:${digest(lock_key)}"
+    transaction(db, true, |mut tx: Tx| -> () {
+        run_sql(tx, "DELETE FROM settings WHERE key=?", [skey.clone()])?
+    })?
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Route Handlers
+// ---------------------------------------------------------------------------
+
+fn provider_plugins_list_http(db: u64, req: http.Request, endpoint: str, instance: str, fallbacks: ProviderFallbacks, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let instance_id = query_arg(req, "instanceId", "")
+    let discover = query_arg(req, "discover", "") == "1"
+    let force = query_arg(req, "refresh", "") == "1"
+    let mode = if discover { "discover" } else { "installed" }
+    let cache_key = "$instance_id:$mode"
+    let profile = match plugin_resolve_profile(host, instance_id, fallbacks, home)? {
+        .Ok(p) => p,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    if !force {
+        if plugin_cache_read(host, cache_key, now)? is .Some(cached_view) {
+            if scalar(host, "SELECT coalesce(?->>'$.profileKey','')", cached_view, "")? == profile.profile_key {
+                return http.Response.json(200, std.json.decode<std.json.Value>(cached_view)?)
+                    .with_header("Cache-Control", "private, no-store")
+            }
+        }
+    }
+    let view_json = match plugin_build_view(host, profile, discover, true)? {
+        .Ok(v) => v,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    plugin_cache_write(db, cache_key, view_json.clone(), now)?
+    http.Response.json(200, std.json.decode<std.json.Value>(view_json)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+fn provider_plugins_detail_http(db: u64, req: http.Request, endpoint: str, instance: str, fallbacks: ProviderFallbacks, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let instance_id = query_arg(req, "instanceId", "")
+    let id = query_arg(req, "id", "")
+    let profile = match plugin_resolve_profile(host, instance_id, fallbacks, home)? {
+        .Ok(p) => p,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    if profile.driver != "codex" {
+        let view_json = match plugin_build_view(host, profile, false, false)? {
+            .Ok(v) => v,
+            .Err(err) => return denied(err.status, err.message)
+        }
+        let entry = first(host, "SELECT value FROM json_each(?1,'$.entries') WHERE value->>'$.kind'='plugin' AND value->>'$.id'=?2 LIMIT 1",
+            [view_json, id.clone()], "")?
+        if entry == "" {
+            return denied(404, "That plugin is not in the provider's list. Refresh and try again.")
+        }
+        let name = first(host, "SELECT coalesce(nullif(?1->>'$.name',''),?2)", [entry.clone(), id.clone()], id)?
+        let desc = scalar(host, "SELECT coalesce(?->>'$.description','')", entry, "")?
+        let dev = scalar(host, "SELECT coalesce(?->>'$.developer','')", entry, "")?
+        let cat = scalar(host, "SELECT coalesce(?->>'$.category','')", entry, "")?
+        let icon = scalar(host, "SELECT coalesce(?->>'$.icon','')", entry, "")?
+        let ver = scalar(host, "SELECT coalesce(?->>'$.version','')", entry, "")?
+        let installed = scalar(host, "SELECT coalesce(?->>'$.state','')", entry, "")? != "available"
+        let instructions = if profile.driver == "claudeAgent" {
+            r#"["Open Claude Code with this provider's profile. Use /mcp for service authentication and /reload-plugins after configuration changes. Native approvals still apply."]"#
+        } else {
+            r#"["Open the provider's plugin settings with this profile. Complete its required fields and permissions there. Keep credentials in the provider, never in chat."]"#
+        }
+        let setup = first(host, r#"SELECT json_object(
+            'state','unverified',
+            'detail','Installation and service access are separate. Complete required configuration, sign-in and tool approvals in this provider''s native interface on the Tot host, using the profile shown under About apps.',
+            'links',json_array(json_object('label','Provider setup guide','url',?1)),
+            'instructions',json(?2),
+            'sessionNotice',?3
+        )"#, [plugin_docs_url(profile.driver), instructions, PLUGIN_SESSION_NOTICE], "{}")?
+        let detail_json = first(host, r#"SELECT json_object(
+            'id',?1,'name',?2,'description',nullif(?3,''),'longDescription',NULL,
+            'developer',nullif(?4,''),'category',nullif(?5,''),'capabilities',json('[]'),
+            'prompts',json('[]'),'icon',nullif(?6,''),'brandColor',NULL,
+            'website',NULL,'privacy',NULL,'terms',NULL,'version',nullif(?7,''),
+            'installed',json(?8),'apps',json('[]'),'skills',json('[]'),
+            'mcpServers',json('[]'),'warning',NULL,'setup',json(?9)
+        )"#, [id, name, desc, dev, cat, icon, ver, std.json.encode(installed), setup], "{}")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(detail_json)?)
+            .with_header("Cache-Control", "private, no-store")
+    }
+
+    let cat_json = match plugin_codex_catalog(host, profile)? {
+        .Ok(c) => c,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    let found_plug = ""
+    let found_market = ""
+    let found_mpath = ""
+    let found_remote = false
+    let mrows = statement(host, "SELECT value FROM json_each(?,'$.marketplaces') WHERE type='object'", [cat_json])?
+    defer { let _ = SQLite.finish(mrows) }
+    while next_row(mrows)? {
+        let market = column(mrows, 0)?
+        let hit = first(host, "SELECT value FROM json_each(?1,'$.plugins') WHERE type='object' AND value->>'$.id'=?2 LIMIT 1",
+            [market.clone(), id.clone()], "")?
+        if hit != "" {
+            found_plug = hit
+            found_market = scalar(host, "SELECT coalesce(?->>'$.name','')", market, "")?
+            found_mpath = scalar(host, "SELECT coalesce(?->>'$.path','')", market, "")?
+            found_remote = scalar(host, "SELECT coalesce(?->>'$.source.type','')", found_plug, "")? == "remote"
+            break
+        }
+    }
+    if found_plug == "" {
+        return denied(404, "That plugin is not in Codex's catalog.")
+    }
+    let pname = scalar(host, "SELECT coalesce(?->>'$.name','')", found_plug, "")?
+    let installed = scalar(host, "SELECT CASE WHEN json_type(?,'$.installed')='true' THEN '1' ELSE '0' END", found_plug, "0")? == "1"
+    let auth_policy = scalar(host, "SELECT coalesce(?->>'$.authPolicy','')", found_plug, "")?
+    let rpc_detail_opt: Option<str> = match plugin_codex_detail_rpc(profile, pname, found_market, found_mpath, found_remote) {
+        .Ok(d) => .Some(d),
+        .Err(_) => .None
+    }
+    let rpc_plug = if rpc_detail_opt is .Some(d) {
+        scalar(host, "SELECT CASE WHEN json_type(?1,'$.plugin')='object' THEN ?1->'$.plugin' ELSE '{}' END", d, "{}")?
+    } else { "{}" }
+    let unavailable = rpc_detail_opt.is_none()
+    let raw_apps = if unavailable { "[]" } else {
+        scalar(host, "SELECT CASE WHEN json_type(?1,'$.apps')='array' THEN ?1->'$.apps' ELSE '[]' END", rpc_plug, "[]")?
+    }
+    let apps_pub = first(host, r#"SELECT coalesce((SELECT json_group_array(
+        json_object('name',coalesce(value->>'$.name',''),'description',CASE WHEN json_type(value,'$.description')='text' THEN value->>'$.description' ELSE NULL END))
+        FROM json_each(?) WHERE type='object'),'[]')"#, [raw_apps.clone()], "[]")?
+    let skills_pub = if unavailable { "[]" } else {
+        first(host, r#"SELECT coalesce((SELECT json_group_array(
+            json_object('name',coalesce(value->>'$.name',''),'description',coalesce(nullif(value->>'$.shortDescription',''),value->>'$.description')))
+            FROM json_each(?,'$.skills') WHERE type='object'),'[]')"#, [rpc_plug.clone()], "[]")?
+    }
+    let mcp_servers = if unavailable { "[]" } else {
+        scalar(host, "SELECT CASE WHEN json_type(?1,'$.mcpServers')='array' THEN ?1->'$.mcpServers' ELSE '[]' END", rpc_plug, "[]")?
+    }
+    let setup = plugin_setup_json(host, id, installed, auth_policy, raw_apps, unavailable)?
+    let warning = if unavailable {
+        "The provider's setup details did not load. Retry to check configuration and sign-in requirements."
+    } else { "" }
+    let detail_json = first(host, r#"SELECT json_object(
+        'id',?1,
+        'name',coalesce(nullif(?2->>'$.interface.displayName',''),?2->>'$.name',?1),
+        'description',CASE WHEN json_type(?2,'$.interface.shortDescription')='text' THEN ?2->>'$.interface.shortDescription' ELSE NULL END,
+        'longDescription',coalesce(nullif(?2->>'$.interface.longDescription',''),nullif(?3->>'$.description','')),
+        'developer',CASE WHEN json_type(?2,'$.interface.developerName')='text' THEN ?2->>'$.interface.developerName' ELSE NULL END,
+        'category',CASE WHEN json_type(?2,'$.interface.category')='text' THEN ?2->>'$.interface.category' ELSE NULL END,
+        'capabilities',json(CASE WHEN json_type(?2,'$.interface.capabilities')='array' THEN ?2->'$.interface.capabilities' ELSE '[]' END),
+        'prompts',json(CASE WHEN json_type(?2,'$.interface.defaultPrompt')='array' THEN
+            coalesce((SELECT json_group_array(value) FROM (SELECT value FROM json_each(?2,'$.interface.defaultPrompt') LIMIT 3)),'[]')
+            ELSE '[]' END),
+        'icon',coalesce(nullif(?2->>'$.interface.logoUrl',''),nullif(?2->>'$.interface.composerIconUrl','')),
+        'brandColor',CASE WHEN json_type(?2,'$.interface.brandColor')='text' THEN ?2->>'$.interface.brandColor' ELSE NULL END,
+        'website',CASE WHEN json_type(?2,'$.interface.websiteUrl')='text' THEN ?2->>'$.interface.websiteUrl' ELSE NULL END,
+        'privacy',CASE WHEN json_type(?2,'$.interface.privacyPolicyUrl')='text' THEN ?2->>'$.interface.privacyPolicyUrl' ELSE NULL END,
+        'terms',CASE WHEN json_type(?2,'$.interface.termsOfServiceUrl')='text' THEN ?2->>'$.interface.termsOfServiceUrl' ELSE NULL END,
+        'version',CASE WHEN json_type(?2,'$.version')='text' THEN ?2->>'$.version' ELSE NULL END,
+        'installed',json(?4),
+        'apps',json(?5),'skills',json(?6),'mcpServers',json(?7),
+        'setup',json(?8),'warning',nullif(?9,'')
+    )"#, [id, found_plug, rpc_plug, std.json.encode(installed), apps_pub, skills_pub, mcp_servers, setup, warning], "{}")?
+    http.Response.json(200, std.json.decode<std.json.Value>(detail_json)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+fn provider_plugins_action_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, fallbacks: ProviderFallbacks, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    plugin_cache_clear(db)?
+    if !terminal_control(host, request_hash(req))? {
+        return denied(403, "Manage plugins and services from Tot on its host computer. Remote clients can view them.")
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    let instance_id = field(root, "instanceId")
+    let kind = field(root, "kind")
+    let action = field(root, "action")
+    let id = field(root, "id")
+    let sc = field(root, "scope")
+    let profile_key = field(root, "profileKey")
+    let url = field(root, "url")
+    let valid_kind = kind == "plugin" || kind == "mcp" || kind == "skill"
+    let valid_action = action == "install" || action == "remove" || action == "enable" || action == "disable" || action == "update"
+    if sc != "user" || !valid_kind || !valid_action || id == "" || id.len() > 210 {
+        return denied(400, "Choose a supported user-scope action.")
+    }
+    let profile = match plugin_resolve_profile(host, instance_id, fallbacks, home)? {
+        .Ok(p) => p,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    if profile_key != profile.profile_key {
+        return denied(409, "This provider profile changed. Refresh before trying again.")
+    }
+    let lock_key = "${profile.driver}:${profile.profile_path}"
+    if !plugin_lock_acquire(db, lock_key, now)? {
+        return denied(409, "Another action is using this provider profile. Wait and refresh.")
+    }
+    defer { let _ = try plugin_lock_release(db, lock_key) }
+    if provider_host_busy(host, Tx { db: execution })? {
+        return denied(409, "Wait for Tot's current work and provider decisions to finish before changing extensions.")
+    }
+    let discover_before = kind == "plugin" && action == "install" &&
+        (profile.driver == "codex" || profile.driver == "claudeAgent" || profile.driver == "muse")
+    let before_view = match plugin_build_view(host, profile, discover_before, true)? {
+        .Ok(v) => v,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    let cap_allows = first(host, r#"SELECT 1 FROM json_each(?1,'$.capabilities') c, json_each(c.value,'$.actions') a
+        WHERE c.value->>'$.kind'=?2 AND a.value=?3 LIMIT 1"#, [before_view.clone(), kind.clone(), action.clone()], "")? == "1"
+    if !cap_allows {
+        let cap_detail = first(host, "SELECT coalesce(nullif(value->>'$.detail',''),'This action is not supported.') FROM json_each(?1,'$.capabilities') WHERE value->>'$.kind'=?2 LIMIT 1",
+            [before_view, kind], "This action is not supported.")?
+        return denied(409, cap_detail)
+    }
+    let nid = plugin_native_id(profile.driver, id)
+    let existing = first(host, r#"SELECT value FROM json_each(?1,'$.entries')
+        WHERE value->>'$.kind'=?2 AND value->>'$.id'=?3 AND value->>'$.scope'='user' AND value->>'$.state'!='available' LIMIT 1"#,
+        [before_view.clone(), kind.clone(), nid.clone()], "")?
+    if action != "install" {
+        let entry_allows = existing != "" &&
+            first(host, "SELECT 1 FROM json_each(?1,'$.actions') WHERE value=?2 LIMIT 1", [existing.clone(), action.clone()], "")? == "1"
+        if !entry_allows {
+            return denied(409, "This entry is not manageable in this scope. Refresh or use the native provider.")
+        }
+    }
+    if action == "install" && existing != "" {
+        return denied(409, "This entry is already configured. Refresh its native state.")
+    }
+    if provider_host_busy(host, Tx { db: execution })? {
+        return denied(409, "Tot started work while reading the profile. Wait for it to finish.")
+    }
+    match plugin_apply_action(host, profile, kind, action, id, url, before_view.clone())? {
+        .Ok(_) => {},
+        .Err(err) => return denied(err.status, err.message)
+    }
+    let after_res = plugin_build_view(host, profile, false, false)?
+    plugin_cache_clear(db)?
+    match after_res {
+        .Err(_) => {
+            let reply = r#"{"outcome":"unconfirmed","message":"The native command finished but its final state could not be read. Refresh before retrying. No connection or activation is confirmed.","view":null}"#
+            http.Response.json(200, std.json.decode<std.json.Value>(reply)?)
+                .with_header("Cache-Control", "private, no-store")
+        },
+        .Ok(after_view) => {
+            let after_entry = first(host, r#"SELECT value FROM json_each(?1,'$.entries')
+                WHERE value->>'$.kind'=?2 AND value->>'$.id'=?3 AND value->>'$.scope'='user' AND value->>'$.state'!='available' LIMIT 1"#,
+                [after_view.clone(), kind.clone(), nid.clone()], "")?
+            let after_state = if after_entry != "" { scalar(host, "SELECT coalesce(?->>'$.state','')", after_entry, "")? } else { "" }
+            let after_ver = if after_entry != "" { scalar(host, "SELECT coalesce(?->>'$.version','')", after_entry, "")? } else { "" }
+            let before_ver = if existing != "" { scalar(host, "SELECT coalesce(?->>'$.version','')", existing, "")? } else { "" }
+            let after_cap_manage = first(host, "SELECT 1 FROM json_each(?1,'$.capabilities') WHERE value->>'$.kind'=?2 AND value->>'$.support'='manage' LIMIT 1",
+                [after_view.clone(), kind.clone()], "")? == "1"
+            let observed = match action {
+                "remove" => after_entry == "" && after_cap_manage,
+                "disable" => after_state == "disabled",
+                "enable" => after_state == "installed",
+                "update" => after_ver != "" && after_ver != before_ver && after_state != "error",
+                _ => after_entry != "" && after_state != "error"
+            }
+            let display_name = first(host, "SELECT coalesce(nullif(value->>'$.name',''),?3) FROM json_each(?1,'$.entries') WHERE value->>'$.kind'=?2 AND value->>'$.id'=?3 LIMIT 1",
+                [before_view, kind.clone(), nid], id.clone())?
+            let completed = match action {
+                "install" => if profile.driver == "opencode" {
+                    "configured. OpenCode will install it at its next start."
+                } else if kind == "mcp" {
+                    "registered. Complete sign-in and tool approval in the provider."
+                } else {
+                    "added. Complete any required sign-in in the provider."
+                },
+                "remove" => "removed.",
+                "enable" => "enabled.",
+                "disable" => "disabled.",
+                _ => "updated."
+            }
+            let outcome = if observed { "confirmed" } else { "unconfirmed" }
+            let message = if observed {
+                "$display_name $completed"
+            } else {
+                "The native command finished, but the requested final state could not be confirmed. Refresh or inspect it in the provider before retrying."
+            }
+            let reply = first(host, "SELECT json_object('outcome',?1,'message',?2,'view',json(?3))",
+                [outcome, message, after_view], "{}")?
+            http.Response.json(200, std.json.decode<std.json.Value>(reply)?)
+                .with_header("Cache-Control", "private, no-store")
+        }
+    }
+}
+
+fn provider_plugins_refresh_session_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, fallbacks: ProviderFallbacks, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    if !terminal_control(host, request_hash(req))? {
+        return denied(403, "Refresh provider tools from Tot on its host computer.")
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    let instance_id = field(root, "instanceId")
+    let profile_key = field(root, "profileKey")
+    if instance_id == "" || profile_key == "" {
+        return denied(400, "instanceId and profileKey are required.")
+    }
+    let profile = match plugin_resolve_profile(host, instance_id, fallbacks, home)? {
+        .Ok(p) => p,
+        .Err(err) => return denied(err.status, err.message)
+    }
+    if profile.profile_key != profile_key {
+        return denied(409, "The provider profile changed. Refresh its list first.")
+    }
+    if provider_host_busy(host, Tx { db: execution })? {
+        let busy_json = r#"{"status":"unavailable","message":"Wait for Tot's current work and provider decisions to finish, then refresh conversation tools."}"#
+        return http.Response.json(200, std.json.decode<std.json.Value>(busy_json)?)
+            .with_header("Cache-Control", "private, no-store")
+    }
+    let current = stored_json(host, "chat-current-session")?.as_str() ?? ""
+    let active_provider = if current != "" {
+        scalar(host, "SELECT coalesce(?->>'$.selection.providerId','')", setting(host, "chat-session:$current", "null")?, "")?
+    } else { "" }
+    if current != "" && active_provider == instance_id && (profile.driver == "codex" || profile.driver == "claudeAgent") {
+        transaction(db, true, |mut tx: Tx| -> () {
+            let marker = first(tx, "SELECT json_object('instanceId',?1,'driver',?2,'requestedAt',CAST(?3 AS INTEGER))",
+                [instance_id.clone(), profile.driver.clone(), "$now"], "{}")?
+            save_setting(tx, "provider-plugins-session-refresh:$instance_id", marker)?
+        })?
+        let queued_json = r#"{"status":"queued","message":"Provider tool refresh queued for the next turn in this conversation. Complete native setup first; a queued refresh does not confirm authenticated access."}"#
+        return http.Response.json(200, std.json.decode<std.json.Value>(queued_json)?)
+            .with_header("Cache-Control", "private, no-store")
+    }
+    let unsupported_json = r#"{"status":"unsupported","message":"This Tot backend cannot refresh live provider tools. Complete native setup and retry a read-only request here. No service access is confirmed."}"#
+    http.Response.json(200, std.json.decode<std.json.Value>(unsupported_json)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+// Unified dispatcher for route IDs 182..=185.
+fn provider_plugins_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, fallbacks: ProviderFallbacks, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    match req.route_id() {
+        182u32 => provider_plugins_list_http(db, req, endpoint, instance, fallbacks, home, now)?,
+        183u32 => provider_plugins_detail_http(db, req, endpoint, instance, fallbacks, home, now)?,
+        184u32 => provider_plugins_action_http(db, execution, req, endpoint, instance, fallbacks, home, now)?,
+        185u32 => provider_plugins_refresh_session_http(db, execution, req, endpoint, instance, fallbacks, home, now)?,
+        _ => http.Response.status(404)
+    }
+}
+
+// The workflows catalog can still be opened if the selected provider is offline.
+fn workflow_connections(host: Tx, id: str, fallbacks: ProviderFallbacks, home: str, now: i64) -> Option<str>
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError } {
+    if id=="" { return .Some("{}") }
+    let .Ok(profile) = plugin_resolve_profile(host,id,fallbacks,home)? else { return .None }
+    if plugin_cache_read(host,"$id:installed",now)? is .Some(view_json) {
+        if scalar(host,"SELECT coalesce(?->>'profileKey','')",view_json,"")?==profile.profile_key { return .Some(view_json) }
+    }
+    let .Ok(catalog) = plugin_build_view(host,profile,false,true)? else { return .None }
+    .Some(catalog)
+}

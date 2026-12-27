@@ -40,24 +40,16 @@ struct RootView: View {
     @State private var notificationRoutine: NativeNotifications.Route?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
-    @State private var voice = LiveVoice()
-    private enum CallPresentation { case closed, fullScreen, compact, closingCompact }
-    @State private var callPresentation: CallPresentation = .closed
-    @Namespace private var callMotion
-    @State private var callStarted = Date.now
-    private var callExpanded: Bool { callPresentation == .fullScreen }
-    private var callMinimized: Bool { callPresentation == .compact }
-    private var callDockClosing: Bool { callPresentation == .closingCompact }
     private var channelsPresented: Bool { channelsOpen || channelsDismissal != nil }
 
     var body: some View {
         ZStack(alignment: .leading) {
             content
-                .environment(\.chatCovered, channelsPresented || callExpanded || showBrowser ||
+                .environment(\.chatCovered, channelsPresented || showBrowser ||
                     section != nil || showingFind || showPhonePersonas || activityDrawer != nil ||
                     notificationRoutine != nil || notificationWorker != nil)
-                .accessibilityHidden(channelsPresented || callExpanded)
-                .allowsHitTesting(!channelsPresented && !callExpanded)
+                .accessibilityHidden(channelsPresented)
+                .allowsHitTesting(!channelsPresented)
             if channelsPresented {
                 DrawerBackdrop(distance: $drawerDrag, open: channelsOpen, width: min(344, surfaceWidth - 44))
                     .ignoresSafeArea()
@@ -115,17 +107,6 @@ struct RootView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { surfaceWidth = $0 }
         .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded(handleChannelSwipe))
         .modifier(CompanionActivity())
-        .overlay {
-            if callExpanded {
-                LiveVoiceCallScreen(voice: voice, startedAt: callStarted, motion: callMotion,
-                                    minimize: { setCallPresentation(voice.active ? .compact : .closed) },
-                                    end: endCall)
-                    .transition(reduceMotion ? .identity : .offset(y: 20).combined(with: .opacity))
-            }
-        }
-        .onChange(of: voice.active) { _, active in
-            if !active { closeCallPresentation() }
-        }
     }
 
     private var channelsAnimation: Animation? {
@@ -251,9 +232,7 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .topBarLeading) { channelButton } }
                     .navigationDestination(item: $phoneChannel) { channel in
                         PhoneChannelView(channel: channel, hostID: store.connection?.instanceId ?? "",
-                                         openChannels: openChannels, openTeam: openProjectTeam, voice: voice,
-                                         openVoice: { if let api = store.api { startVoice(api) } },
-                                         callDock: AnyView(callDock))
+                                         openChannels: openChannels, openTeam: openProjectTeam)
                             .id(channel.id)
                             .navigationBarBackButtonHidden()
                     }
@@ -370,58 +349,6 @@ struct RootView: View {
             }
         }
         .onChange(of: sessionID) { _, _ in clearHostNavigation() }
-        #if DEBUG
-        .task { if ProcessInfo.processInfo.environment["TOT_UI_VOICE_FIXTURE"] == "1" { voice.showFixture() } }
-        #endif
-    }
-
-    private func setCallPresentation(_ presentation: CallPresentation) {
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.34, extraBounce: 0)) {
-            callPresentation = presentation
-        }
-    }
-
-    private func expandCall() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        setCallPresentation(.fullScreen)
-    }
-
-    private func startVoice(_ api: BackendClient) {
-        guard !voice.active else { expandCall(); return }
-        callStarted = .now
-        expandCall()
-        voice.start(api: api, projectId: phoneChannel?.projectId)
-    }
-
-    private func endCall() {
-        closeCallPresentation()
-        voice.end()
-    }
-
-    private func closeCallPresentation() {
-        guard !callDockClosing else { return }
-        guard callMinimized else { setCallPresentation(.closed); return }
-        // Keep the pill and its inset mounted while its chrome leaves, even if the host
-        // has already acknowledged End. Only release the transcript inset afterward.
-        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28),
-                      completionCriteria: .removed) {
-            callPresentation = .closingCompact
-        } completion: {
-            guard callDockClosing else { return }
-            setCallPresentation(.closed)
-        }
-    }
-
-    @ViewBuilder private var callDock: some View {
-        if !callMinimized && !callDockClosing && (voice.overviewWorking || voice.overviewNotice != nil) {
-            LiveVoiceOverviewStatus(voice: voice)
-        } else if let api = store.api, callMinimized || callDockClosing || voice.endedReason != nil {
-            LiveVoiceBar(voice: voice, motion: callMotion, compact: callMinimized || callDockClosing,
-                         dismissing: callDockClosing, retry: { startVoice(api) }, end: endCall, expand: expandCall)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-                .transition(.asymmetric(insertion: .opacity, removal: .identity))
-        }
     }
 
     private func openInFlight() {
@@ -471,7 +398,6 @@ struct RootView: View {
 
     private var conversation: some View {
         ConversationView(questionTarget: $questionTarget,
-                         callDock: phoneChannel == nil ? AnyView(callDock) : nil,
                          composerCovered: phoneChannel != nil,
                          openActivity: openInFlight)
             .environment(\.openProjectChat, selectPhoneChannel)
@@ -481,23 +407,8 @@ struct RootView: View {
                 // Principal centers on the screen, not between the leading and trailing items.
                 ToolbarItem(placement: .principal) {
                     // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
-                    ZStack {
-                        CompanionView(motionPaused: voice.active).frame(width: 56, height: 56)
-                            .opacity(voice.active ? 0 : 1)
-                        LiveVoiceOrb(phase: voice.phase, size: 60, motionPaused: callExpanded || !voice.active)
-                            .opacity(voice.active ? 1 : 0)
-                    }
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: voice.active)
-                        .opacity(callExpanded && !reduceMotion ? 0 : 1)
+                    CompanionView().frame(width: 56, height: 56)
                         .frame(width: 52, height: 52)
-                        .background {
-                            if !reduceMotion, phoneChannel == nil, callPresentation == .closed {
-                                // The stable header is the call's origin, but its canvas stays mounted.
-                                Color.clear.frame(width: 60, height: 60)
-                                    .matchedGeometryEffect(id: "call-orb", in: callMotion)
-                                    .allowsHitTesting(false)
-                            }
-                        }
                         .offset(y: 5)
                         .contentShape(.rect)
                         // Absorb taps over the decoration before they reach the transcript behind the bar.
@@ -508,20 +419,11 @@ struct RootView: View {
                     Button("Find in conversation", systemImage: "magnifyingglass") { showingFind = true }
                         .keyboardShortcut("f", modifiers: .command)
                 }
-                // Hide the bar's automatic capsule so the button's own circle is the only glass.
-                if let api = store.api, api.record.canChat, !voice.active {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        LiveVoiceButton { startVoice(api) }
-                    }.sharedBackgroundVisibility(.hidden)
-                }
             }
 
     }
 
     private func clearHostNavigation() {
-        voice.cancel()
-        callPresentation = .closed
-        voice.endedReason = nil
         channelsOpen = false
         channelsDismissal = nil
         channelsOpeningFolders = []

@@ -1,0 +1,124 @@
+namespace tot
+
+fn ask_skills(mut h: HandoffHost, args: str) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_tool(mut h,"Look for a skill.","tot_skills",args,true)?
+}
+
+fn skill_worker_turn(h: HandoffHost, prefix: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let deadline = wh_deadline()
+    loop {
+        for e in wh_events(h,"turn")? {
+            let text = attr(e,"text")
+            if text.starts_with(prefix) { return text }
+        }
+        wh_pause(deadline)
+    }
+}
+
+fn skills_tools(mut h: HandoffHost, second: str, copy: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    let personal = "$root/home/.agents/skills"
+    let local = "${h.repo}/.agents/skills"
+    for (path,name,about) in [("$personal/deck","deck","Build a slide deck.\ndisable-model-invocation: true"),
+        ("$root/home/.codex/skills/catch-up","catch-up","A separate global copy."),
+        ("$root/home/.config/opencode/skills/notes","notes","Read local notes."),
+        ("$personal/source","source","TanStack Source CLI."),
+        ("${h.repo}/.codex/skills/status","repo-status","Project-only description."),
+        ("$personal/ship","ship","Mine, not Tot's."),("$local/local","local-check",">\n  Check this\n  project.")] {
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.write_text("$path/SKILL.md","---\nname: $name\ndescription: $about\n---\nBody $name\n")?
+    }
+    std.sys.Fs.make_dir_all("$personal/source/references")?
+    std.sys.write_text("$personal/source/references/github.md","GitHub sync guide.")?
+    wh_process("ln",["-s","$personal/deck","$local/escape"])?
+    let text = "---\nname: brand\ndescription: Brand voice.\n---\nSpeak plainly.\n"
+    let manifest = "{\"name\":\"brand\",\"description\":\"Brand voice.\",\"files\":[{\"path\":\"SKILL.md\",\"digest\":\"${digest(text)}\"}]}"
+    let revision = digest(manifest)
+    let version = "$root/host/skills/versions/$revision"
+    std.sys.Fs.make_dir_all("$version/package")?
+    std.sys.write_text("$version/package/SKILL.md",text)?
+    std.sys.write_text("$version/manifest.json","$manifest\n")?
+    std.sys.Fs.make_dir_all("$root/host/skills/active")?
+    std.sys.write_text("$root/host/skills/active/brand.json","\"$revision\"\n")?
+    let found = ask_skills(mut h,r#"{"action":"search","query":""}"#)?
+    let page = found.get("skills")?
+    assert found.get("nextOffset")? == wh_json("30")? && page.len() == 30
+    let rest = ask_skills(mut h,r#"{"action":"search","offset":30}"#)?.get("skills")?
+    assert found.get("total")? == wh_json("${page.len()+rest.len()}")?
+    let ids: Vec<str> = []
+    for entries in [page,rest] {
+        for i in 0u64..entries.len() {
+            let entry = entries.at(i)?
+            let id = attr(entry,"id")
+            if id == "personal:deck" { assert flag(entry,"userInvocationOnly") }
+            if id == "personal:ship" { assert entry.get_view("userInvocationOnly").is_none() }
+            ids.push(id.clone())
+        }
+    }
+    for id in ["builtin:shadcn","hapstack:hap-mode","shared:brand","personal:deck","personal:ship"] { assert ids.contains(id) }
+    assert ids.contains("personal:notes") && !ids.contains("project:local-check") && !ids.contains("project:repo-status")
+    let main = advertise_skills(h.host,"",main_tools(h.tx)?)?
+    assert main.contains("personal:source")
+    for id in ["Source","/source","personal:source","TanStack Source","source.tanstack.com"] {
+        let selected = ask_skills(mut h,"{\"action\":\"invoke\",\"id\":\"$id\"}")?
+        assert attr(selected,"id")=="personal:source" && attr(selected,"text").ends_with("Body source\n")
+    }
+    assert main.contains("personal:deck (explicit)") && main.contains("hapstack:catch-up") && !main.contains("project:repo-status")
+    for tools in [project_tools(h.tx)?,worker_tools()] {
+        let scoped = advertise_skills(h.host,h.repo,tools)?
+        assert scoped.contains("personal:source")
+        assert scoped.contains("project:repo-status") && scoped.contains("project:local-check")
+        assert !scoped.contains("Project-only description.") && !scoped.contains("Body repo-status")
+    }
+    let guide = wh_json(r#"{"action":"read","id":"personal:source","file":"references/github.md"}"#)?
+    assert attr(wh_json(skills_tool(h.host,h.repo,guide)?)?,"text")=="GitHub sync guide."
+    let named = wh_json(r#"{"action":"invoke","id":"/repo-status"}"#)?
+    assert attr(wh_json(skills_tool(h.host,h.repo,named)?)?,"text").ends_with("Body repo-status\n")
+    assert attr(ask_skills(mut h,r#"{"action":"invoke","id":"ship"}"#)?,"id") == "hapstack:ship"
+    assert attr(ask_skills(mut h,r#"{"action":"invoke","id":"personal:ship"}"#)?,"text").ends_with("Body ship\n")
+    for id in ["catch-up","catchup","Catch me up","/catch-up","$$catch-up","hapstack:catchup"] {
+        let selected = ask_skills(mut h,"{\"action\":\"invoke\",\"id\":\"$id\"}")?
+        assert attr(selected,"id")=="hapstack:catch-up" && attr(selected,"folder")=="$copy/skills/catch-up"
+    }
+    assert std.text.lower(attr(ask_skills(mut h,r#"{"action":"read","id":"hapstack:hap-mode","file":"playbooks/bug-fix.md"}"#)?,"text")).contains("bug")
+    assert attr(ask_skills(mut h,r#"{"action":"read","id":"hapstack:ship","file":"../hap-mode/SKILL.md"}"#)?,"revision") == second
+    for args in [r#"{"action":"read","id":"hapstack:ship","file":"../../LICENSE"}"#,r#"{"action":"read","id":"personal:deck","file":"/etc/passwd"}"#] {
+        assert (wh_tool(mut h,"Look for a skill.","tot_skills",args,false)?.as_str() ?? "").contains("inside")
+    }
+    assert attr(ask_skills(mut h,r#"{"action":"invoke","id":"brand"}"#)?,"text") == text
+    let check = r#"{"action":"check"}"#
+    let checked = ask_skills(mut h,check)?
+    assert checked.len() == 2 && checked.get("checked")? == wh_json("1")? && checked.get("changed")? == wh_json("[]")?
+    std.sys.write_text("$version/package/SKILL.md","${text}Sneaky.\n")?
+    assert ask_skills(mut h,check)?.get("changed")? == text_array(["shared:brand"])?
+    assert (wh_tool(mut h,"Look for a skill.","tot_skills",r#"{"action":"invoke","id":"brand"}"#,false)?.as_str() ?? "").contains("no longer matches")
+    let w = wh_launch(mut h,"Look at the project",false)?
+    let turn = skill_worker_turn(h,"Look at the project\n\nHow Tot workers work:")?
+    assert turn.contains("personal:source")
+    assert turn.contains("0.99.0 ($second)") && turn.contains("$copy/skills/hap-mode/SKILL.md") && !turn.contains("Commit only")
+    let usage = skills_state(h)?.get("usage")?
+    assert usage.get("workerCount")? == wh_json("1")? && attr(usage,"lastVersion") == "0.99.0"
+    // The browserless chat binding adds the desktop browser tools to the worker.
+    let expected = text_array(["tot_terminal","tot_skills","tot_request_secret","tot_browser_status",
+        "tot_browser_open","tot_browser_navigate","tot_browser_snapshot","tot_browser_click","tot_browser_scroll",
+        "tot_browser_close","tot_browser_request_sign_in"])?
+    let tools = false
+    for event in wh_events(h,"thread/start")? {
+        if event.get("tools")? == expected { tools = true }
+    }
+    let workflow = false
+    for event in wh_events(h,"turn")? { if attr(event,"text").contains("engineeringWorkflow") { workflow = true } }
+    assert tools
+    assert workflow
+    assert scalar(h.tx,"SELECT json_group_array(payload_json->>'text') FROM orchestration_v2_projection_messages WHERE thread_id=? AND role='user'",w.thread,"")? == r#"["Look at the project"]"#
+    wh_reported(h,w.thread)?
+    wh_idle(h)?
+    let _ = wh_call(h,"preferences",r#"{"hapstack":false}"#,0)?
+    let disabled = ask_skills(mut h,r#"{"action":"search","query":"hap"}"#)?.get("skills")?
+    for i in 0u64..disabled.len() { assert !attr(disabled.at(i)?,"id").starts_with("hapstack:") }
+    let unavailable = wh_tool(mut h,"Use managed catch-up.","tot_skills",r#"{"action":"invoke","id":"hapstack:catch-up"}"#,false)?
+    assert (unavailable.as_str() ?? "").contains("not available")
+    let _ = wh_launch(mut h,"Look again",false)?
+    let off = skill_worker_turn(h,"Look again")?
+    assert off.contains("Hapstack is off") && !off.contains(second)
+}

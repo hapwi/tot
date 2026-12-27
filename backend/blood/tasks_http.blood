@@ -1,0 +1,95 @@
+namespace tot
+
+fn parity_json(raw: str) -> http.Response fails { std.json.Bad } {
+    http.Response.json(200,std.json.decode<std.json.Value>(raw)?)
+}
+
+fn task_events_http(host: Tx, requested: str, policy: Option<str>) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = owner_id(host,requested)?
+    if policy is .Some(raw) {
+        if scalar(host,"SELECT 1 FROM work WHERE id=?",id,"")?=="" { return denied(400,"Choose an existing task.") }
+        let clean = scalar(host,r#"WITH p AS (SELECT ?1->'responses' r,?1->>'maxReactionsPerDay' n)
+            SELECT json_object('responses',json_object('checks',r->>'checks','review',r->>'review',
+                'conflict',r->>'conflict','state',r->>'state'),'maxReactionsPerDay',cast(n AS integer))
+            FROM p WHERE json_type(?1,'$.maxReactionsPerDay') IN ('integer','real') AND n BETWEEN 1 AND 50
+            AND n=cast(n AS integer) AND json_type(r)='object'
+            AND r->>'checks' IN ('react','context','ignore') AND r->>'review' IN ('react','context','ignore')
+            AND r->>'conflict' IN ('react','context','ignore') AND r->>'state' IN ('react','context','ignore')"#,raw,"")?
+        if clean=="" { return denied(400,"Choose a response for each event and a daily reaction limit from 1 to 50.") }
+        save_setting(host,"task-event-policy:$id",clean)?
+    }
+    let defaults = r#"{"responses":{"checks":"react","review":"react","conflict":"react","state":"react"},"maxReactionsPerDay":6}"#
+    parity_json(first(host,"SELECT json_object('taskId',?,'policy',json(?),'observations',json(?))",
+        [id.clone(),setting(host,"task-event-policy:$id",defaults)?,setting(host,"task-event-context:$id","[]")?],"")?)?
+}
+
+// Use the same History predicate for list visibility and dismissal. Exact links
+// can still resolve the worker after a dismissal or a completed run.
+fn task_page(host: Tx, tasks: str, requested: str, offset: str, clear: Option<i64>, single: bool) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = statement(host,r#"WITH items AS (SELECT value item,value->>'id' id,value->>'state' state FROM json_each(?1))
+        SELECT item,id,CASE WHEN item->>'isWorking' OR item->>'blocked' OR state IN
+          ('queued','needs-input','ready-to-test','blocked','failed','budget-wait') OR
+          item->>'review' IS NOT NULL OR (state='partial' AND item->>'next'!='') THEN '0' ELSE '1' END
+        FROM items WHERE ?2='' OR id=?2 OR (?3='false' AND EXISTS(SELECT 1 FROM json_each(item,'$.workIds') WHERE value=?2))
+        ORDER BY instr(',working,checking,needs-input,budget-wait,queued,blocked,failed,partial,ready-to-test,held,done,shipped,',
+          ','||state||','),item->>'updatedAt' DESC"#,[tasks.clone(),requested.clone(),"$single"])?
+    defer { let _ = SQLite.finish(rows) }
+    let items: Vec<std.json.Value> = []
+    while next_row(rows)? {
+        let id = column(rows,1)?
+        let history = column(rows,2)?=="1"
+        let dismissed = task_dismissed(host,id)?
+        if clear.is_some() {
+            if history && !dismissed && !task_live(host,id)? && (!single || requested==id) { items.push(json_text(id)) }
+            continue
+        }
+        if requested=="" && (history || dismissed || task_accepted(host,id)?) { continue }
+        let item = column(rows,0)?
+        if dismissed {
+            item = first(host,"SELECT json_set(?,'$.dismissedAt',?->>'recordedAt')",[item,setting(host,"task-dismissal:$id","null")?],"")?
+        }
+        items.push(std.json.decode<std.json.Value>(item)?)
+    }
+    if clear is .Some(now) {
+        if single && items.is_empty() { return denied(400,"This task is no longer in History. Active and queued work cannot be cleared.") }
+        for value in items {
+            let id = value.as_str() ?? ""
+            let receipt = first(host,r#"SELECT json_object('taskId',?,'scopeBasis',?,'sourceWorkId',NULL,'runId',NULL,
+                'evidence',?,'reason','Cleared by the host owner in Tasks','recordedAt',?)"#,
+                [id.clone(),task_scope(host,id)?,if single { "Clear from history" } else { "Clear history" },iso_ms(now)],"")?
+            save_setting(host,"task-dismissal:$id",receipt)?
+        }
+        return parity_json(scalar(host,"SELECT json_object('cleared',json(?))",std.json.encode(items),"")?)?
+    }
+    parity_json(first(host,r#"WITH page AS (SELECT max(0,cast(?2 AS integer)) start)
+        SELECT json_object('items',json_group_array(json(value)),'next',
+        CASE WHEN (SELECT start FROM page)+50<json_array_length(?1) THEN (SELECT start FROM page)+50 END)
+        FROM (SELECT value FROM json_each(?1) LIMIT 50 OFFSET (SELECT start FROM page))"#,[std.json.encode(items),offset.clone()],"")?)?
+}
+
+fn tasks_http(host: Tx, tx: Tx, req: http.Request, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = query_arg(req,"taskId","")
+    let clear: Option<i64> = .None
+    let single = false
+    if req.method()==.Post {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let input = doc.root().to_value()
+        single = doc.root().get("taskId").is_some()
+        id = attr(input,"taskId")
+        if req.route_id()==223 {
+            if member(input,"taskId").as_str().is_none() { return denied(403,"Task event settings require full control access.") }
+            return task_events_http(host,id,.Some(std.json.encode(member(input,"policy"))))?
+        }
+        if single && member(input,"taskId").as_str().is_none() { return denied(400,"Choose a saved task.") }
+        clear = .Some(now)
+    } else if req.route_id()!=220 {
+        if id=="" { return denied(400,"Choose a task.") }
+        if req.route_id()==221 { return task_events_http(host,id,.None)? }
+        return task_review_http(host,id)?
+    }
+    let pending = flight_pending(host,tx,channel_environment(host,tx)?)?
+    task_page(host,summary_tasks(host,pending,true)?,id,query_arg(req,"offset","0"),clear,single)?
+}

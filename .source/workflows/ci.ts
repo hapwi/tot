@@ -1,25 +1,31 @@
-import { action, defineWorkflow, manual, pullRequest, push } from '@tanstack-source/ci'
+import { defineWorkflow, manual, pullRequest, push } from '@tanstack-source/ci'
 
 // Checks only. Packaging, signing and releases stay in .github/workflows.
-const image = 'node:26.15.1-bookworm'
+const image = 'buildpack-deps:bookworm'
 const go = {
   version: '1.27.3',
   sha256: '65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40',
 }
 
-// Vite+ installs with the pinned package managers; the image provides Node.
-const setupVp = action('voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11', {
-  with: { 'node-manager': false, 'run-install': false },
-}) // v1.22.1
-const install = { name: 'Install locked dependencies', run: 'vp install --frozen-lockfile --ignore-scripts' }
-// Some tests import backend sources; Vite+ installs those with the backend's pnpm.
-const installBackend = {
-  name: 'Install backend dependencies',
-  run: 'vp -C backend install --filter "t3..." --frozen-lockfile --ignore-scripts',
-}
+// JavaScript is confined to viewer and client packaging tools.
+const registry = ['registry.npmjs.org']
+const asUser = 'runuser -u totci -- env HOME=/home/totci FORCE_COLOR=0'
+const client = (command: string) =>
+  `bash scripts/ci-bun.sh bash -euc 'bun install --frozen-lockfile --ignore-scripts && ${command}'`
 
-// The Vite+ installer that setup-vp runs, then the packages themselves.
-const registry = ['viteplus.dev', 'raw.githubusercontent.com', 'cdn.jsdelivr.net', 'registry.npmjs.org', 'nodejs.org']
+// Source caps each PR job's egress at its permissions on main. Only build
+// downloads Blood, so the host tests and package checks share one toolchain.
+const prepare = (name: string, packages: string) => ({
+  name,
+  run: [
+    'set -euo pipefail',
+    "sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources",
+    'apt-get update',
+    `apt-get install -y --no-install-recommends curl git zip unzip ${packages}`,
+    'useradd --create-home --shell /bin/bash totci',
+    'chown -R totci: .',
+  ].join('\n'),
+})
 
 export default defineWorkflow('ci', {
   on: [pullRequest({ branches: ['main'] }), push({ branches: ['main'] }), manual()],
@@ -29,43 +35,28 @@ export default defineWorkflow('ci', {
     user: 'nonroot',
     egress: registry,
     timeoutMinutes: 10,
-    steps: [setupVp, install, installBackend, { name: 'Milestone', run: 'vp run test:milestone' }],
+    steps: [{ name: 'Check viewer and desktop packaging types', run: client('bun run typecheck') }],
   })
   .job('harness', {
     image,
-    // Root installs the system tools; the tests themselves run unprivileged.
     egress: ['deb.debian.org', ...registry],
-    timeoutMinutes: 20,
+    timeoutMinutes: 15,
     steps: [
-      {
-        name: 'Install the system tools the tests call',
-        run: [
-          'set -euo pipefail',
-          "sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources",
-          'apt-get update',
-          'apt-get install -y --no-install-recommends zip unzip lsof iproute2 procps',
-        ].join('\n'),
-      },
-      setupVp,
-      install,
-      installBackend,
-      {
-        name: 'Focused harness',
-        // Color codes in child process output break tests that parse it.
-        run: 'chown -R node: . && runuser -u node -- env HOME=/home/node FORCE_COLOR=0 node scripts/check-local.ts --focused',
-      },
+      prepare('Prepare desktop packaging tools', 'binutils procps'),
+      { name: 'Desktop packaging and update contracts', run: `${asUser} ${client('bun run test:client')}` },
     ],
   })
   .job('build', {
     image,
-    user: 'nonroot',
     egress: ['deb.debian.org', 'github.com', 'release-assets.githubusercontent.com', 'codeload.github.com', ...registry],
-    timeoutMinutes: 20,
+    timeoutMinutes: 30,
     steps: [
-      setupVp,
-      install,
-      { name: 'Build the document viewers', run: 'vp run build' },
-      { name: 'Build the pinned backend', run: 'vp run chat:build' },
+      prepare('Prepare the native toolchain', 'clang-19 lld-19 binutils sqlite3 socat libdigest-sha-perl lsof iproute2 procps'),
+      { name: 'Build the document viewers', run: `${asUser} ${client('bun run build')}` },
+      {
+        name: 'Package the Blood host and run delivery, recovery and integration tests',
+        run: `${asUser} PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19 bash scripts/ci-blood.sh bash -euc 'scripts/tot check-host && scripts/tot suite host'`,
+      },
     ],
   })
   .job('transport', {
@@ -89,12 +80,8 @@ export default defineWorkflow('ci', {
         run: 'export PATH="$HOME/go/bin:$PATH"\ncd network/tailnet && go test -mod=readonly -timeout 5m ./...',
       },
       {
-        name: 'Helper lifecycle and remote authorization',
-        run: 'node --test test/builtin-tailnet.test.ts test/paired-desktop.test.ts',
-      },
-      {
-        name: 'Build the packaged helper and notices',
-        run: 'export PATH="$HOME/go/bin:$PATH"\nnode scripts/tailnet-build.ts',
+        name: 'Compile the Linux transport',
+        run: 'export PATH="$HOME/go/bin:$PATH"\ncd network/tailnet && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /tmp/tot-tailnet .',
       },
       {
         name: 'Compile the Mac transport',

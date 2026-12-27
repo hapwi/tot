@@ -1,0 +1,414 @@
+namespace tot
+
+// Pure version, snapshot, release-catalog, download-URL and host-update-notice
+// logic for Tot's native Blood V2 update APIs. Mirrors src/desktop-support,
+// src/desktop-releases.ts and src/shared/host-update.ts without external IO.
+
+priv const UPDATES_DISTRIBUTION_REPO: str = "hapwi/tot-releases"
+priv const UPDATES_CHANGED_OFFER: str = "The offered Tot version changed. Check for updates again; the host was not changed."
+priv const UPDATES_WAITING_FOR_PROVIDER_SESSION: str = "Waiting for active work to save a resumable provider session."
+priv const UPDATES_MAX_SAFE_INT: u64 = 9007199254740991u64
+priv const UPDATES_MAX_ASSET_BYTES: u64 = 1073741824u64
+priv const UPDATES_MAX_NOTES_UNITS: u64 = 20000u64
+
+@derive(Copy)
+priv struct UpdatesStableVersion { major: u64, minor: u64, patch: u64 }
+
+@derive(Copy)
+priv struct UpdatesAlphaVersion { major: u64, minor: u64, patch: u64, alpha: u64 }
+
+priv struct UpdatesSnapshotTarget {
+    version: str,
+    source_commit: str,
+    sequence: u64,
+}
+
+priv struct UpdatesAssetMeta {
+    id: u64,
+    name: str,
+    size: u64,
+    digest: Option<str>,
+}
+
+priv fn updates_parse_uint_segment(seg: str, allow_zero: bool) -> Option<u64> {
+    if seg == "" { return .None }
+    if seg.len() > 1 && seg.starts_with("0") { return .None }
+    if !allow_zero && seg == "0" { return .None }
+    for b in std.bytes.of_str(seg) {
+        if b < 48u8 || b > 57u8 { return .None }
+    }
+    let parsed: Option<u64> = try std.text.parse_u64(seg)
+    let .Some(n) = parsed else { return .None }
+    if n > UPDATES_MAX_SAFE_INT { return .None }
+    .Some(n)
+}
+
+priv fn updates_stable_version(value: str) -> Option<UpdatesStableVersion> {
+    let parts = std.text.split(value, ".")
+    if parts.len() != 3 { return .None }
+    let .Some(major) = updates_parse_uint_segment(parts[0], true) else { return .None }
+    let .Some(minor) = updates_parse_uint_segment(parts[1], true) else { return .None }
+    let .Some(patch) = updates_parse_uint_segment(parts[2], true) else { return .None }
+    .Some(UpdatesStableVersion { major, minor, patch })
+}
+
+priv fn updates_alpha_version(value: str) -> Option<UpdatesAlphaVersion> {
+    let parts = std.text.split(value, "-alpha.")
+    if parts.len() != 2 { return .None }
+    let .Some(base) = updates_stable_version(parts[0]) else { return .None }
+    let .Some(alpha) = updates_parse_uint_segment(parts[1], false) else { return .None }
+    .Some(UpdatesAlphaVersion { major: base.major, minor: base.minor, patch: base.patch, alpha })
+}
+
+priv fn updates_release_version(value: str) -> bool {
+    updates_stable_version(value).is_some() || updates_alpha_version(value).is_some()
+}
+
+priv fn updates_release_feed_name(version: str) -> str {
+    if updates_alpha_version(version).is_some() { "alpha-linux.yml" } else { "latest-linux.yml" }
+}
+
+priv fn updates_newer_version(candidate: str, current: str) -> bool {
+    let cand_stable = updates_stable_version(candidate)
+    let curr_stable = updates_stable_version(current)
+    let cand_alpha = updates_alpha_version(candidate)
+    let curr_alpha = updates_alpha_version(current)
+    // Stable releases start a new version series after Tot's historical alpha builds.
+    if cand_stable.is_some() && curr_alpha.is_some() { return true }
+    if cand_alpha.is_some() && curr_stable.is_some() { return false }
+    if cand_stable is .Some(a) && curr_stable is .Some(b) {
+        if a.major != b.major { return a.major > b.major }
+        if a.minor != b.minor { return a.minor > b.minor }
+        return a.patch > b.patch
+    }
+    if cand_alpha is .Some(a) && curr_alpha is .Some(b) {
+        if a.major != b.major { return a.major > b.major }
+        if a.minor != b.minor { return a.minor > b.minor }
+        if a.patch != b.patch { return a.patch > b.patch }
+        return a.alpha > b.alpha
+    }
+    false
+}
+
+priv fn updates_is_commit(value: str) -> bool {
+    if value.len() != 40 { return false }
+    for b in std.bytes.of_str(value) {
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) { return false }
+    }
+    true
+}
+
+priv fn updates_parse_sequence_value(val: std.json.Value) -> Option<u64> {
+    let .Some(n) = val.as_i64() else { return .None }
+    if n <= 0 || n.to_u64() > UPDATES_MAX_SAFE_INT { return .None }
+    .Some(n.to_u64())
+}
+
+priv fn updates_parse_sequence_node(node: std.json.DocNode) -> Option<u64> {
+    let .Some(n) = node.as_i64() else { return .None }
+    if n <= 0 || n.to_u64() > UPDATES_MAX_SAFE_INT { return .None }
+    .Some(n.to_u64())
+}
+
+priv fn updates_parse_snapshot_node(node: std.json.DocNode) -> Option<UpdatesSnapshotTarget> {
+    if !node.is_object() { return .None }
+    let ver = field(node, "version")
+    let commit = field(node, "sourceCommit")
+    let .Some(seq_node) = node.get("sequence") else { return .None }
+    let .Some(seq) = updates_parse_sequence_node(seq_node) else { return .None }
+    if updates_stable_version(ver).is_none() || !updates_is_commit(commit) { return .None }
+    .Some(UpdatesSnapshotTarget { version: ver, source_commit: commit, sequence: seq })
+}
+
+priv fn updates_parse_snapshot_value(val: std.json.Value) -> Option<UpdatesSnapshotTarget> {
+    if !val.is_object() { return .None }
+    let ver = attr(val, "version")
+    let commit = attr(val, "sourceCommit")
+    let seq_val = val.get("sequence") ?? std.json.Value.Null
+    let .Some(seq) = updates_parse_sequence_value(seq_val) else { return .None }
+    if updates_stable_version(ver).is_none() || !updates_is_commit(commit) { return .None }
+    .Some(UpdatesSnapshotTarget { version: ver, source_commit: commit, sequence: seq })
+}
+
+priv fn updates_same_snapshot(a: Option<UpdatesSnapshotTarget>, b: Option<UpdatesSnapshotTarget>) -> bool {
+    let .Some(left) = a else { return false }
+    let .Some(right) = b else { return false }
+    left.version == right.version && left.sequence == right.sequence && left.source_commit == right.source_commit
+}
+
+priv fn updates_snapshot_to_value(s: UpdatesSnapshotTarget) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("version", .Str(s.version.clone()))
+    obj.push("sourceCommit", .Str(s.source_commit.clone()))
+    obj.push("sequence", std.json.Value.from_u64(s.sequence))
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+// Clip a UTF-8 string to at most `limit` UTF-16 code units on a valid UTF-8 boundary,
+// matching JavaScript's `.slice(0, limit)` bounds without splitting codepoints.
+priv fn updates_clip_units(s: str, limit: u64) -> (str, bool) {
+    let bytes = std.bytes.of_str(s)
+    let u16_count = 0u64
+    let i = 0u64
+    let n = bytes.len()
+    while i < n {
+        let b = bytes[i]
+        let char_len = if b < 128u8 { 1u64 } else if b < 224u8 { 2u64 } else if b < 240u8 { 3u64 } else { 4u64 }
+        let u16_step = if char_len == 4u64 { 2u64 } else { 1u64 }
+        if u16_count + u16_step > limit {
+            return (s[0..i].clone(), true)
+        }
+        u16_count += u16_step
+        i += char_len
+    }
+    (s.clone(), false)
+}
+
+// Only GitHub's release CDN receives direct binary requests; host cookies never go there.
+priv fn updates_release_download_url(raw: str) -> Result<str, str> {
+    if raw == "" { return .Err("Missing direct release download URL.") }
+    if raw.len() > 8192 { return .Err("The release download URL is not a GitHub release asset.") }
+    for b in std.bytes.of_str(raw) {
+        if b <= 32u8 || b >= 127u8 {
+            return .Err("The release download URL is not a GitHub release asset.")
+        }
+    }
+    let .Ok(rest) = try std.text.strip_prefix(raw, "https://") else {
+        return .Err("The release download URL is not a GitHub release asset.")
+    }
+    let end = rest.len()
+    if (try rest.find("/")) is .Ok(p) && p < end { end = p }
+    if (try rest.find("?")) is .Ok(p) && p < end { end = p }
+    if (try rest.find("#")) is .Ok(p) && p < end { end = p }
+    let authority = rest[0..end].clone()
+    if authority == "" || authority.contains("@") || authority.contains(":") {
+        return .Err("The release download URL is not a GitHub release asset.")
+    }
+    let host = std.text.lower(authority)
+    if host != "release-assets.githubusercontent.com" && host != "objects.githubusercontent.com" {
+        return .Err("The release download URL is not a GitHub release asset.")
+    }
+    .Ok(raw.clone())
+}
+
+priv fn updates_allowed_asset_name(version: str, name: str) -> bool {
+    name == updates_release_feed_name(version) ||
+    name == "Tot-$version-linux-x64.AppImage" ||
+    name == "Tot-$version-linux-x64.zip" ||
+    name == "Tot-$version-linux-x64.manifest.json" ||
+    name == "Tot-$version-linux-x64.sha256" ||
+    name == "Tot-$version-darwin-arm64.zip" ||
+    name == "Tot-$version-darwin-arm64.dmg" ||
+    name == "Tot-$version-darwin-arm64.manifest.json" ||
+    name == "Tot-$version-darwin-arm64.sha256" ||
+    name == "Tot-$version-darwin-arm64.zip.blockmap"
+}
+
+// Updater metadata may only point back to the exact release through this host.
+priv fn updates_validate_feed_yml(text: str, version: str) -> bool {
+    let expected = "Tot-$version-linux-x64.AppImage"
+    if text.contains("http:") || text.contains("https:") || text.contains("../") || text.contains("\\") {
+        return false
+    }
+    if !text.contains("path: $expected\n") || !text.contains("  - url: $expected\n") {
+        return false
+    }
+    for raw_line in std.text.split(text, "\n") {
+        let line = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1].clone() } else { raw_line.clone() }
+        let trimmed = std.text.trim(line)
+        if trimmed.starts_with("- url: ") || trimmed.starts_with("url: ") {
+            if trimmed != "- url: $expected" { return false }
+        }
+        if line.starts_with("path: ") && line != "path: $expected" {
+            return false
+        }
+    }
+    true
+}
+
+priv fn updates_is_published_release(rel: std.json.Value) -> bool {
+    if !rel.is_object() { return false }
+    let draft = (rel.get("draft") ?? std.json.Value.Null).as_bool() ?? true
+    if draft { return false }
+    let prerelease = (rel.get("prerelease") ?? std.json.Value.Null).as_bool() ?? false
+    let published_at = attr(rel, "published_at")
+    if published_at == "" { return false }
+    let tag = attr(rel, "tag_name")
+    if !tag.starts_with("v") { return false }
+    let version = tag[1..tag.len()].clone()
+    if !updates_release_version(version) { return false }
+    if updates_stable_version(version).is_some() && prerelease { return false }
+    true
+}
+
+priv fn updates_sort_releases_desc(mut list: Vec<std.json.Value>) {
+    let n = list.len()
+    for i in 1u64..n {
+        let j = i
+        while j > 0 {
+            let left_tag = attr(list[j - 1], "tag_name")
+            let right_tag = attr(list[j], "tag_name")
+            let left_ver = if left_tag.len() > 1 { left_tag[1..left_tag.len()].clone() } else { "" }
+            let right_ver = if right_tag.len() > 1 { right_tag[1..right_tag.len()].clone() } else { "" }
+            if updates_newer_version(right_ver, left_ver) {
+                let tmp = list[j - 1].clone()
+                list[j - 1] = list[j].clone()
+                list[j] = tmp
+                j -= 1
+            } else {
+                break
+            }
+        }
+    }
+}
+
+priv fn updates_published_release(releases: [std.json.Value]) -> Option<std.json.Value> {
+    let best: Option<std.json.Value> = .None
+    let best_ver = ""
+    for rel in releases {
+        if !updates_is_published_release(rel) { continue }
+        let tag = attr(rel, "tag_name")
+        let ver = tag[1..tag.len()].clone()
+        if best.is_none() || updates_newer_version(ver, best_ver) {
+            best = .Some(rel.clone())
+            best_ver = ver
+        }
+    }
+    best
+}
+
+priv fn updates_release_notes_into(mut obj: std.json.ObjectBuilder, rel: std.json.Value) {
+    let body_val = rel.get("body") ?? std.json.Value.Null
+    if body_val.as_str() is .Some(body) {
+        let (clipped, truncated) = updates_clip_units(body, UPDATES_MAX_NOTES_UNITS)
+        obj.push("notes", .Str(clipped))
+        if truncated {
+            obj.push("notesTruncated", .Bool(true))
+        }
+    } else {
+        obj.push("notes", .Null)
+    }
+}
+
+priv fn updates_intervening_releases(releases: [std.json.Value], current: str, target: str) -> Vec<std.json.Value> {
+    let matched: Vec<std.json.Value> = Vec.new()
+    for rel in releases {
+        if !updates_is_published_release(rel) { continue }
+        let tag = attr(rel, "tag_name")
+        let ver = tag[1..tag.len()].clone()
+        if updates_newer_version(ver, current) && !updates_newer_version(ver, target) {
+            matched.push(rel.clone())
+        }
+    }
+    updates_sort_releases_desc(mut matched)
+    let out: Vec<std.json.Value> = Vec.new()
+    for rel in matched {
+        let tag = attr(rel, "tag_name")
+        let ver = tag[1..tag.len()].clone()
+        let entry = std.json.object()
+        entry.push("version", .Str(ver))
+        updates_release_notes_into(mut entry, rel)
+        out.push(std.json.ObjectBuilder.finish(move entry))
+    }
+    out
+}
+
+priv fn updates_release_url(current: str, tag_name: str) -> str {
+    // Installed clients through 2.18.2 validate the private tag URL literally.
+    // Bytes and tickets always come from the verified public mirror.
+    let repo = if updates_newer_version(current, "2.18.2") { UPDATES_DISTRIBUTION_REPO } else { "hapwi/tot" }
+    "https://github.com/$repo/releases/tag/$tag_name"
+}
+
+priv fn updates_release_asset(release: std.json.Value, name: str) -> Result<UpdatesAssetMeta, str> {
+    let tag = attr(release, "tag_name")
+    if !tag.starts_with("v") { return .Err("Unknown Tot release asset.") }
+    let version = tag[1..tag.len()].clone()
+    if !updates_allowed_asset_name(version, name) {
+        return .Err("Unknown Tot release asset.")
+    }
+    let assets = release.get("assets") ?? std.json.Value.Null
+    if !assets.is_array() {
+        return .Err("This Tot release does not include the requested app.")
+    }
+    for i in 0u64..assets.len() {
+        let asset = assets.at(i) ?? std.json.Value.Null
+        if !asset.is_object() || attr(asset, "name") != name { continue }
+        let id_opt = updates_parse_sequence_value(asset.get("id") ?? std.json.Value.Null)
+        let size_opt = updates_parse_sequence_value(asset.get("size") ?? std.json.Value.Null)
+        let .Some(id) = id_opt else { return .Err("This Tot release does not include the requested app.") }
+        let .Some(size) = size_opt else { return .Err("This Tot release does not include the requested app.") }
+        if size > UPDATES_MAX_ASSET_BYTES {
+            return .Err("This Tot release does not include the requested app.")
+        }
+        let dig = (asset.get("digest") ?? std.json.Value.Null).as_str()
+        return .Ok(UpdatesAssetMeta { id, name: name.clone(), size, digest: dig })
+    }
+    .Err("This Tot release does not include the requested app.")
+}
+
+priv fn updates_format_desktop_view(releases: [std.json.Value], current: str) -> std.json.Value
+    fails { std.json.Bad } {
+    let .Some(latest) = updates_published_release(releases) else {
+        let empty = std.json.object()
+        empty.push("available", .Bool(false))
+        empty.push("version", .Null)
+        empty.push("releaseUrl", .Null)
+        empty.push("notes", .Null)
+        return std.json.ObjectBuilder.finish(move empty)
+    }
+    let tag = attr(latest, "tag_name")
+    let ver = tag[1..tag.len()].clone()
+    let between = updates_intervening_releases(releases, current, ver)
+    let out = std.json.object()
+    out.push("available", .Bool(updates_newer_version(ver, current)))
+    out.push("version", .Str(ver))
+    out.push("releaseUrl", .Str(updates_release_url(current, tag)))
+    out.push("releases", std.json.decode<std.json.Value>(std.json.encode(between))?)
+    updates_release_notes_into(mut out, latest)
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn updates_null_notice(instance_id: str) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("instanceId", .Str(instance_id.clone()))
+    obj.push("request", .Null)
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+// Small, read-only receipt for the authenticated SSE `event: host-update` stream.
+// Never exposes installer details, staging phases or controls.
+priv fn updates_host_notice_from_view(view: std.json.Value) -> std.json.Value {
+    let instance_id = attr(view, "instanceId")
+    let backend_ver = attr(view, "backendVersion")
+    let app_ver_opt = (view.get("appVersion") ?? std.json.Value.Null).as_str()
+    let app_ver = app_ver_opt ?? ""
+    let req_val = view.get("request") ?? std.json.Value.Null
+    if !req_val.is_object() { return updates_null_notice(instance_id) }
+    let req_id = attr(req_val, "id")
+    let req_ver = attr(req_val, "version")
+    let raw_phase = attr(req_val, "phase")
+    let detail = attr(req_val, "detail")
+    let has_commit = attr(req_val, "sourceCommit") != ""
+    if raw_phase == "completed" && (backend_ver != req_ver || app_ver_opt.is_none() || app_ver != req_ver) {
+        return updates_null_notice(instance_id)
+    }
+    if raw_phase != "completed" && raw_phase != "error" && raw_phase != "installing" &&
+       !has_commit && backend_ver == req_ver && app_ver_opt.is_some() && app_ver == req_ver {
+        return updates_null_notice(instance_id)
+    }
+    let waiting = raw_phase == "installing" && detail == UPDATES_WAITING_FOR_PROVIDER_SESSION
+    let phase = if raw_phase == "committing" || waiting { "queued" } else { raw_phase }
+    if phase != "queued" && phase != "downloading" && phase != "installing" &&
+       phase != "completed" && phase != "error" {
+        return updates_null_notice(instance_id)
+    }
+    let req_obj = std.json.object()
+    req_obj.push("id", .Str(req_id))
+    req_obj.push("version", .Str(req_ver))
+    req_obj.push("phase", .Str(phase))
+    let out = std.json.object()
+    out.push("instanceId", .Str(instance_id))
+    out.push("request", std.json.ObjectBuilder.finish(move req_obj))
+    std.json.ObjectBuilder.finish(move out)
+}

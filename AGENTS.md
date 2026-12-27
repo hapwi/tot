@@ -5,7 +5,7 @@ Read `README.md` and `docs/product-brief.md` for the agreed product direction. T
 ## Repository hosting
 
 - TanStack Source is authoritative for Tot. Use `https://source.tanstack.com/hapwi/tot.git` as `origin` and `src` for issues, PRs, reviews and checks. Push feature branches only to Source.
-- The [GitHub mirror](scripts/github-mirror/README.md) receives merged `main` and release tags automatically. Keep GitHub Actions, signing and release distribution on GitHub. Before an authorized release, verify GitHub main matches the approved Source commit. Follow the release policy for recording the final tag on Source.
+- The [GitHub mirror](scripts/github-mirror/README.md) receives merged `main` from Source. Run Tot Dev and development checks locally. Use GitHub Actions for release builds, signing and distribution. Before an authorized release, verify GitHub main matches the approved Source commit. Follow the release policy for recording the final tag on Source.
 
 ## Working preferences
 
@@ -34,8 +34,8 @@ Workspace access does not expand the user's requested scope. Preserve explicit a
 
 ## Integration
 
-Tot owns its backend as ordinary editable source in `backend/`. Build and change it directly; do not recreate archive-and-patch maintenance. Its T3 Oct 18 source lineage is recorded in `backend/UPSTREAM.json`, with the upstream MIT license in `backend/LICENSE`. Use `/home/hapwi/github/t3-tot-checker` only as a read-only engineering reference. Compare relevant upstream behavior before adapting beneficial code and practices, preserving attribution and Tot's product boundaries and backend contracts. Never modify that reference checkout as part of Tot work.
+Tot owns its Blood backend in `backend/blood/`, with offline peers in `backend/blood-fixtures/` and the Blood dev launcher in `scripts/blood/`. Build and change these directly. Keep the retired execution server and Node host out of the build. Its T3 Oct 18 source lineage is recorded in `backend/UPSTREAM.json`, with the upstream MIT license in `backend/LICENSE`. Use `/home/hapwi/github/t3-tot-checker` only as a read-only engineering reference. Compare relevant upstream behavior before adapting beneficial code and practices, preserving attribution and Tot's product boundaries and backend contracts. Never modify that reference checkout as part of Tot work.
 
 For Yoji interface references, use the local checkout at `/home/hapwi/github/yogi-tot-checker`. Its renderer lives in `src/renderer/src/`. Keep Tot adaptations in Tot and preserve applicable upstream license and attribution notices when bringing over source.
 
-Tot's bundled Orchestrator V2 owns new project execution. Use native project threads for implementation. Worker results and unfinished-request checks queue into the main conversation as notifications, after Tot's current reply. Preserve existing external T3 execution references by exact environment/thread/run without moving or relaunching them. Import repository registrations through supported APIs, never another app's private database. Validate retained external integration against supported interfaces. Tot may use its own project threads for user-requested work. Development-session helper subagents still require the user's explicit request.
+The Blood host owns all new project execution, including its V2 event log and projections. Use native project threads for implementation. Worker results and unfinished-request checks queue into the main conversation as notifications, after Tot's current reply. Preserve existing external T3 execution references by exact environment/thread/run without moving or relaunching them. Import repository registrations through supported APIs, never another app's private database. Validate retained external integration against supported interfaces. Tot may use its own project threads for user-requested work. Development-session helper subagents still require the user's explicit request.

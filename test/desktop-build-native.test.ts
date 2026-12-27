@@ -20,13 +20,6 @@ import {
   linuxDesktopEntry,
 } from "../scripts/release-build.ts";
 import { assertNoElectronEntries, verifyReleaseAssets } from "../scripts/release-verify.ts";
-import {
-  parseChecksums,
-  verifyArchiveEntries,
-  verifyBundleTree,
-  verifyManifest,
-} from "../src/desktop-support/mac-update.ts";
-
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const VERSION = "0.80.0";
@@ -66,15 +59,17 @@ async function stubHostStage(
   output: string,
 ) {
   await mkdir(join(output, "bin"), { recursive: true });
-  await writeFile(join(output, "bin/node"), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
-  await chmod(join(output, "bin/node"), 0o755);
+  await writeFile(join(output, "bin/tot-host"), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]));
+  await chmod(join(output, "bin/tot-host"), 0o755);
   await writeFile(
     join(output, "tot-host-release.json"),
     JSON.stringify({
       product: "Tot",
+      hostProgram: "blood-v1",
       version: VERSION,
       sourceCommit: COMMIT,
       sourceDigest: "d".repeat(64),
+      binarySha256: sha256(await readFile(join(output, "bin/tot-host"))),
       platform,
       arch,
     }) + "\n",
@@ -85,9 +80,9 @@ test("isMachOFile and collectNestedMachOFiles detect Mach-O files and skip symli
   const dir = await mkdtemp(join(tmpdir(), "tot-macho-test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, "bin"), { recursive: true });
-  const arm64Bin = join(dir, "bin/node");
+  const arm64Bin = join(dir, "bin/tot-host");
   const script = join(dir, "bin/helper.sh");
-  const link = join(dir, "bin/node-link");
+  const link = join(dir, "bin/tot-host-link");
   await writeFile(arm64Bin, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]));
   await writeFile(script, "#!/bin/sh\necho ok\n");
   await symlink(arm64Bin, link);
@@ -103,7 +98,7 @@ test("assertNoElectronEntries rejects Electron runtime files and accepts native 
       [
         "Tot.app/Contents/Info.plist",
         "Tot.app/Contents/MacOS/tot",
-        "Tot.app/Contents/Resources/app/host/bin/node",
+        "Tot.app/Contents/Resources/app/host/bin/tot-host",
         "Tot-linux-x64/tot",
         "Tot-linux-x64/resources/app/icon.png",
       ],
@@ -125,7 +120,7 @@ test("assertNoElectronEntries rejects Electron runtime files and accepts native 
   }
 });
 
-test("darwin-arm64 native release package satisfies old Mac updater and verifyReleaseAssets with zero Electron", async (t) => {
+test("darwin-arm64 native release package includes the supervised Blood host", async (t) => {
   const root = await createIsolatedRepo(t);
   const fakeBinary = join(root, "fake-tot-rune-arm64");
   await writeFile(fakeBinary, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x01, 0x02, 0x03, 0x04]));
@@ -168,7 +163,6 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
       order.push(`notices:${rustTarget}`);
       await writeFile(join(resources, "Rune-NOTICES.txt"), "fixture notices\n");
     },
-    hostSourceDigest: () => "d".repeat(64),
     signMacBundle: async ({ bundle, identity, notary, entitlements, hostEntitlements }) => {
       const engine = join(bundle, "Contents/Helpers/Tot Browser Engine.app/Contents/MacOS/opencode-browser-engine");
       assert.deepEqual(await readFile(engine), await readFile(fakeBinary));
@@ -208,25 +202,20 @@ test("darwin-arm64 native release package satisfies old Mac updater and verifyRe
   assert.equal(manifest.executable, "tot");
   assert.equal(manifest.executableSha256, sha256(await readFile(fakeBinary)));
 
-  // Existing 0.79.0 Mac in-app updater contract checks:
-  const checksums = parseChecksums(await readFile(metadata.checksumPath, "utf8"), {
-    archive: `Tot-${VERSION}-darwin-arm64.zip`,
-    manifest: `Tot-${VERSION}-darwin-arm64.manifest.json`,
-  });
-  assert.doesNotThrow(() =>
-    verifyManifest(manifest, VERSION, `Tot-${VERSION}-darwin-arm64.zip`, checksums.archive),
-  );
+  assert.equal(manifest.hostProgram, "blood-v1");
+  assert.equal(manifest.serviceMode, "supervised-native");
+  assert.equal(manifest.sha256, sha256(await readFile(metadata.archive)));
   const entries = execFileSync("unzip", ["-Z1", metadata.archive], { encoding: "utf8" })
     .split("\n")
     .filter(Boolean);
-  assert.doesNotThrow(() => verifyArchiveEntries(entries));
+  assert.ok(entries.every((name) => name.startsWith("Tot.app/")));
   assert.doesNotThrow(() => assertNoElectronEntries(entries, "mac zip"));
   assert.ok(entries.includes("Tot.app/Contents/Helpers/Tot Browser Engine.app/Contents/MacOS/opencode-browser-engine"));
 
   const unpacked = await mkdtemp(join(tmpdir(), "tot-mac-tree-"));
   t.after(() => rm(unpacked, { recursive: true, force: true }));
   execFileSync("unzip", ["-q", metadata.archive, "-d", unpacked]);
-  await verifyBundleTree(unpacked, join(unpacked, "Tot.app"));
+  assert.ok(entries.includes("Tot.app/Contents/Resources/app/host/bin/tot-host"));
 
   const plist = await readFile(join(unpacked, "Tot.app/Contents/Info.plist"), "utf8");
   assert.equal(plist, macInfoPlist(VERSION, "Tot"));
@@ -359,7 +348,6 @@ test("linux-x64 native release package + AppImage feed pass verification with ze
       assert.equal(rustTarget, "x86_64-unknown-linux-gnu");
       await writeFile(join(resources, "Rune-NOTICES.txt"), "fixture notices\n");
     },
-    hostSourceDigest: () => "d".repeat(64),
   });
 
   assert.equal(APP_RUN_SCRIPT.includes("--no-sandbox"), false);
@@ -375,7 +363,14 @@ test("linux-x64 native release package + AppImage feed pass verification with ze
   t.after(() => rm(toolsDir, { recursive: true, force: true }));
   const fakeRuntime = join(toolsDir, "runtime-x64");
   const fakeMksquashfs = join(toolsDir, "mksquashfs");
-  await writeFile(fakeRuntime, Buffer.from("FAKE-APPIMAGE-RUNTIME-HEADER----"));
+  // Simulate an AppImage built from a different host than the update archive.
+  await writeFile(fakeRuntime, `#!/bin/sh
+set -eu
+test "$1" = --appimage-extract
+mkdir -p squashfs-root/resources/app/host/bin
+cp /usr/bin/true squashfs-root/resources/app/host/bin/tot-host
+exit 0
+`);
   await writeFile(
     fakeMksquashfs,
     `#!/bin/sh
@@ -386,6 +381,10 @@ out=$2
 test -x "$src/AppRun"
 test -x "$src/tot"
 test -f "$src/resources/app/host/tot-host-release.json"
+test -x "$src/resources/app/host/bin/tot-host"
+test ! -e "$src/resources/app/host/bin/node"
+test ! -e "$src/resources/app/host/runtime/tot-chat"
+test -f "$src/resources/app/launcher.in"
 test -f "$src/tot-desktop.desktop"
 test ! -e "$src/browser-media"
 test ! -e "$src/tot.desktop"
@@ -419,6 +418,11 @@ head -c 4096 /dev/zero > "$out"
   });
   assert.equal(verified.version, VERSION);
   assert.equal(verified.sourceCommit, COMMIT);
+
+  await assert.rejects(
+    verifyReleaseAssets({ root, target: "linux-x64", environment: env, hostPlatform: "linux" }),
+    /AppImage and archive contain different Blood hosts/,
+  );
 
   // A corrupt non-executable entry must fail even if the outer manifest digest agrees.
   const marker = Buffer.from("fixture notices\n");

@@ -1,0 +1,111 @@
+namespace tot
+
+test "project icon resolution honors priority and blocks symlink escapes" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-icon", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            let repo = "$root/repo"
+            let outside = "$root/outside.png"
+            std.sys.Fs.make_dir_all("$repo/assets")?
+            std.sys.Fs.make_dir_all("$repo/public")?
+            std.sys.write_text(outside, "secret-png")?
+            std.sys.write_text("$repo/public/favicon.svg", "<svg/>")?
+            std.sys.write_text("$repo/assets/logo.png", "logo-bytes")?
+            std.sys.write_text("$repo/assets/custom.webp", "webp-bytes")?
+            std.sys.write_text("$repo/assets/readme.txt", "not-an-image")?
+            std.sys.Fs.symlink(outside, "$repo/assets/escape.png")?
+
+            assert safe_project_icon(repo, "../outside.png").is_none()
+            assert safe_project_icon(repo, "assets/escape.png").is_none()
+            assert safe_project_icon(repo, "assets/readme.txt").is_none()
+
+            let conventional = resolve_project_icon(repo, "")
+            assert conventional.is_some()
+            if conventional is .Some(asset) {
+                assert asset.file == "$repo/public/favicon.svg" && asset.mime == "image/svg+xml" && asset.version.len == 24
+            }
+
+            std.sys.write_text("$repo/plugin.json", r#"{"extensions":{"com.openai":{"interface":{"logo":"assets/logo.png"}}}}"#)?
+            let plugin = resolve_project_icon(repo, "")
+            assert plugin.is_some()
+            if plugin is .Some(asset) {
+                assert asset.file == "$repo/assets/logo.png" && asset.mime == "image/png"
+            }
+
+            let configured = resolve_project_icon(repo, "assets/custom.webp")
+            assert configured.is_some()
+            if configured is .Some(asset) {
+                assert asset.file == "$repo/assets/custom.webp" && asset.mime == "image/webp"
+            }
+        })?
+    }
+}
+
+test "repository group remote identity and folder sanitization match contract" {
+    let https = parse_remote_identity("https://user:secret@GitHub.com/Org/Repo.git?foo=1#bar")
+    assert https == .Some(("github.com/Org/Repo", "https://github.com/Org/Repo.git"))
+    let ssh = parse_remote_identity("ssh://git:pass@Example.com/team/app.git")
+    assert ssh == .Some(("example.com/team/app", "ssh://git@example.com/team/app.git"))
+    let scp = parse_remote_identity("git@GitHub.com:Org/Tool.git")
+    assert scp == .Some(("github.com/Org/Tool", "git@GitHub.com:Org/Tool.git"))
+    assert parse_remote_identity("/local/path/repo").is_none()
+
+    assert sanitize_group_folder("My App.v2") == "My-App-v2"
+    assert sanitize_group_folder("") == "repository"
+    let key = digest("example")
+    assert is_repository_group_root("/srv/tot", "/srv/tot/repository-groups/$key/project")
+    assert !is_repository_group_root("/srv/tot", "/srv/tot/repository-groups/short/project")
+    assert !is_repository_group_root("/srv/tot", "/other/repository-groups/$key/project")
+}
+
+test "import disconnect clears credentials while keeping history and external references" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        save_setting(tx, "tot-project-import-connection", r#"{"endpoint":"https://t3.invalid","expiresAt":9999999999999,"accessToken":"secret"}"#)?
+        save_setting(tx, "tot-project-import-pending-auth", r#"{"createdAt":100,"verifier":"secret"}"#)?
+        save_setting(tx, "tot-project-import-source", r#"{"environmentId":"prev-env","projects":[{"id":"ext-1"}]}"#)?
+        save_setting(tx, "tot-project-import-completed", r#"{"at":500,"endpoint":"https://t3.invalid","imported":["ext-1"],"unavailable":[]}"#)?
+        save_setting(tx, "connection:env-prev", r#"{"environmentId":"prev-env","endpoint":"https://t3.invalid"}"#)?
+        run_sql(tx, r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+            VALUES('w-ext','ext-1','c','req','prompt','running','ext-thread','ext-run','now','now')"#, [])?
+
+        let response = disconnect_project_import(tx, 1000i64)?
+        assert response.status == 200
+        let raw = match response.body { .Text(t) => t, _ => "" }
+        let parsed = std.json.decode<std.json.Value>(raw)?
+        assert parsed.get("connected")? == .Bool(false)
+        assert attr(parsed, "state") == "disconnected"
+        assert parsed.get("projectCount")?.as_i64() == .Some(1)
+        assert !raw.contains("secret")
+        assert setting(tx, "tot-project-import-connection", "")? == "null"
+        assert setting(tx, "tot-project-import-pending-auth", "")? == "null"
+        assert setting(tx, "connection:env-prev", "")? != ""
+        assert first(tx, "SELECT thread_id||':'||run_id FROM work WHERE id='w-ext'", [], "")? == "ext-thread:ext-run"
+    }
+}
+
+test "project overrides preserve nested objects for colon-delimited project ids" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        let pid = "tot-project:abc123"
+        save_project_override(tx, pid, r#"{"defaultThreadEnvMode":"worktree","defaultAutoPull":true}"#)?
+        save_project_override(tx, "tot-project:other", r#"{"defaultThreadEnvMode":"local"}"#)?
+        let raw = setting(tx, "project-settings-overrides", "{}")?
+        let entry = map_entry_json(tx, raw, pid, "{}")?
+        assert scalar(tx, "SELECT json_type(?)", entry, "")? == "object"
+        assert scalar(tx, "SELECT ?->>'defaultThreadEnvMode'", entry, "")? == "worktree"
+        assert scalar(tx, "SELECT ?->>'defaultAutoPull'", entry, "")? == "1"
+        save_project_override(tx, pid, "{}")?
+        let after = setting(tx, "project-settings-overrides", "{}")?
+        assert map_entry_json(tx, after, pid, "")? == ""
+        assert scalar(tx, "SELECT ?->>'defaultThreadEnvMode'", map_entry_json(tx, after, "tot-project:other", "{}")?, "")? == "local"
+    }
+}

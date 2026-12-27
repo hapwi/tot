@@ -1,0 +1,390 @@
+namespace tot
+
+// One-shot adoption of an existing Tot installation into an empty directory.
+// The original is only read, so rolling back is reopening it. The new pair is
+// built aside and published last; `upgrade.partial` marks an unfinished copy.
+
+const UPGRADE_STAGE: str = "upgrade.partial"
+// Everything an upgrade publishes, in order. The host store comes last, because
+// its presence marks a finished upgrade.
+priv const UPGRADE_FILES: [str; 8] = ["act-as","photos","proof","skills","tailnet","tot-dev.execution","tot-dev.execution.sqlite","tot-dev.sqlite"]
+
+@derive(std.Json)
+struct UpgradeReport {
+    environment: str, instance: str, stopped: Vec<str>, workers: u64, photos: u64, skipped: u64,
+}
+
+priv fn open_store(path: str) -> u64 needs { SQLite } fails { DbError } {
+    let db = provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
+        SQLite.open_source(name)
+    }
+    if db == 0 { fail DbError { code: 14 } }
+    db
+}
+
+// The running server holds this file exclusively. A busy file means its data
+// is still changing; a killed server releases it without any cleanup.
+priv fn hold_owner(path: str) -> u64 needs { SQLite } fails { DbError, std.sys.IoError } {
+    let db = provide { std.mem.Arena } {
+        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
+        SQLite.open(name)
+    }
+    if db == 0 { fail DbError { code: 14 } }
+    let held = false
+    defer { if !held { let _ = SQLite.close(db) } }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=0; BEGIN EXCLUSIVE"))?
+    held = true
+    db
+}
+
+priv fn copy_store(source: u64, name: std.ffi.CStr) needs { SQLite } fails { DbError } {
+    let target = SQLite.open(name)
+    if target == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(target) }
+    check_db(SQLite.backup(source,target))?
+    if first(Tx { db: target },"PRAGMA integrity_check",[],"")? != "ok" { fail DbError { code: 11 } }
+}
+
+priv fn copy_folder(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    if !std.sys.Fs.exists(from)? { return }
+    if std.sys.Fs.lstat(from)?.kind != .Dir { fail DbError { code: 14 } }
+    std.sys.Fs.create_dir_mode(to,448u32)?
+    for entry in std.sys.Fs.list(from)? {
+        // Tot writes flat folders. Do not follow links or guess at the rest.
+        if entry.kind != .File { continue }
+        let _ = std.sys.Fs.copy_file_with("$from/${entry.name}","$to/${entry.name}",
+            std.sys.CopyOptions { mode: .Preserve })?
+    }
+}
+
+// Copy a local kit or store into a fresh private directory without following links.
+fn copy_tree(from: str, to: str, depth: u64) needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    if !std.sys.Fs.exists(from)? { return }
+    if depth>16 { fail DbError { code: 14 } }
+    copy_folder(from,to)?
+    for entry in std.sys.Fs.list(from)? {
+        if entry.kind==.Dir { copy_tree("$from/${entry.name}","$to/${entry.name}",depth+1)? }
+    }
+}
+
+priv fn upgrade_connection(host: Tx, tx: Tx, source: str, environment: str, base: str, now: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let runtime = setting(host,"chat-t3-runtime","null")?
+    let workspace = attr(std.json.decode<std.json.Value>(runtime)?,"workspace")
+    // An external execution host keeps its own threads. Adopting its identity
+    // would redirect them, so only Tot's own installation is accepted.
+    if connected_environment(host)? != environment || scalar(host,"SELECT ?->>'environmentId'",runtime,"")? != environment ||
+       workspace == "" || first(tx,"SELECT 1 FROM projection_projects WHERE project_id=? AND workspace_root=?",
+           ["tot-chat-project:$environment",workspace.clone()],"")? == "" { return "" }
+    run_sql(tx,"INSERT INTO tot_environment VALUES(1,?)",[environment.clone()])?
+    save_setting(host,"upgraded-from",first(host,"SELECT json_object('directory',?,'upgradedAt',?,'runtime',json(?))",
+        [source.clone(),now.clone(),runtime],"")?)?
+    save_setting(host,"chat-t3-runtime",first(host,"SELECT json_object('environmentId',?,'baseDir',?,'workspace',?)",
+        [environment.clone(),base.clone(),workspace.clone()],"")?)?
+    save_setting(host,"connection",scalar(host,"SELECT json_object('environmentId',?,'owner','tot')",environment,"")?)?
+    // These sign in to the retired server and nothing else.
+    run_sql(host,"DELETE FROM settings WHERE key IN ('chat-t3-auth','worker-stream-auth')",[])?
+    workspace
+}
+
+// A run cannot outlive its server. Record it as stopped rather than resending
+// a message the provider may already have acted on.
+priv fn stop_abandoned_runs(tx: Tx, now: str) -> Vec<str>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let live: Vec<str> = Vec.new()
+    {
+        let rows = statement(tx,r#"SELECT json_object('run',r.run_id,'thread',r.thread_id,'attempt',r.payload_json->>'activeAttemptId',
+            'effect',(SELECT effect_id FROM orchestration_v2_effect_outbox e WHERE e.thread_id=r.thread_id
+              AND e.effect_type='provider-turn.start' AND e.payload_json->>'runId'=r.run_id ORDER BY rowid DESC LIMIT 1),
+            'status',r.status,'provider',r.provider_instance_id,'record',r.payload_json) FROM orchestration_v2_projection_runs r
+            WHERE r.status IN ('queued','preparing','starting','running','waiting') ORDER BY r.rowid"#,[])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { live.push(column(rows,0)?) }
+    }
+    let stopped: Vec<str> = Vec.new()
+    for raw in live {
+        let row = std.json.decode<std.json.Value>(raw)?
+        let run = attr(row,"run")
+        let cmd = std.json.decode<std.json.Value>(scalar(tx,"SELECT json_object('threadId',?->>'thread')",raw,"")?)?
+        let status = attr(row,"status")
+        if attr(row,"attempt") != "" && attr(row,"effect") != "" {
+            if status != "starting" && status != "running" {
+                let active = scalar(tx,"SELECT json_set(?,'$.status','running')",attr(row,"record"),"")?
+                let _ = emit_thread(tx,cmd,"run.updated",active,attr(row,"provider"),"",now)?
+            }
+            run_sql(tx,"INSERT INTO tot_codex_starts VALUES(?,?,?,?)",
+                [attr(row,"effect"),attr(row,"thread"),run.clone(),attr(row,"attempt")])?
+            fail_local_start(tx,attr(row,"effect"),"Tot was upgraded while this was unfinished. The original message was not resent.",true)?
+        } else {
+            let ended = first(tx,"SELECT json_set(?,'$.status','cancelled','$.completedAt',?)",[attr(row,"record"),now.clone()],"")?
+            let _ = emit_thread(tx,cmd,"run.updated",ended,attr(row,"provider"),"",now)?
+        }
+        stopped.push(move run)
+    }
+    // Remaining work belonged to the old process: session release, polling and capture.
+    run_sql(tx,r#"UPDATE orchestration_v2_effect_outbox SET status='cancelled',updated_at=?1,completed_at=?1,
+        lease_owner=NULL,lease_expires_at=NULL WHERE status IN ('pending','running')"#,[now.clone()])?
+    stopped
+}
+
+priv fn adopt_conversations(host: Tx, tx: Tx, environment: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let session = if id == "" { "null" } else { setting(host,"chat-session:$id","null")? }
+    if scalar(host,"SELECT ?->>'environmentId'",session,"")? == environment {
+        run_sql(tx,r#"INSERT INTO tot_chat_origin SELECT ?1->>'environmentId',?1->>'id',?1->>'epoch',?1->>'threadId',
+            ?1->'selection',?1->>'createdAt' WHERE EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id=?1->>'threadId')"#,[session])?
+        run_sql(tx,r#"INSERT INTO tot_chat_delivery SELECT r.payload_json->>'userMessageId',r.thread_id,r.run_id,'upgraded',''
+            FROM orchestration_v2_projection_runs r JOIN tot_chat_origin USING(thread_id)
+            WHERE r.payload_json->>'userMessageId' IS NOT NULL"#,[])?
+    }
+    // Project conversations were found through these settings alone.
+    let bots = statement(host,r#"SELECT substr(b.key,length('project-bot-thread:')+1),b.value->>'$',p.value->>'$' FROM settings b
+        JOIN settings p ON p.key='act-as-thread-project:'||substr(b.key,length('project-bot-thread:')+1)
+        WHERE b.key GLOB 'project-bot-thread:*' AND json_type(b.value)='text' AND json_type(p.value)='text'
+        UNION ALL SELECT t.value,substr(l.key,length('act-as-threads:')+1),p.value->>'$' FROM settings l,json_each(l.value) t
+        JOIN settings p ON p.key='act-as-thread-project:'||t.value
+        WHERE l.key GLOB 'act-as-threads:*' AND json_type(l.value)='array' AND t.value GLOB 'tot-persona:*' AND json_type(p.value)='text'"#,[])?
+    defer { let _ = SQLite.finish(bots) }
+    while next_row(bots)? {
+        let thread = column(bots,0)?
+        let bot = column(bots,1)?
+        let project = column(bots,2)?
+        if !thread.starts_with("tot-persona:") && bot != bot_id(host,environment,project)? { continue }
+        let sent = first(host,r#"SELECT json_group_object(value->>'messageId',substr(key,length('act-as-delivered:')+1)) FROM settings
+            WHERE key GLOB 'act-as-delivered:*' AND json_type(value)='object' AND value->>'threadId'=? AND value->>'messageId' IS NOT NULL"#,[thread.clone()],"{}")?
+        run_sql(tx,r#"INSERT OR IGNORE INTO tot_project_chat
+            SELECT coalesce((SELECT value FROM json_each(?5) WHERE key=r.payload_json->>'userMessageId'),'upgraded:'||r.run_id),
+              'upgraded',?1,?2,?3,r.thread_id,r.payload_json->>'userMessageId',r.run_id,coalesce(r.payload_json->>'requestedAt',t.created_at)
+            FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE r.thread_id=?4 AND t.project_id=?3 AND r.payload_json->>'userMessageId' IS NOT NULL"#,
+            [environment.clone(),bot,project,thread,sent])?
+    }
+}
+
+// The old host was still choosing who should answer these group posts.
+priv fn close_group_routes(host: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let routes = stored_json(host,"group-room-routes")?
+    if !routes.is_array() || routes.len() == 0 { return }
+    let told: Vec<str> = Vec.new()
+    for room in group_rooms(host)? {
+        for i in 0u64..routes.len() {
+            if attr(routes.at(i) ?? std.json.Value.Null,"roomId") != room.id || has_text(told,room.id) { continue }
+            told.push(room.id.clone())
+            tell_room(host,room.id,"Tot was upgraded before the last message reached anyone. Send it again.")?
+        }
+    }
+    save_setting(host,"group-room-routes","[]")?
+}
+
+// Accepted worker bindings carry the request, thread and run. Give each worker
+// one root and point at its newest run, as a native delegation does.
+priv fn adopt_workers(host: Tx, tx: Tx, environment: str, stopped: str) -> u64 needs { SQLite } fails { DbError, std.json.Bad } {
+    let origin = first(tx,"SELECT json_object('thread',thread_id,'epoch',epoch) FROM tot_chat_origin",[],"")?
+    if origin == "" { return 0u64 }
+    let count = 0u64
+    let found: Vec<(str, str, str, str)> = Vec.new()
+    {
+        let rows = statement(host,r#"SELECT a.key,json_patch(a.value,json_object('parentRunId',coalesce(a.value->>'originRunId',s.value->>'runId',''))),
+              EXISTS(SELECT 1 FROM worker_wakes w WHERE w.run_id=a.value->>'runId' AND w.phase IN ('pending','dispatching','uncertain')),
+              coalesce((SELECT i.value->>'messageId' FROM worker_wakes w JOIN settings i ON i.key='provider-input:'||(w.value->>'inputId')
+                WHERE w.run_id=a.value->>'runId' ORDER BY w.rowid DESC LIMIT 1),'')
+            FROM settings a LEFT JOIN settings s ON s.key='work-source:'||(a.value->>'originId')
+            WHERE a.key GLOB 'acting-for:*' AND json_type(a.value)='object' AND a.value->>'environmentId'=?1
+              AND a.value->>'route' IN ('worker','child') AND a.value->>'runId' IS NOT NULL
+            ORDER BY a.value->>'boundAt',a.rowid"#,[environment.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { found.push((column(rows,0)?,column(rows,1)?,column(rows,2)?,column(rows,3)?)) }
+    }
+    for (key, raw, waiting, notice) in found {
+        let binding = first(tx,r#"SELECT json_patch(?1,json_object('parentThreadId',coalesce(t.payload_json->>'$.lineage.parentThreadId',?2->>'thread'),
+              'messageId',r.payload_json->>'userMessageId','projectId',t.project_id,'runtimeMode',t.runtime_mode,
+              'dispatch',CASE ?1->>'route' WHEN 'worker' THEN 'thread_launch' ELSE 'delegate_task' END,'sourceDispatch',?1->>'dispatch'))
+            FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE r.run_id=?1->>'runId' AND r.thread_id=?1->>'threadId' AND t.deleted_at IS NULL"#,[raw.clone(),origin.clone()],"")?
+        if binding == "" { continue }
+        let run = scalar(tx,"SELECT ?->>'runId'",binding,"")?
+        let root = first(tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?1->>'threadId'",[binding.clone()],"")?
+        if root == "" {
+            count += 1
+            root = run.clone()
+            run_sql(tx,r#"INSERT INTO tot_delegations SELECT ?1->>'environmentId',?1->>'parentThreadId',?1->>'parentRunId',
+                (?1->>'sourceDispatch')||':'||(?1->>'threadId'),'upgraded',?1->>'threadId',?1->>'runId',?1"#,[binding.clone()])?
+            run_sql(tx,"INSERT INTO tot_worker_results(worker_run,chat_thread,epoch) VALUES(?1,?2->>'thread',?2->>'epoch')",[run.clone(),origin.clone()])?
+        } else if root != run {
+            // Later work keeps the worker's first owner, as native follow-ups do.
+            binding = first(tx,r#"SELECT json_set(binding,'$.runId',?1->>'runId','$.dispatch','upgraded:'||(?1->>'runId'),
+                '$.boundAt',?1->>'boundAt') FROM tot_delegations WHERE run_id=?2"#,[binding,root.clone()],"")?
+            let prior = first(tx,"SELECT coalesce((SELECT run_id FROM tot_worker_continuations WHERE worker_run=?1),?1)",[root.clone()],"")?
+            run_sql(tx,"INSERT INTO tot_codex_resumes SELECT ?1,?2->>'environmentId',?2->>'threadId',?2->>'runId','upgraded:'||(?2->>'runId'),?2",[prior,binding.clone()])?
+            run_sql(tx,r#"INSERT INTO tot_worker_continuations SELECT ?1,?2->>'runId',?2 WHERE true
+                ON CONFLICT(worker_run) DO UPDATE SET run_id=excluded.run_id,binding=excluded.binding"#,[root.clone(),binding.clone()])?
+        }
+        save_setting(host,key,binding)?
+        // Report only what was never told: a wake still waiting, or a run this
+        // upgrade stopped. Everything else already reached the conversation.
+        let told = ""
+        if waiting == "0" && scalar(tx,"SELECT 1 FROM json_each(?1->1) WHERE value=?1->>0",
+            first(tx,"SELECT json_array(?,json(?))",[run.clone(),stopped.clone()],"")?,"")? == "" {
+            told = first(tx,r#"SELECT d.message_id FROM tot_chat_delivery d JOIN orchestration_v2_projection_messages m USING(thread_id,message_id)
+                WHERE d.message_id=? AND m.payload_json->>'createdBy'!='user'"#,[notice.clone()],"")?
+            if told == "" {
+                told = "upgraded-report:$run"
+                run_sql(tx,"INSERT INTO tot_chat_delivery SELECT ?1,?2->>'thread',?1,'upgraded',''",[told.clone(),origin.clone()])?
+            }
+        }
+        run_sql(tx,"UPDATE tot_worker_results SET message_id=nullif(?,'') WHERE worker_run=?",[told,root])?
+    }
+    count
+}
+
+priv fn build_upgrade(source: str, target: str) -> UpgradeReport
+    needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { DbError, std.json.Bad, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let data = "$source/chat/backend-data/userdata"
+    let environment = std.text.trim(std.sys.Fs.read_text("$data/environment-id")?)
+    if environment == "" || environment.contains("\n") { fail DbError { code: 26 } }
+    let owner = hold_owner("$data/server-owner.sqlite")?
+    defer { let _ = SQLite.close(owner) }
+    {
+        let from = open_store("$source/tot.sqlite")?
+        defer { let _ = SQLite.close(from) }
+        copy_store(from,c"tot-dev.sqlite")?
+    }
+    {
+        let from = open_store("$data/statev2.sqlite")?
+        defer { let _ = SQLite.close(from) }
+        copy_store(from,c"tot-dev.execution.sqlite")?
+    }
+    copy_folder("$source/photos","photos")?
+    copy_folder("$source/proof","proof")?
+    // Shared skills and Tot's own network identity stay private to this user.
+    for name in ["skills","tailnet"] { copy_tree("$source/$name",name,0)? }
+    if std.sys.Fs.exists("$source/act-as")? {
+        if std.sys.Fs.lstat("$source/act-as")?.kind != .Dir { fail DbError { code: 14 } }
+        std.sys.Fs.create_dir_mode("act-as",448u32)?
+        for entry in std.sys.Fs.list("$source/act-as")? {
+            if entry.kind == .Dir { copy_folder("$source/act-as/${entry.name}","act-as/${entry.name}")? }
+        }
+    }
+    std.sys.Fs.create_dir_mode("tot-dev.execution",448u32)?
+    copy_folder("$data/attachments","tot-dev.execution/attachments")?
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    let execution = SQLite.open(c"tot-dev.execution.sqlite")
+    if execution == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(execution) }
+    require_v2_store(Tx { db: execution })?
+    let missing_memory = first(Tx { db },"SELECT 1 FROM sqlite_schema WHERE name='memory_search'",[],"")?==""
+    initialize(db)?
+    init_execution(execution)?
+    let report = transaction(db,true,|mut host: Tx| -> Option<UpgradeReport> {
+        transaction(execution,true,|mut tx: Tx| -> Option<UpgradeReport> {
+            let now = worker_now(tx)?
+            let workspace = upgrade_connection(host,tx,source,environment,"$target/tot-dev.execution",now)?
+            if workspace == "" { return .None }
+            // A download or restart requested from the old desktop can
+            // never own this installation. Keep the user's update policy.
+            run_sql(host,"DELETE FROM settings WHERE key='host-app-update'",[])?
+            // External-content FTS tables can exist with no backing index in
+            // an old export. Rebuild on the copy before replaying any messages.
+            run_sql(host,"INSERT INTO memory_message_search(memory_message_search) VALUES('rebuild')",[])?
+            if missing_memory {
+                run_sql(host,"INSERT INTO memory_search SELECT scope,'fact',key,key||' '||value FROM memory_facts",[])?
+                run_sql(host,"INSERT INTO memory_search SELECT scope,'journal',id,text FROM memory_journal",[])?
+            }
+            // Provider conversations are tied to this exact folder. Link to it
+            // so they resume and the user's files stay in one place.
+            std.sys.Fs.symlink(workspace,"tot-dev.execution/workspace")?
+            let stopped = stop_abandoned_runs(tx,now)?
+            adopt_conversations(host,tx,environment)?
+            close_group_routes(host)?
+            let workers = adopt_workers(host,tx,environment,std.json.encode(stopped))?
+            let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
+            .Some(UpgradeReport { environment: environment.clone(), instance, stopped, workers, photos: 0u64, skipped: 0u64 })
+        })?
+    })?
+    let .Some(done) = report else {
+        std.sys.Stdio.eprintln("This installation uses an execution host Tot does not own, so it cannot be upgraded.")
+        fail DbError { code: 26 }
+    }
+    if std.sys.Fs.exists("photos")? {
+        let photos = archive_photos(db)?
+        done.photos = photos.added
+        done.skipped = photos.skipped
+    }
+    check_db(SQLite.exec(db,c"PRAGMA wal_checkpoint(TRUNCATE)"))?
+    check_db(SQLite.exec(execution,c"PRAGMA wal_checkpoint(TRUNCATE)"))?
+    done
+}
+
+priv fn upgrade_file(name: str) -> bool {
+    for known in UPGRADE_FILES { if known == name { return true } }
+    name == "tot-dev.execution.lock"
+}
+
+fn upgrade_host(path: str) -> u8
+    needs { SQLite, ServiceProcess, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { DbError, std.json.Bad, std.sys.IoError, std.os.Errno, std.Malformed } {
+    let _ = ServiceProcess.mask(63u32)
+    let target = std.sys.Fs.resolve(".")?
+    if !path.starts_with("/") || !std.sys.Fs.exists("$path/tot.sqlite")? || std.sys.Fs.resolve(path)? == target {
+        std.sys.Stdio.eprintln("Choose the data folder of an existing Tot installation.")
+        return 1u8
+    }
+    let source = std.sys.Fs.resolve(path)?
+    if target.starts_with("$source/") || source.starts_with("$target/") || target=="/" {
+        std.sys.Stdio.eprintln("Choose separate data folders for the original and upgraded installations.")
+        return 1u8
+    }
+    let retry = std.sys.Fs.exists(UPGRADE_STAGE)?
+    // The host database is published last. Never erase a completed pair on
+    // retry, even if a crash or a stray marker left upgrade.partial behind.
+    if retry && (std.sys.Fs.lstat(UPGRADE_STAGE)?.kind != .Dir || std.sys.Fs.exists("tot-dev.sqlite")?) {
+        std.sys.Stdio.eprintln("The upgrade target may already contain a completed installation. Its files were preserved.")
+        return 1u8
+    }
+    for entry in std.sys.Fs.list(".")? {
+        if entry.name == "tot-dev.execution.lock" || (retry && entry.name == UPGRADE_STAGE) { continue }
+        if !retry || !upgrade_file(entry.name) {
+            std.sys.Stdio.eprintln("Upgrade into an empty folder.")
+            return 1u8
+        }
+    }
+    if retry { clear_upgrade()? }
+    std.sys.Fs.create_dir_mode(UPGRADE_STAGE,448u32)?
+    enter_folder(UPGRADE_STAGE)?
+    let report = try { build_upgrade(source,target)? } catch {
+        DbError { code } => {
+            enter_folder(target)?
+            clear_upgrade()?
+            std.sys.Stdio.eprintln(if code == 5 { "Quit the running Tot host before upgrading. Nothing was changed." }
+                else { "The upgrade stopped (SQLite $code). The original installation is unchanged." })
+            return 1u8
+        },
+        other => {
+            enter_folder(target)?
+            clear_upgrade()?
+            fail other
+        }
+    }
+    enter_folder(target)?
+    for name in UPGRADE_FILES {
+        if std.sys.Fs.exists("$UPGRADE_STAGE/$name")? { std.sys.Fs.rename("$UPGRADE_STAGE/$name",name)? }
+    }
+    std.sys.Fs.remove_tree(UPGRADE_STAGE)?
+    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+    0u8
+}
+
+priv fn enter_folder(path: str) needs { std.sys.Fs, ServiceProcess } fails { std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let _ = ServiceProcess.enter(fd.borrow().raw_fd())?
+}
+
+priv fn clear_upgrade() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in UPGRADE_FILES { std.sys.Fs.remove_tree(name)? }
+    std.sys.Fs.remove_tree(UPGRADE_STAGE)?
+}

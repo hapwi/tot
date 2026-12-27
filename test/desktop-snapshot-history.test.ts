@@ -56,25 +56,3 @@ test("snapshot history stages ordered signed pages from exact promoted commits",
   assert.deepEqual(changelogAdditions("-- Moved\n+- Moved\n+- New"), { notes: ["New"], shortened: false });
   assert.equal(changelogAdditions(`+- ${"a".repeat(1000)}`).shortened, true);
 });
-
-test("published Stable history follows catalog pagination and reports shortened notes", async (t) => {
-  const { DesktopReleases } = await import("../src/desktop-releases.ts");
-  const requested: string[] = [];
-  const entry = (version: string, body: string | null) => ({
-    id: version, tag_name: `v${version}`, body, assets: [],
-    draft: false, prerelease: false, published_at: "2026-12-04T23:13:09Z",
-  });
-  t.mock.method(globalThis, "fetch", async (url: string | URL) => {
-    requested.push(String(url));
-    if (requested.length === 1) return Response.json([
-      entry("1.11.4", null), entry("1.11.3", "- " + "x".repeat(20001)),
-    ], { headers: { link: '<https://api.github.com/repos/hapwi/tot-releases/releases?per_page=100&page=2>; rel="next"' } });
-    return Response.json([entry("1.11.2", "- Earlier"), entry("1.11.1", "- Installed")]);
-  });
-  const feed = await new DesktopReleases("unused").view("1.11.1");
-  assert.equal(requested.length, 2);
-  assert.ok("releases" in feed);
-  assert.deepEqual(feed.releases?.map(({ version, notes, notesTruncated }) => [version, notes?.length, notesTruncated]), [
-    ["1.11.4", undefined, undefined], ["1.11.3", 20000, true], ["1.11.2", 9, undefined],
-  ]);
-});

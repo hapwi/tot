@@ -1,0 +1,64 @@
+namespace tot
+
+test "window target previews reject credentials and the Tot socket" {
+    let endpoint = "http://127.0.0.1:5400"
+    assert window_preview("localhost:8000/a?b=1#view",endpoint)=="http://localhost:8000/a?b=1#view"
+    assert window_preview(" Example.com/docs ",endpoint)=="https://example.com/docs"
+    for raw in ["javascript:alert(1)","file:///etc/passwd","http://u:p@example.com/","http://[::1]:5400/",
+        "localhost:5400","https://127.1:5400/control","http://2130706433:5400/","https://bad\\@example.org"] {
+        assert window_preview(raw,endpoint)==""
+    }
+}
+
+test "window target resolves only verified local history, assignments and checkout files" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-targets", |dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            std.sys.write_text("$root/file","")?
+            std.sys.Fs.symlink("$root/file","$root/link")?
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            save_setting(tx,"discovery",scalar(tx,"SELECT json_object('environmentId','env','projects',json_array(json_object('id','p','workspaceRoot',?)))",root,"")?)?
+            run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[root.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Check tests','codex','approval-required','default',NULL,'now','now','then',NULL,'{}','codex')"#,[])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES ('child','worker',1,'codex','codex',NULL,'completed','now','then','{}')"#,[])?
+            let worker = r#"{"kind":"worker","threadId":"worker","agent":{"title":"untrusted"}}"#
+            let agent = window_target(tx,tx,worker,"")?
+            assert scalar(tx,"SELECT ?->>'$.agent.runId'",agent,"")?=="child"
+            assert agent.contains("Check tests") && !agent.contains("untrusted")
+            assert window_target(tx,tx,r#"{"kind":"worker","threadId":"tot-chat:s"}"#,"")?==r#"{"kind":"conversation"}"#
+            assert window_target(tx,tx,r#"{"kind":"file","projectId":"p","path":"file"}"#,"")?.contains("checkout")
+            assert window_target(tx,tx,r#"{"kind":"project","projectId":"p","view":"files","workspace":{"kind":"thread","threadId":"worker"}}"#,"")?.contains("working-tree")
+            assert window_target(tx,tx,r#"{"kind":"changelog","projectId":"p"}"#,"")?.contains("checkout")
+            for input in [r#"{"kind":"removeProject","projectId":"p"}"#,r#"{"kind":"worker","threadId":"worker","environmentId":"remote"}"#,
+                r#"{"kind":"file","projectId":"p","path":"link"}"#,r#"{"kind":"file","projectId":"p","path":"../file"}"#,
+                r#"{"kind":"file","projectId":"p","path":"missing"}"#,r#"{"kind":"worker","threadId":"tot-chat:other"}"#,
+                r#"{"kind":"project","projectId":"p","view":"changes","scope":"bad"}"#,
+                r#"{"kind":"changelog","projectId":"p","workspace":{"kind":"thread","threadId":"tot-chat:s"}}"#] {
+                assert window_target(tx,tx,input,"")?==""
+            }
+            run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at)
+                VALUES('w','p','lead','Fix','private','running','worker','child','now','now')"#,[])?
+            save_setting(tx,"work-environment:w",std.json.encode("env"))?
+            let assignment = r#"{"kind":"assignment","workId":"w"}"#
+            assert window_target(tx,tx,assignment,"")?==assignment
+            save_setting(tx,"work-worker-environment:w",std.json.encode("remote"))?
+            assert window_target(tx,tx,assignment,"")?==""
+            let checkout = "$root-tot-worker"
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_object('worktreePath',?,'branch','tot/worker') WHERE thread_id='worker'",[checkout])?
+            let history = r#"{"kind":"project","projectId":"p","view":"changes","workspace":{"kind":"thread","threadId":"worker"}}"#
+            assert window_target(tx,tx,history,"")?==""
+            run_sql(tx,"INSERT INTO tot_worker_checkouts VALUES('run','tool','hash','worker',?,1)",[root])?
+            run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env','tot-chat:s','run','tool','hash','worker','child',
+                '{"environmentId":"env","projectId":"p","threadId":"worker","runId":"child"}')"#,[])?
+            assert window_target(tx,tx,history,"")?.contains("working-tree")
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id='worker'",[])?
+            assert window_target(tx,tx,worker,"")?==""
+        })?
+    }
+}

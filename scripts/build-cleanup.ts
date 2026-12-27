@@ -12,9 +12,8 @@ import {
   closeSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import { sourceIdentity } from "../src/source-identity.ts";
 
 export async function withBuildLock<T>(
   root: string,
@@ -85,30 +84,28 @@ function outputPath(root: string, path: string) {
 
 /** Only the exact build just verified by release:local, never a scan of historical directories. */
 export function cleanupBuildCopies(root: string, version: string, sha: string, target: string) {
-  const native = read(join(root, "out/tot-chat-artifact.json"));
   const desktop = read(join(root, `out/desktop-artifact-${target}.json`));
   if (
-    native.version !== version ||
-    native.sourceCommit !== sha ||
-    native.sourceDirty !== false ||
-    `${native.platform}-${native.arch}` !== target ||
+    !["darwin-arm64", "linux-x64"].includes(target) ||
     desktop.version !== version ||
     desktop.sourceCommit !== sha ||
     `${desktop.platform}-${desktop.arch}` !== target
   )
-    throw new Error("Build cleanup requires the exact verified native and desktop build.");
-  const paths = [outputPath(root, native.distribution), outputPath(root, desktop.path)];
+    throw new Error("Build cleanup requires the exact verified desktop build.");
+  const path = outputPath(root, desktop.path);
   if (
-    relative(join(realpathSync(root), "out/tot-chat-package"), paths[0]) !== basename(paths[0]) ||
-    !basename(paths[0]).startsWith(`${sha}-`) ||
-    relative(join(realpathSync(root), "out/desktop", target), paths[1]) !==
+    relative(join(realpathSync(root), "out/desktop", target), path) !==
       (target === "darwin-arm64" ? "Tot-darwin-arm64" : "Tot-linux-x64")
   )
-    throw new Error(
-      "Custom build outputs were retained; cleanup only owns standard package paths.",
-    );
-  for (const path of paths) rmSync(path, { recursive: true, force: true });
-  return paths;
+    throw new Error("Custom build outputs were retained. Cleanup only owns standard package paths.");
+  const host = join(path, target === "darwin-arm64" ? "Tot.app/Contents/Resources/app/host" : "resources/app/host");
+  const release = read(outputPath(root, join(host, "tot-host-release.json")));
+  const binary = outputPath(root, join(host, "bin/tot-host"));
+  if (release.product !== "Tot" || release.sourceCommit !== sha || release.version !== version ||
+      `${release.platform}-${release.arch}` !== target || !lstatSync(binary).isFile() || hash(binary) !== release.binarySha256)
+    throw new Error("Build cleanup requires the exact verified Blood host.");
+  rmSync(path, { recursive: true });
+  return [path];
 }
 
 /** Evidence from program files copied out of the build tree, never just a version preference. */
@@ -179,8 +176,9 @@ export function installedRelease(
     const metadata = read(join(path, "tot-host-release.json"));
     if (metadata.product !== "Tot" || !includesRelease(metadata.version, metadata.sourceCommit))
       continue;
-    const identity = sourceIdentity(path);
-    if (identity.sourceCommit === metadata.sourceCommit && identity.sourceDirty === false)
+    const binary = join(path, "bin/tot-host");
+    if (existsSync(binary) && lstatSync(binary).isFile() && realpathSync(binary) === binary &&
+        hash(binary) === metadata.binarySha256)
       return true;
   }
   return false;

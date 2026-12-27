@@ -1,0 +1,110 @@
+namespace tot
+
+const APPLY_WORKER_TOOL: str = r#"{
+    "name":"tot_project_apply_worker",
+    "description":"For authorized local integration only, fast-forward the registered checkout to a verified worker commit. Requires full access, a completed assignment and clean checkouts. Supply the exact worker thread, full refs/heads/ branch, current checkout HEAD and worker commit. Never pushes or resolves conflicts.",
+    "inputSchema":{"type":"object","additionalProperties":false,
+        "required":["threadId","expectedBranch","expectedHead","workerCommit"],
+        "properties":{"threadId":{"type":"string"},"expectedBranch":{"type":"string"},
+          "expectedHead":{"type":"string"},"workerCommit":{"type":"string"}}}
+}"#
+
+priv fn full_commit(id: str) -> bool {
+    if id.len()!=40 && id.len()!=64 { return false }
+    for c in id.chars() {
+        if !(c>='0' && c<='9' || c>='a' && c<='f') { return false }
+    }
+    true
+}
+
+// Derive both paths from the registered project and the verified worktree
+// reservation. No provider-supplied filesystem path reaches Git.
+priv fn integration_target(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, thread: str) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if plan.mode!="full-access" || !project_turn_authorized(host,tx,plan.thread,plan.run)? { return "" }
+    let _ = active_codex_run(tx,plan,started)?
+    let task = first(tx,"SELECT binding->>'messageId' FROM tot_delegations WHERE thread_id=? AND parent_thread=?",
+        [thread.clone(),plan.thread.clone()],"")?
+    let page = project_worker_result(host,tx,plan,task,true)?
+    if page=="" { return "" }
+    let item = std.json.decode<std.json.Value>(page)?
+    let env = attr(item,"environmentId")
+    let run = attr(item,"runId")
+    let owner = stored_json(host,"acting-for:$env:$thread:run:$run")?
+    let origin = attr(owner,"originId")
+    if attr(item,"threadId")!=thread || marked(host,"report-only:$origin")? || !worker_continuation_allowed(host,owner)? { return "" }
+    if scalar(tx,"SELECT json_type(?,'$.plan')",page,"")?=="object" {
+        let key = revision_key(host,env,plan.thread,thread,task)?
+        if first(host,"SELECT 1 WHERE ?1->>'action'='accept' AND ?1->>'runId'=?2",
+            [setting(host,key,"null")?,run.clone()],"")?=="" { return "" }
+    }
+    let target = WorkerTarget { env, project: attr(item,"projectId"), thread: thread.clone(), run: run.clone(), latest: run.clone() }
+    if checkout_busy(tx,target,plan.cwd)? { return "" }
+    first(tx,r#"SELECT json_object('run',r.run_id,'path',t.payload_json->>'worktreePath','branch',t.payload_json->>'branch')
+        FROM tot_delegations d JOIN tot_worker_checkouts k USING(thread_id,parent_run,request_id,identity_hash)
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id
+        WHERE d.thread_id=? AND r.run_id=? AND r.status='completed' AND k.verified=1 AND k.workspace_root=?
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'"#,
+        [thread.clone(),run,plan.cwd.clone()],"")?
+}
+
+priv fn integration_clean(path: str) -> bool needs { std.sys.Process } {
+    let .Some(keys) = checkout_git(path,["config","--name-only","--null","--list"]) else { return false }
+    for key in keys.split("\0") {
+        if key.starts_with("filter.") || key.ends_with(".mergeoptions") { return false }
+    }
+    checkout_git(path,["--no-replace-objects","status","--porcelain=v1","--untracked-files=all","--ignore-submodules=none"])==.Some("")
+}
+
+priv fn integration_head(path: str) -> str needs { std.sys.Process } {
+    (checkout_git(path,["--no-replace-objects","rev-parse","--verify","HEAD^{commit}"]) ?? "").trim()
+}
+
+priv fn integration_status(root: str, worker: str, args: std.json.Value) -> str needs { std.sys.Process } {
+    let branch = attr(args,"expectedBranch")
+    let commit = attr(args,"workerCommit")
+    let head = attr(args,"expectedHead")
+    if checkout_git(root,["symbolic-ref","-q","HEAD"])!=.Some("$branch\n") ||
+       integration_head(worker)!=commit { return "" }
+    let current = integration_head(root)
+    if current==commit { return "already-applied" }
+    if current!=head || checkout_git(root,["--no-replace-objects","merge-base","--is-ancestor",head,commit]).is_none() { return "" }
+    "ready"
+}
+
+fn apply_project_worker(settings: u64, db: u64, plan: CodexStart, started: CodexStarted, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let thread = attr(args,"threadId")
+    let branch = attr(args,"expectedBranch")
+    let commit = attr(args,"workerCommit")
+    if !valid_id(thread) || !branch.starts_with("refs/heads/") || !full_commit(commit) ||
+       !full_commit(attr(args,"expectedHead")) || scalar(Tx { db },"SELECT count(*) FROM json_each(?)",std.json.encode(args),"")?!="4" { return "" }
+    let initial = transaction(settings,false,|mut host: Tx| -> str {
+        transaction(db,false,|mut tx: Tx| -> str { integration_target(host,tx,plan,started,thread)? })?
+    })?
+    if initial=="" { return "" }
+    let entry = std.json.decode<std.json.Value>(initial)?
+    let path = attr(entry,"path")
+    let root = plan.cwd
+    if !writable_checkout(root,thread,path,attr(entry,"branch")) || !integration_clean(path) ||
+       !integration_clean(root) || integration_status(root,path,args)=="" { return "" }
+    // Serialize the final authorization and local fast-forward against worker
+    // starts, stops and grant changes. A retry reads both actual Git heads.
+    transaction(settings,true,|mut host: Tx| -> str {
+        transaction(db,true,|mut tx: Tx| -> str {
+            if integration_target(host,tx,plan,started,thread)?!=initial ||
+               !writable_checkout(root,thread,path,attr(entry,"branch")) ||
+               !integration_clean(path) || !integration_clean(root) { return "" }
+            let status = integration_status(root,path,args)
+            if status=="" { return "" }
+            if status=="ready" {
+                if checkout_git(root,["--no-replace-objects","-c","maintenance.auto=false","merge","--ff-only",
+                    "--no-autostash","--no-overwrite-ignore",commit.clone()]).is_none() ||
+                    integration_status(root,path,args)!="already-applied" { return "" }
+                status="applied"
+            }
+            first(tx,"SELECT json_object('status',?,'branch',?,'commit',?)",[status,branch.clone(),commit.clone()],"")?
+        })?
+    })?
+}

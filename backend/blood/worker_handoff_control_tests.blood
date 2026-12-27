@@ -1,0 +1,239 @@
+namespace tot
+
+fn wh_scenario(mut h: HandoffHost, name: str, mut child: std.sys.IoChild) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    if name == "storage" { wh_storage(mut h)?; return }
+    if name == "files" { wh_files(mut h)?; return }
+    let task = match name {
+        "mid_turn" => "HOLD WRITE the original task ALPHA-42",
+        "decision" => "ASK_PERMISSION then HOLD",
+        _ => "HOLD first task",
+    }
+    let w = wh_launch(mut h,task,name == "mid_turn")?
+    let turn = attr(wh_event(h,"holding",0)?,"turn")
+    let claude = "{\"modelSelection\":$WH_CLAUDE}"
+    let change = "{\"modelSelection\":$WH_CLAUDE,\"clientRequestId\":\"move\"}"
+    let root = h.root.clone()
+    if name == "mid_turn" {
+        let checkout = wh_checkout(h,w.thread)?
+        let denied = "{\"modelSelection\":$WH_CLAUDE,\"evidence\":\"never said\"}"
+        assert (wh_control(mut h,w,"set-model",denied,false)?.as_str() ?? "").contains("exact instruction")
+        let stale = HandoffWorker { thread: w.thread.clone(), run: "run:stale" }
+        assert (wh_control(mut h,stale,"set-model",claude,false)?.as_str() ?? "").contains("Choose a worker")
+        assert (wh_control(mut h,w,"set-model",claude.replace("claude-opus-4-6","absent"),false)?.as_str() ?? "").contains("available worker model")
+        let steer = "{\"modelSelection\":$WH_CLAUDE,\"mode\":\"steer\",\"message\":\"x\",\"clientRequestId\":\"s\"}"
+        assert (wh_control(mut h,w,"follow-up",steer,false)?.as_str() ?? "").contains("Steering keeps")
+        let active = wh_runs(h,w.thread)?
+        assert active.len() == 1 && attr(active.at(0)?,"status") == "running"
+        let receipt = wh_control(mut h,w,"set-model",change,true)?
+        assert attr(receipt,"delivery") == "restarted" && attr(receipt,"runId") == w.run
+        let runs = wh_settled(h,w.thread,2)?
+        assert attr(runs.at(0)?,"status") == "interrupted" && attr(runs.at(0)?,"provider") == "codex"
+        assert attr(runs.at(1)?,"status") == "completed" && attr(runs.at(1)?,"provider") == "claudeAgent"
+        let prompts = wh_events(h,"claude_prompt")?
+        assert prompts.len() == 1
+        for text in ["Context handoff (full_thread_summary)","ALPHA-42","PROGRESS-$turn","Continue the current assignment"] {
+            assert attr(prompts[0],"prompt").contains(text)
+        }
+        assert std.sys.Fs.read_text("$checkout/progress.txt")? == "half done\n" && !std.sys.Fs.exists("${h.repo}/progress.txt")?
+        let second = HandoffWorker { thread: w.thread.clone(), run: attr(runs.at(1)?,"id") }
+        assert attr(wh_control(mut h,w,"set-model",change,true)?,"runId") == second.run
+        assert (wh_control(mut h,w,"set-model",change.replace(WH_CLAUDE,WH_GPT),false)?.as_str() ?? "").contains("another message")
+        assert wh_events(h,"claude_prompt")?.len() == 1
+        wh_reported(h,w.thread)?
+        let back = wh_control(mut h,second,"follow-up","{\"modelSelection\":$WH_GPT,\"message\":\"Check the last detail\",\"clientRequestId\":\"back\"}",true)?
+        assert attr(back,"delivery") == "started" && attr(back,"sourceRunId") == second.run
+        let _ = wh_settled(h,w.thread,3)?
+        let native = ""
+        let last = std.json.Value.Null
+        for e in wh_events(h,"turn")? {
+            if attr(e,"turn") == turn { native = attr(e,"thread"); assert attr(e,"cwd") == checkout }
+            if attr(e,"text").contains("Check the last detail") && attr(e,"text").contains("Context handoff") { last = e.clone() }
+        }
+        assert native != "" && attr(last,"thread") == native && attr(last,"cwd") == checkout
+        assert attr(last,"text").contains("delta_since_target_last_seen") && !attr(last,"text").contains("PROGRESS-")
+        let sandbox = ""
+        for e in wh_events(h,"thread/resume")? { if attr(e,"thread") == native { sandbox = attr(e,"sandbox") } }
+        assert sandbox == "workspace-write"
+        wh_reported(h,w.thread)?
+    } else if name == "queued" {
+        let receipt = wh_control(mut h,w,"follow-up",r#"{"message":"Then do BETA","clientRequestId":"beta"}"#,true)?
+        assert attr(receipt,"delivery") == "queued"
+        let drop = wh_control(mut h,w,"follow-up",r#"{"message":"Then do GAMMA","clientRequestId":"gamma"}"#,true)?
+        let queue = wh_native(h,w,"read",200)?.get("queue")?
+        assert queue.len() == 2 && attr(queue.at(0)?,"text") == "Then do BETA" && attr(queue.at(1)?,"text") == "Then do GAMMA"
+        assert flag(queue.at(0)?,"canCancel") && flag(queue.at(1)?,"canCancel")
+        let cancel = HandoffWorker { thread: w.thread.clone(), run: attr(drop,"messageId") }
+        let _ = wh_native(h,cancel,"cancel-queued",200)?
+        let _ = wh_native(h,cancel,"cancel-queued",409)?
+        let _ = wh_control(mut h,w,"set-model",claude,true)?
+        let runs = wh_settled(h,w.thread,3)?
+        assert attr(runs.at(0)?,"provider") == "codex" && attr(runs.at(1)?,"provider") == "claudeAgent" && attr(runs.at(2)?,"provider") == "claudeAgent"
+        let prompts = wh_events(h,"claude_prompt")?
+        assert prompts.len() == 2 && attr(prompts[0],"prompt").contains("Continue the current assignment") && attr(prompts[1],"prompt").contains("Then do BETA")
+        assert attr(prompts[0],"session_id") == attr(prompts[1],"session_id") && flag(prompts[1],"is_resume") && !attr(prompts[1],"prompt").contains("Context handoff")
+        for e in prompts { assert !attr(e,"prompt").contains("GAMMA") }
+        wh_reported(h,w.thread)?
+    } else if name == "effort" {
+        let _ = wh_control(mut h,w,"follow-up",r#"{"modelSelection":{"instanceId":"codex","model":"gpt-5.4","options":{"reasoningEffort":"high"}},"message":"Think harder","clientRequestId":"e","mode":"restart"}"#,true)?
+        let runs = wh_settled(h,w.thread,2)?
+        let native = ""
+        let checked = false
+        for e in wh_events(h,"turn")? {
+            if attr(e,"text").starts_with("HOLD first") { native = attr(e,"thread") }
+            else if native != "" && attr(e,"thread") == native && !checked {
+                assert attr(e,"effort") == "high" && attr(e,"text") == "Think harder"
+                checked = true
+            }
+        }
+        assert checked
+        wh_reported(h,w.thread)?
+        let second = HandoffWorker { thread: w.thread.clone(), run: attr(runs.at(1)?,"id") }
+        let saved = wh_control(mut h,second,"set-model",claude,true)?
+        assert attr(saved,"nextAction") == "follow-up" && wh_runs(h,w.thread)?.len() == 2 && wh_events(h,"claude_prompt")?.is_empty()
+        let _ = wh_control(mut h,second,"follow-up",r#"{"message":"Finish on the saved model","clientRequestId":"f"}"#,true)?
+        assert attr(wh_settled(h,w.thread,3)?.at(2)?,"provider") == "claudeAgent"
+    } else if name == "pause" || name == "stop" || name == "restart" {
+        std.sys.write_text("$root/slow-stop","")?
+        let model = if name == "restart" { change.clone() } else { claude.clone() }
+        let _ = wh_control(mut h,w,"set-model",model,true)?
+        if name == "restart" {
+            wh_idle(h)?
+            let kill = std.sys.command("kill")
+            std.sys.arg(mut kill,"-KILL")
+            assert child.pid() > 0
+            std.sys.arg(mut kill,"${child.pid()}")
+            assert std.sys.run_bytes(kill,1024)?.status is .Code { code: 0 }
+            assert child.wait_within(5000000000)?.is_some()
+            std.sys.Fs.remove("$root/slow-stop")?
+            wh_restart(mut h,w,change)?
+            return
+        }
+        if name == "pause" {
+            assert attr(wh_native(h,w,"read",200)?.get("handoff")?,"status") == "pending"
+            let _ = wh_native(h,w,"pause",200)?
+        } else {
+            let _ = wh_call(h,"agent/stop","{\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\",\"stopMode\":\"stop\"}",0)?
+        }
+        std.sys.Fs.remove("$root/slow-stop")?
+        let deadline = wh_deadline()
+        if name == "pause" { while attr(wh_native(h,w,"read",200)?,"status") != "paused" { wh_pause(deadline) } }
+        else { while attr(wh_runs(h,w.thread)?.at(0)?,"status") != "interrupted" { wh_pause(deadline) } }
+        std.sys.Clock.sleep(std.time.millis(600))
+        assert wh_runs(h,w.thread)?.len() == 1 && wh_events(h,"claude_prompt")?.is_empty()
+        if name == "pause" {
+            assert attr(wh_native(h,w,"read",200)?.get("handoff")?,"status") == "cancelled"
+            assert (wh_control(mut h,w,"follow-up",r#"{"message":"more","clientRequestId":"m"}"#,false)?.as_str() ?? "").contains("paused or stopped")
+            let _ = wh_native(h,w,"set-model",200)?
+            let accepted = wh_native(h,w,"resume",200)?
+            assert wh_native(h,w,"resume",200)? == accepted
+            let second = wh_settled(h,w.thread,2)?.at(1)?
+            assert attr(second,"id") == attr(accepted,"runId") && attr(second,"provider") == "claudeAgent"
+            let prompts = wh_events(h,"claude_prompt")?
+            assert prompts.len() == 1 && attr(prompts[0],"prompt").contains("Resume the remaining work")
+        }
+    } else if name == "decision" {
+        let deadline = wh_deadline()
+        while first(h.tx,"SELECT 1 FROM tot_pending_inputs WHERE status='pending'",[],"")? == "" { wh_pause(deadline) }
+        assert (wh_control(mut h,w,"set-model",claude,false)?.as_str() ?? "").contains("pending decision")
+        assert attr(wh_runs(h,w.thread)?.at(0)?,"status") == "running" && wh_events(h,"claude_prompt")?.is_empty()
+        std.sys.write_text("$root/release","")?
+        let _ = wh_settled(h,w.thread,1)?
+    } else if name == "waiting" {
+        let second = wh_launch(mut h,"Second task DELTA",false)?
+        assert attr(wh_runs(h,second.thread)?.at(0)?,"status") == "starting"
+        let _ = wh_control(mut h,second,"set-model",claude,true)?
+        let runs = wh_runs(h,second.thread)?
+        assert runs.len() == 2 && attr(runs.at(0)?,"status") == "interrupted" && attr(runs.at(1)?,"status") == "starting"
+        std.sys.write_text("$root/release","")?
+        let _ = wh_settled(h,second.thread,2)?
+        let prompts = wh_events(h,"claude_prompt")?
+        assert prompts.len() == 1 && attr(prompts[0],"prompt").contains("DELTA")
+        for e in wh_events(h,"turn")? {
+            let text = attr(e,"text")
+            assert !text.contains("DELTA") || text.contains("TOOL::") || text.contains("Worker events")
+        }
+    } else if name == "lead" { wh_lead(mut h,w)? }
+    else { assert name == "whole_request"; wh_whole(h,w)? }
+}
+
+priv fn wh_restart(mut h: HandoffHost, w: HandoffWorker, change: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let resumed = ""
+    {
+        let next = std.sys.spawn_io(wh_start(h.root)?,std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move next)
+        h.origin = read_origin(mut next)?
+        let run = wh_settled(h,w.thread,2)?.at(1)?
+        resumed = attr(run,"id")
+        assert attr(run,"status") == "completed" && attr(run,"provider") == "claudeAgent"
+        assert attr(wh_events(h,"claude_prompt")?[0],"prompt").contains("first task")
+        wh_reported(h,w.thread)?
+        wh_idle(h)?
+        let stop = std.sys.command("kill")
+        assert next.pid() > 0
+        std.sys.arg(mut stop,"${next.pid()}")
+        assert std.sys.run_bytes(stop,1024)?.status is .Code { code: 0 }
+        assert next.wait_within(5000000000)?.is_some()
+    }
+    let last = std.sys.spawn_io(wh_start(h.root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move last)
+    h.origin = read_origin(mut last)?
+    std.sys.Clock.sleep(std.time.millis(600))
+    assert wh_events(h,"claude_prompt")?.len() == 1 && wh_runs(h,w.thread)?.len() == 2
+    assert attr(wh_control(mut h,w,"set-model",change,true)?,"runId") == resumed
+}
+
+priv fn wh_lead(mut h: HandoffHost, w: HandoffWorker) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    std.sys.write_text("${h.root}/release","")?
+    let _ = wh_settled(h,w.thread,1)?
+    wh_reported(h,w.thread)?
+    wh_idle(h)?
+    let other = "${h.root}/other"
+    std.sys.Fs.make_dir_all(other)?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Other\",\"workspaceRoot\":\"$other\"}",0)?
+    h.project=scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",other,"")?
+    let bots = wh_call(h,"act-as","",200)?.get("projectBots")?
+    for i in 0..bots.len() { if attr(bots.at(i)?,"projectId") == h.project { h.bot = attr(bots.at(i)?,"id") } }
+    assert h.bot != ""
+    let delegated = wh_tool(mut h,"Start it.","tot_thread_start",r#"{"task":"Lead task OMEGA","title":"Child","clientRequestId":"c"}"#,true)?
+    let child = HandoffWorker { thread: attr(delegated,"threadId"), run: attr(delegated,"runId") }
+    let _ = wh_settled(h,child.thread,1)?
+    wh_reported(h,child.thread)?
+    let args = "{\"modelSelection\":$WH_CLAUDE,\"message\":\"Go further\",\"clientRequestId\":\"n\"}"
+    assert (wh_control(mut h,w,"follow-up",args,false)?.as_str() ?? "").contains("Choose a worker")
+    let _ = wh_control(mut h,child,"follow-up",args,true)?
+    assert attr(wh_settled(h,child.thread,2)?.at(1)?,"provider") == "claudeAgent" && attr(wh_events(h,"claude_prompt")?[0],"prompt").contains("OMEGA")
+    let listed = wh_tool(mut h,"List them.","tot_worker_control",r#"{"action":"list"}"#,true)?.get("workers")?
+    assert listed.len() == 1 && attr(listed.at(0)?,"threadId") == child.thread
+    wh_reported(h,child.thread)?
+}
+
+priv fn wh_whole(h: HandoffHost, w: HandoffWorker) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_idle(h)?
+    let work = wh_json(first(h.host,"SELECT json_object('workId',id,'runId',run_id) FROM work ORDER BY created_at LIMIT 1",[],"")?)?
+    let key = percent_encode(attr(work,"workId"))
+    let url = "interrupt?workId=$key&runId=${percent_encode(attr(work,"runId"))}"
+    let _ = wh_call(h,url,"",409)?
+    let _ = wh_call(h,"interrupt",std.json.encode(with_member(work,"runId",json_text("run:other"))),409)?
+    let _ = wh_call(h,"interrupt",r#"{"workId":"absent"}"#,404)?
+    assert attr(wh_call(h,"interrupt",std.json.encode(work),0)?,"status") == "pending"
+    let status = attr(wh_call(h,"interrupt",std.json.encode(work),0)?,"status")
+    assert status == "pending" || status == "confirmed"
+    let deadline = wh_deadline()
+    loop {
+        let result = activity_fixture(h.origin,url,"","")?
+        if attr(wh_json(result)?,"status") == "confirmed" { break }
+        wh_pause(deadline)
+    }
+    let runs = wh_runs(h,w.thread)?
+    assert runs.len() == 1 && attr(runs.at(0)?,"id") == w.run && attr(runs.at(0)?,"status") == "interrupted" && attr(runs.at(0)?,"provider") == "codex"
+    assert attr(wh_call(h,"work/$key","",200)?.get("execution")?,"phase") == "idle"
+    assert wh_call(h,"reconcile","{}",202)? == wh_json(r#"{"ok":true}"#)?
+    std.sys.Clock.sleep(std.time.millis(600))
+    assert wh_runs(h,w.thread)?.len() == 1 && wh_events(h,"turn")?.len() == 3
+    let catalog = wh_call(h,"runtime/workers","",200)?
+    assert attr(catalog,"role") == "worker" && catalog.get("providers")?.len() > 0
+    let projects = catalog.get("projects")?
+    let seen = false
+    for i in 0..projects.len() { if attr(projects.at(i)?,"id") == h.project { seen = true } }
+    assert seen
+}

@@ -12,6 +12,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "blood-orb")]
+mod blood;
+
 /// What the companion marble shows. Each mood follows live evidence, never decoration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OrbMood {
@@ -606,6 +609,8 @@ pub struct OrbController {
     raster_size: u32,
     raster_limit: u32,
     development: bool,
+    #[cfg(feature = "blood-orb")]
+    blood: Option<blood::BloodOrb>,
     surface: Vec<SurfacePixel>,
     scratch: Vec<u8>,
     motion: MarbleMotion,
@@ -638,15 +643,14 @@ impl OrbController {
     fn with_palette(seed: f64, raster_limit: u32, development: bool) -> Self {
         let initial_size = (DEFAULT_DISPLAY_PT as u32).clamp(MIN_RASTER_PX, raster_limit.max(1));
         let surface = build_surface(initial_size);
-        let mut buf = vec![0u8; (initial_size * initial_size * 4) as usize];
         let motion = MarbleMotion::new(seed, OrbMood::Idle);
-        paint_frame(&surface, &motion, OrbMood::Idle, development, &mut buf);
-        let pixels = Pixels::from_rgba(initial_size, initial_size, buf);
-        Self {
-            pixels,
+        let mut orb = Self {
+            pixels: Pixels::new(),
             raster_size: initial_size,
             raster_limit: raster_limit.max(1),
             development,
+            #[cfg(feature = "blood-orb")]
+            blood: development.then(blood::BloodOrb::default),
             surface,
             scratch: vec![0u8; (initial_size * initial_size * 4) as usize],
             motion,
@@ -659,7 +663,9 @@ impl OrbController {
             last_moving: false,
             last_frame_at: None,
             last_painted_mood: OrbMood::Idle,
-        }
+        };
+        orb.paint(OrbMood::Idle);
+        orb
     }
 
     /// The live RGBA pixel handle to pass to `el().pixels_fit(s.orb.pixels(), SurfaceFit::Fit)`.
@@ -727,6 +733,13 @@ impl OrbController {
         let (mood, mood_deadline) = self.tracker.update(now, evidence, moving);
         self.effective_mood = mood;
         self.motion.set_target(mood, moving);
+        let interval = FRAME_INTERVAL_SECS;
+        #[cfg(feature = "blood-orb")]
+        let interval = if self.blood.as_ref().is_some_and(|b| b.falling(self.motion.clock)) {
+            1. / 60.
+        } else {
+            interval
+        };
 
         let scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -749,7 +762,7 @@ impl OrbController {
                 should_paint = true;
             } else if let Some(last) = self.last_frame_at {
                 let elapsed = (now - last).max(0.0);
-                if elapsed >= FRAME_INTERVAL_SECS - 0.001 {
+                if elapsed >= interval - 0.001 {
                     self.motion.step(elapsed, mood);
                     self.last_frame_at = Some(now);
                     should_paint = true;
@@ -773,8 +786,8 @@ impl OrbController {
 
         if moving {
             let next_frame = match self.last_frame_at {
-                Some(last) => (FRAME_INTERVAL_SECS - (now - last).max(0.0)).max(0.004),
-                None => FRAME_INTERVAL_SECS,
+                Some(last) => (interval - (now - last).max(0.0)).max(0.004),
+                None => interval,
             };
             let wait = mood_deadline
                 .map(|due| (due - now).max(0.001).min(next_frame))
@@ -802,16 +815,20 @@ impl OrbController {
         } else {
             vec![0u8; len]
         };
-        paint_frame(&self.surface, &self.motion, mood, self.development, &mut buf);
+        #[cfg(feature = "blood-orb")]
+        let painted = self.blood.as_mut().is_some_and(|orb| orb.paint(&self.motion, self.raster_size, &mut buf));
+        #[cfg(not(feature = "blood-orb"))]
+        let painted = false;
+        if !painted {
+            paint_frame(&self.surface, &self.motion, mood, self.development, &mut buf);
+        }
         self.scratch = self.pixels.replace(self.raster_size, self.raster_size, buf);
         self.last_painted_mood = mood;
     }
 
     #[cfg(test)]
     pub(crate) fn snapshot_rgba(&self) -> (u32, Vec<u8>) {
-        let mut buf = vec![0u8; (self.raster_size * self.raster_size * 4) as usize];
-        paint_frame(&self.surface, &self.motion, self.effective_mood, self.development, &mut buf);
-        (self.raster_size, buf)
+        (self.raster_size, self.pixels.rgba())
     }
 
     #[cfg(test)]
@@ -861,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn development_marble_stays_yellow_in_every_mood() {
+    fn classic_development_marble_stays_yellow_in_every_mood() {
         let size = 32;
         let surface = build_surface(size);
         for mood in [OrbMood::Idle, OrbMood::Working, OrbMood::Waiting, OrbMood::Settled] {
@@ -870,6 +887,27 @@ mod tests {
             let [r, g, b] = mean_rgb_inside(size, &pixels);
             assert!(r > g && g > b, "{mood:?} should stay yellow: {r}, {g}, {b}");
         }
+    }
+
+    #[cfg(feature = "blood-orb")]
+    #[test]
+    fn blood_orb_moves_and_pauses_with_the_window() {
+        let mut orb = OrbController::with_palette(0., DEFAULT_RASTER_LIMIT, true);
+        let evidence = OrbEvidence::default();
+        assert!(orb.poll(0., &evidence, true, 2.).is_some());
+        let (size, first) = orb.snapshot_rgba();
+        let [r, g, b] = mean_rgb_inside(size, &first);
+        assert!(r > 2. * g && r > 2. * b && first[3] == 0);
+        orb.poll(0.08, &evidence, true, 2.);
+        let moving = orb.snapshot_rgba().1;
+        assert!(pixel_diff(&first, &moving) > 0);
+        orb.set_window_active_for_test(false, true);
+        assert!(orb.poll(2., &evidence, true, 2.).is_none());
+        assert_eq!(moving, orb.snapshot_rgba().1);
+        orb.set_window_active_for_test(true, true);
+        orb.begin_view(true);
+        assert!(orb.poll(3., &evidence, true, 2.).is_none());
+        assert_eq!(moving, orb.snapshot_rgba().1);
     }
 
     #[test]
@@ -1152,6 +1190,42 @@ mod tests {
                     .any(|e| e.key.as_deref().is_some_and(|k| k.contains("tot-project"))),
             "Tot project channel must stay distinct from Tot chat orb"
         );
+
+        #[cfg(feature = "blood-orb")]
+        {
+            rt.update(|s, _| s.orb.blood = Some(blood::BloodOrb::default()));
+            crate::tests::settle(&mut rt);
+            let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            let [x, y, _, h] = rect("main");
+            let [left, top, width, _] = rect("dev-button-seep");
+            let [corner, edge, strip, _] = rect("dev-button-corner");
+            assert!((left + 8. - x).abs() < 1.);
+            assert!((top + 14. - y - h).abs() < 1.);
+            assert!((left + width - corner - strip).abs() < 1. && (top - edge).abs() < 1.);
+            let start = rt.state.orb.motion.clock;
+            rt.update(|s, _| {
+                s.orb.motion.clock = start + 4.8;
+                s.orb.paint(OrbMood::Idle);
+            });
+            rt.frame(0.05);
+            crate::tests::capture_surface(&mut rt, "dev-sidebar-paint", 1920, 1360);
+            crate::tests::press(&mut rt, "open-groups");
+            crate::tests::settle(&mut rt);
+            assert!(rt.state.show_groups);
+            assert!(crate::tests::find(&rt, "dev-button-seep").is_none());
+            assert!(crate::tests::find(&rt, "dev-button-corner").is_none());
+            rt.pointer_down(x + 22., y + h * 0.5);
+            rt.pointer_up(x + 22., y + h * 0.5);
+            crate::tests::settle(&mut rt);
+            assert!(!rt.state.show_groups && matches!(rt.state.page, crate::Page::Main));
+            assert!(crate::tests::find(&rt, "dev-button-seep").is_some());
+            rt.update(|s, _| {
+                s.orb.motion.clock += 28.;
+                s.orb.paint(OrbMood::Idle);
+            });
+            crate::tests::settle(&mut rt);
+            assert!(crate::tests::find(&rt, "dev-button-seep").is_none());
+        }
 
         rt.set_viewport((430., 680.), 2.);
         rt.update(|s, _| {

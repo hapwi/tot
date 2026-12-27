@@ -1,11 +1,12 @@
 mod engine;
 mod fillers;
+mod microphone;
 use engine::{CHUNK, Job, TotSpeech, Weights};
 use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) mod local;
 pub(crate) mod model;
 
-use crate::voice::{Resampler, microphone_error, open_microphone};
+use microphone::{Resampler, microphone_error, open_microphone};
 use cpal::traits::StreamTrait;
 use std::{
     sync::{
@@ -35,7 +36,7 @@ fn push_level(levels: &mut [u8; BARS], samples: &[f32]) {
     let peak = samples.iter().fold(0f32, |p, v| p.max(v.abs()));
     let previous = levels[BARS - 1];
     levels.rotate_left(1);
-    levels[BARS - 1] = crate::voice::peak_level(peak).max(previous / 2);
+    levels[BARS - 1] = microphone::peak_level(peak).max(previous / 2);
 }
 
 enum Event {
@@ -263,7 +264,7 @@ fn record(
         return Ok(None);
     }
     #[cfg(target_os = "macos")]
-    if !crate::voice::authorize_microphone(cancelled)? {
+    if !microphone::authorize_microphone(cancelled)? {
         return Ok(None);
     }
 

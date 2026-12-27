@@ -1,0 +1,311 @@
+namespace tot
+
+// Pull requests come straight from the host's own GitHub sign-in, through gh,
+// in the project's checkout. Every read here runs on a slow lane, without a
+// database lock, and the project is checked again before the reply.
+priv const PULL_ROW: str = r#"fragment Row on PullRequest {
+  number title url state isDraft headRefName baseRefName createdAt updatedAt mergedAt closedAt
+  additions deletions reviewDecision
+  author { __typename login avatarUrl(size: 64) ... on User { name } }
+  labels(first: 100) { nodes { name color } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+    __typename
+    ... on StatusContext { context state }
+    ... on CheckRun { name status conclusion checkSuite { workflowRun { workflow { name } } } }
+  } } } } } }
+}"#
+priv const PULL_LIST: str = r#"query($owner: String!, $repo: String!, $limit: Int!, $states: [PullRequestState!]!) {
+  repository(owner: $owner, name: $repo) {
+    nameWithOwner
+    pullRequests(first: $limit, states: $states, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { ...Row }
+      pageInfo { hasNextPage }
+    }
+  }
+} "#
+priv const PULL_SEARCH: str = r#"query($q: String!, $limit: Int!) {
+  search(query: $q, type: ISSUE_ADVANCED, first: $limit) {
+    nodes { ...Row ... on PullRequest { repository { nameWithOwner } } }
+    pageInfo { hasNextPage }
+  }
+} "#
+priv const PULL_FIELDS: str = "number,title,url,state,isDraft,author,headRefName,baseRefName,createdAt,updatedAt,mergedAt,closedAt,additions,deletions,reviewDecision,statusCheckRollup,labels,body,headRefOid,changedFiles,files,commits,comments,reviews,latestReviews,reviewRequests,mergeable,mergeStateStatus"
+
+// SQLite reads GitHub's JSON. `pull` holds one pull request, `runs` its checks:
+// a rerun reports every attempt, so only the last result for each name counts.
+priv const PULL_ROWS: str = r#"
+    pull AS (SELECT key AS at,value AS v,coalesce(value->'$.commits.nodes[0].commit.statusCheckRollup.contexts.nodes',
+        CASE WHEN json_type(value,'$.statusCheckRollup')='array' THEN value->'statusCheckRollup' END,'[]') AS checks
+      FROM json_each(?1) WHERE type='object' AND json_type(value,'$.number')='integer'),
+    named AS (SELECT pull.at,c.key AS k,c.value AS c,coalesce(nullif(c.value->>'__typename',''),'')='StatusContext' AS old,
+        CASE WHEN c.value->>'__typename'='StatusContext' THEN coalesce(nullif(c.value->>'context',''),'Status')
+          ELSE coalesce(nullif(c.value->>'name',''),'Check') END AS name,
+        CASE WHEN c.value->>'__typename'='StatusContext' THEN NULL
+          ELSE coalesce(nullif(c.value->>'workflowName',''),nullif(c.value->>'$.checkSuite.workflowRun.workflow.name','')) END AS workflow
+      FROM pull,json_each(pull.checks) c WHERE c.type='object'),
+    ranked AS (SELECT *,min(k) OVER same AS first,row_number() OVER (PARTITION BY at,workflow,name ORDER BY k DESC) AS latest
+      FROM named WINDOW same AS (PARTITION BY at,workflow,name)),
+    runs AS (SELECT at,first,name,workflow,CASE WHEN old THEN CASE upper(c->>'state') WHEN 'SUCCESS' THEN 'success'
+          WHEN 'FAILURE' THEN 'failure' WHEN 'ERROR' THEN 'failure' ELSE 'pending' END
+        WHEN upper(coalesce(c->>'status',''))!='COMPLETED' THEN 'pending'
+        ELSE CASE upper(coalesce(c->>'conclusion','')) WHEN 'SUCCESS' THEN 'success' WHEN 'SKIPPED' THEN 'skipped'
+          WHEN 'NEUTRAL' THEN 'neutral' ELSE 'failure' END END AS status,
+        nullif(CASE WHEN old THEN c->>'targetUrl' ELSE c->>'detailsUrl' END,'') AS url,
+        CASE WHEN old THEN nullif(c->>'description','') END AS description
+      FROM ranked WHERE latest=1),
+    summary AS (SELECT at,v,json_object('number',v->'number','title',coalesce(v->>'title',''),'url',coalesce(v->>'url',''),
+        'status',CASE upper(coalesce(v->>'state','')) WHEN 'MERGED' THEN 'merged' WHEN 'CLOSED' THEN 'closed'
+          ELSE CASE WHEN v->'isDraft'='true' THEN 'draft' ELSE 'open' END END,
+        'author',json(PERSON(v->'author')),'headBranch',coalesce(v->>'headRefName',''),'baseBranch',coalesce(v->>'baseRefName',''),
+        'createdAt',coalesce(v->>'createdAt',''),'updatedAt',coalesce(v->>'updatedAt',''),'mergedAt',nullif(v->>'mergedAt',''),
+        'closedAt',nullif(v->>'closedAt',''),'additions',max(coalesce(v->>'additions',0),0),'deletions',max(coalesce(v->>'deletions',0),0),
+        'review',CASE v->>'reviewDecision' WHEN 'APPROVED' THEN 'approved' WHEN 'CHANGES_REQUESTED' THEN 'changes-requested'
+          WHEN 'REVIEW_REQUIRED' THEN 'review-required' END,
+        'checks',json((SELECT json_object('total',count(*),'passed',coalesce(sum(status IN ('success','skipped','neutral')),0),
+          'failed',coalesce(sum(status='failure'),0),'pending',coalesce(sum(status='pending'),0)) FROM runs WHERE runs.at=pull.at)),
+        'labels',json((SELECT json_group_array(json_object('name',l.value->>'name','color',nullif(l.value->>'color','')) ORDER BY l.key)
+          FROM json_each(coalesce(v->'$.labels.nodes',v->'labels','[]')) l WHERE l.type='object' AND coalesce(l.value->>'name','')!=''))
+        ) AS data FROM pull)"#
+
+priv fn person_sql(source: str) -> str {
+    std.text.replace(r#"(SELECT CASE WHEN coalesce(p->>'login','')='' THEN 'null' ELSE json_object('login',p->>'login','name',nullif(p->>'name',''),
+        'bot',json(CASE WHEN p->>'__typename'='Bot' OR p->'is_bot'='true' OR p->>'login' LIKE '%[bot]' THEN 'true' ELSE 'false' END),
+        'avatarUrl',CASE WHEN p->>'avatarUrl' GLOB 'https://[a-zA-Z0-9]*' AND instr(p->>'avatarUrl','@')=0 THEN p->>'avatarUrl' END) END
+        FROM (SELECT SOURCE AS p))"#,"SOURCE",source)
+}
+
+fn pull_rows_sql() -> str { std.text.replace(PULL_ROWS,"PERSON(v->'author')",person_sql("v->'author'")) }
+
+struct GitHubError { status: u16, error: str }
+
+fn gh(args: [str], cwd: str, input: Option<str> = .None) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { GitHubError } {
+    let extra = [("GH_PROMPT_DISABLED","1"),("NO_COLOR","1"),("GH_NO_UPDATE_NOTIFIER","1")]
+    let result = run_tool("gh",args,cwd,input,extra,45000000000,25165824)
+    if result.found && result.code==0 { return result.out }
+    fail github_failure(result)
+}
+
+fn github_failure(result: ToolResult) -> GitHubError {
+    if !result.found { return GitHubError { status: 503, error: "GitHub CLI isn’t installed on the Tot host. Install gh and run gh auth login." } }
+    let lines = result.error.trim().split("\n")
+    let from: u64 = if lines.len()>3 { lines.len()-3 } else { 0 }
+    let detail = ""
+    for i in from..lines.len() { if detail!="" { detail.push(" ") }; detail.push(lines[i]) }
+    let lower = std.text.lower(detail)
+    if lower.contains("auth login") || lower.contains("not logged") || lower.contains("authentication") {
+        return GitHubError { status: 503, error: "Sign in to GitHub on the Tot host with gh auth login." }
+    }
+    if lower.contains("no git remotes") || lower.contains("not a git repository") || lower.contains("none of the git remotes") {
+        return GitHubError { status: 404, error: "This project has no GitHub remote." }
+    }
+    GitHubError { status: 502, error: if detail=="" { "GitHub didn’t answer." } else { detail } }
+}
+
+// Who may do what in this repository, kept for ten minutes.
+priv fn github_repository(host: Tx, root: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let kept = first(host,"SELECT data FROM tot_github_repositories WHERE root=? AND at>unixepoch()-600",[root.clone()],"")?
+    if kept!="" { return kept }
+    let raw = gh(["repo","view","--json","nameWithOwner,viewerPermission,mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"],root)?
+    let data = scalar(host,r#"SELECT CASE WHEN json_valid(?1) AND coalesce(?1->>'nameWithOwner','')!='' THEN json_object('repository',?1->>'nameWithOwner',
+        'canWrite',json(CASE WHEN ?1->>'viewerPermission' IN ('ADMIN','MAINTAIN','WRITE') THEN 'true' ELSE 'false' END),
+        'mergeMethods',json((SELECT json_group_array(column1) FROM (VALUES('squash','squashMergeAllowed'),('merge','mergeCommitAllowed'),
+          ('rebase','rebaseMergeAllowed')) WHERE coalesce(?1->('$.'||column2),'')!='false'))) ELSE '' END"#,raw,"")?
+    if data=="" { fail GitHubError { status: 404, error: "This project has no GitHub repository." } }
+    run_sql(host,"INSERT OR REPLACE INTO tot_github_repositories(root,data,at) VALUES(?,?,unixepoch())",[root.clone(),data.clone()])?
+    data
+}
+
+priv fn pull_list(host: Tx, root: str, origin: (str,str), filter: str, wanted: str, requested: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let state = if filter=="merged" || filter=="closed" || filter=="all" { filter.clone() } else { "open" }
+    let limit = std.num.clamp(std.num.parse_i64(requested) ?? 30,1,100)
+    let search = scalar(host,"SELECT substr(trim(?),1,200)",wanted,"")?
+    if origin.0=="source.tanstack.com" {
+        let rows = source_pull_rows(host,root,origin.1,state,limit+1,search)?
+        if rows=="" { fail GitHubError { status: 502, error: "Could not read pull requests from Source." } }
+        return first(host,"""
+            WITH ${pull_rows_sql()} SELECT json_object('repository',?2,
+              'pullRequests',json_group_array(json(data) ORDER BY at),
+              'hasMore',json(CASE WHEN json_array_length(?1)>CAST(?3 AS INT) THEN 'true' ELSE 'false' END))
+              FROM summary WHERE at<CAST(?3 AS INT)
+            """,[rows,origin.1.clone(),"$limit"],"")?
+    }
+    let args: Vec<str> = ["api","graphql","-F","limit=$limit"]
+    let repository = ""
+    if search!="" {
+        repository = scalar(host,"SELECT ?->>'repository'",github_repository(host,root)?,"")?
+        // A state typed in the search wins over the chosen tab.
+        let lower = " ${std.text.lower(search)} "
+        let chosen = false
+        for word in ["state:open","state:closed","is:open","is:closed","is:merged"] { if lower.contains(" $word ") { chosen = true } }
+        let query = "( $search )"
+        if state=="merged" { query.push(" is:merged") }
+        query.push(" repo:$repository")
+        if !chosen && (state=="open" || state=="closed") { query.push(" state:$state") }
+        query.push(" type:pr")
+        for arg in ["-f","query=$PULL_SEARCH$PULL_ROW","-f","q=$query"] { args.push(arg.clone()) }
+    } else {
+        for arg in ["-f","query=$PULL_LIST$PULL_ROW","-F","owner={owner}","-F","repo={repo}"] { args.push(arg.clone()) }
+        for name in ["OPEN","CLOSED","MERGED"] {
+            if state=="all" || state==std.text.lower(name) || (state=="closed" && name=="MERGED") {
+                args.push("-f")
+                args.push("states[]=$name")
+            }
+        }
+    }
+    let raw = gh(args.view_of(),root)?
+    if scalar(host,"SELECT json_valid(?)",raw,"0")? != "1" { fail GitHubError { status: 502, error: "GitHub returned an unreadable list." } }
+    if repository=="" {
+        repository = scalar(host,"SELECT coalesce(?->>'$.data.repository.nameWithOwner','')",raw,"")?
+        if repository=="" { fail GitHubError { status: 404, error: "This project has no GitHub repository." } }
+    }
+    let found = first(host,r#"WITH source AS (SELECT coalesce(?1->'$.data.search',?1->'$.data.repository.pullRequests') s)
+        SELECT CASE WHEN json_type(s,'$.nodes')='array' AND json_type(s,'$.pageInfo.hasNextPage') IN ('true','false')
+          THEN json_object('more',s->'$.pageInfo.hasNextPage','rows',json((SELECT json_group_array(json(value) ORDER BY key) FROM json_each(s,'$.nodes')
+            WHERE type='object' AND (json_type(?1,'$.data.search') IS NULL OR lower(value->>'$.repository.nameWithOwner')=lower(?2))))) ELSE '' END FROM source"#,
+        [raw,repository.clone()],"")?
+    if found=="" { fail GitHubError { status: 502, error: "GitHub returned an unreadable list." } }
+    let rows = scalar(host,"SELECT ?->'rows'",found,"[]")?
+    first(host,"WITH ${pull_rows_sql()} SELECT json_object('repository',?2,'pullRequests',json((SELECT json_group_array(json(data) ORDER BY at) FROM summary)),'hasMore',json(?3->'more'))",
+        [rows,repository,found],"")?
+}
+
+priv fn pull_detail(host: Tx, root: str, repository: str, number: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let raw = gh(["pr","view",number.clone(),"--repo",scalar(host,"SELECT ?->>'repository'",repository,"")?,"--json",PULL_FIELDS.clone()],root)?
+    let rows = scalar(host,"SELECT CASE WHEN json_valid(?1) THEN json_array(json(?1)) ELSE '[]' END",raw,"[]")?
+    let review = "CASE e.value->>'state' WHEN 'APPROVED' THEN 'approved' WHEN 'CHANGES_REQUESTED' THEN 'changes-requested' WHEN 'DISMISSED' THEN 'dismissed' ELSE 'commented' END"
+    let author = person_sql("e.value->'author'")
+    let data = first(host,"""
+        WITH ${pull_rows_sql()},
+        commits AS (SELECT c.key AS at,c.value->>'oid' AS sha,coalesce(c.value->>'messageHeadline','') AS headline,
+            (SELECT coalesce(nullif(a.value->>'login',''),a.value->>'name','') FROM json_each(coalesce(c.value->'authors','[]')) a WHERE a.type='object' ORDER BY a.key LIMIT 1) AS author,
+            coalesce(nullif(c.value->>'committedDate',''),c.value->>'authoredDate','') AS time
+          FROM summary,json_each(coalesce(v->'commits','[]')) c WHERE c.type='object' AND coalesce(c.value->>'oid','')!=''),
+        events AS (SELECT 1 AS part,e.key AS at,coalesce(e.value->>'createdAt','') AS time,json_object('kind','comment','id',coalesce(nullif(e.value->>'id',''),e.value->>'url',''),
+              'author',json($author),'body',coalesce(e.value->>'body',''),'at',coalesce(e.value->>'createdAt',''),'url',nullif(e.value->>'url','')) AS entry
+            FROM summary,json_each(coalesce(v->'comments','[]')) e WHERE e.type='object'
+          -- An empty comment review only wraps its inline comments.
+          UNION ALL SELECT 2,e.key,coalesce(e.value->>'submittedAt',''),json_object('kind','review','id',coalesce(nullif(e.value->>'id',''),(e.value->>'submittedAt')||':'||(e.value->>'$$.author.login'),''),
+              'author',json($author),'body',coalesce(e.value->>'body',''),'at',coalesce(e.value->>'submittedAt',''),'state',$review)
+            FROM summary,json_each(coalesce(v->'reviews','[]')) e WHERE e.type='object' AND (trim(coalesce(e.value->>'body',''))!='' OR $review!='commented')
+          UNION ALL SELECT 3,at,time,json_object('kind','commit','id',sha,'author',author,'headline',headline,'at',time) FROM commits),
+        people AS (SELECT 1 AS part,e.key AS at,coalesce(nullif(e.value->>'login',''),nullif(e.value->>'name',''),e.value->>'slug','') AS login,NULL AS state
+            FROM summary,json_each(coalesce(v->'reviewRequests','[]')) e WHERE e.type='object'
+          UNION ALL SELECT 2,e.key,coalesce(e.value->>'$$.author.login',''),$review FROM summary,json_each(coalesce(v->'latestReviews','[]')) e WHERE e.type='object'),
+        reviewers AS (SELECT login,row_number() OVER (PARTITION BY login ORDER BY part DESC,at DESC) AS latest,state,
+            first_value(part*100000+at) OVER (PARTITION BY login ORDER BY part,at) AS place FROM people WHERE login!='')
+        SELECT json_set(data,'$$.repository',?2->>'repository','$$.body',coalesce(v->>'body',''),'$$.headSha',coalesce(v->>'headRefOid',''),
+          '$$.changedFiles',max(coalesce(v->>'changedFiles',0),0),
+          '$$.files',json((SELECT json_group_array(json_object('path',f.value->>'path','additions',max(coalesce(f.value->>'additions',0),0),
+              'deletions',max(coalesce(f.value->>'deletions',0),0)) ORDER BY f.key) FROM json_each(coalesce(v->'files','[]')) f WHERE f.type='object' AND coalesce(f.value->>'path','')!='')),
+          '$$.checkRuns',json((SELECT json_group_array(json_object('name',name,'workflow',workflow,'status',status,'url',url,'description',description) ORDER BY first) FROM runs)),
+          '$$.commits',json((SELECT json_group_array(json_object('sha',sha,'headline',headline,'author',author,'at',time) ORDER BY at) FROM commits)),
+          '$$.timeline',json((SELECT json_group_array(json(entry) ORDER BY julianday(time),part,at) FROM events)),
+          '$$.reviewers',json((SELECT json_group_array(json_object('login',login,'state',state) ORDER BY place) FROM reviewers WHERE latest=1)),
+          '$$.mergeable',CASE upper(coalesce(v->>'mergeable','')) WHEN 'MERGEABLE' THEN 'mergeable' WHEN 'CONFLICTING' THEN 'conflicting' ELSE 'unknown' END,
+          '$$.mergeState',nullif(v->>'mergeStateStatus',''),'$$.canWrite',json(?2->'canWrite'),'$$.mergeMethods',json(?2->'mergeMethods')) FROM summary
+        """,
+        [rows,repository.clone()],"")?
+    if data=="" { fail GitHubError { status: 502, error: "GitHub returned an unreadable pull request." } }
+    data
+}
+
+priv fn pull_action(host: Tx, root: str, repository: str, number: str, node: std.json.DocNode)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    if scalar(host,"SELECT ?->'canWrite'",repository,"false")? != "true" {
+        fail GitHubError { status: 403, error: "Your GitHub account can’t change pull requests in this repository." }
+    }
+    let action = field(node,"action")
+    let body = field(node,"body")
+    if units(body)>65536 { fail GitHubError { status: 400, error: "That comment is too long." } }
+    let args: Vec<str> = ["pr","",number.clone(),"--repo",scalar(host,"SELECT ?->>'repository'",repository,"")?]
+    let input: Option<str> = .None
+    match action {
+        "comment" | "request-changes" | "approve" => {
+            if action!="approve" && body.trim()=="" { fail GitHubError { status: 400, error: "Write a comment first." } }
+            args[1] = if action=="comment" { "comment" } else { "review" }
+            if action!="comment" { args.push("--$action") }
+            args.push("--body-file")
+            args.push("-")
+            input = .Some(body)
+        },
+        "merge" => {
+            let method = field(node,"method")
+            let head = field(node,"headSha")
+            if method!="squash" && method!="merge" && method!="rebase" { fail GitHubError { status: 400, error: "Choose a merge method." } }
+            if scalar(host,"SELECT length(?1)=40 AND ?1 NOT GLOB '*[^a-f0-9]*'",head,"0")? != "1" {
+                fail GitHubError { status: 400, error: "Reload the pull request before merging." }
+            }
+            if first(host,"SELECT 1 FROM json_each(?,'$.mergeMethods') WHERE value=?",[repository.clone(),method.clone()],"")? != "1" {
+                fail GitHubError { status: 400, error: "This repository doesn’t allow that merge method." }
+            }
+            // Merge the commit that was on screen. A newer push needs another look.
+            args[1] = "merge"
+            args.push("--$method")
+            args.push("--match-head-commit")
+            args.push(head)
+        },
+        "ready" | "close" | "reopen" => { args[1] = action.clone() },
+        "draft" => { args[1] = "ready"; args.push("--undo") },
+        _ => fail GitHubError { status: 400, error: "Choose a pull request action." }
+    }
+    let _ = gh(args.view_of(),root,input)?
+}
+
+priv fn pull_number(host: Tx, raw: str) -> str needs { SQLite } fails { DbError, GitHubError } {
+    let number = scalar(host,"SELECT CASE WHEN ?1!='' AND length(?1)<16 AND ?1 NOT GLOB '*[^0-9]*' AND CAST(?1 AS INTEGER)>0 THEN CAST(?1 AS INTEGER) ELSE '' END",raw,"")?
+    if number=="" { fail GitHubError { status: 400, error: "Choose a pull request number." } }
+    number
+}
+
+fn github_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let route = req.route_id()
+    let doc = std.json.Doc.parse(if route==153 { std.text.from_utf8_slice(req.body_bytes()) ?? "" } else { "{}" })?
+    let node = doc.root()
+    let project = if route==153 { field(node,"projectId") } else { query_arg(req,"projectId","") }
+    let env = channel_environment(host,tx)?
+    let workspace = if env=="" { "" } else { bench_workspace(host,tx,project,"")? }
+    if workspace=="" { return denied(403,"This checkout is unavailable or no longer registered here.") }
+    let root = scalar(host,"SELECT ?->>'root'",workspace,"")?
+    let origin = pull_origin(root)
+    if route!=150 && origin.0=="source.tanstack.com" {
+        return denied(400,"Open this pull request on Source to review it.")
+    }
+    let data = try {
+        if route==150 {
+            pull_list(host,root,origin,query_arg(req,"state",""),query_arg(req,"search",""),query_arg(req,"limit","30"))?
+        } else {
+            let number = pull_number(host,if route==153 { std.json.encode((node.get("number") ?? node).to_value()) } else { query_arg(req,"number","") })?
+            let repository = github_repository(host,root)?
+            if route==152 {
+                let patch = try {
+                    gh(["pr","diff",number.clone(),"--repo",scalar(host,"SELECT ?->>'repository'",repository,"")?,"--color","never"],root)?
+                } catch {
+                    GitHubError { status, error } => {
+                        let lower = std.text.lower(error)
+                        if lower.contains("too large") || lower.contains("exceeded") || lower.contains("maximum") {
+                            return denied(413,"This diff is too large for GitHub to send. Open it on GitHub.")
+                        }
+                        return denied(status,error)
+                    },
+                    other => fail other
+                }
+                scalar(host,"SELECT json_object('patch',?)",patch,"")?
+            } else {
+                if route==153 { pull_action(host,root,repository,number,node)? }
+                pull_detail(host,root,repository,number)?
+            }
+        }
+    } catch {
+        GitHubError { status, error } => return denied(status,error),
+        other => fail other
+    }
+    if main_project_root(host,tx,project)?!=root || bench_workspace(host,tx,project,"")?=="" || pull_origin(root)!=origin {
+        return denied(403,"The authorized checkout changed. Refresh before browsing.")
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(data)?)
+}

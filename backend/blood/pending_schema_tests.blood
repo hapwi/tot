@@ -1,0 +1,48 @@
+namespace tot
+
+test "pending schema converts Codex questions and rejects secrets or malformed choices" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let raw = r#"{"questions":[{"id":"q.a","header":"One","question":"Which?","isSecret":false,
+            "options":[{"label":"Yes","description":"Go"}]},{"id":"text","header":"Two","question":"Details?","options":null}]}"#
+        let questions = pending_questions(tx,std.json.decode<std.json.Value>(raw)?)?
+        assert questions.contains("\"allowCustomAnswer\":false") && questions.contains("\"allowCustomAnswer\":true")
+        let answer = r#"{"text":"  ok  ","q.a":"Yes"}"#
+        assert pending_answers(tx,questions,std.json.decode<std.json.Value>(answer)?)?==
+            r#"{"answers":{"q.a":{"answers":["Yes"]},"text":{"answers":["  ok  "]}}}"#
+        for edit in [raw.replace("false","true"),raw.replace("null","\"bad\""),raw.replace("text","q.a"),raw.replace("description","note"),
+            r#"{"questions":["bad"]}"#,r#"{"questions":[]}"#,r#"{"approvalId":"q.a"}"#] {
+            assert pending_questions(tx,std.json.decode<std.json.Value>(edit)?)?==""
+        }
+        for invalid in [answer.replace("Yes","No"),answer.replace("ok"," "),answer.replace("text","unknown"),
+            r#"{"q.a":"Yes"}"#,r#"{"q.a":"Yes","text":"ok","extra":1}"#,r#"{"q.a":["Yes"],"text":"ok"}"#] {
+            assert pending_answers(tx,questions,std.json.decode<std.json.Value>(invalid)?)?==""
+        }
+        let custom = pending_questions(tx,std.json.decode<std.json.Value>(raw.replace("\"isSecret\":false","\"isOther\":true"))?)?
+        assert pending_answers(tx,custom,std.json.decode<std.json.Value>(answer.replace("Yes","No"))?)?!=""
+    }
+}
+
+test "pending schema preserves Rune values, optional defaults and unique multiple selections" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let questions = r#"[{"id":"many","header":"More","question":"Which?","multiSelect":true,"allowCustomAnswer":false,
+            "options":[{"label":"A","value":" A "},{"label":"B"}]},
+            {"id":"optional","header":"Other","question":"Other?","required":false,"options":[]},
+            {"id":"text","header":"Text","question":"Why?","initialAnswer":"example","options":[]}]"#
+        let answer = r#"{"many":[" A ","B"],"text":""}"#
+        assert pending_answers(tx,questions,std.json.decode<std.json.Value>(answer)?)?==
+            r#"{"answers":{"many":{"answers":[" A ","B"]},"text":{"answers":[""]}}}"#
+        for invalid in [answer.replace(" A ","A"),answer.replace(" A ","B"),answer.replace("\" A \",\"B\"","")] {
+            assert pending_answers(tx,questions,std.json.decode<std.json.Value>(invalid)?)?==""
+        }
+        let large = scalar(tx,"SELECT json_set(?,'$.text',replace(hex(zeroblob(6000)),'0','😀')||'a')",answer,"")?
+        assert pending_answers(tx,questions,std.json.decode<std.json.Value>(large)?)?==""
+    }
+}

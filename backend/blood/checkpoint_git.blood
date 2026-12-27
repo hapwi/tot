@@ -1,0 +1,75 @@
+namespace tot
+
+struct CheckpointGit { cwd: str, index: str }
+
+fn checkpoint_ref(tx: Tx, scope: str, ordinal: i64) -> str needs { SQLite } fails { DbError } {
+    let prefix = scalar(tx,"SELECT substr(?,1,32)",digest(scope),"")?
+    let key = std.enc.base64_str(std.bytes.of_str(prefix),.UrlNoPad)
+    "refs/t3/orchestration-v2/checkpoints/$key/ordinal/$ordinal"
+}
+
+// Run Git directly. Keep both the user's index and any Git environment
+// inherited by the host out of the checkpoint. Never move HEAD.
+priv fn git_output(repo: CheckpointGit, args: [str]) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = repo.cwd.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_INDEX_FILE=${repo.index}","GIT_TERMINAL_PROMPT=0","GIT_AUTHOR_NAME=Tot","GIT_COMMITTER_NAME=Tot",
+        "GIT_AUTHOR_EMAIL=tot@localhost","GIT_COMMITTER_EMAIL=tot@localhost"])
+    for arg in ["-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false","-c","core.splitIndex=false"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    let .Ok(out) = try std.sys.run_bytes(cmd,4194304) else { return .None }
+    if out.truncated || !(out.status is .Code { code: 0 }) { return .None }
+    let value: Option<str> = try out.stdout.to_str()
+    value
+}
+
+fn has_snapshot(repo: CheckpointGit, reference: str) -> bool needs { std.sys.Process } {
+    git_output(repo,["rev-parse","--verify","--quiet","$reference^{commit}"]).is_some()
+}
+
+fn snapshot(cwd: str, reference: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Random } fails { std.os.Errno } {
+    let token = std.Uuid.v4()?.text()
+    let index = std.sys.Fs.resolve("tot-dev.execution/index-$token") ?? ""
+    if index == "" { return "error" }
+    let repo = CheckpointGit { cwd: cwd.clone(), index: index.clone() }
+    let root = (git_output(repo,["rev-parse","--show-toplevel"]) ?? "").trim()
+    if root == "" { return "missing" }
+    // A registration above the state directory would commit the host databases.
+    if root == "/" || index.starts_with("$root/") { return "error" }
+    if has_snapshot(repo,reference) { return "ready" }
+    if git_output(repo,["config","--bool","core.sparseCheckout"]) == .Some("true\n") { return "error" }
+    defer {
+        std.sys.Fs.remove(index) ?? ()
+        std.sys.Fs.remove("$index.lock") ?? ()
+    }
+    let head = (git_output(repo,["rev-parse","--verify","HEAD"]) ?? "").trim()
+    if head != "" && git_output(repo,["read-tree",head.clone()]).is_none() { return "error" }
+    if git_output(repo,["add","-A","--","."]).is_none() { return "error" }
+    let .Some(tree) = git_output(repo,["write-tree"]) else { return "error" }
+    let commit = if head == "" {
+        git_output(repo,["commit-tree",tree.trim(),"-m","Tot checkpoint"])
+    } else {
+        git_output(repo,["commit-tree",tree.trim(),"-p",head.clone(),"-m","Tot checkpoint"])
+    }
+    let .Some(oid) = commit else { return "error" }
+    if (git_output(repo,["rev-parse","--verify","HEAD"]) ?? "").trim() != head { return "error" }
+    if git_output(repo,["update-ref",reference.clone(),oid.trim(),""]).is_some() { "ready" } else { "error" }
+}
+
+@derive(std.Json)
+struct ChangedFile { path: str, kind: str, additions: u64, deletions: u64 }
+
+fn changed_files(repo: CheckpointGit, from: str, to: str) -> str needs { std.sys.Process } {
+    let output = git_output(repo,["diff","--no-ext-diff","--no-textconv","--no-renames","--numstat","-z",from.clone(),to.clone(),"--"]) ?? ""
+    let files: Vec<ChangedFile> = Vec.new()
+    for row in std.text.split(output,"\0") {
+        let parts = std.text.splitn(row,"\t",3)
+        if parts.len() != 3 { continue }
+        files.push(ChangedFile { path: parts[2].clone(), kind: "modified",
+            additions: std.text.parse_u64(parts[0]) ?? 0u64, deletions: std.text.parse_u64(parts[1]) ?? 0u64 })
+    }
+    std.json.encode(files)
+}

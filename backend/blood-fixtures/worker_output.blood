@@ -1,0 +1,111 @@
+namespace worker_fixture
+
+fn item(p: Peer, stage: str, data: std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    event(p,"item/$stage","\"item\":$data")?
+}
+priv fn activity(p: Peer, scenario: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let cmd = parse("{\"type\":\"commandExecution\",\"id\":\"cmd-$scenario\",\"command\":\"git status --short\",\"status\":\"inProgress\"}")?
+    for _ in 0..2 { item(p,"started",cmd)? }
+    send("{\"method\":\"item/commandExecution/outputDelta\",\"params\":{\"threadId\":\"fixture-thread\",\"turnId\":\"other\",\"itemId\":\"cmd-$scenario\",\"delta\":\"foreign\"}}")?
+    for chunk in ["work","ing\n"] {
+        event(p,"item/commandExecution/outputDelta","\"itemId\":\"cmd-$scenario\",\"delta\":${std.json.encode(chunk)}")?
+    }
+    if scenario == "disconnect" { return }
+    if scenario == "finish" {
+        let done = put(put(cmd,"status",.Str("completed")),"aggregatedOutput",.Str(" M source.rs\n"))
+        for code in ["0","98"] { item(p,"completed",put(done,"exitCode",parse(code)?))? }
+        for (id,script,result) in [("hidden","cat .env","private-input"),("filtered","npm test","Bearer private-output"),
+            ("search","rg -n absent src",""),("declined","cargo check","")] {
+            let fields = if id == "declined" { r#""aggregatedOutput":null,"status":"declined","exitCode":null"# }
+                else { "\"aggregatedOutput\":\"$result\",\"status\":\"failed\",\"exitCode\":1" }
+            item(p,"completed",parse("{\"id\":\"$id\",\"type\":\"commandExecution\",\"command\":\"$script\",$fields}")?)?
+        }
+    }
+    let added = r#"{"path":"src/new file.rs","kind":{"type":"add"},"diff":"first\nsecond"}"#
+    let change = parse("{\"id\":\"edit-$scenario\",\"type\":\"fileChange\",\"status\":\"inProgress\",\"changes\":[$added]}")?
+    for bad in ["[]","[\"invalid\"]","[$added,{\"kind\":{\"type\":\"update\"}}]"] {
+        item(p,"started",put(change,"changes",parse(bad)?))?
+    }
+    item(p,"started",change)?
+    if scenario == "finish" {
+        let removed = r#"{"path":"src/old.rs","kind":{"type":"delete"},"diff":"old\n"}"#
+        let moved = r#"{"path":"src/a.rs","kind":{"type":"update","move_path":"src/b.rs"},"diff":"@@ -1 +1 @@\n-before\n+after\n"}"#
+        let done = put(change,"status",.Str("completed"))
+        for list in ["[$added,$removed,$moved]","[$added]"] { item(p,"completed",put(done,"changes",parse(list)?))? }
+        let rename = put(put(parse(moved)?,"path",.Str("config/.env.local")),"diff",.Str("private-value"))
+        let config = put(put(parse(added)?,"path",.Str("docs/example.md")),"diff",.Str("Bearer private-value"))
+        for (id,entry) in [("rename",move rename),("config",move config),("plain",parse(moved)?)] {
+            item(p,"completed",put(put(done,"id",.Str(id.clone())),"changes",parse("[$entry]")?))?
+        }
+        let other = put(done,"id",.Str("unrelated"))
+        send("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"fixture-thread\",\"turnId\":\"other\",\"item\":$other}}")?
+    }
+}
+
+fn finish(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    if scenario == "finish" || scenario == "disconnect" || scenario == "stop" || scenario == "interrupt" {
+        activity(p,scenario)?
+    }
+    let delta = "item/agentMessage/delta"
+    if scenario == "conflict" {
+        event(p,delta,r#""itemId":"finish","delta":"foreign""#)?
+        assert line(mut p)? == ""
+        return
+    }
+    event(p,delta,"\"itemId\":\"${p.turn}\",\"delta\":\"partial\"")?
+    if scenario == "disconnect" { return }
+    if scenario == "stop" { let _ = line(mut p)?; return }
+    if scenario == "pause" || scenario == "interrupt" || scenario == "quick" || scenario == "delayed" {
+        // Deliberately split one UTF-8 codepoint across the interrupt/steer request.
+        let frame = "{\"method\":\"$delta\",\"params\":{${base(p)},\"itemId\":\"${p.turn}\",\"delta\":\" 🩸\"}}\n"
+        let bytes = std.bytes.of_str(frame)
+        let cut = frame.find("🩸")?+1
+        std.sys.Stdio.write_out(bytes.view_of()[0..cut])?
+        if p.main_chat && scenario == "quick" {
+            let follow = request(mut p,"turn/steer")?
+            let params = follow.get("params")?
+            assert attr(params,"expectedTurnId") == "quick"
+            assert attr(params.get("input")?.at(0)?,"text") == "quoted steer${p.quote}"
+            std.sys.Stdio.write_out(bytes.view_of()[cut..bytes.len()])?
+            cut = bytes.len()
+            reply(follow,r#"{"turnId":"quick"}"#)?
+        }
+        let signal = interrupt(mut p)?
+        std.sys.Stdio.write_out(bytes.view_of()[cut..bytes.len()])?
+        reply(signal,"{}")?
+        wait("confirm-stop",8)?
+        complete(p,"interrupted")?
+        return
+    }
+    let project = exists("project-chat")?
+    if scenario == "second" || scenario == "fourth" {
+        let no_ack = scenario == "fourth" && !p.main_chat && !project
+        let first = if no_ack { "no ack" } else if scenario == "second" { "steer now" } else { "adjust" }
+        for text in [first.clone(),"wrong ack"] {
+            let steer = request(mut p,"turn/steer")?
+            let expected = if scenario == "fourth" && !p.main_chat && project { "$text${p.context}" } else { text.clone() }
+            assert eq(steer.get("params")?,parse("{\"threadId\":\"fixture-thread\",\"expectedTurnId\":\"$scenario\",\"input\":[{\"type\":\"text\",\"text\":${std.json.encode(expected)}}]}")?)
+            if no_ack { touch("steer-received")?; break }
+            if scenario == "fourth" { fixture_io.append("steers",text)? }
+            let ack = if text == first { if scenario == "second" { "second" } else { "fourth" } } else { "foreign" }
+            reply(steer,"{\"turnId\":\"$ack\"}")?
+        }
+    }
+    if scenario == "worker-report" { touch("report-arrived")? }
+    match scenario {
+        "overlap" | "worker-report" | "model-held" | "second" | "fourth" | "resumed" => wait("release-$scenario",8)?,
+        _ => (),
+    }
+    if scenario == "second" { std.sys.write_text("note.txt","twice\n")? }
+    if scenario == "git" {
+        std.sys.write_text("note.txt","before\nafter\n")?
+        std.sys.write_text("new file.txt","new\n")?
+    }
+    let final_text = if scenario == "fourth" && project { blood_text(801) } else { "finished" }
+    if scenario == "worker-report" {
+        final_text = if failed(isolation()?) { "Direct worker failed." }
+            else if exists("direct-receipt")? { "Direct worker finished." } else { "Three workers finished." }
+    }
+    event(p,"item/completed","\"item\":{\"type\":\"agentMessage\",\"id\":\"${p.turn}\",\"phase\":\"final_answer\",\"text\":${std.json.encode(final_text)}}")?
+    complete(p,"completed")?
+}

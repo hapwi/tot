@@ -1,6 +1,6 @@
 use super::*;
-use crate::{Host, worker_history::ForegroundRead};
-use serde::Deserialize;
+use crate::{Host, startup_cache::StartupCache, worker_history::ForegroundRead};
+use serde::{Deserialize, Serialize};
 
 #[derive(Default, PartialEq)]
 pub(crate) enum Panel {
@@ -18,6 +18,8 @@ pub(crate) struct Sidebar {
     range: usize,
     read: ForegroundRead<Result<Usage, String>>,
     data: Option<Usage>,
+    preview: Option<Chart>,
+    scan_delay: f64,
     failed: bool,
     retried: bool,
     next: f64,
@@ -43,11 +45,16 @@ struct Day {
 }
 #[derive(Deserialize)]
 struct Range {
-    tokens: u64,
     models: Vec<Model>,
+    #[serde(flatten)]
+    chart: Chart,
+}
+#[derive(Deserialize, Serialize)]
+struct Chart {
+    tokens: u64,
     trend: Vec<Period>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Period {
     day: String,
     until: String,
@@ -60,7 +67,49 @@ struct Model {
     tokens: u64,
 }
 
+impl Usage {
+    fn cache_chart(&self, cache: &StartupCache, env: &str) {
+        if self.refreshing { return; }
+        if !self.readable {
+            cache.write_usage(env, None);
+        } else if let Ok(bytes) = serde_json::to_vec(&self.ranges[1].chart) {
+            cache.write_usage(env, Some(&bytes));
+        }
+    }
+}
+
 impl Sidebar {
+    pub(crate) fn restore_usage(&mut self, cache: &StartupCache, env: &str) {
+        self.preview = cache.read_usage(env)
+            .and_then(|bytes| serde_json::from_slice::<Chart>(&bytes).ok())
+            .filter(|chart| chart.trend.len() == 28);
+    }
+
+    pub(crate) fn refresh_after(&self, now: f64) -> Option<std::time::Duration> {
+        (!self.read.is_pending() && self.next > now)
+            .then(|| std::time::Duration::from_secs_f64(self.next - now))
+    }
+
+    fn receive(&mut self, result: Result<Usage, String>, now: f64) {
+        self.failed = result.is_err();
+        let scanning = matches!(&result, Ok(d) if d.refreshing && !d.readable);
+        if !scanning {
+            self.preview = None;
+        }
+        if let Ok(data) = result && (!scanning || self.data.is_none()) {
+            self.data = Some(data);
+        }
+        let retry = self.failed && self.data.is_none() && !self.retried;
+        self.retried |= retry;
+        // Blood checks for a pending scan every 200 ms. Pick up short scans
+        // promptly, backing off for a large history or a busy host.
+        self.scan_delay = if scanning { (self.scan_delay * 2.).clamp(0.3, 6.) } else { 0. };
+        self.next = now + if scanning { self.scan_delay }
+            else if retry { 2. }
+            else if self.data.as_ref().is_some_and(|d| d.refreshing) { 6. }
+            else { 65. };
+    }
+
     pub(crate) fn home(&self) -> bool {
         self.panel == Panel::Home
     }
@@ -77,6 +126,7 @@ impl Sidebar {
         now: f64,
         wake: Option<rune::Waker>,
         surfaces: &mut desktop_surfaces::DesktopSurfacesState,
+        cache: Option<(&StartupCache, &str)>,
     ) -> bool {
         if self.next_limits == 0. || (self.panel == Panel::Stats && now >= self.next_limits) {
             surfaces.load_rail_limits(false);
@@ -84,20 +134,17 @@ impl Sidebar {
         }
         let mut changed = false;
         if let Some(result) = self.read.take(|| Err(String::new())) {
-            self.failed = result.is_err();
-            if let Ok(data) = result
-                && (data.readable || !data.refreshing || self.data.is_none())
-            {
-                self.data = Some(data);
-            }
-            let retry = self.failed && self.data.is_none() && !self.retried;
-            self.retried |= retry;
-            self.next = now + if retry { 2. } else if self.data.as_ref().is_some_and(|d| d.refreshing) { 6. } else { 65. };
+            self.receive(result, now);
             changed = true;
         }
         if now >= self.next && !self.read.is_pending() {
             let host = host.clone();
-            self.read.request(move || host.sidebar_usage(), wake);
+            let cache = cache.map(|(cache, env)| (cache.clone(), env.to_owned()));
+            self.read.request(move || {
+                let usage = host.sidebar_usage()?;
+                if let Some((cache, env)) = cache { usage.cache_chart(&cache, &env); }
+                Ok(usage)
+            }, wake);
         }
         changed
     }
@@ -132,33 +179,33 @@ fn metric(name: &str, value: &str, c: &Colors) -> El {
     ))
 }
 
-fn token_chart(range: &Range, c: &Colors, compact: bool) -> El {
+fn token_chart(data: Option<&Chart>, c: &Colors, compact: bool) -> El {
     let height = if compact { 34. } else { 52. };
-    let peak = range.trend.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
+    let periods = data.map(|d| d.trend.as_slice()).unwrap_or_default();
+    let peak = periods.iter().map(|p| p.tokens).max().unwrap_or(0).max(1) as f32;
     let mut chart = row().w_full().gap(2.).h(height);
-    for (i, period) in range.trend.iter().enumerate() {
-        let span = if period.day == period.until {
-            period.day.clone()
-        } else {
-            format!("{} – {}", period.day, period.until)
-        };
-        chart = chart.child(
-            col()
-                .w(0.)
-                .grow(1.)
-                .h(height)
-                .help(format!("{span} · {} tokens", count(period.tokens)))
-                .child(el().grow(1.))
-                .child(
-                    el().w_full()
-                        .h((period.tokens as f32 / peak * height).max(2.))
-                        .radius(3.)
-                        .fill(if period.tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
-                        .key(format!("token-bar-{i}"))
-                        .hover_fill(mint(c))
-                        .frame_motion(RAIL_SLIDE),
-                ),
-        );
+    // A first-ever launch has no history. Keep the same keyed bars at their
+    // baseline so they grow into the live chart without inventing any values.
+    for i in 0..if data.is_none() { 28 } else { periods.len() } {
+        let mut column = col().w(0.).grow(1.).h(height);
+        let mut tokens = 0;
+        if let Some(period) = periods.get(i) {
+            tokens = period.tokens;
+            let span = if period.day == period.until {
+                period.day.clone()
+            } else {
+                format!("{} – {}", period.day, period.until)
+            };
+            column = column.help(format!("{span} · {} tokens", count(tokens)));
+        }
+        let bar = el().w_full()
+            .h((tokens as f32 / peak * height).max(2.))
+            .radius(3.)
+            .fill(if tokens == 0 { c.edge } else { mint(c).alpha(0.72) })
+            .key(format!("token-bar-{i}"))
+            .hover_fill(mint(c))
+            .frame_motion(RAIL_SLIDE);
+        chart = chart.child(column.child(el().grow(1.)).child(bar));
     }
     chart
 }
@@ -176,20 +223,23 @@ pub(super) fn token_summary(s: &State, c: &Colors) -> El {
         .h(if compact { TOKEN_HEIGHT } else { TOKEN_HEIGHT + 18. + CONTROLS_HEIGHT })
         .px(9.).py(6.).clip_rounded(0.).frame_motion(RAIL_SLIDE)
         .child(if compact { controls.inert().a11y_hidden() } else { controls });
-    let Some(data) = s.insights.data.as_ref().filter(|d| d.readable) else {
-        if compact { return panel; }
-        return panel.child(label(if s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing) {
-            "Token usage unavailable"
-        } else { "Loading token usage…" }, META, c.muted));
-    };
     let index = if compact { 1 } else { s.insights.range };
-    let range = &data.ranges[index];
+    let chart = s.insights.data.as_ref().filter(|d| d.readable).map(|d| &d.ranges[index].chart)
+        .or_else(|| s.insights.preview.as_ref().filter(|_| compact));
+    if chart.is_none() {
+        let unavailable = s.insights.failed || s.insights.data.as_ref().is_some_and(|d| !d.refreshing);
+        if !compact {
+            let status = if unavailable { "Token usage unavailable" } else { "Loading token usage…" };
+            return panel.child(label(status, META, c.muted));
+        }
+        if unavailable { return panel; }
+    }
     let header = row().key("token-total").mb(4.).frame_motion(RAIL_SLIDE).w_full().gap(3.).items_center()
-        .child(label(&count(range.tokens), NAV, c.text))
+        .child(label(&chart.map_or_else(|| "—".into(), |r| count(r.tokens)), NAV, c.text))
         .child(label("tokens", META, c.secondary))
         .child(el().grow(1.))
         .child(label(RANGES[index], META, c.muted));
-    let chart = token_chart(range, c, compact).key("token-chart").frame_motion(RAIL_SLIDE);
+    let chart = token_chart(chart, c, compact).key("token-chart").frame_motion(RAIL_SLIDE);
     panel.child(header).child(if compact {
         chart.role("button").focusable(true).press_on_return().cursor(Cursor::Pointer)
             .label("Open token usage")
@@ -318,7 +368,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     let wide = width >= 360.;
     let mut summary = col().w_full().padding(11.).gap(if wide { 9. } else { 7. })
         .child(well(ranges, c, 9.));
-    if let (Some(first), Some(last)) = (range.trend.first(), range.trend.last()) {
+    if let (Some(first), Some(last)) = (range.chart.trend.first(), range.chart.trend.last()) {
         summary = summary.child(row().w_full().items_center()
             .child(label(&first.day, BADGE, c.muted))
             .child(el().grow(1.))
@@ -329,7 +379,7 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
             .child(label("Top models", SECTION, c.secondary));
     }
     for m in &range.models {
-        let fraction = (m.tokens as f32 / range.tokens.max(1) as f32).min(1.);
+        let fraction = (m.tokens as f32 / range.chart.tokens.max(1) as f32).min(1.);
         let bar = row().w(if wide { 100. } else { 42. }).h(5.).radius(3.).fill(c.text.alpha(0.08))
             .help(format!("{:.1}% of tokens", fraction * 100.))
             .child(el().w(0.).grow(fraction).h(5.).radius(3.).fill(mint(c)))
@@ -375,24 +425,73 @@ pub(super) fn details(s: &State, c: &Colors, width: f32) -> El {
     panel.child(body)
 }
 
+#[cfg(test)]
+fn sample_usage() -> Usage {
+    let range = |n| Range {
+        models: vec![Model { model: "Test".into(), provider: "codex".into(), tokens: 123456 }],
+        chart: Chart {
+            tokens: 123456,
+            trend: (1..=n).map(|i| Period {
+                day: format!("2026-12-{i:02}"), until: format!("2026-12-{i:02}"), tokens: i * 13 % 31,
+            }).collect(),
+        },
+    };
+    Usage {
+        days: (0..147).map(|i| Day { day: i.to_string(), tokens: i * 17 % 41 }).collect(),
+        ranges: [range(7), range(28), range(28)],
+        streak: 6, best: 40, active: 57, sessions: 882, first: None,
+        readable: true, refreshing: false, partial: false,
+    }
+}
+
+#[test]
+fn cold_sidebar_usage_is_visible_before_the_first_scan_and_replaced_by_live_data() {
+    use crate::tests::{find, state};
+    use rune::{Env, Runtime};
+    let root = std::env::temp_dir().join(format!("tot-chart-{}", uuid::Uuid::new_v4()));
+    let cache = StartupCache::in_root(&root, "local");
+    cache.write_catalog(r#"{"environmentId":"here","projectBots":[]}"#);
+    sample_usage().cache_chart(&cache, "here");
+    assert!(StartupCache::in_root(&root, "remote").read_usage("here").is_none());
+    assert!(cache.read_usage("elsewhere").is_none());
+    assert!(!String::from_utf8(cache.read_usage("here").unwrap()).unwrap().contains("models"));
+    let mut s = state("http://127.0.0.1:1", false);
+    s.restore_startup_cache(cache.clone());
+    let mut rt = Runtime::new(s, crate::view, (1100., 740.), Env::new(true, 1.));
+    let shows = |rt: &Runtime<State>, text: &str| rt.elements().iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(text));
+    rt.frame(0.);
+    assert!(shows(&rt, "123.46K") && find(&rt, "token-bar-27").is_some());
+    assert!(rt.state.insights.data.is_none());
+    let scanning = Usage { readable: false, refreshing: true, ..sample_usage() };
+    scanning.cache_chart(&cache, "here");
+    rt.update(|s, _| s.insights.receive(Ok(scanning), 1.));
+    rt.frame(0.);
+    assert!(shows(&rt, "123.46K") && cache.read_usage("here").is_some());
+    assert!(rt.state.insights.refresh_after(1.).unwrap().as_secs_f64() < 1.);
+    let mut fresh = sample_usage();
+    fresh.ranges[1].chart.tokens = 700;
+    rt.update(|s, _| s.insights.receive(Ok(fresh), 2.));
+    rt.frame(0.);
+    assert!(shows(&rt, "700") && rt.state.insights.preview.is_none());
+    let missing = Usage { readable: false, ..sample_usage() };
+    missing.cache_chart(&cache, "here");
+    assert!(cache.read_usage("here").is_none());
+    let mut empty = state("http://127.0.0.1:1", false);
+    empty.restore_startup_cache(cache);
+    let mut first = Runtime::new(empty, crate::view, (1100., 740.), Env::new(true, 1.));
+    first.frame(0.);
+    assert!(shows(&first, "—") && !shows(&first, "123.46K"));
+    assert_eq!(find(&first, "token-chart"), find(&rt, "token-chart"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn sidebar_usage_slides_from_chart_and_back() {
     use crate::tests::{find, press, settle, state};
     use rune::{Env, Runtime};
     let mut s = state("http://127.0.0.1:1", false);
-    let range = |n| Range {
-        tokens: 123456,
-        models: vec![Model { model: "Test".into(), provider: "codex".into(), tokens: 123456 }],
-        trend: (1..=n).map(|i| Period {
-            day: format!("2026-12-{i:02}"), until: format!("2026-12-{i:02}"), tokens: i * 13 % 31,
-        }).collect(),
-    };
-    s.insights.data = Some(Usage {
-        days: (0..147).map(|i| Day { day: i.to_string(), tokens: i * 17 % 41 }).collect(),
-        ranges: [range(7), range(28), range(28)],
-        streak: 6, best: 40, active: 57, sessions: 882, first: None,
-        readable: true, refreshing: false, partial: false,
-    });
+    s.insights.data = Some(sample_usage());
     let mut rt = Runtime::new(s, crate::view, (1100., 740.), Env::new(true, 1.));
     settle(&mut rt);
     let mut output = std::env::var_os("TOT_SURFACE_SNAPSHOTS").map(|dir| {

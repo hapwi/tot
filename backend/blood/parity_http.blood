@@ -1,0 +1,102 @@
+namespace tot
+
+fn parity_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post,"/api/projects/clean-storage",239u32)?
+    b.add(.Post,"/api/environments/add",240u32)?
+    b.add(.Get,"/api/tasks",220u32)?
+    b.add(.Get,"/api/tasks/events",221u32)?
+    b.add(.Get,"/api/tasks/review",222u32)?
+    b.add(.Post,"/api/tasks/events",223u32)?
+    b.add(.Post,"/api/tasks/history",224u32)?
+    b.add(.Get,"/api/chat/status",225u32)?
+    b.add(.Post,"/api/agent/resume",226u32)?
+    b.add(.Get,"/api/workflows",227u32)?
+    b.add(.Get,"/api/runtime/status",228u32)?
+    b.add(.Get,"/api/runtime/instructions",229u32)?
+    b.add(.Post,"/api/runtime/install",232u32)?
+    b.add(.Post,"/api/runtime/authorize",233u32)?
+    b.add(.Post,"/api/runtime/discover",234u32)?
+    b.add(.Post,"/api/runtime/selection",235u32)?
+    b.add(.Post,"/api/runtime/prepare",236u32)?
+    b.add(.Post,"/api/runtime/continue",237u32)?
+    b.add(.Post,"/api/runtime/cancel",238u32)?
+}
+
+fn parity_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64,
+    enabled: bool, fallbacks: ProviderFallbacks, home: str) -> http.Response
+    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let route = req.route_id()
+    if route==227 || route==239 {
+        let host = Tx { db }
+        if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+        if route==239 { return project_storage(host,execution,req)? }
+        let id = attr(stored_json(host,"chat-selection")?,"providerId")
+        let catalog = workflow_connections(host,id,fallbacks,home,now)?
+        let notice = if catalog.is_some() { "Installed apps do not establish authenticated access. Tot checks sign-in when you use a workflow." }
+            else { "App discovery is unavailable. Check your selected provider on the host; workflows remain available." }
+        return parity_json(first(host,r#"SELECT json_object('workflows',json(?1),'connectionNotice',?2,'connections',
+            json_group_array(json_object('id',value->>'id','name',value->>'name','state',value->>'state')))
+            FROM json_each(?3,'$.entries') WHERE value->>'state'!='available'"#,[HTTP_WORKFLOWS,notice,catalog ?? "{}"],"")?)?
+    }
+    transaction(db,req.method()==.Post,|mut host: Tx| -> http.Response {
+        if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+        if route==240 {
+            let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+            return add_environment(host,field(doc.root(),"endpoint"),field(doc.root(),"label"),now)?
+        }
+        if route==225 { return handoff_response_view(host)? }
+        if route==226 {
+            let result = worker_control(host,execution,req,enabled)?
+            if result.status==200 { result.status = 202 }
+            return result
+        }
+        if route==228 { return runtime_status(host,now)? }
+        if route==229 { return runtime_instructions(host)? }
+        if route>=232 && route<=238 {
+            return denied(400,"Use Tot Chat in settings to configure the provider.")
+        }
+        transaction(execution,false,|mut tx: Tx| -> http.Response {
+            tasks_http(host,tx,req,now)?
+        })?
+    })?
+}
+
+fn runtime_status(host: Tx, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let role = if connected_environment(host)?!="" { "worker" } else { stored_json(host,"runtime-coordinator-role")?.as_str() ?? "worker" }
+    if role!="worker" && role!="managed" { return denied(400,"The saved coordinator role is invalid.") }
+    let raw = first(host,r#"WITH connections AS (
+        SELECT key,json_object('environmentId',value->>'environmentId','endpoint',value->>'endpoint','version',value->>'version',
+            'label',value->>'label','expiresAt',value->>'expiresAt','scope',value->>'scope',
+            'authorized',json(CASE WHEN value->>'expiresAt'>cast(?1 AS integer) THEN 'true' ELSE 'false' END)) info
+        FROM settings WHERE key IN ('connection','connection:managed') AND json_type(value)='object'
+    ), facts AS (
+        SELECT (SELECT info FROM connections WHERE key='connection') worker,
+            (SELECT info FROM connections WHERE key='connection:managed') managed,
+            (SELECT value FROM settings WHERE key='chat-t3-runtime' AND json_type(value)='object'
+                AND (SELECT value->>'$' FROM settings WHERE key='coordinator-backend')='tot-t3') chat,
+            (SELECT value FROM settings WHERE key='chat-t3-auth') auth,
+            (SELECT value FROM settings WHERE key='runtime-migration' AND json_type(value)='object') m
+    ), state AS (SELECT *,coalesce(chat,(SELECT value FROM settings WHERE key='managed-runtime' AND json_type(value)='object')) rt FROM facts)
+    SELECT json_object('coordinatorRole',CASE WHEN chat IS NOT NULL THEN 'tot-chat' ELSE ?2 END,
+        'worker',json(worker),'managed',json(managed),'environments',json(?3),
+        'coordinator',json(CASE WHEN chat IS NOT NULL THEN json_object('environmentId',chat->>'environmentId',
+            'endpoint',chat->>'endpoint','version',chat->>'version','label','Tot Chat','expiresAt',coalesce(auth->>'expiresAt',0),
+            'authorized',json(CASE WHEN auth->>'environmentId'=chat->>'environmentId' AND auth->>'expiresAt'>cast(?1 AS integer)
+                THEN 'true' ELSE 'false' END),'scope',coalesce((SELECT group_concat(value,' ') FROM json_each(auth,'$.scopes')),''))
+            WHEN ?2='managed' THEN managed ELSE worker END),
+        'runtime',json(CASE WHEN rt IS NOT NULL THEN json_object('version',rt->>'version','environmentId',rt->>'environmentId',
+            'endpoint',rt->>'endpoint','unit',rt->>'unit','phase',rt->>'phase','error',CASE WHEN chat IS NULL THEN rt->>'error' END) END),
+        'managedCatalog',json(?4),'managedSelection',json(?5),
+        'migration',json(CASE WHEN m IS NOT NULL THEN json_object('epoch',m->>'epoch','phase',m->>'phase','direction',m->>'direction',
+            'error',m->>'error','acknowledgedAt',m->>'acknowledgedAt','activatedAt',m->>'activatedAt','handoff',
+            json(CASE WHEN json_type(m,'$.handoff')='object' THEN json_object('phase',m->>'$.handoff.phase',
+            'threadId',m->>'$.handoff.threadId','runId',m->>'$.handoff.runId','messageId',m->>'$.handoff.messageId') END)) END))
+        FROM state"#,["$now",role,environment_snapshot(host,"{}",now)?,setting(host,"discovery:managed","null")?,setting(host,"selection:managed","null")?],"")?
+    parity_json(raw)?
+}
+
+fn runtime_instructions(host: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    parity_json(first(host,"SELECT json_object('hash',?1,'instructions',?2)",
+        [digest(COORDINATOR_INSTRUCTIONS),COORDINATOR_INSTRUCTIONS],"")?)?
+}

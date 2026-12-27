@@ -1,0 +1,31 @@
+namespace tot
+
+// A wake is only a hint. Neither a bad relay nor a slow connection may
+// block host startup, private-network status or the request loop.
+priv fn send_relay_wakes(path: str) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { RelayError, std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    if !path.starts_with("/") || std.sys.Fs.lstat(path)?.len>16384 { return false }
+    let entries=relay_private(path)?
+    if entries.len()>32 { return false }
+    let success=true
+    for i in 0..entries.len() {
+        if std.tasks.scope_cancelled() { return true }
+        let entry=entries.at(i)?
+        let url=attr(entry,"url")
+        let key=attr(entry,"token")
+        if !relay_url(url,true,false) || !relay_key(key,32,512) { success=false; continue }
+        let reply=relay_send(url,key,"",3000)
+        if reply.status<200 || reply.status>=300 { success=false }
+    }
+    success
+}
+
+fn serve_relay_wakes(hints: std.sync.Channel<u8>)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let .Some(path)=std.sys.Env.var("TOT_WEBHOOK_RELAY_WAKE_FILE") else { return }
+    while !std.tasks.scope_cancelled() {
+        if !(send_relay_wakes(path) ?? false) { std.sys.Stdio.eprintln("Check the routine webhook relay wake configuration and connectivity.") }
+        if (try hints.recv()).is_err() { return }
+    }
+}

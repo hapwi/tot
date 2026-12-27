@@ -1,0 +1,469 @@
+namespace tot
+
+priv struct Reader {
+    id: http.ConnId, token_hash: str, endpoint: str, origin: str, thread: str, project: str, env: str, view: str,
+    user_cursor: str, terminal_hash: str, host_update_hash: str, messages_only: bool, live: bool, chat: bool, fleet: bool, last: str, observed: LiveChanges, compact: bool, page: str, sequence: u64
+}
+
+priv struct Subscribers { pipes: Vec<DesktopPipe>, conversations: Vec<ConversationSocket>, clients: Vec<Reader>, revision: u64, intake: Vec<OrderedInput> }
+
+priv fn change_frame(revision: u64, topics: Vec<str>) -> str {
+    let names = std.json.encode(topics)
+    "{\"revision\":$revision,\"rev\":$revision,\"topics\":$names,\"scopes\":$names}"
+}
+
+priv fn live_content(host: Tx, tx: Tx, reader: Reader) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if reader.thread == "" {
+        if reader.live {
+            let data = live_snapshot(host,tx)?
+            // Keep oversized replies available through the paged history read.
+            if data.len() <= 900000 { return data }
+        }
+        return ""
+    }
+    if reader.project == "" || scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",
+        reader.thread,"")? != reader.project { return "" }
+    agent_stream(host,tx,reader.thread,reader.env,reader.view,reader.messages_only)?
+}
+
+priv fn send_content(tx: Tx, mut out: std.bytes.Bytes, mut reader: Reader, data: str)
+    needs { SQLite } fails { DbError } {
+    if data == "" { reader.last = ""; return }
+    let hash = digest(data)
+    if data != "threads" && hash == reader.last { return }
+    reader.last = hash
+    if reader.thread == "" {
+        http.sse_event(mut out,"thread","",data)
+    } else if data == "threads" {
+        reader.page = ""
+        http.sse_event(mut out,"thread-changed","","threads")
+    } else {
+        reader.sequence += 1
+        let id = "${reader.sequence}"
+        if reader.compact && data.len()<=130944 {
+            let payload = history_frame(tx,reader.page,reader.sequence,data)?
+            reader.page = data.clone()
+            http.sse_event(mut out,"thread-history-v1",id,payload)
+        } else {
+            reader.page = ""
+            http.sse_event(mut out,"thread-history",id,data)
+        }
+    }
+}
+
+// General event clients receive metadata only. External commits invalidate
+// all topics, so compare the public list, never the output or its timestamp.
+priv fn send_terminals(host: Tx, tx: Tx, mut out: std.bytes.Bytes, mut reader: Reader)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if reader.chat || reader.thread!="" { return }
+    let env = connected_environment(host)?
+    let terminals = if env!="" && first(tx,"SELECT id FROM tot_environment",[],"")?==env {
+        terminal_list(tx,env,"","")?
+    } else { "[]" }
+    let control = std.json.encode(terminal_control(host,reader.token_hash)?)
+    let data = "{\"terminals\":$terminals,\"canStop\":$control}"
+    let hash = digest(data)
+    if hash==reader.terminal_hash { return }
+    reader.terminal_hash = hash
+    http.sse_event(mut out,"agent-terminals","",data)
+}
+
+priv fn send_host_update(host: Tx, mut out: std.bytes.Bytes, mut reader: Reader, release: str, hostname: str, now: i64)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if reader.chat || reader.thread != "" || reader.fleet { return }
+    let data = updates_host_notice_json(host, release, hostname, now)?
+    let hash = digest(data)
+    if hash == reader.host_update_hash { return }
+    reader.host_update_hash = hash
+    http.sse_event(mut out, "host-update", "", data)
+}
+
+priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint: str, instance: str, release: str, hostname: str,
+    state: std.sync.Shared<std.sync.Mutex<Subscribers>>, mut out: std.bytes.Bytes, date: [u8]) -> Option<http.Response>
+    needs { SQLite, std.sys.Clock, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if endpoint=="" { return .Some(http.Response.status(403)) }
+    if credential_query(req) { return .Some(denied(400,"Credentials must not appear in URLs.")) }
+    if guard(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)? is .Some(error) { return .Some(error) }
+    if std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.clients.len() }) >= 128 {
+        return .Some(denied(503,"Too many live subscriptions."))
+    }
+    let fleet = req.route_id()==168
+    let scoped = req.route_id()==27
+    if fleet {
+        let req_env = query_arg(req,"environmentId","")
+        let local_env = attr(stored_json(host,"chat-t3-runtime")?,"environmentId")
+        let after_raw = query_arg(req,"afterSequence","")
+        let after_parsed: Option<u64> = try std.num.parse_u64(after_raw)
+        let after_bad = after_raw!="" && after_parsed.is_none()
+        if req_env=="" || req_env!=local_env || after_bad {
+            return .Some(denied(400,"Choose the exact Tot watch environment and cursor."))
+        }
+    }
+    let thread = if scoped { query_arg(req,"threadId","") } else { "" }
+    if scoped && (thread == "" || query_arg(req,"itemId","") != "" || query_arg(req,"attachmentId","") != "") {
+        return .Some(denied(400,"Choose a worker thread."))
+    }
+    let env = if fleet { query_arg(req,"environmentId","") } else if scoped { query_arg(req,"environmentId",connected_environment(host)?) } else { "" }
+    let project = if scoped { scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")? } else { "" }
+    let token_hash = request_hash(req)
+    let req_origin = req.header("Origin") ?? endpoint.clone()
+    let chat = !scoped && !fleet && query_arg(req,"chatUpdates","")=="1"
+    let general = !scoped && !fleet && !chat
+    let user_cursor = if general && query_arg(req,"userMessages","")=="1" { live_message_cursor(host)? } else { "" }
+    let reader = Reader { id,user_cursor,endpoint: endpoint.clone(),origin: req_origin.clone(),terminal_hash: "",host_update_hash: "",token_hash,thread,project,env: env.clone(),chat,fleet,live: (general && query_arg(req,"native","")!="1") || (chat && query_arg(req,"live","")=="1"),
+        view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
+        messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(host,tx)? }
+    let content = if fleet { "" } else { live_content(host,tx,reader)? }
+    if scoped && content=="" { return .Some(denied(403,"This conversation is unavailable.")) }
+    let cookie = browser_session(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)?
+    let response = http.begin_response(mut out,200,date)
+    if cookie!="" { let _ = response.header(mut out,"Set-Cookie",cookie) }
+    let _ = response.header(mut out,"Content-Type","text/event-stream")
+    let _ = response.header(mut out,"X-Tot-Instance",instance)
+    let _ = response.header(mut out,"Cache-Control","private, no-store")
+    if endpoint.starts_with("https://") {
+        let _ = response.header(mut out,"Vary","Origin, Authorization, Cookie")
+    }
+    if req.header("Origin") is .Some(orig) {
+        let _ = response.header(mut out,"Access-Control-Allow-Origin",orig)
+        let _ = response.header(mut out,"Access-Control-Expose-Headers","X-Tot-Instance")
+        if !endpoint.starts_with("https://") {
+            let _ = response.header(mut out,"Vary","Origin")
+        }
+    }
+    let _ = response.header(mut out,"X-Accel-Buffering","no")
+    let _ = response.header(mut out,"Connection","close")
+    http.finish_headers(mut out,move response)
+    if fleet {
+        for frame in fleet_watch_snapshot_frames(host,tx,env)? {
+            http.sse_event(mut out,"","",frame)
+        }
+    } else if chat { http.sse_event(mut out,"","","ready") }
+    else if !scoped {
+        let rev = std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.revision })
+        http.sse_event(mut out,"","",change_frame(rev,Vec.new<str>()))
+    }
+    if !fleet {
+        send_host_update(host,mut out,mut reader,release,hostname,std.sys.Clock.wall().ns / 1000000)?
+        send_content(tx,mut out,mut reader,content)?
+        send_terminals(host,tx,mut out,mut reader)?
+    }
+    std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.clients.push(reader.clone()) })
+    .None
+}
+
+priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move public_origin: str, move instance: str, move release: str, move hostname: str,
+    state: std.sync.Shared<std.sync.Mutex<Subscribers>>, jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, wake: std.sys.Waker): http.StreamApp needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        desktop_browser_routes(mut b)?
+        b.add_stream(.Get,"/ws",334u32)?
+        b.add_stream(.Get,"/api/events",61u32)?
+        b.add_stream(.Get,"/api/fleet/events",168u32)?
+    }
+    fn check_head(req: http.Request) -> http.HeadVerdict { http.HeadVerdict.for_head(req.head) }
+    fn handle(id: http.ConnId, mut req: http.Request, date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
+        let mode = if req.method()==.Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+        let transport = request_endpoint(db,req,endpoint,public_origin)
+        if transport=="" {
+            let reply = http.Response.status(403).with_header("Cache-Control","private, no-store")
+            http.write_response(mut tx,move reply,date,close,mode)
+            return .Respond
+        }
+        if req.route_id()==334 {
+            let room = std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.conversations.len()<32 })
+            let binding = conversation_upgrade(db,execution,req,transport,instance,std.sys.Clock.wall().ns/1000000,room,date,mut tx)
+            if binding=="" { return .Respond }
+            let start = std.sys.Clock.now()/1000000
+            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+                subs.conversations.push(new_conversation(id,transport,binding,start))
+            })
+            return .UpgradeDetach
+        }
+        if req.method()==.Options {
+            let now_ms = std.sys.Clock.wall().ns / 1000000
+            let req_origin = req.header("Origin") ?? ""
+            let approved_opt: Option<bool> = if req_origin!="" && req_origin!=transport {
+                try { transaction(db,false,|mut host: Tx| -> bool { approved_origin(host,req_origin,transport,now_ms)? })? }
+            } else { .None }
+            let allowed = if req_origin==transport { transport.clone() } else if (approved_opt ?? false) { req_origin } else { "" }
+            let reply = cors_preflight_for(req,allowed)
+            http.write_response(mut tx,move reply,date,close,mode)
+            return .Respond
+        }
+        if req.route_id()==363 {
+            return std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+                desktop_signin_stream(db,execution,req,transport,instance,id,date,mut tx,mut subs.pipes)
+            })
+        }
+        if req.route_id()==361 || req.route_id()==362 {
+            return std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+                desktop_stream(db,req,transport,instance,id,date,mut tx,mut subs.pipes)
+            })
+        }
+        if req.method()==.Get && (req.route_id()==61 || req.route_id()==168 || (req.route_id()==27 && query_arg(req,"updates","")=="1")) {
+            let start = tx.len()
+            let error = try {
+                transaction(db,false,|mut host: Tx| -> Option<http.Response> {
+                    transaction(execution,false,|mut work: Tx| -> Option<http.Response> {
+                        subscribe(host,work,req,id,transport,instance,release,hostname,state,mut tx,date)?
+                    })?
+                })?
+            } catch {
+                DbError { .. } => .Some(denied(503,"Live updates are unavailable.")),
+                std.json.Bad { .. } => .Some(denied(503,"Live data could not be read."))
+            }
+            if error is .Some(reply) {
+                tx.truncate(start)
+                let final_reply = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
+                http.write_response(mut tx,move final_reply,date,close,mode)
+                return .Respond
+            }
+            return .StartSse { config: http.SseConfig { heartbeat_ms: 15000, max_queue_bytes: 8388608 } }
+        }
+        if http.unmatched_response(req).is_some() &&
+           (transport.starts_with("https://") || req.header("Authorization").is_some() || req.header("X-Tot-Instance").is_some()) {
+            let now = std.sys.Clock.wall().ns / 1000000
+            let rejected = try {
+                transaction(db,false,|mut host: Tx| -> http.Response {
+                    guard(host,req,transport,instance,now)? ?? http.Response.status(403)
+                })?
+            } catch {
+                DbError { .. } => http.Response.status(503),
+                std.json.Bad { .. } => http.Response.status(503)
+            }
+            let final_reply = finalize_response(db,req,move rejected,transport,instance,now)
+            http.write_response(mut tx,move final_reply,date,close,mode)
+            return .Respond
+        }
+        let viewer = viewer_worker_request(req)
+        if mode==.Full && (viewer || slow_route(req.route_id()) || req.route_id()==5 && query_arg(req,"identity","")!="1") {
+            let sent = std.bytes.Bytes.new()
+            sent.push_bytes(date)
+            let stream = req.route_id()==353 && query_arg(req,"kind","")=="stream"
+            let job = SlowJob { id, req: take_request(mut req), date: sent, wake: wake.share() }
+            let queued = if viewer { queue_slow(viewers,move job) } else { queue_slow(jobs,move job) }
+            if queued {
+                // An empty buffer starts a 200 event stream. Use an informational response
+                // without requesting a body from clients that already sent it.
+                tx.push_str("HTTP/1.1 103 Early Hints\r\n\r\n")
+                return .StartSse { config: http.SseConfig { max_queue_bytes: if stream { 2097152 } else { 268435456 } } }
+            }
+            http.write_response(mut tx,http.Response.status(503).with_header("Retry-After","1"),date,true,mode)
+            return .Respond
+        }
+        let reply = http.App.handle(mut req)
+        if reply.status==409 && mode==.Full && req.body_bytes().len<=262144 &&
+           std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+               defer_input(Tx { db },mut subs.intake,id,mut req,reply,transport,date)
+           }) {
+            tx.push_str("HTTP/1.1 103 Early Hints\r\n\r\n")
+            return .StartSse { config: http.SseConfig { max_queue_bytes: 8388608 } }
+        }
+        let final_reply = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
+        http.write_response(mut tx,move final_reply,date,close,mode)
+        .Respond
+    }
+    fn on_stream_close(_id: http.ConnId, _reason: http.StreamCloseReason) { () }
+    fn on_upgrade_detach(move detached: http.DetachedConn) {
+        let browser_id = detached.id()
+        if std.sync.Shared.with_mutex(state,|mut subs: Subscribers| -> bool {
+            for pipe in subs.pipes { if pipe.id==browser_id && pipe.socket { return true } }
+            false
+        }) {
+            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { desktop_detach(mut subs.pipes,move detached) })
+            return
+        }
+        let (id,fd,buffered) = detached.into_raw()
+        let attached = std.sync.Shared.with_mutex(state,|mut subs: Subscribers| -> bool {
+            for i in 0u64..subs.conversations.len() {
+                if subs.conversations[i].id.raw()==id.raw() && subs.conversations[i].fd<0 {
+                    subs.conversations[i].fd=fd
+                    subs.conversations[i].input.push_bytes(buffered.view_of())
+                    return true
+                }
+            }
+            false
+        })
+        if !attached { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    }
+}
+
+priv fn valid_reader(host: Tx, reader: Reader, instance: str, now: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if reader.token_hash == "" { return true }
+    for record in devices(host)? {
+        if record.hash != reader.token_hash { continue }
+        let d = record.device
+        return active_device(d,reader.endpoint,instance,now) && d.origin==reader.origin && d.scopes.contains("read")
+    }
+    false
+}
+
+priv struct Topics { main: bool, projects: bool, activity: bool, pulls: bool }
+priv fn updates(tx: Tx, mut reader: Reader, mut frames: std.bytes.Bytes, topics: Topics, rev: u64, content: str)
+    needs { SQLite } fails { DbError } {
+    if reader.thread=="" {
+        if reader.chat {
+            if topics.activity { http.sse_event(mut frames,"","","activity") }
+            if topics.main || topics.projects {
+                let name = if !topics.main { "projects" } else if topics.projects { "both" } else { "main" }
+                http.sse_event(mut frames,"","",name)
+            }
+            if topics.pulls { http.sse_event(mut frames,"","","pull-requests") }
+        } else {
+            let names: Vec<str> = Vec.new()
+            if topics.main { names.push("messages") }
+            if topics.projects { names.push("personas") }
+            if topics.activity { names.push("work"); names.push("pendingInputs"); names.push("connection") }
+            if topics.pulls { names.push("review") }
+            http.sse_event(mut frames,"change","",change_frame(rev,names))
+        }
+    }
+    send_content(tx,mut frames,mut reader,content)?
+}
+
+priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport, mut subs: Subscribers,
+    host: Tx, tx: Tx, instance: str, release: str, hostname: str, now: u64, seen: Option<LiveChanges>)
+    needs { SQLite, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let next_revision = subs.revision + 1
+    let wall = std.sys.Clock.wall().ns / 1000000
+    let keep: Vec<Reader> = Vec.new()
+    while (try subs.clients.pop()) is .Ok(client) {
+        let reader = client
+        let id = reader.id
+        if !reactor.is_stream_alive(id) { continue }
+        let .Some(current) = seen else { let _ = reactor.close_stream_sockets(sockets,id); continue }
+        let topics = Topics { main: reader.observed.main!=current.main, projects: reader.observed.projects!=current.projects,
+            activity: reader.observed.activity!=current.activity, pulls: reader.observed.pulls!=current.pulls }
+        let changed = topics.main || topics.projects || topics.activity || topics.pulls
+        let terminals = !reader.fleet && reader.thread=="" && !reader.chat && (changed || reader.observed.terminals!=current.terminals)
+        if !changed && !terminals && reader.token_hash=="" { keep.push(reader); continue }
+        if changed { subs.revision = next_revision }
+        reader.observed = current.clone()
+        let frames = std.bytes.Bytes.new()
+        let valid = try {
+            transaction(host.db,false,|mut h: Tx| -> bool {
+                if !valid_reader(h,reader,instance,wall)? { return false }
+                if !changed && !terminals { return true }
+                transaction(tx.db,false,|mut t: Tx| -> bool {
+                    if reader.fleet {
+                        if changed {
+                            for frame in fleet_watch_snapshot_frames(h,t,reader.env)? {
+                                http.sse_event(mut frames,"","",frame)
+                            }
+                        }
+                        return true
+                    }
+                    if changed {
+                        let content = live_content(h,t,reader)?
+                        if reader.thread!="" && content=="" { return false }
+                        if topics.main && reader.user_cursor!="" {
+                            reader.user_cursor = live_user_messages(h,reader.user_cursor,mut frames)?
+                        }
+                        updates(t,mut reader,mut frames,topics,subs.revision,content)?
+                        send_host_update(h,mut frames,mut reader,release,hostname,wall)?
+                    }
+                    if terminals { send_terminals(h,t,mut frames,mut reader)? }
+                    true
+                })?
+            })?
+        } catch { DbError { .. } => false, std.json.Bad { .. } => false }
+        if !valid { let _ = reactor.close_stream_sockets(sockets,id); continue }
+        if frames.len()>0 {
+            let result = reactor.push_sse_raw_sockets(sockets,id,frames.view_of(),now)
+            if result != .Sent && result != .Queued { continue }
+        }
+        keep.push(reader)
+    }
+    subs.clients = keep
+}
+
+fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, execution: u64, port: u16, instance: str, release: str, hostname: str, leased: bool, control: LeaseInput, public_origin: str,
+    jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool)
+    needs { http.App, SQLite, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, DbError } {
+    let endpoint = "http://127.0.0.1:$port"
+    let state = std.sync.Shared.new_mutex(Subscribers { pipes: Vec.new(), conversations: Vec.new(), clients: Vec.new(), revision: 1, intake: Vec.new() })
+    defer std.sync.Shared.release_mutex(move state)
+    let host = Tx { db }
+    let tx = Tx { db: execution }
+    defer {
+        std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+            desktop_shutdown(mut subs.pipes)
+            conversation_poll(host,tx,mut subs.conversations,instance,0,enabled,true)
+        })
+    }
+    let _ = live_changes(host,tx)?
+    std.sys.Net.set_nonblocking(listener,true)?
+    let fd = listener.borrow().raw_fd()
+    let sockets = http.SocketTransport { listener: fd }
+    let reactor = http.Reactor.open(options.config,fd,options.max_conns)?
+    defer reactor.close_sockets(sockets)
+    let wake = reactor.waker()?
+    defer std.sys.Waker.release(move wake)
+    let sending: Vec<http.ConnId> = Vec.new()
+    provide { LiveHost(db,execution,endpoint.clone(),public_origin.clone(),instance.clone(),release.clone(),hostname.clone(),state,jobs,viewers,wake) } {
+        let router = http.compile_stream_app()?
+        let dates = http.DateCache.new()
+        let next = 0u64
+        let command = std.bytes.Bytes.new()
+        let lease = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut lease) ?? () }
+        if leased {
+            std.sys.Poll.register(mut lease,0,std.sys.Token { raw: 1u64 },std.sys.Interest.of(.Readable))?
+        }
+        let events: Vec<std.sys.PollEvent> = Vec.new()
+        while !reactor.is_drained() {
+            let before = std.sys.Clock.now() / 1000000
+            let wait: Option<u64> = if reactor.stream_count()==0 { .None } else if before>=next { .Some(0) } else { .Some(next-before) }
+            if (wait ?? 31)>30 && std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.conversations.len()!=0 }) {
+                wait=.Some(30)
+            }
+            if leased && !reactor.is_draining() {
+                // Rune holds the write end for the service lifetime. Drain
+                // existing responses on EOF even with no incoming requests.
+                if std.sys.Poll.wait(mut lease,mut events,.Some(0))?>0 {
+                    let bytes = std.bytes.Bytes.new()
+                    if std.sys.Stdio.read_in(mut bytes)?==0 {
+                        reactor.begin_drain_sockets(sockets,before,500)
+                        if reactor.is_drained() { break }
+                    } else if !(control is .Eof) {
+                        command.push_bytes(bytes.view_of())
+                        let line = command.to_str() ?? ""
+                        if line.ends_with("\n") || command.len()>128 {
+                            if control is .Supervisor && prepare_native_quit(db,execution,instance,line) { break }
+                            if control is .DevReload && prepare_dev_reload(db,execution,instance,line) { break }
+                            command.clear()
+                        }
+                    }
+                }
+                if (wait ?? 101)>100 { wait=.Some(100) }
+            }
+            if (wait ?? 51)>50 && std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.pipes.len()>0 }) { wait=.Some(50) }
+            reactor.wait_until(before,wait)?
+            let now = dates.now()
+            reactor.dispatch_stream_service_sockets(sockets,router,now)?
+            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+                conversation_poll(host,tx,mut subs.conversations,instance,now.ms,enabled,reactor.is_draining())
+                deliver_ordered_inputs(host,mut subs.intake,instance,mut reactor,sockets,now.ms,mut sending)
+            })
+            send_slow(mut reactor,sockets,replies,mut sending,now.ms)
+            if std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.pipes.len()>0 }) {
+                desktop_provider_tick(host,tx,std.sys.Clock.wall().ns/1000000) ?? ()
+            }
+            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+                desktop_tick(host,instance,mut subs.pipes,mut reactor,sockets,now.ms,mut sending)
+            })
+            if reactor.stream_count()==0 {
+                std.sync.Shared.with_mutex(state,|mut subs: Subscribers| { subs.clients.clear() })
+                continue
+            }
+            if now.ms<next { continue }
+            next = now.ms+120
+            let seen: Option<LiveChanges> = try live_changes(host,tx)
+            std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
+                refresh_readers(mut reactor,sockets,mut subs,host,tx,instance,release,hostname,now.ms,seen)
+            })
+        }
+    }
+}

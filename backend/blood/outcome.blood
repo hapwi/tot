@@ -1,0 +1,60 @@
+namespace tot
+
+const OUTCOME_SCHEMA: str = r#"{
+    "description":"Choose quick only for routine low-impact tasks. Otherwise define a testable outcome before dispatch. Effort is a hint for models without a configured choice.",
+    "anyOf":[{"type":"string","enum":["quick"]},{"type":"object","additionalProperties":false,
+      "properties":{
+        "goal":{"type":"string","minLength":1,"maxLength":400,"description":"User benefit and why it matters"},
+        "context":{"type":"string","minLength":1,"maxLength":400,"description":"Relevant prior work, constraints and references"},
+        "criteria":{"type":"array","items":{"type":"string","minLength":1,"maxLength":400},"minItems":1,"maxItems":5},
+        "risk":{"type":"string","minLength":1,"maxLength":400,"description":"How a technically successful result might disappoint"},
+        "inspect":{"type":"string","minLength":1,"maxLength":400,"description":"What to examine or measure on the actual deliverable"},
+        "proof":{"enum":["direct","execution"],"description":"Direct requires lead inspection of the rendered artifact or sources (UI, media, research). Execution permits worker diffs and actual check output for behavior or measurements."},
+        "effort":{"enum":["medium","high"]}},
+      "required":["goal","context","criteria","risk","inspect","proof","effort"]}]
+}"#
+
+// ECMAScript trim includes the BOM. Count UTF-16 units before trimming.
+priv fn outcome_trim(tx: Tx, value: str) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT trim(?,char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,
+        8200,8201,8202,8232,8233,8239,8287,12288,65279))"#,value,"")?
+}
+
+fn outcome_plan(tx: Tx, args: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if attr(args,"outcome")=="quick" { return "quick" }
+    let plan = args.get("outcome") ?? std.json.Value.Null
+    let proof = attr(plan,"proof")
+    let effort = attr(plan,"effort")
+    if (proof!="direct" && proof!="execution") || (effort!="medium" && effort!="high") { return "" }
+    for key in ["goal","context","risk","inspect"] {
+        let value = attr(plan,key)
+        if std.utf16.utf8_to_utf16(value).len()>400 || outcome_trim(tx,value)?=="" { return "" }
+    }
+    let items = plan.get("criteria") ?? std.json.Value.Null
+    let criteria = std.json.encode(items)
+    let list = std.json.Doc.parse(criteria)?.root()
+    if !list.is_array() || list.len()==0 || list.len()>5 { return "" }
+    let seen: Set<str> = []
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let .Str { value } = item.to_value() else { return "" }
+        if std.utf16.utf8_to_utf16(value).len()>400 { return "" }
+        let trimmed = outcome_trim(tx,value)?
+        if trimmed=="" || !seen.insert(trimmed) { return "" }
+    }
+    // Preserve the original text, but discard any untrusted revision or extra fields.
+    first(tx,r#"SELECT json_object('goal',?1,'context',?2,'criteria',json(?3),'risk',?4,
+        'inspect',?5,'proof',?6,'effort',?7)"#,
+        [attr(plan,"goal"),attr(plan,"context"),criteria,attr(plan,"risk"),attr(plan,"inspect"),proof,effort],"")?
+}
+
+// Only the parent assignment stores the review header. Child input stays the task itself.
+fn outcome_prompt(tx: Tx, plan: str, task: str, revision: i64) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let body = outcome_trim(tx,task)?
+    if plan=="quick" { return body }
+    if body=="" || plan=="" { return "" }
+    let header = first(tx,"SELECT json_set(?1,'$.revision',CAST(?2 AS INTEGER)) WHERE json_valid(?1) AND json_type(?1)='object'",
+        [plan.clone(),"$revision"],"")?
+    if header=="" { return "" }
+    "Outcome to review (lead criteria) $header\n\n$body"
+}

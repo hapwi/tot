@@ -1,0 +1,44 @@
+namespace tools
+
+// The default gate uses the compiled host and local protocol peers. A live
+// provider is an explicit invocation, never a consequence of ambient login.
+fn evaluate(args: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let cases=std.json.decode<std.json.Value>(std.sys.Fs.read_text("evals/scenarios.json")?)?
+    let list=args.len()==1 && args[0]=="--list"
+    let provider=if args.len()>=2 && args[0]=="--provider" { args[1].clone() } else { "" }
+    if provider!="" { require(provider.starts_with("/") && std.sys.Fs.stat(provider)?.kind==.File,"Use an absolute provider executable path.")? }
+    let wanted: Vec<str> = []
+    for i in (if provider=="" { 0u64 } else { 2u64 })..args.len() {
+        if !list && !wanted.contains(args[i]) { wanted.push(args[i].clone()) }
+    }
+    let targets: Vec<str> = ["--exact","--show-output","--timeout","120"]
+    let selected: Vec<str> = []
+    for i in 0..cases.len() {
+        let item=cases.at(i)?
+        let name=attr(item,"name")
+        if list { std.sys.Stdio.write_out("$name\n")?; continue }
+        if wanted.len()>0 && !wanted.contains(name) { continue }
+        selected.push(name.clone())
+        let checks=item.get("checks")?
+        require(checks.len()>0 && item.get("steps")?.len()>0,"Incomplete evaluation: $name")?
+        for j in 0..checks.len() {
+            let check="tot.${checks.at(j)?.as_str() ?? ""}"
+            if !targets.contains(check) { targets.push("-k"); targets.push(check.clone()) }
+        }
+    }
+    if list { return }
+    require(selected.len()>0 && (wanted.len()==0 || wanted.len()==selected.len()),"Unknown evaluation. See scripts/tot eval --list.")?
+    if provider=="" {
+        std.sys.Stdio.eprintln("Offline behavior checks against the compiled Blood host (${selected.len()} scenarios).")
+        return run_host_tests(targets.view_of())?
+    }
+    let model=std.sys.Env.var("TOT_EVAL_MODEL") ?? "gpt-5.4"
+    let root=std.sys.Fs.resolve(".")?
+    prepare_tests()?
+    for name in selected {
+        std.sys.Stdio.eprintln("Provider evaluation: $name")
+        run("env",["TOT_TEST_HOST=$root/backend/blood/tot","BLOOD_NO_VERDICT_CACHE=1","TOT_EVAL_CASE=$name",
+            "TOT_EVAL_CLI=$provider","TOT_EVAL_MODEL=$model","blood","test","--exact","-k",
+            "tot.eval provider scenario","--show-output","--timeout","960"],"backend/blood")?
+    }
+}

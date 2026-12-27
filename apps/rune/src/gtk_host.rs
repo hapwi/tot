@@ -391,11 +391,11 @@ impl GpuPane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WebClip {
     pub rect: [i32; 4],
-    cuts: [Option<[i32; 4]>; 5],
+    cuts: [Option<[i32; 4]>; 4],
 }
 
 impl WebClip {
-    pub fn new(rect: [i32; 4], cuts: [Option<[i32; 4]>; 5], scale: i32) -> Self {
+    pub fn new(rect: [i32; 4], cuts: [Option<[i32; 4]>; 4], scale: i32) -> Self {
         let rect = rect.map(|v| v.div_euclid(scale));
         let cuts = cuts.map(|c| {
             c.map(|[x, y, w, h]| {
@@ -1375,7 +1375,7 @@ mod tests {
     fn hosted_viewport_rounds_only_the_bottom_and_blocks_input_there() {
         for scale in [1, 2] {
             let rect = [10, 20, 200, 100].map(|v| v * scale);
-            let clip = WebClip::new(rect, [None; 5], scale);
+            let clip = WebClip::new(rect, [None; 4], scale);
             let visual = clip.visual(scale);
             for (x, y, exposed) in [
                 (0, 0, true),
@@ -1398,7 +1398,7 @@ mod tests {
             let rect = [0, 0, 200, 100].map(|v| v * scale);
             let mini = [20, 20, 50, 50].map(|v| v * scale);
             let menu = [100, 20, 50, 50].map(|v| v * scale);
-            let clip = WebClip::new(rect, [Some(mini), Some(menu), None, None, None], scale);
+            let clip = WebClip::new(rect, [Some(mini), Some(menu), None, None], scale);
             let visual = clip.visual(scale);
             assert!(visual.contains_point(20 * scale, 20 * scale));
             assert!(!visual.contains_point(40 * scale, 21 * scale));
@@ -1410,8 +1410,8 @@ mod tests {
     #[test]
     fn hosted_guest_requires_both_current_and_presented_exposure() {
         let rect = [20, 40, 200, 100];
-        let open = WebClip::new(rect, [None; 5], 2);
-        let cover = WebClip::new(rect, [Some([19, 9, 22, 20]), None, None, None, None], 2);
+        let open = WebClip::new(rect, [None; 4], 2);
+        let cover = WebClip::new(rect, [Some([19, 9, 22, 20]), None, None, None], 2);
         assert!(guest_exposed(Some(open), Some(open), 19.0, 25.0));
         assert!(!guest_exposed(Some(cover), Some(open), 19.0, 25.0));
         assert!(!guest_exposed(Some(open), Some(cover), 19.0, 25.0));

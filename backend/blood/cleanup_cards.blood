@@ -1,0 +1,82 @@
+namespace tot
+
+fn cleanup_cards(host: Tx, session: str, env: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT json_group_array(json_object('id',value->>'id','title',value->>'title',
+        'messageId',value->>'messageId','status',value->>'status','reason',value->>'reason'))
+        FROM settings WHERE key GLOB 'project-worktree-cleanup:*' AND key='project-worktree-cleanup:'||(value->>'id')
+        AND ?1!='null' AND ?2!='' AND value->>'sessionId'=?1->>'id' AND value->>'environmentId'=?2
+        AND length(value->>'messageId')>0"#,[session.clone(),env.clone()],"[]")?
+}
+
+priv fn cleanup_gate(host: Tx, tx: Tx, offer: std.json.Value, row: StorageRow) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let origin = attr(offer,"originId")
+    if origin=="" || first(host,"SELECT 1 FROM work WHERE id=? AND status='completed'",[origin.clone()],"")?=="" ||
+        ordered_item_stopped(host,origin)? || !worker_continuation_allowed(host,offer)? || !assert_ordered_continuation(host,origin)? {
+        return "The owning task is paused or unfinished."
+    }
+    let target = member(offer,"target")
+    let parent = attr(member(target,"projectBotCleanup"),"parentThreadId")
+    if parent=="" || first(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads t
+        JOIN tot_worker_checkouts k USING(thread_id) WHERE thread_id=?1 AND k.verified=1
+        AND t.deleted_at IS NULL AND t.payload_json->>'$.lineage.parentThreadId'=?2
+        AND t.payload_json->>'$.lineage.relationshipToParent' IN ('project-thread','subagent')
+        AND t.payload_json->>'settledOverride' IS NOT 'active' AND t.payload_json->>'activeRunId' IS NULL
+        AND coalesce(json_array_length(t.payload_json,'$.pendingBackgroundTasks'),0)=0
+        AND NOT EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.pullRequests') pr
+          WHERE coalesce(pr.value->>'$.snapshot.state','') NOT IN ('closed','merged'))
+        AND (SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?1 ORDER BY ordinal DESC LIMIT 1)='completed'
+        AND NOT EXISTS(SELECT 1 FROM tot_quit_guard)"#,[row.thread.clone(),parent],"")?=="" {
+        return "The original worker is no longer ready for cleanup."
+    }
+    let head = attr(target,"expectedHead")
+    if head=="" || !verify_worker_checkout(row.root,row.thread,row.path,row.branch) || storage_head(row.path)!=head {
+        return "The worker checkout changed."
+    }
+    storage_claim(tx,row)?
+}
+
+fn cleanup_answer(host: Tx, tx: Tx, input: std.json.Value) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let id = attr(input,"id")
+    let .Bool(remove) = member(input,"remove") else { return denied(400,"Select Yes or No on an active cleanup card.") }
+    let session = chat_owner(host,tx)?
+    if id=="" || session=="" { return denied(400,"Select an active cleanup card.") }
+    let key = "project-worktree-cleanup:$id"
+    let offer = stored_json(host,key)?
+    let current = std.json.decode<std.json.Value>(session)?
+    if attr(offer,"id")!=id || attr(offer,"messageId")=="" || attr(offer,"sessionId")!=attr(current,"id") ||
+        attr(offer,"environmentId")!=attr(current,"environmentId") { return denied(404,"This cleanup card is unavailable.") }
+    let status = attr(offer,"status")
+    let reason = attr(offer,"reason")
+    if status=="pending" {
+        let target = member(offer,"target")
+        let project = attr(target,"projectId")
+        if owned_project_row(host,tx,project)? is .Err(rejected) { return rejected }
+        let thread = scalar(host,"SELECT ?1->>'$.threadIds[0]' WHERE json_array_length(?1,'$.threadIds')=1",std.json.encode(target),"")?
+        let matched = false
+        for row in storage_rows(tx,project)? {
+            if row.thread!=thread || row.path!=attr(target,"path") || row.branch!=attr(target,"branch") { continue }
+            matched=true
+            reason=""
+            if !remove {
+                if pin_worker(tx,thread,worker_now(tx)?)?=="" { return denied(409,"This worker cannot be pinned.") }
+                status="kept"
+            } else {
+                reason=cleanup_gate(host,tx,offer,row)?
+                if reason=="" {
+                    reason=storage_remove_at(row,attr(target,"expectedHead"))
+                    if reason=="" { status="removed" }
+                    else if verify_worker_checkout(row.root,thread,row.path,row.branch) {
+                        run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1 WHERE thread_id=?",[thread.clone()])?
+                    }
+                }
+            }
+            break
+        }
+        if !matched { return denied(409,"The original checkout is unavailable or shared.") }
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.status',?,'$.reason',nullif(?,'')) WHERE key=?",
+            [status.clone(),reason.clone(),key])?
+    }
+    parity_json(first(host,"SELECT json_object('status',?,'reason',nullif(?,''))",[status,reason],"")?)?
+}

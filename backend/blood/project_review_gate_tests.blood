@@ -1,0 +1,141 @@
+namespace tot
+
+fn review_receipt(h: HandoffHost) -> str needs { SQLite } fails { DbError } {
+    assert first(h.host,"SELECT count(*) FROM settings WHERE key GLOB 'outcome-review:*'",[],"")? == "1"
+    first(h.host,REVIEW_RECEIPTS,[],"")?
+}
+
+fn review_lead(h: HandoffHost, name: str, deadline: u64) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = h.repo
+    let early = false
+    let retry = false
+    let released = false
+    let worker = ""
+    let run = ""
+    let original = ""
+    let revoke = name.ends_with("revoke")
+    let barrier = std.sys.Fs.exists("$repo/revision-barrier")?
+    loop {
+        if !early && std.sys.Fs.exists("$repo/early-rejected")? {
+            assert first(h.host,REVIEW_RECEIPTS,[],"none")? == "none"
+            early = true
+            std.sys.write_text("$repo/allow-inspect","")?
+        }
+        if barrier && !released && std.sys.Fs.exists("$repo/revision-accepted")? {
+            let revision = wh_json(first(h.tx,r#"SELECT json_array(l.thread_id,l.run_id,v.task_id) FROM tot_review_revisions v
+                JOIN tot_codex_resumes l USING(run_id) WHERE v.revision=1"#,[],"")?)?
+            let ids = strings_of(revision)
+            worker = ids[0].clone()
+            run = ids[1].clone()
+            let checkout = "${h.root}/project-tot-$worker"
+            let key = "acting-for:*:$worker:run:$run"
+            if std.sys.Fs.exists("$checkout/revision-opening")? {
+                if !retry {
+                    // Simulate a crash between the execution and host database commits.
+                    transaction(h.host.db,true,|mut tx: Tx| -> () {
+                        run_sql(tx,"DELETE FROM settings WHERE key GLOB ?",[key.clone()])?
+                        assert first(tx,"SELECT changes()",[],"")? == "1"
+                        run_sql(tx,r#"UPDATE settings SET value=json_remove(json_set(value,'$.action','inspect'),'$.reason')
+                            WHERE key GLOB 'outcome-review:*'"#,[])?
+                        assert first(tx,"SELECT changes()",[],"")? == "1"
+                    })?
+                    retry = true
+                    std.sys.write_text("$repo/retry-revision","")?
+                } else if std.sys.Fs.exists("$repo/revision-retried")? {
+                    assert scalar(h.host,"SELECT count(*) FROM settings WHERE key GLOB ?",key,"")? == "1"
+                    assert attr(wh_json(review_receipt(h)?)?,"action") == "revise"
+                    if revoke { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,'true')",["stop:${ids[2]}"])? }
+                    released = true
+                    std.sys.write_text("$checkout/revision-opened","")?
+                }
+            }
+        }
+        let row = first(h.tx,r#"SELECT json_array(r.status,b.run_id) FROM tot_project_chat b
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id) WHERE b.source_id='request-00000001'"#,[],"")?
+        if row != "" {
+            let values = strings_of(wh_json(row)?)
+            assert !one_of(values[0],["failed","cancelled","interrupted"])
+            if values[0] == "completed" && (!barrier || released) {
+                original = values[1].clone()
+                break
+            }
+        }
+        wh_pause(deadline)
+    }
+    assert early || name == "quick" || std.sys.Fs.exists("$repo/async-review")?
+    if revoke {
+        while scalar(h.tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")? != "failed" { wh_pause(deadline) }
+        let checkout = "${h.root}/project-tot-$worker"
+        assert std.sys.Fs.read_text("$checkout/deliveries")? == "review-worker\n" && std.sys.Fs.exists("$repo/lead-finished")?
+        if name == "editable-revoke" { assert std.sys.Fs.read_text("$checkout/marker")? == "review-worker" }
+    }
+    original
+}
+
+fn review_delayed(h: HandoffHost, original: str, name: str, deadline: u64) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = h.repo
+    let lead = strings_of(wh_json(scalar(h.tx,"SELECT json_array(thread_id,provider_thread_id) FROM orchestration_v2_projection_runs WHERE run_id=?",original,"")?)?)
+    let worker = wh_json(std.sys.Fs.read_text("$repo/review-assignment")?)?
+    let task = attr(worker,"taskId")
+    let thread = attr(worker,"threadId")
+    let checkout = "${h.root}/project-tot-$thread"
+    let status = "SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?"
+    while !std.sys.Fs.exists("$checkout/isolated-active")? {
+        assert one_of(scalar(h.tx,status,attr(worker,"runId"),"queued")?,["running","waiting","starting","queued"])
+        wh_pause(deadline)
+    }
+    assert first(h.host,REVIEW_RECEIPTS,[],"none")? == "none"
+    if name == "stopped" { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,'true')",["stopped-run:$original"])? }
+    std.sys.write_text("$checkout/release-isolated","")?
+    loop {
+        let state = scalar(h.tx,status,attr(worker,"runId"),"")?
+        if state == "completed" { break }
+        assert state == "running" || state == "waiting"
+        wh_pause(deadline)
+    }
+    let count = if name == "delayed-editable" { 3u64 } else { 1u64 }
+    let quiet = std.sys.Clock.now()+1000000000
+    loop {
+        let runs = wh_json(scalar(h.tx,r#"SELECT json_group_array(json_array(run_id,status,provider_thread_id) ORDER BY ordinal)
+            FROM orchestration_v2_projection_runs WHERE thread_id=?"#,lead[0],"")?)?
+        assert runs.len() >= 1 && runs.len() <= count+1
+        let last = strings_of(runs.at(runs.len()-1)?)
+        if name == "stopped" {
+            assert runs.len() == 1 && last == strings_of(text_array([original.clone(),"completed",lead[1].clone()])?)
+            if std.sys.Clock.now() >= quiet {
+                assert std.sys.Fs.read_text("$repo/deliveries")? == "review-project\n"
+                assert first(h.host,REVIEW_RECEIPTS,[],"none")? == "none"
+                return ""
+            }
+        } else if runs.len() == count+1 && last[1] == "completed" {
+            assert lead[1] != "" && strings_of(runs.at(0)?)[0] == original
+            for i in 0u64..runs.len() {
+                let row = strings_of(runs.at(i)?)
+                assert row[1] == "completed" && row[2] == lead[1]
+            }
+            let expected = strings_of(wh_json(std.sys.Fs.read_text("$repo/review-accepted")?)?.get("runs")?)
+            let rows = wh_json(first(h.tx,r#"SELECT json_group_array(json_array(w.run_id,source_run,generation,m.payload_json->'delegatedCompletion') ORDER BY generation)
+                FROM tot_review_wakes w JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+                WHERE w.thread_id=? AND w.parent_run=? AND w.task_id=?"#,[lead[0].clone(),original.clone(),task.clone()],"")?)?
+            assert rows.len() == count
+            let log = "review-project\n"
+            for i in 0u64..count {
+                log = "${log}review-wake\n"
+                let n = i+1
+                let row = rows.at(i)?
+                assert row.at(0)? == runs.at(n)?.at(0)? && row.at(1)? == json_text(expected[i]) && row.at(2)? == wh_json("$n")?
+                let delivery = row.at(3)?
+                assert delivery.len() == 3 && attr(delivery,"parentRunId") == original && delivery.get("generation")? == wh_json("$n")?
+                assert delivery.get("taskIds")? == text_array([task.clone()])?
+            }
+            assert std.sys.Fs.read_text("$repo/deliveries")? == log
+            return last[0].clone()
+        } else {
+            assert !one_of(last[1],["failed","cancelled","interrupted"])
+            assert first(h.tx,r#"SELECT 1 FROM tot_chat_delivery WHERE message_id GLOB 'worker:*' AND
+                (SELECT count(*) FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id!=? AND status='completed') < CAST(? AS INTEGER)"#,
+                [lead[0].clone(),original.clone(),"$count"],"")? == ""
+        }
+        wh_pause(deadline)
+    }
+}

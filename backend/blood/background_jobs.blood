@@ -1,0 +1,106 @@
+namespace tot
+
+fn init_background_jobs(db: u64) needs { SQLite, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { DbError } {
+    let apple = apple_push(Tx { db },std.sys.Clock.wall().ns/1000000)?
+    transaction(db,true,|mut host: Tx| -> () {
+        init_live_messages(host)?
+        run_sql(host,"CREATE TABLE IF NOT EXISTS deployment_notices(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,workspace TEXT NOT NULL,notice TEXT NOT NULL,retry_at INTEGER NOT NULL DEFAULT 0)",[])?
+        init_push(host,apple.routing)?
+    })?
+}
+
+fn background_recovery(host: Tx, tx: Tx) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(host,r#"SELECT 1 FROM settings WHERE key='chat-handoff' AND value->>'phase' IN ('paused','resuming')"#,[],"")?=="" { return }
+    transaction(host.db,true,|mut h: Tx| -> () {
+        transaction(tx.db,true,|mut t: Tx| -> () {
+            if first(t,"SELECT 1 FROM tot_quit_guard",[],"")?=="" { recover_chat_handoff(h,t)? }
+        })?
+    })?
+}
+
+fn background_reviews(host: Tx, tx: Tx, environment: str) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if environment=="" || channel_environment(host,tx)?!=environment { return }
+    let active: Vec<LocalProject> = []
+    for p in local_projects(host,tx,"")? {
+        if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM tot_review_pulls WHERE project_id=?1 AND data->>'state'='open')
+            OR EXISTS(SELECT 1 FROM settings s,json_each(s.value,'$.events') e WHERE s.key='pull-events:'||json_array(?2,?1)
+                AND e.value->>'state' IN ('open','draft'))
+            OR EXISTS(SELECT 1 FROM settings s,json_each(s.value) c WHERE s.key='pull-request-cards' AND c.value->>'projectId'=?1
+                AND c.value->>'state' NOT IN ('closed','merged'))"#,[p.entry.id.clone(),environment.clone()],"")?=="1" {
+            active.push(p.clone())
+        }
+    }
+    refresh_reviews(host,active,55000)?
+}
+
+fn serve_background_jobs(environment: str, _enabled: bool)
+    needs { std.tasks.Tasks, SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    // GitHub can take tens of seconds per checkout. Keep it away from
+    // device delivery and handoff recovery, with separate SQLite handles.
+    let vars = std.sys.Env.vars()
+    let fixed = std.sys.EnvMap.from(vars.view_of()) ?? return
+    let _ = std.tasks.run_workers(2,|lane| -> () {
+        start_background_lane(environment,lane==1,fixed)
+    })
+}
+
+priv fn start_background_lane(environment: str, forge: bool, fixed: std.sys.EnvMap)
+    needs { SQLite, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    provide { std.sys.Env.Fixed(fixed.clone()) } { background_lane(environment,forge) }
+}
+
+priv fn background_lane(environment: str, forge: bool)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db==0 { return }
+    defer { let _ = SQLite.close(db) }
+    let execution = SQLite.open(c"tot-dev.execution.sqlite")
+    if execution==0 { return }
+    defer { let _ = SQLite.close(execution) }
+    for handle in [db,execution] {
+        if SQLite.exec(handle,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON")!=0 { return }
+    }
+    let host = Tx { db }
+    let tx = Tx { db: execution }
+    let reviews = std.sys.Clock.now()+60000000000
+    let recovery = 0u64
+    let deployments = 0u64
+    let cleanup = 0u64
+    let delivery = 0u64
+    let push = ApplePush { routing: "null", jwt: "", issued: 0 }
+    while !std.tasks.scope_cancelled() {
+        let now = std.sys.Clock.now()
+        if !forge && now>=recovery && environment!="" {
+            recovery = now+30000000000
+            try { background_recovery(host,tx)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry chat recovery.") }
+        }
+        if forge && now>=cleanup {
+            cleanup = now+86400000000000
+            prune_render_cache("chat/tmp",std.sys.Clock.wall().ns)
+        }
+        if forge && now>=reviews {
+            reviews = now+60000000000
+            try { background_reviews(host,tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry pull request refresh.") }
+            try { maintain_worktrees(host,tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry project checkout maintenance.") }
+            try { cleanup_dismissed(host,tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry dismissed worker cleanup.") }
+        }
+        let wall = std.sys.Clock.wall().ns/1000000
+        if forge && now>=delivery && environment!="" {
+            delivery = now+15000000000
+            let scan = now>=deployments
+            if scan { deployments = now+300000000000 }
+            try { deployment_tick(host,tx,scan,wall)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry deployment history.") }
+        }
+        try {
+            if !forge && (wall-push.issued>=3000000 || wall<push.issued) {
+                push = apple_push(host,wall)?
+                run_sql(host,"UPDATE tot_push_config SET config=?1 WHERE config!=?1",[push.routing.clone()])?
+            }
+            if push.jwt!="" { poll_push(host,tx,push,wall)? }
+        } catch { _ => std.sys.Stdio.eprintln("Tot will retry notification maintenance.") }
+        for _ in 0u64..20 {
+            if std.tasks.scope_cancelled() { return }
+            std.sys.Clock.sleep(std.time.millis(250))
+        }
+    }
+}

@@ -997,10 +997,12 @@ mod tests {
                 DecisionsSnapshot {
                     pending_inputs: Ok(vec![]),
                     coordinator: Ok(CoordinatorStatus {
+                        worker_permissions: vec![],
                         prompt_suggestion: None,
                         backend: Some("tot-t3".into()),
                         session: Some(session.clone()),
                         pending: vec![CoordinatorPendingRequest {
+                            allowed_decisions: None,
                             key: "perm-1".into(),
                             kind: "permission".into(),
                             status: "pending".into(),

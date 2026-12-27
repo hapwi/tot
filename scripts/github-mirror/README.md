@@ -1,20 +1,22 @@
-# Tot GitHub mirror
+# How Tot reaches GitHub and Source
 
-TanStack Source owns development. A systemd user timer on the maintainer's Linux machine checks Source every five minutes while the user manager is running. It catches up after downtime. It uses an isolated bare repository and the user's Git credential helpers. Only main and v-prefixed tags go to GitHub. Pushes are atomic and never force updates or delete refs. A conflict stops the push. Inspect both histories before resolving it.
+[TanStack Source](https://source.tanstack.com/@hapwi/tot) owns changes to Tot. [GitHub](https://github.com/hapwi/tot) builds the desktop packages and serves the downloads. The two forges share Git commits, but each stores its own release pages.
 
-Keep Source's built-in GitHub sync disabled. GitHub Actions and downloads remain on GitHub. Follow the [release policy](../../docs/release-policy.md) for stable tags created during publication.
+## Merged code
 
-## Set up on a replacement machine
+[Sync main from TanStack Source](../../.github/workflows/source-mirror.yml) runs on GitHub every 15 minutes and on manual dispatch. It compares the public Source tip with the GitHub revision before downloading history. If they differ, it fetches only Source `main`, checks ancestry and pushes a normal fast-forward to GitHub `main`. It never runs code from the fetched tree, copies feature branches, pushes tags or forces a ref. A divergent branch needs investigation.
 
-Use one active timer. From the Tot repository with Source and GitHub Git authentication configured, run these commands once.
+Keep Source’s bidirectional GitHub sync disabled. The job uses the repository’s GitHub Actions token by default. If GitHub refuses a change to workflow files, a maintainer can configure `TOT_MIRROR_TOKEN` for this repository alone with **Contents** and **Workflows** write access. Check branch protections and the reported error before making any permission changes.
 
-```sh
-mirror="$HOME/.local/share/tot-github-mirror.git"
-git clone --bare --single-branch --branch main --no-tags https://source.tanstack.com/hapwi/tot.git "$mirror"
-git -C "$mirror" remote add github https://github.com/hapwi/tot.git
-install -Dm644 -t "$HOME/.config/systemd/user" scripts/github-mirror/tot-github-mirror.{service,timer}
-systemctl --user daemon-reload
-systemctl --user enable --now tot-github-mirror.timer
-```
+## Stable releases
 
-Run immediately with `systemctl --user start tot-github-mirror.service`. Inspect results with `journalctl --user -u tot-github-mirror.service -n 20`. Pause with `systemctl --user disable --now tot-github-mirror.timer`.
+1. After approval for a specific version, verify that both `main` refs point to the approved commit. Run [Tot release](../../.github/workflows/release.yml) on GitHub as described in the [release policy](../../docs/release-policy.md). Stable always requires a separate, explicit publication request.
+2. Record GitHub’s final immutable tag on Source at the identical commit as part of that release. Never move or recreate a conflicting tag.
+3. The [stable / notes workflow](../../.source/workflows/stable.ts) runs on protected Source `main` hourly at minute 23 UTC. For immediate visibility, run it manually from `main` after the tag is present. It checks the latest published GitHub release, both tags, main ancestry and the Mac and Linux download metadata. A missing Source tag leaves the release pending.
+4. Verify the entry on [Source](https://source.tanstack.com/@hapwi/tot/releases) and the files on [GitHub](https://github.com/hapwi/tot/releases/latest). The page carries the original date and notes, plus links to GitHub. The Source job uses its protected run token only for the Source API. It has the tag permission required to publish notes but never writes Git refs.
+
+The notes job starts after the existing `v2.30.2` entry. It skips unchanged and older versions and never edits a published entry. Drafts, prereleases and Latest snapshots stay out. A local `src ci run stable notes` is read-only.
+
+## Moving off the old Linux timer
+
+The previous timer only mirrored Git refs. For an existing installation, let it carry the first merged copy of the workflows to GitHub. Verify the hosted run on both forges, including a successful GitHub fast-forward, before disabling the old `tot-github-mirror.timer` with the machine owner’s approval. New installations need no timer. Local development uses [Tot Dev](../../docs/development.md).

@@ -1,0 +1,54 @@
+namespace limits_peer
+
+// The comparison driver controls the response and acknowledgement files in
+// its temporary home. A lost acknowledgement must preserve the retry key.
+priv fn serve(root: str) -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line=="" { return 0 }
+        let request = std.json.decode<std.json.Value>(line)?
+        if (request.get("type") ?? std.json.Value.Null).as_str() == .Some("control_request") {
+            let op = request.get("request")?.get("subtype")?.as_str() ?? ""
+            let id = std.json.encode(request.get("request_id")?)
+            let data = match op {
+                "initialize" => "{}",
+                "get_usage" => std.sys.Fs.read_text("$root/claude-response")?,
+                _ => return 2
+            }
+            std.sys.Stdio.write_out("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":$id,\"response\":$data}}\n")?
+            continue
+        }
+        let .Some(method) = request.get("method")?.as_str() else { return 2 }
+        fixture_io.append("$root/calls",method)?
+        if method=="initialized" { continue }
+        let id = std.json.encode(request.get("id")?)
+        let result = match method {
+            "initialize" => r#"{"userAgent":"offline"}"#,
+            "account/read" => r#"{"account":{"type":"chatgpt","planType":"plus","email":"private@example.invalid"}}"#,
+            "account/rateLimits/read" => {
+                assert request.get("params")? == .Null
+                let raw = std.sys.Fs.read_text("$root/response")?
+                if raw=="null" {
+                    std.sys.Stdio.write_out("{\"id\":$id,\"error\":{\"code\":-1,\"message\":\"private@example.invalid\"}}\n")?
+                    continue
+                }
+                raw
+            },
+            "account/rateLimitResetCredit/consume" => {
+                let .Some(key) = request.get("params")?.get("idempotencyKey")?.as_str() else { return 2 }
+                fixture_io.append("$root/attempts",key)?
+                if !std.sys.Fs.exists("$root/ack")? { return 1 }
+                r#"{"outcome":"alreadyRedeemed"}"#
+            },
+            _ => return 2
+        }
+        std.sys.Stdio.write_out("{\"id\":$id,\"result\":$result}\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(root) = std.sys.Env.var("HOME") else { return 2 }
+    try { serve(root)? } catch { _ => { std.sys.Stdio.eprintln("Invalid limits fixture request"); 2u8 } }
+}

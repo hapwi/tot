@@ -1,0 +1,382 @@
+namespace tot
+
+// Hapstack is the engineering workflow bundle Tot pins for its workers. An
+// installed copy ships with Tot. Newer ones are kept under `hapstack/versions`,
+// one folder for each exact commit, and never change once activated.
+const HAPSTACK_REPOSITORY: str = "https://github.com/hapwi/hapstack"
+priv const HAPSTACK_AGE_MS: i64 = 21600000
+
+priv struct BundleBad { error: str, incompatible: bool }
+
+priv fn bundle_text(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path,2097152) else { return "" }
+    bytes.to_str() ?? ""
+}
+
+priv fn markdown_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let .Ok(entries) = try std.sys.Fs.list(path) else { return out }
+    for entry in entries { if entry.kind==.File && entry.name.ends_with(".md") { out.push(entry.name[0..entry.name.len()-3].clone()) } }
+    out.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a,b) })
+    out
+}
+
+priv fn heading(text: str, name: str) -> str {
+    for line in std.text.lines(text) {
+        for mark in ["# ","## ","### "] { if line.starts_with(mark) { return line[mark.len()..].trim() } }
+    }
+    let words = std.text.replace(name,"-"," ")
+    if words=="" { words } else { "${std.text.upper(words[0..1].clone())}${words[1..words.len()].clone()}" }
+}
+
+priv fn listing(name: str, title: str, about: str) -> std.json.Value {
+    let item = std.json.object()
+    item.push("name",json_text(name))
+    item.push("title",json_text(title))
+    item.push("description",json_text(about))
+    std.json.ObjectBuilder.finish(move item)
+}
+
+// What this bundle holds, for the settings page and the skills tool.
+priv fn bundle_contents(root: str) -> str needs { std.sys.Fs } {
+    let skills: Vec<std.json.Value> = Vec.new()
+    let .Ok(folders) = try std.sys.Fs.list("$root/skills") else { return "{}" }
+    let names: Vec<str> = Vec.new()
+    for entry in folders { if entry.kind==.Dir { names.push(entry.name.clone()) } }
+    names.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a,b) })
+    for folder in names {
+        let text = bundle_text("$root/skills/$folder/SKILL.md")
+        if text=="" { continue }
+        let head = skill_head(text)
+        let name = if head.name=="" { folder.clone() } else { head.name.clone() }
+        if head.hidden || !skill_name(name) { continue }
+        let item = std.json.object()
+        item.push("name",json_text(name))
+        item.push("title",json_text(name))
+        item.push("description",json_text(first_sentence(head.about)))
+        item.push("folder",json_text(folder))
+        if head.manual { item.push("userInvocationOnly",.Bool(true)) }
+        skills.push(std.json.ObjectBuilder.finish(move item))
+    }
+    let mode = "$root/skills/hap-mode"
+    let routing = bundle_text("$mode/SKILL.md")
+    let playbooks: Vec<std.json.Value> = Vec.new()
+    for name in markdown_names("$mode/playbooks") {
+        let about = ""
+        for line in std.text.lines(routing) {
+            if !line.starts_with("- **") || !line.contains("`playbooks/$name.md`") { continue }
+            let .Ok(pair) = try std.text.split_once(line,".** ") else { continue }
+            let .Ok(cut) = try std.text.split_once(pair.after,"File: `") else { continue }
+            about = first_sentence(cut.before)
+        }
+        playbooks.push(listing(name,heading(bundle_text("$mode/playbooks/$name.md"),name),about))
+    }
+    let principles: Vec<std.json.Value> = Vec.new()
+    for name in markdown_names("$mode/references/principles") {
+        let text = bundle_text("$mode/references/principles/$name.md")
+        let about = ""
+        for line in std.text.lines(text) { if about=="" && line.starts_with("**When:**") { about = first_sentence(line[9..].clone()) } }
+        principles.push(listing(name,heading(text,name),about))
+    }
+    "{\"skills\":${std.json.encode(skills)},\"playbooks\":${std.json.encode(playbooks)},\"principles\":${std.json.encode(principles)}}"
+}
+
+priv fn version_rank(version: str) -> i64 {
+    let parts = version.split(".")
+    if parts.len()!=3 { return -1 }
+    let rank: i64 = 0
+    for part in parts {
+        let n: i64 = std.text.parse_i64(part) ?? -1
+        if n<0 || n>99999 { return -1 }
+        rank = rank*100000 + n
+    }
+    rank
+}
+
+// Settle on the newest usable copy. An older download never replaces the one
+// that ships with Tot.
+priv fn hapstack_base() -> str needs { std.sys.Fs } fails { std.sys.IoError, BundleBad } {
+    let base = std.sys.Fs.resolve(".")?
+    for folder in ["hapstack","hapstack/versions"] {
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder,448u32)? }
+        if std.sys.Fs.lstat(folder)?.kind!=.Dir { fail BundleBad { error: "Hapstack's folder must not be a link.", incompatible: false } }
+    }
+    base
+}
+
+// Install the offline seed in the same immutable store as downloaded revisions.
+// Workers can keep reading it even when the executable or checkout is replaced.
+priv fn install_seed(src: str, commit: str) -> str
+    needs { std.sys.Fs, std.sys.Random } fails { DbError, BundleBad, std.sys.IoError, std.os.Errno } {
+    if commit.len()!=40 || !all_hex(commit) { fail wrong("Invalid bundled Hapstack revision.") }
+    let base = hapstack_base()?
+    let target = "$base/hapstack/versions/$commit"
+    if !std.sys.Fs.exists(target)? {
+        let stage = "$base/hapstack/stage-${std.Uuid.v4()?.text()}"
+        try {
+            copy_tree(src,stage,0)?
+            if bundle_text("$stage/skills/hap-mode/SKILL.md")=="" { fail wrong("Missing bundled Hap Mode.") }
+            std.sys.Fs.rename(stage,target)?
+        } catch { other => { std.sys.Fs.remove_tree(stage) ?? (); fail other } }
+    }
+    if std.sys.Fs.lstat(target)?.kind!=.Dir || bundle_text("$target/skills/hap-mode/SKILL.md")=="" {
+        fail wrong("Incomplete local Hapstack installation.")
+    }
+    target
+}
+
+fn activate_hapstack(host: Tx, resources: str) needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad } {
+    save_setting(host,"tot-resources",std.json.encode(resources))?
+    let chosen = std.json.Value.Null
+    let shipped = bundle_text("$resources/hapstack/SOURCE.json")
+    if resources!="" && scalar(host,"SELECT json_valid(?)",shipped,"0")?=="1" {
+        let src = "$resources/hapstack"
+        let commit = scalar(host,"SELECT ?->>'commit'",shipped,"")?
+        let root = install_seed(src,commit) ?? src.clone()
+        chosen = std.json.decode<std.json.Value>(first(host,"SELECT json_set(json_remove(?1,'$.contents'),'$.root',?2,'$.source',?3)",
+            [shipped,root.clone(),if root==src { "bundled" } else { "app-managed" }],"null")?)?
+        if root!=src { save_setting(host,"hapstack-seed",std.json.encode(chosen))? }
+    }
+    let base = std.sys.Fs.resolve(".") ?? ""
+    for key in ["hapstack-active","hapstack-previous","hapstack-seed"] {
+        let item = stored_json(host,key)?
+        let commit = attr(item,"commit")
+        let root = "$base/hapstack/versions/$commit"
+        if commit.len()!=40 || !all_hex(commit) || (std.sys.Fs.resolve(root) ?? "")!=root || bundle_text("$root/skills/hap-mode/SKILL.md")=="" { continue }
+        if version_rank(attr(item,"version"))<version_rank(attr(chosen,"version")) { continue }
+        chosen = std.json.decode<std.json.Value>(first(host,"SELECT json_set(?1,'$.root',?2)",[std.json.encode(item),root],"null")?)?
+        break
+    }
+    let root = attr(chosen,"root")
+    if root=="" {
+        run_sql(host,"DELETE FROM settings WHERE key IN ('hapstack-effective','hapstack-contents')",[])?
+        return
+    }
+    let effective = first(host,"SELECT json_set(?1,'$.entryPath',?2)",[std.json.encode(chosen),"$root/skills/hap-mode/SKILL.md"],"")?
+    if setting(host,"hapstack-effective","")?!=effective { save_setting(host,"hapstack-effective",effective)? }
+    let saved = stored_json(host,"hapstack-contents")?
+    if attr(saved,"root")==root && attr(saved,"commit")==attr(chosen,"commit") && flag(saved,"invocationFlags") { return }
+    save_setting(host,"hapstack-contents",first(host,"SELECT json_object('root',?1,'commit',?2,'invocationFlags',json('true'),'contents',json(?3))",[root,attr(chosen,"commit"),bundle_contents(root)],"null")?)?
+}
+
+fn hapstack_view(host: Tx) -> str needs { SQLite } fails { DbError } {
+    let effective = setting(host,"hapstack-effective","null")?
+    if effective=="null" { return "null" }
+    first(host,"""
+        WITH used AS (SELECT value->>'environmentId' AS env,coalesce(value->>'threadId',value->>'$$.accepted.threadId') AS thread,
+              coalesce(value->>'suppliedAt',value->>'createdAt') AS at,coalesce(value->>'version',value->>'$$.workflow.bundle.version') AS version
+            FROM settings WHERE key GLOB 'project-worker-workflow-supplied:*'
+              OR (key GLOB 'native-mcp:*' OR key GLOB 'project-route:*') AND value->>'phase'='accepted' AND value->>'$$.workflow.enabled'=1),
+          named AS (SELECT * FROM used WHERE thread IS NOT NULL),
+          state AS (SELECT coalesce((SELECT value FROM settings WHERE key='hapstack-update'),'{}') AS u)
+        SELECT json_set(json_remove(?1,'$$.root'),'$$.contents',json(coalesce((SELECT value->'contents' FROM settings WHERE key='hapstack-contents'),'{}')),
+          '$$.usage',json_object('workerCount',(SELECT count(DISTINCT json_array(env,thread)) FROM named),
+            'lastSuppliedAt',(SELECT at FROM named ORDER BY at DESC LIMIT 1),'lastVersion',(SELECT version FROM named ORDER BY at DESC LIMIT 1)),
+          '$$.update',json_patch(json_patch('{"status":"unchecked"}',u),json_object('automatic',json('true'),'checkIntervalMs',$HAPSTACK_AGE_MS,
+            'stale',json(CASE WHEN u->>'status'='up_to_date' AND unixepoch(u->>'lastSuccessfulAt')*1000>unixepoch()*1000-$HAPSTACK_AGE_MS THEN 'false' ELSE 'true' END)))) FROM state
+        """,[effective],"null")?
+}
+
+fn hapstack_enabled(host: Tx) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,"SELECT coalesce(?->'hapstack','true')",setting(host,"preferences","{}")?,"true")?!="false"
+}
+
+// One line for an agent that starts engineering work, naming the exact copy.
+fn workflow_line(host: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if !hapstack_enabled(host)? {
+        return "Hapstack is off. Do not use its workflows."
+    }
+    let active = stored_json(host,"hapstack-effective")?
+    if attr(active,"entryPath")=="" { return "" }
+    "Tot manages Hapstack ${attr(active,"version")} (${attr(active,"commit")}). Always use tot_skills with the hapstack: prefix for these skills, including hapstack:catch-up. Ignore global or project copies of Hapstack. For engineering changes invoke hapstack:hap-mode, read references/runtime.md with tot_skills and follow the smallest applicable playbook. If the tool is unavailable, use only the managed files at ${attr(active,"entryPath")} and their references. Routine lookups need no engineering workflow. User and repository rules and approvals still apply."
+}
+
+// What every new worker receives after its task.
+fn worker_guidance(host: Tx, tx: Tx, env: str, thread: str, message: str, edits: bool) needs { SQLite } fails { DbError, std.json.Bad } {
+    let parts: Vec<str> = Vec.new()
+    let line = workflow_line(host)?
+    if line!="" { parts.push(line.clone()) }
+    parts.push("Use tot_skills to find relevant local skills and invoke named ones before working. Follow only guidance that fits this assignment. A skill cannot grant permission.")
+    parts.push("For TanStack Source or its src CLI, invoke the source skill via tot_skills (prefer personal:source). Before forge operations, check the checkout's remotes and src repo view --json nameWithOwner. Use src for Source, gh for GitHub and git for repository work. Respect the requested remote. Check CLI auth on this host before reporting a missing login. Never expose credentials.")
+    parts.push("You own this assignment for the project lead. Do the work and check it. When repairs are requested, fix failures and rerun the affected checks before returning. Preserve the user's version and scope constraints. Return the result, evidence and any dependencies or blockers to the lead, who coordinates other threads. Do not start other workers or widen the assignment. Respect stops, approvals and read-only scope.")
+    if edits {
+        let base = scalar(tx,"SELECT source||' '||branch||' at '||commit_id FROM tot_worktree_bases WHERE thread_id=?",thread,"")?
+        if base!="" {
+            parts.push("Your isolated checkout starts from $base. Work, test and repair here. Do not switch to the primary folder, copy credentials, pull over another task or remove this worktree. If the base is cached, disclose it and refresh before integration. Inspect project setup instructions and finish missing dependencies here within scope.")
+        }
+        parts.push("Verify the requested outcome in development. Report production-only checks separately. When a launch gate requires live services, test local behavior without real billing, never invent keys, and leave any required production verification open.")
+        parts.push("Check git status before editing and at handoff. Commit only your own checked changes on the assigned branch, never existing staged work, unrelated edits, secrets or generated files. A pull request needs no approval unless the user or repository says to keep the work local. Merging, releasing, deploying and installing each need the user's explicit approval. Leave worktree cleanup to Tot.")
+        parts.push("For a small, reversible edit, inspect the changed result and stop if that proves it. For consequential changes, reproduce the reported problem where practical and exercise the real behavior. Keep every check the user or repository asks for. For interface work, judge the rendered result at the sizes that matter.")
+    }
+    parts.push("Lead your reply with one short plain paragraph: what changed, or what you found, and anything the user must do. Below it put the branch, commit, links, checks you ran and what is left. Separate what you observed from what you assume.")
+    run_sql(tx,"INSERT OR IGNORE INTO tot_worker_briefs(message_id,text) VALUES(?,?)",[message.clone(),std.text.join(parts,"\n\n")])?
+    if line!="" && hapstack_enabled(host)? {
+        save_setting(host,"project-worker-workflow-supplied:$env:$thread",first(host,"""
+            SELECT json_object('environmentId',?1,'threadId',?2,'suppliedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),'version',value->>'version') FROM settings WHERE key='hapstack-effective'
+            """,[env.clone(),thread.clone()],"null")?)?
+    }
+}
+
+priv fn bundle_git(args: [str], input: Option<str>) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { BundleBad } {
+    let result = run_tool("git",args,".",input,[("GIT_TERMINAL_PROMPT","0"),("GIT_OPTIONAL_LOCKS","0")],60000000000,25165824)
+    if !result.found { fail BundleBad { error: "Git is not installed on this computer.", incompatible: false } }
+    if result.timed_out { fail BundleBad { error: "Hapstack did not answer in time.", incompatible: false } }
+    if result.code!=0 {
+        let why = first_line(result.error)
+        fail BundleBad { error: if why=="" { "Git could not read Hapstack." } else { why }, incompatible: false }
+    }
+    result.out
+}
+
+priv fn first_line(text: str) -> str {
+    for line in std.text.lines(text) { if line.trim()!="" { return clip(line.trim(),300) } }
+    ""
+}
+
+priv fn bundle_wants(path: str) -> bool {
+    for folder in ["skills/","assets/","docs/",".claude-plugin/",".agents/plugins/"] { if path.starts_with(folder) { return true } }
+    for name in ["package.json","plugin.json","README.md","LICENSE","CREDITS.md","UPSTREAM","CATALOG.md","CHANGELOG.md"] { if path==name { return true } }
+    false
+}
+
+priv fn wrong(error: str) -> BundleBad { BundleBad { error: error.clone(), incompatible: true } }
+
+// A bundle Tot can use: matching manifests, the files Tot points agents to and
+// links that stay inside it.
+priv fn check_bundle(host: Tx, root: str, files: Vec<str>) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, BundleBad } {
+    for name in ["skills/hap-mode/SKILL.md","skills/hap-mode/references/runtime.md","skills/hap-mode/playbooks/bug-fix.md","skills/setup-hapstack/references/configuration.md","LICENSE"] {
+        if !files.contains(name) { fail wrong("This Hapstack version is missing $name.") }
+    }
+    let version = ""
+    for name in ["plugin.json","package.json",".claude-plugin/plugin.json"] {
+        let text = bundle_text("$root/$name")
+        let found = scalar(host,"SELECT CASE WHEN json_valid(?1) AND ?1->>'name'='hapstack' THEN coalesce(?1->>'version','') ELSE '' END",text,"")?
+        if version_rank(found)<0 || (version!="" && version!=found) { fail wrong("Hapstack's package manifests do not match.") }
+        version = found
+    }
+    if !version.starts_with("0.") { fail wrong("This Hapstack major version needs a Tot update.") }
+    let runtime = bundle_text("$root/skills/hap-mode/references/runtime.md")
+    if !runtime.contains(".agent-workflow/hapstack.md") || !runtime.contains("hapstack/config.md") { fail wrong("Hapstack's configuration changed. Tot keeps the current version.") }
+    for name in files {
+        if !name.starts_with("skills/") || !name.ends_with(".md") { continue }
+        let parts = bundle_text("$root/$name").split("](")
+        for i in 1u64..parts.len() {
+            let .Ok(cut) = try std.text.split_once(parts[i],")") else { continue }
+            let href = cut.before.split("#")[0].clone()
+            if !href.ends_with(".md") || href.contains(" ") || href.contains(":") { continue }
+            let target = std.path.normalize("${std.path.parent(name) ?? ""}/$href")
+            if !files.contains(target) { fail wrong("Hapstack has a broken link in $name.") }
+        }
+    }
+    version
+}
+
+priv fn install_bundle(host: Tx, commit: str) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock }
+    fails { DbError, BundleBad, std.sys.IoError, std.os.Errno } {
+    let base = hapstack_base()?
+    let repo = "$base/hapstack/upstream.git"
+    if !std.sys.Fs.exists(repo)? { let _ = bundle_git(["init","-q","--bare",repo.clone()],.None)? }
+    let _ = bundle_git(["-C",repo.clone(),"fetch","-q","--depth=1","--no-tags","--no-recurse-submodules","$HAPSTACK_REPOSITORY.git",commit.clone()],.None)?
+    if bundle_git(["-C",repo.clone(),"rev-parse","FETCH_HEAD"],.None)?.trim()!=commit { fail BundleBad { error: "Hapstack returned a different version.", incompatible: false } }
+    let files: Vec<str> = Vec.new()
+    let total: i64 = 0
+    for line in bundle_git(["-C",repo.clone(),"ls-tree","-r","-z","--long",commit.clone()],.None)?.split("\0") {
+        if line=="" { continue }
+        let .Ok(pair) = try std.text.split_once(line,"\t") else { fail wrong("Hapstack's file list cannot be read.") }
+        let path = pair.after
+        if !(pair.before.starts_with("100644 blob ") || pair.before.starts_with("100755 blob ")) || path.contains("\\") || path.contains("\n") ||
+           "/$path/".contains("/../") || "/$path/".contains("/./") || "/$path/".contains("/.git/") {
+            fail wrong("Hapstack contains a link or a path Tot does not accept.")
+        }
+        if !bundle_wants(path) { continue }
+        let words = pair.before.split(" ")
+        let size: i64 = std.text.parse_i64(words[words.len()-1]) ?? 99999999
+        total += size
+        if size>2097152 || total>20971520 || files.len()>=5000 { fail wrong("This Hapstack version is larger than Tot accepts.") }
+        files.push(path.clone())
+    }
+    let stage = "$base/hapstack/stage-${std.Uuid.v4()?.text()}"
+    std.sys.Fs.create_dir_mode(stage,448u32)?
+    let version = try {
+        let _ = bundle_git(["-C",repo.clone(),"read-tree",commit.clone()],.None)?
+        let _ = bundle_git(["-C",stage.clone(),"--git-dir=$repo","--work-tree=$stage","checkout-index","-f","-z","--stdin"],.Some("${std.text.join(files,"\0")}\0"))?
+        let found = check_bundle(host,stage,files)?
+        std.sys.write_text("$stage/SOURCE.json",first(host,"SELECT json_object('name','hapstack','version',?1,'commit',?2,'repository',?3,'license','MIT','source','app-managed')",[found.clone(),commit.clone(),HAPSTACK_REPOSITORY.clone()],"{}")?)?
+        let target = "$base/hapstack/versions/$commit"
+        // Only a finished copy gets the version's name.
+        if std.sys.Fs.exists(target)? { std.sys.Fs.remove_tree(stage)? } else { std.sys.Fs.rename(stage,target)? }
+        found
+    } catch { other => { let _ = try std.sys.Fs.remove_tree(stage); fail other } }
+    version
+}
+
+// Checks for a newer version and switches to it when it fits. Any failure
+// keeps the current one. Returns false when a check is already running.
+fn check_hapstack(host: Tx, only_when_due: bool) -> bool
+    needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let claimed = transaction(host.db,true,|mut t: Tx| -> bool {
+        first(t,"""
+            INSERT INTO settings(key,value) SELECT 'hapstack-update',json_patch(old,json_object('status','checking','error',NULL,'startedAt',unixepoch()))
+              FROM (SELECT coalesce((SELECT value FROM settings WHERE key='hapstack-update'),'{}') AS old)
+              WHERE NOT (old->>'status'='checking' AND coalesce(old->>'startedAt',0)>unixepoch()-300)
+                AND (?1='false' OR coalesce(unixepoch(old->>'lastChecked'),0)*1000<unixepoch()*1000-$HAPSTACK_AGE_MS)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value RETURNING 'yes'
+            """,["$only_when_due"],"")?=="yes"
+    })?
+    if !claimed { return false }
+    let active = stored_json(host,"hapstack-effective")?
+    let error = ""
+    let status = "up_to_date"
+    let commit = ""
+    let version = ""
+    try {
+        commit = bundle_git(["ls-remote","$HAPSTACK_REPOSITORY.git","refs/heads/main"],.None)?.split("\t")[0].trim()
+        if commit.len()!=40 { fail BundleBad { error: "Hapstack's current version could not be found.", incompatible: false } }
+        if attr(active,"commit")==commit { version = attr(active,"version") } else {
+            version = install_bundle(host,commit)?
+            if version_rank(version)<version_rank(attr(active,"version")) { fail wrong("The published Hapstack is older than this one. Tot keeps the current version.") }
+            let resources = stored_json(host,"tot-resources")?.as_str() ?? ""
+            transaction(host.db,true,|mut t: Tx| -> () {
+                run_sql(t,"INSERT INTO settings(key,value) SELECT 'hapstack-previous',value FROM settings WHERE key='hapstack-active' AND value!='null' ON CONFLICT(key) DO UPDATE SET value=excluded.value",[])?
+                save_setting(t,"hapstack-active",first(t,"SELECT json_object('name','hapstack','version',?1,'commit',?2,'repository',?3,'license','MIT','source','app-managed')",[version.clone(),commit.clone(),HAPSTACK_REPOSITORY.clone()],"null")?)?
+                activate_hapstack(t,resources)?
+            })?
+        }
+    } catch {
+        BundleBad { error: why, incompatible } => { error = why; status = if incompatible { "incompatible" } else { "check_failed" } },
+        std.sys.IoError { .. } => { error = "Tot could not save the new Hapstack version."; status = "check_failed" },
+        std.os.Errno { .. } => { error = "Tot could not save the new Hapstack version."; status = "check_failed" },
+        other => fail other
+    }
+    transaction(host.db,true,|mut t: Tx| -> () {
+        run_sql(t,"""
+            UPDATE settings SET value=json_patch(json_remove(value,'$$.startedAt'),json_object('status',?1,'error',nullif(?2,''),'lastChecked',strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+              'lastSuccessfulAt',CASE ?1 WHEN 'up_to_date' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE value->>'lastSuccessfulAt' END,
+              'availableVersion',CASE ?1 WHEN 'up_to_date' THEN ?3 ELSE value->>'availableVersion' END,'availableCommit',CASE ?1 WHEN 'up_to_date' THEN ?4 ELSE value->>'availableCommit' END))
+            WHERE key='hapstack-update'
+            """,[status.clone(),error.clone(),version.clone(),commit.clone()])?
+    })?
+    true
+}
+
+// Quiet upkeep that must not hold up a request or a turn.
+fn serve_upkeep() needs { SQLite, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db==0 { return }
+    defer { let _ = SQLite.close(db) }
+    if (try check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))) is .Err(_) { return }
+    while !std.tasks.scope_cancelled() {
+        try {
+            expire_private(Tx { db },std.sys.Clock.wall().ns/1000000)?
+            if setting(Tx { db },"hapstack-effective","null")?!="null" { let _ = check_hapstack(Tx { db },true)? }
+        } catch { _ => std.sys.Stdio.eprintln("Tot's upkeep will retry.") }
+        // Sleep in short steps, because quitting waits for this lane.
+        for _ in 0u64..240 {
+            if std.tasks.scope_cancelled() { return }
+            std.sys.Clock.sleep(std.time.millis(250))
+        }
+    }
+}

@@ -895,6 +895,7 @@ fn pull_request_row<S: 'static>(
     get_mut: fn(&mut S) -> &mut WorkAreaState,
 ) -> El {
     let number = pr.number;
+    let source = crate::workspace_view::pull_request_links::source_link(&pr.url, number).then(|| pr.url.clone());
     let author = pr.author.as_ref().map(|a| a.login.as_str());
     let title_line = row().w_full().gap(6.).items_start().child(
         txt(&pr.title, LABEL, c.text)
@@ -918,7 +919,7 @@ fn pull_request_row<S: 'static>(
             side = side.child(txt(format!("{} failed", pr.checks.failed), META, c.error));
         }
     }
-    side = side.child(diff_stat(pr.additions, pr.deletions, c));
+    if source.is_none() { side = side.child(diff_stat(pr.additions, pr.deletions, c)); }
     meta = meta.child(el().grow(1.)).child(side);
     let mut info = col().grow(1.).shrink().min_w(0.).gap(4.).child(title_line).child(meta);
     if pr.review.is_some() || (!narrow && !pr.labels.is_empty()) {
@@ -944,7 +945,10 @@ fn pull_request_row<S: 'static>(
         .cursor(Cursor::Pointer)
         .focusable(true)
         .hover_fill(c.hover)
-        .on_press(move |s: &mut S| get_mut(s).open_pull_request(tab_id, number))
+        .on_press(move |s: &mut S| match &source {
+            Some(url) => get_mut(s).open_web_link(url),
+            None => get_mut(s).open_pull_request(tab_id, number),
+        })
         .child(status_icon(&pr.status, 16., c).mt(1.))
         .child(info)
 }

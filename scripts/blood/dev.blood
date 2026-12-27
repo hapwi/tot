@@ -1,0 +1,37 @@
+namespace tools
+
+// Each run gets a private executable. Only the incremental build cache is shared.
+fn prepare_dev(out: str, port: str, commit: str, source: Map<str,str>, mut env: Map<str,str>) -> str
+    needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let root = std.sys.Fs.resolve(".")?
+    let dir = std.sys.Fs.resolve(out)?
+    let binary = "$dir/tot-host"
+    let cwd = "$root/backend/blood"
+    dependencies()?
+    let cached = "$cwd/.blood/tot-dev-host"
+    let lock = std.sys.Fs.open("$cached.lock",.ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() {
+        let _ = invoke("blood",["build","--dev","-o",binary.clone()],cwd,true)?
+    } else {
+        let _ = invoke("blood",["build","--dev","-o",cached.clone()],cwd,true)?
+        let _ = std.sys.Fs.copy_file_with(cached,binary,std.sys.CopyOptions { mode:.Preserve })?
+    }
+    env.insert("TOT_BLOOD_PORT",port.clone())
+    env.insert("TOT_RESOURCES",root.clone())
+    env.insert("TOT_DEV_HOST","1")
+    env.insert("TOT_DEV_COMMIT",commit.clone())
+    for name in ["codex","claude","grok","opencode","pi","agy"] {
+        let id = if name=="agy" { "ANTIGRAVITY" } else { std.text.upper(name) }
+        let key = "TOT_BLOOD_$id"
+        env.insert(key.clone(),source.get(key) ?? (std.sys.which(name,.AllowScripts) ?? ""))
+    }
+    let override = source.get("TOT_TAILNET_BINARY") ?? ""
+    if override!="" {
+        env.insert("TOT_TAILNET_BINARY",std.sys.Fs.resolve(override)?)
+    } else if (source.get("TOT_BUILD_TAILNET") ?? "")=="1" {
+        stage_tailnet(root,"$dir/tot-tailnet",true)?
+        env.insert("TOT_TAILNET_BINARY","$dir/tot-tailnet")
+    }
+    binary
+}

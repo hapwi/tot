@@ -1,0 +1,40 @@
+namespace tot
+
+test "worker report review notices follow the exact completed result" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let _ = pending_project_fixture(tx)?
+        let session = stored_json(tx,"chat-session:s")?
+        let binding = r#"{"originId":"source","projectId":"p","environmentId":"env","threadId":"worker","runId":"child",
+            "parentThreadId":"tot-project-bot:p","parentRunId":"lead","messageId":"task","route":"child","dispatch":"delegate_task"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child',?)",[binding.clone()])?
+        run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+        save_run_owner(tx,"env","worker","child",binding)?
+        run_sql(tx,"DELETE FROM tot_codex_starts WHERE run_id IN ('child','lead')",[])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id IN ('child','lead')",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES('answer','worker','child','worker',
+            NULL,NULL,NULL,1,'assistant_message','completed','now','{"status":"completed","text":"Result"}')"#,[])?
+        let query = "SELECT ?->>'$[0].update.text'"
+        assert scalar(tx,query,worker_events(tx,tx,session,"[]")?,"")?=="Result"
+        run_sql(tx,"INSERT INTO tot_review_tasks VALUES('task','child','{}',0,'prompt')",[])?
+        let key = revision_key(tx,"env","tot-project-bot:p","worker","task")?
+        let unverified = "The worker finished. The result still needs verification.\n\nResult"
+        let blocked = "Review blocked. Check the project conversation for the remaining gap.\n\nResult"
+        assert scalar(tx,query,worker_events(tx,tx,session,"[]")?,"")?==unverified
+        save_setting(tx,key,r#"{"action":"accept","runId":"old"}"#)?
+        assert scalar(tx,query,worker_events(tx,tx,session,"[]")?,"")?==unverified
+        save_setting(tx,key,r#"{"action":"blocked","runId":"child"}"#)?
+        assert scalar(tx,query,worker_events(tx,tx,session,"[]")?,"")?==blocked
+        save_setting(tx,key,r#"{"action":"accept","runId":"child"}"#)?
+        assert scalar(tx,query,worker_events(tx,tx,session,"[]")?,"")?=="Result"
+        assert worker_events(tx,tx,session,r#"["child"]"#)?=="[]"
+        run_sql(tx,"DELETE FROM settings WHERE key='acting-for:env:worker:run:child'",[])?
+        assert worker_events(tx,tx,session,"[]")?=="[]"
+    }
+}

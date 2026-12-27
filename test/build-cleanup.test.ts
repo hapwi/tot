@@ -22,9 +22,9 @@ import {
   installedRelease,
   type Publication,
 } from "../scripts/build-cleanup.ts";
-import { sourceIdentity } from "../src/source-identity.ts";
 const sha = "a".repeat(40),
   version = "1.2.3";
+const binarySha256 = createHash("sha256").update("fixture host").digest("hex");
 function put(path: string, value = "retained") {
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, value);
@@ -68,24 +68,24 @@ for (const target of ["linux-x64", "darwin-arm64"]) {
       root = join(base, "checkout");
     try {
       mkdirSync(root);
-      const native = join(root, "out/tot-chat-package", `${sha}-hash`);
       const desktop = join(
         root,
         "out/desktop",
         target,
         target === "linux-x64" ? "Tot-linux-x64" : "Tot-darwin-arm64",
       );
-      put(join(native, "entry"));
+      const native = join(desktop, target === "darwin-arm64" ? "Tot.app/Contents/Resources/app/host" : "resources/app/host");
+      put(join(native, "bin/tot-host"), "fixture host");
       put(join(desktop, "entry"));
       put(join(root, "out/install", target, "installer.zip"));
       const [platform, arch] = target.split("-");
-      json(join(root, "out/tot-chat-artifact.json"), {
+      json(join(native, "tot-host-release.json"), {
+        product: "Tot",
         version,
         sourceCommit: sha,
-        sourceDirty: false,
         platform,
         arch,
-        distribution: native,
+        binarySha256,
       });
       json(join(root, `out/desktop-artifact-${target}.json`), {
         version,
@@ -96,7 +96,11 @@ for (const target of ["linux-x64", "darwin-arm64"]) {
       });
       assert.throws(() => cleanupBuildCopies(root, version, "b".repeat(40), target), /exact/);
       assert.equal(existsSync(native), true);
-      assert.deepEqual(cleanupBuildCopies(root, version, sha, target), [native, desktop]);
+      put(join(native, "bin/tot-host"), "changed");
+      assert.throws(() => cleanupBuildCopies(root, version, sha, target), /exact verified Blood/);
+      assert.equal(existsSync(desktop), true);
+      put(join(native, "bin/tot-host"), "fixture host");
+      assert.deepEqual(cleanupBuildCopies(root, version, sha, target), [desktop]);
       assert.equal(existsSync(native), false);
       assert.equal(existsSync(desktop), false);
       assert.equal(existsSync(join(root, "out/install", target, "installer.zip")), true);
@@ -189,10 +193,8 @@ for (const platform of ["linux", "darwin"] as const) {
       platform === "darwin"
         ? join(home, "Applications/Tot.app/Contents/Resources/app/host")
         : join(home, "installed-host");
-    put(join(installed, "src/server.ts"), "export {};\n");
-    json(join(installed, "package.json"), { version });
-    const sourceDigest = sourceIdentity(installed).sourceDigest;
-    const metadata = { product: "Tot", version, sourceCommit: sha, sourceDigest };
+    put(join(installed, "bin/tot-host"), "fixture host");
+    const metadata = { product: "Tot", version, sourceCommit: sha, binarySha256 };
     json(join(installed, "tot-host-release.json"), metadata);
     if (platform === "darwin") {
       json(join(home, "Applications/Tot.app/Contents/Resources/tot-release.json"), {
@@ -215,7 +217,7 @@ for (const platform of ["linux", "darwin"] as const) {
       installedRelease(home, version, sha, home, platform, join(home, ".local/share")),
       false,
     );
-    put(join(installed, "src/server.ts"), "changed");
+    put(join(installed, "bin/tot-host"), "changed");
     assert.equal(
       installedRelease(root, version, sha, home, platform, join(home, ".local/share")),
       false,
@@ -227,14 +229,6 @@ test("intermediate cleanup rejects paths and symlink ancestors outside its owned
   const { root, base } = fixture(t),
     installed = join(base, "installed");
   put(join(installed, "entry"));
-  const native = {
-    version,
-    sourceCommit: sha,
-    sourceDirty: false,
-    platform: "linux",
-    arch: "x64",
-    distribution: installed,
-  };
   const desktop = {
     version,
     sourceCommit: sha,
@@ -242,15 +236,10 @@ test("intermediate cleanup rejects paths and symlink ancestors outside its owned
     arch: "x64",
     path: join(root, "out/desktop/linux-x64/Tot-linux-x64"),
   };
-  json(join(root, "out/tot-chat-artifact.json"), native);
-  json(join(root, "out/desktop-artifact-linux-x64.json"), desktop);
+  json(join(root, "out/desktop-artifact-linux-x64.json"), { ...desktop, path: installed });
   assert.throws(() => cleanupBuildCopies(root, version, sha, "linux-x64"), /inside/);
-  const packages = join(root, "out/tot-chat-package");
-  symlinkSync(installed, packages);
-  json(join(root, "out/tot-chat-artifact.json"), {
-    ...native,
-    distribution: join(packages, `${sha}-hash`),
-  });
+  symlinkSync(installed, join(root, "out/desktop"));
+  json(join(root, "out/desktop-artifact-linux-x64.json"), desktop);
   assert.throws(() => cleanupBuildCopies(root, version, sha, "linux-x64"), /symlink/);
   assert.equal(existsSync(join(installed, "entry")), true);
 });
@@ -285,13 +274,12 @@ test("a later independently installed stable descendant permits old published in
   const previous = commit();
   put(join(root, "source"), "new");
   const current = commit();
-  put(join(installed, "src/server.ts"), "export {};\n");
-  json(join(installed, "package.json"), { version: "1.2.4" });
+  put(join(installed, "bin/tot-host"), "fixture host");
   const metadata = {
     product: "Tot",
     version: "1.2.4",
     sourceCommit: current,
-    sourceDigest: sourceIdentity(installed).sourceDigest,
+    binarySha256,
   };
   json(join(installed, "tot-host-release.json"), metadata);
   json(join(home, ".local/share/tot-host/installation.json"), { ...metadata, root: installed });

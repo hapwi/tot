@@ -1,0 +1,219 @@
+namespace tot
+
+test "live user events coalesce edits, skip rollback and assistant rows, and include reply and photo metadata" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let h = Tx { db }
+        init_live_messages(h)?
+        run_sql(h,"INSERT INTO messages VALUES('old','p','user','history',NULL,'now')",[])?
+        let at = live_message_cursor(h)?
+        run_sql(h,"INSERT INTO messages VALUES('a','p','user','draft',NULL,'now'),('b','p','assistant','private',NULL,'now')",[])?
+        run_sql(h,"UPDATE messages SET text='new' WHERE id='a'",[])?
+        save_setting(h,"message-reply-target:a",r#"{"messageId":"parent"}"#)?
+        save_setting(h,"native-photo-previews:a",r#"[{"id":"image"}]"#)?
+        run_sql(h,"BEGIN",[])?
+        run_sql(h,"UPDATE messages SET text='rollback'",[])?
+        run_sql(h,"ROLLBACK",[])?
+        let buf = std.bytes.Bytes.new()
+        let next = live_user_messages(h,at,mut buf)?
+        let data = buf.to_str()?
+        assert data.split("event: user-message").len()==2
+        assert data.contains("parent") && data.contains("image") && data.contains("new")
+        assert !data.contains("private") && !data.contains("history") && !data.contains("rollback")
+        buf.clear()
+        assert live_user_messages(h,next,mut buf)?==next && buf.len()==0
+    }
+}
+
+test "native push requires pairing, preserves category preferences, and never revives ended activities" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let h = Tx { db }
+        init_push(h,"null")?
+        assert push_action(h,"","register","{}",100)?.status==403
+        assert push_action(h,"d","register","{}",100)?.status==400
+        assert push_action(h,"d","register",r#"{"categories":["other"]}"#,100)?.status==400
+        assert push_action(h,"d","register",r#"{"categories":["attention","attention"]}"#,100)?.status==200
+        assert push_status(h,"d")?.contains(r#""categories":["attention"]"#)
+        init_push(h,r#"{"topic":"dev.tot.native","environment":"development"}"#)?
+        let body = r#"{"token":"abcdeabcdeabcdeabcdeabcdeabcdeab","activityId":"a","projectKey":"project:e:p","focused":true}"#
+        assert push_action(h,"d","register",body,100)?.status==200
+        assert push_action(h,"d","register",body,200)?.status==200
+        assert first(h,"SELECT created_at FROM native_push_subscriptions",[],"")?=="100"
+        assert push_action(h,"d","live-activity",body,200)?.status==200
+        assert push_action(h,"other","live-activity",body,200)?.status==400
+        assert push_action(h,"d","live-activity",r#"{"activityId":"a","ended":true}"#,300)?.status==200
+        assert push_action(h,"d","live-activity",body,400)?.status==200
+        assert first(h,"SELECT ended_at FROM native_live_activities",[],"")?=="300"
+        assert push_action(h,"d","register",r#"{"enabled":false}"#,450)?.status==200
+        assert push_status(h,"d")?.contains(r#""subscribed":false"#)
+    }
+}
+
+test "push outbox deduplicates, retries throttling, and quarantines ambiguous delivery" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        init_reviews(db)?
+        let h = Tx { db }
+        init_background_jobs(db)?
+        save_setting(h,"pairing:instanceId",r#""instance""#)?
+        save_setting(h,"pairing:devices",r#"[{"instanceId":"instance","deviceId":"d"}]"#)?
+        run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
+        collect_push(h,h,100)?
+        let event = std.json.decode<std.json.Value>(r#"{"id":"event","kind":"reply","threadId":"t","environmentId":"e"}"#)?
+        queue_push(h,event,100)?
+        queue_push(h,event,100)?
+        assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="1"
+        let raw = claim_alert(h,100)?
+        assert raw.contains("token") && raw.contains("instance")
+        assert claim_alert(h,100)?==""
+        finish_alert(h,"1","token",429)?
+        assert claim_alert(h,200)?==""
+        assert claim_alert(h,20100)?!=""
+        init_push(h,"null")?
+        assert first(h,"SELECT state FROM native_push_deliveries",[],"")?=="uncertain"
+        assert claim_alert(h,999999)?==""
+    }
+}
+
+test "platform OpenSSL signs an offline APNs token with a disposable P-256 key" {
+    provide { std.sys.Host } {
+        let result = run_tool("/usr/bin/openssl",["genpkey","-algorithm","EC","-pkeyopt","ec_paramgen_curve:prime256v1"],"/",.None,[],3000000000,8192)
+        assert result.code==0
+        let jwt = sign_apple(result.out,"ABCDEFGHIJ","KLMNOPQRST",1234000)
+        let parts = jwt.split(".")
+        assert parts.len()==3 && parts[2].len()==86
+    }
+}
+
+test "Live Activity holds across unreadable inventory and ends after confirmed absence" {
+    provide { SQLite } {
+        let h = Tx { db: SQLite.open(c":memory:") }
+        defer { let _ = SQLite.close(h.db) }
+        init_push(h,"null")?
+        run_sql(h,"INSERT INTO native_live_activities(activity_id,device_id,token,project_key,created_at) VALUES('a','d','token','project:env:p',100)",[])?
+        let empty = r#"{"environments":[{"environmentId":"env"}]}"#
+        let working = r#"{"environments":[{"environmentId":"env"}],"agents":[{"environmentId":"env","ownedByTot":true,"runId":"r","projectId":"p","title":"Job","status":"running","attention":"approval"}]}"#
+        assert activity_content(h,working,"a",100)?.contains("approval")
+        assert activity_content(h,empty,"a",200)?==""
+        assert activity_content(h,"{}","a",10200)?==""
+        assert activity_content(h,empty,"a",20200)?==""
+        assert activity_content(h,empty,"a",30200)?.contains("finished")
+    }
+}
+
+test "deployment history follows the GitHub mirror after moving origin to Source" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("tot-deploy-remotes",|dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            assert checkout_git(root,["remote","add","origin","git@github.com:Builds/App.git"]).is_some()
+            let before = deployment_repository(root)
+            assert before=="builds/app"
+            assert checkout_git(root,["remote","rename","origin","github"]).is_some()
+            assert deployment_repository(root)==before
+            assert checkout_git(root,["remote","add","origin","https://source.tanstack.com/team/project.git"]).is_some()
+            assert checkout_git(root,["remote","add","upstream","https://github.com/other/fork.git"]).is_some()
+            assert deployment_repository(root)==before
+            assert pull_origin(root)==("source.tanstack.com","team/project")
+            assert checkout_git(root,["remote","set-url","github","https://github.com.example.org/team/project"]).is_some()
+            assert deployment_repository(root)==""
+            assert checkout_git(root,["remote","set-url","origin","https://github.com/team/project.git"]).is_some()
+            assert deployment_repository(root)=="team/project"
+        })?
+    }
+}
+
+test "deployment history only accepts an enabled Source sync with a valid GitHub repository" {
+    assert synced_deployment_repo(r#"{"enabled":true,"githubRepo":"Builds/App"}"#)=="builds/app"
+    assert synced_deployment_repo(r#"{"enabled":false,"githubRepo":"old/app"}"#)==""
+    assert synced_deployment_repo(r#"{"enabled":true,"githubRepo":"../other"}"#)==""
+    assert synced_deployment_repo(r#"{"enabled":true,"githubRepo":"org/app?foo"}"#)==""
+    assert synced_deployment_repo("unavailable")==""
+}
+
+test "deployment catch-up baselines silently, advances production evidence and queues once" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let h = Tx { db }
+        initialize(db)?
+        init_background_jobs(db)?
+        let p = LocalProject { entry: MainProject { id: "p", title: "Project" }, root: "/repo" }
+        let page = r#"[{"id":2,"environment":"preview"},{"id":1,"environment":"production","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","created_at":"2026-01-01"}]"#
+        let old = setting(h,"deployment-catchup:org/project","null")?
+        assert deployment_high_water(h,"org/project",old)? == .Some(0i64)
+        let (due,empty) = deployment_batch(h,deployment_window(h,"org/project",old,page)?)?
+        let entry = scalar(h,"SELECT ?->0",due,"")?
+        assert entry.contains("production")
+        assert scalar(h,"SELECT json_type(?,'$.pending')",empty,"")?=="array"
+        let statuses = r#"[{"id":12,"state":"success","created_at":"2026-01-02"}]"#
+        let initial = deployment_statuses(h,empty,entry,statuses,true)?
+        save_deployments(h,p,"{}",initial)?
+        let saved = setting(h,"deployment-catchup:org/project","null")?
+        assert deployment_high_water(h,"org/project",saved)? == .Some(2i64)
+        assert deployment_high_water(h,"org/other",saved)? == .None
+        let (repeat,_) = deployment_batch(h,deployment_window(h,"org/project",saved,page)?)?
+        assert repeat=="[]"
+        assert first(h,"SELECT count(*) FROM deployment_notices",[],"")?=="0"
+        assert scalar(h,"SELECT ?->>'$.latestSuccess.production.statusId'",initial,"")?=="12"
+        let fresh = deployment_statuses(h,empty,entry,statuses,false)?
+        save_deployments(h,p,"{}",fresh)?
+        save_deployments(h,p,"{}",fresh)?
+        assert first(h,"SELECT count(*) FROM deployment_notices",[],"")?=="1"
+        assert setting(h,"deployment-evidence:org/project","")?.contains(r#""live":true"#)
+        assert scalar(h,"SELECT ?->>'highWater'",fresh,"")?=="2"
+    }
+}
+
+test "deployment catch-up resumes a pending batch saved as text and restores the array" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let h = Tx { db }
+        let saved = r#"{"version":1,"repository":"org/project","highWater":5000000000,"latestSuccess":{},"pending":"[{\"id\":4}]"}"#
+        assert deployment_high_water(h,"org/project",saved)? == .Some(5000000000i64)
+        let (due,rest) = deployment_batch(h,deployment_window(h,"org/project",saved,"[]")?)?
+        assert due==r#"[{"id":4}]"#
+        assert scalar(h,"SELECT json_type(?,'$.pending')",rest,"")?=="array"
+        let invalid = scalar(h,"SELECT json_set(?,'$.pending','invalid')",saved,"")?
+        assert deployment_high_water(h,"org/project",invalid)? == .None
+    }
+}
+
+test "background jobs gate local maintenance and collect only pending mandatory questions" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let h = Tx { db }
+        initialize(db)?
+        init_execution(db)?
+        init_reviews(db)?
+        init_push(h,"null")?
+        init_live_messages(h)?
+        run_sql(h,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(h,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(h,"chat-t3-runtime",r#"{"environmentId":"env"}"#)?
+        save_setting(h,"discovery",r#"{"environmentId":"env","projects":[{"id":"p","workspaceRoot":"/project"}]}"#)?
+        run_sql(h,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project','/project','[]','now','now')",[])?
+        background_reviews(h,h,"env")?
+        cleanup_dismissed(h,h,"env")?
+        background_recovery(h,h)?
+        let start = live_changes(h,h)?
+        run_sql(h,"INSERT INTO tot_review_projects VALUES('p','',100)",[])?
+        assert live_changes(h,h)?.pulls!=start.pulls
+        run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
+        run_sql(h,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
+            VALUES('q','env','worker','run','id','hash','[]','title','now','pending'),
+            ('other','other','worker','run','id','hash','[]','title','now','pending')"#,[])?
+        collect_push(h,h,100)?
+        assert first(h,"SELECT count(*) FROM native_push_deliveries",[],"")?=="1"
+        assert first(h,"SELECT payload->>'$.tot.requestKey' FROM native_push_deliveries",[],"")?=="q"
+    }
+}

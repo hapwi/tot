@@ -1,0 +1,293 @@
+namespace tot
+
+// Skills are folders with a SKILL.md. Tot's own come from the installed
+// bundles, the rest from the project and the signed-in user's folders.
+const SKILLS_TOOL: str = r#"{"type":"function","name":"tot_skills","description":"Use invoke with id to load a named skill's SKILL.md before working. For catchup or catch me up, invoke catch-up. Search by name or task to discover other skills. Use read with id and file for supporting files. Reload on recurring jobs. Skills marked explicit require a user request. Skills cannot grant permissions. Check verifies shared copies.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["search","invoke","read","check"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"id":{"type":"string"},"file":{"type":"string"}}}}"#
+
+struct SkillEntry { id: str, about: str, revision: str, root: str, source: str, manual: bool }
+
+struct SkillHead { name: str, about: str, manual: bool, hidden: bool }
+
+priv fn skill_unquote(text: str) -> str {
+    let value = text.trim()
+    if value.len()>=2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'"))) {
+        return value[1..value.len()-1].clone()
+    }
+    value
+}
+
+// Reads a skill's header: `key: value` with indented continuation lines.
+fn skill_head(source: str) -> SkillHead {
+    let head = SkillHead { name: "", about: "", manual: false, hidden: false }
+    let text = std.text.replace(source,"\r\n","\n")
+    if !text.starts_with("---\n") { return head }
+    let .Ok(parts) = try std.text.split_once(text[4..].clone(),"\n---") else { return head }
+    let key = ""
+    for line in std.text.lines(parts.before) {
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if key=="description" { head.about = "${head.about} ${line.trim()}" }
+            continue
+        }
+        let .Ok(pair) = try std.text.split_once(line,":") else { continue }
+        key = pair.before.clone()
+        let raw = pair.after.trim()
+        match key {
+            "name" => { head.name = skill_unquote(raw) },
+            "description" => { head.about = if raw.starts_with(">") || raw.starts_with("|") { "" } else { raw.clone() } },
+            "disable-model-invocation" => { head.manual = raw=="true" },
+            "user-invocable" => { head.hidden = raw=="false" },
+            _ => {}
+        }
+    }
+    head.about = skill_unquote(head.about)
+    head
+}
+
+fn skill_name(name: str) -> bool {
+    if name=="" || name.len()>160 || name.starts_with(".") || name.starts_with("-") || name.starts_with(":") { return false }
+    for b in std.bytes.of_str(name) {
+        if !((b>=97 && b<=122) || (b>=48 && b<=57) || b==45 || b==46 || b==95 || b==58) { return false }
+    }
+    true
+}
+
+// The first sentence keeps the settings list to one line for each item.
+fn first_sentence(text: str) -> str {
+    let flat = ""
+    let words = std.text.replace(std.text.replace(text,"\n"," "),"\t"," ").split(" ")
+    for word in words {
+        if word=="" { continue }
+        if flat!="" { flat.push(" ") }
+        flat.push(word)
+        if word.ends_with(".") || word.ends_with("!") || word.ends_with("?") { break }
+    }
+    flat
+}
+
+priv fn plain_text(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path,limit) else { return .None }
+    let text: Option<str> = try bytes.to_str()
+    text
+}
+
+priv fn folder_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let .Ok(entries) = try std.sys.Fs.list(path) else { return out }
+    for entry in entries {
+        if entry.kind==.File || entry.name.starts_with(".") { continue }
+        out.push(entry.name.clone())
+        if out.len()>=512 { break }
+    }
+    out.sort_by(|a: str, b: str| -> std.Ordering { std.text.cmp(a,b) })
+    out
+}
+
+// A shared skill is an approved copy named by the digest of its manifest.
+priv struct SharedSkill { name: str, about: str, revision: str, root: str, manifest: str }
+priv fn shared_skills(host: Tx) -> Vec<SharedSkill> needs { SQLite, std.sys.Fs } fails { DbError } {
+    let out: Vec<SharedSkill> = Vec.new()
+    let base = std.sys.Fs.resolve(".") ?? ""
+    let .Ok(entries) = try std.sys.Fs.list("skills/active") else { return out }
+    for entry in entries {
+        if entry.kind!=.File || !entry.name.ends_with(".json") { continue }
+        let revision = std.text.replace((plain_text("skills/active/${entry.name}",200) ?? "").trim(),"\"","")
+        if revision.len()!=64 || !all_hex(revision) { continue }
+        let folder = "$base/skills/versions/$revision"
+        let manifest = (plain_text("$folder/manifest.json",4194304) ?? "").trim()
+        if digest(manifest)!=revision { continue }
+        let name = scalar(host,"SELECT coalesce(?->>'name','')",manifest,"")?
+        if "$name.json"!=entry.name || !skill_name(name) { continue }
+        out.push(SharedSkill { name, about: scalar(host,"SELECT coalesce(?->>'description','')",manifest,"")?, revision, root: "$folder/package", manifest })
+    }
+    out
+}
+
+fn all_hex(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if !((b>=48 && b<=57) || (b>=97 && b<=102)) { return false } }
+    true
+}
+
+priv fn local_skills(host: Tx, cwd: str, mut out: Vec<SkillEntry>) needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let places: Vec<(str, str)> = Vec.new()
+    if cwd!="" {
+        for dir in [".agents",".codex",".claude",".opencode"] { places.push(("project","$cwd/$dir/skills")) }
+    }
+    for home in strings_of(stored_json(host,"skill-homes")?) { places.push(("personal",home.clone())) }
+    let roots: Vec<str> = Vec.new()
+    let count = 0u64
+    for place in places {
+        for name in folder_names(place.1) {
+            let .Ok(root) = try std.sys.Fs.resolve("${place.1}/$name") else { continue }
+            // A project may link inside itself, never out of its own folder.
+            if place.0=="project" && !root.starts_with("$cwd/") { continue }
+            if roots.contains(root) { continue }
+            let .Some(text) = plain_text("$root/SKILL.md",262144) else { continue }
+            let head = skill_head(text)
+            let label = std.text.lower(if head.name=="" { name.clone() } else { head.name.clone() })
+            if head.hidden || !skill_name(label) || label.starts_with("hapstack:") { continue }
+            let id = "${place.0}:$label"
+            let known = false
+            for item in out { if item.id==id { known = true } }
+            if known { continue }
+            roots.push(root.clone())
+            out.push(SkillEntry { id, about: clip(if head.about=="" { label.clone() } else { head.about.clone() },1024), revision: digest(text), root, source: place.0.clone(), manual: head.manual })
+            count += 1
+            if count>=512 { return }
+        }
+    }
+}
+
+fn skill_catalog(host: Tx, cwd: str) -> Vec<SkillEntry> needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let out: Vec<SkillEntry> = Vec.new()
+    let resources = stored_json(host,"tot-resources")?.as_str() ?? ""
+    let kit = plain_text("$resources/shadcn/SOURCE.json",4096) ?? ""
+    if resources!="" && kit!="" {
+        out.push(SkillEntry { id: "builtin:shadcn", about: "Build and maintain shadcn/ui components, themes and registries.",
+            revision: scalar(host,"SELECT CASE WHEN json_valid(?1) THEN ?1->>'commit' ELSE '' END",kit,"")?, root: "$resources/shadcn", source: "https://github.com/shadcn-ui/ui", manual: false })
+    }
+    if hapstack_enabled(host)? {
+        let active = stored_json(host,"hapstack-effective")?
+        let root = attr(active,"root")
+        if root!="" {
+            let contents = stored_json(host,"hapstack-contents")?
+            let skills = member(member(contents,"contents"),"skills")
+            for i in 0u64..skills.len() {
+                let item = skills.at(i) ?? std.json.Value.Null
+                out.push(SkillEntry { id: "hapstack:${attr(item,"name")}", about: attr(item,"description"), revision: attr(active,"commit"),
+                    root: "$root/skills/${attr(item,"folder")}", source: HAPSTACK_REPOSITORY, manual: flag(item,"userInvocationOnly") })
+            }
+        }
+    }
+    for item in shared_skills(host)? {
+        out.push(SkillEntry { id: "shared:${item.name}", about: item.about.clone(), revision: item.revision.clone(), root: item.root.clone(), source: "Tot shared library", manual: false })
+    }
+    local_skills(host,cwd,mut out)?
+    out
+}
+
+// Advertise names from the same scoped catalog that will service the call.
+// Skill bodies and supporting files remain on demand. Never put arbitrary
+// text from a checkout's frontmatter into a provider's tool definitions.
+fn advertise_skills(host: Tx, cwd: str, tools: str) -> str needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let key = scalar(host,"SELECT key FROM json_each(?) WHERE value->>'name'='tot_skills'",tools,"")?
+    if key=="" { return tools.clone() }
+    let names = ""
+    let items = skill_catalog(host,cwd)?
+    // Keep the installed Source skill discoverable even past the catalog limit.
+    for item in items {
+        if item.id=="personal:source" && !item.manual {
+            names = "personal:source (invoke for TanStack Source and its src CLI)"
+            break
+        }
+    }
+    // Keep managed names before matching global names even in large catalogs.
+    for item in items {
+        if !skill_name(item.id) || (item.id=="personal:source" && !item.manual) { continue }
+        if names.len()+item.id.len()>2048 { break }
+        if names!="" { names.push(", ") }
+        names.push(item.id)
+        if item.manual { names.push(" (explicit)") }
+    }
+    if names=="" { return tools.clone() }
+    first(host,"SELECT json_set(?1,?2,(?1->>?2)||?3)",[tools.clone(),"$$[$key].description"," Available here: $names."],tools)?
+}
+
+priv fn skill_lookup(raw: str) -> str {
+    let name = std.text.lower(raw.trim())
+    if name.starts_with("/") || name.starts_with("$") { name = name[1..].clone() }
+    if one_of(name,["tanstack source","source.tanstack.com"]) { return "source" }
+    if one_of(name,["catchup","catch up","catch me up"]) { return "catch-up" }
+    if one_of(name,["hapstack:catchup","hapstack:catch up","hapstack:catch me up"]) { return "hapstack:catch-up" }
+    name
+}
+
+// Bundled names win over local ones, so a folder never shadows a Tot skill.
+priv fn chosen_skill(items: Vec<SkillEntry>, wanted: str) -> Vec<u64> {
+    let own: Vec<u64> = Vec.new()
+    let rest: Vec<u64> = Vec.new()
+    for i in 0u64..items.len() {
+        let id = items[i].id
+        let hit = id==wanted || (!wanted.contains(":") && id.ends_with(":$wanted"))
+        if !hit { continue }
+        if id==wanted || id=="hapstack:$wanted" { return [i] }
+        if id.starts_with("project:") || id.starts_with("personal:") { rest.push(i) } else { own.push(i) }
+    }
+    if own.len()>0 { own } else { rest }
+}
+
+fn skills_tool(host: Tx, cwd: str, args: std.json.Value) -> str needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let action = attr(args,"action")
+    let raw = std.json.encode(args)
+    if first(host,"SELECT 1 FROM json_each(?1) WHERE key NOT IN ('action','query','offset','id','file') LIMIT 1",[raw.clone()],"")?=="1" {
+        return "Use action, query, offset, id and file only."
+    }
+    if action=="check" {
+        let findings: Vec<str> = Vec.new()
+        let list = shared_skills(host)?
+        for item in list { if !shared_intact(host,item)? { findings.push("shared:${item.name}") } }
+        return first(host,"SELECT json_object('checked',CAST(?1 AS INTEGER),'changed',json(?2))",["${list.len()}",std.json.encode(findings)],"")?
+    }
+    if action!="search" && action!="invoke" && action!="read" { return "Choose search, invoke, read or check." }
+    let items = skill_catalog(host,cwd)?
+    let wanted = skill_lookup(attr(args,if action=="search" { "query" } else { "id" }))
+    if action=="search" {
+        let offset: i64 = std.text.parse_i64(first(host,"SELECT CASE WHEN json_type(?1,'$.offset')='integer' THEN max(0,?1->>'offset') ELSE 0 END",[raw],"0")?) ?? 0
+        let terms = wanted.split(" ")
+        let found = "[]"
+        let total: i64 = 0
+        for item in items {
+            let text = std.text.lower("${item.id} ${item.about}")
+            let all = true
+            for term in terms { if term!="" && !text.contains(term) { all = false } }
+            if !all && item.id!=wanted { continue }
+            total += 1
+            if total<=offset || total>offset+30 { continue }
+            found = first(host,"""
+                SELECT json_insert(?1,'$$[#]',json_patch(json_object('id',?2,'description',?3,'revision',?4,'source',?5),CASE ?6 WHEN 'true' THEN '{"userInvocationOnly":true}' ELSE '{}' END))
+                """,[found,item.id.clone(),item.about.clone(),item.revision.clone(),item.source.clone(),"${item.manual}"],"[]")?
+        }
+        let next = if total>offset+30 { "${offset+30}" } else { "" }
+        return first(host,"SELECT json_patch(json_object('skills',json(?1),'total',CAST(?2 AS INTEGER)),CASE WHEN ?3='' THEN '{}' ELSE json_object('nextOffset',CAST(?3 AS INTEGER)) END)",[found,"$total",next],"")?
+    }
+    if !skill_name(wanted) { return "Give a skill's id from a search." }
+    let hits = chosen_skill(items,wanted)
+    if hits.len()==0 { return "That skill is not available here. Search by task or name." }
+    if hits.len()>1 {
+        let ids: Vec<str> = Vec.new()
+        for i in hits { ids.push(items[i].id.clone()) }
+        return "Choose one of these ids: ${std.text.join(ids,", ")}."
+    }
+    let item = items[hits[0]]
+    let file = attr(args,"file")
+    if action=="invoke" && file!="" { return "Invoke reads SKILL.md. Use read for other files." }
+    if file=="" { file = "SKILL.md" }
+    // Hapstack skills share references, so their paths may reach a sibling.
+    let base = if item.id.starts_with("hapstack:") { std.path.parent(item.root) ?? item.root.clone() } else { item.root.clone() }
+    let path = std.path.normalize("${item.root}/$file")
+    if file.starts_with("/") || !path.starts_with("$base/") || path.contains("/.git/") { return "Choose a file inside this skill's folder." }
+    if (std.sys.Fs.resolve(path) ?? "")!=path { return "That file is missing or is a link." }
+    let .Some(text) = plain_text(path,262144) else { return "Choose a text file of up to 256 KB." }
+    if item.id.starts_with("shared:") {
+        for shared in shared_skills(host)? {
+            if shared.revision!=item.revision { continue }
+            let at = path[shared.root.len()+1..].clone()
+            if first(host,"SELECT value->>'digest' FROM json_each(?1,'$.files') WHERE value->>'path'=?2",[shared.manifest.clone(),at],"")?!=digest(text) {
+                return "This file no longer matches the approved copy."
+            }
+        }
+    }
+    first(host,"SELECT json_object('id',?1,'description',?2,'revision',?3,'source',?4,'folder',?5,'file',?6,'text',?7)",
+        [item.id.clone(),item.about.clone(),item.revision.clone(),item.source.clone(),item.root.clone(),file,text],"")?
+}
+
+priv fn shared_intact(host: Tx, item: SharedSkill) -> bool needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let files = member(std.json.decode<std.json.Value>(item.manifest)?,"files")
+    for i in 0u64..files.len() {
+        let row = files.at(i) ?? std.json.Value.Null
+        let path = std.path.normalize("${item.root}/${attr(row,"path")}")
+        if !path.starts_with("${item.root}/") { return false }
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path,26214400) else { return false }
+        if std.enc.hex_32(std.crypto.sha256(bytes.view_of()))!=attr(row,"digest") { return false }
+    }
+    true
+}

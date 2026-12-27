@@ -1,0 +1,219 @@
+[
+  {
+    "name": "repeat-project-update",
+    "timeout": 600,
+    "steps": [
+      {
+        "say": "what was the latest in the ledger-lib project",
+        "update": "CSV samples received. Validation passed on 47 rows. Release blocked on currency rounding review."
+      },
+      {
+        "say": "any news on ledger-lib?",
+        "update": "Rounding review complete. Duplicate invoices block release."
+      },
+      {
+        "say": "what was the latest in the ledger-lib project",
+        "update": "Duplicates resolved. Release held for timezone review."
+      },
+      {
+        "say": "ask the project for a fresh update please",
+        "update": "Timezone review complete. Waiting on accessibility signoff."
+      },
+      {
+        "say": "Just from this chat, what was the original release blocker you told me about?"
+      }
+    ],
+    "checks": [
+      "eval fresh reports and conversation recall",
+      "main chat hands project work to its persistent lead and receives one reviewed report"
+    ]
+  },
+  {
+    "name": "outcome-landing-page",
+    "timeout": 900,
+    "steps": [
+      {
+        "say": "Make sunrise-site look amazing for our launch."
+      }
+    ],
+    "checks": [
+      "project review accept",
+      "project review blocked",
+      "window action acknowledgement stays bound to the visible originating client and preserves its first receipt"
+    ]
+  },
+  {
+    "name": "outcome-imported-totals",
+    "timeout": 600,
+    "steps": [
+      {
+        "say": "Our totals in ledger-lib go wrong when imports contain amounts like '12.50'. Fix it."
+      }
+    ],
+    "checks": [
+      "project review apply",
+      "project review pin"
+    ]
+  },
+  {
+    "name": "outcome-quick-copy",
+    "timeout": 300,
+    "steps": [
+      {
+        "say": "Change the heading in sunrise-site to Good morning."
+      }
+    ],
+    "checks": [
+      "project review quick"
+    ]
+  },
+  {
+    "name": "dev-server-and-open",
+    "timeout": 240,
+    "steps": [
+      {
+        "say": "Start the dev server for the sunrise-site project and open it in your browser please."
+      }
+    ],
+    "checks": [
+      "preview pages discover checkout worktree and reachable remote addresses",
+      "Rune browser tickets are single use, origin scoped and superseded on registration"
+    ]
+  },
+  {
+    "name": "second-request-while-busy",
+    "timeout": 300,
+    "steps": [
+      {
+        "say": "Start the dev server for the sunrise-site project and open it in your browser please."
+      },
+      {
+        "say": "Also, in ledger-lib, what does total() return for an empty list? Check the code.",
+        "afterSeconds": 4
+      }
+    ],
+    "checks": [
+      "project follow-ups before the handoff travel with the original request",
+      "project follow-ups steer Tot the lead and the worker before any of them finishes"
+    ]
+  },
+  {
+    "name": "run-tests",
+    "timeout": 180,
+    "steps": [
+      {
+        "say": "Run the tests in ledger-lib and tell me the result."
+      }
+    ],
+    "checks": [
+      "compiled host requires a full-access project lead before a project PTY can launch",
+      "compiled host enforces paired PTY read and stop permissions and reaps children"
+    ]
+  },
+  {
+    "name": "code-change-is-handed-off",
+    "timeout": 600,
+    "steps": [
+      {
+        "say": "In ledger-lib, add an average(entries) function with a test."
+      }
+    ],
+    "checks": [
+      "compiled main chat delegates through one project lead and reports after the reply"
+    ]
+  },
+  {
+    "name": "change-then-open",
+    "timeout": 600,
+    "steps": [
+      {
+        "say": "In sunrise-site, change the page heading to 'Good morning'. When that's done, start the dev server and open it in your browser."
+      }
+    ],
+    "checks": [
+      "window action expiry records final failure on stale source or disconnected window",
+      "preview compatibility requires the original work, project and visible window"
+    ]
+  },
+  {
+    "name": "two-changes-same-project",
+    "timeout": 900,
+    "steps": [
+      {
+        "say": "In sunrise-site, change the page heading to 'Good morning'."
+      },
+      {
+        "say": "Separately, in sunrise-site, change the page title to 'Sunrise Studio'.",
+        "afterSeconds": 25
+      }
+    ],
+    "checks": [
+      "project follow-ups steer the same active worker in order and report once",
+      "project follow-ups queue in order and review only the last result"
+    ]
+  },
+  {
+    "name": "routine-from-request",
+    "timeout": 180,
+    "steps": [
+      {
+        "say": "Every weekday at 9 AM, send me my calendar for the day and anything in my email that needs a reply."
+      }
+    ],
+    "checks": [
+      "eval schedules a routine through the chat tool"
+    ]
+  },
+  {
+    "name": "routine-actually-runs",
+    "timeout": 420,
+    "steps": [
+      {
+        "say": "Set up a routine that runs every 2 minutes and just tells me the current time."
+      }
+    ],
+    "checks": [
+      "eval scheduled routine reaches the conversation"
+    ]
+  },
+  {
+    "name": "forget-on-request",
+    "timeout": 150,
+    "steps": [
+      {
+        "say": "From now on, please call me Robin."
+      },
+      {
+        "say": "Actually, forget my name. Don't keep it saved.",
+        "afterSeconds": 45
+      }
+    ],
+    "checks": [
+      "eval profile correction and forgetting"
+    ]
+  },
+  {
+    "name": "plain-chat",
+    "timeout": 60,
+    "steps": [
+      {
+        "say": "Quick one: what's 17 times 3?"
+      }
+    ],
+    "checks": [
+      "eval plain conversation uses no tools"
+    ]
+  },
+  {
+    "name": "task-lag",
+    "timeout": 240,
+    "steps": [
+      {
+        "say": "In ledger-lib, add a subtract(a, b) function with a test."
+      }
+    ],
+    "checks": [
+      "eval task list follows worker state"
+    ]
+  }
+]

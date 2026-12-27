@@ -1,0 +1,90 @@
+namespace tools
+
+// A private process group lets cancellation reap only this launch and its children.
+fn dev_process(program: str, args: [str], cwd: str, env: Map<str,str>, input: bool) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    cmd.cwd=cwd.clone()
+    cmd.env=.Some(process_env(env))
+    std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin: if input { .Pipe } else { .Null }, stdout:.Inherit, stderr:.Inherit,
+        own_group:true, reset_sigpipe:true
+    })?
+}
+
+fn stop_dev(move child: std.sys.IoChild, lease: bool) needs { std.sys.Process, std.sys.Stdio } {
+    if lease { child.close_stdin() }
+    else if (child.try_wait() ?? .Some(.Unknown)).is_none() {
+        std.sys.Process.kill(child.pid().to_u64(),15) ?? ()
+    }
+    if (child.wait_within(5000000000) ?? .None).is_none() {
+        std.sys.Stdio.eprintln("Stopping an unresponsive development process.")
+    }
+    std.sys.IoChild.abort(move child)
+}
+
+fn wait_build(mut child: std.sys.IoChild, name: str, signals: std.sys.SignalWatcher)
+    needs { std.sys.Host } fails { std.sys.IoError,Failure } {
+    loop {
+        if child.try_wait()? is .Some(status) {
+            require(status is .Code { code:0 },"$name build failed.")?
+            return
+        }
+        require(std.sys.Signals.wait(signals,.Some(100000000)).is_none(),"Development build interrupted.")?
+    }
+}
+
+// Watch only direct source inputs. In particular the compiler's own .blood directory
+// must never retrigger a build. Stat captures atomic editor replacements too.
+fn host_inputs(dir: str) -> Vec<(str,i64,u64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Vec<(str,i64,u64)> = Vec.new()
+    for entry in std.sys.Fs.list(dir)? {
+        let name=entry.name
+        if entry.kind!=.File || !(name.ends_with(".blood") || name.ends_with(".lock") || name.ends_with(".c")) { continue }
+        let .Ok(info) = try std.sys.Fs.stat("$dir/$name") else { continue }
+        rows.push((name.clone(),info.modified.ns,info.inode))
+    }
+    rows.sort_by(|a:(str,i64,u64),b:(str,i64,u64)| -> std.Ordering { std.text.cmp(a.0,b.0) })
+    rows
+}
+
+fn source_host(watch: bool) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let source=source_vars()?
+    let port=std.text.parse_u64(source.get("TOT_PORT") ?? "4317") ?? 0u64
+    require(port>0 && port<65536,"Invalid TOT_PORT.")?
+    let state=source.get("TOT_BLOOD_DEV_DIR") ?? "${source.get("HOME")?}/.local/share/tot-blood-dev"
+    require(state!="","Choose a private development data directory.")?
+    if !std.sys.Fs.exists(state)? {
+        std.sys.Fs.make_dir_all(std.path.parent(state) ?? ".")?
+        std.sys.Fs.create_dir_mode(state,448)?
+    }
+    let cwd=std.sys.Fs.resolve(state)?
+    let signals=std.sys.Signals.open([.Int,.Term,.Hup])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    loop {
+        let inputs=if watch { host_inputs("backend/blood")? } else { Vec.new() }
+        let root=scratch()?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let env=source.clone()
+        for key in ["TOT_HOST_RELEASE","TOT_NATIVE_PREPARE","TOT_NATIVE_INSTANCE","TOT_NATIVE_ENVIRONMENT",
+                    "TOT_DATA_DIR","TOT_SUPERVISOR","TOT_PUBLIC_ORIGIN","TOT_APP_SERVICE_LEASE"] {
+            let _ = env.remove(key)
+        }
+        let host=prepare_dev(root,"$port","",source,mut env)?
+        if std.sys.Signals.try_recv(signals)?.is_some() { return }
+        let child=dev_process(host,[],cwd,env,false)?
+        defer stop_dev(move child,false)
+        loop {
+            if child.try_wait()? is .Some(status) {
+                require(status is .Code { code:0 },"Development host exited unsuccessfully.")?
+                return
+            }
+            if std.sys.Signals.wait(signals,.Some(400000000))?.is_some() { return }
+            if watch && inputs!=host_inputs("backend/blood")? {
+                if std.sys.Signals.wait(signals,.Some(250000000))?.is_some() { return }
+                break
+            }
+        }
+    }
+}

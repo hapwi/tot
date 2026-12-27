@@ -10,6 +10,7 @@ pub struct Message {
     #[serde(default)]
     pub(crate) project_handoffs: Vec<ProjectHandoff>,
     pub(crate) project_request: Option<String>,
+    pub(crate) project_request_id: Option<String>,
     pub(crate) deployment: Option<DeploymentActivity>,
     pub role: String,
     pub text: String,
@@ -346,6 +347,7 @@ pub struct ThreadItem {
     sender_identity: Option<SenderIdentity>,
     context: Option<Value>,
     project_request: Option<String>,
+    project_request_id: Option<String>,
     run_id: Option<String>,
     source_thread_id: Option<String>,
     #[serde(default)]
@@ -409,6 +411,7 @@ impl ThreadItem {
             streaming: self.streaming,
             project_handoffs: vec![],
             project_request: self.project_request,
+            project_request_id: self.project_request_id,
             role: role.into(),
             text: if worker_activity.is_some() { String::new() } else { text.into() },
             question_answers: self.question_answers,

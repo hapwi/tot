@@ -1,0 +1,67 @@
+namespace worker_fixture
+
+fn ask(p: Peer, id: std.json.Value, method: str, data: std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let args = put(data,"threadId",.Str("fixture-thread"))
+    if !has(data,"turnId") { args = put(args,"turnId",.Str(p.turn.clone())) }
+    send("{\"id\":$id,\"method\":\"$method\",\"params\":$args}")?
+}
+fn reject(mut p: Peer, n: u64, method: str, data: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let id = parse("$n")?
+    ask(p,id,method,data)?
+    let answer = read(mut p)?
+    assert answer.get("id")? == id && has(answer,"error")
+}
+fn resolved(id: std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    send("{\"method\":\"serverRequest/resolved\",\"params\":{\"threadId\":\"fixture-thread\",\"requestId\":$id}}")?
+}
+fn interrupt(mut p: Peer) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let signal = request(mut p,"turn/interrupt")?
+    assert eq(signal.get("params")?,parse("{${base(p)}}")?)
+    signal
+}
+fn decisions(mut p: Peer, scenario: str) -> bool needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let input = "item/tool/requestUserInput"
+    let approval = "item/commandExecution/requestApproval"
+    if scenario == "decision-stop" || scenario == "decision-restart" {
+        ask(p,parse("91")?,input,parse(r#"{"itemId":"q-stop","isBlocking":true,"questions":[{"id":"q","header":"Choice","question":"Next?"}]}"#)?)?
+        if scenario == "decision-restart" { assert line(mut p)? == "" }
+        else { reply(interrupt(mut p)?,"{}")?; complete(p,"interrupted")? }
+        return true
+    }
+    if scenario == "decision-optional" {
+        assert p.main_chat
+        let optional = parse(r#"{"itemId":"optional","isBlocking":false,"autoResolutionMs":1,"questions":[{"header":"Optional","id":"note","question":"Anything to add?"}]}"#)?
+        reject(mut p,10,input,put(optional,"isBlocking",.Str("false")))?
+        for _ in 0..2 { ask(p,parse("11")?,input,optional)? }
+        ask(p,parse("12")?,input,put(optional,"itemId",.Str("expires")))?
+        event(p,"item/agentMessage/delta","\"itemId\":\"${p.turn}\",\"delta\":\"Still working\"")?
+        wait("withdraw-optional",8)?
+        resolved(parse("12")?)?
+        assert eq(read(mut p)?,parse(r#"{"id":11,"result":{"answers":{"note":{"answers":["A detail"]}}}}"#)?)
+        resolved(parse("11")?)?
+    }
+    if scenario == "decisions" {
+        assert p.main_chat
+        let question = parse(r#"{"itemId":"q1","isBlocking":true,"questions":[{"header":"Branch","id":"branch","question":"Which branch?","isOther":false,"options":[{"label":"Main","description":"Default branch"}]}]}"#)?
+        let permission = put(parse(r#"{"kind":"command","itemId":"cmd1","command":"git status --short"}"#)?,"cwd",.Str(p.cwd.clone()))
+        reject(mut p,71,approval,put(permission,"turnId",.Str("wrong")))?
+        reject(mut p,72,approval,put(permission,"command",.Str("echo token=private")))?
+        ask(p,parse("7")?,input,question)?
+        ask(p,.Str("7"),approval,permission)?
+        assert eq(read(mut p)?,parse(r#"{"id":"7","result":{"decision":"decline"}}"#)?)
+        send(r#"{"method":"serverRequest/resolved","params":{"threadId":"wrong","requestId":"7"}}"#)?
+        touch("decision-delivered")?
+        assert eq(read(mut p)?,parse(r#"{"id":7,"result":{"answers":{"branch":{"answers":["Main"]}}}}"#)?)
+        resolved(parse("7")?)?
+        resolved(.Str("7"))?
+        ask(p,.Str("file"),"item/fileChange/requestApproval",parse(r#"{"itemId":"file1","reason":"Update note.txt"}"#)?)?
+        assert eq(read(mut p)?,parse(r#"{"id":"file","result":{"decision":"cancel"}}"#)?)
+        resolved(.Str("file"))?
+        let choices = parse(r#"["accept",{"acceptWithExecpolicyAmendment":{}},"cancel"]"#)?
+        ask(p,.Str("once"),approval,put(put(put(permission,"itemId",.Str("cmd2")),"environmentId",.Str("local")),"availableDecisions",choices))?
+        assert eq(read(mut p)?,parse(r#"{"id":"once","result":{"decision":"accept"}}"#)?)
+        resolved(.Str("once"))?
+        ask(p,.Str("abandoned"),input,put(question,"itemId",.Str("q2")))?
+    }
+    false
+}

@@ -1,0 +1,99 @@
+namespace tot
+
+// Stopping one assignment ends its own turn and every worker it started, and
+// keeps later automatic work from reviving it. POST records the intent; GET
+// only reports whether everything has ended.
+priv struct StopTarget { thread: str, run: str }
+
+priv fn stop_targets(tx: Tx, row: str, workers: str) -> Vec<StopTarget> needs { SQLite } fails { DbError } {
+    let out: Vec<StopTarget> = Vec.new()
+    let rows = statement(tx,r#"SELECT r.thread_id,r.run_id FROM orchestration_v2_projection_runs r
+        WHERE r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back')
+          AND ((r.thread_id=?1->>'thread_id' AND r.run_id=?1->>'run_id') OR EXISTS(
+            SELECT 1 FROM tot_project_handoffs h JOIN tot_project_inputs b USING(source_id)
+              JOIN tot_chat_delivery m ON m.message_id=h.origin
+            WHERE ?1->>'id' IN (h.origin,h.input_id) AND m.thread_id=?1->>'thread_id' AND m.run_id=?1->>'run_id'
+              AND h.report IS NULL AND b.thread_id=r.thread_id AND b.environment_id=(SELECT id FROM tot_environment)
+              AND (b.run_id=r.run_id OR EXISTS (SELECT 1 FROM tot_review_wakes w
+                  JOIN tot_review_tasks q USING(task_id) JOIN tot_project_assignments a USING(worker_run)
+                  WHERE a.source_id=b.source_id AND w.thread_id=b.thread_id AND w.run_id=r.run_id)))
+          OR EXISTS(
+            SELECT 1 FROM json_each(?2) w WHERE w.value->>'threadId'=r.thread_id AND w.value->>'runId'=r.run_id
+              AND NOT EXISTS (SELECT 1 FROM tot_project_handoffs h JOIN tot_project_assignments a USING(source_id)
+                JOIN tot_delegations d ON d.run_id=a.worker_run
+                WHERE ?1->>'id' IN (h.origin,h.input_id) AND h.report IS NOT NULL AND d.thread_id=r.thread_id)
+              AND coalesce(w.value->>'environmentId',(SELECT id FROM tot_environment))=(SELECT id FROM tot_environment)))"#,
+        [row.clone(),workers.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { out.push(StopTarget { thread: column(rows,0)?, run: column(rows,1)? }) }
+    out
+}
+
+fn stop_work(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let request = req.method()==.Post
+    let id = query_arg(req,"workId","")
+    let run = query_arg(req,"runId","")
+    if request {
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        id = field(doc.root(),"workId")
+        run = field(doc.root(),"runId")
+    }
+    if !valid_id(id) { return denied(400,"Choose an assignment.") }
+    let row = first(host,"SELECT json_object('id',id,'run_id',run_id,'thread_id',thread_id,'status',status) FROM work WHERE id=?",[id.clone()],"")?
+    if row=="" { return denied(404,"This work request no longer exists.") }
+    let key = "stop:$id"
+    let saved = setting(host,key,"null")?
+    if !request && saved=="null" { return denied(409,"This request has no recorded stop intent.") }
+    let own = scalar(host,"SELECT coalesce(?->>'run_id','')",row,"")?
+    if run!="" && run!=own { return denied(409,"This request has moved to another run. Refresh before stopping it.") }
+    let raw = chat_owner(host,Tx { db: execution })?
+    if raw=="" { return denied(409,"Reconnect to the original Tot Chat session.") }
+    let session = std.json.decode<std.json.Value>(raw)?
+    let pending = false
+    transaction(execution,request,|mut tx: Tx| -> () {
+        let view = first(host,r#"SELECT json_object('id',id,'project_id',project_id,'coordinator_id',coordinator_id,'request',request,
+            'thread_id',thread_id,'run_id',run_id,'message_id',message_id,'environmentId',?2,'source',json((SELECT value FROM settings WHERE key='work-source:'||work.id)))
+            FROM work WHERE id=?1"#,[id.clone(),attr(session,"environmentId")],"{}")?
+        let workers = setting(host,"workers:$id","[]")?
+        if workers=="[]" { workers = scalar(host,"SELECT coalesce(?->'workers','[]')",work_native(tx,view)?,"[]")? }
+        let targets = stop_targets(tx,row,workers)?
+        pending = !targets.is_empty()
+        if !request { return }
+        let now = worker_now(host)?
+        if pending || saved!="null" || scalar(tx,"SELECT 1 FROM tot_project_handoffs WHERE ? IN (origin,input_id) AND report IS NULL",id,"")?=="1" {
+            stop_ordered_work(host,id)?
+            if saved=="null" { save_setting(host,key,first(host,"SELECT json_object('requestedAt',?,'runId',nullif(?,''),'completed',json('false'))",[now.clone(),own.clone()],"")?)? }
+        }
+        for target in targets {
+            // A run that is only queued has no provider turn yet. Its start is
+            // refused by the marker below.
+            let _ = request_interrupt(tx,target.thread,target.run,now)?
+            save_setting(host,"stopped-run:${target.run}",first(host,"SELECT json_object('requestedAt',?,'threadId',?,'stopMode','stop')",
+                [now.clone(),target.thread.clone()],"")?)?
+            if target.run==own { observe_automation(host,attr(session,"id"),now,true)? }
+        }
+    })?
+    if !pending && saved!="null" && scalar(host,"SELECT coalesce(?->>'completed',0)",saved,"0")?!="1" {
+        save_setting(host,key,scalar(host,"SELECT json_set(?,'$.completed',json('true'))",saved,"")?)?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(if pending { r#"{"status":"pending"}"# } else { r#"{"status":"confirmed"}"# })?)
+}
+
+// Recovery is automatic at every launch and event. This rereads the current
+// conversation at once when the user asks for its real state.
+fn reconcile_chat(host: Tx, execution: u64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(execution,true,|mut tx: Tx| -> () {
+        let raw = chat_owner(host,tx)?
+        if raw!="" { sync_chat(host,tx,std.json.decode<std.json.Value>(raw)?)? }
+        let env = connected_environment(host)?
+        if env!="" && env==first(tx,"SELECT id FROM tot_environment",[],"")? { refresh_projects(host,tx,env)? }
+    })?
+    http.Response.json(202,Done { ok: true })
+}
+
+fn worker_catalog(host: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if connected_environment(host)?=="" { return denied(409,"Project execution is not ready.") }
+    http.Response.json(200,std.json.decode<std.json.Value>(first(host,"SELECT json_set(?1,'$.role','worker','$.providers',json(coalesce(?1->'providers',?2->'providers','[]')))",
+        [setting(host,"discovery","{}")?,setting(host,"chat-catalog","{}")?],"{}")?)?)
+}

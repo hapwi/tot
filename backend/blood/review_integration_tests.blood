@@ -1,0 +1,229 @@
+namespace tot
+
+test "offline review queue decisions feedback proof and worker branches" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-review", |dir: str| -> () { offline_project(dir,false)? })?
+    }
+}
+
+priv fn review_seed(h: HandoffHost, count: i64) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let data = scalar(h.host,r#"WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<CAST(? AS INT)),
+        checks AS (SELECT n,0 i FROM numbers UNION ALL SELECT n,1 FROM numbers WHERE n IN (2,5)),
+        runs AS (SELECT n,json_group_array(json_object('__typename','CheckRun','name','check '||i,
+            'status',CASE WHEN n IN (5,7) AND i=0 THEN 'IN_PROGRESS' ELSE 'COMPLETED' END,
+            'conclusion',CASE WHEN n IN (5,7) AND i=0 THEN NULL WHEN n=2 AND i=0 THEN 'FAILURE' ELSE 'SUCCESS' END,
+            'detailsUrl','https://ci.example/'||i,'isRequired',json(iif(i=0,'true','false'))) ORDER BY i) nodes FROM checks GROUP BY n)
+        SELECT json_group_object(n,json_object('number',n,'title','Change '||n,'url','https://github.com/Acme/Demo/pull/'||n,
+            'state',iif(n=4,'MERGED','OPEN'),'isDraft',json(iif(n=3,'true','false')),
+            'headRefName','branch-'||n,'baseRefName','main','headRefOid',printf('%040x',n),
+            'createdAt',iif(n=4,'2020-01-01T00:00:00Z',strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+            'updatedAt',strftime('%Y-%m-%dT%H:%M:%SZ','now'),'mergedAt',NULL,'closedAt',NULL,
+            'additions',4,'deletions',2,'changedFiles',1,'reviewDecision',NULL,
+            'mergeable',iif(n=6,'CONFLICTING','MERGEABLE'),'mergeStateStatus','CLEAN','autoMergeRequest',NULL,
+            'author',json('{"__typename":"User","login":"ada"}'),'labels',json('{"nodes":[]}'),'body','Body '||n,
+            'commits',json_object('nodes',json_array(json_object('commit',json_object('statusCheckRollup',
+                json_object('contexts',json_object('nodes',json(nodes))))))))) FROM runs"#,"$count","")?
+    std.sys.write_text("${h.root}/bin/pulls",data)?
+}
+
+priv fn review_change(h: HandoffHost, changes: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let path = "${h.root}/bin/pulls"
+    std.sys.write_text(path,first(h.host,"SELECT json_patch(?,?)",[std.sys.Fs.read_text(path)?,changes.clone()],"")?)?
+}
+
+priv fn review_call(h: HandoffHost, action: str, n: i64, more: str, status: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let body = first(h.host,r#"SELECT json_patch(json_object('action',?1,'ref',json_object('projectId',?2,'host','github.com',
+        'repository','Acme/Demo','number',CAST(?3 AS INT)),'headSha',printf('%040x',CAST(?3 AS INT))),?4)"#,
+        [action.clone(),h.project.clone(),"$n",more.clone()],"")?
+    wh_call(h,"review",body,status)?
+}
+
+priv fn offline_review_list(h: HandoffHost, fresh: bool) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    if fresh { run_sql(h.host,"UPDATE tot_review_projects SET at=0",[])? }
+    std.json.encode(wh_call(h,"review",r#"{"action":"list"}"#,200)?)
+}
+
+priv fn review_row(h: HandoffHost, queue: str, n: i64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_json(first(h.host,"SELECT value FROM json_each(?,'$.items') WHERE value->'$.ref.number'=?",[queue.clone(),"$n"],"null")?)?
+}
+
+priv fn review_log(h: HandoffHost, file: str) -> Vec<std.json.Value> needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let result: Vec<std.json.Value> = []
+    let path = "${h.root}/bin/$file"
+    if std.sys.Fs.exists(path)? {
+        for line in std.sys.Fs.read_text(path)?.lines() { if line!="" { result.push(wh_json(line)?) } }
+    }
+    result
+}
+
+fn review_scenario(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    review_seed(h,6)?
+    assert wh_json(offline_review_list(h,false)?)?.get("items")?.len()==0 && review_log(h,"reads")?.len()==0
+    let _ = fixture_git(h.repo,["remote","add","origin","git@github.com:acme/demo.git"])?
+    std.sys.Fs.make_dir_all("$root/second")?
+    let _ = fixture_git("$root/second",["init","-q"])?
+    let _ = fixture_git("$root/second",["remote","add","origin","https://github.com/acme/missing"])?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Second\",\"workspaceRoot\":\"$root/second\"}",0)?
+    let queue = offline_review_list(h,true)?
+    assert review_log(h,"reads")?.len()==1
+    assert scalar(h.host,r#"SELECT ?1->>'waiting'=4 AND
+        (SELECT group_concat(value->'$.ref.number' ORDER BY value->>'$.ref.number') FROM json_each(?1,'$.items'))='1,2,5,6'
+        AND (SELECT group_concat((value->'$.ref.number')||':'||(value->>'state') ORDER BY value->>'$.ref.number')
+            FROM json_each(?1,'$.pullEvents'))='1:open,2:open,3:draft,5:open,6:open'
+        AND EXISTS(SELECT 1 FROM json_each(?1,'$.chatPullRequests') WHERE value->>'number'=2 AND value->'checksFailing'='true' AND value->>'failedChecks'=1)
+        AND EXISTS(SELECT 1 FROM json_each(?1,'$.chatPullRequests') WHERE value->>'number'=4 AND value->>'state'='merged')"#,queue,"")?=="1"
+    assert wh_json(queue)?.get("errors")? == wh_json(r#"[{"title":"Second","message":"GitHub can’t find acme/missing with this sign-in."}]"#)?
+    let one = review_row(h,queue,1)?
+    assert one.get("checks")? == wh_json(r#"{"total":1,"passed":1,"failed":0,"pending":0}"#)?
+    assert one.get("blockers")?.len()==0 && one.get("byTot")? == .Bool(false) && one.get_view("body").is_none()
+    assert review_row(h,queue,2)?.get("blockers")? == wh_json(r#"[{"kind":"checks-failed","text":"1 check failing","blocking":true}]"#)?
+    for (n,msg) in [(5i64,"1 check running"),(6i64,"Conflicts with main")] {
+        assert attr(review_row(h,queue,n)?.get("blockers")?.at(0)?,"text")==msg
+    }
+    let _ = offline_review_list(h,false)?
+    assert review_log(h,"reads")?.len()==1
+    assert offline_http(h,"/api/act-as","",["Origin: ${h.origin}","X-Tot-Startup: 1"],200)?.get("pullEvents")?.len()==5
+    let detail = review_call(h,"read",1,"{}",200)?
+    assert attr(detail,"body")=="Body 1" && detail.get("canMerge")? == .Bool(true) && detail.get("proof")?.len()==0
+    assert detail.get("allChecks")? == wh_json(r#"[{"name":"check 0","status":"success","description":null,"url":"https://ci.example/0","required":true}]"#)?
+    assert attr(review_call(h,"approve",1,r#"{"headSha":"0000000000000000000000000000000000000000"}"#,400)?,"error").contains("changed since")
+    for (n,msg) in [(2i64,"failing"),(3i64,"draft"),(6i64,"conflicts")] {
+        assert attr(review_call(h,"approve",n,"{}",400)?,"error").contains(msg)
+    }
+    assert attr(review_call(h,"read",1,r#"{"ref":{"repository":"acme/other"}}"#,400)?,"error").contains("belongs to another")
+    assert review_log(h,"writes")?.len()==0
+    assert attr(review_call(h,"approve",1,"{}",200)?,"status")=="merged"
+    assert review_log(h,"writes")?[0].get("args")? == wh_json(r#"["pr","merge","1","--repo","Acme/Demo","--squash","--match-head-commit","0000000000000000000000000000000000000001"]"#)?
+    let now = worker_now(h.host)?
+    review_change(h,"{\"1\":{\"state\":\"MERGED\",\"mergedAt\":\"$now\",\"updatedAt\":\"$now\"}}")?
+    queue = offline_review_list(h,false)?
+    assert attr(review_row(h,queue,1)?,"status")=="merged"
+    assert scalar(h.host,"SELECT ?1->>'waiting'=3 AND value->>'state'='merged' FROM json_each(?1,'$.pullEvents') WHERE value->>'$.ref.number'=1",queue,"")?=="1"
+    assert attr(review_call(h,"approve",2,r#"{"override":true}"#,200)?,"status")=="merged"
+    assert attr(review_call(h,"approve",5,"{}",200)?,"status")=="merging"
+    let calls = review_log(h,"writes")?
+    assert scalar(h.host,"SELECT ?->>'$.args[#-1]'",std.json.encode(calls[calls.len()-1]),"")?=="--auto"
+    review_change(h,"{\"5\":{\"autoMergeRequest\":{\"enabledAt\":\"$now\"}}}")?
+    assert attr(review_row(h,offline_review_list(h,true)?,5)?,"status")=="merging"
+    offline_review_feedback(h)?
+    offline_review_proof(mut h)?
+    offline_source_cards(h)?
+}
+
+// Move the same repository to Source, retaining the GitHub mirror and its
+// historical cards. The two pull requests numbered 1 have different owners.
+priv fn offline_source_cards(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_process("cp",[".blood/review_gh","${h.root}/bin/src"])?
+    let _ = fixture_git(h.repo,["remote","rename","origin","github"])?
+    let _ = fixture_git(h.repo,["remote","add","origin","https://source.tanstack.com/@acme/demo.git"])?
+    let url = "https://source.tanstack.com/@acme/demo/pull/1"
+    let rows = scalar(h.host,r#"SELECT json_array(json_object('number',1,'title','Source change','url',?1,
+        'state','OPEN','isDraft',json('false'),'headRefName','topic','baseRefName','main',
+        'createdAt','2026-09-01T00:00:00Z','updatedAt','2026-09-01T00:00:00Z'))"#,url,"")?
+    let path = "${h.root}/bin/source-prs"
+    std.sys.write_text(path,rows)?
+    let queue = offline_review_list(h,true)?
+    assert scalar(h.host,r#"SELECT count(*) FROM json_each(?1,'$.pullEvents') WHERE value->>'$.ref.number'=1
+        AND value->>'key' IN ('github.com/acme/demo#1','source.tanstack.com/acme/demo#1')"#,queue,"")?=="2"
+    assert first(h.host,r#"SELECT count(*) FROM json_each(?1,'$.chatPullRequests') WHERE value->>'url'=?2
+        AND value->>'host'='source.tanstack.com' AND value->>'state'='open'"#,[queue.clone(),url.clone()],"")?=="1"
+    assert wh_json(queue)?.get("items")?.len()==0
+    let project = wh_call(h,"workbench/pull-requests?projectId=${h.project}","",200)?
+    assert attr(project.get("pullRequests")?.at(0)?,"url")==url
+    let desktop = wh_call(h,"workbench/github/pull-requests?projectId=${h.project}","",200)?
+    assert attr(desktop.get("pullRequests")?.at(0)?,"url")==url
+    assert attr(review_call(h,"read",1,"{}",400)?,"error").contains("Source")
+    std.sys.write_text(path,rows.replace("OPEN","MERGED"))?
+    let merged = offline_review_list(h,true)?
+    assert scalar(h.host,r#"SELECT group_concat(value->>'state') FROM json_each(?1,'$.pullEvents')
+        WHERE value->>'key'='source.tanstack.com/acme/demo#1'"#,merged,"")?=="merged"
+    std.sys.write_text(path,rows.replace("acme/demo","acme/other"))?
+    let stale = offline_review_list(h,true)?
+    assert stale.contains(url) && !stale.contains("acme/other/pull/1")
+}
+
+priv fn offline_review_feedback(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    let path = "$root/bin/pulls"
+    let previous = std.sys.Fs.read_text(path)?
+    review_seed(h,7)?
+    review_change(h,previous)?
+    std.sys.write_text("$root/bin/refuse","")?
+    assert attr(review_call(h,"approve",7,"{}",400)?,"error").contains("auto-merge isn't available")
+    std.sys.Fs.remove("$root/bin/refuse")?
+    assert attr(review_row(h,offline_review_list(h,true)?,7)?,"status")=="needs-review"
+    assert attr(review_call(h,"reject",5,r#"{"feedback":" "}"#,400)?,"error").contains("Say what")
+    let sent = review_call(h,"reject",5,r#"{"feedback":"Rename the 'button'\nand test it."}"#,200)?
+    assert attr(sent,"status")=="changes-requested" && attr(sent,"sentTo")=="Demo"
+    let calls = review_log(h,"writes")?
+    let last = calls[calls.len()-1]
+    assert std.json.encode(calls[calls.len()-2].get("args")?).contains("--disable-auto")
+    assert !std.json.encode(last.get("args")?).contains("--disable-auto") && attr(last,"stdin").contains("Rename the 'button'")
+    let deadline = wh_deadline()
+    loop {
+        let msg = first(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE role='user' AND thread_id GLOB 'tot-project-bot:*'",[],"")?
+        if msg!="" {
+            assert msg.contains("Rename the 'button'\nand test it.") && msg.contains("branch branch-5") && msg.contains("same branch")
+            break
+        }
+        wh_pause(deadline)
+    }
+    let item = review_row(h,offline_review_list(h,true)?,5)?
+    assert attr(item,"status")=="changes-requested" && attr(item.get("decision")?,"feedback").starts_with("Rename")
+    assert attr(review_call(h,"approve",5,"{}",400)?,"error").contains("sent this back")
+    assert attr(review_call(h,"reopen",5,"{}",200)?,"status")=="needs-review"
+    assert review_row(h,offline_review_list(h,true)?,5)?.get("decision")?.is_null()
+    let _ = review_call(h,"reject",5,r#"{"feedback":"Again"}"#,200)?
+    review_change(h,"{\"5\":{\"headRefOid\":\"ffffffffffffffffffffffffffffffffffffffff\",\"updatedAt\":\"${worker_now(h.host)?}\"}}")?
+    assert attr(review_row(h,offline_review_list(h,true)?,5)?,"status")=="updated"
+    assert attr(review_call(h,"reopen",5,r#"{"headSha":"ffffffffffffffffffffffffffffffffffffffff"}"#,400)?,"error").contains("no longer waiting")
+}
+
+priv fn offline_review_proof(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    let idle = wh_deadline()
+    while first(h.tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE status NOT IN ('completed','failed','interrupted','cancelled')",[],"")?!="" {
+        wh_pause(idle)
+    }
+    let shot = "$root/host/tot-dev.execution/workspace/shot.png"
+    let png: Vec<u8> = [137,80,78,71,13,10,26,10,112,114,111,111,102]
+    std.sys.Fs.write(shot,png)?
+    let note = "TOOL::{\"tool\":\"tot_attach_file\",\"arguments\":{\"paths\":[\"$shot\"],\"prUrl\":\"https://github.com/acme/demo/pull/6\"}}"
+    assert attr(review_call(h,"proof",6,scalar(h.host,"SELECT json_object('note',?)",note,"")?,200)?,"sentTo")=="Demo"
+    let deadline = wh_deadline()
+    while review_row(h,offline_review_list(h,true)?,6)?.get("proofCount")?.as_i64()!=.Some(1i64) { wh_pause(deadline) }
+    std.sys.Fs.remove(shot)?
+    let proofs = review_call(h,"read",6,"{}",200)?.get("proof")?
+    assert proofs.len()==1
+    let proof = proofs.at(0)?
+    assert attr(proof,"name")=="shot.png" && attr(proof,"type")=="image" && proof.get("sizeBytes")?.as_i64()==.Some(13i64)
+    assert wh_download(h,"/api/review/proof?id=${attr(proof,"id")}",200,"")?==png
+    assert std.text.lower(std.sys.Fs.read_text("$root/headers")?).contains("content-type: image/png")
+    for id in ["0000000000000000000000000000000000000000000000000000000000000000.png","../tot-dev.sqlite"] {
+        let _ = wh_download(h,"/api/review/proof?id=$id",404,"")?
+    }
+    let bad = wh_tool(mut h,"Send that.","tot_attach_file","{\"paths\":[\"${h.repo}/x.md\"],\"prUrl\":\"https://example.com/1\"}",false)?
+    assert (bad.as_str() ?? "").contains("pull request address")
+    let args = "{\"task\":\"Look at the change\",\"title\":\"Work\",\"clientRequestId\":\"review-job\",\"isolation\":\"worktree\"}"
+    let thread = wh_assign(mut h,args)?.thread
+    let branch = scalar(h.tx,"SELECT payload_json->>'branch' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    assert branch!=""
+    let previous = std.sys.Fs.read_text("$root/bin/pulls")?
+    review_seed(h,8)?
+    review_change(h,previous)?
+    review_change(h,"{\"8\":{\"headRefName\":\"$branch\"}}")?
+    let queue = offline_review_list(h,true)?
+    assert review_row(h,queue,8)?.get("byTot")? == .Bool(true) && review_row(h,queue,7)?.get("byTot")? == .Bool(false)
+    assert first(h.host,"SELECT value->'threadIds'=json_array(?2) FROM json_each(?1,'$.pullEvents') WHERE value->>'$.ref.number'=8",[queue,thread],"")?=="1"
+    run_sql(h.host,"UPDATE tot_review_projects SET at=0",[])?
+    let activity = wh_call(h,"review",r#"{"action":"activity"}"#,200)?
+    assert scalar(h.host,"SELECT 1 FROM json_each(?) WHERE value->>'$.ref.number'=8",std.json.encode(activity),"")?=="1"
+    std.sys.write_text("$root/bin/offline","")?
+    let stale = offline_review_list(h,true)?
+    assert !review_row(h,stale,8)?.is_null()
+    assert scalar(h.host,"SELECT count(*)=2 AND min(instr(value->>'message','no such host')>0) FROM json_each(?,'$.errors')",stale,"")?=="1"
+    assert attr(wh_call(h,"review",r#"{"action":"read"}"#,400)?,"error").contains("Choose")
+    assert attr(review_call(h,"read",7,r#"{"ref":{"number":"7"}}"#,400)?,"error").contains("Choose")
+}

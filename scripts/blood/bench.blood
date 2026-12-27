@@ -1,0 +1,52 @@
+namespace tools
+
+fn transfer_us(time: str) -> u64 fails { Failure } {
+    let parts = time.split(".")
+    require(parts.len()==2 && parts[1].len()==6,"Invalid curl time.")?
+    try { std.text.parse_u64(time.replace(".",""))? } catch { _ => fail Failure { message:"Invalid time." } }
+}
+
+// Time the HTTP transfer inside curl so process startup is not counted per read.
+fn benchmark_host(path: str) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    let binary = std.sys.Fs.resolve(path)?
+    let root = scratch()?
+    defer { let _ = try std.sys.Fs.remove_tree(root) }
+    let cmd = std.sys.command(binary)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(["HOME=$root","TMPDIR=$root","PATH=/usr/bin:/bin","TOT_BLOOD_PORT=0"])
+    let start = std.sys.Clock.now()
+    let host = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move host)
+    let buf = std.bytes.Bytes.new()
+    while buf.len()<128 && host.read_stdout_within(mut buf,10000000000)?!=0 {
+        if buf.to_str()?.contains("\n") { break }
+    }
+    let origin = buf.to_str()?.trim()
+    require(origin.starts_with("http://127.0.0.1:") && origin.len()>17,"Expected a loopback development host.")?
+    let port = std.text.parse_u64(origin[17..origin.len()]) ?? 0u64
+    require(port>0 && port<65536 && origin=="http://127.0.0.1:$port","Invalid development host port.")?
+    let url = "$origin/api/state?native=1&messages=50"
+    let common: Vec<str> = ["-q","-fsS","--noproxy","*","--max-time","5","-H","Origin: $origin","-H","X-Tot-Request: 1"]
+    let first = common.clone()
+    first.push(url.clone())
+    let body = invoke("/usr/bin/curl",first.view_of(),root,true)?
+    let startup = (std.sys.Clock.now()-start)/1000
+    let state = std.json.decode<std.json.Value>(body)?
+    require(!(state.get("messages") ?? .Null).is_null(),"No messages in native state.")?
+    let batch = common.clone()
+    batch.push("-w")
+    batch.push("%{http_code} %{time_total}\n")
+    for _ in 0..101 {
+        batch.push("-o")
+        batch.push("/dev/null")
+        batch.push(url.clone())
+    }
+    let times: Vec<u64> = Vec.new()
+    for line in invoke("/usr/bin/curl",batch.view_of(),root,true)?.lines() {
+        require(line.starts_with("200 "),"State request failed.")?
+        times.push(transfer_us(line[4..line.len()])?)
+    }
+    require(times.len()==101,"Incomplete state benchmark.")?
+    times.sort_by(|a: u64,b: u64| -> std.Ordering { if a<b { .Less } else if a>b { .Greater } else { .Equal } })
+    std.sys.Stdio.write_out("First state including curl startup: $startup us, ${body.len()} bytes\n101 warm empty-state requests: median ${times[50]} us, p95 ${times[95]} us\n")?
+}

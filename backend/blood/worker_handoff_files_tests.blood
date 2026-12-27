@@ -1,0 +1,106 @@
+namespace tot
+
+priv fn wh_download(h: HandoffHost, path: str, status: u64, header: str) -> Vec<u8> needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed } {
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","8","--noproxy","*","-sS","-H","Origin: ${h.origin}","-D","${h.root}/headers","-o","${h.root}/body",
+        "-w","%{http_code}","${h.origin}$path"] { std.sys.arg(mut curl,arg) }
+    let response = std.sys.run_bytes(curl,1024)?
+    assert response.status is .Code { code: 0 } && response.stdout.to_str()? == "$status"
+    if header != "" {
+        let headers = std.text.lower(std.sys.Fs.read_text("${h.root}/headers")?)
+        let found = false
+        for line in headers.lines() {
+            if header == "attachment" && line.starts_with("content-disposition:") && line.contains(header) { found = true }
+            if header == "sandbox allow-scripts" && line.starts_with("content-security-policy:") && line.contains(header) { found = true }
+        }
+        assert found
+    }
+    std.sys.Fs.read("${h.root}/body")?
+}
+
+priv fn wh_shown(h: HandoffHost) -> Vec<std.json.Value> needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let messages = wh_call(h,"messages?view=native&limit=100","",200)?.get("messages")?
+    let found: Vec<std.json.Value> = []
+    for i in 0..messages.len() {
+        let m = messages.at(i)?
+        if attr(m,"role") == "assistant" && m.get("photos")?.len() > 0 { found.push(move m) }
+    }
+    found
+}
+
+fn wh_files(mut h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let png: Vec<u8> = [137,80,78,71,13,10,26,10]
+    for _ in 0..9 { for byte in std.bytes.of_str("picture") { png.push(byte) } }
+    let space = "${h.root}/host/tot-dev.execution/workspace"
+    let chart = "$space/chart.png"
+    let outside = "${h.root}/private.md"
+    std.sys.write_text("$space/report q1.pdf","%PDF-1.7 report")?
+    std.sys.Fs.write(chart,png)?
+    std.sys.write_text("${h.repo}/notes.md","# Notes")?
+    std.sys.write_text(outside,"private")?
+    std.sys.Fs.symlink(outside,"$space/link.md")?
+    std.sys.write_text("$space/fake.png","not a picture")?
+    std.sys.write_text("$space/empty.txt","")?
+    let args = "{\"paths\":[\"$space/report q1.pdf\",\"$chart\",\"${h.repo}/notes.md\"],\"caption\":\"Here you go\"}"
+    let done = wh_tool(mut h,"Send me the report.","tot_attach_file",args,true)?
+    assert flag(done,"posted") && done.len() == 2 && done.get("files")? == wh_json(r#"["report q1.pdf","chart.png","notes.md"]"#)?
+    wh_idle(h)?
+    let shown = wh_shown(h)?
+    assert shown.len() == 1 && attr(shown[0],"text") == "Here you go"
+    let photos = shown[0].get("photos")?
+    assert photos.len() == 3
+    let index = 0u64
+    for (name,kind,mime) in [("report q1.pdf","file","application/pdf"),("chart.png","image","image/png"),("notes.md","file","text/markdown")] {
+        let photo = photos.at(index)?
+        assert attr(photo,"name") == name && attr(photo,"type") == kind && attr(photo,"mimeType") == mime
+        index += 1
+    }
+    std.sys.Fs.remove("$space/report q1.pdf")?
+    assert wh_download(h,attr(photos.at(0)?,"url"),200,"attachment")? == std.bytes.of_str("%PDF-1.7 report")
+    assert wh_download(h,attr(photos.at(1)?,"url"),200,"")? == png
+    for (path,reason) in [(outside.clone(),"registered project"),("$space/link.md","registered project"),("$space/fake.png","does not match"),
+        ("$space/empty.txt","empty"),("$space/absent.md","must be readable"),("$space/tool.exe","file type"),("chart.png","registered project"),("","between 1 and 4")] {
+        let paths = if path == "" { "[]" } else { "[\"$path\"]" }
+        let error = wh_tool(mut h,"Send me that.","tot_attach_file","{\"paths\":$paths}",false)?
+        assert (error.as_str() ?? "").contains(reason)
+    }
+    wh_idle(h)?
+    assert wh_shown(h)?.len() == 1 && first(h.tx,"SELECT 1 FROM tot_photos WHERE message_id IS NULL",[],"")? == ""
+    let message = "tot-chat-message:old:message%3A1"
+    let old = "${h.root}/host/tot-dev.execution/attachments"
+    std.sys.Fs.make_dir_all(old)?
+    let image_id = "thread-1-11111111-1111-4111-8111-111111111111"
+    let pdf = "thread-1-22222222-2222-4222-8222-222222222222-pdf"
+    let visual = "thread-1-33333333-3333-4333-8333-333333333333-html"
+    std.sys.Fs.write("$old/$image_id.png",png)?
+    std.sys.write_text("$old/$pdf.pdf","%PDF old")?
+    std.sys.write_text("$old/$visual.html","<html><head></head><body>chart</body></html>")?
+    run_sql(h.host,"INSERT INTO messages(id,project_id,role,text,created_at) VALUES(?,'__workspace__','assistant',?,'2020-01-01T00:00:00.000Z')",
+        [message.clone(),"See ![chart](<$chart>) and [doc]($outside)."])?
+    let attachments = r#"{"threadId":"t","environmentId":"e","images":[],"attachments":[
+        {"id":"IMAGE","name":"a.png","mimeType":"image/png","sizeBytes":71,"type":"image"},
+        {"id":"PDF","name":"a.pdf","mimeType":"application/pdf","sizeBytes":8,"type":"file"},
+        {"id":"../host","name":"x","mimeType":"image/png","sizeBytes":8,"type":"image"}]}"#.replace("IMAGE",image_id).replace("PDF",pdf)
+    let insert = "INSERT INTO settings(key,value) VALUES(?,?)"
+    run_sql(h.host,insert,["message-thread-images:$message",attachments])?
+    run_sql(h.host,insert,["artifact:v1","{\"attachmentId\":\"$visual\",\"environmentId\":\"e\"}"])?
+    run_sql(h.host,insert,["artifact:v2",r#"{"html":"<p>inline</p>"}"#])?
+    let media = "/api/media?messageId=${percent_encode(message)}"
+    for src in [chart.clone(),"file://$chart"] { assert wh_download(h,"$media&src=${percent_encode(src)}",200,"")? == png }
+    for src in ["$space/fake.png",outside.clone(),"/etc/passwd",""] { let _ = wh_download(h,"$media&src=${percent_encode(src)}",400,"")? }
+    let found = false
+    for row in wh_shown(h)? {
+        if attr(row,"id") != message { continue }
+        let files = row.get("photos")?
+        assert wh_download(h,attr(files.at(0)?,"url"),200,"")? == png
+        assert wh_download(h,attr(files.at(1)?,"url"),200,"")? == std.bytes.of_str("%PDF old")
+        found = true
+    }
+    assert found
+    let _ = wh_download(h,"$media&attachmentId=..%2Fhost",404,"")?
+    let _ = wh_download(h,"$media&attachmentId=absent",400,"")?
+    let page = std.text.from_utf8(wh_download(h,"/api/artifact?id=v1",200,"sandbox allow-scripts")?)?
+    assert page.contains("tot:height") && page.split("</head>").len() == 2
+    assert std.text.from_utf8(wh_download(h,"/api/artifact?id=v2",200,"")?)?.contains("<p>inline</p>")
+    let _ = wh_download(h,"/api/artifact?id=v3",404,"")?
+}

@@ -1,0 +1,260 @@
+namespace tot
+
+struct ConversationSocket {
+    id: http.ConnId, binding: str, endpoint: str, fd: i32, input: std.bytes.Bytes, output: std.bytes.Bytes,
+    sent: u64, after: i64, through: i64, subscription: str, awaiting: bool, revision: str, checked: u64, received: u64,
+    limits_id: str, limits_revision: str, limits_wait: bool,
+    fragments: std.bytes.Bytes, continuing: bool
+}
+
+fn conversation_key(req: http.Request) -> str {
+    if !req.head.is_upgrade() || req.body_bytes().len!=0 || req.head.chunked ||
+       std.text.lower(req.header("Upgrade") ?? "")!="websocket" || req.header("Sec-WebSocket-Version")!=.Some("13") { return "" }
+    let key = req.header("Sec-WebSocket-Key") ?? ""
+    let .Ok(raw) = try std.enc.base64_decode_vec(std.bytes.of_str(key),.Standard) else { return "" }
+    if raw.len()!=16 || std.enc.base64_str(raw.view_of(),.Standard)!=key { return "" }
+    let span = req.head.headers
+    let lines = std.bytes.to_str(req.rx.view_range(span.off.to_u64(),span.off.to_u64()+span.len.to_u64())) ?? ""
+    let seen = std.Set.new<str>()
+    for line in lines.split("\r\n") {
+        let name = std.text.lower(line.split(":")[0])
+        if (name.starts_with("sec-websocket-") || name=="upgrade") && !seen.insert(name.clone()) { return "" }
+    }
+    key
+}
+
+fn new_conversation(id: http.ConnId, endpoint: str, binding: str, now: u64) -> ConversationSocket {
+    ConversationSocket { id, endpoint: endpoint.clone(), binding: binding.clone(), fd: -1,
+        input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), fragments: std.bytes.Bytes.new(), continuing: false,
+        limits_id: "", limits_revision: "", limits_wait: false,
+        sent: 0, after: -1, through: -1, subscription: "", awaiting: false, revision: "", checked: 0, received: now }
+}
+
+priv fn conversation_text(mut client: ConversationSocket, data: str) {
+    http.ws_encode_frame_into(mut client.output,true,1,std.bytes.of_str(data),.None)
+}
+
+priv fn conversation_rpc(host: Tx, tx: Tx, mut client: ConversationSocket, instance: str, now: i64, enabled: bool, data: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let frame = std.json.decode<std.json.Value>(data)?
+    let kind = attr(frame,"_tag")
+    if kind=="Ping" { conversation_text(mut client,r#"{"_tag":"Pong"}"#); return true }
+    if kind=="Pong" { return true }
+    if kind=="Ack" || kind=="Interrupt" {
+        if client.limits_id==std.json.encode(attr(frame,"requestId")) {
+            client.limits_wait=false
+            if kind=="Interrupt" { client.limits_id="" }
+        }
+        if client.subscription==std.json.encode(attr(frame,"requestId")) {
+            client.awaiting = false
+            if kind=="Interrupt" { client.subscription="" }
+        }
+        return true
+    }
+    let request = attr(frame,"id")
+    if kind!="Request" || request=="" || request.len()>128 { return false }
+    let id = std.json.encode(request)
+    let cmd = member(frame,"payload")
+    let tag = attr(frame,"tag")
+    let thread = scalar(host,"SELECT ?->>'threadId'",client.binding,"")?
+    if tag=="assets.createUrl" {
+        let path = transaction(host.db,true,|mut h: Tx| -> str {
+            transaction(tx.db,false,|mut t: Tx| -> str {
+                if !browser_stream_active(h,t,client.binding,client.endpoint,instance,now)? { return "" }
+                conversation_asset(h,t,client.binding,member(cmd,"resource"),now)?
+            })?
+        })?
+        if path!="" {
+            conversation_text(mut client,"{\"_tag\":\"Exit\",\"requestId\":$id,\"exit\":{\"_tag\":\"Success\",\"value\":{\"relativeUrl\":\"$path\"}}}")
+            return true
+        }
+    } else if tag=="subscribeServerConfig" && client.limits_id=="" && member(cmd,"usageLimitSources").as_bool()==.Some(true) {
+        client.limits_id=id.clone()
+        client.limits_revision=""
+        return true
+    } else if thread!="" && attr(cmd,"threadId")==thread {
+        if tag=="orchestration.getTurnItem" {
+            let item = transaction(host.db,false,|mut h: Tx| -> str {
+                transaction(tx.db,false,|mut t: Tx| -> str {
+                    if !browser_stream_active(h,t,client.binding,client.endpoint,instance,now)? { return "" }
+                    first(t,"SELECT value FROM json_each(?) WHERE value->>'id'=?",[conversation_visuals(t,thread)?,attr(cmd,"itemId")],"")?
+                })?
+            })?
+            if item!="" {
+                conversation_text(mut client,"{\"_tag\":\"Exit\",\"requestId\":$id,\"exit\":{\"_tag\":\"Success\",\"value\":{\"item\":$item}}}")
+                return true
+            }
+        }
+        if tag=="orchestration.subscribeThread" && client.subscription=="" {
+            client.subscription=id.clone()
+            client.revision=""
+            client.after=member(cmd,"afterSequence").as_i64() ?? -1i64
+            client.through=-1
+            return true
+        }
+        if tag=="orchestration.dispatchCommand" {
+            let result = try { transaction(host.db,true,|mut h: Tx| -> str {
+                transaction(tx.db,true,|mut t: Tx| -> str {
+                    let sid = stored_json(h,"chat-current-session")?.as_str() ?? ""
+                    if sid!="" && marked(h,"chat-pending-selection:$sid")? { apply_chat_model(h,t)? }
+                    if !browser_stream_active(h,t,client.binding,client.endpoint,instance,now)? { return "" }
+                    conversation_write(h,t,client.binding,std.json.encode(cmd),enabled)?
+                })?
+            })? } catch { Refused { .. } => { conversation_text(mut client,socket_rejected(id)); return true }, other => fail other }
+            if result!="" {
+                conversation_text(mut client,"{\"_tag\":\"Exit\",\"requestId\":$id,\"exit\":{\"_tag\":\"Success\",\"value\":{\"sequence\":$result}}}")
+                return true
+            }
+        }
+    }
+    conversation_text(mut client,socket_rejected(id))
+    true
+}
+
+fn conversation_frames(host: Tx, tx: Tx, mut c: ConversationSocket, instance: str, now: i64, enabled: bool) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let offset = 0u64
+    for _ in 0u64..16 {
+        if offset>=c.input.len() || c.output.len()>8388608 { break }
+        let decoded = http.ws_decode_frame(c.input.view_range(offset,c.input.len()),1048576)
+        if decoded is .Incomplete { break }
+        let .Frame { frame, consumed } = decoded else { return false }
+        offset += consumed
+        if !frame.masked || (frame.opcode>=8 && (!frame.fin || frame.payload.len()>125)) { return false }
+        if frame.opcode==9 { http.ws_encode_frame_into(mut c.output,true,10,frame.payload.view_of(),.None); continue }
+        if frame.opcode==10 { continue }
+        if frame.opcode!=(if c.continuing { 0u8 } else { 1u8 }) { return false }
+        c.fragments.push_bytes(frame.payload.view_of())
+        if c.fragments.len()>1048576 { return false }
+        c.continuing = !frame.fin
+        if c.continuing { continue }
+        let text = c.fragments.to_str() ?? ""
+        c.fragments.clear()
+        if !conversation_rpc(host,tx,mut c,instance,now,enabled,text)? { return false }
+    }
+    if offset!=0 {
+        let tail = std.bytes.Bytes.new()
+        tail.push_bytes(c.input.view_range(offset,c.input.len()))
+        c.input = tail
+    }
+    true
+}
+
+fn conversation_refresh(host: Tx, tx: Tx, mut c: ConversationSocket) needs { SQLite } fails { DbError } {
+    if c.limits_id!="" && !c.limits_wait {
+        let limits = conversation_limits(host,scalar(host,"SELECT ?->>'environmentId'",c.binding,"")?)?
+        if limits=="" {
+            // A refresh clears the old reading before the provider replies.
+            if first(host,"SELECT 1 FROM tot_limit_lock",[],"")?=="" {
+                conversation_text(mut c,socket_rejected(c.limits_id))
+                c.limits_id=""
+            }
+        } else if c.limits_revision!=digest(limits) {
+            conversation_text(mut c,"{\"_tag\":\"Chunk\",\"requestId\":${c.limits_id},\"values\":$limits}")
+            c.limits_revision=digest(limits)
+            c.limits_wait=true
+        }
+    }
+    if c.subscription=="" || c.awaiting { return }
+    let thread = scalar(host,"SELECT ?->>'threadId'",c.binding,"")?
+    let tail = std.text.parse_i64(scalar(tx,"SELECT coalesce(max(sequence),0) FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?",thread,"")?) ?? 0i64
+    let revision = digest(conversation_children(tx,thread)?)
+    if c.revision=="" && c.after>=0 {
+        // Swift holds all replay until synchronized. Bound its pending batch
+        // too, even when an old cursor still exists in the log.
+        let fits = first(tx,r#"SELECT 1 FROM (SELECT length(cast(payload_json AS blob)) bytes
+            FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=? AND sequence>?
+            ORDER BY sequence LIMIT 513) GROUP BY 1 HAVING count(*)<=512 AND sum(bytes)<=4194304"#,
+            [thread.clone(),"${c.after}"],"")?
+        if c.after<tail && fits=="" { c.after=-1 }
+        c.through=tail
+    }
+    if c.after>=0 && (c.revision=="" || c.revision==revision) {
+        if c.after==tail && c.through<0 { return }
+        if conversation_replay(tx,thread,mut c,tail)? {
+            c.revision=revision
+            return
+        }
+    }
+    let snapshot = conversation_snapshot(tx,thread)?
+    if snapshot=="" {
+        conversation_text(mut c,socket_rejected(c.subscription))
+        c.subscription=""
+        return
+    }
+    conversation_text(mut c,"{\"_tag\":\"Chunk\",\"requestId\":${c.subscription},\"values\":[$snapshot,{\"kind\":\"synchronized\"}]}")
+    c.awaiting=true
+    c.after=tail
+    c.through=-1
+    c.revision=revision
+}
+
+// The reactor transfers each detached fd exactly once. Borrow it for a
+// nonblocking step and close it on every exit, including host shutdown.
+fn conversation_step(host: Tx, tx: Tx, mut c: ConversationSocket, instance: str, now: u64, enabled: bool) -> bool
+    needs { SQLite, std.sys.Net, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    if c.fd<0 { return now<c.received+10000 }
+    if now>=c.received+90000 { return false }
+    let fd = std.os.from_raw(c.fd)
+    defer { let _ = std.os.into_raw(move fd) }
+    let wall = std.sys.Clock.wall().ns/1000000
+    let read = try { std.sys.Net.recv_upto(fd,mut c.input,65536)? } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => 65537u64,
+        std.sys.IoError { .. } => return false
+    }
+    if read==0 || c.input.len()>1114112 { return false }
+    if read<=65536 { c.received=now }
+    let check = now>=c.checked || c.input.len()!=0
+    if check {
+        if !browser_stream_active(host,tx,c.binding,c.endpoint,instance,wall)? { return false }
+        if !conversation_frames(host,tx,mut c,instance,wall,enabled)? { return false }
+        if (c.subscription!="" && !c.awaiting) || (c.limits_id!="" && !c.limits_wait) {
+            let active = transaction(host.db,false,|mut h: Tx| -> bool {
+                transaction(tx.db,false,|mut t: Tx| -> bool {
+                    if !browser_stream_active(h,t,c.binding,c.endpoint,instance,wall)? { return false }
+                    conversation_refresh(h,t,mut c)?
+                    true
+                })?
+            })?
+            if !active { return false }
+        }
+        c.checked=now+250
+    }
+    if c.output.len()>16777216 { return false }
+    if c.sent<c.output.len() {
+        let written = try { std.sys.Net.send_vectored2(fd,c.output.view_range(c.sent,c.output.len()),"")? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+            std.sys.IoError { .. } => return false
+        }
+        c.sent+=written
+        if c.sent==c.output.len() { c.output.clear(); c.sent=0 }
+    }
+    true
+}
+
+fn conversation_poll(host: Tx, tx: Tx, mut sockets: Vec<ConversationSocket>, instance: str, now: u64, enabled: bool, closing: bool)
+    needs { SQLite, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let open: Vec<ConversationSocket> = []
+    while (try sockets.pop()) is .Ok(socket) {
+        let c = socket
+        if !closing && (conversation_step(host,tx,mut c,instance,now,enabled) ?? false) { open.push(c) }
+        else if c.fd>=0 { std.sys.Net.close_quiet(std.os.from_raw(c.fd)) }
+    }
+    sockets=open
+}
+
+fn conversation_upgrade(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64,
+    room: bool, date: [u8], mut out: std.bytes.Bytes) -> str needs { SQLite } {
+    let key = conversation_key(req)
+    let binding = if key!="" && room {
+        transaction(db,true,|mut h: Tx| -> str {
+            transaction(execution,false,|mut t: Tx| -> str {
+                consume_browser_ticket(h,t,req,endpoint,instance,now)?
+            })?
+        }) ?? ""
+    } else { "" }
+    if binding!="" && http.write_websocket_upgrade(mut out,key,"",date) { return binding }
+    let status = if !room { 503u16 } else if key=="" { 400u16 } else { 401u16 }
+    http.write_response(mut out,http.Response.status(status),date,true,.Full)
+    ""
+}

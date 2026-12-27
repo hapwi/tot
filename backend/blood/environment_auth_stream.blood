@@ -1,0 +1,55 @@
+namespace tot
+
+fn authorize_worker_stream(host: Tx, slot: str, remote: str, code: str, req: http.Request,
+    endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, EnvironmentPeer, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let invalid = "Supply the supported 12-character T3 pairing code privately in settings."
+    if code.len()!=12 { return denied(400,invalid) }
+    for b in std.bytes.of_str(code) {
+        if !(b>=50 && b<=57 || b>=65 && b<=90 && b!=73 && b!=79) { return denied(400,invalid) }
+    }
+    let conn = setting(host,"connection:$slot","null")?
+    let env = scalar(host,"SELECT coalesce(?->>'environmentId','')",conn,"")?
+    if !environment_distinct(host,slot,remote,env)? { return denied(400,"Connect normal T3 project workers first.") }
+    let .Some(desc) = environment_descriptor(remote) else { return denied(400,"The worker environment could not be verified.") }
+    if attr(desc,"environmentId")!=env { return denied(400,"The worker environment changed.") }
+    let body = form_encode([("grant_type","urn:ietf:params:oauth:grant-type:token-exchange"),
+        ("subject_token",code.clone()),("subject_token_type","urn:t3:params:oauth:token-type:environment-bootstrap"),
+        ("requested_token_type","urn:ietf:params:oauth:token-type:access_token"),("scope","orchestration:read"),
+        ("client_label","Tot worker events"),("client_device_type","bot")])
+    let .Some(grant) = EnvironmentPeer.request(remote,"/oauth/token","application/x-www-form-urlencoded",body,"") else {
+        return denied(400,"T3 did not approve this worker event connection. Use a current read-only pairing link from normal T3.")
+    }
+    let token = environment_bearer(grant)
+    let expires = environment_expiry(grant,std.sys.Clock.wall().ns/1000000)
+    if token=="" || expires==0 || attr(grant,"token_type")!="Bearer" || attr(grant,"scope")!="orchestration:read" {
+        return denied(400,"The worker stream grant is not the exact read-only bearer grant.")
+    }
+    let unverified = "The separately paired worker read grant could not be verified."
+    let .Some(session) = EnvironmentPeer.request(remote,"/api/auth/session","","",token) else { return denied(400,unverified) }
+    if !stream_read_session(host,std.json.encode(session))? { return denied(400,unverified) }
+    transaction(host.db,true,|mut h: Tx| -> http.Response {
+        let issued = std.sys.Clock.wall().ns/1000000
+        if guard(h,req,endpoint,instance,issued)? is .Some(rejected) { return rejected }
+        if issued<now || issued>=expires || setting(h,"connection:$slot","null")?!=conn || !environment_distinct(h,slot,remote,env)? {
+            return denied(409,"The worker connection changed. Reconnect to authorize live updates.")
+        }
+        let stamp = iso_ms(issued)
+        let identity: Vec<str> = [env.clone(),stamp.clone()]
+        let grant_id = digest(std.json.encode(identity))
+        let auth = first(h,r#"SELECT json_object('environmentId',?,'endpoint',?,'accessToken',?,'expiresAt',cast(? AS integer),'grantId',?)"#,
+            [env.clone(),remote.clone(),token.clone(),"$expires",grant_id],"")?
+        let state = scalar(h,"SELECT json_object('phase','authorized','observedAt',?)",stamp,"")?
+        save_setting(h,"worker-stream-auth:$slot",auth)?
+        save_setting(h,"worker-stream-state:$slot",state)?
+        parity_json(first(h,r#"SELECT json_object('authenticated',json('true'),'environmentId',?,'expiresAt',cast(? AS integer),
+            'state',json(?),'subscriptions',0)"#,[env.clone(),"$expires",state],"")?)?
+    })?
+}
+
+fn stream_read_session(host: Tx, session: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,r#"WITH grant_list AS (SELECT CASE WHEN json_type(?1,'$.permissions') IS NULL OR
+        json_type(?1,'$.permissions')='null' THEN ?1->'scopes' ELSE ?1->'permissions' END p)
+        SELECT 1 FROM grant_list WHERE json_type(?1,'$.authenticated')='true' AND json_array_length(p)=1
+        AND p->>0='orchestration:read'"#,session,"")?=="1"
+}

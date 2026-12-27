@@ -1,0 +1,79 @@
+namespace tot
+
+// Called only by the trusted tab owner after inspecting a committed Rune page.
+// No submitted credentials, selectors or agent-supplied URLs enter this path.
+fn desktop_signin_request(host: Tx, tx: Tx, client: str, thread: str, run: str, tab: str, url: str, now: i64) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    if !url.starts_with("https://") || url.len()>8192 || url.contains("@") || url.contains("\\") ||
+       url.contains("\n") || url.contains("\r") || url.contains(" ") || url.len()<=8 || url.byte(8)==47 || url.byte(8)==63 || url.byte(8)==35 ||
+       !desktop_run_live(tx,thread,run)? { return "" }
+    run_sql(host,"DELETE FROM desktop_signins WHERE expires<=?",["$now"])?
+    first(host,r#"INSERT INTO desktop_signins(id,channel,thread,run,tab,revision,url,expires,status)
+        SELECT ?1,c.channel,t.thread,?2,t.tab,t.revision,?3,?4,'pending'
+        FROM desktop_tabs t JOIN desktop_clients c ON c.id=t.client
+        WHERE c.id=?5 AND t.thread=?6 AND t.tab=?7 AND c.channel IS NOT NULL AND c.engine!=''
+          AND t.control='tot' AND t.local IS NOT NULL AND t.revision IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM desktop_signins WHERE thread=?6 AND status IN ('pending','opening'))
+          AND (SELECT count(*) FROM desktop_signins WHERE status IN ('pending','opening'))<8 RETURNING id"#,
+        [std.Uuid.v4()?.text(),run.clone(),url.clone(),"${now+180000}",client.clone(),thread.clone(),tab.clone()],"")?
+}
+
+priv fn desktop_run_live(tx: Tx, thread: str, run: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND run_id=? AND status='running'",
+        [thread.clone(),run.clone()],"")?=="1"
+}
+
+priv fn desktop_answer(host: Tx, tx: Tx, input: std.json.Value, now: i64) -> str
+    needs { SQLite } fails { DbError } {
+    let id = attr(input,"id")
+    let action = attr(input,"action")
+    if id=="" || (action!="decline" && action!="open") || input.get_view("secret").is_some() || input.get_view("username").is_some() { return "" }
+    let row = first(host,r#"SELECT json_object('run',s.run,'thread',s.thread,'channel',s.channel,'command',
+        json_object('type','manage-tabs','operation','sign-in','requestId',s.id,'localTabId',t.local,
+        'binding',json_object('threadId',t.thread,'tabId',t.tab),'revision',s.revision,'expectedUrl',s.url))
+        FROM desktop_signins s JOIN desktop_tabs t ON s.tab=t.tab AND s.thread=t.thread AND s.revision=t.revision
+        JOIN desktop_clients c ON c.id=t.client AND c.channel=s.channel
+        WHERE s.id=? AND s.status='pending' AND s.expires>? AND t.control='tot' AND (?3='' OR s.thread=?3)"#,
+        [id.clone(),"$now",attr(input,"threadId")],"")?
+    if row=="" || !desktop_run_live(tx,scalar(host,"SELECT ?->>'thread'",row,"")?,scalar(host,"SELECT ?->>'run'",row,"")?)? { return "" }
+    // A provider can be interrupted while the card is visible.
+    let call = scalar(host,"SELECT id FROM desktop_wait WHERE card=?",id,"")?
+    if call!="" {
+        let work = first(host,"SELECT work FROM tot_browser_calls WHERE id=? AND result IS NULL AND expires>?",[call,"$now"],"")?
+        let run = scalar(host,"SELECT ?->>'run'",row,"")?
+        if work=="" || (held(host,work) ?? true) || marked(host,"stopped-run:$run")? { return "" }
+    }
+    if action=="decline" {
+        run_sql(host,"UPDATE desktop_signins SET status='declined' WHERE id=?",[id])?
+        return "declined"
+    }
+    run_sql(host,"UPDATE desktop_signins SET status='opening' WHERE id=?",[id.clone()])?
+    run_sql(host,"INSERT INTO desktop_outbox SELECT ?1->>'channel',?1->'command'",[row])?
+    id
+}
+
+fn desktop_signin_stream(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, id: http.ConnId,
+    date: [u8], mut out: std.bytes.Bytes, mut pipes: Vec<DesktopPipe>) -> http.StreamAction needs { SQLite, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    let result = transaction(db,true,|mut host: Tx| -> str {
+        if guard(host,req,endpoint,instance,now)?.is_some() { return "forbidden" }
+        if req.body_bytes().len()>8192 { return "" }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return "" }
+        desktop_answer(host,Tx { db: execution },doc.root().to_value(),now)?
+    }) ?? ""
+    if result=="" || result=="declined" || result=="forbidden" {
+        let response = if result=="declined" { http.Response.json(200,DesktopAnswer { status: result }) }
+            else if result=="forbidden" { http.Response.status(403) }
+            else { denied(422,"This private sign-in answer could not be accepted.") }
+        http.write_response(mut out,response.with_header("Cache-Control","no-store").with_header("X-Tot-Instance",instance),date,true,.Full)
+        return .Respond
+    }
+    let saved = std.bytes.Bytes.new()
+    saved.push_bytes(date)
+    pipes.push(DesktopPipe { id,channel: "",socket: false,fd: -1,heartbeat: now+10000,answer: result,rx: move saved,out: std.bytes.Bytes.new() })
+    out.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+    .StartSse { config: http.SseConfig { max_queue_bytes: 8192 } }
+}
+
+@derive(std.Json)
+priv struct DesktopAnswer { status: str }

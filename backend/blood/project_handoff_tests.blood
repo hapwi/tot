@@ -1,0 +1,592 @@
+namespace tot
+
+test "a partial project report continues the original request in one project thread" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-return", |dir: str| -> () { wh_case(dir,"project_return")? })?
+    }
+}
+
+test "the unfinished-request check can focus the same partial project report" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-recheck", |dir: str| -> () { wh_case(dir,"project_recheck")? })?
+    }
+}
+
+fn project_return_case(mut h: HandoffHost, recheck: bool)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = h.repo
+    std.sys.write_text("$repo/.gitignore",".env.local\nnode_modules\n")?
+    std.sys.write_text("$repo/.env.example","API=dev\n")?
+    std.sys.write_text("$repo/.env.local","API=private\n")?
+    std.sys.write_text("$repo/package.json","{}")?
+    std.sys.write_text("$repo/package-lock.json","{}")?
+    let _ = fixture_git(repo,["add",".gitignore",".env.example","package.json","package-lock.json"])?
+    let _ = fixture_git(repo,["commit","-qm","setup"])?
+    std.sys.write_text("$repo/unrelated","user edit")?
+    if !recheck {
+        let _ = fixture_git(repo,["clone","-q","--bare",repo.clone(),"$repo.git"])?
+        let _ = fixture_git(repo,["remote","add","origin","$repo.git"])?
+        let _ = fixture_git(repo,["fetch","-q","origin"])?
+        let _ = fixture_git(repo,["branch","--set-upstream-to=origin/main"])?
+    }
+    let bin = "${h.root}/home/.local/bin"
+    std.sys.Fs.make_dir_all(bin)?
+    std.sys.write_text("$bin/npm","#!/bin/sh\nmkdir node_modules && echo \"$@\" >> node_modules/install-args\n")?
+    wh_process("/bin/chmod",["+x","$bin/npm"])?
+    let request = "Update the app and repair failures without downgrading."
+    let other = "${h.root}/unrelated"
+    std.sys.Fs.make_dir_all(other)?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Other project\",\"workspaceRoot\":\"$other\"}",0)?
+    let foreign = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",other,"")?
+    assert foreign!="" && foreign!=h.project
+    let resume = "{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Repair the import and recheck.\"}}"
+    let trigger = if recheck { "Internal unfinished-request check" } else { "Project lead reports for request" }
+    let action = if recheck { "focus" } else { "read" }
+    let script: Vec<str> = [
+        "{\"match\":\"$trigger\",\"reply\":\"Continuing the repairs.\",\"call\":{\"tool\":\"tot_requests\",\"arguments\":{\"action\":\"$action\"},\"then\":[{\"tool\":\"tot_projects\",\"arguments\":{}},${resume.replace(h.project,foreign)},$resume,$resume]}}",
+        r#"{"match":"Project lead reports for request","reply":"I received the partial result."}"#,
+        r#"{"match":"Continue only the unfinished","reply":"Started the repair.","call":{"tool":"tot_thread_start","arguments":{"title":"Fix the import","task":"HOLD repair the import, keep versions and recheck","clientRequestId":"repair"}}}"#,
+        r#"{"match":"Project coordination context supplied by Tot","reply":"Updated. The build failed on a removed import."}"#,
+        "{\"match\":\"$request\",\"reply\":\"Sent to the lead.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Update the app and fix failures.\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let id = "project-repair-0001"
+    let _ = wh_call(h,"message","{\"id\":\"$id\",\"text\":\"$request\",\"clientBrowser\":\"none\"}",0)?
+    let _ = wh_event(h,"holding",0)?
+    let events = wh_events(h,"tool")?
+    assert events.len()==7
+    assert flag(events[1],"ok") && attr(events[1],"text").contains(request)
+    let visible = wh_json(attr(events[2],"text"))?.get("projects")?
+    assert visible.len()==1 && attr(visible.at(0)?,"projectId")==h.project
+    assert !flag(events[3],"ok") && flag(events[4],"ok") && flag(events[5],"ok")
+    assert attr(wh_json(attr(events[4],"text"))?,"runId")==attr(wh_json(attr(events[5],"text"))?,"runId")
+    let starts = wh_events(h,"thread/start")?
+    assert starts.len()==3 && attr(starts[1],"sandbox")=="read-only" && attr(starts[2],"sandbox")=="danger-full-access"
+    assert std.json.encode(starts[1].get("tools")?).contains("tot_thread_start")
+    assert !std.json.encode(starts[2].get("tools")?).contains("tot_thread_start")
+    assert attr(stored_json(h.host,"chat-retained-request:$id")?,"status")=="pending"
+    assert first(h.tx,r#"SELECT 1 FROM tot_project_handoffs h JOIN tot_project_chat b USING(source_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE h.origin=? AND h.input_id=h.origin AND m.payload_json->>'text'=?
+        GROUP BY h.origin HAVING count(*)=2 AND count(DISTINCT b.thread_id)=1 AND count(h.report)=1"#,[id.clone(),request.clone()],"")?=="1"
+    let thread = first(h.tx,r#"SELECT d.thread_id FROM tot_delegations d JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE t.payload_json->>'$.lineage.parentThreadId'=d.parent_thread
+          AND t.payload_json->>'$.lineage.relationshipToParent'='project-thread' AND d.binding->>'dispatch'='tot_thread_start'"#,[],"")?
+    assert thread!="" && first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
+    let live = project_overview(h.host,h.tx)?
+    assert scalar(h.tx,r#"SELECT 1 WHERE json_array_length(?1)=2 AND ?1->>'$[0].activeThreads'=1
+        AND json_type(?1,'$[0].workspaceRoot') IS NULL AND json_type(?1,'$[0].queuedThreads') IS NULL"#,live,"")?=="1"
+    assert !live.contains(h.repo) && !live.contains(thread)
+    let task = scalar(h.tx,"SELECT binding->>'messageId' FROM tot_delegations WHERE thread_id=?",thread,"")?
+    let run = scalar(h.tx,"SELECT run_id FROM tot_delegations WHERE thread_id=?",thread,"")?
+    let checkout = wh_checkout(h,thread)?
+    assert checkout!="" && checkout!=h.repo
+    assert writable_checkout(h.repo,thread,checkout,"tot/$thread")
+    assert std.sys.Fs.read_text("$checkout/.env.local")?=="API=dev\n"
+    assert std.sys.Fs.read_text("$repo/.env.local")?=="API=private\n"
+    assert !std.sys.Fs.exists("$checkout/unrelated")? && !std.sys.Fs.exists("$repo/node_modules")?
+    assert std.sys.Fs.read_text("$checkout/node_modules/install-args")?.contains("ci --ignore-scripts")
+    assert scalar(h.tx,"SELECT setup FROM tot_worktree_bases WHERE thread_id=?",thread,"")?.contains("Installed the locked npm")
+    std.sys.write_text("$checkout/check.txt","build passed\n")?
+    let read = r#"{"tool":"tot_project_files","arguments":{"action":"read","path":"check.txt"}}"#
+    let accept = "{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"accept\",\"taskId\":\"$task\",\"runId\":\"$run\",\"evidenceIds\":[\"latest-read\"],\"findings\":[\"Check passed.\"]}}"
+    let done: Vec<str> = [
+        "{\"match\":\"A worker finished.\",\"reply\":\"Fixed the import and verified the build.\",\"call\":{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"inspect\",\"taskId\":\"$task\"},\"then\":[$read,$accept]}}",
+        r#"{"match":"Project lead reports for request","reply":"The repairs passed.","call":{"tool":"tot_requests","arguments":{"action":"addressed","reason":"Verified the repaired import with the build."}}}"#
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(done,"\n"))?
+    std.sys.write_text("${h.root}/release","")?
+    wh_reported(h,thread)?
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(DISTINCT report) FROM tot_project_handoffs",[],"")?=="2"
+    assert first(h.tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='provider-control'",[],"")?=="2"
+    assert first(h.tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='request-control'",[],"")?==(if recheck { "1" } else { "0" })
+    assert attr(stored_json(h.host,"chat-retained-request:$id")?,"status")=="addressed"
+    assert first(h.tx,"SELECT count(*) FROM tot_chat_delivery WHERE message_id NOT IN (SELECT message_id FROM tot_background_deliveries)",[],"")?=="1"
+    assert project_overview(h.host,h.tx)?==main_projects(h.host,h.tx)?
+    let catalog = wh_call(h,"act-as?inFlight=1","",200)?
+    let project = catalog.get("projectBots")?.at(0)?
+    assert project.get("workers")?.len()==0 && project.get("settledWorkers")?.len()==1
+    let recent = project.get("settledWorkers")?.at(0)?
+    assert attr(recent,"threadId")==thread && attr(recent,"status")=="completed" && !flag(recent,"settled")
+    if !recheck { try { verify_worktree_closeout(h,thread,checkout)? } catch { std.os.Errno { .. } => assert false, other => fail other } }
+}
+
+test "main chat hands project work to its persistent lead and receives one reviewed report" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-handoff", |dir: str| -> () { wh_case(dir,"project_handoff")? })?
+    }
+}
+
+fn project_handoff_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let args = "{\"projectId\":\"${h.project}\",\"brief\":\"Check the return path. NO EXTRA AUTHORITY\"}"
+    let call = "{\"tool\":\"tot_project_handoff\",\"arguments\":$args}"
+    let script: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"I checked the project report.","call":{"tool":"tot_requests","arguments":{"action":"blocked","reason":"The lead needs external proof."}}}"#,
+        r#"{"match":"A direct follow-up","waitForSteers":true,"reply":"I am the same project lead."}"#,
+        r#"{"match":"A worker finished.","reply":"Lead checked the result and found missing proof."}"#,
+        r#"{"match":"Project coordination context supplied by Tot","reply":"I started a check.","call":{"tool":"tot_thread_start","arguments":{"title":"Check return path","task":"Inspect handoff behavior","clientRequestId":"check"},"then":[{"tool":"tot_project_handoff","arguments":{"projectId":"other","brief":"Do something else"}}]}}"#,
+        r#"{"match":"Inspect handoff behavior","reply":"RAW-WORKER-OUTPUT"}"#,
+        "{\"match\":\"Check my project.\",\"reply\":\"I handed this to Demo.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":$args,\"then\":[$call,${call.replace("NO EXTRA AUTHORITY","changed")}]}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message",r#"{"id":"main-project-0001","text":"Check my project.","clientBrowser":"none"}"#,0)?
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT report FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="" { wh_pause(deadline) }
+    wh_idle(h)?
+    let receipt = wh_json(first(h.tx,r#"SELECT json_object('bot',b.bot_id,'thread',b.thread_id,'source',b.source_id,
+        'run',b.run_id,'report',h.report) FROM tot_project_handoffs h JOIN tot_project_chat b USING(source_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE h.origin='main-project-0001' AND m.payload_json->>'text'='Check my project.'
+          AND instr(m.payload_json->>'$.context.totProjectContext','NO EXTRA AUTHORITY')>0"#,[],"null")?)?
+    let thread = attr(receipt,"thread")
+    assert thread.starts_with("tot-project-bot:")
+    assert owner_id(h.host,attr(receipt,"source"))?=="main-project-0001"
+    assert first(h.tx,"SELECT count(*) FROM tot_project_chat",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
+    assert first(h.tx,r#"SELECT 1 FROM tot_delegations d JOIN tot_worker_results w ON w.worker_run=d.run_id
+        JOIN tot_review_wakes a ON a.source_run=d.run_id AND a.parent_run=d.parent_run
+        WHERE d.parent_thread=? AND d.parent_run=? AND w.message_id=?"#,
+        [thread.clone(),attr(receipt,"run"),attr(receipt,"report")],"")?=="1"
+    let text = scalar(h.tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id=?",attr(receipt,"report"),"")?
+    assert text.contains("Lead checked the result") && text.contains("unverified")
+    assert !text.contains("RAW-WORKER-OUTPUT") && !text.contains("I started a check")
+    let history = std.json.encode(wh_call(h,"messages?view=native&limit=50","",200)?.get("messages")?)
+    assert first(h.host,r#"SELECT count(*) FROM json_each(?1) m,json_each(m.value,'$.projectHandoffs') bot
+        WHERE bot.value->>'id'=?2 AND bot.value->>'threadId'=?3 AND bot.value->>'name'='Demo'
+          AND bot.value->>'request'='Check my project.' AND bot.value->>'reply'='Lead checked the result and found missing proof.'
+          AND (m.value->>'id'='main-project-0001' OR m.value->>'work_id'=?4)"#,
+        [history.clone(),attr(receipt,"bot"),thread.clone(),attr(receipt,"report")],"")?=="2"
+    assert !history.contains("RAW-WORKER-OUTPUT") && !history.contains("NO EXTRA AUTHORITY")
+    let latest = wh_call(h,"state?native=1&messages=1","",200)?.get("messages")?.at(0)?
+    assert attr(latest.get("projectHandoffs")?.at(0)?,"threadId")==thread
+    let project = agent_message_page(h.tx,thread,true,"","")?
+    assert !project.contains("RAW-WORKER-OUTPUT") && !project.contains("tot_project_review")
+    assert first(h.tx,r#"SELECT json_array_length(?1,'$.items')=?1->>'$.thread.itemCount'
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.items') WHERE key!=value->>'position')
+        AND (SELECT count(*) FROM json_each(?1,'$.items') WHERE value->>'type'='user_message')=1"#,[project.clone()],"")?=="1"
+    assert first(h.tx,r#"SELECT count(*) FROM json_each(?1,'$.items') m
+        WHERE (m.value->>'clientRequestId'=?2 AND m.value->>'$.senderIdentity.kind'='main')
+           OR (m.value->>'projectRequestId'=?2 AND m.value->>'projectRequest'='Check my project.'
+             AND m.value->>'text'='Lead checked the result and found missing proof.')"#,[project,attr(receipt,"source")],"")?=="2"
+    assert first(h.host,"SELECT count(*) FROM messages WHERE id GLOB 'act-as-reply:*'",[],"")?=="0"
+    assert first(h.tx,"SELECT count(*) FROM tot_background_deliveries",[],"")?=="1"
+    let tools = wh_events(h,"tool")?
+    let accepted = 0u64
+    let rejected = 0u64
+    for response in tools {
+        if response.get("ok")? == .Bool(false) { rejected+=1 }
+        else if attr(response,"text").contains(thread) && !attr(response,"text").contains("taskId") { accepted+=1 }
+    }
+    assert accepted==2 && rejected==2
+    let main = wh_events(h,"thread/start")?[0].get("tools")?
+    assert std.json.encode(main).contains("tot_project_handoff") && !std.json.encode(main).contains("thread_launch")
+    let bot = attr(receipt,"bot")
+    // The installed provider thread still advertises the old tool list.
+    // Refresh just the provider session and carry the project history over.
+    let starts = wh_events(h,"thread/start")?.len()
+    let turns = wh_events(h,"turn")?.len()
+    run_sql(h.tx,"UPDATE tot_codex_toolsets SET catalog='before-project-threads'",[])?
+    let follow = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"direct-project-0002\",\"text\":\"A direct follow-up\"}",0)?
+    assert attr(follow,"threadId")==thread
+    let ready = wh_event(h,"ready",0)?
+    let refreshed = std.json.encode(wh_event(h,"thread/start",starts)?.get("tools")?)
+    assert refreshed.contains("tot_thread_start") && !refreshed.contains("delegate_task")
+    let carried = attr(wh_event(h,"turn",turns)?,"text")
+    assert carried.contains("Check my project.") && carried.contains("A direct follow-up")
+    assert !carried.contains("RAW-WORKER-OUTPUT") && !carried.contains("A worker finished.")
+    let blue = "{\"id\":\"$bot\",\"messageId\":\"direct-project-0003\",\"text\":\"Blue please.\",\"orderedDelivery\":true,\"afterMessageId\":\"direct-project-0002\"}"
+    let green = "{\"id\":\"$bot\",\"messageId\":\"direct-project-0004\",\"text\":\"Green instead.\",\"orderedDelivery\":true,\"afterMessageId\":\"direct-project-0003\"}"
+    reversed_inputs(h,"project-chat/message",blue,green,"200")?
+    let one = wh_event(h,"steer",0)?
+    let two = wh_event(h,"steer",1)?
+    assert attr(one,"turn")==attr(ready,"turn") && attr(two,"turn")==attr(ready,"turn")
+    assert attr(one,"text").starts_with("Blue please.") && attr(two,"text").starts_with("Green instead.")
+    h.bot=bot
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM tot_background_deliveries",[],"")?=="1"
+}
+
+test "project follow-ups steer the same active worker in order and report once" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-lead-steer", |dir: str| -> () { wh_case(dir,"project_steers")? })?
+    }
+}
+
+test "project follow-ups queue in order and review only the last result" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-lead-queue", |dir: str| -> () { wh_case(dir,"project_queues")? })?
+    }
+}
+
+fn project_followup_case(mut h: HandoffHost, live: bool)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let w = wh_launch(mut h,"HOLD first task",false)?
+    let hold = wh_event(h,"holding",0)?
+    let review = ""
+    if live {
+        let task = scalar(h.tx,"SELECT task_id FROM tot_review_tasks WHERE worker_run=?",w.run,"")?
+        assert task!=""
+        std.sys.write_text("${h.repo}/color.txt","green\n")?
+        let read = r#"{"tool":"tot_project_files","arguments":{"action":"read","path":"color.txt"}}"#
+        let accept = "{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"accept\",\"taskId\":\"$task\",\"runId\":\"${w.run}\",\"evidenceIds\":[\"latest-read\"],\"findings\":[\"The file shows green.\"]}}"
+        review = ",\"call\":{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"inspect\",\"taskId\":\"$task\"},\"then\":[$read,$accept]}"
+    }
+    let action = if live { "addressed" } else { "blocked" }
+    let reason = if live { "Verified the corrected color." } else { "Waiting for external verification." }
+    let disposition = "{\"tool\":\"tot_requests\",\"arguments\":{\"action\":\"$action\",\"workId\":\"fixture-request-0001\",\"revision\":1,\"reason\":\"$reason\"}}"
+    let blue = disposition.replace("fixture-request-0001","fixture-correction-blue")
+    let green = disposition.replace("fixture-request-0001","fixture-correction-green")
+    let script: Vec<str> = [
+        "{\"match\":\"Project lead reports for request\",\"reply\":\"I checked the latest result.\",\"call\":{\"tool\":\"tot_requests\",\"arguments\":{\"action\":\"read\"},\"then\":[$disposition,$blue,$green]}}",
+        "{\"match\":\"A worker finished.\",\"reply\":\"Latest work checked by the lead.\"$review}"
+    ]
+    let messages: Vec<str> = []
+    for change in ["blue","green"] {
+        // A regular follow-up may not jump ahead of an unsteerable command.
+        let prefix = if !live && change=="blue" { "/" } else { "" }
+        let words = "Make the button $change."
+        let brief = "Update the existing assignment to $change."
+        let correction = "{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\",\"clientRequestId\":\"update\",\"message\":\"${prefix}apply $change\",\"evidence\":\"$words\"}}"
+        script.push("{\"match\":\"$brief\",\"reply\":\"Update sent.\",\"call\":$correction}")
+        script.push("{\"match\":\"$words\",\"reply\":\"Sent to Demo.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"$brief\"}}}")
+        let after = if change=="blue" { "fixture-request-0001" } else { "fixture-correction-blue" }
+        messages.push("{\"id\":\"fixture-correction-$change\",\"text\":\"$words\",\"clientBrowser\":\"none\",\"orderedDelivery\":true,\"afterMessageId\":\"$after\"}")
+    }
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    // Tot and the lead have finished speaking. The original worker is still running.
+    for i in 0..messages.len() {
+        wh_idle(h)?
+        let _ = wh_call(h,"message",messages[i],0)?
+        let _ = wh_event(h,"tool",3+2*i)?
+        let done = wh_deadline()
+        while first(h.tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id GLOB 'tot-project-bot:*' AND status!='completed'",[],"")?=="1" { wh_pause(done) }
+    }
+    let _ = wh_call(h,"message",messages[0],0)?
+    for event in wh_events(h,"tool")? { assert flag(event,"ok") }
+    assert first(h.tx,"SELECT count(*) FROM tot_project_followups",[],"")?=="2"
+    assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs WHERE report IS NULL",[],"")?=="3"
+    assert first(h.tx,"SELECT count(DISTINCT thread_id) FROM tot_project_chat",[],"")?=="1"
+    if live {
+        let a = wh_event(h,"steer",0)?
+        let b = wh_event(h,"steer",1)?
+        assert attr(a,"turn")==attr(hold,"turn") && attr(b,"turn")==attr(hold,"turn")
+        assert attr(a,"text")=="apply blue" && attr(b,"text")=="apply green"
+        let deadline = wh_deadline()
+        while first(h.tx,"SELECT count(*) FROM tot_worker_steers s JOIN orchestration_v2_effect_outbox e USING(command_id) WHERE e.status='succeeded'",[],"")?!="2" { wh_pause(deadline) }
+    } else {
+        assert first(h.tx,"SELECT group_concat(message,',' ORDER BY rowid) FROM tot_worker_followups WHERE status='pending'",[],"")?=="/apply blue,apply green"
+    }
+    std.sys.write_text("${h.root}/release","")?
+    let runs = wh_settled(h,w.thread,if live { 1u64 } else { 3u64 })?
+    wh_reported(h,w.thread)?
+    wh_idle(h)?
+    assert wh_events(h,"steer")?.len()==(if live { 2u64 } else { 0u64 })
+    // Initial assignment and both live or queued follow-ups share the same lead.
+    let bot = bot_id(h.host,connected_environment(h.host)?,h.project)?
+    for view in ["messages","worker-progress","worker-progress&detail=messages"] {
+        let page = wh_call(h,"agent?threadId=${w.thread}&view=$view&window=recent","",200)?
+        assert first(h.tx,r#"SELECT count(*) FROM json_each(?1,'$.items')
+            WHERE value->>'type'='user_message' AND value->>'$.senderIdentity.kind'='projectBot'
+              AND value->>'$.senderIdentity.id'=?2 AND value->>'$.senderIdentity.name'='Demo'"#,
+            [std.json.encode(page),bot.clone()],"")?=="3"
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="1"
+    assert first(h.tx,"SELECT source_run FROM tot_review_wakes",[],"")?==attr(runs.at(runs.len()-1)?,"id")
+    assert first(h.tx,"SELECT count(*) FROM tot_background_deliveries",[],"")?=="1"
+    let final = first(h.tx,r#"SELECT m.payload_json->>'text' FROM tot_project_handoffs h
+        JOIN orchestration_v2_projection_messages m ON m.message_id=h.report GROUP BY h.report HAVING count(*)=3"#,[],"")?
+    assert final.contains("Latest work checked by the lead.") && !final.contains("Update sent.")
+    assert final.split("Latest work checked by the lead.").len()==2
+    if live { assert final.contains(r#""review":"accept""#) }
+    if !live {
+        assert scalar(h.tx,r#"SELECT group_concat(m.payload_json->>'text',',' ORDER BY r.ordinal) FROM tot_worker_followups f
+            JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            JOIN orchestration_v2_projection_messages m ON m.message_id=f.command_id
+            WHERE f.status='started' AND f.thread_id=?"#,w.thread,"")?=="/apply blue,apply green"
+    }
+
+    // A new request after delivery owes its own report, even when the
+    // project lead returns to this same worker and native provider thread.
+    let retry = ""
+    if !live {
+        // A tool update replaces the lead's provider session between requests.
+        run_sql(h.tx,r#"UPDATE tot_codex_toolsets SET catalog='old-review-tools'
+            WHERE provider_thread_id IN (SELECT provider_thread_id FROM orchestration_v2_projection_runs
+              WHERE thread_id GLOB 'tot-project-bot:*')"#,[])?
+        let task = scalar(h.tx,"SELECT task_id FROM tot_review_tasks WHERE worker_run=?",w.run,"")?
+        let next = "run:thread:${provider_component(w.thread)}:ordinal:${runs.len()+1}"
+        let path = wh_checkout(h,w.thread)?
+        assert path!="" && path!=h.repo
+        std.sys.write_text("$path/contrast.txt","contrast passed")?
+        let status = "{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"read\",\"threadId\":\"${w.thread}\"}}"
+        let accept = "{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"accept\",\"taskId\":\"$task\",\"runId\":\"$next\",\"evidenceIds\":[\"latest-read\"],\"findings\":[\"Verified contrast.\"]}}"
+        let read = r#"{"tool":"tot_project_files","arguments":{"action":"read","path":"contrast.txt"}}"#
+        retry = ",\"call\":{\"tool\":\"tot_project_review\",\"arguments\":{\"action\":\"inspect\",\"taskId\":\"$task\"},\"then\":[$status,$accept,$read,$accept]}"
+    }
+    let latest = attr(runs.at(runs.len()-1)?,"id")
+    let later: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"I checked the follow-up.","call":{"tool":"tot_requests","arguments":{"action":"blocked","reason":"Awaiting proof for the extra check."}}}"#,
+        "{\"match\":\"Use the same worker.\",\"reply\":\"Forwarded.\",\"call\":{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"${w.thread}\",\"runId\":\"$latest\",\"clientRequestId\":\"update\",\"message\":\"Check contrast\",\"evidence\":\"Check contrast too.\"}}}",
+        "{\"match\":\"A worker finished.\",\"reply\":\"The lead verified the extra check.\"$retry}",
+        "{\"match\":\"Check contrast too.\",\"reply\":\"Sent to Demo.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Use the same worker.\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(later,"\n"))?
+    let before = wh_events(h,"tool")?.len()
+    let _ = wh_call(h,"message",r#"{"id":"fixture-correction-contrast","text":"Check contrast too."}"#,0)?
+    assert flag(wh_event(h,"tool",before+1)?,"ok")
+    let _ = wh_settled(h,w.thread,runs.len()+1)?
+    wh_reported(h,w.thread)?
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="2"
+    assert first(h.tx,"SELECT count(DISTINCT report) FROM tot_project_handoffs",[],"")?=="2"
+    let update = first(h.tx,r#"SELECT m.payload_json->>'text' FROM tot_project_handoffs h
+        JOIN orchestration_v2_projection_messages m ON m.message_id=h.report WHERE h.origin='fixture-correction-contrast'"#,[],"")?
+    assert update.contains("The lead verified the extra check.") && !update.contains("Latest work checked by the lead.")
+    if live { assert update.contains("unverified") && !update.contains(r#""review":"accept""#) }
+    else {
+        let tools = wh_events(h,"tool")?
+        assert flag(tools[before+2],"ok") && flag(tools[before+3],"ok")
+        assert attr(wh_json(attr(tools[before+3],"text"))?,"isolation")=="worktree"
+        assert !flag(tools[before+4],"ok") && attr(tools[before+4],"text").contains("latest-read")
+        assert flag(tools[before+5],"ok") && flag(tools[before+6],"ok")
+        assert update.contains(r#""review":"accept""#)
+    }
+}
+
+test "chat queues follow-ups exactly once while saving a worker report" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-saving-report", |dir: str| -> () { wh_case(dir,"saving_report")? })?
+    }
+}
+
+fn saving_report_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    // Hold only the report's snapshot so the test never races the Git process.
+    run_sql(h.tx,r#"CREATE TRIGGER hold_report AFTER INSERT ON orchestration_v2_effect_outbox
+        WHEN new.effect_type='checkpoint.capture' AND new.thread_id GLOB 'tot-chat:*' AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=new.thread_id
+            AND r.run_id=new.payload_json->>'runId' AND r.payload_json->>'userMessageId' GLOB 'worker:*')
+        BEGIN UPDATE orchestration_v2_effect_outbox SET available_at='2099-01-01T00:00:00.000Z'
+          WHERE effect_id=new.effect_id; END"#,[])?
+    let worker = wh_launch(mut h,"Check the project.",false)?
+    wh_reported(h,worker.thread)?
+    let deadline = wh_deadline()
+    let effect = ""
+    while effect == "" {
+        effect = first(h.tx,"SELECT effect_id FROM orchestration_v2_effect_outbox WHERE available_at='2099-01-01T00:00:00.000Z'",[],"")?
+        if effect == "" { wh_pause(deadline) }
+    }
+    let a = r#"{"id":"after-report-0001","text":"Check the summary."}"#
+    let b = r#"{"id":"after-report-0002","text":"Check the details."}"#
+    run_sql(h.tx,"UPDATE orchestration_v2_effect_outbox SET status='failed' WHERE effect_id=?",[effect.clone()])?
+    let _ = wh_call(h,"message",a,409)?
+    run_sql(h.tx,"UPDATE orchestration_v2_effect_outbox SET status='pending' WHERE effect_id=?",[effect.clone()])?
+    for message in [a.clone(),a,b] { let _ = wh_call(h,"message",message,202)? }
+    assert scalar(h.tx,r#"SELECT count(*) FROM tot_codex_queue q JOIN tot_chat_predecessors p USING(thread_id,run_id)
+        JOIN tot_local_captures c ON c.thread_id=q.thread_id AND c.run_id=p.observed_run_id
+        WHERE c.effect_id=? AND q.message_id GLOB 'after-report-*'"#,effect,"")? == "2"
+    run_sql(h.tx,"UPDATE orchestration_v2_effect_outbox SET available_at=created_at WHERE effect_id=?",[effect.clone()])?
+    wh_idle(h)?
+    let delivered: Vec<str> = []
+    for event in wh_events(h,"turn")? {
+        let text = attr(event,"text")
+        if text == "Check the summary." || text == "Check the details." { delivered.push(text) }
+    }
+    assert text_array(delivered)? == wh_json(r#"["Check the summary.","Check the details."]"#)?
+}
+
+test "project follow-ups before the handoff travel with the original request" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-early-steers", |dir: str| -> () { wh_case(dir,"early_steers")? })?
+    }
+}
+
+fn early_steers_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let script: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"Done."}"#,
+        r#"{"match":"Project coordination context supplied by Tot","reply":"Checked."}"#,
+        "{\"match\":\"Check the button.\",\"waitForSteers\":true,\"reply\":\"Handed off.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Verify the latest request.\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message",r#"{"id":"early-message-0001","text":"Check the button.","orderedDelivery":true}"#,0)?
+    let _ = wh_event(h,"ready",0)?
+    let blue = r#"{"id":"early-message-0002","text":"Make it blue.","afterMessageId":"early-message-0001","orderedDelivery":true}"#
+    let green = r#"{"id":"early-message-0003","text":"Actually, green.","afterMessageId":"early-message-0002","orderedDelivery":true}"#
+    reversed_inputs(h,"message",blue,green,"202")?
+    let receipt = wh_event(h,"tool",0)?
+    assert flag(receipt,"ok")
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT report FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="" { wh_pause(deadline) }
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM tot_chat_steers",[],"")?=="2"
+    assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="1"
+    assert first(h.tx,r#"SELECT m.payload_json->>'text' FROM tot_project_chat b
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)"#,[],"")?=="Check the button.\n\nMake it blue.\n\nActually, green."
+    let page = wh_call(h,"messages?view=native&limit=50","",200)?
+    assert scalar(h.host,r#"SELECT group_concat(m.value->>'id') FROM json_each(?1,'$.messages') m,
+        json_each(m.value,'$.projectHandoffs') b WHERE m.value->>'role'='user'"#,std.json.encode(page),"")?=="early-message-0003"
+    assert scalar(h.host,r#"SELECT group_concat(b.value->>'reply') FROM json_each(?1,'$.messages') m,
+        json_each(m.value,'$.projectHandoffs') b WHERE m.value->>'role'='assistant'"#,std.json.encode(page),"")?=="Checked."
+}
+
+// Simulate two overlapping desktop HTTP requests that arrive in reverse.
+// Wait for the host's informational response, never a timing assumption.
+priv fn reversed_inputs(h: HandoffHost, route: str, first: str, second: str, status: str)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cmd = std.sys.command("curl")
+    let headers = "${h.root}/ordered-headers"
+    for arg in ["--max-time","12","--noproxy","*","-sS","-H","Origin: ${h.origin}","-H","X-Tot-Request: 1",
+        "--dump-header",headers.clone(),"-o","/dev/null","-w","%{http_code}","--json",second.clone(),"${h.origin}/api/$route"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    let later = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move later)
+    let deadline = wh_deadline()
+    while !std.sys.Fs.exists(headers)? || !std.sys.Fs.read_text(headers)?.contains("103 Early Hints") {
+        assert later.wait_within(1000000)?.is_none()
+        wh_pause(deadline)
+    }
+    let _ = wh_call(h,route,first,0)?
+    let _ = wh_call(h,route,first,0)?
+    assert later.wait_within(3000000000)?.is_some()
+    let result = std.bytes.Bytes.new()
+    let _ = later.read_stdout_within(mut result,1000000000)?
+    assert result.to_str()?==status
+}
+
+// The initial replies cannot finish until each correction has traversed all
+// three live provider turns. A queued fallback anywhere would deadlock here.
+test "project follow-ups steer Tot the lead and the worker before any of them finishes" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-chain-steers", |dir: str| -> () { wh_case(dir,"chain_steers")? })?
+    }
+}
+
+fn chain_steers_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let send: Vec<str> = []
+    let steer: Vec<str> = []
+    for color in ["blue","green"] {
+        send.push("{\"onSteer\":\"Make it $color.\",\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Use $color now.\"}}")
+        steer.push("{\"onSteer\":\"Make it $color.\",\"tool\":\"tot_worker_control\",\"toWorker\":true,\"arguments\":{\"action\":\"follow-up\",\"clientRequestId\":\"change\",\"message\":\"Apply $color\",\"evidence\":\"Make it $color.\"}}")
+    }
+    let script: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"Reported the latest result.","call":{"tool":"tot_requests","arguments":{"action":"blocked","reason":"The lead needs external proof."}}}"#,
+        r#"{"match":"A worker finished.","reply":"Reviewed the corrected work."}"#,
+        "{\"match\":\"Project coordination context supplied by Tot\",\"reply\":\"Updated the worker.\",\"call\":{\"tool\":\"tot_thread_start\",\"arguments\":{\"title\":\"Button\",\"task\":\"HOLD update button\",\"clientRequestId\":\"button\"},\"then\":[${std.text.join(steer,",")}]}}",
+        "{\"match\":\"Change the button.\",\"reply\":\"Sent both corrections.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Update the button.\"},\"then\":[${std.text.join(send,",")}]}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message",r#"{"id":"chain-button-0001","text":"Change the button.","orderedDelivery":true}"#,0)?
+    let holding = wh_event(h,"holding",0)?
+    let turns = wh_events(h,"turn")?
+    assert turns.len()==3 && attr(holding,"turn")==attr(turns[2],"turn")
+    let blue = r#"{"id":"chain-button-0002","text":"Make it blue.","orderedDelivery":true,"afterMessageId":"chain-button-0001"}"#
+    let green = r#"{"id":"chain-button-0003","text":"Make it green.","orderedDelivery":true,"afterMessageId":"chain-button-0002"}"#
+    let changes = [blue,green]
+    for i in 0..2 {
+        let color = if i==0 { "blue" } else { "green" }
+        let _ = wh_call(h,"message",changes[i],0)?
+        let _ = wh_call(h,"message",changes[i],0)?
+        for j in 0..3 {
+            let event = wh_event(h,"steer",i*3+j)?
+            assert attr(event,"turn")==attr(turns[j],"turn") && attr(event,"thread")==attr(turns[j],"thread")
+            assert attr(event,"text").contains(color)
+            if j==1 { assert !attr(event,"text").contains("Change the button.") }
+        }
+        assert wh_events(h,"turn")?.len()==3
+    }
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT count(*) FROM tot_worker_steers s JOIN orchestration_v2_effect_outbox e USING(command_id) WHERE e.status='succeeded'",[],"")?!="2" { wh_pause(deadline) }
+    for table in ["tot_chat_steers","tot_project_steers","tot_worker_steers"] {
+        assert first(h.tx,"SELECT count(*) FROM $table",[],"")?=="2"
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_codex_queue",[],"")?=="0"
+    assert first(h.tx,"SELECT count(*) FROM tot_worker_followups",[],"")?=="0"
+    assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs WHERE report IS NULL",[],"")?=="3"
+    assert first(h.tx,"SELECT count(*) FROM tot_delegations",[],"")?=="1"
+    std.sys.write_text("${h.root}/release","")?
+    wh_reported(h,first(h.tx,"SELECT thread_id FROM tot_delegations",[],"")?)?
+    wh_idle(h)?
+    assert first(h.tx,"SELECT count(*) FROM tot_review_wakes",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM tot_background_deliveries",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="3"
+    assert wh_events(h,"steer")?.len()==6
+}
+
+test "project follow-ups never report an unconfirmed worker steer as delivered" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-unconfirmed", |dir: str| -> () { wh_case(dir,"unconfirmed_steer")? })?
+    }
+}
+
+fn unconfirmed_steer_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let w = wh_launch(mut h,"HOLD first task",false)?
+    let _ = wh_event(h,"holding",0)?
+    wh_idle(h)?
+    let script: Vec<str> = [
+        r#"{"match":"Project lead reports for request","reply":"Unconfirmed."}"#,
+        r#"{"match":"A worker finished.","reply":"Assumed all changes were delivered."}"#,
+        "{\"match\":\"Project coordination context supplied by Tot\",\"reply\":\"Forwarded.\",\"call\":{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\",\"message\":\"unconfirmed change\",\"evidence\":\"Adjust the color\",\"clientRequestId\":\"correct\"}}}",
+        "{\"match\":\"Adjust the color\",\"reply\":\"Updating.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Adjust the color\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(script,"\n"))?
+    let _ = wh_call(h,"message",r#"{"id":"fixture-unconfirmed","text":"Adjust the color"}"#,0)?
+    let _ = wh_event(h,"steer",0)?
+    let deadline = wh_deadline()
+    while first(h.tx,"SELECT 1 FROM tot_worker_steers JOIN orchestration_v2_effect_outbox USING(command_id) WHERE status='failed'",[],"")?=="" {
+        wh_pause(deadline)
+    }
+    std.sys.write_text("${h.root}/release","")?
+    wh_reported(h,w.thread)?
+    wh_idle(h)?
+    let report = first(h.tx,r#"SELECT m.payload_json->>'text' FROM tot_project_handoffs h
+        JOIN orchestration_v2_projection_messages m ON m.message_id=h.report WHERE h.origin='fixture-unconfirmed'"#,[],"")?
+    assert report.contains("unverified") && report.contains("could not be confirmed")
+    assert !report.contains("Assumed all changes") && wh_events(h,"steer")?.len()==1
+}
+
+// The remote is a disposable bare repository. A completed review alone
+// cannot remove a task and a merge cannot discard local edits or settings.
+priv fn verify_worktree_closeout(h: HandoffHost, thread: str, path: str)
+    needs { std.sys.Host, SQLite } fails { std.sys.IoError, std.Malformed, std.json.Bad, DbError, std.os.Errno } {
+    let env = connected_environment(h.host)?
+    let root = h.repo
+    let original = integration_head(root)
+    let _ = fixture_git(path,["add","check.txt"])?
+    let _ = fixture_git(path,["commit","-qm","repair"])?
+    let delivered = clean_head(path)
+    assert delivered!="" && original!=delivered
+    assert managed_project(h.host,h.tx,env,h.project,root)?
+    assert primary_idle(h.tx,h.project,root)?
+    maintain_worktrees(h.host,h.tx,env)?
+    assert integration_head(root)==original && std.sys.Fs.exists(path)?
+    let _ = fixture_git(path,["push","-q","origin","HEAD:refs/heads/main"])?
+    maintain_worktrees(h.host,h.tx,env)?
+    assert integration_head(root)==original && std.sys.Fs.read_text("$root/unrelated")?=="user edit"
+    std.sys.Fs.remove("$root/unrelated")?
+    std.sys.write_text("$path/.env.local","API=custom\n")?
+    maintain_worktrees(h.host,h.tx,env)?
+    assert integration_head(root)==delivered && std.sys.Fs.exists(path)?
+    assert std.sys.Fs.read_text("$path/.env.local")?=="API=custom\n"
+    std.sys.write_text("$path/.env.local","API=dev\n")?
+    let decision = "project-worktree-cleanup:fixture"
+    save_setting(h.host,decision,scalar(h.host,"SELECT json_object('status','kept','target',json_object('threadIds',json_array(?)))",thread,"")?)?
+    maintain_worktrees(h.host,h.tx,env)?
+    assert std.sys.Fs.exists(path)?
+    run_sql(h.host,"DELETE FROM settings WHERE key=?",[decision])?
+    maintain_worktrees(h.host,h.tx,env)?
+    assert !std.sys.Fs.exists(path)?
+    assert std.sys.Fs.read_text("$root/.env.local")?=="API=private\n"
+    assert worktree_ref(root,"refs/heads/tot/$thread")==""
+    assert scalar(h.tx,r#"SELECT 1 FROM tot_worktree_bases b JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE thread_id=? AND retired_at IS NOT NULL AND t.payload_json->>'settledAt' IS NOT NULL"#,thread,"")?=="1"
+    maintain_worktrees(h.host,h.tx,env)?
+    assert integration_head(root)==delivered
+}

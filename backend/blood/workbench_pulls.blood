@@ -1,0 +1,85 @@
+namespace tot
+
+// Never redirect a Source project to a GitHub mirror. Only use the registered
+// checkout's origin, and explicitly name the repository on every CLI call.
+priv fn pull_origin(root: str) -> (str,str) needs { std.sys.Process } {
+    let origin = (checkout_git(root,["config","--get","remote.origin.url"]) ?? "").trim()
+    for domain in ["source.tanstack.com","github.com"] {
+        for prefix in ["https://$domain/","git@$domain:","ssh://git@$domain/"] {
+            let .Ok(tail) = try std.text.strip_prefix(origin,prefix) else { continue }
+            let path = if domain=="source.tanstack.com" { std.text.strip_prefix(tail,"@") ?? tail.clone() } else { tail.clone() }
+            let repo = std.text.strip_suffix(path,".git") ?? path
+            if github_name(repo) && !repo.starts_with("-") && !repo.starts_with("./") && !repo.starts_with("../")
+                && !repo.ends_with("/.") && !repo.ends_with("/..") { return (domain.clone(),repo) }
+        }
+    }
+    ("","")
+}
+
+// Source lists expose closedAt and a distinct MERGED state. Requesting
+// GitHub's mergedAt field makes src reject the entire list.
+fn source_pull_rows(host: Tx, root: str, repository: str, state: str, limit: i64, search: str="")
+    -> str needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError } {
+    let args: Vec<str> = ["pr","list","--repo",repository.clone(),"--state",state.clone(),"--limit","$limit",
+        "--json","number,title,url,state,isDraft,author,labels,baseRefName,headRefName,headRefOid,createdAt,updatedAt,closedAt"]
+    if search!="" { args.push("--search"); args.push(search.clone()) }
+    let result = run_tool("src",args.view_of(),root,.None,[("NO_COLOR","1")],30000000000,8388608)
+    if result.code!=0 || !result.out.trim().starts_with("[") || scalar(host,"SELECT json_valid(?)",result.out,"")?!="1" { return "" }
+    // Only a link for this repository and number can become a clickable card.
+    first(host,r#"SELECT CASE WHEN count(*)=json_array_length(?1) THEN json_group_array(json(
+        CASE WHEN upper(value->>'state')='MERGED' THEN json_set(value,'$.mergedAt',value->>'closedAt') ELSE value END) ORDER BY key)
+        ELSE '' END FROM json_each(?1) WHERE type='object' AND json_type(value,'$.number')='integer' AND value->>'number'>0
+          AND upper(value->>'state') IN ('OPEN','MERGED','CLOSED') AND lower(value->>'url') IN (
+            'https://source.tanstack.com/@'||lower(?2)||'/pull/'||(value->>'number'),
+            'https://source.tanstack.com/'||lower(?2)||'/pull/'||(value->>'number'))"#,[result.out,repository.clone()],"")?
+}
+
+priv fn project_pull_page(host: Tx, project: LocalProject, origin: (str,str), state: str, raw: str, offset: i64) -> str
+    needs { SQLite } fails { DbError } {
+    first(host,r#"WITH page AS (SELECT value FROM json_each(?1) WHERE key>=CAST(?6 AS INTEGER) ORDER BY key LIMIT 20),
+        rows AS (SELECT json_object('host',?2,'repository',?3,'projectId',?4,'projectTitle',?5,
+            'number',value->>'number','title',value->>'title','url',value->>'url','state',lower(value->>'state'),
+            'isDraft',json(coalesce(value->'isDraft','false')),'baseBranch',value->>'baseRefName','headBranch',value->>'headRefName',
+            'createdAt',value->>'createdAt','updatedAt',value->>'updatedAt','mergedAt',value->>'mergedAt','closedAt',value->>'closedAt') item
+          FROM page), meta AS (SELECT json_array_length(?1)>CAST(?6 AS INTEGER)+20 more)
+        SELECT json_object('state',?7,'pullRequests',json((SELECT json_group_array(json(item) ORDER BY item->>'updatedAt' DESC) FROM rows)),
+          'errors',json_array(),'coverageIssues',json_array(),'providers',json_array(json_object('host',?2,'configured',json('true'),
+          'detail',NULL,'projectCount',1)),'complete',json(CASE WHEN more THEN 'false' ELSE 'true' END),
+          'nextCursors',json(CASE WHEN more THEN json_object(?4,cast((?6+20) AS TEXT)) ELSE '{}' END)) FROM meta"#,
+        [raw.clone(),origin.0.clone(),origin.1.clone(),project.entry.id.clone(),project.entry.title.clone(),"$offset",state.clone()],"")?
+}
+
+fn workbench_pulls(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let id = query_arg(req,"projectId","")
+    let state = query_arg(req,"state","open")
+    if id=="" || !(state=="open" || state=="merged" || state=="closed" || state=="all") {
+        return denied(400,"Choose a registered project and a pull request state.")
+    }
+    let env = channel_environment(host,tx)?
+    let known = local_projects(host,tx,id)?
+    if env=="" || known.len()!=1 || bench_workspace(host,tx,id,"")?=="" { return denied(403,"Choose a registered checkout.") }
+    let origin = pull_origin(known[0].root)
+    if origin.0=="" { return denied(400,"Choose a project with a Source or GitHub origin.") }
+    let cursors = query_arg(req,"cursors","{}")
+    let invalid = denied(400,"Invalid pull request continuation.")
+    if cursors.len()>8192 || scalar(host,"SELECT json_valid(?)",cursors,"")?!="1" { return invalid }
+    let cursor = first(host,r#"SELECT CASE WHEN json_type(?1)='object' AND NOT EXISTS(
+        SELECT 1 FROM json_each(?1) WHERE key!=?2 OR type!='text') THEN coalesce((SELECT value FROM json_each(?1) LIMIT 1),'0') ELSE '' END"#,
+        [cursors,id.clone()],"")?
+    let offset = std.num.parse_i64(cursor) ?? -1i64
+    if offset<0 || offset>9980 || offset%20!=0 { return invalid }
+    let rows = if origin.0=="source.tanstack.com" {
+        source_pull_rows(host,known[0].root,origin.1,state,offset+21)?
+    } else {
+        let result = run_tool("gh",["pr","list","--repo",origin.1.clone(),"--state",state.clone(),"--limit","${offset+21}",
+            "--json","number,title,url,state,isDraft,baseRefName,headRefName,createdAt,updatedAt,closedAt,mergedAt"],
+            known[0].root,.None,[("GH_PROMPT_DISABLED","1"),("GH_NO_UPDATE_NOTIFIER","1")],30000000000,8388608)
+        if result.code==0 && result.out.trim().starts_with("[") && scalar(host,"SELECT json_valid(?)",result.out,"")?=="1" { result.out } else { "" }
+    }
+    if rows=="" { return denied(502,"Could not read pull requests from the project's forge.") }
+    let current = local_projects(host,tx,id)?
+    if current.len()!=1 || current[0].root!=known[0].root || channel_environment(host,tx)?!=env ||
+        pull_origin(known[0].root)!=origin { return denied(409,"The project registration changed.") }
+    parity_json(project_pull_page(host,current[0],origin,state,rows,offset)?)?
+}

@@ -1,0 +1,61 @@
+namespace tot
+
+fn browser_shell(host: Tx, session: str, instance: str, release: str, sockets: bool) -> str
+    needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT json_object('preferences',json(?1),'instanceId',?2,'service',json(?3),
+        'connection',json_object('endpoint',?4->>'endpoint','environmentId',?4->>'environmentId','label',?4->>'label',
+            'version',?4->>'version','expiresAt',?4->>'expiresAt','scope',?4->>'scope'),
+        'selection',json(?5),'discovery',NULL,'harnessPending',json('true'),
+        'coordinator',json_object('backend','tot-t3','nativeClient',json(?9),'selection',json(?5),
+            'session',json_object('id',?6->>'id','epoch',?6->>'epoch','environmentId',?6->>'environmentId',
+                'threadId',?6->>'threadId','state',?6->>'state','activeRunId',?6->>'activeRunId'),
+            'error',json(?7),'promptSuggestion',json(CASE WHEN ?8->>'threadId'=?6->>'threadId' THEN ?8 END)))"#,
+        [model_preferences(host)?,instance.clone(),release.clone(),setting(host,"connection","null")?,
+         setting(host,"chat-selection","null")?,session.clone(),setting(host,"chat-connection-error","null")?,
+         setting(host,"chat-prompt-suggestion","null")?,"$sockets"],"")?
+}
+
+// Socket dispatch and the input link race. Never reassign an accepted message,
+// even if the old window has since expired or the device has reconnected.
+fn associate_browser_input(host: Tx, input: std.json.DocNode, session: str, device: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let id = field(input,"id")
+    if id.trim()=="" || units(id)>1000 {
+        return denied(400,"The accepted message identifier is missing. Refresh Tot to reconnect work-area actions; your message does not need to be sent again.")
+    }
+    let owner = std.json.decode<std.json.Value>(session)?
+    if field(input,"environmentId")!=attr(owner,"environmentId") || field(input,"threadId")!=attr(owner,"threadId") {
+        return denied(400,"The native Tot input belongs to another conversation.")
+    }
+    let browserless = field(input,"clientBrowser")=="none" && input.get("clientToken").is_none()
+    let token = field(input,"clientToken")
+    let client = if browserless { "" } else { window_session(host,token,device,now)? }
+    if !browserless && client=="" { return denied(400,"Reconnect the Tot work window.") }
+    let saved = stored_json(host,"work-client:$id")?
+    let previous = attr(saved,"clientId")
+    let accepted = r#"{"associated":true}"#
+    if previous!="" {
+        if browserless && previous!="browserless:$device" { return parity_json(r#"{"associated":false}"#)? }
+        if browserless || window_for(host,id,now)?!="" { return parity_json(accepted)? }
+    }
+    let exists = scalar(host,"SELECT 1 FROM work WHERE id=?",id,"")?=="1"
+    if exists {
+        let receipt = stored_json(host,"provider-input:$id")?
+        let since = if browserless { now-120000 } else {
+            std.text.parse_i64(scalar(host,"SELECT ?->>'registeredAt'",client,"")?) ?? now
+        }
+        let observed = parse_iso_ms(attr(receipt,"observedAt")) ?? -1i64
+        if previous!="" || member(receipt,"nativeClient").as_bool()!=.Some(true) ||
+            attr(receipt,"sessionId")!=attr(owner,"id") || observed<0 || observed<since {
+            if previous=="" {
+                save_setting(host,"input-client-refused:$id",scalar(host,"SELECT json_object('refusedAt',?)",iso_ms(now),"")?)?
+            }
+            return parity_json(scalar(host,"SELECT json_object('associated',json('false'),'workId',?)",id,"")?)?
+        }
+    }
+    let binding = if browserless { r#"{"clientBrowser":"none"}"# } else {
+        scalar(host,"SELECT json_object('clientToken',?)",token,"")?
+    }
+    if !bind_window(host,id,binding,device,now)? { return denied(400,"A stable Tot message ID is required.") }
+    parity_json(accepted)?
+}

@@ -1,0 +1,55 @@
+namespace tot
+
+// Only the receipt indexed by this exact run can supply review evidence.
+fn task_review_http(host: Tx, id: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = task_rows(host,id)?
+    let ids = first(host,"SELECT json_insert(json_group_array(value->>'id'),'$[#]',?) FROM json_each(?)",[id.clone(),rows.clone()],"")?
+    let workers = statement(host,r#"SELECT DISTINCT w.value->>'environmentId',w.value->>'threadId',w.value->>'runId'
+        FROM json_each(?) r JOIN settings s ON s.key='workers:'||(r.value->>'id') JOIN json_each(s.value) w
+        WHERE w.value->>'environmentId'!='' AND w.value->>'runId'!=''"#,[rows])?
+    defer { let _ = SQLite.finish(workers) }
+    let results: Vec<std.json.Value> = []
+    let work_ids = std.json.decode<Vec<str>>(ids)?
+    while next_row(workers)? {
+        let env = column(workers,0)?
+        let thread = column(workers,1)?
+        let run = column(workers,2)?
+        for work in work_ids {
+            let key = routine_digest([work.clone(),env.clone(),thread.clone(),run.clone()])
+            let receipt = stored_json(host,"worker-handoff-run:$key")?.as_str() ?? ""
+            if receipt=="" { continue }
+            let raw = setting(host,"worker-handoff:$receipt","null")?
+            let evidence = first(host,r#"WITH links AS (
+                SELECT c.value card,(SELECT value FROM json_each(?1,'$.reviewHeads') WHERE key=c.value->>'id') head
+                FROM settings s,json_each(s.value) c WHERE s.key='pull-request-cards'
+                AND (c.value->>'workId' IN (SELECT value FROM json_each(?2)) OR EXISTS(
+                    SELECT 1 FROM json_each(c.value,'$.associations') a WHERE a.value->>'workId' IN (SELECT value FROM json_each(?2))))
+                AND (c.value->>'linkedThreadId'=?3 OR EXISTS(
+                    SELECT 1 FROM json_each(c.value,'$.associations') a WHERE a.value->>'threadId'=?3))
+            ) SELECT json_object('id',?1->>'receiptId','environmentId',?4,'threadId',?3,'runId',?5,'savedAt',?1->>'savedAt',
+                'freshness',CASE WHEN EXISTS(SELECT 1 FROM links WHERE head!='' AND card->>'headCommit'!='' AND head!=card->>'headCommit')
+                    THEN 'stale' WHEN EXISTS(SELECT 1 FROM links) AND NOT EXISTS(SELECT 1 FROM links
+                    WHERE card->>'source' IS NOT 'github_live' OR coalesce(head,'')='' OR head IS NOT card->>'headCommit')
+                    THEN 'current' ELSE 'unbound' END,
+                'heads',json(coalesce(?1->'reviewHeads','{}')),'summary',?1->>'$.handoff.summary',
+                'changedFiles',json(?1->'$.handoff.changedFiles'),'unfinished',json(?1->'$.handoff.unfinished'),
+                'decisions',json(coalesce(?1->'$.handoff.decisions','[]')),'risks',json(coalesce(?1->'$.handoff.risks','[]')),
+                'checks',json((SELECT json_group_array(json_set(c.value,'$.verified',json(CASE WHEN ?6->>'phase'='verified'
+                    AND ?6->>'runStatus'='completed' AND EXISTS(SELECT 1 FROM json_each(?6,'$.checks') v
+                    WHERE v.value->>'itemId'!='' AND v.value->>'itemId'=c.value->>'evidenceItemId' AND v.value->>'result'=c.value->>'result')
+                    THEN 'true' ELSE 'false' END))) FROM json_each(?1,'$.handoff.checks') c)),
+                'proofs',json((SELECT json_group_array(json_object('messageId',m.value,'names',
+                    json((SELECT json_group_array(value->>'name') FROM json_each(p.value,'$.files')))))
+                    FROM json_each(?1,'$.handoff.proof') m JOIN settings p ON p.key='proof-attachment:'||m.value
+                    WHERE p.value->>'phase'='posted' AND p.value->>'taskId' IN (SELECT value FROM json_each(?2))
+                    AND p.value->>'$.result.threadId'=?3 AND p.value->>'$.result.environmentId'=?4 AND p.value->>'$.result.runId'=?5)))
+                WHERE ?1->>'workId'=?7 AND ?1->>'environmentId'=?4 AND ?1->>'threadId'=?3 AND ?1->>'runId'=?5 AND ?1->>'receiptId'=?8"#,
+                [raw,ids.clone(),thread.clone(),env.clone(),run.clone(),setting(host,"check-verification:$receipt","null")?,work.clone(),receipt],"")?
+            if evidence!="" {
+                results.push(std.json.decode<std.json.Value>(evidence)?)
+                break
+            }
+        }
+    }
+    http.Response.json(200,results)
+}

@@ -1205,9 +1205,6 @@ struct PhoneChannelView: View {
     let hostID: String
     let openChannels: () -> Void
     let openTeam: (TotStore.PhoneChannel) -> Void
-    let voice: LiveVoice
-    let openVoice: () -> Void
-    let callDock: AnyView
     @AppStorage private var text: String
     @State private var showKnowledge = false
     @State private var showContext = false
@@ -1245,15 +1242,11 @@ struct PhoneChannelView: View {
     }
 
     init(channel: TotStore.PhoneChannel, hostID: String, openChannels: @escaping () -> Void,
-         openTeam: @escaping (TotStore.PhoneChannel) -> Void,
-         voice: LiveVoice, openVoice: @escaping () -> Void, callDock: AnyView) {
+         openTeam: @escaping (TotStore.PhoneChannel) -> Void) {
         self.channel = channel
         self.hostID = hostID
         self.openChannels = openChannels
         self.openTeam = openTeam
-        self.voice = voice
-        self.openVoice = openVoice
-        self.callDock = callDock
         _text = AppStorage(wrappedValue: "", "tot.channel.draft." + hostID + "." + channel.id)
         _savedAttempt = AppStorage(wrappedValue: Data(), "tot.channel.submission." + hostID + "." + channel.id)
     }
@@ -1295,11 +1288,9 @@ struct PhoneChannelView: View {
 
     private var channelHeader: some View {
         let hasTeam = channel.projectId != nil
-        let hasVoice = canWrite && !voice.active
-        // Equal outer columns keep the title on the screen midpoint even with two trailing buttons.
+        // Equal outer columns keep the title on the screen midpoint.
         let buttonSize: CGFloat = 44
         let spacing: CGFloat = 8
-        let sideWidth = hasTeam && hasVoice ? 2 * buttonSize + spacing : buttonSize
         return HStack(spacing: spacing) {
             Button(action: openChannels) {
                 Label("Channels", systemImage: "sidebar.left").labelStyle(.iconOnly)
@@ -1308,7 +1299,7 @@ struct PhoneChannelView: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
             .accessibilityIdentifier("tot.channels")
-            .frame(width: sideWidth, alignment: .leading)
+            .frame(width: buttonSize, alignment: .leading)
 
             Group {
                 if reference != nil || canManageKnowledge {
@@ -1340,9 +1331,8 @@ struct PhoneChannelView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityIdentifier("tot.channel.team")
                 }
-                if hasVoice { LiveVoiceButton(start: openVoice) }
             }
-            .frame(width: sideWidth, alignment: .trailing)
+            .frame(width: buttonSize, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
@@ -1381,7 +1371,6 @@ struct PhoneChannelView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            callDock
             if reference == nil, let projectId = channel.projectId {
                 let requests = store.projectRequests(projectId, environment: store.personaEnvironment)
                 if !requests.isEmpty {

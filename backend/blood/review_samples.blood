@@ -1,0 +1,63 @@
+namespace tot
+
+fn review_safe(text: str) -> bool {
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { return false }
+    !regex.is_match(secrets,text)
+}
+
+priv fn review_tail(text: str) -> str {
+    let chars = std.utf16.utf8_to_utf16(text)
+    if chars.len()<=360 { return text.clone() }
+    let start = chars.len()-360
+    if chars[start]>=0xdc00 && chars[start]<=0xdfff { start += 1 }
+    std.utf16.utf16_to_utf8_lossy(chars.view_of()[start..chars.len()])
+}
+
+// A selection hint only. The command and its actual exit status are the
+// evidence, even if a shell redirected the output to a log.
+const REVIEW_CHECK_COMMAND: str = r#"(?i)^(?:\S+ -[cl]+ ['"]?)?(?:[\w./+-]+ (?:run )?(?:build|test|tests|check|lint|typecheck|type-check|verify|validate)|pytest|vitest|jest)\b"#
+
+// Keep evidence transient. Inspect both complete fields before taking an
+// excerpt. A failed check supplies context only and never receives a citation.
+fn review_samples(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(secrets) = try regex.Matcher.compile(SECRET_PATTERN,.{}) else { fail DbError { code: 20 } }
+    let .Ok(checks) = try regex.Matcher.compile(REVIEW_CHECK_COMMAND,.{}) else { fail DbError { code: 20 } }
+    let rows = statement(tx,r#"SELECT turn_item_id,type,payload_json,
+          status='completed' AND payload_json->>'exitCode'=0 AND coalesce(payload_json->>'outputIndicatesFailure',0)=0,
+          payload_json->'exitCode',ordinal
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id=? AND run_id=? AND ((type='file_change' AND status='completed')
+          OR (type='command_execution' AND status IN ('completed','failed')
+            AND json_type(payload_json,'$.exitCode') IN ('integer','real')))
+        ORDER BY ordinal DESC,turn_item_id DESC"#,[thread.clone(),run.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let file = ""
+    let commands: Vec<str> = []
+    let seen = 0u64
+    while (file=="" || (commands.len()<8 && seen<128)) && next_row(rows)? {
+        let change = column(rows,1)?=="file_change"
+        if (change && file!="") || (!change && (commands.len()>=8 || seen>=128)) { continue }
+        if !change { seen += 1 }
+        let item = std.json.decode<std.json.Value>(column(rows,2)?)?
+        let key = if change { "fileName" } else { "input" }
+        let .Some(name) = (item.get(key) ?? std.json.Value.Null).as_str() else { continue }
+        let text = if change { attr(item,"diffStr") } else { attr(item,"output") }
+        if change && text=="" { text=attr(item,"newStr") }
+        let check = !change && regex.is_match(checks,name)
+        if !change && !check && (commands.len()>0 || column(rows,3)?!="1") { continue }
+        if (!check && text.trim()=="") || regex.is_match(secrets,name) || regex.is_match(secrets,text) { continue }
+        if change {
+            file=first(tx,"SELECT json_object('id',?,'file',?,'excerpt',?)",
+                [column(rows,0)?,reply_excerpt(name,160),reply_excerpt(text,540)],"")?
+        } else {
+            let ok = column(rows,3)?=="1"
+            commands.push(first(tx,r#"SELECT json_patch(json_object('command',?1,'exitCode',json(?2),'excerpt',?3,'ordinal',CAST(?5 AS INTEGER)),
+                CASE WHEN ?4='' THEN '{"failed":true}' ELSE json_object('id',?4) END)"#,
+                [reply_excerpt(name,120),column(rows,4)?,review_tail(text),if ok { column(rows,0)? } else { "" },column(rows,5)?],"")?)
+        }
+    }
+    let result: Vec<str> = Vec.new()
+    if file!="" { result.push(file) }
+    for command in commands { result.push(command.clone()) }
+    "[${std.text.join(result,",")}]"
+}

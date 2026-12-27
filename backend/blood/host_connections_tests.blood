@@ -1,0 +1,151 @@
+namespace tot
+
+struct DeviceClient {
+    origin: str
+    instance: str
+    token: str = ""
+}
+
+priv fn device_call(client: DeviceClient, path: str, body: str, status: u64) -> std.json.Value
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let curl = std.sys.command("curl")
+    for arg in ["--noproxy","*","--max-time","4","-sS","-H","Origin: ${client.origin}","-H","X-Tot-Request: 1",
+        "-H","Content-Type: application/json","-w","\n%{http_code}\n%header{cache-control}\n%header{x-tot-instance}",
+        "${client.origin}$path"] { std.sys.arg(mut curl,arg) }
+    if client.token != "" || path == "/pairing/exchange" {
+        std.sys.arg(mut curl,"-H")
+        std.sys.arg(mut curl,"X-Tot-Instance: ${client.instance}")
+    }
+    if client.token != "" {
+        std.sys.arg(mut curl,"-H")
+        std.sys.arg(mut curl,"Authorization: Bearer ${client.token}")
+    }
+    if body != "" {
+        std.sys.arg(mut curl,"--data-binary")
+        std.sys.arg(mut curl,body)
+    }
+    let result = std.sys.run_bytes(curl,100000)?
+    assert result.status is .Code { code: 0 }
+    let fields = result.stdout.to_str()?.split("\n")
+    let end = fields.len() - 3
+    assert fields[end] == "$status"
+    if status >= 400 { return .Null }
+    if body == "" {
+        assert fields[end+1].contains("no-store")
+        assert fields[end+2] == client.instance
+    }
+    std.json.decode<std.json.Value>(std.text.join(fields.slice(0,end),"\n"))?
+}
+
+priv fn device_pair(local: DeviceClient, access: str) -> std.json.Value
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let invitation = device_call(local,"/api/machines/invite","{\"origin\":\"${local.origin}\",\"access\":\"$access\"}",200)?
+    let code = attr(invitation,"code")
+    device_call(local,"/pairing/exchange","{\"code\":\"$code\",\"deviceLabel\":\"Laptop\"}",201)?
+}
+
+priv fn same_fields(actual: std.json.Value, expected: std.json.Value) fails { NotFound } {
+    let .Object { keys, values } = expected else { assert false; return }
+    assert actual.len() == keys.len()
+    for i in 0..keys.len() { assert actual.get(keys[i])? == values[i] }
+}
+
+test "compiled host preserves historical work and enforces paired device access" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-devices", |dir: str| -> () {
+            let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
+            cmd.cwd = dir.clone()
+            cmd.env = .Some(["HOME=$dir"])
+            let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let origin = read_origin(mut child)?
+            assert origin.starts_with("http://127.0.0.1:")
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let instance = std.json.decode<str>(scalar(tx,"SELECT value FROM settings WHERE key=?","pairing:instanceId","")?)?
+            let local = DeviceClient { origin: origin.clone(), instance: instance.clone() }
+            let initial = device_call(local,"/api/machines","",200)?
+            let host = initial.get("host")?
+            assert attr(initial,"instanceId") == instance && std.json.encode(initial.get("devices")?) == "[]"
+            assert attr(host,"name") == std.sys.Env.hostname()? && attr(host,"endpoint") == origin
+            assert host.get("currentDeviceId")? == .Null && flag(host,"canManageDevices")
+            assert (try device_call(local,"/api/machines?identity=1","",200)?.get("devices")).is_err()
+            let env = initial.get("chatEnvironmentId")?
+            assert env == initial.get("workerEnvironmentId")? && attr(initial,"projectExecution") == "tot"
+            let reader = device_pair(local,"read")?
+            let control = device_pair(local,"control")?
+            let auth = DeviceClient { origin: origin.clone(), instance: instance.clone(), token: attr(reader,"accessToken") }
+            let full = DeviceClient { origin: origin.clone(), instance: instance.clone(), token: attr(control,"accessToken") }
+            for (allowed,client) in [(false,auth.clone()),(true,full.clone())] {
+                let machines = device_call(client,"/api/machines","",200)?
+                let current = machines.get("host")?
+                assert attr(current,"currentDeviceId") == (if allowed { attr(control,"deviceId") } else { attr(reader,"deviceId") })
+                assert current.get("canManageHost")? == .Bool(allowed) && current.get("canManageDevices")? == .Bool(allowed)
+                let devices = machines.get("devices")?
+                assert devices.len() == 2 && !std.json.encode(machines).contains("tokenHash")
+                same_fields(devices.at(0)?,without_member(reader,"accessToken"))?
+                same_fields(devices.at(1)?,without_member(control,"accessToken"))?
+            }
+            same_fields(device_call(auth,"/api/host-links","",200)?,std.json.decode<std.json.Value>("{\"origin\":\"$origin\",\"hosts\":[]}")?)?
+            let scopes = control.get("scopes")?
+            let link = std.json.decode<std.json.Value>("{\"id\":\"host-a\",\"instanceId\":\"i\",\"environmentId\":\"other\",\"endpoint\":\"https://remote.invalid\",\"label\":\"Home\",\"expiresAt\":null,\"origin\":\"$origin\",\"scopes\":$scopes,\"deviceId\":\"private\",\"accessToken\":\"private\"}")?
+            let remote = with_member(with_member(with_member(link,"id",json_text("host-b")),"scopes",std.json.decode<std.json.Value>(r#"["read"]"#)?),"origin",json_text("https://remote.invalid"))
+            let expired = with_member(with_member(link,"id",json_text("host-c")),"expiresAt",std.json.decode<std.json.Value>("1")?)
+            for (key,value) in [
+                ("tot-host-links","[$link,$remote,$expired]"),
+                ("environment-registry",r#"{"version":1,"remotes":[{"slot":"env-a","label":"Previous T3 work","endpoint":"https://remote.invalid","enabled":false},{"slot":"env-b","label":"Unpaired","endpoint":"https://new.invalid","enabled":true}]}"#),
+                ("connection:env-a",r#"{"environmentId":"other","expiresAt":1,"accessToken":"private","endpoint":"https://remote.invalid"}"#),
+                ("discovery:env-a",r#"{"projects":[{"id":"repo"}]}"#),
+                ("pendingAuth:env-b",r#"{"createdAt":1,"verifier":"private"}"#),
+                ("work-environment:saved","$env"),("work-worker-environment:saved",r#""other""#),
+                ("work-environment:local","$env"),("work-worker-environment:local","null")
+            ] { run_sql(tx,"INSERT INTO settings(key,value) VALUES(?,?)",[key.clone(),value.clone()])? }
+            for (id,prefix) in [("saved","external"),("local","local")] {
+                run_sql(tx,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at) VALUES(?,'p','c','private','private','running',?,?,'now','now')",[id.clone(),"$prefix-thread","$prefix-run"])?
+            }
+            let before = first(tx,"PRAGMA data_version",[],"")?
+            let links = device_call(auth,"/api/host-links","",200)?
+            assert !std.json.encode(links).contains("private") && links.get("hosts")?.len() == 3
+            for i in 0u64..3 {
+                let row = links.get("hosts")?.at(i)?
+                assert row.get("control")? == .Bool(i != 1) && row.get("available")? == .Bool(i == 0)
+            }
+            let registry = device_call(auth,"/api/environments","",200)?
+            assert !std.json.encode(registry).contains("private")
+            same_fields(registry.get("local")?,std.json.decode<std.json.Value>("{\"environmentId\":$env,\"connected\":true,\"enabled\":true}")?)?
+            let all = registry.get("environments")?
+            assert all.len() == 3
+            let primary = all.at(0)?
+            let old = all.at(1)?
+            assert flag(primary,"authorized") && std.json.encode(primary.get("workCount")?) == "1"
+            assert flag(old,"historical") && attr(old,"environmentId") == "other" && old.get("authorized")? == .Bool(false)
+            assert std.json.encode(old.get("projectCount")?) == "1" && std.json.encode(old.get("workCount")?) == "1"
+            assert all.at(2)?.get("connected")? == .Bool(false)
+            assert registry.get("pending")?.len() == 1
+            same_fields(registry.get("pending")?.at(0)?,std.json.decode<std.json.Value>(r#"{"slot":"env-b","label":"Unpaired","endpoint":"https://new.invalid","expired":true}"#)?)?
+            assert first(tx,"PRAGMA data_version",[],"")? == before
+            let disable = r#"{"enabled":false}"#
+            let _ = device_call(auth,"/api/environments/local",disable,403)?
+            let _ = device_call(full,"/api/environments/local",r#"{"enabled":"false"}"#,400)?
+            let _ = device_call(full,"/api/environments/enable",r#"{"enabled":true,"slot":"env-a"}"#,409)?
+            let _ = device_call(full,"/api/environments/enable",r#"{"enabled":true,"slot":"missing"}"#,404)?
+            let ok = std.json.decode<std.json.Value>(r#"{"ok":true}"#)?
+            assert device_call(full,"/api/environments/local",disable,200)? == ok
+            assert device_call(full,"/api/environments/enable",r#"{"enabled":false,"slot":"env-b"}"#,200)? == ok
+            let changed = device_call(local,"/api/environments","",200)?
+            let rows = changed.get("environments")?
+            assert changed.get("local")?.get("enabled")? == .Bool(false) && rows.at(0)?.get("enabled")? == .Bool(false)
+            assert rows.at(2)?.get("enabled")? == .Bool(false) && rows.at(1)? == old
+            assert first(tx,"SELECT thread_id||':'||run_id||':'||status FROM work WHERE id='saved'",[],"")? == "external-thread:external-run:running"
+            let _ = device_call(full,"/api/machines/revoke","{\"deviceId\":${reader.get("deviceId")?}}",200)?
+            let wrong = DeviceClient { origin: origin.clone(), instance: "other", token: full.token.clone() }
+            for path in ["/api/machines","/api/environments","/api/host-links"] {
+                let _ = device_call(auth,path,"",401)?
+                let _ = device_call(wrong,path,"",401)?
+            }
+            assert (device_call(full,"/api/machines","",200)?.get("devices")?.at(0)?.get("revokedAt")?.as_i64() ?? 0) > 0
+        })?
+    }
+}

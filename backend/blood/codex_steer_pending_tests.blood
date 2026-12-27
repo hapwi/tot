@@ -1,0 +1,47 @@
+namespace tot
+
+test "pending decisions defer automatic steering, queued promotion and in-flight effect claims" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let thread = "tot-chat:s"
+        let now = "2026-01-01T00:00:00.000Z"
+        let model = r#"{"instanceId":"codex","model":"offline"}"#
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+        run_sql(tx,"INSERT INTO orchestration_v2_turn_item_positions VALUES('tot-chat:s','original',1000000)",[])?
+        let raw = r#"{"type":"message.dispatch","threadId":"tot-chat:s","messageId":"follow","commandId":"tot-chat:follow",
+            "text":"follow up","createdBy":"user","creationSource":"web","attachments":[],"dispatchMode":{"type":"queue_after_active"}}"#
+        let cmd = std.json.decode<std.json.Value>(raw)?
+        run_sql(tx,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
+            VALUES('decision','env','tot-chat:s','run','request','hash','[]','title','now','pending')"#,[])?
+        assert !steer_chat(tx,cmd,"run",now)?
+        run_sql(tx,"INSERT INTO tot_optional_inputs VALUES('decision')",[])?
+        assert !steer_chat(tx,cmd,"run",now)?
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='cancelled' WHERE key='decision'",[])?
+        assert steer_chat(tx,cmd,"run",now)?
+        run_sql(tx,"INSERT INTO tot_chat_steers VALUES('follow','tot-chat:s','run','hash','')",[])?
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='pending' WHERE key='decision'",[])?
+        let plan = CodexStart { thread: thread.clone(), run: "run", binding: "binding", native: "native", model: "offline",
+            cwd: "/chat", message: "msg", effort: "", mode: "approval-required", interaction: "default", text: "", instance: "codex" }
+        let started = CodexStarted { native_thread: "native", native_turn: "native-turn" }
+        let next = std.json.decode<std.json.Value>(raw.replace("follow","next"))?
+        assert !steer_chat(tx,next,"run",now)?
+        let _ = queue_message_tx(tx,next,QueueTarget { run: "run", provider_thread: "binding", held: false },now)?
+        let queued = first(tx,"SELECT run_id FROM tot_codex_queue WHERE message_id='next'",[],"")?
+        assert queued != ""
+        for status in ["pending","answering","sent"] {
+            run_sql(tx,"UPDATE tot_pending_inputs SET status=? WHERE key='decision'",[status.clone()])?
+            assert steer_candidates(tx,thread,"run")? == "[]"
+            assert claim_steer(tx,plan,started,"rpc")? == ""
+        }
+        run_sql(tx,"UPDATE tot_pending_inputs SET status='answered' WHERE key='decision'",[])?
+        assert steer_candidates(tx,thread,"run")? == scalar(tx,"SELECT json_array(?)",queued,"")?
+        assert claim_steer(tx,plan,started,"rpc")?.contains("turn/steer")
+    }
+}

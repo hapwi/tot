@@ -1,0 +1,39 @@
+namespace handoff_peer
+
+priv fn option(name: str) -> str needs { std.sys.Env } {
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == name && i+1 < args.len() { return args[i+1].clone() }
+        if args[i].starts_with("$name=") { return args[i][name.len()+1..args[i].len()].clone() }
+    }
+    ""
+}
+
+fn claude(root: str, mut input: Input) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, std.json.Bad, NotFound } {
+    let session = option("--resume")
+    let resume = session != ""
+    if !resume { session = option("--session-id") }
+    if session == "" { session = std.Uuid.v4()?.text() }
+    loop {
+        let msg = frame(mut input)?
+        if msg == .Null { return }
+        let kind = field(msg,"type")
+        if kind == "control_request" {
+            let id = msg.get("request_id")?
+            let result = if field(msg.get("request")?,"subtype") == "initialize" { r#"{"account":{"subscriptionType":"max"},"models":[]}"# } else { "{}" }
+            emit("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":$id,\"response\":$result}}")?
+        } else if kind == "user" {
+            let prompt = content(msg.get("message")?.get("content")?)?
+            fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"session_id\":\"$session\",\"is_resume\":$resume,\"model\":${std.json.encode(option("--model"))},\"prompt\":${std.json.encode(prompt)}}")?
+            emit("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}")?
+            let reply = if prompt.contains("ALPHA-42") { "Claude saw ALPHA-42 from handoff -> CLAUDE-ECHO-77." }
+                else if prompt.contains("P1-TOKEN") { "Claude project handoff saw P1-TOKEN -> P2-CLAUDE." }
+                else if prompt.contains("Recovery after failure") { "Claude recovered cleanly after failed provider." }
+                else { "Claude steady follow-up CLAUDE-TURN-2." }
+            let usage = r#"{"input_tokens":500,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":80}"#
+            let id = "claude-asst-${std.Uuid.v4()?.text()}"
+            emit("{\"type\":\"assistant\",\"uuid\":\"$id\",\"message\":{\"id\":\"$id\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"$reply\"}],\"usage\":$usage}}")?
+            emit("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"$session\",\"result\":\"$reply\",\"usage\":$usage}")?
+        }
+    }
+}

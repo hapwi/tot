@@ -61,11 +61,11 @@ test("the Linux harness overlaps packaging but a failure waits for the package l
   const commands: string[][] = [];
   const build = buildLocalPackages("linux-x64", async (script, ...args) => {
     commands.push([script, ...args]);
-    if (script === "scripts/check-local.ts") await harness.promise;
+    if (script === "scripts/tot") await harness.promise;
     if (script === "scripts/desktop-build.ts") await desktop.promise;
   });
   assert.deepEqual(commands, [
-    ["scripts/check-local.ts"],
+    ["scripts/tot", "suite", "local"],
     ["scripts/desktop-build.ts", "linux-x64"],
   ]);
   let failed = false;

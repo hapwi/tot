@@ -1,0 +1,5 @@
+Package {
+    name: "tot-paint"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["tot_paint"] }
+}

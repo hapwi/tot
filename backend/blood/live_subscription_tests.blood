@@ -1,0 +1,103 @@
+namespace tot
+
+priv fn feed_metadata(listing: std.json.Value, control: bool) fails { NotFound, std.json.Bad } {
+    assert listing.get("canStop")? == .Bool(control)
+    let items = listing.get("terminals")?
+    assert items.len()==1
+    same_fields(items.at(0)?,wh_json(r#"{"threadId":"worker","terminalId":"shell","name":"Build","cwd":"/repo","status":"exited","exitCode":0,"owner":"Task","project":"Project"}"#)?)?
+}
+
+priv fn feed_control(local: DeviceClient, host: Tx, tx: Tx, env: str)
+    needs { std.sys.Host, SQLite } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let device = device_pair(local,"control")?
+    let auth = DeviceClient { token: attr(device,"accessToken"), ..local.clone() }
+    assert device_call(auth,"/api/push/native","",200)?.get("configured")? == .Bool(false)
+    let prefs = device_call(auth,"/api/push/native",r#"{"categories":["attention"]}"#,200)?
+    assert prefs.get("categories")? == wh_json(r#"["attention"]"#)?
+    assert flag(device_call(auth,"/api/push/native/focus",r#"{"focused":false}"#,200)?,"ok")
+    assert flag(device_call(auth,"/api/push/native/live-activity",r#"{"activityId":"a","ended":true}"#,200)?,"ended")
+    let buf = std.bytes.Bytes.new()
+    let feed = feed_open(auth,"/api/events?native=1",mut buf)?
+    defer std.sys.IoChild.abort(move feed)
+    let empty = feed_event(mut feed,mut buf,"agent-terminals")?
+    assert empty.get("terminals")?.len()==0 && flag(empty,"canStop")
+    run_sql(tx,r#"INSERT INTO tot_terminals(environment,thread,terminal,name,cwd,generation,status,exit_code,command,output,updated)
+        VALUES(?,'worker','shell','Build','/repo','g','exited',0,'private command','private output','now')"#,[env.clone()])?
+    feed_metadata(feed_event(mut feed,mut buf,"agent-terminals")?,true)?
+    run_sql(tx,"UPDATE tot_terminals SET output='more private output',updated='later'",[])?
+    let _ = feed_event(mut feed,mut buf,"change")?
+    run_sql(host,r#"UPDATE settings SET value=json_remove(value,(SELECT s.fullkey FROM json_each(settings.value) d,
+        json_tree(settings.value,d.fullkey||'.scopes') s WHERE d.value->>'deviceId'=? AND s.value='work:manage'))
+        WHERE key='pairing:devices'"#,[attr(device,"deviceId")])?
+    feed_metadata(feed_event(mut feed,mut buf,"agent-terminals")?,false)?
+    let _ = device_call(local,"/api/machines/revoke","{\"deviceId\":${device.get("deviceId")?}}",200)?
+    assert feed_block(mut feed,mut buf,"\n\n")?==""
+}
+
+priv fn feed_history(local: DeviceClient, tx: Tx, env: str)
+    needs { std.sys.Host, SQLite } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = device_call(local,"$WORKER_FEED&environmentId=other","",403)?
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    let c = std.bytes.Bytes.new()
+    let chat = feed_open(local,CHAT_FEED,mut a)?
+    defer std.sys.IoChild.abort(move chat)
+    let worker = feed_open(local,WORKER_FEED,mut b)?
+    defer std.sys.IoChild.abort(move worker)
+    let general = feed_open(local,"/api/events",mut c)?
+    defer std.sys.IoChild.abort(move general)
+    assert feed_block(mut chat,mut a,"\n\n")?=="data: ready"
+    assert attr(feed_event(mut chat,mut a,"thread")?.get("replies")?.at(0)?,"text")=="Hello"
+    let initial = feed_event(mut worker,mut b,"thread-history-v1")?
+    assert initial.get("v")?.as_i64()==.Some(1) && std.json.encode(initial.get("page")?).contains("worker reply")
+    let rev = feed_event(mut general,mut c,"")?.get("revision")?.as_i64() ?? -1i64
+    assert rev>=0
+    feed_metadata(feed_event(mut general,mut c,"agent-terminals")?,true)?
+    assert attr(device_call(local,"/api/in-flight","",200)?,"environmentId")==env
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_messages SET payload_json='{"text":"Hello again <tot-facts>private"}' WHERE message_id='answer'"#,[])?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_turn_items SET payload_json='{"text":"new worker reply"}' WHERE turn_item_id='b'"#,[])?
+    assert attr(feed_event(mut chat,mut a,"thread")?.get("replies")?.at(0)?,"text")=="Hello again"
+    let patch = feed_event(mut worker,mut b,"thread-history-v1")?
+    assert patch.get("base")?==initial.get("sequence")? && patch.get("drop")?.as_i64()==.Some(0) && patch.get("keep")?.as_i64()==.Some(1)
+    assert std.json.encode(patch.get("items")?).contains("new worker reply")
+    run_sql(tx,"DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id='b'",[])?
+    run_sql(tx,"DELETE FROM tot_terminals WHERE terminal='shell'",[])?
+    let reset = feed_event(mut worker,mut b,"thread-history-v1")?
+    assert flag(reset,"reset") && reset.get("page")?.get("items")?.len()==1
+    assert (feed_event(mut general,mut c,"change")?.get("revision")?.as_i64() ?? -1i64)>rev
+    let empty = feed_event(mut general,mut c,"agent-terminals")?
+    assert empty.get("terminals")?.len()==0 && flag(empty,"canStop")
+    run_sql(tx,"UPDATE orchestration_v2_projection_threads SET deleted_at='now' WHERE thread_id='worker'",[])?
+    assert feed_block(mut worker,mut b,"\n\n")?==""
+}
+
+test "compiled host streams paired permissions, native messages and scoped history deltas" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-live",|root: str| -> () {
+            let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
+            cmd.cwd=root.clone()
+            cmd.env=.Some(["HOME=$root","TOT_BLOOD_PORT=0"])
+            let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let origin = read_origin(mut child)?
+            assert origin.starts_with("http://127.0.0.1:")
+            let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+            defer { let _ = SQLite.close(db) }
+            let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+            defer { let _ = SQLite.close(execution) }
+            let host = Tx { db }
+            let tx = Tx { db: execution }
+            let local = loopback_device(origin,host)?
+            feed_access(local,host)?
+            let env = attr(device_call(local,"/api/in-flight","",200)?,"environmentId")
+            feed_seed(host,tx,env)?
+            feed_control(local,host,tx,env)?
+            feed_history(local,tx,env)?
+            let buf = std.bytes.Bytes.new()
+            let again = feed_open(local,CHAT_FEED,mut buf)?
+            defer std.sys.IoChild.abort(move again)
+            assert feed_block(mut again,mut buf,"\n\n")?=="data: ready"
+            assert attr(feed_event(mut again,mut buf,"thread")?.get("replies")?.at(0)?,"text")=="Hello again"
+        })?
+    }
+}

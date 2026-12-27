@@ -1,0 +1,31 @@
+namespace paint
+
+// A nearly spherical drop. Low-order surface waves exchange volume as the
+// principal axes turn. The same spin and rise that follow Tot's activity
+// move the internal caustic and the reflected light at different speeds.
+fn marble(f: Frame, mut depth: [f32]) {
+    let turn = f.spin + f.time*0.34
+    let (s,c) = std.f32.sin_cos(turn)
+    let tide = std.f32.sin(f.swirl + f.time*1.32)
+    let ripple = std.f32.cos(f.rise*2.7 + f.time*1.91)
+    let stride = f.width.to_u64()+2
+    for y in 0u64..f.height.to_u64() {
+        let dy = (y.to_f32()+0.5)/f.scale-11.0
+        for x in 0u64..f.width.to_u64() {
+            let dx = (x.to_f32()+0.5)/f.scale-11.0
+            let u = (dx*c+dy*s)*0.1
+            let v = (dy*c-dx*s)*0.1
+            let wave = (4.0+2.1*tide)*(sq(u)-sq(v)) + 2.8*ripple*v*(3.0*sq(u)-sq(v))
+            depth[(y+1)*stride+x+1] = 105.7-sq(dx)-sq(dy)+wave
+        }
+    }
+}
+
+// Light bends into a rolling band below the surface. Vary the normals only
+// inside the silhouette, so the reflection travels without a crawling edge.
+fn lens(u: f32, v: f32, z: f32, phase: f32) -> (f32,f32,f32) {
+    let wave = std.f32.sin(4.4*u + 3.1*v + phase)
+    let bend = std.f32.sin(5.2*v - 2.4*u - phase*0.67 + wave*0.72)
+    let focus = 1.0-smooth(6.0*std.f32.abs(v-0.29+wave*0.14-bend*0.18))
+    (0.13*bend*z,0.11*wave*z,z*(31.0*wave+24.0*bend+85.0*focus))
+}

@@ -1,0 +1,71 @@
+namespace tot
+
+// A terminal run can disappear from the active subscription immediately.
+// Check its read session again before making the observation deliverable.
+// A reconnect or grant replacement never inherits queued results.
+fn confirm_remote_results(host: Tx, feed: RemoteFeed, now: i64)
+    needs { SQLite, RemoteRead } fails { DbError } {
+    let grant = digest(feed.grant)
+    if first(host,r#"SELECT 1 FROM worker_wakes WHERE phase='pending' AND environment_id=?1
+        AND value->>'streamGrant'=?2 AND value->>'observedMs'>cast(?3 AS integer)-86370000 AND coalesce(value->>'confirmedAt',0)<=cast(?3 AS integer) LIMIT 1"#,
+        [feed.environment.clone(),grant.clone(),"${now-30000}"],"")?=="" { return }
+    let result = remote_verify(host,feed,false,now)?
+    if result=="revoked" { remote_revoke(host,feed,now)?; return }
+    if result!="valid" || !remote_bound(host,feed,now)? { return }
+    run_sql(host,r#"UPDATE worker_wakes SET value=json_set(value,'$.confirmedAt',cast(?3 AS integer))
+        WHERE phase='pending' AND environment_id=?1 AND value->>'streamGrant'=?2
+        AND value->>'observedMs'<=cast(?3 AS integer)"#,[feed.environment.clone(),grant,"$now"])?
+}
+
+fn remote_notification(host: Tx, session: std.json.Value, now: i64) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let sid = attr(session,"id")
+    if sid=="" || attr(session,"epoch")=="" || stored_json(host,"chat-current-session")?.as_str()!=.Some(sid.clone()) { return "" }
+    let rows = statement(host,r#"SELECT key,value FROM worker_wakes
+        WHERE phase='pending' AND environment_id!=?1 AND value->>'streamGrant' IS NOT NULL
+        AND value->>'confirmedAt' BETWEEN cast(?2 AS integer)-30000 AND cast(?2 AS integer)
+        AND value->>'observedMs' BETWEEN cast(?2 AS integer)-86400000 AND cast(?2 AS integer)
+        ORDER BY observed_at,rowid"#,[attr(session,"environmentId"),"$now"])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let raw = column(rows,1)?
+        let wake = std.json.decode<std.json.Value>(raw)?
+        let work = attr(wake,"workId")
+        let thread = attr(wake,"threadId")
+        let run = attr(wake,"runId")
+        let env = attr(wake,"environmentId")
+        let slot = attr(wake,"streamSlot")
+        let status = attr(wake,"status")
+        if status!="completed" && status!="failed" && status!="waiting" { continue }
+        if thread=="" || run=="" || work=="" || env=="" || attr(wake,"key")!=column(rows,0)? { continue }
+        let .Some(feed) = remote_feed(host,slot,now)? else { continue }
+        if feed.environment!=env || digest(feed.grant)!=attr(wake,"streamGrant") ||
+            digest(feed.connection)!=attr(wake,"streamConnection") { continue }
+        let root = owner_id(host,work)?
+        let source = stored_json(host,"work-source:$work")?
+        if root!=attr(wake,"streamOwner") || attr(source,"sessionId")!=sid || attr(source,"epoch")!=attr(session,"epoch") ||
+            attr(source,"environmentId")!=attr(session,"environmentId") || attr(source,"threadId")!=attr(session,"threadId") ||
+            digest(std.json.encode(source))!=attr(wake,"streamSource") { continue }
+        if marked(host,"stop:$work")? || marked(host,"stop:$root")? || marked(host,"stopped-run:$run")? ||
+            marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
+            marked(host,"task-closed:$work")? || task_dismissed(host,root)? { continue }
+        if first(host,r#"SELECT 1 FROM work w JOIN settings e ON e.key='work-worker-environment:'||w.id
+            JOIN settings a ON a.key='workers:'||w.id JOIN json_each(a.value) r
+            WHERE w.id=?1->>'workId' AND w.status NOT IN ('completed','interrupted','cancelled','rolled_back')
+            AND e.value->>'$'=?1->>'environmentId' AND r.value->>'environmentId'=?1->>'environmentId'
+            AND r.value->>'projectId'=?1->>'projectId' AND r.value->>'threadId'=?1->>'threadId'
+            AND r.value->>'runId'=?1->>'runId' AND r.value->>'status'=?1->>'status'"#,[raw.clone()],"")?=="1" {
+            return raw
+        }
+    }
+    ""
+}
+
+// Never forward credentials, transport metadata, or arbitrary remote payloads.
+fn remote_notification_event(host: Tx, raw: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT json_object('key',?1->>'key','environmentId',?1->>'environmentId',
+        'threadId',?1->>'threadId','runId',?1->>'runId','workId',?1->>'workId',
+        'status',?1->>'status','observedAt',?1->>'observedAt','update',json_object('kind',?1->>'status',
+        'text',coalesce(nullif(substr(?1->>'resultText',1,4000),''),'Worker status: '||(?1->>'status')),
+        'truncated',json(CASE WHEN ?1->>'truncated' THEN 'true' ELSE 'false' END)))"#,raw,"")?
+}

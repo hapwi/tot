@@ -14,9 +14,10 @@ case "${1:-}" in
   *) die "Use --check or --publish VERSION FULL_MAIN_SHA." ;;
 esac
 [[ $(uname -sm) == "Linux x86_64" && -d "$linux/.git" && -z ${GITHUB_ACTIONS:-} ]] || die "Use the Linux release builder."
-for tool in vp cargo gh ssh rsync flock; do command -v "$tool" >/dev/null; done
+for tool in bun blood cargo gh ssh rsync flock; do command -v "$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
-vp env exec --node 26.15.1 -- node --version
+bun --version | grep -Fx '1.5.0'
+blood --version | grep '^blood 0\.0\.22 '
 for repo in tot tot-releases; do
   [[ $(gh api "repos/hapwi/$repo" --jq '.permissions.push') == true ]] || die "Missing push access to $repo."
 done
@@ -36,9 +37,10 @@ remote bash -s <<CHECK
 $mac_env
 $builder_check
 test "\$(uname -sm)" = "Darwin arm64"
-for tool in vp cargo cmake rsync codesign xcrun; do command -v "\$tool" >/dev/null; done
+for tool in bun blood cargo cmake rsync codesign xcrun; do command -v "\$tool" >/dev/null; done
 go version | grep -q 'go1\.27\.3 '
-vp env exec --node 26.15.1 -- node --version
+bun --version | grep -Fx '1.5.0'
+blood --version | grep '^blood 0\.0\.22 '
 test -r "\$TOT_NOTARY_KEY"
 security find-identity -v -p codesigning | grep -F "\$TOT_MAC_SIGN_IDENTITY" >/dev/null
 xcrun notarytool history --key "\$TOT_NOTARY_KEY" --key-id "\$TOT_NOTARY_KEY_ID" --issuer "\$TOT_NOTARY_ISSUER" --output-format json >/dev/null
@@ -51,11 +53,11 @@ exec 9>"$linux/.git/tot-release-pair.lock"
 flock -n 9 || die "Another local release is in progress."
 git fetch --quiet origin main
 [[ $(git rev-parse HEAD) == "$sha" && $(git rev-parse refs/heads/main) == "$sha" &&
-   $(git rev-parse origin/main) == "$sha" && $(node -p 'require("./package.json").version') == "$version" &&
+   $(git rev-parse origin/main) == "$sha" && $(bun -p 'require("./package.json").version') == "$version" &&
    -z $(git status --porcelain) ]] || die "Use the clean merged main commit with the matching version."
 git -C "$linux" fetch --quiet origin main
 git -C "$linux" switch --detach "$sha"
-release() { (cd "$linux"; vp env exec --node 26.15.1 -- node scripts/release-local.ts "$1" "$version" "$sha" "${@:2}"); }
+release() { (cd "$linux"; bun scripts/release-local.ts "$1" "$version" "$sha" "${@:2}"); }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 base=$(remote 'cd ~/tot-release-src && git rev-parse HEAD')
@@ -73,13 +75,13 @@ git fetch "\$TOT_LOCAL_SOURCE_BUNDLE" refs/heads/main
 test "\$(git rev-parse FETCH_HEAD)" = "$sha"
 git switch --detach "$sha"
 if ! test -f out/install/darwin-arm64/Tot-$version-darwin-arm64.local-build.json; then
-  vp install --frozen-lockfile --ignore-scripts
+  bun install --frozen-lockfile --ignore-scripts
   # On a low-space cold build, drop only this run's temporary Cargo target
   # before signing and DMG creation. Keep existing compiler caches intact.
   if [[ ! -d out/rune && \$(df -Pk . | awk 'END {print \$4}') -lt 5242880 ]]; then
     export TOT_RELEASE_SCRATCH_CARGO=1
   fi
-  vp env exec --node 26.15.1 -- node scripts/release-local.ts build "$version" "$sha"
+  bun scripts/release-local.ts build "$version" "$sha"
 fi
 BUILD
 mac_pid=$!
@@ -87,7 +89,7 @@ mac_pid=$!
 # builder before releasing the lock, including on Linux or network failure.
 upload_linux() {
   if [[ ! -f "$linux/out/install/linux-x64/Tot-$version-linux-x64.local-build.json" ]]; then
-    (cd "$linux" && vp install --frozen-lockfile --ignore-scripts && release build) || return 1
+    (cd "$linux" && bun install --frozen-lockfile --ignore-scripts && release build) || return 1
   fi
   draft=$(release prepare | tee /dev/stderr | tail -1) || return 1
   [[ $draft =~ ^[1-9][0-9]*$ ]] || return 1

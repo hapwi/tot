@@ -243,8 +243,14 @@ impl DesktopClient {
         let request = self.client.post(self.origin.join(path).unwrap())
             .header("x-tot-request", "1")
             .json(body);
-        self.execute(if path == "/api/linked-host-updates" {
+        self.execute(if matches!(path, "/api/providers/antigravity" | "/api/providers/update") {
+            request.timeout(Duration::from_secs(300))
+        } else if path == "/api/providers/check" {
+            request.timeout(Duration::from_secs(120))
+        } else if path == "/api/linked-host-updates" {
             request.timeout(Duration::from_secs(60))
+        } else if path == "/api/usage/refresh" {
+            request.timeout(Duration::from_secs(30))
         } else { request })
     }
 
@@ -310,7 +316,9 @@ impl DesktopClient {
         if !self.scopes.can_manage_limits {
             return Err("Provider account limits require full control access.".into());
         }
-        self.get_json("/api/usage/limits")
+        // A cold read can query several local providers before returning the snapshot.
+        self.execute(self.client.get(self.origin.join("/api/usage/limits").unwrap())
+            .timeout(Duration::from_secs(30)))
     }
 
     pub fn refresh_usage_limits(&self, fresh: bool) -> Result<(), String> {
@@ -656,34 +664,32 @@ impl DesktopClient {
         self.get_json("/api/providers")
     }
 
+    pub(super) fn automatic_provider_check(&self) -> Result<ProvidersSnapshot, String> {
+        if !self.scopes.can_write_settings || !self.is_loopback() {
+            return self.fetch_providers();
+        }
+        self.post_json("/api/providers/check", &json!({ "automatic": true }))
+    }
+
+    pub(super) fn setup_antigravity(&self, id: &str, install: bool) -> Result<ProvidersSnapshot, String> {
+        if !self.scopes.can_host_control || !self.is_loopback() || !self.token.is_empty() {
+            return Err("Set up Antigravity from the host desktop.".into());
+        }
+        let action = if install { "install" } else { "sign-in" };
+        let reply: Value = self.post_json("/api/providers/antigravity", &json!({
+            "instanceId": id, "action": action
+        }))?;
+        if reply.get("phase").and_then(Value::as_str) != Some("succeeded") {
+            return Err("Antigravity setup did not finish. Refresh provider status.".into());
+        }
+        self.fetch_providers()
+    }
+
     pub fn check_providers(&self) -> Result<ProvidersSnapshot, String> {
         if !self.scopes.can_write_settings {
             return Err("Checking providers requires settings:write access.".into());
         }
         self.post_json("/api/providers/check", &json!({ "automatic": false }))
-    }
-
-    /// Reads, saves or clears the host's Live Voice OpenAI key. Responses carry status only.
-    pub fn voice_key(&self, action: &str, key: Option<&str>) -> Result<VoiceKeyStatus, String> {
-        if !self.scopes.can_write_settings {
-            return Err("Managing the voice key requires settings:write access.".into());
-        }
-        let body = match key {
-            Some(key) => json!({ "action": action, "key": key }),
-            None => json!({ "action": action }),
-        };
-        self.post_json("/api/voice/key", &body)
-    }
-
-    pub fn fetch_voice_settings(&self) -> Result<VoiceSettings, String> {
-        self.get_json("/api/voice/settings")
-    }
-
-    pub fn save_voice_model(&self, model: Option<&str>) -> Result<VoiceSettings, String> {
-        if !self.scopes.can_write_settings {
-            return Err("Changing the voice model requires settings:write access.".into());
-        }
-        self.post_json("/api/voice/settings", &json!({ "model": model }))
     }
 
     pub fn set_provider_update_checks(&self, enabled: bool) -> Result<ProvidersSnapshot, String> {

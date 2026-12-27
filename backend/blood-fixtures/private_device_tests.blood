@@ -1,0 +1,148 @@
+namespace private_test
+
+priv fn anonymous(a: Site) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    for bad in ["Host: ${a.public.split("//")[1]}","X-Forwarded-For: 100.64.0.2","Tailscale-User-Login: spoof@example.com","Forwarded: for=127.0.0.1"] {
+        let _ = request(a,false,"GET","/api/machines",bad,"",403)?
+    }
+    let spoof = "Tailscale-User-Login: spoof@example.com\nForwarded: for=127.0.0.1\nX-Forwarded-For: 127.0.0.1"
+    let info = request(a,true,"GET","/api/device-access",spoof,"",200)?
+    assert read_json(info.body)?==read_json(r#"{"requiresPairing":true,"paired":false}"#)?
+    assert header(info,"Set-Cookie")=="" && header(info,"X-Tot-Instance")=="" && header(info,"Vary")=="Origin, Authorization, Cookie"
+    for path in ["machines","machines?identity=1","state?native=1&messages=1","does-not-exist"] {
+        let _ = remote(a,"/api/$path","","",401)?
+    }
+    let _ = request(a,true,"DELETE","/api/machines/invite","","",403)?
+    let pre = "Origin: ${a.public}\nAccess-Control-Request-Method: "
+    let headers = "\nAccess-Control-Request-Headers: "
+    let cors = request(a,true,"OPTIONS","/api/events","${pre}GET${headers}authorization, x-tot-instance","",204)?
+    assert header(cors,"Access-Control-Allow-Origin")==a.public && header(cors,"Access-Control-Expose-Headers")=="X-Tot-Instance"
+    assert header(cors,"Vary")=="Origin" && header(cors,"X-Tot-Instance")==""
+    let _ = request(a,true,"OPTIONS","/api/photos","${pre}POST${headers}authorization, content-type, x-tot-instance, x-tot-request, x-tot-file-name","",204)?
+    for bad in ["Origin: https://evil.invalid\nAccess-Control-Request-Method: GET","${pre}DELETE","${pre}POST${headers}x-evil"] {
+        let _ = request(a,true,"OPTIONS","/api/events",bad,"",403)?
+    }
+}
+
+priv fn exchange(s: Site, inv: std.json.Value, label: str, extra: str, status: u16) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let r = remote(s,"/pairing/exchange","Origin: ${s.public}\nX-Tot-Instance: ${s.id}$extra",
+        "{\"code\":\"${field(inv,"code")}\",\"deviceLabel\":\"$label\"}",status)?
+    if status!=201 { return .Null }
+    let record = read_json(r.body)?
+    let token = field(record,"accessToken")
+    assert token.len()==43
+    assert header(r,"Set-Cookie")=="tot-device=$token; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=34560000"
+    record
+}
+
+priv fn browser(s: Site, device: std.json.Value, project: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let cookie = "Cookie: theme=dark; tot-device=${field(device,"accessToken")}\nSec-Fetch-Site: same-origin"
+    let access = request(s,true,"GET","/api/device-access",cookie,"",200)?
+    assert read_json(access.body)?==read_json(r#"{"requiresPairing":true,"paired":true}"#)?
+    assert header(access,"Set-Cookie")=="" && header(access,"X-Tot-Instance")==""
+    for path in ["machines","state?native=1&messages=1","projects","profile/name","memory/facts","prompt-stash","environments","host-links",
+        "terminals","workbench/capabilities","workbench/diff?projectId=$project&path=README.md"] {
+        assert header(remote(s,"/api/$path",cookie,"",200)?,"Set-Cookie")!=""
+    }
+    let icon = "<svg xmlns='http://www.w3.org/2000/svg'/>"
+    std.sys.write_text("${s.root}/repo/favicon.svg",icon)?
+    let url = "/api/project-icon?projectId=$project"
+    let image = remote(s,url,cookie,"",200)?
+    assert image.body==icon && header(image,"Vary")=="Origin, Authorization, Cookie"
+    let tag = header(image,"ETag")
+    let cached = remote(s,url,"$cookie\nIf-None-Match: $tag","",304)?
+    assert cached.body=="" && tag!="" && header(cached,"ETag")==tag
+    assert field(read_json(remote(s,"/api/workbench/brief?projectId=$project",cookie,"",200)?.body)?,"projectId")==project
+    let write = "$cookie\nOrigin: ${s.public}\nX-Tot-Request: 1"
+    let ref = "{\"projectId\":\"$project\"}"
+    for pair in [("projects/preferences",ref.clone()),("projects/delete",ref.clone()),("projects/group","{}"),
+        ("projects/import/disconnect","{}"),("preferences","{\"theme\":\"dark\"}"),("prompt-stash","{}"),
+        ("machines/invite","{\"origin\":\"${s.public}\",\"access\":\"read\"}"),("environments/local","{\"enabled\":false}")] {
+        let _ = remote(s,"/api/${pair.0}",write,pair.1,403)?
+    }
+    let _ = request(s,true,"DELETE","/api/machines/invite",write,"",403)?
+    let _ = remote(s,"/api/nonexistent",cookie,"",403)?
+    cookie
+}
+
+priv fn repair(a: Site) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let ctrl = exchange(a,invite(a,a.public,"control")?,"Browser Control","",201)?
+    let cookie = "Cookie: tot-device=${field(ctrl,"accessToken")}"
+    let write = "$cookie\nOrigin: ${a.public}\nX-Tot-Request: 1\nSec-Fetch-Site: same-origin"
+    assert header(remote(a,"/api/preferences",write,"{\"theme\":\"dark\"}",200)?,"Set-Cookie")!=""
+    let body = "{\"deviceId\":\"${field(ctrl,"deviceId")}\"}"
+    assert header(remote(a,"/api/machines/revoke",write,body,200)?,"Set-Cookie")==""
+    let _ = remote(a,"/api/machines",cookie,"",401)?
+    exchange(a,invite(a,a.public,"read")?,"Browser Repaired","\n$cookie",201)?
+}
+
+priv fn native(s: Site, label: str) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let url = link(invite(s,s.public,"control")?)
+    let encoded = std.text.strip_prefix(url,"${s.public}/#tot-pair=")?
+    let decoded = ""
+    std.url.decode_segment(encoded,mut decoded)?
+    let record = exchange(s,read_json(decoded)?,label,"",201)?
+    assert field(record,"endpoint")==s.public && field(record,"origin")==s.public && field(record,"instanceId")==s.id
+    assert record.get("revokedAt")?==.Null && record.get("expiresAt")?==.Null
+    assert std.json.encode(record.get("scopes")?).contains("\"read\"")
+    record
+}
+
+priv fn control(a: Site, rune: std.json.Value, project: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let auth = bearer(a,rune)
+    let check = remote(a,"/api/machines",auth,"",200)?
+    assert header(check,"Set-Cookie")=="" && !check.body.contains("tokenHash") && !check.body.contains(field(rune,"accessToken"))
+    let view = read_json(check.body)?.get("host")?
+    assert field(view,"currentDeviceId")==field(rune,"deviceId")
+    assert view.get("canManageDevices")?.as_bool()==.Some(true) && view.get("canManageHost")?.as_bool()==.Some(true)
+    let write = "$auth\nX-Tot-Request: 1"
+    for pair in [("prompt-stash",""),("prompt-stash","{}"),("profile/name",""),("profile/name","{\"name\":\"Host Alpha Remote\"}"),
+        ("memory/facts",""),("projects",""),("projects/preferences","{\"projectId\":\"$project\"}"),("workbench/brief?projectId=$project",""),
+        ("preferences","{\"theme\":\"light\"}"),("workbench/diff?projectId=$project&path=README.md","")] {
+        let h = if pair.1=="" { auth } else { write }
+        assert header(remote(a,"/api/${pair.0}",h,pair.1,200)?,"Set-Cookie")==""
+    }
+    let inv = remote(a,"/api/machines/invite",write,"{\"origin\":\"${a.public}\",\"label\":\"Phone\",\"access\":\"read\"}",200)?
+    let phone = bearer(a,exchange(a,read_json(inv.body)?,"iPhone","",201)?)
+    let _ = remote(a,"/api/profile/name",phone,"",200)?
+    let _ = remote(a,"/api/preferences","$phone\nX-Tot-Request: 1","{\"theme\":\"dark\"}",403)?
+    let _ = remote(a,"/pairing/revoke",phone,"{}",200)?
+    let _ = remote(a,"/api/profile/name",phone,"",401)?
+}
+
+fn devices(a: Site, b: Site) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let _ = local(a,"/api/profile/name","{\"name\":\"Host Alpha\"}",200)?
+    let _ = local(b,"/api/profile/name","{\"name\":\"Host Beta\"}",200)?
+    let project = seed(a)?
+    anonymous(a)?
+    let inv = invite(a,a.public,"read")?
+    let _ = exchange(b,inv,"Wrong Host","",401)?
+    let read = exchange(a,inv,"Browser Read","",201)?
+    let _ = exchange(a,inv,"Replay","",401)?
+    let original = browser(a,read,project)?
+    let repaired = repair(a)?
+    let cookie = "Cookie: tot-device=${field(repaired,"accessToken")}\nSec-Fetch-Site: same-origin"
+    let first = native(a,"Rune Desktop A")?
+    let second = native(b,"Rune Desktop B")?
+    let auth = bearer(a,first)
+    control(a,first,project)?
+    let profile = "/api/profile/name"
+    assert field(read_json(remote(a,profile,auth,"",200)?.body)?,"name")=="Host Alpha Remote"
+    assert field(read_json(remote(b,profile,bearer(b,second),"",200)?.body)?,"name")=="Host Beta"
+    let _ = remote(b,profile,bearer(Site { public: b.public.clone(), id: a.id.clone(), root: "" },first),"",401)?
+    let _ = remote(b,profile,bearer(b,first),"",401)?
+    let _ = remote(b,profile,bearer(Site { public: a.public.clone(), id: b.id.clone(), root: "" },second),"",403)?
+    let _ = remote(b,profile,original,"",401)?
+    for extra in ["","\nAuthorization: Bearer invalid"] {
+        let _ = remote(a,"/api/machines","$cookie\nOrigin: ${a.public}\nX-Tot-Instance: ${a.id}$extra","",401)?
+    }
+    for key in ["token","secret","code","credential"] {
+        for path in ["machines","events"] { let _ = remote(a,"/api/$path?$key=x",auth,"",400)? }
+    }
+    live(a,b,repaired,cookie,auth,second)?
+}
+
+test "private network browser and native devices over TLS" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("devices", |dir: str| -> () { pair_hosts(dir,false)? })?
+    }
+}

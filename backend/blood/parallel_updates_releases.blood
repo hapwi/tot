@@ -1,0 +1,479 @@
+namespace tot
+
+// Native Blood V2 desktop release catalog, direct GitHub download ticket broker,
+// and cached release asset server. Mirrors src/desktop-releases.ts and reuses
+// http_client.blood (`outbound_http`) and tool_process.blood (`run_tool`).
+
+priv const UPDATES_CACHE_TTL_MS: i64 = 60000i64
+priv const UPDATES_RELEASE_CACHE_DIR: str = "desktop-release-cache"
+
+priv fn updates_api_base() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TOT_HOST_RELEASE") == .Some("1") { return "https://api.github.com" }
+    let custom = std.text.trim(std.sys.Env.var("TOT_UPDATES_API_BASE") ?? "")
+    if custom != "" { custom } else { "https://api.github.com" }
+}
+
+priv fn updates_download_base() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TOT_HOST_RELEASE") == .Some("1") { return "https://github.com" }
+    let custom = std.text.trim(std.sys.Env.var("TOT_UPDATES_DOWNLOAD_BASE") ?? "")
+    if custom != "" { custom } else { "https://github.com" }
+}
+
+priv fn updates_gh_bin() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("TOT_HOST_RELEASE") == .Some("1") { return "gh" }
+    let custom = std.text.trim(std.sys.Env.var("TOT_UPDATES_GH_BIN") ?? "")
+    if custom != "" { custom } else { "gh" }
+}
+
+priv fn updates_allow_loopback_http(url: str) -> bool needs { std.sys.Env } {
+    std.sys.Env.var("TOT_HOST_RELEASE") != .Some("1") && url.starts_with("http://127.0.0.1:")
+}
+
+priv fn updates_ensure_release_cache(tx: Tx) needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"CREATE TABLE IF NOT EXISTS tot_desktop_releases_cache (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        checked_at INTEGER NOT NULL DEFAULT 0,
+        releases_json TEXT NOT NULL DEFAULT '[]',
+        private_until INTEGER NOT NULL DEFAULT 0
+    )"#, [])?
+}
+
+priv struct UpdatesReleaseCacheRow {
+    checked_at: i64,
+    releases_json: str,
+    private_until: i64,
+}
+
+priv fn updates_read_release_cache(db: u64) -> UpdatesReleaseCacheRow needs { SQLite } fails { DbError } {
+    transaction(db, false, |mut tx: Tx| -> UpdatesReleaseCacheRow {
+        if first(tx, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_desktop_releases_cache'", [], "")? != "1" {
+            return UpdatesReleaseCacheRow { checked_at: 0i64, releases_json: "[]", private_until: 0i64 }
+        }
+        let stmt = prepare(tx, "SELECT checked_at, releases_json, private_until FROM tot_desktop_releases_cache WHERE singleton=1")?
+        defer { let _ = SQLite.finish(stmt) }
+        if !next_row(stmt)? {
+            return UpdatesReleaseCacheRow { checked_at: 0i64, releases_json: "[]", private_until: 0i64 }
+        }
+        let checked_at = std.text.parse_i64(column(stmt, 0)?) ?? 0i64
+        let releases_json = column(stmt, 1)?
+        let private_until = std.text.parse_i64(column(stmt, 2)?) ?? 0i64
+        UpdatesReleaseCacheRow { checked_at, releases_json, private_until }
+    })?
+}
+
+priv fn updates_write_release_cache(db: u64, checked_at: i64, releases_json: str, private_until: i64)
+    needs { SQLite } fails { DbError } {
+    transaction(db, true, |mut tx: Tx| -> () {
+        updates_ensure_release_cache(tx)?
+        run_sql(tx, r#"INSERT INTO tot_desktop_releases_cache(singleton, checked_at, releases_json, private_until)
+            VALUES(1, CAST(?1 AS INTEGER), ?2, CAST(?3 AS INTEGER))
+            ON CONFLICT(singleton) DO UPDATE SET
+              checked_at = excluded.checked_at,
+              releases_json = excluded.releases_json,
+              private_until = max(private_until, excluded.private_until)"#,
+            ["$checked_at", releases_json.clone(), "$private_until"])?
+    })?
+}
+
+priv fn updates_mark_private_access(db: u64, until: i64) needs { SQLite } fails { DbError } {
+    transaction(db, true, |mut tx: Tx| -> () {
+        updates_ensure_release_cache(tx)?
+        run_sql(tx, r#"INSERT INTO tot_desktop_releases_cache(singleton, checked_at, releases_json, private_until)
+            VALUES(1, 0, '[]', CAST(?1 AS INTEGER))
+            ON CONFLICT(singleton) DO UPDATE SET private_until = max(private_until, excluded.private_until)"#,
+            ["$until"])?
+    })?
+}
+
+priv fn updates_parse_releases_array(raw: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = Vec.new()
+    let .Ok(val) = try std.json.decode<std.json.Value>(raw) else { return out }
+    if !val.is_array() { return out }
+    for i in 0u64..val.len() {
+        let item = val.at(i) ?? std.json.Value.Null
+        if item.is_array() {
+            for j in 0u64..item.len() {
+                let inner = item.at(j) ?? std.json.Value.Null
+                if inner.is_object() { out.push(inner) }
+            }
+        } else if item.is_object() {
+            out.push(item)
+        }
+    }
+    out
+}
+
+priv fn updates_next_link_url(link_header: str) -> str {
+    for part in std.text.split(link_header, ",") {
+        let trimmed = std.text.trim(part)
+        if !trimmed.contains("rel=\"next\"") { continue }
+        if !trimmed.starts_with("<") { continue }
+        let .Ok(close) = try trimmed.find(">") else { continue }
+        if close > 1 { return trimmed[1..close].clone() }
+    }
+    ""
+}
+
+priv fn updates_github_token() -> Result<str, str>
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let gh = updates_gh_bin()
+    let res = run_tool(gh, ["auth", "token", "--hostname", "github.com"], ".", .None, [], 10_000_000_000u64, 16000u64)
+    if res.found && !res.timed_out && res.code == 0 {
+        let token = std.text.trim(res.out)
+        if token != "" { return .Ok(token) }
+    }
+    // Do not expose command output from the credential broker.
+    .Err("GitHub could not authorize this download. Check GitHub access on the Tot host and retry.")
+}
+
+priv fn updates_github_api_get(db: u64, path: str, slurp: bool, now: i64) -> Result<std.json.Value, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError } {
+    let api_base = updates_api_base()
+    let prefix = "$api_base/repos/$UPDATES_DISTRIBUTION_REPO/releases?"
+    let url = "$api_base/repos/$UPDATES_DISTRIBUTION_REPO/$path"
+    let allow_http = updates_allow_loopback_http(url)
+    let hdrs: Vec<(str, str)> = Vec.new()
+    hdrs.push(("Accept", "application/vnd.github+json"))
+    hdrs.push(("User-Agent", "Tot"))
+    hdrs.push(("Cache-Control", "no-store"))
+
+    // Open-source releases need no GitHub account. Private installs fall back to the host's gh login.
+    let pages: Vec<std.json.Value> = Vec.new()
+    let http_ok = true
+    let page_count = 0u64
+    let cur_url = url.clone()
+    while cur_url != "" {
+        page_count += 1
+        if page_count > 20 { http_ok = false; break }
+        let resp = match (try outbound_http(.Get, cur_url, hdrs.view_of(), "", 10000u64, allow_http, 8388608u64)) {
+            .Ok(r) => r,
+            .Err(_) => { http_ok = false; break }
+        }
+        if resp.status < 200 || resp.status >= 300 { http_ok = false; break }
+        let .Ok(parsed) = try std.json.decode<std.json.Value>(resp.body) else { http_ok = false; break }
+        if !slurp { return .Ok(parsed) }
+        pages.push(parsed)
+        let next_url = updates_next_link_url(resp.headers.get("link") ?? "")
+        if next_url != "" {
+            if !next_url.starts_with(prefix) { http_ok = false; break }
+        }
+        cur_url = next_url
+    }
+    if http_ok && slurp {
+        let .Ok(encoded) = try std.json.decode<std.json.Value>(std.json.encode(pages)) else {
+            return .Err("Tot could not check for updates. Check the connection to GitHub and try again.")
+        }
+        return .Ok(encoded)
+    }
+
+    // Fallback: host's existing gh CLI authorization for private repositories.
+    let gh = updates_gh_bin()
+    let args: Vec<str> = Vec.new()
+    args.push("api")
+    if slurp {
+        args.push("--paginate")
+        args.push("--slurp")
+    }
+    args.push("repos/$UPDATES_DISTRIBUTION_REPO/$path")
+    let res = run_tool(gh, args.view_of(), ".", .None, [], 20_000_000_000u64, 8388608u64)
+    if res.found && !res.timed_out && res.code == 0 {
+        let .Ok(parsed) = try std.json.decode<std.json.Value>(res.out) else {
+            return .Err("Tot could not check for updates. Check the connection to GitHub and try again.")
+        }
+        updates_mark_private_access(db, now + UPDATES_CACHE_TTL_MS)?
+        return .Ok(parsed)
+    }
+    .Err("Tot could not check for updates. Check the connection to GitHub and try again.")
+}
+
+priv fn updates_desktop_releases_list(db: u64, refresh: bool, now: i64) -> Result<Vec<std.json.Value>, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError } {
+    let cache = updates_read_release_cache(db)?
+    if !refresh && cache.checked_at > 0 && now - cache.checked_at < UPDATES_CACHE_TTL_MS {
+        return .Ok(updates_parse_releases_array(cache.releases_json))
+    }
+    let data = match updates_github_api_get(db, "releases?per_page=100", true, now)? {
+        .Ok(v) => v,
+        .Err(msg) => return .Err(msg)
+    }
+    let list = updates_parse_releases_array(std.json.encode(data))
+    updates_write_release_cache(db, now, std.json.encode(list), cache.private_until)?
+    .Ok(list)
+}
+
+priv fn updates_desktop_view_value(db: u64, current: str, refresh: bool, now: i64) -> Result<std.json.Value, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad } {
+    let releases = match updates_desktop_releases_list(db, refresh, now)? {
+        .Ok(list) => list,
+        .Err(msg) => return .Err(msg)
+    }
+    .Ok(updates_format_desktop_view(releases.view_of(), current)?)
+}
+
+priv fn updates_find_release_by_tag(db: u64, tag: str, use_cache: bool, now: i64) -> Result<std.json.Value, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError } {
+    if !tag.starts_with("v") || !updates_release_version(tag[1..tag.len()].clone()) {
+        return .Err("Choose an exact Tot release.")
+    }
+    if use_cache {
+        let cache = updates_read_release_cache(db)?
+        if cache.checked_at > 0 && now - cache.checked_at < UPDATES_CACHE_TTL_MS {
+            let list = updates_parse_releases_array(cache.releases_json)
+            let filtered: Vec<std.json.Value> = Vec.new()
+            for rel in list {
+                if attr(rel, "tag_name") == tag { filtered.push(rel.clone()) }
+            }
+            if updates_published_release(filtered.view_of()) is .Some(found) {
+                return .Ok(found)
+            }
+        }
+    }
+    let raw = match updates_github_api_get(db, "releases/tags/$tag", false, now)? {
+        .Ok(v) => v,
+        .Err(msg) => return .Err(msg)
+    }
+    if !updates_is_published_release(raw) || attr(raw, "tag_name") != tag {
+        return .Err("This Tot release is not published.")
+    }
+    .Ok(raw)
+}
+
+// Broker authorization only. No binary body is downloaded or forwarded by the host.
+priv fn updates_direct_asset_ticket(db: u64, release: std.json.Value, name: str, now: i64) -> Result<std.json.Value, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError } {
+    let asset = match updates_release_asset(release, name) {
+        .Ok(a) => a,
+        .Err(msg) => return .Err(msg)
+    }
+    let api_base = updates_api_base()
+    let asset_url = "$api_base/repos/$UPDATES_DISTRIBUTION_REPO/releases/assets/${asset.id}"
+    let allow_http = updates_allow_loopback_http(asset_url)
+    let cache = updates_read_release_cache(db)?
+    let known_private = now < cache.private_until
+
+    let resp_status = 0u16
+    let resp_location = ""
+    let got_resp = false
+    if !known_private {
+        let hdrs: Vec<(str, str)> = Vec.new()
+        hdrs.push(("Accept", "application/octet-stream"))
+        hdrs.push(("User-Agent", "Tot"))
+        hdrs.push(("Cache-Control", "no-store"))
+        match (try outbound_http(.Get, asset_url, hdrs.view_of(), "", 20000u64, allow_http, 65536u64)) {
+            .Ok(r) => {
+                got_resp = true
+                resp_status = r.status
+                resp_location = r.headers.get("location") ?? ""
+            },
+            .Err(_) => ()
+        }
+    }
+    let need_auth = !got_resp || resp_status == 401 || resp_status == 403 || resp_status == 404
+    if need_auth {
+        let token = match updates_github_token() {
+            .Ok(t) => t,
+            .Err(msg) => return .Err(msg)
+        }
+        let auth_hdrs: Vec<(str, str)> = Vec.new()
+        auth_hdrs.push(("Accept", "application/octet-stream"))
+        auth_hdrs.push(("Authorization", "Bearer $token"))
+        auth_hdrs.push(("User-Agent", "Tot"))
+        auth_hdrs.push(("Cache-Control", "no-store"))
+        match (try outbound_http(.Get, asset_url, auth_hdrs.view_of(), "", 20000u64, allow_http, 65536u64)) {
+            .Ok(r) => {
+                got_resp = true
+                resp_status = r.status
+                resp_location = r.headers.get("location") ?? ""
+            },
+            .Err(_) => return .Err("GitHub could not authorize a direct update download. Check the host's GitHub access.")
+        }
+    }
+    if !got_resp {
+        return .Err("GitHub could not authorize a direct update download. Check the host's GitHub access.")
+    }
+    let is_redirect = resp_status == 301 || resp_status == 302 || resp_status == 303 ||
+        resp_status == 307 || resp_status == 308
+    if !is_redirect || resp_location == "" {
+        return .Err("GitHub could not authorize a direct update download. Check the host's GitHub access.")
+    }
+    let verified_url = match updates_release_download_url(resp_location) {
+        .Ok(u) => u,
+        .Err(msg) => return .Err(msg)
+    }
+    let out = std.json.object()
+    out.push("name", .Str(asset.name))
+    out.push("url", .Str(verified_url))
+    out.push("size", std.json.Value.from_u64(asset.size))
+    if asset.digest is .Some(dig) {
+        out.push("digest", .Str(dig))
+    }
+    .Ok(std.json.ObjectBuilder.finish(move out))
+}
+
+priv fn updates_verify_cached_file(path: str, asset: UpdatesAssetMeta) -> Option<Vec<u8>>
+    needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return .None }
+    if info.kind != .File || info.len != asset.size { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    if bytes.len() != asset.size { return .None }
+    if asset.digest is .Some(dig) {
+        if dig.starts_with("sha256:") {
+            let expected = dig[7..dig.len()].clone()
+            let actual = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+            if actual != expected { return .None }
+        }
+    }
+    .Some(bytes)
+}
+
+priv fn updates_download_binary_http(start_url: str, expected_size: u64) -> Result<Vec<u8>, str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Env } {
+    let url = start_url.clone()
+    let download_base = updates_download_base()
+    for _ in 0u64..6u64 {
+        let allow_http = updates_allow_loopback_http(url)
+        let req = http.ClientRequest.new(.Get, url)
+        req = try { req.with_header("User-Agent", "Tot")? } catch {
+            _ => return .Err("The Tot release download failed. Check the host's repository access and try again.")
+        }
+        req = req.with_max_response_bytes(expected_size)
+        req = req.with_timeout(http.ClientTimeout {
+            connect_ms: 20000u64,
+            headers_ms: 30000u64,
+            total_ms: 600000u64,
+            idle_ms: 30000u64,
+        })
+        let cfg = http.ClientFetchConfig { allow_http, allow_private_ips: true }
+        let fetched = provide { http.DnsLookup, http.ClientFetch(cfg), http.Call.FromClient } {
+            try { http.Call.execute(req)? }
+        }
+        let .Ok(resp) = move fetched else {
+            return .Err("The Tot release download failed. Check the host's repository access and try again.")
+        }
+        let http.ClientResponse { status, headers, body, .. } = move resp
+        let is_redirect = status == 301 || status == 302 || status == 303 ||
+            status == 307 || status == 308
+        if is_redirect {
+            let loc = headers.get("location") ?? ""
+            if loc == "" {
+                return .Err("The Tot release download failed. Check the host's repository access and try again.")
+            }
+            let allowed_loc = updates_release_download_url(loc).is_ok() ||
+                (updates_allow_loopback_http(loc) && loc.starts_with(download_base))
+            if !allowed_loc {
+                return .Err("The release download URL is not a GitHub release asset.")
+            }
+            url = loc
+            continue
+        }
+        if status < 200 || status >= 300 {
+            return .Err("The Tot release download failed. Check the host's repository access and try again.")
+        }
+        if body.len() != expected_size {
+            return .Err("The Tot release download failed its integrity check.")
+        }
+        return .Ok(body)
+    }
+    .Err("The Tot release download failed. Check the host's repository access and try again.")
+}
+
+priv fn updates_download_and_cache_asset(release: std.json.Value, asset: UpdatesAssetMeta) -> Result<Vec<u8>, str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError, std.os.Errno } {
+    if !std.sys.Fs.exists(UPDATES_RELEASE_CACHE_DIR)? {
+        std.sys.Fs.create_dir_mode(UPDATES_RELEASE_CACHE_DIR, 448u32)?
+    }
+    let destination = "$UPDATES_RELEASE_CACHE_DIR/${asset.id}"
+    if updates_verify_cached_file(destination, asset) is .Some(cached) {
+        return .Ok(cached)
+    }
+    let tmp_dir = "$UPDATES_RELEASE_CACHE_DIR/.download-${std.Uuid.v4()?.text()}"
+    std.sys.Fs.create_dir_mode(tmp_dir, 448u32)?
+    defer { std.sys.Fs.remove_tree(tmp_dir) ?? () }
+
+    let staged_path = "$tmp_dir/${asset.name}"
+    let tag = attr(release, "tag_name")
+    let version = if tag.len() > 1 { tag[1..tag.len()].clone() } else { "" }
+    let gh = updates_gh_bin()
+    let gh_res = run_tool(gh, [
+        "release", "download", tag.clone(), "--repo", UPDATES_DISTRIBUTION_REPO,
+        "--pattern", asset.name.clone(), "--dir", tmp_dir.clone()
+    ], ".", .None, [], 600_000_000_000u64, 64000u64)
+    let downloaded_via_gh = gh_res.found && !gh_res.timed_out && gh_res.code == 0 && (std.sys.Fs.exists(staged_path) ?? false)
+    if !downloaded_via_gh {
+        let base = updates_download_base()
+        let dl_url = "$base/$UPDATES_DISTRIBUTION_REPO/releases/download/$tag/${asset.name}"
+        let raw_bytes = match updates_download_binary_http(dl_url, asset.size) {
+            .Ok(b) => b,
+            .Err(msg) => return .Err(msg)
+        }
+        std.sys.Fs.write(staged_path, raw_bytes)?
+    }
+    let .Some(verified_bytes) = updates_verify_cached_file(staged_path, asset) else {
+        return .Err("The Tot release download failed its integrity check.")
+    }
+    if asset.name == updates_release_feed_name(version) {
+        let text = try { std.text.from_utf8_slice(verified_bytes.view_of())? } catch {
+            _ => return .Err("Unexpected Tot update metadata.")
+        }
+        if !updates_validate_feed_yml(text, version) {
+            return .Err("Unexpected Tot update metadata.")
+        }
+    }
+    std.sys.Fs.rename(staged_path, destination)?
+    .Ok(verified_bytes)
+}
+
+// Handles GET /api/desktop-updates (190),
+// GET /api/desktop-updates/{tag}/direct/{asset} (191),
+// GET /api/desktop-updates/{tag}/{asset} (192).
+priv fn updates_desktop_http(db: u64, req: http.Request, service_version: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad, std.sys.IoError, std.os.Errno } {
+    if req.route_id() == 190u32 {
+        let current = query_arg(req, "current", service_version)
+        let refresh = query_arg(req, "refresh", "") == "1"
+        return match updates_desktop_view_value(db, current, refresh, now)? {
+            .Ok(val) => http.Response.json(200, val).with_header("Cache-Control", "private, no-store"),
+            .Err(msg) => denied(502, msg)
+        }
+    }
+    let tag = req.param(0u64) ?? ""
+    let asset_name = req.param(1u64) ?? ""
+    if tag == "" || asset_name == "" {
+        return denied(404, "Unknown Tot update asset.")
+    }
+    if req.route_id() == 191u32 {
+        let rel = match updates_find_release_by_tag(db, tag, true, now)? {
+            .Ok(r) => r,
+            .Err(msg) => return denied(400, msg)
+        }
+        return match updates_direct_asset_ticket(db, rel, asset_name, now)? {
+            .Ok(ticket) => http.Response.json(200, ticket).with_header("Cache-Control", "private, no-store"),
+            .Err(msg) => denied(400, msg)
+        }
+    }
+    if req.route_id() == 192u32 {
+        let rel = match updates_find_release_by_tag(db, tag, false, now)? {
+            .Ok(r) => r,
+            .Err(msg) => return denied(400, msg)
+        }
+        let asset = match updates_release_asset(rel, asset_name) {
+            .Ok(a) => a,
+            .Err(msg) => return denied(400, msg)
+        }
+        return match updates_download_and_cache_asset(rel, asset)? {
+            .Ok(bytes) => {
+                let ct = if asset_name.ends_with(".yml") { "application/yaml" } else { "application/octet-stream" }
+                http.Response.bytes(200, move bytes).with_content_type(ct)
+            },
+            .Err(msg) => denied(400, msg)
+        }
+    }
+    denied(404, "Unknown Tot update asset.")
+}

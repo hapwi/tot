@@ -1,0 +1,109 @@
+namespace network_peer
+
+// socat terminates TLS and hands each HTTP request to a separate peer.
+// Mirror the tailnet helper's header rewrite and flush SSE as it arrives.
+priv fn proxy(importing: bool) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let input = std.bytes.Bytes.new()
+    let request = ""
+    let length = 0u64
+    let start = 0u64
+    while input.len()<131072 {
+        if std.sys.Stdio.read_in(mut input)?==0 { return }
+        let raw = input.to_str()?
+        if start==0 {
+            let .Ok(end) = try raw.find("\r\n\r\n") else { continue }
+            start = end+4
+            let lines = raw[0..end].clone().split("\r\n")
+            request = "${lines[0]}\r\nConnection: close\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 127.0.0.1\r\n"
+            for i in 1..lines.len() {
+                let line = lines[i]
+                let .Ok(colon) = try line.find(":") else { continue }
+                let key = std.text.lower(line[0..colon])
+                let value = line[colon+1..line.len()].trim()
+                if key=="connection" || key=="forwarded" || key.starts_with("tailscale-") || key.starts_with("x-forwarded-") { continue }
+                if key=="host" { request.push("X-Forwarded-Host: $value\r\n") }
+                if key=="content-length" { length = std.num.parse_u64(value) ?? 0 }
+                request.push("$line\r\n")
+            }
+        }
+        if raw.len()<start+length { continue }
+        if importing { import_request(request,raw[start..start+length])?; return }
+        request.push("\r\n")
+        request.push(raw[start..start+length])
+        let dest = std.sys.Fs.read_text("upstream")?
+        if dest=="other" {
+            std.sys.Stdio.write_out("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"requiresPairing\":true,\"paired\":false}")?
+            std.sys.write_text("answered","yes")?
+            return
+        }
+        let port = std.num.parse_u16(dest) ?? 0
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port),.None)?
+        defer { std.sys.Net.close(move fd) ?? () }
+        std.sys.Net.send(fd,request)?
+        loop {
+            input.clear()
+            if std.sys.Net.recv_upto(fd,mut input,16384)?==0 { return }
+            std.sys.Stdio.write_out(input.view_of())?
+        }
+    }
+}
+
+priv fn helper(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    assert std.sys.Env.var("TS_AUTHKEY").is_none()
+    fixture_io.append("$root/helper.log","${std.sys.Process.pid()} ${std.json.encode(args)}")?
+    std.sys.Stdio.write_out("{\"state\":\"starting\"}\n")?
+    let mode = std.sys.Fs.read_text("$root/mode")?
+    if mode=="exit" { return }
+    if mode=="bad" {
+        std.sys.Stdio.write_out("{\"state\":\"ready\",\"address\":\"https://evil.example\"}\n")?
+    } else {
+        std.sys.Stdio.write_out("{\"state\":\"needs_login\",\"authUrl\":\"https://login.tailscale.com/a/fixture\"}\n")?
+        while std.sys.Fs.read_text("$root/mode")?!="ready" { std.sys.Clock.sleep(std.time.millis(50)) }
+        std.sys.Stdio.write_out("{\"state\":\"ready\",\"address\":\"https://tot-mine.example.ts.net/\"}\n")?
+    }
+    let buf = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut buf)?
+}
+
+priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let args = std.os.args()
+    if args[0]=="proxy" || args[0]=="import" { proxy(args[0]=="import")?; return 0 }
+    let root = std.sys.Env.var("HOME") ?? ""
+    assert root.starts_with("/")
+    if args[0]=="--state-dir" { helper(root,args)?; return 2 }
+    assert std.sys.Env.var("TAILSCALE_BE_CLI")==.Some("1")
+    fixture_io.append("$root/tailscale.log",std.json.encode(args))?
+    if std.sys.Fs.exists("$root/broken")? { return 1 }
+    let path = "$root/serve.json"
+    let config = std.sys.Fs.read_text(path)?
+    if args[0]=="status" {
+        assert args.len()==2 && args[1]=="--json"
+        std.sys.Stdio.write_out(std.sys.Fs.read_text("$root/status.json")?)?
+    } else if args[1]=="status" {
+        assert args.len()==3 && args[0]=="serve" && args[2]=="--json"
+        std.sys.Stdio.write_out(config)?
+    } else {
+        assert args.len()==4 && args[0]=="serve"
+        fixture_io.append("$root/changes",std.json.encode(args))?
+        if std.sys.Fs.exists("$root/ignore")? { return 0 }
+        let other = config.contains("desk.example.ts.net:443\"")
+        let web = if other { "\"desk.example.ts.net:443\":{\"Handlers\":{\"/\":{\"Proxy\":\"http://127.0.0.1:9\"}}}" } else { "" }
+        let tcp = if other { "\"443\":{\"HTTPS\":true}" } else { "" }
+        if args[3]=="off" {
+            assert args[1].starts_with("--https=") && args[2]=="--set-path=/"
+            if !other { std.sys.write_text(path,"{}")?; return 0 }
+        } else {
+            assert args[1]=="--bg" && args[2].starts_with("--https=")
+            let port = args[2].split("=")[1]
+            if other { web.push(","); tcp.push(",") }
+            web.push("\"desk.example.ts.net:$port\":{\"Handlers\":{\"/\":{\"Proxy\":\"${args[3]}\"}}}")
+            tcp.push("\"$port\":{\"HTTPS\":true}")
+        }
+        std.sys.write_text(path,"{\"Web\":{$web},\"TCP\":{$tcp}}")?
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    run() ?? 1
+}

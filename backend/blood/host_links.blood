@@ -1,0 +1,292 @@
+namespace tot
+
+priv struct ParsedInvitation {
+    endpoint: str,
+    origin: str,
+    instance_id: str,
+    label: str,
+    code: str,
+    expires_at: i64
+}
+
+priv fn parse_pairing_link(raw: str, now: i64) -> Result<ParsedInvitation, str> {
+    if raw.len() > 8192 { return .Err("Paste a Tot pairing link.") }
+    let trimmed = std.text.trim(raw)
+    let .Ok(hash_pos) = try trimmed.find("#") else {
+        return .Err("Paste the pairing link from your Tot host.")
+    }
+    let base = trimmed[0..hash_pos].clone()
+    let frag = trimmed[hash_pos + 1..trimmed.len()].clone()
+    let link_origin = pairing_origin(base)
+    if link_origin == "" {
+        return .Err("This pairing link is invalid or expired. Create a new one on your host.")
+    }
+    let encoded = ""
+    for pair in http.Form.parse(frag) {
+        if pair.0 == "tot-pair" { encoded = pair.1; break }
+    }
+    if encoded == "" {
+        return .Err("Paste the pairing link from your Tot host.")
+    }
+    let .Ok(doc) = try std.json.Doc.parse(encoded) else {
+        return .Err("This pairing link is invalid or expired. Create a new one on your host.")
+    }
+    let node = doc.root()
+    if !node.is_object() {
+        return .Err("This pairing link is invalid or expired. Create a new one on your host.")
+    }
+    let protocol = field(node, "protocol")
+    let endpoint = field(node, "endpoint")
+    let origin = field(node, "origin")
+    let instance_id = field(node, "instanceId")
+    let code = field(node, "code")
+    let label = field(node, "label")
+    let expires_at: i64 = if node.get("expiresAt") is .Some(v) { v.to_value().as_i64() ?? 0 } else { 0 }
+    if protocol != "tot-pairing-v1" || endpoint == "" || instance_id == "" ||
+       !valid_token(code) || expires_at <= now || origin != link_origin {
+        return .Err("This pairing link is invalid or expired. Create a new one on your host.")
+    }
+    if std.text.trim(label) == "" || units(label) > 64 {
+        return .Err("Create a new Tot host invitation with a host name of 1–64 characters.")
+    }
+    .Ok(ParsedInvitation {
+        endpoint, origin, instance_id, label: std.text.trim(label), code, expires_at
+    })
+}
+
+priv fn parse_remote_json(resp: OutboundResponse) -> Result<std.json.Value, str> {
+    if resp.status == 404 {
+        return .Err("Update Tot on the other host to a version with host links, then create a new invitation.")
+    }
+    if resp.body == "" { return .Err("The Tot host returned an empty response.") }
+    let .Ok(val) = try std.json.decode<std.json.Value>(resp.body) else {
+        return .Err("The Tot host returned an invalid response.")
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        if resp.status == 401 || resp.status == 403 {
+            return .Err("This Tot host grant expired, was revoked or lacks access. Pair the host again in Settings → Host & devices.")
+        }
+        let err_msg = attr(val, "error")
+        if err_msg != "" {
+            return .Err("Tot host: ${redact_remote_error(err_msg)}")
+        }
+        return .Err("Tot host: The linked Tot host could not complete that request.")
+    }
+    if !(val is .Object { .. }) {
+        return .Err("The Tot host returned an invalid response.")
+    }
+    .Ok(val)
+}
+
+priv fn host_link_headers(token: str, origin: str, instance_id: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    out.push(("Authorization", "Bearer $token"))
+    out.push(("Origin", origin.clone()))
+    out.push(("X-Tot-Instance", instance_id.clone()))
+    out.push(("Content-Type", "application/json"))
+    out
+}
+
+priv fn revoke_unused_host_grant(endpoint: str, token: str, origin: str, instance_id: str) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let hdrs = host_link_headers(token, origin, instance_id)
+    match (try outbound_http(.Post, "$endpoint/pairing/revoke", hdrs.view_of(), "{}", 15000, false, 1000000)) {
+        .Ok(resp) => (resp.status >= 200 && resp.status < 300) || resp.status == 401,
+        .Err(_) => false
+    }
+}
+
+priv fn calling_grant_still_valid(host: Tx, token_hash: str, endpoint: str, instance: str, now: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if token_hash == "" { return true }
+    for record in devices(host)? {
+        if record.hash == token_hash {
+            if !active_device(record.device, endpoint, instance, now) { return false }
+            for scope in scopes(true) {
+                if !record.device.scopes.contains(scope) { return false }
+            }
+            return true
+        }
+    }
+    false
+}
+
+fn host_links_connect(db: u64, req: http.Request, endpoint: str, instance: str, public_origin: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let token_hash = request_hash(req)
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let .Some(link_node) = doc.root().get("link") else {
+        return denied(400, "Paste the pairing link from the other Tot host.")
+    }
+    let .Some(link_raw) = link_node.as_str() else {
+        return denied(400, "Paste the pairing link from the other Tot host.")
+    }
+    let inv = match parse_pairing_link(link_raw, now) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let my_origin = shared_origin(host, endpoint, public_origin)?
+    let remote_ep = validate_remote_endpoint(inv.endpoint)
+    if remote_ep == "" || remote_ep != inv.endpoint || inv.origin != my_origin {
+        return denied(400, "Create the invitation on the other Tot host for this host's exact address shown in Settings → Host & devices.")
+    }
+    if inv.instance_id == instance || remote_ep == my_origin {
+        return denied(400, "This is the current Tot host. Choose a different host.")
+    }
+    let existing_links = setting(host, "tot-host-links", "[]")?
+    let already = first(host, r#"SELECT 1 FROM json_each(?1) WHERE value->>'instanceId'=?2 OR value->>'endpoint'=?3 LIMIT 1"#,
+        [existing_links.clone(), inv.instance_id.clone(), remote_ep.clone()], "")?
+    if already == "1" {
+        return denied(400, "That Tot host is already linked. Remove its old link before pairing again.")
+    }
+    let count = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", existing_links, "0")?) ?? 0
+    if count >= 8 {
+        return denied(400, "Tot supports up to eight linked hosts.")
+    }
+    let my_chat_env = attr(stored_json(host, "chat-t3-runtime")?, "environmentId")
+
+    // Step 1: Exchange invitation code with the remote Tot host (outside any write lock).
+    let device_label = "Tot host ${origin_hostname(my_origin)}"
+    if device_label.len() > 64 {
+        let cut = device_label.floor_char_boundary(64)
+        device_label = device_label[0..cut].clone()
+    }
+    let ex_body = first(host, "SELECT json_object('code',?,'deviceLabel',?)", [inv.code.clone(), device_label], "{}")?
+    let ex_hdrs: Vec<(str, str)> = Vec.new()
+    ex_hdrs.push(("Origin", inv.origin.clone()))
+    ex_hdrs.push(("Content-Type", "application/json"))
+    ex_hdrs.push(("X-Tot-Instance", inv.instance_id.clone()))
+    let ex_resp = match (try outbound_http(.Post, "$remote_ep/pairing/exchange", ex_hdrs.view_of(), ex_body, 15000, false, 1000000)) {
+        .Ok(r) => r,
+        .Err(e) => return denied(502, e.message)
+    }
+    let ex_val = match parse_remote_json(ex_resp) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let ex_token = attr(ex_val, "accessToken")
+    let ex_device = attr(ex_val, "deviceId")
+    let ex_scopes_json = scalar(host, "SELECT coalesce(?->'scopes','null')", std.json.encode(ex_val), "null")?
+    let scopes_ok = first(host, r#"SELECT CASE WHEN json_type(?1)='array' AND EXISTS(SELECT 1 FROM json_each(?1) WHERE type='text' AND value='read')
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE type!='text') THEN '1' ELSE '0' END"#, [ex_scopes_json.clone()], "0")? == "1"
+    let ex_exp_ok = true
+    let ex_exp: Option<i64> = .None
+    let ev = ex_val.get("expiresAt") ?? std.json.Value.Null
+    if !(ev is .Null) {
+        match ev.as_i64() {
+            .Some(ts) => {
+                if ts <= now { ex_exp_ok = false } else { ex_exp = .Some(ts) }
+            },
+            .None => { ex_exp_ok = false }
+        }
+    }
+    if attr(ex_val, "instanceId") != inv.instance_id || attr(ex_val, "endpoint") != remote_ep ||
+       attr(ex_val, "origin") != inv.origin || !valid_token(ex_token) || ex_device == "" ||
+       !scopes_ok || !ex_exp_ok {
+        return denied(400, "The paired Tot host did not match the invitation. No link was saved.")
+    }
+
+    // Step 2: Verify the peer's fleet descriptor using the newly minted grant.
+    let fl_hdrs = host_link_headers(ex_token, inv.origin, inv.instance_id)
+    let fl_err = ""
+    let peer_env = ""
+    match (try outbound_http(.Get, "$remote_ep/api/fleet", fl_hdrs.view_of(), "", 15000, false, 1000000)) {
+        .Ok(fl_resp) => {
+            let hdr_inst = fl_resp.headers.get("X-Tot-Instance") ?? ""
+            match parse_remote_json(fl_resp) {
+                .Ok(desc) => {
+                    let env_id = attr(desc, "environmentId")
+                    if hdr_inst != inv.instance_id || attr(desc, "product") != "Tot" ||
+                       attr(desc, "protocol") != "tot-fleet-v1" || env_id == "" ||
+                       env_id.len() > 200 || (my_chat_env != "" && env_id == my_chat_env) {
+                        fl_err = "The paired endpoint is not a distinct compatible Tot host. No link was saved."
+                    } else {
+                        peer_env = env_id
+                    }
+                },
+                .Err(msg) => { fl_err = msg }
+            }
+        },
+        .Err(e) => { fl_err = e.message }
+    }
+    if fl_err != "" {
+        if !revoke_unused_host_grant(remote_ep, ex_token, inv.origin, inv.instance_id) {
+            return denied(400, "Tot host pairing did not finish, and the peer could not confirm revocation. Remove this host's unused grant in that computer's Host & devices settings before retrying.")
+        }
+        return denied(400, fl_err)
+    }
+
+    // Step 3: Commit atomically after re-checking calling grant, origin, and uniqueness.
+    let link_id = std.Uuid.v4()?.text()
+    let commit_err = ""
+    let view_resp = transaction(db, true, |mut tx: Tx| -> Option<http.Response> {
+        let now2 = std.sys.Clock.wall().ns / 1000000
+        if !calling_grant_still_valid(tx, token_hash, endpoint, instance, now2)? {
+            commit_err = "This Tot device grant was revoked."
+            return .None
+        }
+        let current_origin = shared_origin(tx, endpoint, public_origin)?
+        if inv.origin != current_origin {
+            commit_err = "This host's address changed during pairing. Pair again using its new address."
+            return .None
+        }
+        let cur_links = setting(tx, "tot-host-links", "[]")?
+        if first(tx, r#"SELECT 1 FROM json_each(?1) WHERE value->>'instanceId'=?2 OR value->>'endpoint'=?3 LIMIT 1"#,
+            [cur_links.clone(), inv.instance_id.clone(), remote_ep.clone()], "")? == "1" {
+            commit_err = "That Tot host is already linked. Remove its old link before pairing again."
+            return .None
+        }
+        let cur_count = std.num.parse_u64(scalar(tx, "SELECT coalesce(json_array_length(?),0)", cur_links, "0")?) ?? 0
+        if cur_count >= 8 {
+            commit_err = "Tot supports up to eight linked hosts."
+            return .None
+        }
+        let exp_sql = match ex_exp { .Some(v) => "$v", .None => "" }
+        let entry = first(tx, r#"SELECT json_object('id',?1,'endpoint',?2,'origin',?3,'instanceId',?4,
+            'environmentId',?5,'label',?6,'deviceId',?7,'accessToken',?8,'scopes',json(?9),
+            'expiresAt',CASE WHEN ?10='' THEN NULL ELSE CAST(?10 AS INTEGER) END)"#,
+            [link_id.clone(), remote_ep.clone(), inv.origin.clone(), inv.instance_id.clone(),
+             peer_env.clone(), inv.label.clone(), ex_device.clone(), ex_token.clone(), ex_scopes_json.clone(), exp_sql], "{}")?
+        let updated = first(tx, "SELECT json_insert(?1,'$[#]',json(?2))", [cur_links, entry], "[]")?
+        save_setting(tx, "tot-host-links", updated)?
+        .Some(host_links_view(tx, current_origin, now2)?)
+    })?
+    if view_resp is .Some(resp) { return resp }
+    if !revoke_unused_host_grant(remote_ep, ex_token, inv.origin, inv.instance_id) {
+        return denied(400, "Tot host pairing did not finish, and the peer could not confirm revocation. Remove this host's unused grant in that computer's Host & devices settings before retrying.")
+    }
+    denied(400, if commit_err != "" { commit_err } else { "Tot host pairing could not be saved." })
+}
+
+fn host_links_remove(db: u64, req: http.Request, endpoint: str, instance: str, public_origin: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let target_id = field(doc.root(), "id")
+    if target_id == "" { return denied(400, "Unknown Tot host link.") }
+    let links = setting(host, "tot-host-links", "[]")?
+    let record_json = first(host, "SELECT value FROM json_each(?1) WHERE value->>'id'=?2 LIMIT 1",
+        [links, target_id.clone()], "")?
+    if record_json == "" { return denied(400, "Unknown Tot host link.") }
+    let record = std.json.decode<std.json.Value>(record_json)?
+    let remote_ep = attr(record, "endpoint")
+    let token = attr(record, "accessToken")
+    let orig = attr(record, "origin")
+    let inst = attr(record, "instanceId")
+    if !revoke_unused_host_grant(remote_ep, token, orig, inst) {
+        return denied(400, "The other Tot host did not confirm revocation. Revoke this host from its Host & devices settings before removing the link.")
+    }
+    transaction(db, true, |mut tx: Tx| -> http.Response {
+        let now2 = std.sys.Clock.wall().ns / 1000000
+        let cur = setting(tx, "tot-host-links", "[]")?
+        let filtered = first(tx, r#"SELECT coalesce(json_group_array(json(value)),'[]') FROM json_each(?1) WHERE value->>'id'!=?2"#,
+            [cur, target_id.clone()], "[]")?
+        save_setting(tx, "tot-host-links", filtered)?
+        host_links_view(tx, shared_origin(tx, endpoint, public_origin)?, now2)?
+    })?
+}

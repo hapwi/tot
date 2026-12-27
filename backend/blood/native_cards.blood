@@ -1,0 +1,127 @@
+namespace tot
+
+// Only the bound thread's dynamic tools can publish cards. The phone classifies
+// compact items before requesting details, so preserve just the display flags.
+fn native_cards(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let rows = statement(tx,r#"WITH candidates AS (SELECT *,payload_json->>'toolName' IN ('image_gen.imagegen','image_gen','image_edit',
+        'image_generate','image_generation','image_gen__imagegen','mcp__image_gen__imagegen') image_tool
+        FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND type='dynamic_tool')
+        SELECT turn_item_id,coalesce(run_id,''),status,updated_at,payload_json->>'toolName',
+        coalesce(payload_json->>'startedAt',''),CASE WHEN image_tool THEN 'null' ELSE coalesce(payload_json->'output','null') END,
+        coalesce(json_type(payload_json,'$.input.show'),''),coalesce(payload_json->>'$.input.action',''),image_tool
+        FROM candidates WHERE json_type(payload_json,'$.toolName')='text'
+        AND (image_tool
+          OR (status='completed' AND (instr(lower(payload_json->>'toolName'),'html_render')>0
+              OR json_type(payload_json,'$.input.show')='true')))"#,[thread.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let .Ok(html) = try regex.Matcher.compile(r#"(?i)^(tot[.:/]|mcp__tot__|(mcp[-_]{1,2})?t3[-_ ]?code(__|[-_.:/ ]|\s*·\s*)|t3-code-.+_)html_render$"#,.{}) else { fail DbError { code: 20 } }
+    let .Ok(suffix) = try regex.Matcher.compile(r#"(?i)\s+complete(d)?$"#,.{}) else { fail DbError { code: 20 } }
+    let .Ok(usage) = try regex.Matcher.compile(r#"(^|[_.:/-])tot_usage$"#,.{}) else { fail DbError { code: 20 } }
+    let .Ok(routine) = try regex.Matcher.compile(r#"(^|[_.:/-])tot_routine$"#,.{}) else { fail DbError { code: 20 } }
+    let states: Vec<str> = ["idle","pending","waiting","running","completed","failed","cancelled","interrupted"]
+    let cards: Vec<str> = []
+    while next_row(rows)? {
+        let name = column(rows,4)?
+        let status = column(rows,2)?
+        let card = std.json.object()
+        if column(rows,9)?=="1" && states.contains(status) {
+            card.push("toolName",json_text(name))
+        } else {
+            if status!="completed" { continue }
+            let tool = name.trim().clone()
+            if regex.is_match(suffix,tool) {
+                let n = if std.text.lower(tool).ends_with("d") { 9u64 } else { 8u64 }
+                tool=tool[0..tool.len()-n].trim().clone()
+            }
+            let kind = ""
+            if tool=="html_render" || regex.is_match(html,tool) {
+                kind="html_render"
+            } else if column(rows,7)?=="true" {
+                let input = std.json.object()
+                input.push("show",.Bool(true))
+                if regex.is_match(usage,name) { kind="tot_usage" }
+                if regex.is_match(routine,name) && column(rows,8)?=="list" {
+                    kind="tot_routine"
+                    input.push("action",json_text("list"))
+                }
+                card.push("input",std.json.ObjectBuilder.finish(move input))
+            }
+            if kind=="" { continue }
+            let .Ok(output) = try std.json.decode<std.json.Value>(column(rows,6)?) else { continue }
+            let .Some(detail) = native_card_output(output,kind,0) else { continue }
+            card.push("toolName",json_text(kind))
+            card.push("output",detail)
+        }
+        let updated = column(rows,3)?
+        let started = column(rows,5)?
+        card.push("id",json_text(column(rows,0)?))
+        card.push("threadId",json_text(thread))
+        card.push("runId",nullable(column(rows,1)?))
+        card.push("startedAt",json_text(if parse_iso_ms(started) is .Some { started } else { updated.clone() }))
+        card.push("updatedAt",json_text(updated))
+        card.push("type",json_text("dynamic_tool"))
+        card.push("status",json_text(status))
+        cards.push(std.json.encode(std.json.ObjectBuilder.finish(move card)))
+    }
+    let raw = std.text.join(cards,",")
+    "[$raw]"
+}
+
+// Follow only the envelope paths and bounds accepted by the phone readers.
+priv fn native_card_output(v: std.json.Value, kind: str, depth: u64) -> Option<std.json.Value> {
+    let html = kind=="html_render"
+    if depth>6 || (!html && depth>4) { return .None }
+    if v.as_str() is .Some(raw) {
+        if html && units(raw)>16384 { return .None }
+        let .Ok(decoded) = try std.json.decode<std.json.Value>(raw) else { return .None }
+        return native_card_output(decoded,kind,depth+1)
+    }
+    if v.is_array() {
+        for i in 0u64..std.num.min(v.len(),if html { 100u64 } else { 20u64 }) {
+            let block = v.at(i) ?? std.json.Value.Null
+            if html && attr(block,"type")!="text" { continue }
+            let child = if html { member(block,"text") } else { block.clone() }
+            if native_card_output(child,kind,depth+1) is .Some(found) { return .Some(found) }
+        }
+        return .None
+    }
+    if !v.is_object() || flag(v,"isError") || flag(v,"is_error") || !(member(v,"error") is .Null) { return .None }
+    if html {
+        if native_html_card(member(v,"htmlRender")) is .Some(doc) { return .Some(doc) }
+    } else if kind=="tot_usage" {
+        if native_usage_card(member(v,"visual")) is .Some(usage) { return .Some(usage) }
+    } else if native_routine_card(v) is .Some(list) { return .Some(list) }
+    let keys: Vec<str> = ["structuredContent","content","text"]
+    for key in keys {
+        let child = member(v,key)
+        if key=="text" && (html || !child.is_str()) { continue }
+        if html && key=="content" && !child.is_array() { continue }
+        if native_card_output(child,kind,depth+1) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn native_html_card(v: std.json.Value) -> Option<std.json.Value> {
+    let id = attr(v,"attachmentId")
+    if !id.ends_with("-html") || id.len()>200 || !member(v,"title").is_str() || !member(v,"height").is_number() { return .None }
+    for c in std.bytes.of_str(id) {
+        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' || c=='-' || c=='_') { return .None }
+    }
+    let doc = std.json.object()
+    doc.push("attachmentId",json_text(id))
+    doc.push("title",json_text(clip(attr(v,"title").trim(),200)))
+    doc.push("height",member(v,"height"))
+    let samples = member(v,"heights")
+    if samples.is_array() && samples.len()>0 && samples.len()<=24 {
+        let valid = true
+        for i in 0u64..samples.len() {
+            let pair = samples.at(i) ?? std.json.Value.Null
+            let width = (pair.at(0) ?? std.json.Value.Null).as_i64() ?? 0i64
+            if !pair.is_array() || pair.len()!=2 || width<1 || width>10000 || !(pair.at(1) ?? std.json.Value.Null).is_number() { valid=false; break }
+        }
+        if valid { doc.push("heights",samples) }
+    }
+    let out = std.json.object()
+    out.push("htmlRender",std.json.ObjectBuilder.finish(move doc))
+    .Some(std.json.ObjectBuilder.finish(move out))
+}

@@ -1,0 +1,65 @@
+namespace provider_peer
+
+priv fn send(json: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$json\n")?
+}
+
+priv fn run() needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let path = std.sys.Process.self_path()?
+    let spec = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$path.json")?)?
+    let log = spec.get("log")?.as_str() ?? ""
+    let hold = (spec.get("hold") ?? .Null).as_str() ?? ""
+    let thread = spec.get("threadId")?
+    let turn = spec.get("turnId")?
+    let args = std.json.encode(std.os.args())
+    let home = std.json.encode(std.sys.Env.var("CODEX_HOME"))
+    let env = std.json.encode(std.sys.Env.var("FIXTURE_ENV"))
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line == "" { break }
+        let request = std.json.decode<std.json.Value>(line)?
+        let method = (request.get("method") ?? .Null).as_str() ?? ""
+        let id = request.get("id") ?? .Null
+        let params = request.get("params") ?? .Null
+        if method == "thread/start" {
+            let tools = params.get("dynamicTools")?
+            assert tools.len() > 0
+            for i in 0..tools.len() {
+                assert tools.at(i)?.get("type")? == .Str("function")
+            }
+        }
+        if method == "initialize" || method == "thread/start" || method == "thread/resume" || method == "turn/start" {
+            let model = params.get("model") ?? .Null
+            let extra = if method == "initialize" { "" } else { ",\"model\":$model" }
+            fixture_io.append(log,"{\"kind\":\"$method\",\"argv\":$args,\"codex_home\":$home,\"custom_env\":$env$extra}")?
+        }
+        match method {
+            "initialize" => send("{\"id\":$id,\"result\":{\"userAgent\":${spec.get("userAgent")?}}}")?,
+            "account/read" => send("{\"id\":$id,\"result\":${spec.get("account")?}}")?,
+            "model/list" => send("{\"id\":$id,\"result\":{\"data\":${spec.get("models")?},\"nextCursor\":null}}")?,
+            "thread/start" | "thread/resume" => {
+                let native = if method == "thread/start" { std.json.encode(thread) } else { std.json.encode(params.get("threadId")?) }
+                send("{\"id\":$id,\"result\":{\"thread\":{\"id\":$native}}}")?
+            }
+            "turn/start" => {
+                send("{\"id\":$id,\"result\":{\"turn\":{\"id\":$turn}}}")?
+                send("{\"method\":\"turn/started\",\"params\":{\"threadId\":$thread,\"turn\":{\"id\":$turn}}}")?
+                while hold != "" && std.sys.Fs.exists(hold)? { std.sys.Clock.sleep(std.time.millis(50)) }
+                let item = std.json.encode("msg-${turn.as_str() ?? ""}")
+                let text = spec.get("reply") ?? .Str("offline reply")
+                let ids = "\"threadId\":$thread,\"turnId\":$turn"
+                send("{\"method\":\"item/agentMessage/delta\",\"params\":{$ids,\"itemId\":$item,\"delta\":$text}}")?
+                send("{\"method\":\"item/completed\",\"params\":{$ids,\"item\":{\"type\":\"agentMessage\",\"id\":$item,\"text\":$text,\"phase\":\"final_answer\"}}}")?
+                send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":$thread,\"turn\":{\"id\":$turn,\"status\":\"completed\"}}}")?
+            }
+            _ => if id != .Null { send("{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"unsupported\"}}")? },
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("provider peer failed"); 1u8 } }
+}

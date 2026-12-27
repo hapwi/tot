@@ -1,0 +1,106 @@
+namespace tot
+
+priv const CHAT_FEED: str = "/api/events?chatUpdates=1&live=1"
+priv const WORKER_FEED: str = "/api/agent?updates=1&content=recent&delta=1&view=worker-progress&threadId=worker"
+
+priv fn feed_open(client: DeviceClient, path: str, mut buf: std.bytes.Bytes) -> std.sys.IoChild
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let cmd = std.sys.command("curl")
+    for arg in ["-q","-sSN","-i","--max-time","40","--noproxy","*","-H","Origin: ${client.origin}","-H","X-Tot-Request: 1","${client.origin}$path"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    if client.token!="" {
+        for arg in ["-H","Authorization: Bearer ${client.token}","-H","X-Tot-Instance: ${client.instance}"] { std.sys.arg(mut cmd,arg) }
+    }
+    let stream = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    let headers = try { feed_block(mut stream,mut buf,"\r\n\r\n")? } catch {
+        err => { std.sys.IoChild.abort(move stream); fail err }
+    }
+    assert headers.contains("200 OK") && headers.contains("text/event-stream") && headers.contains("no-store")
+    assert headers.contains(client.instance)
+    move stream
+}
+
+priv fn feed_block(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, delimiter: str) -> str
+    fails { std.sys.IoError, std.Malformed } {
+    loop {
+        if (try buf.to_str()) is .Ok(text) && (try std.text.split_once(text,delimiter)) is .Ok(pair) {
+            let block = pair.before.clone()
+            buf.consume(block.len()+delimiter.len())
+            return block
+        }
+        assert buf.len()<2000000
+        if child.read_stdout_within(mut buf,5000000000)?==0 { assert buf.len()==0; return "" }
+    }
+}
+
+priv fn feed_event(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, name: str) -> std.json.Value
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    for _ in 0u64..12 {
+        let frame = feed_block(mut child,mut buf,"\n\n")?
+        assert frame!=""
+        let event = ""
+        for line in frame.lines() {
+            if line.starts_with("event: ") { event=line[7..].clone() }
+            if line.starts_with("data: ") && event==name { return wh_json(line[6..])? }
+        }
+    }
+    fail NotFound {}
+}
+
+priv fn feed_access(local: DeviceClient, host: Tx)
+    needs { std.sys.Host, SQLite } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let cmd = std.sys.command("curl")
+    for arg in ["-q","-sS","--max-time","4","--noproxy","*","-o","/dev/null","-w","%{http_code}","-H","X-Tot-Request: 1","-H","Origin: https://other.invalid","${local.origin}$CHAT_FEED"] { std.sys.arg(mut cmd,arg) }
+    assert std.sys.run_bytes(cmd,100)?.stdout.to_str()?=="403"
+    let _ = device_call(local,"$CHAT_FEED&token=invalid","",400)?
+    let reader = device_pair(local,"read")?
+    let auth = DeviceClient { token: attr(reader,"accessToken"), ..local.clone() }
+    let _ = device_call(DeviceClient { instance: "wrong", ..auth.clone() },CHAT_FEED,"",401)?
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    let paired = feed_open(auth,CHAT_FEED,mut a)?
+    defer std.sys.IoChild.abort(move paired)
+    let general = feed_open(auth,"/api/events",mut b)?
+    defer std.sys.IoChild.abort(move general)
+    let listing = feed_event(mut general,mut b,"agent-terminals")?
+    assert listing.get("canStop")? == .Bool(false) && listing.get("terminals")?.len()==0
+    assert feed_block(mut paired,mut a,"\n\n")?=="data: ready"
+    let _ = device_call(local,"/api/machines/revoke","{\"deviceId\":${reader.get("deviceId")?}}",200)?
+    assert feed_block(mut paired,mut a,"\n\n")?=="" && feed_block(mut general,mut b,"\n\n")?==""
+    let _ = device_call(auth,CHAT_FEED,"",401)?
+    let c = std.bytes.Bytes.new()
+    let feed = feed_open(local,"/api/events?userMessages=1&native=1",mut c)?
+    defer std.sys.IoChild.abort(move feed)
+    let _ = feed_event(mut feed,mut c,"agent-terminals")?
+    check_db(SQLite.exec(host.db,c"BEGIN; INSERT INTO messages VALUES('live-user','p','user','Hello from iPhone',NULL,'now'); INSERT INTO settings VALUES('message-reply-target:live-user',json_object('messageId','parent')); COMMIT"))?
+    let incoming = feed_event(mut feed,mut c,"user-message")?
+    assert attr(incoming,"text")=="Hello from iPhone" && attr(incoming,"reply_to_message_id")=="parent"
+    assert std.json.encode(feed_event(mut feed,mut c,"change")?.get("topics")?).contains("\"messages\"")
+}
+
+priv fn feed_seed(host: Tx, tx: Tx, env: str) needs { SQLite } fails { DbError } {
+    let project = "tot-chat-project:$env"
+    let selection = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+    save_setting(host,"chat-selection",selection)?
+    save_setting(host,"chat-session:s",first(host,r#"SELECT json_object('backend','tot-t3','id','s','epoch','epoch',
+        'environmentId',?,'threadId','tot-chat:s','projectId',?,'selection',json(?))"#,[env.clone(),project.clone(),selection.clone()],"")?)?
+    save_setting(host,"chat-current-session",std.json.encode("s"))?
+    save_setting(host,"coordinator-backend",std.json.encode("tot-t3"))?
+    save_setting(host,"chat-t3-runtime",scalar(host,"SELECT json_object('environmentId',?,'workspace','/chat')",env,"")?)?
+    save_setting(host,"chat-handoff",r#"{"epoch":"epoch","phase":"active","to":{"threadId":"tot-chat:s"}}"#)?
+    save_setting(host,"discovery",scalar(host,"SELECT json_object('environmentId',?,'projects',json_array(json_object('id','p','workspaceRoot','/repo')))",env,"")?)?
+    run_sql(tx,"INSERT INTO tot_chat_origin VALUES(?,'s','epoch','tot-chat:s',?,'now')",[env.clone(),selection])?
+    run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES(?,'Project','/chat','[]','now','now'),('p','Project','/repo','[]','now','now')"#,[project.clone()])?
+    for (id,p) in [("worker","p"),("tot-chat:s",project.clone())] {
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES(?,?,'Task','codex',
+            'approval-required','default',NULL,'now','now',NULL,NULL,'{"modelSelection":{"model":"offline"}}','codex')"#,[id.clone(),p.clone()])?
+    }
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('run','tot-chat:s',1,'codex','codex',NULL,'running','now',NULL,'{"userMessageId":"msg"}')"#,[])?
+    run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('msg','tot-chat:s','run','hash','')",[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('answer','tot-chat:s','run','node','assistant',1,'now','now','{"text":"Hello"}')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES
+        ('a','worker',1,'assistant_message','completed','now','{"text":"worker reply"}'),
+        ('b','worker',2,'assistant_message','completed','now','{"text":"second reply"}')"#,[])?
+}

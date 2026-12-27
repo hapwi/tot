@@ -1,0 +1,138 @@
+namespace tot
+
+// The device grant authorizes opening a conversation. The separate cookie
+// authorizes only that session, never general paired-device operations.
+fn browser_session_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post,"/api/photo/adopt",382u32)?
+    b.add(.Post,"/api/chat/browser-session",330u32)?
+    b.add(.Post,"/api/chat/bootstrap",331u32)?
+    b.add(.Post,"/api/chat/input-client",332u32)?
+    b.add(.Post,"/api/auth/websocket-ticket",333u32)?
+}
+
+fn browser_session_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str,
+    release: str, now: i64, sockets: bool) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    transaction(db,true,|mut host: Tx| -> http.Response {
+        if req.route_id()!=333 {
+            if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+        }
+        transaction(execution,false,|mut tx: Tx| -> http.Response {
+            browser_session_request(host,tx,req,endpoint,instance,release,now,sockets)?
+        })?
+    })?
+}
+
+fn browser_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if stored_json(host,"coordinator-backend")?.as_str()!=.Some("paused") { return chat_owner(host,tx)? }
+    let id = stored_json(host,"chat-current-session")?.as_str() ?? ""
+    let env = channel_environment(host,tx)?
+    if id=="" || env=="" { return "" }
+    first(tx,r#"SELECT ?1 FROM tot_chat_origin o JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE o.session_id=?2 AND o.session_id=?1->>'id' AND o.epoch=?1->>'epoch' AND o.environment_id=?3
+        AND o.environment_id=?1->>'environmentId' AND o.thread_id=?1->>'threadId' AND t.project_id=?1->>'projectId'
+        AND t.deleted_at IS NULL AND t.archived_at IS NULL"#,[setting(host,"chat-session:$id","null")?,id,env],"")?
+}
+
+fn browser_grant_expiry(host: Tx, device: str, endpoint: str, instance: str, now: i64) -> i64
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let limit = now+2592000000
+    if device=="" { return if endpoint.starts_with("https://") { 0i64 } else { limit } }
+    for record in devices(host)? {
+        let d = record.device
+        if d.device_id!=device || !active_device(d,endpoint,instance,now) { continue }
+        for scope in scopes(true) { if !d.scopes.contains(scope) { return 0 } }
+        let expiry = d.expires ?? limit
+        return if expiry<limit { expiry } else { limit }
+    }
+    0
+}
+
+fn browser_cookie_hash(req: http.Request) -> str {
+    let hash = ""
+    for part in (req.header("Cookie") ?? "").split(";") {
+        let item = part.trim()
+        let .Ok(token) = try std.text.strip_prefix(item,"tot-chat-session=") else { continue }
+        if hash!="" || !valid_token(token) { return "" }
+        hash = digest(item)
+    }
+    hash
+}
+
+fn browser_binding(host: Tx, req: http.Request, session: str, endpoint: str, instance: str, now: i64) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let hash = browser_cookie_hash(req)
+    if hash=="" || session=="" || !checked_headers(req,endpoint.starts_with("https://")) ||
+        (req.route_id()!=332 && (req.header("Origin") ?? endpoint.clone())!=endpoint) { return "" }
+    let raw = first(host,r#"SELECT value FROM settings WHERE key=?1 AND value->>'instanceId'=?2 AND value->>'endpoint'=?3
+        AND value->>'sessionId'=?4->>'id' AND value->>'epoch'=?4->>'epoch' AND value->>'threadId'=?4->>'threadId'
+        AND value->>'environmentId'=?4->>'environmentId' AND value->>'expiresMs'>cast(?5 AS integer)"#,
+        ["chat-browser:$hash",instance.clone(),endpoint.clone(),session.clone(),"$now"],"")?
+    if raw=="" { return "" }
+    let device = scalar(host,"SELECT coalesce(?->>'deviceId','')",raw,"")?
+    if browser_grant_expiry(host,device,endpoint,instance,now)?<=now { return "" }
+    first(host,"SELECT json_set(?,'$.cookieHash',?)",[raw,hash],"")?
+}
+
+fn browser_session_request(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance: str, release: str,
+    now: i64, sockets: bool) -> http.Response needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let route = req.route_id()
+    let session = browser_owner(host,tx)?
+    if route==331 && (session=="" || stored_json(host,"coordinator-backend")?.as_str()!=.Some("tot-t3")) {
+        return parity_json(r#"{"native":false}"#)?
+    }
+    let binding = browser_binding(host,req,session,endpoint,instance,now)?
+    if route==333 {
+        if binding=="" { return denied(401,"Open Tot Code through its authorized application.") }
+        if req.header("X-Tot-Request")!=.Some("1") || credential_query(req) { return http.Response.status(403) }
+        if !sockets { return denied(503,"The host does not have an active WebSocket transport.") }
+        return issue_browser_ticket(host,browser_cookie_hash(req),binding,now)?
+    }
+    if session=="" { return denied(400,"Set up Tot Chat first.") }
+    let device = chat_device(host,req)?
+    let expires = browser_grant_expiry(host,device,endpoint,instance,now)?
+    if expires<=now { return denied(403,"This device does not have the permissions required for the native Tot Code client.") }
+    let same = binding!="" && scalar(host,"SELECT coalesce(?->>'deviceId','')",binding,"")?==device
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    if route==332 {
+        if !same { return denied(401,"Open Tot Code through its authorized application.") }
+        return associate_browser_input(host,input,session,window_device(device),now)?
+    }
+    let owner = std.json.decode<std.json.Value>(session)?
+    let env = attr(owner,"environmentId")
+    let thread = attr(owner,"threadId")
+    if route==382 {
+        if !same { return denied(401,"Open Tot Code through its authorized application.") }
+        let id = field(input,"id")
+        if id.len()!=36 || field(input,"threadId")!=thread || field(input,"environmentId")!=env ||
+            chat_owner(host,tx)?!=session { return denied(409,"Choose a draft in the active conversation.") }
+        // The native host already owns the bytes. Only dispatch consumes the draft.
+        let photos = pending_photos(tx,scalar(tx,"SELECT json_array(?)",id,"")?,session,device)?
+        if photos=="" { return denied(409,"This draft attachment is no longer available.") }
+        return parity_json(scalar(tx,"SELECT ?->0",photos,"null")?)?
+    }
+    let result = first(host,"SELECT json_object('url',?,'environmentId',?,'threadId',?)",
+        ["/code/${percent_encode(env)}/${percent_encode(thread)}",env.clone(),thread.clone()],"")?
+    if route==331 {
+        let flags = scalar(host,r#"SELECT json_object('visible',json(CASE WHEN json_type(?1,'$.visible')='true' THEN 'true' ELSE 'false' END),
+            'nativePreview',json(CASE WHEN json_type(?1,'$.nativePreview')='true' THEN 'true' ELSE 'false' END))"#,
+            std.json.encode(input.to_value()),"")?
+        let client = window_register(host,flags,window_device(device),now)?
+        let shell = browser_shell(host,session,instance,release,sockets)?
+        result = first(host,r#"SELECT json_set(?1,'$.native',json('true'),'$.shell',json(?2),'$.client',json(nullif(?3,'')),
+            '$.workAreaError',CASE WHEN ?3='' THEN 'Could not register a work window.' END)"#,[result,shell,client],"")?
+    }
+    if !marked(host,"chat-native-client-since")? { save_setting(host,"chat-native-client-since",std.json.encode(iso_ms(now)))? }
+    let response = parity_json(result)?
+    if same { return response }
+    let cookie = "tot-chat-session=${secret()?}"
+    let hash = digest(cookie)
+    let raw = first(host,r#"SELECT json_object('sessionId',?1->>'id','threadId',?1->>'threadId','epoch',?1->>'epoch',
+        'environmentId',?1->>'environmentId','deviceId',nullif(?2,''),'instanceId',?3,'endpoint',?4,
+        'expiresAt',?5,'expiresMs',cast(?6 AS integer))"#,[session,device,instance.clone(),endpoint.clone(),iso_ms(expires),"$expires"],"")?
+    run_sql(host,"DELETE FROM settings WHERE key GLOB 'chat-browser:*' AND value->>'expiresMs'<=cast(? AS integer)",["$now"])?
+    save_setting(host,"chat-browser:$hash",raw)?
+    let secure = if endpoint.starts_with("https://") { "; Secure" } else { "" }
+    response.with_header("Set-Cookie","$cookie; Path=/; HttpOnly; SameSite=Strict; Max-Age=${(expires-now)/1000}$secure")
+}

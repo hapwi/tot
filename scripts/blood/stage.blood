@@ -1,0 +1,83 @@
+namespace tools
+
+fn stage_version(raw: str) -> bool {
+    let parts = raw.split("-alpha.")
+    if parts.len()>2 || (parts.len()==2 && parts[1].contains(".")) || parts[0].split(".").len()!=3 { return false }
+    for part in raw.replace("-alpha.",".").split(".") {
+        if part=="" || (part.len()>1 && part.starts_with("0")) { return false }
+        for c in std.bytes.of_str(part) { if c<48 || c>57 { return false } }
+    }
+    parts.len()==1 || parts[1]!="0"
+}
+
+fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, Failure, NotFound } {
+    require(dest!="" && !dest.starts_with("-") && !std.sys.Fs.exists(dest)?,"Choose a new host directory.")?
+    let platform = invoke("uname",["-sm"],".",true)?.trim()
+    require(platform=="Linux x86_64" || platform=="Darwin arm64","Unsupported host platform.")?
+    let commit = invoke("git",["rev-parse","--verify","HEAD"],".",true)?.trim()
+    require(commit.len()==40 && invoke("git",["status","--porcelain","--untracked-files=all"],".",true)?=="","Commit the staging inputs and use a clean checkout.")?
+    let work = scratch()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let archive = "$work/source.tar"
+    run("git",["archive","--format=tar","--output=$archive",commit.clone(),"backend/blood","backend/LICENSE","scripts/UPGRADE.md","LICENSE","network/tailnet","package.json","vendor/hapstack","vendor/shadcn",":(exclude)vendor/hapstack/**/*.test.ts"],".")?
+    run("tar",["-xf",archive.clone()],work)?
+    let version = attr(std.json.decode<std.json.Value>(std.sys.Fs.read_text("$work/package.json")?)?,"version")
+    require(stage_version(version),"Invalid package version.")?
+    let manifest = viewer_snapshot("dist","$work/dist",commit)?
+    let source = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(archive,mut source)?
+    source.push_str(manifest)
+    let digest = sha(source.view_of())
+    let cwd = "$work/backend/blood"
+    let compiler = invoke("blood",["--version"],cwd,true)?.trim()
+    require(compiler=="blood 0.0.22" || compiler.starts_with("blood 0.0.22 "),"Expected Blood 0.0.22.")?
+    let packages = "backend/blood/.blood/pkgs"
+    require(std.sys.Fs.lstat(packages)?.kind==.Dir,"Fetch locked Blood packages first.")?
+    std.sys.Fs.create_dir_mode("$cwd/.blood",448u32)?
+    run("cp",["-R",packages,"$cwd/.blood/pkgs"],".")?
+    sqlite_inputs(cwd,false)?
+    run("blood",["pkg","fetch","--offline","--frozen"],cwd)?
+    let binary = "$work/tot-host"
+    run("blood",["build","--release","-o",binary.clone()],cwd)?
+    let sum = sha(std.sys.Fs.read(binary)?.view_of())
+    std.sys.Fs.create_dir_mode(dest,448u32)?
+    errdefer { let _ = try std.sys.Fs.remove_tree(dest) }
+    let output = std.sys.Fs.resolve(dest)?
+    std.sys.Fs.create_dir_mode("$output/bin",493u32)?
+    std.sys.Fs.create_dir_mode("$output/resources",493u32)?
+    for pair in [(binary.clone(),"bin/tot-host"),("$work/LICENSE","LICENSE"),("$work/backend/LICENSE","backend-LICENSE"),
+        ("$cwd/Blood-NOTICES.txt","Blood-NOTICES.txt"),("$work/scripts/UPGRADE.md","resources/UPGRADE.md")] {
+        let _ = std.sys.Fs.copy_file_with(pair.0,"$output/${pair.1}",std.sys.CopyOptions { mode:.Preserve })?
+    }
+    run("chmod",["755","$output/bin/tot-host"],".")?
+    run("cp",["-R","dist","vendor/hapstack","vendor/shadcn","$output/resources/"],work)?
+    stage_tailnet(work,"$output/resources/bin/tot-tailnet",false)?
+    verify_bundle(output,commit)?
+    let meta = std.json.object()
+    meta.push("product",.Str("Tot"))
+    meta.push("hostProgram",.Str("blood-v1"))
+    meta.push("runeHostRelaunch",std.json.decode<std.json.Value>("1")?)
+    meta.push("sourceCommit",.Str(commit.clone()))
+    meta.push("version",.Str(version))
+    meta.push("binarySha256",.Str(sum))
+    meta.push("sourceDigest",.Str(digest))
+    meta.push("platform",.Str(if platform=="Linux x86_64" { "linux" } else { "darwin" }))
+    meta.push("arch",.Str(if platform=="Linux x86_64" { "x64" } else { "arm64" }))
+    let body = std.json.encode(std.json.ObjectBuilder.finish(move meta))
+    std.sys.write_text("$output/tot-host-release.json",body)?
+    std.sys.Stdio.write_out("$body\n")?
+}
+
+fn check_host() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, Failure, NotFound } {
+    check_host_sources()?
+    dependencies()?
+    run("blood",["test"],"scripts/blood")?
+    let work = scratch()?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let bundle = "$work/host"
+    stage_host(bundle)?
+    verify_host(bundle)?
+    let home = std.sys.Env.var("HOME") ?? ""
+    let path = std.sys.Env.var("PATH") ?? ""
+    run("env",["-i","HOME=$home","PATH=$path","TMPDIR=$work","backend/blood/test-packaging.sh","service",bundle],".")?
+}

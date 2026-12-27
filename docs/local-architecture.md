@@ -1,49 +1,33 @@
 # Local architecture
 
-For the current shared host browser, remote-device behavior and specialist delegation, see [shared browsing and specialists](shared-browser-and-specialists.md). The manual-browser sections below describe the retained legacy Electron tabs.
-
-Tot runs as one Node 24+ loopback HTTP service. Its frontend uses React, Vite, Tailwind and actual shadcn/ui source components, including message, bubble, composer and trace primitives. Bun installs the local UI dependencies and Vite+ compiles them into dist/; Node serves that build alongside its API and built-in SQLite. T3 supplies the actual orchestration infrastructure: provider discovery, authenticated provider sessions, agent runtime, project/workspace binding, threads, permission prompts, delegated workers and durable execution state. Tot does not embed another model SDK or execution engine.
+Tot has a [Blood host](blood-rune.md) and a Rune desktop. The host owns the
+conversation, project catalog, provider connections, worker execution and
+background jobs. A separate [iOS client](../apps/native) can connect to it.
 
 ## Ownership and continuity
 
-Tot's private data directory holds a SQLite database: one visible conversation, project-scoped knowledge, assignment/goal records, main model selection, coordinator identities, a durable send outbox, preferences, and its own external OAuth credential. The default directory is `$XDG_DATA_HOME/tot` or `~/.local/share/tot`. `TOT_DATA_DIR` isolates an instance. Files are private to the local user; credentials never enter browser state, chat, source control or logs. Keep backups private: this local prototype does not add at-rest encryption or an OS keychain.
-
-The coordinator runs in a dedicated neutral T3-managed scratch thread per provider/model. Onboarding chooses the main model only; Tot sees all projects authorized by the connection. A new model can replace its finite provider session while the visible Tot chat remains the same. A new compatible coordinator receives the stable role/tool/authority brief and relevant durable history once. Ordinary follow-ups reuse the same binding and send the new request plus changed inventory, knowledge and unfinished references. Role or response-preference changes refresh the brief in that same conversation. Options/access changes can require a different compatible binding; restart alone does not. The coordinator must resolve the actual target repository and read its instructions before local work; its scratch directory is never the assignment's default target.
-
-Full messages and assignments remain in SQLite. A bounded `<tot-memory>` block retains workspace-level facts. `<tot-project-memory project-id="…">` blocks retain facts separately for valid authorized project IDs; other IDs are rejected. This is an instruction-based memory protocol, not a guarantee of perfect extraction or semantic recall. The read-only /api/memory endpoint retrieves full paginated history, the exact first stored user message, and matching stored notes within the authorized workspace or selected project. Recent context is a finite window, not the beginning of the durable conversation. Legacy project-scoped chat and work are retained.
-
-An assignment is persisted before any T3 mutation. Coordinator creation has no native retry key: Tot saves a unique title before launching; after an uncertain response it finds that title through T3's paginated project inventory and never blindly launches again. Sends use stable client request IDs. After a lost send response, the service scans the real timeline for the assignment marker before retrying. A changed OAuth credential changes T3's idempotency namespace; ambiguous sends then require reconciliation instead of automatic resubmission. Results are upserted with stable IDs, so restart recovery cannot duplicate conversation entries.
+An installed host keeps the main database and execution database under
+`native/state`. The main store holds user preferences, knowledge, project
+registrations and conversation state. The execution store tracks the events,
+runs, attempts and decisions behind that state. The desktop supervisor binds
+the pair to the installed instance. See [updates and recovery](app-host-lifecycle.md).
 
 ## Project assignment routing
 
-The coordinator uses `POST /api/work/route` for ordinary project work. The service checks the recorded request/run/environment, live registered project root and exact tracked owner before dispatch. New independent work gets a new root-bound ordinary thread with a clean assignment brief; settled/delivered owners are historical context. Related unfinished corrections use `auto` on their exact owner. A completed parent turn with active children remains unfinished. Stopped runs and busy unrelated owners are protected; reopening requires a resume/reopen instruction and exact thread ID in the recorded user request. Shipping just-reviewed work may retain an unsettled completed owner only with explicit shipping intent and a supported T3 open-PR snapshot; merged/closed links do not establish current lineage.
+The main chat can register or create a workspace and hand work to the
+corresponding project lead. The lead delegates to workers and returns a
+reviewed result. Accepted inputs and follow-ups keep their original identity.
+Worker results are delivered after the current main reply. See
+[project ownership](owned-projects.md) and [conversation recovery](conversation-recovery.md).
 
-Routes persist acceptance and track the returned worker directly. An uncertain mutation blocks retries, including a different route ID for that request/project; inspect `GET /api/work/route?workId=…&routeId=…` and T3 before recovery. Existing app guidance also validates its tracked owner before sending. Only root workspace routing is currently supported by this endpoint; other workspace strategies require separately verified support. The coordinator's own persistent conversation is unchanged. Raw provider/T3 tools do not pass through Tot's service, so these validations enforce Tot-owned dispatch paths, not every action a model can take. Policy instructs the coordinator to use the endpoint and preserves all existing authorization gates.
+## Skills and local access
 
-## Connection and progress
+Tot maintains its own Hapstack copy and can use its bundled fallback offline.
+Host tools operate on the selected environment. A remote project's path
+does not give a paired client access to its files. Browser windows and
+local input belong to the desktop that opened them.
 
-OAuth registration, PKCE S256, state and issuer verification use the installed T3 environment's public metadata and approval screen. The user authorizes the separate app; a provider session's injected bearer token is never read or reused. This release connects to loopback HTTP environments or an exactly configured private HTTPS T3 endpoint and checks environment identity. The T3 OAuth credential is capped by the approved access mode. Tot launches its coordinator with the selected supported runtime mode, capped by the connection grant. Full access is preserved when selected; it does not override repository or action-specific gates.
-
-T3's external OAuth MCP tokens cannot use environment HTTP/WebSocket APIs. For that concrete event gap Tot uses bounded `t3_thread_wait` calls and incremental inspection via supported MCP while its assignment is active; waiting approvals are reconciled every five seconds. No model turns are started by metadata waits. No calls run once a Tot assignment is terminal. Network/auth errors retain work references and show a reconciliation action; restart and reconnection resume saved unfinished work. There is no independent background subscription for arbitrary external T3 changes. T3 itself owns worker-completion delivery and coordinator wakes when delegated workers are authorized.
-
-## Hapstack and interface
-
-The built-in fallback lives in `vendor/hapstack`. Tot checks the official `hapwi/hapstack` main revision at startup and every six hours without a model turn, stages a bounded complete instruction bundle in its private data directory, validates manifests/references and Git object integrity, then atomically activates an immutable exact-commit version. Offline, incompatible or corrupt updates retain a verified previous version or the built-in fallback. Settings shows the active source/version, last check and retry. Each new request pins its bundle; active work keeps its original instructions. Native skills are usable only when both version and exact commit are verified compatible. Tot never updates personal plugins or the separate Hapstack development checkout. Local providers must be able to read the bundle; remote provider filesystems are outside this release. Toggle changes affect future prompts.
-
-The default UI is chat. Project knowledge, main model selection, workflows, appearance and connection details are secondary controls. Work-area tabs show projects, assignments and agents on demand. Restoring a saved layout discards removed or unknown tab kinds and keeps supported tabs. Chat drafts remain separate from the layout.
-
-## Current limits
-
-This is a first local companion, not a packaged desktop installer. Static application icon assets are present; OS app registration is not implemented. Goal management currently means retained bounded assignments and model-maintained project knowledge, not a separate goals planner. Tot coordinates the full authorized workspace without a project selector. Direct local work must resolve an explicit target root; T3 delegated children inherit their parent workspace, and cross-project worker routing is not silently simulated. It does not enumerate every remote PR, inspect all Git worktrees, approve T3 prompts, or provide a permanent external credential. Codex, Claude, Grok and Cursor share the T3 orchestration boundary but differ in skill discovery, steering and session continuation. Only live verification can establish that a selected model works.
-
-## Companion preview
-
-The shadcn settings dialog keeps an unsaved local preference draft. Style, color, nickname and motion update the preview, sidebar and other companions immediately. Save persists once through the API; closing or discarding restores saved values. Background state updates do not overwrite the draft. Premium transparent variants with integrated eyes and restrained line mouths replace the earlier marks. The favicon is a tinted still of the chosen variant; idle poses occasionally hop; working poses gather into matching glossy dots. OS reduced motion takes precedence, with an explanation in settings.
-
-
-## Current chat and work presentation
-
-The timeline uses T3's LegendList/follow-scroll approach and incremental Markdown parsing; MIT source attribution is retained in vendor/t3/LICENSE. The agent view adapts T3's WorkLog and ProviderSubagentBar patterns: compact named actions, selectable output, a separate title/provider/model identity, a one-second timer and Back to Tot. The central Tot is hidden in that read-only view, and the unsent chat draft is preserved. External MCP updates remain bounded five-second reads; this does not reproduce T3's private native WebSocket stream.
+## Chat and work presentation
 
 Markdown images and videos render inline with expandable images. Local media is served only for assistant-published references, within connected project roots or supported local output directories, with realpath and size checks. The app has no arbitrary file-download API. Successful html_render tool input/output is captured through the supported timeline, retained in Tot's store, and displayed as an opaque sandboxed iframe with theme updates. The iframe cannot access Tot's DOM, cookies or API. This does not embed arbitrary MCP Apps, T3's entire native client, or remote provider filesystems. Native HTML pages already published before this capture support are not automatically backfilled.
 
@@ -65,19 +49,13 @@ Committed assistant updates remain stored separately but appear in one stable re
 
 Mobile layout follows the visual viewport's resize/scroll events, safe-area edges and a single bottom inset, with 20px thread gutters and equal-height floating controls. The viewport includes T3's `interactive-widget=resizes-content` hint. At Pete's explicit request, maximum-scale/user-scalable metadata, pan-only touch-action and mobile Safari gesture guards request no page zoom. Mobile editable fields compute to at least 16px to avoid focus zoom; ordinary touchmove, scrolling and selection are not prevented. OS accessibility zoom and browser overrides cannot be guaranteed disabled by a web app. Chromium iPhone-size and synthetic visualViewport/gesture checks are not real iOS Safari verification.
 
-## Client-bound work-area requests and task progress
+## Client-bound work requests
 
-`src/work-area.ts` binds UI actions to the renderer session that submitted the original durable message. A live, device-bound client capability is ephemeral and never enters coordinator context. Saved actions retain exact request, work, run, environment and destination identities with bounded expiry. Client restart, hidden state, a stale run or disconnection fails pending delivery instead of broadcasting focus or replaying it. The compatibility preview endpoint uses the same protocol. The old desktop global preview consumer is removed. Renderer acknowledgement observes the actual active view and successful resource state. Preview acknowledgement confirms the native tab and Tot work-area association, not the website's successful rendering.
-
-Coordinator context contains only client availability, native-preview support, work-area open state and authorized active project identity. Public coordinator inspection uses supported T3 activity paging and returns allowlisted event labels and statuses. It omits reasoning, raw prompts, tool payloads and provider internals. Main conversation input continues through the durable queue. Supported thread links resolve to local worker views or the persistent Tot conversation.
-
-Goal cards project existing Tot work and queue records. `src/goal-progress.ts` stores bounded progress summaries, exact accepted successful evidence references, optimistic versions and request-ID receipts. Optional requested parts use incremental stable IDs, retain omitted unfinished parts, and require accepted runtime state, recorded blockers, terminal local-review evidence or assessed delivery for their state. Related continuation receipts or an explicit Refine goal correction associate revision IDs with the original goal. Independent requests are not merged by project. Earlier messages remain intact. Progress updates do not complete outcomes, launch workers or create shipped events. Assessed outcomes and verified release receipts determine delivery labels. Existing accepted work can be projected without migrating or rewriting historical data.
-
-For dependency-unblocked original blocked work, `/api/work/route` accepts `sourceWorkId` separately from original `workId` and identical `assignmentWorkId`, with the current `coordinatorRunId`. This is restricted to `intent: continue` and the exact tracked terminal ordinary owner. The service verifies same coordinator/thread/environment, the app-recorded current source message/run, authorized project/root, pending decisions, children, stop gates and permission limits. It saves the accepted reference and recovery provenance on the original assignment. Uncertain acceptance still blocks another dispatch. This path does not fabricate a current run on the original request or send any continuation merely by being installed. Current runtime schemas are available from `/api/runtime/instructions`.
-
-Shipment cleanup is an emitted coordinator policy, not a new automatic lifecycle engine. Verified delivery makes inspection and settlement of eligible exact participating terminal ordinary threads an owned closeout step. Unfinished, stopped, waiting, permission-blocked and coordinator work is excluded. A feature-branch push is not a verified release. An expressly authorized push-based delivery convention needs its actual full-delivery receipt and cannot bypass the existing default-branch/package release gate. Instruction installation alone proves no settlement occurred.
-
-Project navigation uses labelled primary shadcn Tabs and a compact workspace selector. Change scope remains a grouped secondary choice. Changelog discovery is bounded to 80 directories, 4,000 entries, depth three and 40 results, with root conventional files preferred. Reads reuse realpath, exclusion and size checks. The active visible changelog refreshes every five seconds and on focus or reconnect, without rediscovery on each timer. Hidden views pause reads and stale reads are aborted. Markdown uses the existing safe renderer without raw HTML. Relative Markdown links are not arbitrary filesystem navigation.
+The host associates work-area actions with the desktop session that sent the
+request. Browser interaction belongs to that device. Worker runs keep their
+project and checkout identities even if the user changes windows. A delivery
+receipt belongs to one accepted request. Keep verification and publication
+evidence attached to the corresponding run.
 
 ## Project Browser discovery and desktop locality
 
@@ -92,22 +70,3 @@ The native snapshot optionally advertises `previewHost: { instanceId, environmen
 Pending user openings have a separate `creationKey`, unrelated to Tot's existing request-linked `requestId`. The shell retains in-flight/completed creation receipts for its lifetime and returns `creationKey` on the native tab. Repeated keys reuse the original tab and closed keys do not recreate it. The renderer retains pending intent across view eviction and interrupted-opening markers across renderer reloads. It creates an inactive blank tab before committing navigation, so address editing during creation can win without opening a discovered page. Closing/evicting an unresolved pending page closes any blank tab it owns. Browser guests retain their isolation and receive no bridge. This remains a manual desktop browser; T3's external MCP cannot register or automate these guests.
 
 The project-browser assignment's production packaging and identity receipts live outside the checkout. They do not establish application behavior. Native main changes take effect on the next normal desktop launch; the current desktop process and profile are preserved. All 0.4 application acceptance remains with the user.
-
-
-## Separate coordinator and worker environments
-
-`src/connections.ts` keeps the existing `connection` and `discovery` keys bound to the normal worker environment. Managed coordinator OAuth, discovery, selection, and MCP sessions use separate keys. `runtime-coordinator-role` chooses only future coordinator execution. Saved coordinator and work source environments remain explicit. A missing or ambiguous environment fails closed. No endpoint or model-name fallback changes an execution reference.
-
-`src/managed-runtime.ts` verifies the exact upstream archive and checksum-file digests in `src/runtime-pin.json`, checks Linux x64 ELF and actual CLI help/version, and installs a versioned Tot-owned runtime. `tot-coordinator-t3.service` runs only that executable with a distinct base directory on IPv4 loopback port 4318. It inherits only the normal user HOME, PATH, and XDG locations, not another T3 environment's credentials or configuration. Supported provider CLI authentication may be reused by execution under the same user. Runtime version changes require an explicit quiescent upgrade; normal T3 is never updated by this installer.
-
-The worker catalog supplies project roots and worker models. The coordinator catalog supplies the main provider instance, exact model/options, and execution ceiling. OAuth pending state and callbacks are separate by role. The managed grant must name the installed descriptor identity. MCP OAuth approval and token expiry remain upstream T3 behavior; no refresh grant or consent is fabricated.
-
-Coordinator source reads use the stored source environment. Project routing independently verifies that source and the normal worker target. Accepted route receipts carry both namespaces. Native managed tool items cannot register a normal worker. Native coordinator tools remain scoped to the managed environment; the supported Tot routes and worker-catalog endpoint address normal project work. Files, Changes, browser discovery, native preview locality, and project authorization continue to use the normal worker connection. Pending questions are reconciled separately per environment. Permissions stay in T3.
-
-`src/runtime-transition.ts` journals a migration epoch, exact old sources, accepted messages/runs, durable positions, retained work IDs, queue, target selection, setup handoff, and actual assistant acknowledgement. It holds future dispatch while the old sources and accepted workers become terminal and have no pending decisions. It launches no project work. An uncertain scratch launch is reconciled by its saved title; handoff sends use a stable request ID and preserve credential uncertainty. Only a successful exact acknowledgement activates the target role.
-
-Historical accepted work keeps its original thread, run, source environment, owner, stops, and receipts. A recorded handoff authorizes a new current source to continue an exact retained blocked owner through the existing dependency route. The active source monitors that same accepted worker and can assess the original outcome through explicit migration provenance. Source history is not rewritten to pretend it ran in the new environment. Unsent held requests can be rebound transactionally, retaining their original binding as migration evidence. Attachments remain bound to the environment and credential that accepted the upload; an incompatible saved attachment stays available locally and requires reattachment rather than cross-environment use.
-
-A pending transition can be cancelled before its new handoff. After activation, rollback uses the same quiescent, acknowledged transition into a fresh normal-environment coordinator. It retains both environments, original execution references, and accepted-message state. It never restores an older database over newer conversation entries or resends accepted user work.
-
-The setup CLI and Settings controls are supported Tot application interfaces. Their presence does not prove authentication or completed cutover. Source/build/install identity checks are separate from user application acceptance. The current deployment's exact phase, auth gate, and activation limits belong in its integration record.

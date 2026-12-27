@@ -1,0 +1,35 @@
+namespace tot
+
+test "write access survives worker edits and commits but rejects aliased Git files and broken ownership" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-write", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let result = allocate_worker_checkout(root,"writer")
+            assert result.is_some()
+            if result is .Some(w) {
+                assert !writable_checkout(root,"writer",root,w.branch)
+                assert !writable_checkout(root,"writer",w.path,"main")
+                std.sys.write_text("${w.path}/file","changes")?
+                assert writable_checkout(root,"writer",w.path,w.branch)
+                assert checkout_git(w.path,["-c","user.name=Tot","-c","user.email=tot@localhost",
+                    "commit","-qam","change"]).is_some()
+                assert writable_checkout(root,"writer",w.path,w.branch)
+                assert std.sys.Fs.read_text("$root/file")? == "original"
+                let admin = (checkout_git(w.path,["rev-parse","--absolute-git-dir"]) ?? "").trim()
+                assert admin.starts_with("$root/.git/worktrees/")
+                for file in ["${w.path}/.git","$admin/HEAD","$admin/index","$admin/commondir","$admin/gitdir"] {
+                    std.sys.Fs.rename(file,"$file.saved")?
+                    std.sys.Fs.symlink("$file.saved",file)?
+                    assert !writable_checkout(root,"writer",w.path,w.branch)
+                    std.sys.Fs.rename("$file.saved",file)?
+                }
+                assert writable_checkout(root,"writer",w.path,w.branch)
+                assert checkout_git(root,["switch","--ignore-other-worktrees",w.branch.clone()]).is_some()
+                assert !writable_checkout(root,"writer",w.path,w.branch)
+                assert checkout_git(root,["switch","main"]).is_some()
+                std.sys.write_text("$admin/gitdir","$root/.git\n")?
+                assert !writable_checkout(root,"writer",w.path,w.branch)
+            }
+        })?
+    }
+}

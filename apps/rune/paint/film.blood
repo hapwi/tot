@@ -1,0 +1,151 @@
+namespace paint
+
+// Coordinates are points in the texture. The button's lower edge is y=14.
+// Rune owns the two disjoint scratch slices and the animation clock.
+@repr(C)
+@derive(Copy)
+pub struct Frame {
+    layer: u32, width: u32, height: u32, scale: f32,
+    time: f32, spin: f32, swirl: f32, rise: f32,
+    floor: f32, icon: f32, chats: f32, personas: f32, projects: f32,
+}
+
+fn sq(x: f32) -> f32 { x*x }
+
+fn unit(x: f32) -> f32 { std.f32.clamp(x,0.0,1.0) }
+
+fn smooth(x: f32) -> f32 {
+    let u = unit(x)
+    u*u*(3.0-2.0*u)
+}
+
+fn bound(x: f32, limit: u32) -> u64 {
+    std.f32.clamp(x,0.0,limit.to_f32()).to_u64()
+}
+
+// Intersect the liquid with a horizontal scanline. Store squared depth
+// with a one-pixel halo so the meniscus and every bead share one normal.
+fn slice(f: Frame, mut depth: [f32], row: u64, x: f32, radius2: f32, blend: f32, relief: f32 = 1.0) {
+    let reach = std.f32.sqrt(std.f32.max(radius2,0.0))*f.scale + 2.0
+    let from = bound(x*f.scale-reach,f.width)
+    let end = bound(x*f.scale+reach+1.0,f.width)
+    let start = (row+1)*(f.width.to_u64()+2)+1
+    for i in from..end {
+        let d = relief*(radius2 - sq((i.to_f32()+0.5)/f.scale-x))
+        let h = depth[start+i]
+        depth[start+i] = std.f32.max(h,d) + 0.25*sq(std.f32.max(blend-std.f32.abs(h-d),0.0))/blend
+    }
+}
+
+fn bead(f: Frame, mut depth: [f32], x: f32, y: f32, radius: f32, stretch: f32) {
+    if radius < 0.12 { return }
+    let half = radius*stretch
+    let from = bound((y-half)*f.scale-2.0,f.height)
+    let end = bound((y+half)*f.scale+3.0,f.height)
+    for row in from..end {
+        let dy = ((row.to_f32()+0.5)/f.scale-y)/stretch
+        slice(f,mut depth,row,x,sq(radius)-sq(dy),0.6*sq(radius))
+    }
+}
+
+@overflow(wrap)
+fn grain(index: u64) -> f32 {
+    let n = index.to_u32()*0x9e3779b9u32
+    (((n ^ (n >> 11u8))*0x85ebca6bu32) >> 24u8).to_f32()/255.0
+}
+
+fn channel(x: f32) -> u8 { std.f32.clamp(x,0.0,255.0).to_u8() }
+
+// A broad softbox, a narrow hot strip and a cool bounce on the shadow
+// side. Grain is fixed in image space so the lacquer never flickers.
+priv fn light(x: f32, y: f32, z: f32, tilt: f32, noise: f32, thin: f32,
+              phase: f32, orb: bool) -> (f32,f32,f32) {
+    let u = x*0.86-y*0.51
+    let v = x*0.51+y*0.86
+    let (du,dv,fire) = if orb { lens(u,v,z,phase) } else { (0.0f32,0.0f32,0.0f32) }
+    let band = v+dv+0.69-tilt-0.37*sq(u+du)
+    let soft = smooth(1.0-4.0*sq(band)-1.45*sq(u))
+    let strip = smooth(1.0-60.0*sq(band)-3.4*sq(u+du+0.04))
+    let glint = smooth(1.0-65.0*sq(x+0.74)-22.0*sq(y+0.13))
+    let edge = thin*smooth(1.0-18.0*sq(x+0.58-tilt)-1.4*sq(y))
+    let rim = sq(1.0-z)
+    let glow = smooth(1.0-5.1*sq(z-0.39))*smooth(0.5+0.85*v)
+    let bounce = smooth(1.0-80.0*sq(x-0.78)-14.0*sq(y-0.35))
+    let flecks = (noise-0.5)*(1.0-soft)
+    let shine = 0.41*soft+0.87*strip+0.83*glint+0.34*bounce+0.52*rim*soft+0.33*edge
+    let body = 89.0+143.0*glow+68.0*rim+80.0*soft-21.0*u+61.0*flecks+50.0*thin+fire
+    (body+190.0*shine,3.0+6.0*glow+241.0*shine,16.0+10.0*glow+4.0*flecks+213.0*shine)
+}
+
+// Grazing light on the wet vertical film. The overhanging button casts
+// a soft contact shadow, while the deeper red meniscus catches the window.
+priv fn glaze(f: Frame, rgb: (f32,f32,f32), x: f32, y: f32, height: f32, py: f32, tilt: f32) -> (f32,f32,f32) {
+    let shadow = 0.17+0.83*smooth((py-13.55)/4.15)
+    let wet = smooth(height/1.45)
+    let shine = smooth(1.0-13.0*sq(x+0.48+tilt)-4.6*sq(y+0.18))
+    let lip = smooth((23.0-py)/3.0)*smooth(1.0-35.0*sq(y-0.54)-19.0*sq(x+0.19))
+    // Blend back into the falling drop's lighting as it leaves the surface.
+    let contact = smooth((release_y(f)-py-9.0)/23.0)
+    let glint = wet*shadow*(0.33*shine+0.39*lip)*contact
+    let body = std.f32.lerp(1.0,shadow*(0.57+0.43*wet),contact)
+    (rgb.0*body+196.0*glint,rgb.1*body+234.0*glint,rgb.2*body+211.0*glint)
+}
+
+priv fn shade(f: Frame, depth: [f32], mut rgba: [u8]) {
+    let orb = f.layer==0
+    let stride = f.width.to_u64()+2
+    let tilt = 0.092*std.f32.sin((if orb { f.time } else { std.f32.min(f.time,6.5) })*1.1+f.swirl)
+    let phase = f.swirl + f.time*0.69 + f.spin*0.47
+    for y in 0u64..f.height.to_u64() {
+        for x in 0u64..f.width.to_u64() {
+            let i = (y+1)*stride+x+1
+            let d = depth[i]
+            if d < -16.0/f.scale { continue }
+            if d<=0.0 && (depth[i-1]< -1000.0 || depth[i+1]< -1000.0 ||
+                depth[i-stride]< -1000.0 || depth[i+stride]< -1000.0) { continue }
+            let nx = (depth[i-1]-depth[i+1])*0.25*f.scale
+            let ny = (depth[i-stride]-depth[i+stride])*0.25*f.scale
+            let nz = std.f32.sqrt(std.f32.max(d,0.0))
+            let len = std.f32.max(0.1,std.f32.sqrt(sq(nx)+sq(ny)+sq(nz)))
+            let alpha = unit(0.5+0.5*d*f.scale/len)
+            let dry = 0.0f32
+            let py = (y.to_f32()+0.5)/f.scale
+            if !orb {
+                if py>f.floor+1.0 { continue }
+                if f.layer==1 && py<14.5 {
+                    alpha *= outside(f,(x.to_f32()+0.5)/f.scale,py)
+                }
+                // Thin edges dry first. The thicker beads darken more slowly.
+                dry = smooth((f.time-6.8)/(12.5+std.f32.min(4.5,nz)))
+                alpha *= 1.0-dry
+            }
+            if alpha<=0.0 { continue }
+            let rgb = light(nx/len,ny/len,nz/len,tilt,grain(i),smooth((6.0-len)*0.22),phase,orb)
+            let (r,g,b) = if f.layer==1 {
+                glaze(f,rgb,nx/len,ny/len,nz,py,tilt)
+            } else { rgb }
+            let at = (y*f.width.to_u64()+x)*4
+            rgba[at] = channel(r*(1.0-0.43*dry))
+            rgba[at+1] = channel(g*(1.0-dry))
+            rgba[at+2] = channel(b*(1.0-0.8*dry))
+            rgba[at+3] = channel(255.0*alpha)
+        }
+    }
+}
+
+@export("tot_paint")
+pub fn render(f: Frame, mut depth: [f32], mut rgba: [u8]) -> u32 {
+    let w = f.width.to_u64()
+    let h = f.height.to_u64()
+    if w<1 || h<1 || w>8192 || h>8192 || f.scale<=0.0 ||
+        depth.len()!=(w+2)*(h+2) || rgba.len()!=4*w*h { return 0 }
+    if f.layer!=0 && f.time>=23.8 { return 3 }
+    if (f.layer==2 && f.time<FIRST_DRIP) || (f.layer==3 && f.time<CORNER_DRIP) { return 2 }
+    for value in mut rgba { value = 0 }
+    for value in mut depth { value = -1024.0 }
+    if f.layer==0 { marble(f,mut depth) }
+    else if f.layer==1 { trail(f,mut depth) }
+    else { falling(f,mut depth) }
+    shade(f,depth,mut rgba)
+    1
+}

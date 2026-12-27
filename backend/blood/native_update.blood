@@ -1,0 +1,75 @@
+namespace tot
+
+// The desktop authenticates the archive and copies the checked executable
+// into a new private directory. Stage from that same archive before asking
+// the running host to release its lease. No database is opened here.
+fn stage_native_host(root: str, release: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, DbError } {
+    let parent = std.sys.Fs.lstat(root)?
+    if !root.starts_with("/") || !root.ends_with("/host") || parent.kind!=.Dir ||
+        (parent.mode & 63u16)!=0 || std.sys.Fs.lstat("$root/bin")?.kind!=.Dir ||
+        std.sys.Fs.lstat("$root/bin/tot-host")?.kind!=.File ||
+        std.sys.Fs.exists("bin/node")? || std.sys.Fs.exists("runtime")? { return 1u8 }
+    let next = std.json.decode<std.json.Value>(release)?
+    let previous = std.sys.Env.var("TOT_PREVIOUS_VERSION") ?? ""
+    let commit = std.sys.Env.var("TOT_PREVIOUS_COMMIT") ?? ""
+    let stable = std.sys.Env.var("TOT_STABLE_RETURN")==.Some("1")
+    if !valid_host_transition(previous,commit,attr(next,"version"),attr(next,"sourceCommit"),stable) {
+        std.sys.Stdio.eprintln("The selected update would replace a newer host. Check for updates again.")
+        return 1u8
+    }
+    for name in ["LICENSE","backend-LICENSE","Blood-NOTICES.txt","tot-host-release.json"] {
+        stage_host_file(name,"$root/$name")?
+    }
+    let manifest = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$root/tot-host-release.json")?)?
+    let digest = std.sys.Env.var("TOT_NATIVE_SHA256") ?? ""
+    if digest.len()!=64 || attr(manifest,"binarySha256")!=digest ||
+        release_manifest("$root/tot-host-release.json")!=.Some(release.clone()) { return 1u8 }
+    copy_host_resources("resources","$root/resources",0)?
+    0u8
+}
+
+fn valid_host_transition(old: str, commit: str, version: str, target: str, stable: bool) -> bool {
+    if !updates_release_version(version) || !updates_is_commit(target) { return false }
+    if old=="" { return commit=="" && !stable }
+    if !updates_release_version(old) || !updates_is_commit(commit) { return false }
+    if stable { return commit==target || updates_newer_version(version,old) }
+    version==old || updates_newer_version(version,old)
+}
+
+priv fn stage_host_file(source: str, destination: str)
+    needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    let info = std.sys.Fs.lstat(source)?
+    if info.kind!=.File { fail DbError { code: 14 } }
+    let count = std.sys.Fs.copy_file_with(source,destination,std.sys.CopyOptions { overwrite: .FailIfExists })?
+    if count!=info.len { fail DbError { code: 14 } }
+}
+
+priv fn copy_host_resources(source: str, target: str, depth: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    if depth>32 || std.sys.Fs.lstat(source)?.kind!=.Dir { fail DbError { code: 14 } }
+    std.sys.Fs.create_dir_mode(target,448u32)?
+    for entry in std.sys.Fs.list(source)? {
+        let from = "$source/${entry.name}"
+        let to = "$target/${entry.name}"
+        if entry.kind==.Dir { copy_host_resources(from,to,depth+1)? }
+        else { stage_host_file(from,to)? }
+    }
+}
+
+// Called with the exclusive execution lock and both identities checked.
+// Keep complete snapshots, including committed WAL pages, beside the old
+// receipt. Never copy a live sqlite file as a sequence of ordinary files.
+fn save_update_stores(host: u64, execution: u64, previous: str)
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed } {
+    let info = std.sys.Fs.lstat(previous)?
+    if !previous.starts_with("/") || info.kind!=.Dir || (info.mode & 63u16)!=0 { fail DbError { code: 14 } }
+    for pair in [(host,"tot-dev.sqlite"),(execution,"tot-dev.execution.sqlite")] {
+        let path = "$previous/${pair.1}"
+        if std.sys.Fs.exists(path)? { fail DbError { code: 14 } }
+        provide { std.mem.Arena } {
+            copy_store(pair.0,std.ffi.CStr.from_str(path)?)?
+        }
+    }
+}

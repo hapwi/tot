@@ -1,0 +1,223 @@
+namespace tot
+
+// Web pages that the user's projects are serving on this computer now. A
+// listener belongs to a project when its process runs inside the project or in
+// one of its threads' worktrees, so pages from an agent's own shell count too.
+priv struct Listener { port: u16, bind: str, pid: str }
+priv struct PageFolder { project: str, title: str, thread: str, root: str }
+priv struct PageProbe { kind: str, title: str }
+
+fn init_pages(db: u64) needs { SQLite } fails { DbError } {
+    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_pages; CREATE TABLE tot_pages(id INTEGER PRIMARY KEY,at INTEGER,data TEXT)"))?
+}
+
+// Linux lists listeners with ss and macOS with lsof. None means neither ran.
+priv fn page_listeners() -> Option<Vec<Listener>> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let found: Vec<Listener> = Vec.new()
+    let result = run_tool("ss",["-H","-ltnp"],"/",.None,[("LC_ALL","C")],3000000000,1048576)
+    if result.found && result.code==0 {
+        for line in std.text.lines(result.out) {
+            let parts: Vec<str> = Vec.new()
+            for part in line.split(" ") { if part!="" { parts.push(part.clone()) } }
+            if parts.len()<6 { continue }
+            let colon = parts[3].rfind(":") ?? 0
+            let port = std.num.parse_u16(parts[3][colon+1..parts[3].len()]) ?? 0
+            if port==0 { continue }
+            let bind = parts[3][0..colon].clone()
+            if (try bind.find("%")) is .Ok(zone) { bind = bind[0..zone].clone() }
+            let owners = line.split("pid=")
+            for i in 1u64..owners.len() {
+                let end = owners[i].find(",") ?? 0
+                if end>0 { found.push(Listener { port, bind: bind.clone(), pid: owners[i][0..end].clone() }) }
+            }
+        }
+        return .Some(found)
+    }
+    let other = run_tool("lsof",["-nP","-iTCP","-sTCP:LISTEN","-Fpn"],"/",.None,[("LC_ALL","C")],5000000000,1048576)
+    if !other.found || other.out=="" { return .None }
+    let pid = ""
+    for line in std.text.lines(other.out) {
+        if line.starts_with("p") { pid = line[1..line.len()].clone() }
+        if !line.starts_with("n") || pid=="" { continue }
+        let colon = line.rfind(":") ?? 0
+        let port = if colon>0 { std.num.parse_u16(line[colon+1..line.len()]) ?? 0 } else { 0 }
+        if port>0 { found.push(Listener { port, bind: line[1..colon].clone(), pid: pid.clone() }) }
+    }
+    .Some(found)
+}
+
+// Each process's working folder, read together where that needs a program.
+priv fn page_folders(listeners: [Listener]) -> Map<str,str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let result: Map<str,str> = Map.new()
+    let missing = ""
+    for item in listeners {
+        if result.contains(item.pid) { continue }
+        let cwd = std.sys.Fs.resolve("/proc/${item.pid}/cwd") ?? ""
+        let _ = result.insert(item.pid.clone(),cwd.clone())
+        if cwd=="" && (std.num.parse_u64(item.pid) ?? 0)>0 { missing = if missing=="" { item.pid.clone() } else { "$missing,${item.pid}" } }
+    }
+    if missing=="" || (std.sys.Fs.exists("/proc/self") ?? false) { return result }
+    let out = run_tool("lsof",["-a","-d","cwd","-p",missing,"-Fpn"],"/",.None,[("LC_ALL","C")],5000000000,1048576).out
+    let pid = ""
+    for line in std.text.lines(out) {
+        if line.starts_with("p") { pid = line[1..line.len()].clone() }
+        if line.starts_with("n/") { let _ = result.insert(pid.clone(),line[1..line.len()].clone()) }
+    }
+    result
+}
+
+priv fn project_folders(host: Tx, tx: Tx) -> Vec<PageFolder> needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let result: Vec<PageFolder> = Vec.new()
+    for item in local_projects(host,tx,"")? {
+        let rows = statement(tx,r#"SELECT '',?2 UNION ALL SELECT thread_id,payload_json->>'worktreePath' FROM orchestration_v2_projection_threads
+            WHERE project_id=?1 AND deleted_at IS NULL AND payload_json->>'worktreePath' LIKE '/%'"#,[item.entry.id.clone(),item.root.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let root = std.sys.Fs.resolve(column(rows,1)?) ?? ""
+            if root!="" && root!="/" { result.push(PageFolder { project: item.entry.id.clone(), title: item.entry.title.clone(), thread: column(rows,0)?, root }) }
+        }
+    }
+    result
+}
+
+// The most specific folder wins, so a project inside another owns its pages.
+priv fn folder_owner(folders: [PageFolder], cwd: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let length = 0u64
+    let i = 0u64
+    while i<folders.len {
+        let root = folders[i].root.clone()
+        if (cwd==root || cwd.starts_with("$root/")) && root.len()>length { best = .Some(i); length = root.len() }
+        i += 1
+    }
+    best
+}
+
+priv fn page_text(value: str) -> str {
+    let text = value.clone()
+    for pair in [("&lt;","<"),("&gt;",">"),("&quot;","\""),("&#39;","'"),("&nbsp;"," "),("&amp;","&")] { text = std.text.replace(text,pair.0,pair.1) }
+    let words = ""
+    for word in std.text.replace(std.text.replace(text,"\n"," "),"\t"," ").split(" ") {
+        if word.trim()!="" { words = if words=="" { word.trim() } else { "$words ${word.trim()}" } }
+    }
+    clip(words,200)
+}
+
+// Reads just enough of the front page to know that it is one, and its title.
+priv fn probe_page(addr: std.sys.SocketAddr, host: str) -> PageProbe needs { std.sys.Net, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 1200000000
+    let buf = std.bytes.Bytes.new()
+    let unknown = PageProbe { kind: "unknown", title: "" }
+    try {
+        let fd = opencode_connect_fd(addr,deadline)?
+        defer std.sys.Net.close_quiet(move fd)
+        let ask = std.bytes.of_str("GET / HTTP/1.1\r\nHost: $host\r\nAccept: text/html,application/xhtml+xml\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n")
+        opencode_send_all(fd,ask.view_of(),deadline)?
+        while buf.len()<65536 {
+            if std.sys.Clock.now()>=deadline { break }
+            let n = try { std.sys.Net.recv_upto(fd,mut buf,16384)? } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(4)); continue },
+                err => fail err
+            }
+            if n==0 { break }
+            if find_header_end(buf.view_of()) is .Some(head) && std.text.lower(std.text.from_utf8_lossy(buf.view_of()[head..buf.len()])).contains("</title>") { break }
+        }
+    } catch { std.sys.IoError { .. } => return unknown, CodexError { .. } => return unknown }
+    let .Some(head) = find_header_end(buf.view_of()) else { return unknown }
+    let .Ok(parsed) = parse_http_head(buf.view_of()[0..head]) else { return unknown }
+    if parsed.0>=300 && parsed.0<400 { return unknown }
+    let mime = std.text.lower(parsed.1)
+    if parsed.0<200 || parsed.0>=300 || !(mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml")) { return PageProbe { kind: "other", title: "" } }
+    let body = std.text.from_utf8_lossy(buf.view_of()[head..buf.len()])
+    let lower = std.text.lower(body)
+    let title = ""
+    if lower.len()==body.len() && (try lower.find("<title")) is .Ok(open) {
+        let rest = body[open..body.len()].clone()
+        let start = rest.find(">") ?? 0
+        let end = std.text.lower(rest).find("</title>") ?? 0
+        if start>0 && end>start { title = page_text(rest[start+1..end].clone()) }
+    }
+    PageProbe { kind: "html", title }
+}
+
+// Every page and unusable listener, shared for a few seconds because each
+// open window asks. "" means this computer could not be inspected.
+priv fn scan_pages(host: Tx, tx: Tx, port: u16) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let now = std.sys.Clock.wall().ns/1000000
+    let recent = scalar(host,"SELECT data FROM tot_pages WHERE at>CAST(? AS INTEGER) AND id=1","${now-5000}","none")?
+    if recent!="none" { return recent }
+    let data = ""
+    if page_listeners() is .Some(listeners) {
+        let folders = project_folders(host,tx)?
+        let cwds = page_folders(listeners)
+        let seen: Set<str> = Set.new()
+        let pages: Vec<std.json.Value> = Vec.new()
+        for item in listeners {
+            if item.port==port || item.port==0 { continue }
+            let .Some(owner) = folder_owner(folders,cwds.get(item.pid) ?? "") else { continue }
+            let bind = std.text.replace(std.text.replace(item.bind,"[",""),"]","")
+            let open = bind=="*" || bind=="0.0.0.0" || bind=="::"
+            let six = bind=="::1"
+            let shown = if six { "[::1]" } else if bind.starts_with("127.") { bind.clone() } else { "127.0.0.1" }
+            if !seen.insert("$shown:${item.port}") { continue }
+            let folder = folders[owner].clone()
+            let probe = PageProbe { kind: "unsupported", title: "" }
+            if (open || six || bind.starts_with("127.")) && pages.len()<64 {
+                let addr = if six { std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr.LOCALHOST, port: item.port, scope_id: 0u32 } }
+                    else { std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.parse(shown) ?? std.sys.Ipv4Addr.LOCALHOST, port: item.port } }
+                probe = probe_page(addr,"$shown:${item.port}")
+            }
+            pages.push(std.json.decode<std.json.Value>(first(host,"""
+                SELECT json_object('host',?1,'port',CAST(?2 AS INTEGER),'open',json(?3),'kind',?4,'title',?5,'projectId',?6,'project',?7,'threadId',nullif(?8,''))
+                """,[shown,"${item.port}","$open",probe.kind,probe.title,folder.project,folder.title,folder.thread],"{}")?)?)
+        }
+        data = std.json.encode(pages)
+    }
+    run_sql(host,"INSERT OR REPLACE INTO tot_pages VALUES(1,CAST(? AS INTEGER),?)",["${std.sys.Clock.wall().ns/1000000}",data.clone()])?
+    data
+}
+
+fn pages_http(host: Tx, tx: Tx, req: http.Request, port: u16, local: bool, instance: str) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if req.route_id()==159 {
+        let pages = scan_pages(host,tx,port)?
+        if pages=="" { return http.Response.json(200,std.json.decode<std.json.Value>("[]")?) }
+        // This computer opens its own address. Other devices need one that
+        // Tailscale already serves, or a page listening on every interface.
+        let serve = "{}"
+        let name = ""
+        if !local {
+            serve = tailscale(["serve","status","--json"]) ?? "{}"
+            name = first(host,"SELECT lower(rtrim(coalesce(?1->>'$.Self.DNSName',''),'.')) WHERE json_valid(?1)",[tailscale(["status","--json"]) ?? "{}"],"") ?? ""
+            if !name.ends_with(".ts.net") { return http.Response.json(200,std.json.decode<std.json.Value>("[]")?) }
+        }
+        return http.Response.json(200,std.json.decode<std.json.Value>(first(host,"""
+            WITH pages AS (SELECT value AS p,key AS n FROM json_each(?1) WHERE value->>'kind'='html' AND value->>'port'>=1024),
+              web AS (SELECT w.key AS address,h.key AS path,rtrim(h.value->>'Proxy','/') AS target FROM json_each(CASE WHEN json_valid(?2) THEN ?2 ELSE '{}' END,'$$.Web') w,json_each(w.value,'$$.Handlers') h),
+              shown AS (SELECT p,n,CASE WHEN ?3='true' THEN 'http://'||(p->>'host')||':'||(p->>'port')||'/'
+                ELSE coalesce((SELECT 'https://'||CASE WHEN address LIKE '%:443' THEN substr(address,1,length(address)-4) ELSE address END||path FROM web
+                    WHERE target IN ('http://'||(p->>'host')||':'||(p->>'port'),'http://localhost:'||(p->>'port')) ORDER BY length(path) LIMIT 1),
+                  CASE WHEN p->'open'='true' AND NOT EXISTS(SELECT 1 FROM web WHERE address=?4||':'||(p->>'port')) THEN 'http://'||?4||':'||(p->>'port')||'/' END) END AS url FROM pages)
+            SELECT coalesce((SELECT json_group_array(json_object('name',coalesce(nullif(p->>'title',''),p->>'project'),'url',url,'port',p->'port','protocol','http:',
+              'threadId',p->>'threadId','projectId',p->>'projectId') ORDER BY n) FROM shown WHERE url IS NOT NULL),'[]')
+            """,[pages,serve,"$local",name],"[]")?)?)
+    }
+    let project = query_arg(req,"projectId","")
+    let root = main_project_root(host,tx,project)?
+    if root=="" { return denied(404,"This project is unavailable.") }
+    let env = connected_environment(host)?
+    let pages = scan_pages(host,tx,port)?
+    let now = std.sys.Clock.wall().ns/1000000
+    http.Response.json(200,std.json.decode<std.json.Value>(first(host,"""
+        WITH mine AS (SELECT value AS p FROM json_each(CASE ?1 WHEN '' THEN '[]' ELSE ?1 END) WHERE value->>'projectId'=?2 AND value->>'threadId' IS NULL),
+          odd AS (SELECT count(*) AS n,coalesce(sum(p->>'kind' IN ('unknown','unsupported')),0) AS unsure FROM mine WHERE p->>'kind'!='html')
+        SELECT json_patch(json_object('protocol','tot-project-previews-v1','instanceId',?3,'environmentId',?4,'projectId',?2,'scopeKey',?5,'locality','service-host',
+          'servers',json((SELECT json_group_array(json_object('url','http://'||(p->>'host')||':'||(p->>'port')||'/','port',p->'port','title',coalesce(nullif(p->>'title',''),'Web preview :'||(p->>'port')),
+              'source','project-process-http','verified','html','access','service-host-loopback') ORDER BY p->>'port',p->>'host') FROM mine WHERE p->>'kind'='html')),
+          'incomplete',json(CASE WHEN unsure>0 THEN 'true' ELSE 'false' END),'observedAt',strftime('%Y-%m-%dT%H:%M:%fZ',CAST(?6 AS REAL)/1000,'unixepoch'),'expiresAt',CAST(?6 AS INTEGER)+10000),
+          json_object('unavailable',CASE ?1 WHEN '' THEN 'Local listening-process inspection is unavailable.' END,
+            'notice',CASE WHEN unsure>0 THEN 'Some listeners could not be inspected completely. Choose a verified page or enter an address; automatic opening is disabled.'
+              WHEN n>0 THEN 'Some project listeners could not be verified as local HTTP pages. HTTPS, redirects, API-only listeners and non-loopback bindings may need a manual address.' END)) FROM odd
+        """,[pages,project.clone(),instance.clone(),env.clone(),digest("$env\n$project\n$root"),"$now"],"{}")?)?)
+}

@@ -35,9 +35,9 @@ From the performance PR checkout with locked dependencies installed, use an isol
 base=$(mktemp -d)
 git archive 53389c653847621f91122c215c7d3e538ebd6731 | tar -x -C "$base"
 ln -s "$PWD/node_modules" "$base/node_modules"
-node scripts/benchmark-rune-cold-host.ts "$base" .
+scripts/tot bench-cold "$base_host_bundle" "$candidate_host_bundle"
 node scripts/benchmark-host-operations.mjs "$base" .
 node scripts/benchmark-task-history.ts "$base" .
 ```
 
-Host trials alternate launch order with independent data directories. Side 0 is Blood. Trial 0 is shown separately, then seven launches per side report medians. All returned the same 49,111-byte history page. Operation timings use 11 alternating pairs after two warmups. Task history uses seven pairs after two warmups. Each script verifies that the compared results match by SHA-256. The Git fixture requires permission to create worktrees in its temporary repository.
+The current host benchmark takes staged Blood host directories for both sides. The figures above describe the historical checkout comparison. Host trials alternate launch order with independent data directories. Side 0 is Blood. Trial 0 is shown separately, then seven launches per side report medians. All returned the same 49,111-byte history page. Operation timings use 11 alternating pairs after two warmups. Task history uses seven pairs after two warmups. Each script verifies that the compared results match by SHA-256. The Git fixture requires permission to create worktrees in its temporary repository.

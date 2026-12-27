@@ -115,11 +115,11 @@ fn site_matches(host: &str, record: &str) -> bool {
     !record.is_empty() && (host == record || (record.contains('.') && host.strip_suffix(&record).is_some_and(|prefix| prefix.ends_with('.'))))
 }
 
-/// Ordered masks for mini chat, browser menu, composer, voice and app chrome popovers.
-pub(crate) type ViewportCuts = [Option<[i32; 4]>; 5];
+/// Ordered masks for mini chat, browser menu, composer and app chrome popovers.
+pub(crate) type ViewportCuts = [Option<[i32; 4]>; 4];
 pub(crate) const MINI_CHAT_RADIUS: i32 = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const CUT_RADII: [i32; 5] = [MINI_CHAT_RADIUS, 11, 12, 12, 11];
+const CUT_RADII: [i32; 4] = [MINI_CHAT_RADIUS, 11, 12, 11];
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Cmd {
@@ -1539,9 +1539,9 @@ mod imp {
         assert!(act("type", json!({"selector":"#search","text":"blocked"})).is_none());
         assert!(act("press", json!({"key":"Enter"})).is_none());
         assert!(!is_visible(), "page actions must not reveal the background tab");
-        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 5], viewport: None });
+        engine.send(Cmd::Show { id: Some(id), rect: [0, 0, 720, 480], cuts: [None; 4], viewport: None });
         assert!(is_visible(), "the committed page must be visible");
-        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None });
+        engine.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4], viewport: None });
         assert!(!is_visible(), "closing must park the native window immediately");
         gtk::glib::idle_add_once(move || {
             GTK.with(|gtk| {
@@ -1917,7 +1917,7 @@ mod imp {
                     } else if !already_floating {
                         self.dock(&views);
                         if let Some(view) = views.get(&id) {
-                            self.overlay.borrow_mut().update(view, [0; 4], [None; 5]);
+                            self.overlay.borrow_mut().update(view, [0; 4], [None; 4]);
                             match actions::Floating::start(id, view, self.out.clone()) {
                                 Ok(window) => {
                                     *self.floating.borrow_mut() = Some(window);

@@ -1,0 +1,40 @@
+namespace handoff_peer
+
+struct Input { buf: std.bytes.Bytes, pos: u64 = 0 }
+
+fn emit(raw: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$raw\n")? }
+
+fn field(v: std.json.Value, key: str) -> str { (v.get(key) ?? .Null).as_str() ?? "" }
+
+fn content(items: std.json.Value) -> str fails { NotFound } {
+    let parts: Vec<str> = []
+    for i in 0..items.len() {
+        let item = items.at(i)?
+        if field(item,"type") == "text" { parts.push(field(item,"text")) }
+    }
+    std.text.join(parts,"\n")
+}
+
+fn frame(mut input: Input) -> std.json.Value needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let line = fixture_io.read_line(mut input.buf,mut input.pos)?
+    if line == "" { return .Null }
+    std.json.decode<std.json.Value>(line)?
+}
+
+priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, std.json.Bad, NotFound } {
+    let path = std.sys.Process.self_path()?
+    let root = std.path.parent(path)?
+    let input = Input { buf: std.bytes.Bytes.new() }
+    let version = std.os.args().contains("--version")
+    if path.ends_with("/fake-claude") {
+        if version { emit("2.1.112 (Claude Code)")? } else { claude(root,mut input)? }
+    } else if path.ends_with("/fake-pi") {
+        if version { emit("pi 0.80.5")? } else { pi(root,mut input)? }
+    } else if version { emit("codex 0.116.0")? }
+    else { return codex(root,mut input,path.ends_with("/fake-codex-work"))? }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()? } catch { _ => { std.sys.Stdio.eprintln("handoff peer failed"); 1u8 } }
+}

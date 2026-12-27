@@ -140,12 +140,22 @@ export async function verifyReleaseAssets({
     execFileSync("unzip", ["-p", artifact.archive, hostPath], { encoding: "utf8" }),
   );
   if (
+    manifest.hostProgram !== "blood-v1" ||
+    manifest.serviceMode !== "supervised-native" ||
+    host.product !== "Tot" || host.hostProgram !== "blood-v1" ||
+    !/^[a-f0-9]{64}$/.test(manifest.hostSourceDigest) ||
+    host.sourceDigest !== manifest.hostSourceDigest ||
     host.version !== version ||
     host.sourceCommit !== manifest.sourceCommit ||
     host.platform !== platform ||
     host.arch !== arch
   )
     throw new Error("The clean host bundle does not match its app release.");
+
+  const hostRoot = dirname(hostPath);
+  if (archiveEntries.some(name => name.startsWith(hostRoot + "/") &&
+      /\/(?:bin\/node|runtime|scripts\/host-install\.[jt]s|node_modules|src\/server\.js)(?:\/|$)/.test(name)))
+    throw new Error("Legacy Node runtime found in the Blood package.");
 
   const extracted = await mkdtemp(join(tmpdir(), `tot-${target}-release-verify-`));
   try {
@@ -172,6 +182,10 @@ export async function verifyReleaseAssets({
           cwd: extracted, env: { ...process.env, APPIMAGE_EXTRACT_AND_RUN: undefined }, stdio: "ignore",
         });
         await assertDistributionTree(join(extracted, "squashfs-root"));
+        const imageHost = join(extracted, "squashfs-root/resources/app/host/bin/tot-host");
+        await access(imageHost, fsConstants.X_OK);
+        if (hash(await readFile(imageHost)) !== host.binarySha256)
+          throw new Error("The AppImage and archive contain different Blood hosts.");
         const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
         if (!/^ELF 64-bit LSB .*x86-64/.test(fileType))
           throw new Error(`Extracted Linux executable is not x86-64 ELF: ${fileType}`);
@@ -218,6 +232,10 @@ export async function verifyReleaseAssets({
         }
       }
     }
+    const binary = join(extracted, hostRoot, "bin/tot-host");
+    await access(binary, fsConstants.X_OK);
+    if (hash(await readFile(binary)) !== host.binarySha256)
+      throw new Error("Packaged Blood host digest disagrees with its manifest.");
   } finally {
     await rm(extracted, { recursive: true, force: true });
   }

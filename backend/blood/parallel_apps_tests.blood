@@ -1,0 +1,454 @@
+namespace tot
+
+// Focused offline unit and handler tests for native Blood App Connections and Provider Plugins.
+// Exercises SSRF/URL validation, host MCP discovery, CRUD/OAuth/grant/stdio lifecycles,
+// profile resolution, atomic secret-preserving config edits, CLI driver lifecycles,
+// permission boundaries (loopback vs paired full-control vs read-only), and Codex setup rules.
+
+priv fn parallel_apps_body(resp: http.Response) -> str {
+    match resp.body {
+        .Text(s) => s.clone(),
+        _ => ""
+    }
+}
+
+priv fn parallel_apps_req(method: str, target: str, route: u32, origin: str, token: str, instance: str, body: str) -> http.Request
+    fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    let host_val = if origin.starts_with("http://") {
+        origin[7..origin.len()].clone()
+    } else if origin.starts_with("https://") {
+        origin[8..origin.len()].clone()
+    } else {
+        "127.0.0.1:4317"
+    }
+    rx.push_str("$method $target HTTP/1.1\r\nHost: $host_val\r\nOrigin: $origin\r\n")
+    if method != "GET" && token == "" {
+        rx.push_str("X-Tot-Request: 1\r\n")
+    }
+    if token != "" {
+        rx.push_str("Authorization: Bearer $token\r\n")
+        rx.push_str("X-Tot-Instance: $instance\r\n")
+    }
+    if body != "" {
+        rx.push_str("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n")
+    }
+    rx.push_str("\r\n")
+    let head = http.parse_head(rx.view_of(), rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+    rx.push_str(body)
+    http.Request { head, route_id: route, body_span: span, rx: move rx }
+}
+
+priv fn parallel_apps_make_exec(path: str, script: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text(path, script)?
+    let cmd = std.sys.command("/bin/chmod")
+    std.sys.arg(mut cmd, "755")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run_status(cmd)?
+}
+
+priv fn parallel_apps_seed_device(host: Tx, endpoint: str, instance: str, token: str, control: bool, now: i64)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let dev = Device {
+        device_id: if control { "dev-ctrl" } else { "dev-ro" },
+        invitation_id: .None,
+        instance_id: instance.clone(),
+        endpoint: endpoint.clone(),
+        origin: endpoint.clone(),
+        label: "Fixture",
+        device_label: if control { "Control Device" } else { "Read-Only Device" },
+        scopes: scopes(control),
+        created: now - 1000,
+        expires: .None,
+        revoked: .None
+    }
+    let list = devices(host)?
+    list.push(Credential { device: dev, hash: digest(token) })
+    save_setting(host, "pairing:devices", std.json.encode(list))?
+}
+
+test "app connections SSRF IPv4/IPv6 blocklist and HTTPS URL validation" {
+    assert app_public_address("1.1.1.1")
+    assert app_public_address("8.8.8.8")
+    assert app_public_address("2606:4700:4700::1111")
+
+    for priv_ip in [
+        "0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254",
+        "172.16.0.1", "192.0.0.1", "192.0.2.1", "192.168.1.1", "198.18.0.1",
+        "198.51.100.1", "203.0.113.1", "224.0.0.1", "240.0.0.1",
+        "::1", "::ffff:127.0.0.1", "64:ff9b::1", "fc00::1", "fe80::1", "ff02::1", "2001:db8::1"
+    ] {
+        assert !app_public_address(priv_ip)
+    }
+
+    assert app_https_url("https://service.example/mcp") == .Ok("https://service.example/mcp")
+    assert app_https_url("https://service.example:443/mcp") == .Ok("https://service.example/mcp")
+    for bad in [
+        "http://service.example/mcp",
+        "https://user:pass@service.example/mcp",
+        "https://service.example:8443/mcp",
+        "https://service.example/mcp#frag",
+        "https://localhost/mcp",
+        "https://app.localhost/mcp",
+        "https://printer.local/mcp",
+        "https://127.0.0.1/mcp",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/mcp"
+    ] {
+        assert app_https_url(bad).is_err()
+    }
+}
+
+test "app connections host MCP discovery reads TOML/JSON/JSONC and never leaks secrets" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.with_prefix("tot-app-disc-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let home = "$root/home"
+        std.sys.Fs.make_dir_all("$home/.codex")?
+        std.sys.Fs.make_dir_all("$home/.cursor")?
+        std.sys.Fs.make_dir_all("$home/.config/opencode")?
+
+        std.sys.write_text("$home/.codex/config.toml", """
+# Codex config
+[mcp_servers.docs]
+url = "https://docs.example/mcp"
+
+[mcp_servers.local_tool]
+command = "/usr/bin/env"
+args = ["python3", "secret-arg-value"]
+env_vars = ["MY_TOKEN"]
+
+[mcp_servers.local_tool.env]
+API_SECRET = "super-secret-toml-token"
+
+[mcp_servers.private_bad]
+url = "https://127.0.0.1/mcp"
+""")?
+        std.sys.write_text("$home/.cursor/mcp.json", r#"{
+  "mcpServers": {
+    "restricted": { "url": "https://r.example/mcp", "allowedTools": ["read"] },
+    "authed": { "url": "https://a.example/mcp", "headers": { "Authorization": "Bearer secret-hdr" } }
+  }
+}"#)?
+        std.sys.write_text("$home/.config/opencode/opencode.jsonc", r#"{
+  // comment preserved
+  "mcp": {
+    "remote_oc": { "url": "https://oc.example/mcp", },
+  },
+}"#)?
+
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        let found = app_discover_mcp_with_env(host, home, "$home/.config", "$home/.codex", "$home/.config/opencode")?
+        assert found.len() == 6
+
+        let pub_all = ""
+        let avail_count: u64 = 0
+        for item in found {
+            let p = app_public_discovered_json(host, item)?
+            pub_all.push(p)
+            if item.reason == "" { avail_count += 1 }
+        }
+        assert avail_count == 3
+        assert !pub_all.contains("super-secret-toml-token")
+        assert !pub_all.contains("secret-arg-value")
+        assert !pub_all.contains("secret-hdr")
+        assert pub_all.contains("docs.example")
+        assert pub_all.contains("oc.example")
+        assert pub_all.contains("Local command")
+    }
+}
+
+test "app connections CRUD, local stdio MCP validation, exact session grants, OAuth callback and permissions" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.with_prefix("tot-app-conn-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let home = "$root/home"
+        std.sys.Fs.make_dir_all(home)?
+        let mcp_script = "$root/fixture-mcp"
+        let _ = std.sys.Fs.copy_file_with(std.sys.Env.var("TOT_TEST_PARALLEL_PEER") ?? ".blood/parallel_peer",
+            mcp_script,std.sys.CopyOptions { mode: .Preserve })?
+
+        let host_db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert host_db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(host_db); let _ = SQLite.close(exec_db) }
+        initialize(host_db)?
+        init_execution(exec_db)?
+        let host = Tx { db: host_db }
+        let exec_tx = Tx { db: exec_db }
+
+        let endpoint = "http://127.0.0.1:4317"
+        let instance = "inst-1"
+        let now: i64 = 1798000000000
+        run_sql(exec_tx, "INSERT INTO tot_environment VALUES(1,'env-1')", [])?
+        save_setting(host, "connection", r#"{"owner":"tot","environmentId":"env-1"}"#)?
+        save_setting(host, "provider-snapshots", r#"{"codex":{"driver":"codex","enabled":true,"installed":true,"status":"ready"}}"#)?
+        run_sql(exec_tx, r#"INSERT INTO orchestration_v2_projection_threads
+            (thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,archived_at,deleted_at,payload_json,provider_instance_id)
+            VALUES('thread-1','proj-1','Main Chat','codex','auto','default',NULL,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',NULL,NULL,'{}','codex')"#, [])?
+
+        // Seed paired read-only and full-control devices.
+        let ro_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let ctrl_token = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        parallel_apps_seed_device(host, endpoint, instance, ro_token, false, now)?
+        parallel_apps_seed_device(host, endpoint, instance, ctrl_token, true, now)?
+
+        // Read-only device is denied 403 on GET /api/app-connections.
+        let req_ro = parallel_apps_req("GET", "/api/app-connections", 174u32, endpoint, ro_token, instance, "")?
+        assert app_connections_http(host_db, exec_db, req_ro, endpoint, instance, home, now)?.status == 403
+
+        // Paired remote device cannot create local command (403).
+        let req_remote_local = parallel_apps_req("POST", "/api/app-connections/create", 175u32, endpoint, ctrl_token, instance,
+            "{\"name\":\"Local\",\"command\":[\"$mcp_script\"]}")?
+        assert app_connections_http(host_db, exec_db, req_remote_local, endpoint, instance, home, now)?.status == 403
+
+        // Preset shortcut rejected (400).
+        let req_preset = parallel_apps_req("POST", "/api/app-connections/create", 175u32, endpoint, "", instance,
+            r#"{"presetId":"linear","name":"Linear","url":"https://linear.example/mcp"}"#)?
+        assert app_connections_http(host_db, exec_db, req_preset, endpoint, instance, home, now)?.status == 400
+
+        // Host creates local stdio MCP server (201).
+        let req_create = parallel_apps_req("POST", "/api/app-connections/create", 175u32, endpoint, "", instance,
+            "{\"name\":\"Local MCP\",\"command\":[\"$mcp_script\"]}")?
+        let create_resp = app_connections_http(host_db, exec_db, req_create, endpoint, instance, home, now)?
+        assert create_resp.status == 201
+        let create_body = parallel_apps_body(create_resp)
+        let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", create_body, "")?
+        assert conn_id != ""
+        assert !create_body.contains(mcp_script)
+
+        // Duplicate command rejected (400).
+        let req_dup = parallel_apps_req("POST", "/api/app-connections/create", 175u32, endpoint, "", instance,
+            "{\"name\":\"Local MCP 2\",\"command\":[\"$mcp_script\"]}")?
+        assert app_connections_http(host_db, exec_db, req_dup, endpoint, instance, home, now)?.status == 400
+
+        // Connect and validate local stdio MCP server -> connected with 1 tool.
+        let req_conn = parallel_apps_req("POST", "/api/app-connections/connect", 176u32, endpoint, "", instance,
+            "{\"id\":\"$conn_id\"}")?
+        let conn_resp = app_connections_http(host_db, exec_db, req_conn, endpoint, instance, home, now)?
+        assert conn_resp.status == 200
+        let conn_body = parallel_apps_body(conn_resp)
+        assert scalar(host, "SELECT coalesce(?->>'$.connection.status','')", conn_body, "")? == "connected"
+        assert scalar(host, "SELECT coalesce(?->>'$.connection.toolCount',0)", conn_body, "0")? == "1"
+
+        // Un-granted session sees zero tools; granted exact session sees 1 tool and can call it.
+        assert app_connection_tools_for_session(host, "env-1", "thread-1", "codex", now)? == "[]"
+        let req_grant = parallel_apps_req("POST", "/api/app-connections/grant", 179u32, endpoint, "", instance,
+            "{\"id\":\"$conn_id\",\"environmentId\":\"env-1\",\"threadId\":\"thread-1\",\"providerInstanceId\":\"codex\",\"allowed\":true}")?
+        let grant_resp = app_connections_http(host_db, exec_db, req_grant, endpoint, instance, home, now)?
+        assert grant_resp.status == 200
+        let tools_json = app_connection_tools_for_session(host, "env-1", "thread-1", "codex", now)?
+        let exposed = scalar(host, "SELECT coalesce(?->>'$[0].name','')", tools_json, "")?
+        assert exposed.starts_with("app_")
+        assert app_connection_tools_for_session(host, "env-1", "other-thread", "codex", now)? == "[]"
+
+        let call_res = app_connection_call_tool(host_db, "env-1", "thread-1", "codex", exposed.clone(), "{}", home, now)?
+        assert call_res.is_ok()
+        let wrong_call = app_connection_call_tool(host_db, "env-1", "other-thread", "codex", exposed, "{}", home, now)?
+        assert wrong_call.is_err()
+
+        // Disable clears tools, grants, tokens, attempt.
+        let req_dis = parallel_apps_req("POST", "/api/app-connections/disable", 177u32, endpoint, "", instance,
+            "{\"id\":\"$conn_id\"}")?
+        let dis_resp = app_connections_http(host_db, exec_db, req_dis, endpoint, instance, home, now)?
+        assert dis_resp.status == 200
+        assert scalar(host, "SELECT coalesce(?->>'$.status','')", parallel_apps_body(dis_resp), "")? == "disconnected"
+        assert app_connection_tools_for_session(host, "env-1", "thread-1", "codex", now)? == "[]"
+
+        // OAuth callback HTML page includes nonce CSP and no-store.
+        let oauth_page = app_connections_oauth_page_http()?
+        assert oauth_page.status == 200
+        assert (oauth_page.header("Content-Security-Policy") ?? "").contains("script-src 'nonce-")
+        assert parallel_apps_body(oauth_page).contains("/api/app-connections/callback")
+
+        // OAuth callback enforces owner & single-use consumption.
+        let seed_oauth = first(host, r#"SELECT json_array(json_object(
+            'id','oauth-1','generation','gen-1','presetId',NULL,'name','OAuth Service','url','https://oauth.example/mcp',
+            'status','needs-sign-in','detail','Finish signing in in your browser.','checkedAt',NULL,'toolCount',0,
+            'grants',json('[]'),'tools',json('[]'),
+            'attempt',json_object('state','state-abc','owner','host','redirect','http://127.0.0.1:4317/oauth/apps/callback','expiresAt',CAST(?1 AS INTEGER),'verifier','ver-1')
+        ))"#, ["${now + 60000}"], "[]")?
+        save_setting(host, APP_CONNECTIONS_KEY, seed_oauth)?
+        // Wrong device owner rejected without consuming attempt.
+        let cb_wrong = parallel_apps_req("POST", "/api/app-connections/callback", 180u32, endpoint, ctrl_token, instance,
+            r#"{"state":"state-abc","error":"access_denied"}"#)?
+        assert app_connections_http(host_db, exec_db, cb_wrong, endpoint, instance, home, now)?.status == 400
+        // Right owner cancels sign-in and consumes attempt.
+        let cb_ok = parallel_apps_req("POST", "/api/app-connections/callback", 180u32, endpoint, "", instance,
+            r#"{"state":"state-abc","error":"access_denied"}"#)?
+        let cb_resp = app_connections_http(host_db, exec_db, cb_ok, endpoint, instance, home, now)?
+        assert cb_resp.status == 200
+        assert scalar(host, "SELECT coalesce(?->>'$.status','')", parallel_apps_body(cb_resp), "")? == "needs-sign-in"
+        // Replay rejected (single-use).
+        let cb_replay = parallel_apps_req("POST", "/api/app-connections/callback", 180u32, endpoint, "", instance,
+            r#"{"state":"state-abc","error":"access_denied"}"#)?
+        assert app_connections_http(host_db, exec_db, cb_replay, endpoint, instance, home, now)?.status == 400
+
+        // Disconnect removes entry.
+        let req_rm = parallel_apps_req("POST", "/api/app-connections/disconnect", 178u32, endpoint, "", instance,
+            r#"{"id":"oauth-1"}"#)?
+        let rm_resp = app_connections_http(host_db, exec_db, req_rm, endpoint, instance, home, now)?
+        assert rm_resp.status == 200
+        assert app_saved_raw(host)? == "[]"
+    }
+}
+
+test "provider plugins OpenCode atomic edits preserve secrets and reject JSONC/symlinks" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.with_prefix("tot-plugins-cfg-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let home = "$root/home"
+        std.sys.Fs.make_dir_all("$home/.config/opencode")?
+        let oc_file = "$home/.config/opencode/opencode.json"
+        std.sys.write_text(oc_file, r#"{"provider":{"private":"fixture-secret-oc"},"plugin":["existing@1.0.0"]}"#)?
+
+        let fake_bin = "$root/fake_cli.sh"
+        parallel_apps_make_exec(fake_bin, "#!/bin/sh\nexit 0\n")?
+
+        let host_db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert host_db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(host_db); let _ = SQLite.close(exec_db) }
+        initialize(host_db)?
+        init_execution(exec_db)?
+        let host = Tx { db: host_db }
+
+        let endpoint = "http://127.0.0.1:4317"
+        let instance = "inst-1"
+        let now: i64 = 1798000000000
+        let fallbacks = ProviderFallbacks { codex: "", claude: "", opencode: fake_bin.clone(), grok: "", pi: "", antigravity: "" }
+        save_setting(host, "provider-snapshots", r#"{"opencode":{"driver":"opencode","enabled":true,"installed":true,"status":"ready"}}"#)?
+
+        // OpenCode list + install + remove preserves private provider secret.
+        let req_oc_list = parallel_apps_req("GET", "/api/provider-plugins?instanceId=opencode", 182u32, endpoint, "", instance, "")?
+        let oc_list = provider_plugins_http(host_db, exec_db, req_oc_list, endpoint, instance, fallbacks, home, now)?
+        assert oc_list.status == 200
+        let oc_list_body = parallel_apps_body(oc_list)
+        assert !oc_list_body.contains("fixture-secret-oc")
+        let oc_key = scalar(host, "SELECT coalesce(?->>'$.profileKey','')", oc_list_body, "")?
+        assert oc_key != ""
+
+        let req_oc_add = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, "", instance,
+            "{\"instanceId\":\"opencode\",\"kind\":\"plugin\",\"action\":\"install\",\"id\":\"example@1.2.3\",\"scope\":\"user\",\"profileKey\":\"$oc_key\"}")?
+        let oc_add = provider_plugins_http(host_db, exec_db, req_oc_add, endpoint, instance, fallbacks, home, now)?
+        assert oc_add.status == 200
+        let oc_add_body = parallel_apps_body(oc_add)
+        assert scalar(host, "SELECT coalesce(?->>'$.outcome','')", oc_add_body, "")? == "confirmed"
+        assert !oc_add_body.contains("fixture-secret-oc")
+        let saved_oc = std.sys.Fs.read_text(oc_file)?
+        assert saved_oc.contains("fixture-secret-oc")
+        assert saved_oc.contains("example@1.2.3")
+
+        // Adding opencode.jsonc blocks with 409 without overwriting it.
+        std.sys.write_text("$home/.config/opencode/opencode.jsonc", "{ /* keep */ }\n")?
+        let req_oc_jsonc = parallel_apps_req("GET", "/api/provider-plugins?instanceId=opencode&refresh=1", 182u32, endpoint, "", instance, "")?
+        assert provider_plugins_http(host_db, exec_db, req_oc_jsonc, endpoint, instance, fallbacks, home, now)?.status == 409
+        assert std.sys.Fs.read_text("$home/.config/opencode/opencode.jsonc")? == "{ /* keep */ }\n"
+    }
+}
+
+test "provider plugins Claude CLI lifecycle, redacted env refusal, permissions, and Codex setup links" {
+    provide { std.sys.Host, SQLite } {
+        let dir = std.r#test.TempDir.with_prefix("tot-plugins-cli-")?
+        defer { std.r#test.TempDir.close(move dir) ?? () }
+        let root = std.sys.Fs.resolve(dir.path())?
+        let home = "$root/home"
+        std.sys.Fs.make_dir_all(home)?
+        let state_file = "$root/claude_state.json"
+        std.sys.write_text(state_file, r#"{"installed":false,"enabled":true,"fail":false}"#)?
+        let fake_claude = "$root/fixture-claude"
+        let _ = std.sys.Fs.copy_file_with(std.sys.Env.var("TOT_TEST_PARALLEL_PEER") ?? ".blood/parallel_peer",
+            fake_claude,std.sys.CopyOptions { mode: .Preserve })?
+
+        let host_db = SQLite.open(c":memory:")
+        let exec_db = SQLite.open(c":memory:")
+        assert host_db != 0 && exec_db != 0
+        defer { let _ = SQLite.close(host_db); let _ = SQLite.close(exec_db) }
+        initialize(host_db)?
+        init_execution(exec_db)?
+        let host = Tx { db: host_db }
+
+        let endpoint = "http://127.0.0.1:4317"
+        let instance = "inst-1"
+        let now: i64 = 1798000000000
+        let fallbacks = ProviderFallbacks { codex: "", claude: fake_claude.clone(), opencode: "", grok: "", pi: "", antigravity: "" }
+        save_setting(host, "provider-snapshots", r#"{"claudeAgent":{"driver":"claudeAgent","enabled":true,"installed":true,"version":"2.1.0","status":"ready"}}"#)?
+
+        let ro_token = "ccccccccccccccccccccccccccccccccccccccccccc"
+        parallel_apps_seed_device(host, endpoint, instance, ro_token, false, now)?
+
+        // Discover listing succeeds and shows sample@fixture available.
+        let req_disc = parallel_apps_req("GET", "/api/provider-plugins?instanceId=claudeAgent&discover=1", 182u32, endpoint, "", instance, "")?
+        let disc = provider_plugins_http(host_db, exec_db, req_disc, endpoint, instance, fallbacks, home, now)?
+        assert disc.status == 200
+        let disc_body = parallel_apps_body(disc)
+        assert scalar(host, "SELECT coalesce(?->>'$.entries[0].id','')", disc_body, "")? == "sample@fixture"
+        assert scalar(host, "SELECT coalesce(?->>'$.entries[0].state','')", disc_body, "")? == "available"
+        let pkey = scalar(host, "SELECT coalesce(?->>'$.profileKey','')", disc_body, "")?
+
+        // Read-only device is denied 403 on POST action (and can view GET once route 182 is wired in guard).
+        let req_ro_act = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, ro_token, instance,
+            "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"install\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$pkey\"}")?
+        assert provider_plugins_http(host_db, exec_db, req_ro_act, endpoint, instance, fallbacks, home, now)?.status == 403
+
+        // Install -> disable -> enable -> remove all confirmed.
+        let req_inst = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, "", instance,
+            "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"install\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$pkey\"}")?
+        let r_inst = provider_plugins_http(host_db, exec_db, req_inst, endpoint, instance, fallbacks, home, now)?
+        assert r_inst.status == 200
+        let r_inst_body = parallel_apps_body(r_inst)
+        assert scalar(host, "SELECT coalesce(?->>'$.outcome','')", r_inst_body, "")? == "confirmed"
+        assert scalar(host, "SELECT coalesce(?->>'$.view.entries[0].state','')", r_inst_body, "")? == "installed"
+
+        let req_dis = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, "", instance,
+            "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"disable\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$pkey\"}")?
+        let r_dis = provider_plugins_http(host_db, exec_db, req_dis, endpoint, instance, fallbacks, home, now)?
+        assert r_dis.status == 200
+        assert scalar(host, "SELECT coalesce(?->>'$.view.entries[0].state','')", parallel_apps_body(r_dis), "")? == "disabled"
+
+        let req_en = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, "", instance,
+            "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"enable\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$pkey\"}")?
+        let r_en = provider_plugins_http(host_db, exec_db, req_en, endpoint, instance, fallbacks, home, now)?
+        assert r_en.status == 200
+        assert scalar(host, "SELECT coalesce(?->>'$.view.entries[0].state','')", parallel_apps_body(r_en), "")? == "installed"
+
+        // Failure withholds stderr from HTTP response.
+        std.sys.write_text(state_file, r#"{"installed":true,"enabled":true,"fail":true}"#)?
+        let req_fail = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, "", instance,
+            "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"remove\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$pkey\"}")?
+        let r_fail = provider_plugins_http(host_db, exec_db, req_fail, endpoint, instance, fallbacks, home, now)?
+        assert r_fail.status == 409 || r_fail.status == 502
+        assert !parallel_apps_body(r_fail).contains("SECRET_STDERR_SHOULD_BE_WITHHELD")
+
+        // Restore and remove cleanly.
+        std.sys.write_text(state_file, r#"{"installed":true,"enabled":true,"fail":false}"#)?
+        let req_rm = parallel_apps_req("POST", "/api/provider-plugins/action", 184u32, endpoint, "", instance,
+            "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"remove\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$pkey\"}")?
+        let r_rm = provider_plugins_http(host_db, exec_db, req_rm, endpoint, instance, fallbacks, home, now)?
+        assert r_rm.status == 200
+        assert scalar(host, "SELECT coalesce(?->>'$.outcome','')", parallel_apps_body(r_rm), "")? == "confirmed"
+
+        // Redacted private environment override fails closed with 409.
+        save_setting(host, "provider-registry", r#"{"providerInstances":{"claudeAgent":{"driver":"claudeAgent","enabled":true,"config":{},"environment":[{"name":"CLAUDE_CONFIG_DIR","sensitive":true,"valueRedacted":true}]}}}"#)?
+        let req_red = parallel_apps_req("GET", "/api/provider-plugins?instanceId=claudeAgent&refresh=1", 182u32, endpoint, "", instance, "")?
+        assert provider_plugins_http(host_db, exec_db, req_red, endpoint, instance, fallbacks, home, now)?.status == 409
+
+        // Codex setup URL & iCloud Calendar setup helper verification.
+        assert plugin_codex_setup_url("https://chatgpt.com/apps/icloud-calendar/connector_1") == "https://chatgpt.com/apps/icloud-calendar/connector_1"
+        assert plugin_codex_setup_url("https://evil.example/apps/foo") == ""
+        assert plugin_codex_setup_url("https://chatgpt.com/apps/foo?token=secret") == ""
+        assert plugin_native_icon_url("https://cdn.example.com/icon.png") == "https://cdn.example.com/icon.png"
+        assert plugin_native_icon_url("https://localhost/icon.png") == ""
+        let icloud_setup = plugin_setup_json(host, "icloud-calendar@openai-curated-remote", false, "ON_INSTALL", "[]", false)?
+        assert scalar(host, "SELECT coalesce(?->>'$.state','')", icloud_setup, "")? == "required"
+        assert icloud_setup.contains("https://chatgpt.com/apps/icloud-calendar/connector_6a99cb684648819088fe4d6a0e373614")
+    }
+}

@@ -1,0 +1,76 @@
+namespace tot
+
+priv fn parity_body(response: http.Response) -> str {
+    match response.body { .Text(s) => s.clone(), _ => "" }
+}
+
+test "HTTP parity resolves saved work links, scopes dismissal and stores owner event policies" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        run_sql(host,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES
+            ('root','app','main','Fix login','','completed','1','1'),('child','app','main','Mobile','','completed','2','2')"#,[])?
+        save_setting(host,"work-goal:child",std.json.encode("root"))?
+        save_setting(host,"workers:child",r#"[{"environmentId":"e","threadId":"t","title":"Login","status":"completed","runId":"r"}]"#)?
+        save_setting(host,"provider-outcome:child",r#"{"status":"completed"}"#)?
+        let tasks = summary_tasks(host,"[]",true)?
+        let page = parity_body(task_page(host,tasks,"child","0",.None,false)?)
+        assert scalar(host,"SELECT ?->>'$.items[0].threads[0].title'",page,"")?=="Login"
+        assert flight_tasks(host,"[]")?=="[]"
+        assert task_page(host,tasks,"root","0",.Some(1000),true)?.status==200
+        assert task_dismissed(host,"root")?
+        assert task_events_http(host,"child",.Some("{}"))?.status==400
+        let policy = r#"{"responses":{"review":"ignore","state":"context","checks":"react","conflict":"react"},"maxReactionsPerDay":3}"#
+        assert task_events_http(host,"child",.Some(policy))?.status==200
+        assert parity_body(task_events_http(host,"root",.None)?).contains("ignore")
+        let key = routine_digest(["child","e","t","r"])
+        save_setting(host,"worker-handoff-run:$key",std.json.encode("receipt"))?
+        save_setting(host,"worker-handoff:receipt",r#"{"workId":"child","environmentId":"e","threadId":"t","runId":"r","receiptId":"receipt","handoff":{"summary":"Fixed","checks":[{"evidenceItemId":"check","result":"passed"}]}}"#)?
+        save_setting(host,"check-verification:receipt",r#"{"phase":"verified","runStatus":"completed","checks":[{"itemId":"check","result":"passed"}]}"#)?
+        assert scalar(host,"SELECT ?->>'$[0].checks[0].verified'",parity_body(task_review_http(host,"root")?),"")?=="1"
+    }
+}
+
+test "runtime status redacts credentials and instructions match the active provider prompt" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let host = Tx { db }
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"e","token":"secret-token","expiresAt":2000}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"e","phase":"ready"}"#)?
+        save_setting(host,"chat-t3-auth",r#"{"environmentId":"e","expiresAt":2000,"scopes":["read","write"],"token":"secret-token"}"#)?
+        save_setting(host,"coordinator-backend",std.json.encode("tot-t3"))?
+        let status = parity_body(runtime_status(host,1000)?)
+        assert !status.contains("secret-token")
+        assert scalar(host,"SELECT ?->>'$.coordinator.authorized'",status,"")?=="1"
+        assert scalar(host,"SELECT ?->>'$.coordinator.authorized'",parity_body(runtime_status(host,2000)?),"")?=="0"
+        let prompt = parity_body(runtime_instructions(host)?)
+        assert scalar(host,"SELECT ?->>'instructions'",prompt,"")?==COORDINATOR_INSTRUCTIONS
+        assert scalar(host,"SELECT ?->>'hash'",prompt,"")?==digest(COORDINATOR_INSTRUCTIONS)
+        assert !prompt.contains("/api/coordinator/handoff/")
+        assert !prompt.contains("/api/work/route")
+    }
+}
+
+test "HTTP parity registers remote computers once and rejects local endpoints" {
+    provide { std.sys.Host, SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        assert add_environment(host,"https://localhost","Local",100)?.status==400
+        assert add_environment(host,"https://worker.example.test/mcp","Previous T3 work",100)?.status==400
+        assert add_environment(host,"https://worker.example.test/mcp"," My   Mac ",100)?.status==200
+        assert add_environment(host,"https://worker.example.test","Other",101)?.status==400
+        let registry = setting(host,"environment-registry","")?
+        assert scalar(host,"SELECT ?->>'$.remotes[0].label'",registry,"")?=="My Mac"
+        assert scalar(host,"SELECT length(?->>'$.remotes[0].slot')",registry,"")?=="20"
+    }
+}

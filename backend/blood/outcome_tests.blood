@@ -1,0 +1,37 @@
+namespace tot
+
+test "outcome normalizes lead criteria and preserves the exact assignment header" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        assert scalar(tx,"SELECT json_array_length(?,'$.anyOf[1].required')",OUTCOME_SCHEMA,"")?=="7"
+        let raw = r#"{"outcome":{"proof":"direct","revision":99,"goal":" g ","context":"c","criteria":[" A ","a"],"risk":"r","inspect":"i","effort":"medium"}}"#
+        let plan = outcome_plan(tx,std.json.decode<std.json.Value>(raw)?)?
+        assert plan==r#"{"goal":" g ","context":"c","criteria":[" A ","a"],"risk":"r","inspect":"i","proof":"direct","effort":"medium"}"#
+        let header = r#"Outcome to review (lead criteria) {"goal":" g ","context":"c","criteria":[" A ","a"],"risk":"r","inspect":"i","proof":"direct","effort":"medium","revision":2}"#
+        assert outcome_prompt(tx,plan,"  task\nmore\t",2)?=="$header\n\ntask\nmore"
+        assert outcome_prompt(tx,plan," \n",0)?==""
+        let quick = outcome_plan(tx,std.json.decode<std.json.Value>(r#"{"outcome":"quick"}"#)?)?
+        assert quick=="quick" && outcome_prompt(tx,quick," do it ",0)?=="do it"
+    }
+}
+
+test "outcome rejects invalid proof, effort, blank or duplicate lines and UTF-16 overflow" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        let raw = r#"{"outcome":{"goal":"g","context":"c","criteria":["A","B"],"risk":"r","inspect":"i","proof":"execution","effort":"high"}}"#
+        let limit = scalar(tx,"SELECT replace(hex(zeroblob(100)),'0',?)","🌙","")?
+        assert outcome_plan(tx,std.json.decode<std.json.Value>(raw.replace("A",limit))?)?!=""
+        for bad in ["{}",raw.replace("execution","quick"),raw.replace("high","low"),raw.replace("A"," B "),
+                    raw.replace("A","$limit!"),raw.replace("g\"","$limit!\""),raw.replace("A"," "),
+                    raw.replace("\"A\"","3"),raw.replace("\"A\",\"B\"",""),
+                    raw.replace("A","A\",\"C\",\"D\",\"E\",\"F"),raw.replace("\"i\"","null")] {
+            assert outcome_plan(tx,std.json.decode<std.json.Value>(bad)?)?==""
+        }
+    }
+}

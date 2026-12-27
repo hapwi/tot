@@ -10,16 +10,15 @@ Usage: sh install.sh --version VERSION [--from-dir DIRECTORY|--from-url HTTPS_DI
 Installs the matching prebuilt Tot asset. GitHub mode uses existing gh login
 for the private hapwi/tot repository and release vVERSION. No tokens in URLs.
 The release and its assets must already exist; this command never publishes.
-Development mode downloads an exact successful private development-branch push
-or manually requested main snapshot. It requires the full commit SHA and Mac arm64.
+Development mode downloads an exact successful manually requested main snapshot.
+It requires the full commit SHA and Mac arm64.
 It never selects a latest build or falls back to a release or another run.
 --from-dir uses an already downloaded ZIP, manifest and SHA-256 file instead.
 --from-url downloads those same files from an explicitly selected private HTTPS
 directory. TLS verification stays enabled; no redirects or tokens are accepted.
 Mac: Apple Silicon only; installs in ~/Applications. Does not launch the app.
-Linux: x64 only; current releases install an AppImage client. Choose Host on this
-computer or connect to an existing host during onboarding. Legacy ZIP-only
-versions still require their matching complete built checkout and Node 24+.
+Linux: x64 only; native AppImage installation requires Python 3. Choose Host on this
+computer or connect to an existing host during onboarding.
 --replace backs up an existing Mac Tot.app only after checking its bundle ID.
 EOF
 }
@@ -29,7 +28,7 @@ source_dir=
 source_url=
 development_run=
 commit=
-development_branch=feat/tot-0.4.0-local-review
+development_branch=main
 replace=no
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -62,7 +61,6 @@ case "$(uname -s)/$(uname -m)" in
 esac
 [ -z "$development_run" ] || [ "$target" = darwin-arm64 ] || fail 'GitHub development artifacts currently support Mac arm64 only. The Linux installer is unchanged.'
 for required in unzip file; do command -v "$required" >/dev/null || fail "Required command missing: $required"; done
-checkout=$(pwd)
 workspace=$(mktemp -d "${TMPDIR:-/tmp}/tot-install.XXXXXX")
 stage=
 backup=
@@ -77,6 +75,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 asset="Tot-$version-$target"
 if [ -n "$source_dir" ]; then
+  source_dir=$(cd "$source_dir" && pwd -P) || fail "Missing local asset directory."
   for suffix in zip manifest.json sha256; do cp "$source_dir/$asset.$suffix" "$workspace/" || fail "Missing local asset: $asset.$suffix"; done
 elif [ -n "$source_url" ]; then
   for suffix in zip manifest.json sha256; do
@@ -92,8 +91,7 @@ else
     attempt=${run_identity##*|}
     printf '%s\n' "$attempt" | LC_ALL=C grep -Eq '^[1-9][0-9]*$' || fail 'Workflow run attempt is missing.'
     case "$run_identity" in
-      "$commit|$development_branch|completed|success|.github/workflows/development-mac.yml|push|hapwi/tot|hapwi/tot|$attempt") ;;
-      "$commit|main|completed|success|.github/workflows/development-mac.yml|workflow_dispatch|hapwi/tot|hapwi/tot|$attempt") development_branch=main ;;
+      "$commit|main|completed|success|.github/workflows/development-mac.yml|workflow_dispatch|hapwi/tot|hapwi/tot|$attempt") ;;
       *) fail 'Run is pending, failed, or does not match the exact development workflow, repository, branch and commit. No fallback was attempted.' ;;
     esac
     artifact_name="tot-development-$version-$target-$commit-$attempt"
@@ -121,18 +119,25 @@ if [ "$target" = darwin-arm64 ]; then top=Tot.app; else top=Tot-linux-x64; fi
 unzip -Z1 "$asset.zip" | LC_ALL=C awk -v top="$top" 'index($0,top "/")!=1 || $0 ~ /(^|\/)\.\.(\/|$)|\\/ { exit 1 }' || fail 'Unexpected archive paths.'
 mkdir unpacked
 unzip -q "$asset.zip" -d unpacked
-node_command=node
-if [ "$target" = linux-x64 ] && [ -x "$workspace/unpacked/Tot-linux-x64/resources/app/host/bin/node" ]; then
-  node_command="$workspace/unpacked/Tot-linux-x64/resources/app/host/bin/node"
-  file -b "$node_command" | LC_ALL=C grep -Eq '^ELF 64-bit LSB .*x86-64' || fail 'The bundled installer runtime is not Linux x64.'
+if [ "$target" = linux-x64 ]; then
+  command -v python3 >/dev/null || fail 'Native Linux installation requires Python 3.'
+  host="$workspace/unpacked/Tot-linux-x64/resources/app/host"
+else
+  host="$workspace/unpacked/Tot.app/Contents/Resources/app/host"
 fi
+[ -x "$host/bin/tot-host" ] && [ -f "$host/tot-host-release.json" ] || fail 'The archive is missing the Blood host.'
+for old in bin/node runtime scripts/host-install.js scripts/host-install.ts; do
+  [ ! -e "$host/$old" ] && [ ! -L "$host/$old" ] || fail 'Unexpected host runtime in this archive.'
+done
 manifest_value() {
   if [ "$target" = darwin-arm64 ]; then
-    plutil -extract "$1" raw -o - "$asset.manifest.json"
+    plutil -extract "$1" raw -o - "${2:-$asset.manifest.json}"
   else
-    "$node_command" -e 'const fs=require("node:fs");process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1]))[process.argv[2]]))' "$asset.manifest.json" "$1"
+    python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "${2:-$asset.manifest.json}" "$1"
   fi
 }
+[ "$(manifest_value hostProgram)" = blood-v1 ] && [ "$(manifest_value serviceMode)" = supervised-native ] \
+  && [ "$(manifest_value hostProgram "$host/tot-host-release.json")" = blood-v1 ] || fail 'Expected a supervised Blood host.'
 [ "$(manifest_value schemaVersion)" = 1 ] && [ "$(manifest_value product)" = Tot ] && [ "$(manifest_value version)" = "$version" ] && [ "$(manifest_value archive)" = "$asset.zip" ] || fail 'Asset manifest identity does not match the requested version.'
 [ "$(manifest_value platform)-$(manifest_value arch)" = "$target" ] || fail 'Asset manifest architecture does not match this computer.'
 if [ -n "$development_run" ]; then
@@ -171,32 +176,70 @@ if [ "$target" = darwin-arm64 ]; then
     mv "$destination" "$backup"
   fi
   mv "$stage/Tot.app" "$destination"
-  # Only the installed app is kept; the replaced copy was a matching Tot build.
-  if [ -n "$backup" ]; then rm -rf -- "$backup"; backup=; fi
+  if [ -n "$backup" ]; then
+    printf 'Previous app kept at %s for recovery.\n' "$backup"
+    backup=
+  fi
   printf 'Installed %s. Open it in Finder and choose Host on this computer or Connect to existing Tot.\n' "$destination"
   printf 'Signing: %s. Notarization: %s. Mac launch and Gatekeeper acceptance are unverified. No macOS security settings were changed.\n' "$(manifest_value signing)" "$(manifest_value notarization)"
 else
   file -b "$workspace/unpacked/Tot-linux-x64/tot" | LC_ALL=C grep -Eq '^ELF 64-bit LSB .*x86-64' || fail 'The downloaded Linux executable is not x64.'
   [ -x "$workspace/unpacked/Tot-linux-x64/tot" ] || fail 'The Linux executable permissions are missing.'
   appimage=$(manifest_value appImage)
-  if [ "$appimage" != undefined ] && [ "$appimage" != null ] && [ -n "$appimage" ]; then
-    [ "$appimage" = "Tot-$version-linux-x64.AppImage" ] || fail 'Unexpected AppImage identity.'
-    if [ -n "$source_dir" ]; then
-      cp "$source_dir/$appimage" "$workspace/$appimage" || fail 'Missing local AppImage.'
-    elif [ -n "$source_url" ]; then
-      curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time 600 "${source_url%/}/$appimage" --output "$workspace/$appimage" || fail 'AppImage download failed.'
-    else
-      gh release download "v$version" --repo hapwi/tot --pattern "$appimage" --dir "$workspace" || fail 'Release AppImage download failed.'
-    fi
-    "$node_command" --input-type=module -e 'import fs from "node:fs"; import crypto from "node:crypto"; const m=JSON.parse(fs.readFileSync(process.argv[1])); const hash=crypto.createHash("sha256").update(fs.readFileSync(process.argv[2])).digest("hex"); if(m.appImageSha256!==hash)process.exit(1)' "$asset.manifest.json" "$workspace/$appimage" || fail 'AppImage checksum failed.'
-    appimage="$workspace/$appimage"
-    checkout="$workspace/unpacked/Tot-linux-x64/resources/app/host"
+  [ "$appimage" = "Tot-$version-linux-x64.AppImage" ] || fail 'Unexpected AppImage identity.'
+  if [ -n "$source_dir" ]; then
+    cp "$source_dir/$appimage" "$workspace/$appimage" || fail 'Missing local AppImage.'
+  elif [ -n "$source_url" ]; then
+    curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time 600 "${source_url%/}/$appimage" --output "$workspace/$appimage" || fail 'AppImage download failed.'
   else
-    appimage=
-    [ -f "$checkout/scripts/desktop-install.ts" ] && [ -f "$checkout/dist/index.html" ] && [ -d "$checkout/node_modules" ] || fail 'Legacy ZIP-only builds require their matching complete built Tot checkout.'
-    "$node_command" --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync(process.argv[1])); if(p.version!==process.argv[2] || Number(process.versions.node.split(".")[0])<24)process.exit(1)' "$checkout/package.json" "$version" || fail 'The legacy Linux checkout version or Node runtime does not match.'
+    gh release download "v$version" --repo hapwi/tot --pattern "$appimage" --dir "$workspace" || fail 'Release AppImage download failed.'
   fi
-  cd "$checkout"
-  "$node_command" --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync(process.argv[1],JSON.stringify({path:process.argv[2],platform:"linux",arch:"x64",appImage:process.argv[3]||undefined}))' "$workspace/linux-artifact.json" "$workspace/unpacked/Tot-linux-x64" "$appimage"
-  TOT_DESKTOP_ARTIFACT="$workspace/linux-artifact.json" "$node_command" scripts/desktop-install.ts
+  [ "$(sha256sum "$appimage" | cut -d ' ' -f1)" = "$(manifest_value appImageSha256)" ] || fail 'AppImage checksum failed.'
+  python3 -I - "$appimage" "$workspace/unpacked/Tot-linux-x64/resources/app" <<'PYTHON'
+import os, re, shutil, sys, tempfile
+from pathlib import Path
+
+image, resources = map(Path, sys.argv[1:])
+home = Path.home()
+data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+cache = Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") / "tot-desktop/tmp"
+launcher = home / ".local/bin/tot-desktop"
+entry = data / "applications/tot-desktop.desktop"
+for path, marker in [(launcher, "# Tot managed desktop launcher"), (entry, "X-Tot-Managed=true")]:
+    if path.is_symlink() or (path.exists() and marker not in path.read_text()):
+        sys.exit(f"Preserve the unrelated file at {path} before installing.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+base = data / "tot-desktop"
+base.mkdir(parents=True, exist_ok=True)
+dest = Path(tempfile.mkdtemp(prefix="app-", dir=base))
+binary = dest / "Tot.AppImage"
+shutil.copyfile(image, binary)
+binary.chmod(0o755)
+icon = dest / "resources/app/icon.png"
+icon.parent.mkdir(parents=True)
+shutil.copyfile(resources / "icon.png", icon)
+paths = {"@TOT_IMAGE@": binary, "@TOT_CACHE@": cache}
+# appImageLauncher quotes both template tokens with single quotes.
+script = re.sub("@TOT_IMAGE@|@TOT_CACHE@", lambda m: str(paths[m[0]]).replace("'", "'\\''"),
+                (resources / "launcher.in").read_text())
+def publish(path, text, mode):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        out.write(text)
+        os.fchmod(out.fileno(), mode)
+    os.replace(out.name, path)
+command = re.sub(r'([\\"\x60$])', r'\\\1', str(launcher)).replace("%", "%%")
+publish(launcher, script, 0o755)
+publish(entry, f"""[Desktop Entry]
+Type=Application
+Name=Tot
+Comment=Your local developer workbench
+Exec="{command}"
+Icon={icon}
+Terminal=false
+Categories=Development;IDE;
+StartupWMClass=tot-desktop
+X-Tot-Managed=true
+""", 0o644)
+print(f"Installed {binary}. Existing services and data are unchanged.")
+PYTHON
 fi

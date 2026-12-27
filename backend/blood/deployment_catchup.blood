@@ -1,0 +1,215 @@
+namespace tot
+
+priv fn deployment_slug(repo: str) -> str {
+    if !github_name(repo) { return "" }
+    for part in repo.split("/") { if part=="." || part==".." || part.len()>100 { return "" } }
+    std.text.lower(repo)
+}
+
+priv fn deployment_remote(url: str, domain: str) -> str {
+    for prefix in ["https://$domain/","ssh://git@$domain/","git@$domain:"] {
+        let .Ok(slug) = try std.text.strip_prefix(url,prefix) else { continue }
+        let path = std.text.strip_suffix(slug,"/") ?? slug.clone()
+        return deployment_slug(std.text.strip_suffix(path,".git") ?? path.clone())
+    }
+    ""
+}
+
+priv fn synced_deployment_repo(raw: str) -> str {
+    let sync = std.json.decode<std.json.Value>(raw) ?? return ""
+    if !flag(sync,"enabled") { return "" }
+    deployment_slug(attr(sync,"githubRepo"))
+}
+
+// Source owns the checkout and PRs. Only deployment records follow the build
+// mirror, keeping the same GitHub cursor when a project moves to Source.
+fn deployment_repository(root: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let names = (checkout_git(root,["remote"]) ?? "").trim().split("\n")
+    let name = if names.contains("origin") { "origin" } else if names.len()==1 { names[0].clone() } else { "" }
+    if name=="" { return "" }
+    let url = (checkout_git(root,["remote","get-url","--",name]) ?? "").trim()
+    let source = deployment_remote(url,"source.tanstack.com")
+    if source=="" { return deployment_remote(url,"github.com") }
+    if names.contains("github") {
+        let mirror = (checkout_git(root,["remote","get-url","--all","--","github"]) ?? "").trim()
+        return deployment_remote(mirror,"github.com")
+    }
+    let result = run_tool("src",["github-sync","status","--repo","source.tanstack.com/$source",
+        "--json","enabled,githubRepo"],root,.None,[],10000000000,65536)
+    if result.code!=0 { return "" }
+    synced_deployment_repo(result.out)
+}
+
+priv fn deployment_pages(host: Tx, root: str, path: str, after: i64, baseline: bool) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let pages: Vec<str> = []
+    let page = 1u64
+    while !std.tasks.scope_cancelled() {
+        let raw = gh(["api","--hostname","github.com","--method","GET","$path?per_page=100&page=$page"],root)?
+        if scalar(host,r#"SELECT CASE WHEN json_valid(?1) THEN json_type(?1)='array' AND NOT EXISTS(
+            SELECT 1 FROM json_each(?1) WHERE type!='object' OR json_type(value,'$.id') IS NOT 'integer' OR value->>'id' NOT BETWEEN 1 AND 9007199254740991) ELSE 0 END"#,raw,"")?!="1" {
+            fail DbError { code: 11 }
+        }
+        pages.push(raw.clone())
+        if baseline || first(host,r#"SELECT 1 WHERE json_array_length(?1)<100 OR EXISTS(SELECT 1 FROM json_each(?1) WHERE value->>'id'<=CAST(?2 AS INTEGER))"#,[raw,"$after"],"")?=="1" {
+            let data = std.text.join(pages,",")
+            return scalar(host,"SELECT json_group_array(json(j.value)) FROM json_each(?) p,json_each(p.value) j","[$data]","[]")?
+        }
+        page += 1
+    }
+    fail DbError { code: 9 }
+}
+
+fn deployment_window(host: Tx, repo: str, old: str, page: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"WITH fresh AS (
+        SELECT value->>'id' id,trim(value->>'environment') env,lower(value->>'sha') sha,value->>'created_at' created
+        FROM json_each(?1) WHERE value->>'id'>coalesce(?2->>'highWater',0) AND value->>'transient_environment' IS NOT 1
+        AND (value->>'production_environment'=1 OR lower(trim(value->>'environment'))='production')
+        AND length(env) BETWEEN 1 AND 200 AND length(sha) BETWEEN 40 AND 64 AND sha NOT GLOB '*[^0-9a-f]*' AND julianday(created) IS NOT NULL
+        ORDER BY CASE WHEN ?2='null' THEN -(value->>'id') ELSE value->>'id' END LIMIT CASE WHEN ?2='null' THEN 10 ELSE -1 END),
+        waiting AS (SELECT value entry FROM json_each(?2->>'pending') UNION ALL
+          SELECT json_object('id',id,'environment',env,'commit',sha,'createdAt',created,'lastStatusId',0) FROM fresh)
+        SELECT json_object('version',1,'repository',?3,'highWater',max(coalesce(?2->>'highWater',0),coalesce((SELECT max(value->>'id') FROM json_each(?1)),0)),
+          'latestSuccess',json(coalesce(?2->'latestSuccess','{}')),'pending',json_group_array(json(entry))) FROM waiting"#,
+        [page.clone(),old.clone(),repo.clone()],"")?
+}
+
+fn deployment_batch(host: Tx, window: str) -> (str, str) needs { SQLite } fails { DbError } {
+    let due = scalar(host,"SELECT json_group_array(json(value)) FROM json_each(?,'$.pending') WHERE key<30",window,"[]")?
+    let rest = scalar(host,r#"SELECT json_set(?1,'$.pending',json((SELECT json_group_array(json(value))
+        FROM json_each(?1,'$.pending') WHERE key>=30)))"#,window,"")?
+    (due,rest)
+}
+
+fn deployment_statuses(host: Tx, window: str, entry: str, statuses: str, baseline: bool) -> str needs { SQLite } fails { DbError } {
+    if scalar(host,r#"SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.state') IS NOT 'text' OR julianday(value->>'created_at') IS NULL LIMIT 1"#,statuses,"")?!="" { fail DbError { code: 11 } }
+    first(host,r#"WITH fresh AS (SELECT value->>'id' sid,value->>'state' state,value->>'created_at' stamp
+        FROM json_each(?3) WHERE (value->>'id')>(?2->>'lastStatusId') ORDER BY sid),
+      latest AS (SELECT * FROM fresh ORDER BY sid DESC LIMIT 1),
+      success AS (SELECT max(sid) sid FROM fresh WHERE state='success'),
+      info AS (SELECT ?1->>'repository' repo,?2->>'id' did,?2->>'environment' env,?2->>'commit' sha),
+      winner AS (SELECT value v FROM info,json_each(?1,'$.latestSuccess') WHERE key=lower(env))
+      SELECT json_set(?1,'$.latestSuccess',json(CASE WHEN success.sid IS NOT NULL AND (did,success.sid)>
+          (coalesce((SELECT v->>'deploymentId' FROM winner),0),coalesce((SELECT v->>'statusId' FROM winner),0))
+          THEN json_patch(?1->'latestSuccess',json_object(lower(env),json_object('deploymentId',did,'statusId',success.sid)))
+          ELSE ?1->'latestSuccess' END),
+        '$.pending',json(CASE WHEN coalesce((SELECT state FROM latest),'') IN ('success','failure','error','inactive')
+            OR (?4='true' AND julianday(?2->>'createdAt')<julianday('now','-7 days')) THEN ?1->'pending'
+            ELSE json_insert(?1->'pending','$[#]',json_set(?2,'$.lastStatusId',coalesce((SELECT sid FROM latest),?2->>'lastStatusId'))) END),
+        '$.facts',json((SELECT json_group_array(json(f)) FROM (
+          SELECT value f FROM json_each(?1,'$.facts') UNION ALL SELECT json_object('id',repo||'#'||did||'/'||sid,'repository',repo,
+          'deploymentId',did,'statusId',sid,'commit',sha,'environment',env,'status',state,'at',stamp)
+          FROM fresh WHERE ?4='false' AND state IN ('success','failure','error'))))) FROM info,success"#,
+        [window.clone(),entry.clone(),statuses.clone(),"$baseline"],"")?
+}
+
+fn save_deployments(host: Tx, project: LocalProject, owner: str, window: str) needs { SQLite } fails { DbError } {
+    let repo = scalar(host,"SELECT ?->>'repository'",window,"")?
+    let cursor = scalar(host,"SELECT json_remove(?,'$.facts')",window,"")?
+    save_setting(host,"deployment-catchup:$repo",cursor)?
+    let previous = setting(host,"deployment-evidence:$repo","[]")?
+    let facts = first(host,r#"SELECT json_group_array(json_set(f.value,'$.live',json(CASE WHEN f.value->>'status'='success' AND EXISTS(
+        SELECT 1 FROM json_each(?1,'$.latestSuccess') s WHERE s.key=lower(f.value->>'environment') AND s.value->>'statusId'=f.value->>'statusId')
+        THEN 'true' ELSE 'false' END)) ORDER BY f.value->>'at',f.value->>'statusId') FROM json_each(?1,'$.facts') f
+        WHERE NOT EXISTS(SELECT 1 FROM json_each(?2) old WHERE old.value->>'statusId'=f.value->>'statusId')"#,[window.clone(),previous.clone()],"[]")?
+    if facts=="[]" { return }
+    save_setting(host,"deployment-evidence:$repo",first(host,r#"SELECT json_group_array(json(value)) FROM
+        (SELECT * FROM (SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))
+        ORDER BY value->>'at' DESC,value->>'statusId' DESC LIMIT 25)"#,[facts.clone(),previous],"[]")?)?
+    let identity = first(host,"SELECT json_array(?,json_group_array(value->>'statusId')) FROM json_each(?)",[repo.clone(),facts.clone()],"")?
+    let id = "deploy-${digest(identity)}"
+    run_sql(host,r#"INSERT OR IGNORE INTO deployment_notices(id,project_id,workspace,notice) VALUES(?1,?2,?3,
+        json_object('id',?1,'projectId',?2,'project',?4,'repository',?5,'facts',json(?6),'owner',json(?7)))"#,
+        [id,project.entry.id.clone(),project.root.clone(),project.entry.title.clone(),repo,facts,owner.clone()])?
+}
+
+priv fn deploy_owner(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let session = chat_owner(host,tx)?
+    if session=="" { return "" }
+    scalar(host,r#"SELECT json_object('id',?1->>'id','environmentId',?1->>'environmentId','threadId',?1->>'threadId','epoch',?1->>'epoch')"#,session,"")?
+}
+
+fn deployment_high_water(host: Tx, repo: str, old: str) -> Option<i64> needs { SQLite } fails { DbError } {
+    if old=="null" { return .Some(0i64) }
+    // Older scans could store pending as a JSON string. Accept it only if it decodes to an array.
+    let saved = first(host,r#"SELECT ?1->>'highWater' WHERE ?1->>'version'=1 AND ?1->>'repository'=?2
+        AND json_type(?1,'$.highWater')='integer'
+        AND CASE WHEN json_valid(?1->>'pending') THEN json_type(?1->>'pending')='array' ELSE 0 END
+        AND json_type(?1,'$.latestSuccess')='object'"#,[old.clone(),repo.clone()],"")?
+    (try std.text.parse_i64(saved)).ok()
+}
+
+priv fn scan_deployments(host: Tx, tx: Tx, p: LocalProject, repo: str, owner: str)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad, GitHubError } {
+    let old = setting(host,"deployment-catchup:$repo","null")?
+    let baseline = old=="null"
+    let .Some(high) = deployment_high_water(host,repo,old)? else { return }
+    let path = "repos/$repo/deployments"
+    let page = deployment_pages(host,p.root,path,high,baseline)?
+    let (due,window) = deployment_batch(host,deployment_window(host,repo,old,page)?)?
+    for entry in std.json.decode<Vec<std.json.Value>>(due)? {
+        let id = member(entry,"id").as_i64() ?? 0i64
+        let after = member(entry,"lastStatusId").as_i64() ?? 0i64
+        if id<=0 || after<0 { return }
+        let statuses = deployment_pages(host,p.root,"$path/$id/statuses",after,false)?
+        window = deployment_statuses(host,window,std.json.encode(entry),statuses,baseline)?
+    }
+    if std.tasks.scope_cancelled() || deployment_repository(p.root)!=repo { return }
+    transaction(host.db,true,|mut h: Tx| -> () {
+        let known = local_projects(h,tx,p.entry.id)?
+        if known.len()==1 && known[0].root==p.root && deploy_owner(h,tx)?==owner && setting(h,"deployment-catchup:$repo","null")?==old {
+            save_deployments(h,p,owner,window)?
+        }
+    })?
+}
+
+fn deployment_tick(host: Tx, tx: Tx, scan: bool, now: i64)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let owner = deploy_owner(host,tx)?
+    if owner=="" { return }
+    if scan {
+        let seen: Vec<str> = []
+        for p in local_projects(host,tx,"")? {
+            if std.tasks.scope_cancelled() { return }
+            let repo = deployment_repository(p.root)
+            if repo=="" || seen.contains(repo) { continue }
+            seen.push(repo.clone())
+            try { scan_deployments(host,tx,p,repo,owner)? } catch {
+                GitHubError { status, .. } => { if status==429 || status==403 { break } },
+                other => fail other
+            }
+        }
+    }
+    let raw = first(host,r#"UPDATE deployment_notices SET retry_at=?1+60000 WHERE id=(
+        SELECT id FROM deployment_notices WHERE retry_at<=?1 ORDER BY retry_at,rowid LIMIT 1)
+        RETURNING json_object('id',id,'project',project_id,'workspace',workspace,'notice',json(notice))"#,["$now"],"")?
+    if raw=="" { return }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let id = attr(row,"id")
+    let project = attr(row,"project")
+    let root = attr(row,"workspace")
+    let notice = member(row,"notice")
+    let repo = attr(notice,"repository")
+    let known = local_projects(host,tx,project)?
+    if known.len()!=1 || known[0].root!=root || deploy_owner(host,tx)?!=owner || !id.starts_with("deploy-") { return }
+    let current = deployment_repository(root)
+    if current=="" || current!=repo { return }
+    transaction(host.db,true,|mut h: Tx| -> () {
+        let session = chat_owner(h,tx)?
+        if session=="" || deploy_owner(h,tx)?!=owner || !main_chat_idle(h,tx,std.json.decode<std.json.Value>(session)?)? { return }
+        let registered = local_projects(h,tx,project)?
+        if registered.len()!=1 || registered[0].root!=root { return }
+        let data = std.json.encode(notice)
+        if first(h,r#"SELECT 1 WHERE ?1->>'$.owner.id'=?2->>'id' AND ?1->>'$.owner.threadId'=?2->>'threadId'
+            AND ?1->>'$.owner.environmentId'=?2->>'environmentId' AND ?1->>'$.owner.epoch'=?2->>'epoch' AND ?1->>'id'=?3
+            AND ?1->>'projectId'=?4"#,[data.clone(),owner.clone(),id.clone(),project.clone()],"")?=="" { return }
+        // A historical deployment observation grants no authority to act.
+        let text = first(h,r#"SELECT 'GitHub recorded '||json_array_length(?1,'$.facts')||' production deployment update(s) for '||?2||
+          '. '||CASE value->>'status' WHEN 'success' THEN 'Succeeded' ELSE 'Failed' END||' at commit '||
+          substr(value->>'commit',1,8)||'. [Deployment history](https://github.com/'||?2||'/deployments)'
+          FROM json_each(?1,'$.facts') ORDER BY (value->>'status'!='success') DESC,key DESC LIMIT 1"#,[data,repo.clone()],"")?
+        if text=="" { return }
+        run_sql(h,"INSERT OR IGNORE INTO messages VALUES(?,'__workspace__','assistant',?,NULL,?)",[id.clone(),text,worker_now(tx)?])?
+        run_sql(h,"DELETE FROM deployment_notices WHERE id=?",[id.clone()])?
+    })?
+}

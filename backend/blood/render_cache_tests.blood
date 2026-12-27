@@ -1,0 +1,25 @@
+namespace tot
+
+test "only expired flat render caches are removed" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("tot-render", |root: str| -> () {
+            let old = "$root/123456789012345678901"
+            let profile = "$root/123456789012345678902"
+            let link = "$root/123456789012345678903"
+            let hash = "0123456789abcdef0123456789abcdef01234567"
+            for parent in [old.clone(),profile.clone(),link.clone()] {
+                std.sys.Fs.make_dir_all("$parent/ssr")?
+            }
+            std.sys.Fs.write("$old/ssr/$hash",std.bytes.of_str("render"))?
+            std.sys.Fs.write("$profile/ssr/$hash",std.bytes.of_str("keep"))?
+            std.sys.Fs.write("$profile/Preferences",std.bytes.of_str("keep"))?
+            std.sys.Fs.symlink("$profile/Preferences","$link/ssr/$hash")?
+            let now = std.sys.Clock.wall().ns
+            prune_render_cache(root,now)
+            assert std.sys.Fs.exists("$old/ssr/$hash")?
+            prune_render_cache(root,now+259201000000000)
+            assert !std.sys.Fs.exists(old)?
+            assert std.sys.Fs.exists("$profile/ssr/$hash")? && std.sys.Fs.exists("$link/ssr/$hash")?
+        })?
+    }
+}

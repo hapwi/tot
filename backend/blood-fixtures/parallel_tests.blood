@@ -1,0 +1,230 @@
+namespace private_test
+
+// Pair through the public API so both fixtures exercise the actual scopes.
+priv fn pair_device(site: Site,access: str) -> std.json.Value needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let origin = site.local
+    let invitation = local(site,"/api/machines/invite","{\"origin\":\"$origin\",\"access\":\"$access\"}",200)?
+    let code = field(read_json(invitation.body)?,"code")
+    let headers = "Origin: $origin\nX-Tot-Request: 1\nX-Tot-Instance: ${site.id}"
+    let exchanged = request(site,false,"POST","/pairing/exchange",headers,"{\"code\":\"$code\",\"deviceLabel\":\"Device-$access\"}",201)?
+    read_json(exchanged.body)?
+}
+
+priv fn auth(site: Site,device: std.json.Value) -> str {
+    let token = field(device,"accessToken")
+    assert token!=""
+    "Authorization: Bearer $token\nX-Tot-Instance: ${site.id}"
+}
+
+priv fn parallel_call(site: Site,path: str,body: str="",credentials: str="",status: u16=200) -> Response
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let method = if body=="" { "GET" } else { "POST" }
+    let headers = "Origin: ${site.local}\nX-Tot-Request: 1\n$credentials"
+    let result = request(site,false,method,path,headers,body,status)?
+    if status<400 { assert header(result,"X-Tot-Instance")==site.id }
+    result
+}
+
+priv fn json_call(site: Site,path: str,body: str="",credentials: str="") -> std.json.Value
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    read_json(parallel_call(site,path,body,credentials)?.body)?
+}
+
+priv fn site_for(dir: str,mut child: std.sys.IoChild) -> Site needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed } {
+    let origin = announce(mut child)?
+    let id = sql(dir,"","SELECT json_extract(value,'$') FROM settings WHERE key='pairing:instanceId'")?
+    assert id!=""
+    Site { root:dir.clone(),local:origin.clone(),id:id.clone() }
+}
+
+priv fn apps(site: Site,peer: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let view = json_call(site,"/api/app-connections")?
+    assert view.get("presets")?.len()==0
+    let discovered = view.get("discovered")?
+    let docs = false
+    for i in 0..discovered.len() {
+        let entry = discovered.at(i)?
+        if field(entry,"name")=="docs" && entry.get("available")?==.Bool(true) { docs = true }
+    }
+    assert docs
+    let created = parallel_call(site,"/api/app-connections/create","{\"name\":\"Offline Stdio\",\"command\":[\"$peer\"]}","",201)?
+    assert !created.body.contains(peer)
+    let id = field(read_json(created.body)?,"id")
+    let target = "{\"id\":\"$id\"}"
+    let connection = json_call(site,"/api/app-connections/connect",target)?.get("connection")?
+    assert field(connection,"status")=="connected" && connection.get("toolCount")?.as_i64()==.Some(1i64)
+    assert std.json.encode(connection.get("toolNames")?)=="[\"echo\"]"
+    assert field(json_call(site,"/api/app-connections/disable",target)?,"status")=="disconnected"
+    assert json_call(site,"/api/app-connections/disconnect",target)?.get("disconnected")?==.Bool(true)
+    assert parallel_call(site,"/oauth/apps/callback")?.body.contains("/api/app-connections/callback")
+}
+
+priv fn plugins(site: Site) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let ro = auth(site,pair_device(site,"read")?)
+    let _ = parallel_call(site,"/api/app-connections","",ro,403)?
+    let view = json_call(site,"/api/provider-plugins?instanceId=claudeAgent&discover=1")?
+    let profile = field(view,"profileKey")
+    let entries = view.get("entries")?
+    let available = false
+    for i in 0..entries.len() {
+        let item = entries.at(i)?
+        if field(item,"id")=="sample@fixture" && field(item,"state")=="available" { available = true }
+    }
+    assert available
+    let _ = parallel_call(site,"/api/provider-plugins?instanceId=claudeAgent","",ro)?
+    let action = "/api/provider-plugins/action"
+    let install = "{\"instanceId\":\"claudeAgent\",\"kind\":\"plugin\",\"action\":\"install\",\"id\":\"sample@fixture\",\"scope\":\"user\",\"profileKey\":\"$profile\"}"
+    let _ = parallel_call(site,action,install,ro,403)?
+    assert field(json_call(site,action,install)?,"outcome")=="confirmed"
+    assert json_call(site,"/api/provider-plugins/detail?instanceId=claudeAgent&id=sample%40fixture")?.get("installed")?==.Bool(true)
+    let refresh = json_call(site,"/api/provider-plugins/refresh-session","{\"instanceId\":\"claudeAgent\",\"profileKey\":\"$profile\"}")?
+    assert field(refresh,"status")=="queued" || field(refresh,"status")=="unsupported"
+    assert field(json_call(site,action,install.replace("install","remove"))?,"outcome")=="confirmed"
+
+    // Cursor has a plugin adapter but is not a default provider instance.
+    let _ = sql(site.root,"",r#"INSERT INTO settings(key,value) VALUES('provider-registry',
+        '{"providerInstances":{"cursor":{"driver":"cursor","enabled":true,"config":{"binaryPath":"/bin/true"}}}}')
+        ON CONFLICT(key) DO UPDATE SET value=json_patch(settings.value,excluded.value)"#)?
+    for provider in ["opencode","cursor"] {
+        let cursor = provider=="cursor"
+        let secret = if cursor { "secret-cursor-tok" } else { "secret-oc-key" }
+        let listed = parallel_call(site,"/api/provider-plugins?instanceId=$provider")?
+        assert !listed.body.contains(secret)
+        let key = field(read_json(listed.body)?,"profileKey")
+        let details = if cursor { "\"kind\":\"mcp\",\"id\":\"docs\",\"url\":\"https://docs.example/mcp\"" } else { "\"kind\":\"plugin\",\"id\":\"demo@1.0.0\"" }
+        let result = parallel_call(site,action,"{\"instanceId\":\"$provider\",$details,\"action\":\"install\",\"scope\":\"user\",\"profileKey\":\"$key\"}")?
+        assert !result.body.contains(secret) && field(read_json(result.body)?,"outcome")=="confirmed"
+        let file = if cursor { ".cursor/mcp.json" } else { ".config/opencode/opencode.json" }
+        let disk = read_json(std.sys.Fs.read_text("${site.root}/$file")?)?
+        if cursor {
+            let servers = disk.get("mcpServers")?
+            assert field(servers.get("existing")?.get("headers")?,"Authorization")=="Bearer $secret"
+            assert field(servers.get("docs")?,"url")=="https://docs.example/mcp"
+        } else {
+            assert field(disk.get("provider")?,"private")==secret
+            assert std.json.encode(disk.get("plugin")?).contains("\"demo@1.0.0\"")
+        }
+    }
+}
+
+test "offline app connections and plugins" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("apps", |dir: str| -> () {
+            for name in ["host",".codex",".config/opencode",".cursor"] { std.sys.Fs.make_dir_all("$dir/$name")? }
+            std.sys.write_text("$dir/.codex/config.toml","[mcp_servers.docs]\nurl = \"https://docs.example/mcp\"\n")?
+            std.sys.write_text("$dir/.config/opencode/opencode.json","{\"provider\":{\"private\":\"secret-oc-key\"},\"plugin\":[\"existing@1.0.0\"]}")?
+            std.sys.write_text("$dir/.cursor/mcp.json","{\"mcpServers\":{\"existing\":{\"url\":\"https://old.example/mcp\",\"headers\":{\"Authorization\":\"Bearer secret-cursor-tok\"}}}}")?
+            std.sys.write_text("$dir/claude_state.json","{\"installed\":false,\"enabled\":true}")?
+            let peer = binary("TOT_TEST_PARALLEL_PEER")
+            let _ = std.sys.Fs.copy_file_with(peer,"$dir/claude",std.sys.CopyOptions { mode: .Preserve })?
+            let c = command("$dir/host",[binary("TOT_TEST_HOST")])
+            c.env = .Some(["HOME=$dir","PATH=/usr/bin:/bin","TMPDIR=$dir","TOT_BLOOD_PORT=0","TOT_BLOOD_CLAUDE=$dir/claude","TOT_BLOOD_OPENCODE=/bin/true"])
+            let child = std.sys.spawn_io(c,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let site = site_for(dir,mut child)?
+            apps(site,peer)?
+            plugins(site)?
+        })?
+    }
+}
+
+priv fn desktop(site: Site,ro: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let old = json_call(site,"/api/desktop-updates?current=2.18.2","",ro)?
+    assert old.get("available")?==.Bool(true) && field(old,"version")=="2.30.0"
+    assert field(old,"releaseUrl")=="https://github.com/hapwi/tot/releases/tag/v2.30.0"
+    let releases = old.get("releases")?
+    assert releases.len()==2 && field(releases.at(0)?,"version")=="2.30.0" && field(releases.at(1)?,"version")=="2.29.0"
+    let current = json_call(site,"/api/desktop-updates?current=2.18.3","",ro)?
+    assert field(current,"releaseUrl")=="https://github.com/hapwi/tot-releases/releases/tag/v2.30.0"
+    let base = "/api/desktop-updates/v2.30.0"
+    let name = "Tot-2.30.0-linux-x64.AppImage"
+    let result = parallel_call(site,"$base/direct/$name","",ro)?
+    let ticket = read_json(result.body)?
+    assert field(ticket,"name")==name && ticket.get("size")?.as_i64()==.Some(4096i64)
+    assert field(ticket,"url").starts_with("https://release-assets.githubusercontent.com/")
+    assert header(result,"Cache-Control").contains("no-store")
+    let _ = parallel_call(site,"$base/direct/evil.sh","",ro,400)?
+    let feed = parallel_call(site,"$base/latest-linux.yml","",ro)?
+    assert feed.body=="version: 2.30.0\nfiles:\n  - url: $name\n    sha512: fixture\npath: $name\n"
+}
+
+priv fn controller(site: Site,ro: str,control: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let id = site.id
+    let path = "/api/host-app-update"
+    let _ = parallel_call(site,path,"{\"action\":\"controller\",\"id\":\"spoof\",\"instanceId\":\"$id\",\"version\":\"2.29.0\"}",control,403)?
+    let desktop = "\"action\":\"controller\",\"id\":\"local-desktop\",\"version\":\"2.29.0\",\"staging\":true"
+    let view = json_call(site,path,"{$desktop,\"instanceId\":\"$id\"}")?
+    assert view.get("available")?==.Bool(true) && view.get("staging")?==.Bool(true)
+    let target = "\"instanceId\":\"$id\",\"version\":\"2.30.0\""
+    let _ = parallel_call(site,path,"{$target}",ro,403)?
+    let prepare = json_call(site,"$path-stage","{$target,\"action\":\"prepare\"}",control)?.get("request")?
+    let rid = field(prepare,"id")
+    assert rid!="" && field(prepare,"phase")=="preparing"
+    let _ = parallel_call(site,path,"{$desktop,\"requestId\":\"$rid\",\"phase\":\"staging\",\"progress\":60}")?
+    let _ = parallel_call(site,path,"{$desktop,\"requestId\":\"$rid\",\"phase\":\"prepared\"}")?
+    let _ = parallel_call(site,"$path-stage","{$target,\"action\":\"commit\",\"requestId\":\"wrong\"}",control,409)?
+    let cancelled = json_call(site,"$path-stage","{$target,\"action\":\"cancel\",\"requestId\":\"$rid\"}",control)?
+    assert cancelled.get("request")?==.Null
+    let policy = json_call(site,"$path-policy","",ro)?
+    assert field(policy,"instanceId")==id && policy.get("available")?==.Bool(true) && policy.get("enabled")?==.Bool(false)
+    let enable = "{\"instanceId\":\"$id\",\"enabled\":true}"
+    let _ = parallel_call(site,"$path-policy",enable,ro,403)?
+    assert json_call(site,"$path-policy",enable,control)?.get("enabled")?==.Bool(true)
+}
+
+priv fn linked(site: Site,device: std.json.Value,ro: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let peer = binary("TOT_TEST_PARALLEL_PEER")
+    let root = site.root
+    let origin = site.local
+    let scopes = std.json.encode(device.get("scopes")?)
+    let t = "t".repeat(43)
+    let u = "u".repeat(43)
+    let a = std.sys.spawn_io(command(root,[peer.clone(),"serve","peer-inst-1",t.clone(),origin.clone()]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move a)
+    let b = std.sys.spawn_io(command(root,[peer.clone(),"serve","peer-inst-2",u.clone(),origin.clone()]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move b)
+    let first = announce(mut a)?
+    let second = announce(mut b)?
+    let modern = "{\"id\":\"peer-1\",\"label\":\"Studio Mac\",\"endpoint\":\"$first\",\"origin\":\"$origin\",\"instanceId\":\"peer-inst-1\",\"environmentId\":\"peer-env-1\",\"deviceId\":\"d1\",\"accessToken\":\"$t\",\"scopes\":$scopes,\"expiresAt\":null}"
+    let legacy = "{\"id\":\"peer-2\",\"label\":\"Legacy Box\",\"endpoint\":\"$second\",\"origin\":\"$origin\",\"instanceId\":\"peer-inst-2\",\"environmentId\":\"peer-env-2\",\"deviceId\":\"d2\",\"accessToken\":\"$u\",\"scopes\":$scopes,\"expiresAt\":null}"
+    let _ = sql(root,"","INSERT OR REPLACE INTO settings(key,value) VALUES('tot-host-links','[$modern,$legacy]')")?
+    let path = "/api/linked-host-updates"
+    let control = auth(site,device)
+    let _ = parallel_call(site,path,"",ro,403)?
+    let listed = json_call(site,path,"",control)?
+    assert listed.len()==2 && field(listed.at(0)?,"version")=="2.30.0"
+    assert field(listed.at(0)?.get("status")?,"backendVersion")=="2.28.0"
+    // The peer persists the request but returns 503. Reconciliation must read it back.
+    let recovered = json_call(site,path,"{\"id\":\"peer-1\",\"instanceId\":\"peer-inst-1\",\"version\":\"2.30.0\"}",control)?.get("request")?
+    assert field(recovered,"version")=="2.30.0" && field(recovered,"phase")=="queued"
+    let _ = parallel_call(site,"/api/linked-host-update-stage","{\"id\":\"peer-2\",\"instanceId\":\"peer-inst-2\",\"version\":\"2.30.0\",\"action\":\"prepare\"}",control,400)?
+    assert std.sys.Fs.read_text("$root/legacy-stage")?=="404"
+}
+
+test "offline desktop and linked updates" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("updates", |dir: str| -> () {
+            std.sys.Fs.make_dir_all("$dir/host")?
+            let api = std.sys.spawn_io(command(dir,[binary("TOT_TEST_PARALLEL_PEER"),"serve","github"]),std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move api)
+            let endpoint = announce(mut api)?
+            let c = command("$dir/host",[binary("TOT_TEST_HOST")])
+            c.env = .Some(["HOME=$dir","PATH=/usr/bin:/bin","TMPDIR=$dir","TOT_UPDATES_API_BASE=$endpoint","TOT_UPDATES_DOWNLOAD_BASE=$endpoint","TOT_UPDATES_GH_BIN=/nonexistent-gh-fixture"])
+            let child = std.sys.spawn_io(c,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let site = site_for(dir,mut child)?
+            let ro = auth(site,pair_device(site,"read")?)
+            let control = pair_device(site,"control")?
+            desktop(site,ro)?
+            controller(site,ro,auth(site,control))?
+            linked(site,control,ro)?
+        })?
+    }
+}

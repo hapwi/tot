@@ -1,0 +1,155 @@
+namespace tools
+
+fn dev_identity(origin: str) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError,std.json.Bad,Failure } {
+    let cmd=std.sys.command("/usr/bin/curl")
+    for arg in ["-q","-fsS","--noproxy","*","--max-time","2","$origin/api/machines?identity=1"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    let reply=std.sys.Process.run_status(cmd)?
+    require(reply.status is .Code { code:0 },"The development host did not respond.")?
+    std.json.decode<std.json.Value>(reply.stdout)?
+}
+
+// A forwarded endpoint is authorized only for the exact dev instance and checkout.
+fn checked_identity(doc: std.json.Value, commit: str, expected: str) -> str fails { Failure } {
+    let id=attr(doc,"instanceId")
+    require(dev_uuid(id) && attr(doc.get("host") ?? .Null,"sourceCommit")==commit &&
+            (expected=="" || (id==expected && attr(doc,"chatEnvironmentId")!="")),
+        "The host is not the prepared Tot Development instance for this revision.")?
+    id
+}
+
+fn window_record(origin: str, id: str) -> str {
+    let doc=std.json.object()
+    doc.push("endpoint",.Str(origin.clone()))
+    doc.push("localInstanceId",.Str(id.clone()))
+    doc.push("desktopNavigation",.Bool(true))
+    std.json.encode(std.json.ObjectBuilder.finish(move doc))
+}
+
+fn dev_window(app: str, origin: str, id: str, env: Map<str,str>) -> std.sys.IoChild
+    needs { std.sys.Host } fails { std.sys.IoError } {
+    let client=dev_process(app,["--connection-stdin"],".",env,true)?
+    errdefer stop_dev(move client,false)
+    client.write_all(std.bytes.of_str(window_record(origin,id)))?
+    client.close_stdin()
+    move client
+}
+
+fn serve_desktop(mut host: std.sys.IoChild, mac: str, port: str, instance: str,
+         env: Map<str,str>, signals: std.sys.SignalWatcher) needs { std.sys.Host } fails { std.sys.IoError,Failure } {
+    if mac=="" {
+        std.sys.Stdio.write_out("Dev connection: --connect $port $instance\n")?
+        while host.try_wait()?.is_none() {
+            if std.sys.Signals.wait(signals,.Some(500000000))?.is_some() { return }
+        }
+        fail Failure { message:"Development host stopped." }
+    }
+    let forward=dev_process("ssh",["-NT","-o","BatchMode=yes","-o","ExitOnForwardFailure=yes",
+        "-o","ServerAliveInterval=15","-o","ServerAliveCountMax=3",
+        "-R","127.0.0.1:$port:127.0.0.1:$port",mac.clone()],".",env,false)?
+    defer stop_dev(move forward,false)
+    std.sys.Stdio.write_out("Mac: scripts/tot desktop-dev --connect $port $instance\n")?
+    while host.try_wait()?.is_none() && forward.try_wait()?.is_none() {
+        if std.sys.Signals.wait(signals,.Some(500000000))?.is_some() { return }
+    }
+    fail Failure { message:"The dev host or its SSH connection stopped." }
+}
+
+priv fn prepare_session(mut host: std.sys.IoChild, origin: str, revision: str, signals: std.sys.SignalWatcher) -> str
+    needs { std.sys.Host } fails { std.sys.IoError,std.json.Bad,Failure } {
+    let deadline=std.sys.Clock.now()+12000000000
+    while std.sys.Clock.now()<deadline {
+        require(host.try_wait()?.is_none(),"The development host exited.")?
+        let identity=dev_identity(origin) ?? std.json.Value.Null
+        if !identity.is_null() {
+            let id=checked_identity(identity,revision,"")?
+            if attr(identity,"chatEnvironmentId")=="" {
+                let _=invoke("/usr/bin/curl",["-q","-fsS","--noproxy","*","--max-time","85","-H","Origin: $origin",
+                    "-H","X-Tot-Request: 1","-H","Content-Type: application/json","-d","{}","$origin/api/chat/setup"],".",true)?
+            }
+            return checked_identity(dev_identity(origin)?,revision,id)?
+        }
+        require(std.sys.Signals.wait(signals,.Some(100000000))?.is_none(),"Development startup interrupted.")?
+    }
+    fail Failure {message:"Development host did not start."}
+}
+
+priv fn dev_session(dev: DevLaunch, build: DevBuild, watch: bool, signals: std.sys.SignalWatcher) -> Option<DevBuild>
+    needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let root=dev.root
+    let origin="http://127.0.0.1:${dev.port}"
+    let revision=build.revision
+    if dev.mode is .Connect { instance,.. } {
+        let id=checked_identity(dev_identity(origin)?,revision,instance)?
+        std.sys.Stdio.write_out("Tot Dev ${revision[0..8]} connected to $origin\nClient profile: $root\n")?
+        let client=dev_window(dev.app,origin,id,dev.client)?
+        defer stop_dev(move client,false)
+        wait_build(mut client,"Rune window",signals)?
+        return .None
+    }
+    // The Blood launcher owns the host through a stdin lease. A crash or a
+    // closed terminal ends this host without installing a desktop service.
+    if std.sys.Fs.exists("$root/next/version")? {
+        if std.sys.Fs.exists("$root/resources/dist")? { std.sys.Fs.remove_tree("$root/resources/dist")? }
+        std.sys.Fs.rename("$root/next/dist","$root/resources/dist")?
+        std.sys.Fs.rename("$root/next/version","$root/resources/version")?
+    }
+    std.sys.Fs.rename("$root/next/tot-host","$root/tot-host")?
+    let host=dev_process("$root/tot-host",[],"$root/host",build.env,true)?
+    defer stop_dev(move host,true)
+    let id=prepare_session(mut host,origin,revision,signals)?
+    std.sys.Stdio.write_out("Tot Dev ${revision[0..8]} ready at $origin\nProfile: $root\n")?
+    if dev.mode is .Check {
+        host.close_stdin()
+        require(host.wait_within(12000000000)? is .Some(.Code {code:0}),"Development host did not shut down cleanly.")?
+        return .None
+    }
+    if dev.mode is .Host { mac } {
+        serve_desktop(mut host,mac,dev.port,id,dev.client,signals)?
+        return .None
+    }
+    let client=dev_window(dev.app,origin,id,dev.client)?
+    defer stop_dev(move client,false)
+    let last=revision.clone()
+    loop {
+        require(host.try_wait()?.is_none(),"The development host exited.")?
+        if client.try_wait()? is .Some(exit) {
+            require(exit is .Code {code:0},"The development window exited unsuccessfully.")?
+            return .None
+        }
+        if std.sys.Signals.wait(signals,.Some(750000000))?.is_some() { return .None }
+        if !watch { continue }
+        let version: Option<str> = try dev_revision(false)
+        let .Some(current)=move version else { continue }
+        if current==last { continue }
+        last=current.clone()
+        if current==revision { continue }
+        std.sys.Stdio.eprintln("Rebuilding Tot Dev…")
+        try {
+            let next=dev_build(dev,current,signals)?
+            let waiting=false
+            loop {
+                if client.try_wait()?.is_some() { return .None }
+                if host.try_wait()? is .Some(exit) {
+                    require(exit is .Code {code:0},"The development host exited unexpectedly.")?
+                    return .Some(move next)
+                }
+                let written=try host.write_all(std.bytes.of_str("reload $id\n"))
+                if written.is_err() && host.wait_within(500000000)? is .Some(.Code {code:0}) { return .Some(move next) }
+                require(written.is_ok(),"Lost contact with the running build.")?
+                if std.sys.Signals.wait(signals,.Some(1000000000))?.is_some() { return .None }
+                if !waiting && host.try_wait()?.is_none() {
+                    waiting=true
+                    std.sys.Stdio.eprintln("Build ready. Waiting for active work and terminals to finish before restarting.")
+                }
+            }
+        } catch {
+            Failure {message} => {
+                if message.contains("interrupted") { return .None }
+                std.sys.Stdio.eprintln("$message Keeping the running build until the next change.")
+            },
+            _ => ?
+        }
+    }
+}

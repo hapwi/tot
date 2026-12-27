@@ -1,0 +1,22 @@
+namespace context_peer
+
+// This native rollout drives the reference and host category estimates from the same private data.
+fn rollout(root: str, home: str, thread: str, turn: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let now = std.time.format_rfc3339(std.sys.Clock.wall())
+    let date = now[0..10].clone()
+    let dir = "$home/sessions/${date.replace("-","/")}"
+    std.sys.Fs.make_dir_all(dir)?
+    let path = "$dir/rollout-${date}T00-00-00-$thread.jsonl"
+    let lines: Vec<str> = [
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"$thread\",\"base_instructions\":{\"text\":\"secret base rules\"}}}",
+        "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"$turn\"}}",
+        r#"{"type":"response_item","payload":{"type":"additional_tools","tools":[{"name":"mcp__tot","tools":[{"name":"tot_browser_open","description":"secret browser tool"},{"name":"tot_project_read","description":"secret project tool"}]}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"text":"secret base rules"},{"text":"<skills_instructions>secret skill text"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"secret user prompt"}]}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"secret cmd","call_id":"call-1"}}"#,
+        r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"secret cmd output"}}"#,
+        "{\"type\":\"event_msg\",\"timestamp\":\"$now\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"total_tokens\":6200,\"input_tokens\":5000,\"cached_input_tokens\":2500,\"output_tokens\":1200,\"reasoning_output_tokens\":400},\"total_token_usage\":{\"total_tokens\":10700}}}}"
+    ]
+    std.sys.write_text(path,"${std.text.join(lines,"\n")}\n")?
+    std.sys.write_text("$root/main-rollout-path",path)?
+}

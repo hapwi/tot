@@ -1,0 +1,109 @@
+namespace tot
+
+// Preserve existing queued deliveries. A successful response to the sender
+// always follows a FULL-synchronous commit, including when Tot is offline.
+fn relay_open(path: str) -> u64 needs { SQLite, std.mem.Arena } fails { DbError, std.Malformed } {
+    let db=SQLite.open(std.ffi.CStr.from_str(path)?)
+    if db==0 { fail DbError { code:14 } }
+    errdefer { let _=SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"))?
+    let tx=Tx {db}
+    run_sql(tx,r#"CREATE TABLE IF NOT EXISTS relay_queue (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,body TEXT NOT NULL,
+        bytes INTEGER NOT NULL,digest TEXT NOT NULL,received_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending','dead')),attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,settled_at INTEGER,last_status INTEGER,last_error TEXT)"#,[])?
+    run_sql(tx,"CREATE INDEX IF NOT EXISTS relay_queue_due ON relay_queue(state,next_attempt_at,seq)",[])?
+    run_sql(tx,r#"CREATE TABLE IF NOT EXISTS relay_receipts (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,digest TEXT NOT NULL,settled_at INTEGER NOT NULL)"#,[])?
+    run_sql(tx,"CREATE INDEX IF NOT EXISTS relay_receipts_settled ON relay_receipts(settled_at)",[])?
+    run_sql(tx,"CREATE TABLE IF NOT EXISTS relay_state (key TEXT PRIMARY KEY,value TEXT NOT NULL)",[])?
+    db
+}
+
+enum RelayAcceptance { Accepted, Duplicate, Conflict, Full }
+
+fn relay_accept(db: u64, id: str, body: str, now: i64, limits: RelayLimits) -> RelayAcceptance
+    needs { SQLite } fails { DbError } {
+    let hash=digest(body)
+    transaction(db,true,|mut tx: Tx| -> RelayAcceptance {
+        let previous=scalar(tx,"SELECT digest FROM relay_queue WHERE id=?1 UNION ALL SELECT digest FROM relay_receipts WHERE id=?1",id,"")?
+        if previous!="" { return if previous==hash { .Duplicate } else { .Conflict } }
+        let accepted=first(tx,r#"INSERT INTO relay_queue(id,body,bytes,digest,received_at,expires_at,state,next_attempt_at)
+            SELECT ?1,?2,length(CAST(?2 AS BLOB)),?3,?4,?5,'pending',?4
+            WHERE (SELECT count(*)<CAST(?6 AS INTEGER) AND coalesce(sum(bytes),0)+length(CAST(?2 AS BLOB))<=CAST(?7 AS INTEGER)
+                FROM relay_queue) RETURNING id"#,
+            [id.clone(),body.clone(),hash.clone(),"$now","${now+limits.age}","${limits.pending}","${limits.bytes}"],"")?
+        if accepted=="" { .Full } else { .Accepted }
+    })?
+}
+
+fn relay_status(tx: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
+    scalar(tx,r#"SELECT json_object('pending',count(*) FILTER (WHERE state='pending'),
+        'dead',count(*) FILTER (WHERE state='dead'),'delivered',(SELECT count(*) FROM relay_receipts),
+        'backlogBytes',coalesce(sum(bytes),0),'oldestPendingAt',min(received_at) FILTER (WHERE state='pending'),
+        'gate',json((SELECT value FROM relay_state WHERE key='gate' AND value->>'until'>CAST(? AS INTEGER))),
+        'blocked',json((SELECT value FROM relay_state WHERE key='blocked')),
+        'deadItems',json((SELECT json_group_array(json_object('id',id,'receivedAt',received_at,'lastStatus',last_status,'lastError',last_error))
+            FROM (SELECT * FROM relay_queue WHERE state='dead' ORDER BY seq LIMIT 100))))
+        FROM relay_queue"#,"$now","")?
+}
+
+// Only an explicit operator action can discard a dead letter. The queue
+// and any item currently in flight are left alone.
+fn relay_edit(db: u64, drop: bool, all: bool, ids: Vec<str>, now: i64, age: i64) -> str needs { SQLite } fails { DbError } {
+    transaction(db,true,|mut tx: Tx| -> str {
+        let selection=" WHERE state='dead' AND (?1='true' OR id IN (SELECT value FROM json_each(?2)))"
+        let args: Vec<str> = ["$all",std.json.encode(ids)]
+        if drop { run_sql(tx,"DELETE FROM relay_queue$selection",args.view_of())? }
+        else {
+            args.push("$now")
+            args.push("${now+age}")
+            run_sql(tx,"UPDATE relay_queue SET state='pending',attempts=0,next_attempt_at=?3,expires_at=?4,settled_at=NULL$selection",args.view_of())?
+        }
+        first(tx,"SELECT changes()",[],"")?
+    })?
+}
+
+fn relay_wake(db: u64, now: i64) -> str needs { SQLite } fails { DbError } {
+    transaction(db,true,|mut tx: Tx| -> str {
+        run_sql(tx,r#"DELETE FROM relay_state WHERE key IN ('blocked','failures')
+            OR (key='gate' AND (value->>'kind'!='retry-after' OR value->>'until'<=CAST(? AS INTEGER)))"#,["$now"])?
+        run_sql(tx,r#"UPDATE relay_queue SET next_attempt_at=? WHERE state='pending'
+            AND seq IS NOT (SELECT CAST(value AS INTEGER) FROM relay_state WHERE key='active')"#,["$now"])?
+        let pending=first(tx,"SELECT count(*) FROM relay_queue WHERE state='pending'",[],"0")?
+        let gate=std.num.parse_i64(first(tx,"SELECT value->>'until' FROM relay_state WHERE key='gate'",[],"0")?) ?? 0
+        let retry=if gate>now { ",\"retryAt\":\"${iso_ms(gate)}\"" } else { "" }
+        "{\"pending\":$pending,\"blocked\":false$retry}"
+    })?
+}
+
+struct RelayJob { seq: str, body: str, attempts: i64 }
+enum RelayStep { Send { job: RelayJob }, Wait { until: i64 }, Park }
+
+fn relay_next(db: u64, now: i64) -> RelayStep needs { SQLite } fails { DbError } {
+    transaction(db,true,|mut tx: Tx| -> RelayStep {
+        run_sql(tx,r#"UPDATE relay_queue SET state='dead',settled_at=?1,last_error='Expired before Tot accepted it.'
+            WHERE state='pending' AND expires_at<=?1"#,["$now"])?
+        let expires=std.num.parse_i64(first(tx,"SELECT coalesce(min(expires_at),0) FROM relay_queue WHERE state='pending'",[],"")?) ?? 0
+        if expires==0 { return .Park }
+        if first(tx,"SELECT 1 FROM relay_state WHERE key='blocked'",[],"")?=="1" { return .Wait {until:expires} }
+        let deadline=std.num.parse_i64(first(tx,r#"SELECT max(min(next_attempt_at),coalesce(
+            (SELECT value->>'until' FROM relay_state WHERE key='gate'),0)) FROM relay_queue WHERE state='pending'"#,[],"")?) ?? 0
+        if deadline>now { return .Wait {until:std.num.min(deadline,expires)} }
+        let seq=scalar(tx,"SELECT seq FROM relay_queue WHERE state='pending' AND next_attempt_at<=? ORDER BY seq LIMIT 1", "$now","")?
+        if seq=="" { return .Park }
+        run_sql(tx,"INSERT OR REPLACE INTO relay_state VALUES('active',?)",[seq.clone()])?
+        let body=scalar(tx,"SELECT body FROM relay_queue WHERE seq=?",seq,"")?
+        let attempts=std.num.parse_i64(scalar(tx,"SELECT attempts FROM relay_queue WHERE seq=?",seq,"0")?) ?? 0
+        .Send { job:RelayJob {seq,body,attempts} }
+    })?
+}
+
+fn relay_delivered(tx: Tx, seq: str, now: i64, limits: RelayLimits) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT OR REPLACE INTO relay_receipts(id,digest,settled_at)
+        SELECT id,digest,? FROM relay_queue WHERE seq=? AND state='pending'"#,["$now",seq.clone()])?
+    run_sql(tx,"DELETE FROM relay_queue WHERE seq=? AND state='pending'",[seq.clone()])?
+    run_sql(tx,"DELETE FROM relay_receipts WHERE settled_at<?",["${now-limits.retention}"])?
+    run_sql(tx,"DELETE FROM relay_receipts WHERE seq<=(SELECT seq FROM relay_receipts ORDER BY seq DESC LIMIT 1 OFFSET ?)",["${limits.receipts}"])?
+}

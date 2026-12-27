@@ -1,0 +1,816 @@
+namespace tot
+
+// Native Blood Pi provider probing, CLI/RPC model & thinking-capability normalization,
+// launch-argument validation/sanitization, environment isolation (`PI_CODING_AGENT_DIR`),
+// and disjoint token accounting over Pi's JSONL RPC protocol (`pi --mode rpc`).
+// Mirrors backend/packages/provider-pi (MIT, backend/LICENSE) without Node or SDK fallback.
+
+const PI_DEFAULT_MODEL_SLUG: str = "default"
+const PI_MINIMUM_VERSION: str = "0.80.5"
+const PI_FALLBACK_MODELS_JSON: str = r#"[{"slug":"default","name":"Pi default","isCustom":false,"isDefault":true,"supportsAudioInput":false,"capabilities":{"optionDescriptors":[]}}]"#
+
+// Parse a semver version (X.Y.Z[-prerelease]) from `pi --version` output.
+fn parse_pi_version(raw: str) -> str {
+    parse_grok_version(raw)
+}
+
+// Parse major.minor.patch from semver string and check >= 0.80.5.
+// Pre-release on exact 0.80.5 (e.g. 0.80.5-alpha) is treated as < 0.80.5.
+fn pi_version_supported(version: str) -> bool {
+    if version == "" { return false }
+    let core = match (try version.find("-")) {
+        .Ok(dash) => version[0..dash].clone(),
+        .Err(_) => version.clone()
+    }
+    let has_pre = version.contains("-")
+    let parts = core.split(".")
+    if parts.len() != 3 { return false }
+    let maj_opt: Option<u64> = try std.num.parse_u64(parts[0])
+    let min_opt: Option<u64> = try std.num.parse_u64(parts[1])
+    let pat_opt: Option<u64> = try std.num.parse_u64(parts[2])
+    let (.Some(maj), .Some(min), .Some(pat)) = (maj_opt, min_opt, pat_opt) else { return false }
+    if maj > 0 { return true }
+    if min > 80 { return true }
+    if min < 80 { return false }
+    if pat > 5 { return true }
+    if pat < 5 { return false }
+    !has_pre
+}
+
+// Mirror rpc.ts:parsePiModelSlug. Splits on first '/' so OpenRouter slugs like
+// `openrouter/deepseek/deepseek-v4-flash` preserve the nested model ID.
+fn parse_pi_model_slug(slug: str) -> Option<(str, str)> {
+    let .Ok(sep) = try slug.find("/") else { return .None }
+    if sep == 0 || sep + 1 >= slug.len() { return .None }
+    .Some((slug[0..sep].clone(), slug[sep + 1..slug.len()].clone()))
+}
+
+fn is_valid_pi_thinking_level(level: str) -> bool {
+    level == "off" || level == "minimal" || level == "low" || level == "medium" ||
+    level == "high" || level == "xhigh" || level == "max"
+}
+
+priv fn pi_thinking_level_label(level: str) -> str {
+    match level {
+        "off" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        _ => level.clone()
+    }
+}
+
+priv fn pi_thinking_level_index(level: str) -> Option<u64> {
+    match level {
+        "off" => .Some(0u64),
+        "minimal" => .Some(1u64),
+        "low" => .Some(2u64),
+        "medium" => .Some(3u64),
+        "high" => .Some(4u64),
+        "xhigh" => .Some(5u64),
+        "max" => .Some(6u64),
+        _ => .None
+    }
+}
+
+// Mirror mcpInjection.ts:resolvePiLaunchArgs.
+priv fn pi_reserved_launch_arg(arg: str) -> str {
+    for reserved in [
+        "--continue", "-c", "--export", "--fork", "--help", "-h", "--list-models",
+        "--mode", "--no-session", "--print", "-p", "--resume", "-r",
+        "--session", "--session-id", "--version", "-v"
+    ] {
+        if arg == reserved { return reserved.clone() }
+        if reserved.starts_with("--") && arg.starts_with("$reserved=") {
+            return reserved.clone()
+        }
+    }
+    ""
+}
+
+priv fn pi_arg_takes_value(arg: str) -> bool {
+    arg == "--api-key" || arg == "--append-system-prompt" ||
+    arg == "--exclude-tools" || arg == "-xt" ||
+    arg == "--extension" || arg == "-e" ||
+    arg == "--model" || arg == "--models" ||
+    arg == "--name" || arg == "-n" ||
+    arg == "--prompt-template" || arg == "--provider" ||
+    arg == "--session-dir" || arg == "--skill" ||
+    arg == "--system-prompt" || arg == "--theme" ||
+    arg == "--thinking" || arg == "--tools" || arg == "-t" ||
+    arg == "--tui-mode" || arg == "--use-theme"
+}
+
+priv fn pi_arg_without_value(arg: str) -> bool {
+    arg == "--approve" || arg == "-a" ||
+    arg == "--no-approve" || arg == "-na" ||
+    arg == "--no-builtin-tools" || arg == "-nbt" ||
+    arg == "--no-context-files" || arg == "-nc" ||
+    arg == "--no-extensions" || arg == "-ne" ||
+    arg == "--no-prompt-templates" || arg == "-np" ||
+    arg == "--no-skills" || arg == "-ns" ||
+    arg == "--no-themes" || arg == "--no-tools" || arg == "-nt" ||
+    arg == "--offline" || arg == "--verbose"
+}
+
+struct PiLaunchArgsResult {
+    ok: bool,
+    args: Vec<str>,
+    message: str
+}
+
+// Normalize known built-in `--flag=value` tokens into `["--flag", "value"]`,
+// validate against reserved/positional/unsupported flags, and require `--model`
+// when `--provider` is supplied.
+fn resolve_pi_launch_args(launch_args: str) -> PiLaunchArgsResult {
+    let raw = tokenize_cli_args(launch_args)
+    let normalized: Vec<str> = Vec.new()
+    for tok in raw {
+        if (try tok.find("=")) is .Ok(eq) && eq > 0 {
+            let opt = tok[0..eq]
+            if pi_arg_takes_value(opt) {
+                normalized.push(opt.clone())
+                normalized.push(tok[eq + 1..tok.len()].clone())
+                continue
+            }
+        }
+        normalized.push(tok.clone())
+    }
+    let has_provider = false
+    let has_model = false
+    let idx: u64 = 0
+    while idx < normalized.len() {
+        let arg = normalized[idx]
+        let reserved = pi_reserved_launch_arg(arg)
+        if reserved != "" {
+            return PiLaunchArgsResult {
+                ok: false,
+                args: Vec.new(),
+                message: "Pi launch argument '$reserved' is controlled by Tot and cannot be overridden."
+            }
+        }
+        if arg == "--" {
+            return PiLaunchArgsResult {
+                ok: false,
+                args: Vec.new(),
+                message: "Pi launch arguments cannot include positional prompts."
+            }
+        }
+        if pi_arg_takes_value(arg) {
+            if idx + 1 >= normalized.len() {
+                return PiLaunchArgsResult {
+                    ok: false,
+                    args: Vec.new(),
+                    message: "Pi launch argument '$arg' requires a value."
+                }
+            }
+            if arg == "--provider" { has_provider = true }
+            if arg == "--model" { has_model = true }
+            idx += 2
+            continue
+        }
+        if pi_arg_without_value(arg) || (arg.starts_with("--") && arg.contains("=")) {
+            idx += 1
+            continue
+        }
+        if arg.starts_with("--") {
+            if idx + 1 < normalized.len() {
+                let next = normalized[idx + 1]
+                if !next.starts_with("-") && !next.starts_with("@") {
+                    idx += 2
+                    continue
+                }
+            }
+            idx += 1
+            continue
+        }
+        if arg.starts_with("-") {
+            return PiLaunchArgsResult {
+                ok: false,
+                args: Vec.new(),
+                message: "Pi launch argument '$arg' is not supported by Tot."
+            }
+        }
+        return PiLaunchArgsResult {
+            ok: false,
+            args: Vec.new(),
+            message: "Pi launch arguments cannot include positional prompt '$arg'."
+        }
+    }
+    if has_provider && !has_model {
+        return PiLaunchArgsResult {
+            ok: false,
+            args: Vec.new(),
+            message: "Pi launch argument '--provider' requires '--model'."
+        }
+    }
+    PiLaunchArgsResult { ok: true, args: normalized, message: "" }
+}
+
+// Strip explicit `--extension`/`-e` arguments when restricting extensions.
+fn pi_without_explicit_extensions(args: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let skip = false
+    for tok in args {
+        if skip { skip = false; continue }
+        if tok == "--extension" || tok == "-e" { skip = true; continue }
+        if tok.starts_with("--extension=") || tok.starts_with("-e=") { continue }
+        out.push(tok.clone())
+    }
+    out
+}
+
+// Strip tool-selection arguments when restricting built-in tools (project leads).
+fn pi_without_tool_selection_args(args: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let skip = false
+    for tok in args {
+        if skip { skip = false; continue }
+        if tok == "--tools" || tok == "-t" || tok == "--exclude-tools" || tok == "-xt" {
+            skip = true
+            continue
+        }
+        if tok == "--no-tools" || tok == "-nt" || tok == "--no-builtin-tools" || tok == "-nbt" ||
+           tok.starts_with("--tools=") || tok.starts_with("-t=") ||
+           tok.starts_with("--exclude-tools=") || tok.starts_with("-xt=") {
+            continue
+        }
+        out.push(tok.clone())
+    }
+    out
+}
+
+// Strip approval-bypass flags (`--approve`, `-a`, `--no-approve`, `-na`) on restricted roles.
+fn pi_without_approve_args(args: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for tok in args {
+        if tok == "--approve" || tok == "-a" || tok == "--no-approve" || tok == "-na" {
+            continue
+        }
+        out.push(tok.clone())
+    }
+    out
+}
+
+priv fn pi_is_session_bridge_env_key(k: str) -> bool {
+    k == "T3_MCP_URL" || k == "T3_MCP_BEARER_TOKEN" || k == "T3_MCP_SERVER_NAME" ||
+    k == "T3_PI_PROJECT_LEAD" || k == "T3_PI_RUNTIME_MODE" || k == "T3_PI_MCP_EXTENSION_PATH"
+}
+
+// Build isolated child environment for Pi CLI.
+// homePath sets PI_CODING_AGENT_DIR without altering HOME.
+// Always strips inherited T3/Pi session bridge credentials so a child never inherits
+// credentials from the host process or a parent provider session.
+fn pi_build_env(
+    home_path: str,
+    env_json: str,
+    host_home: str,
+    base_vars: [(str, str)]
+) -> Vec<str> fails { std.json.Bad } {
+    let expanded_home = if home_path.trim() != "" { expand_home_path(home_path, host_home) } else { "" }
+    let extra_keys: Vec<str> = Vec.new()
+    let extra_vals: Vec<str> = Vec.new()
+    if env_json != "" && env_json != "[]" && env_json != "null" {
+        let doc = std.json.Doc.parse_bytes(std.bytes.of_str(env_json))?
+        let root = doc.root()
+        if root.is_array() {
+            let it = root.elems()
+            while it.next(root) is .Some(item) {
+                if !item.is_object() { continue }
+                let name = field(item, "name")
+                let redacted = if item.get("valueRedacted") is .Some(v) { v.to_value().as_bool() == .Some(true) } else { false }
+                if redacted || !valid_env_var_name(name) || pi_is_session_bridge_env_key(name) { continue }
+                let val = field(item, "value")
+                if val.contains("\0") { continue }
+                extra_keys.push(name)
+                extra_vals.push(val)
+            }
+        }
+    }
+    let entries: Vec<str> = Vec.new()
+    for pair in base_vars {
+        let k = pair.0
+        let v = pair.1
+        if pi_is_session_bridge_env_key(k) { continue }
+        if expanded_home != "" && k == "PI_CODING_AGENT_DIR" { continue }
+        let overridden = for ek in extra_keys {
+            if ek == k { break true }
+        } else { false }
+        if !overridden {
+            entries.push("$k=$v")
+        }
+    }
+    let idx: u64 = 0
+    while idx < extra_keys.len() {
+        let ek = extra_keys[idx]
+        if expanded_home == "" || ek != "PI_CODING_AGENT_DIR" {
+            entries.push("$ek=${extra_vals[idx]}")
+        }
+        idx += 1
+    }
+    if expanded_home != "" {
+        entries.push("PI_CODING_AGENT_DIR=$expanded_home")
+    }
+    entries
+}
+
+// Mirror thinkingCapabilities.ts:supportedPiThinkingLevelsFromModel and clampPiThinkingLevel.
+fn pi_thinking_option_descriptors(tx: Tx, model: std.json.Value, default_thinking: str) -> str
+    needs { SQLite } fails { DbError } {
+    if !model.is_object() { return "[]" }
+    if (model.get("reasoning") ?? std.json.Value.Null).as_bool() != .Some(true) { return "[]" }
+    let tmap = model.get("thinkingLevelMap") ?? std.json.Value.Null
+    let has_map = tmap.is_object()
+    let levels: Vec<str> = Vec.new()
+    for lvl in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        let opt_in = lvl == "xhigh" || lvl == "max"
+        if has_map {
+            match (try tmap.get(lvl)) {
+                .Ok(v) if v.is_null() => continue,
+                .Ok(_) => levels.push(lvl.clone()),
+                .Err(_) => {
+                    if !opt_in { levels.push(lvl.clone()) }
+                }
+            }
+        } else if !opt_in {
+            levels.push(lvl.clone())
+        }
+    }
+    if levels.len() == 0 { return "[]" }
+
+    // Clamp default_thinking into available levels (exact -> higher -> lower -> first).
+    let clamped = ""
+    if default_thinking != "" {
+        if pi_thinking_level_index(default_thinking) is .Some(req_idx) {
+            let exact = for l in levels { if l == default_thinking { break true } } else { false }
+            if exact {
+                clamped = default_thinking.clone()
+            } else {
+                let all_levels: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+                let hi = req_idx + 1
+                while hi < 7 {
+                    let cand = all_levels[hi]
+                    let ok = for l in levels { if l == cand { break true } } else { false }
+                    if ok { clamped = cand.clone(); break }
+                    hi += 1
+                }
+                if clamped == "" && req_idx > 0 {
+                    let lo = req_idx
+                    while lo > 0 {
+                        lo -= 1
+                        let cand = all_levels[lo]
+                        let ok = for l in levels { if l == cand { break true } } else { false }
+                        if ok { clamped = cand.clone(); break }
+                    }
+                }
+                if clamped == "" { clamped = levels[0].clone() }
+            }
+        }
+    }
+
+    let choices: Vec<str> = Vec.new()
+    for l in levels {
+        let lbl = pi_thinking_level_label(l)
+        let c = if clamped != "" && l == clamped {
+            first(tx, "SELECT json_object('id',?1,'label',?2,'isDefault',json('true'))", [l.clone(), lbl], "")?
+        } else {
+            first(tx, "SELECT json_object('id',?1,'label',?2)", [l.clone(), lbl], "")?
+        }
+        choices.push(c)
+    }
+    let choices_arr = "[${std.text.join(choices, ",")}]"
+    if clamped != "" {
+        first(tx, r#"SELECT json_array(json_object(
+            'id','thinking','label','Thinking','type','select',
+            'currentValue',?1,'options',json(?2)))"#, [clamped, choices_arr], "[]")?
+    } else {
+        first(tx, r#"SELECT json_array(json_object(
+            'id','thinking','label','Thinking','type','select',
+            'options',json(?1)))"#, [choices_arr], "[]")?
+    }
+}
+
+struct PiDiscoveredModels {
+    models_json: str,
+    discovered_count: u64
+}
+
+// Normalize Pi RPC `get_available_models` + `get_state` into Tot/Rune ServerProviderModel JSON array.
+// Always prepends `default` ("Pi default") matching status.ts:piModelsFromSettings.
+fn pi_normalize_discovered_models(tx: Tx, models_data: std.json.Value, state_data: std.json.Value) -> PiDiscoveredModels
+    needs { SQLite } fails { DbError } {
+    let active_model = if state_data.is_object() { state_data.get("model") ?? std.json.Value.Null } else { std.json.Value.Null }
+    let active_provider = if active_model.is_object() { attr(active_model, "provider").trim() } else { "" }
+    let active_id = if active_model.is_object() { attr(active_model, "id").trim() } else { "" }
+    let active_thinking = if state_data.is_object() { attr(state_data, "thinkingLevel").trim() } else { "" }
+
+    let seen: Map<str, bool> = Map.new()
+    let out_models: Vec<str> = Vec.new()
+    let default_entry = first(tx, r#"SELECT json_object(
+        'slug','default','name','Pi default','isCustom',json('false'),'isDefault',json('true'),
+        'supportsAudioInput',json('false'),
+        'capabilities',json_object('optionDescriptors',json_array()))"#, [], "")?
+    out_models.push(default_entry)
+    seen.insert("default", true)
+
+    let discovered: u64 = 0
+    if models_data.is_object() && (try models_data.get("models")) is .Ok(arr) && arr.is_array() {
+        for i in 0..arr.len() {
+            let .Ok(m) = try arr.at(i) else { continue }
+            if !m.is_object() { continue }
+            let prov = attr(m, "provider").trim()
+            let mid = attr(m, "id").trim()
+            if prov == "" || mid == "" { continue }
+            let slug = "$prov/$mid"
+            if seen.lookup(slug).is_some() { continue }
+            seen.insert(slug.clone(), true)
+            let name = attr(m, "name").trim()
+            if name == "" { name = slug.clone() }
+            let opt_descs = pi_thinking_option_descriptors(tx, m, if prov == active_provider && mid == active_id { active_thinking } else { "" })?
+            let ctx_opt: Option<i64> = match safe_token_count(m, "contextWindow") {
+                .Some(cw) if cw > 0 => .Some(cw),
+                _ => .None
+            }
+            let row = match ctx_opt {
+                .Some(cw) => first(tx, r#"SELECT json_object(
+                    'slug',?1,'name',?2,'subProvider',?3,'isCustom',json('false'),'isDefault',json('false'),
+                    'supportsAudioInput',json('false'),'contextWindowTokens',CAST(?4 AS INTEGER),
+                    'capabilities',json_object('optionDescriptors',json(?5)))"#,
+                    [slug, name, prov, "$cw", opt_descs], "")?,
+                .None => first(tx, r#"SELECT json_object(
+                    'slug',?1,'name',?2,'subProvider',?3,'isCustom',json('false'),'isDefault',json('false'),
+                    'supportsAudioInput',json('false'),
+                    'capabilities',json_object('optionDescriptors',json(?4)))"#,
+                    [slug, name, prov, opt_descs], "")?
+            }
+            out_models.push(row)
+            discovered += 1
+        }
+    }
+    PiDiscoveredModels {
+        models_json: "[${std.text.join(out_models, ",")}]",
+        discovered_count: discovered
+    }
+}
+
+// Parse Pi live context token usage from `message_update.usage` or `get_session_stats`.
+// Per usage.ts: Pi's input, cacheRead, and cacheWrite counters are disjoint.
+fn parse_pi_live_token_usage(usage: std.json.Value, max_tokens: Option<i64>, now_iso: str) -> Option<str> {
+    if !usage.is_object() { return .None }
+    let uncached = safe_token_count(usage, "input")
+    let cached = safe_token_count(usage, "cacheRead") ?? 0i64
+    let cache_write = safe_token_count(usage, "cacheWrite") ?? 0i64
+    let output = safe_token_count(usage, "output") ?? 0i64
+    let reasoning = safe_token_count(usage, "reasoning") ?? 0i64
+    let total_opt = safe_token_count(usage, "totalTokens")
+    let limit: Option<i64> = match max_tokens {
+        .Some(m) if m > 0 => .Some(m),
+        _ => .None
+    }
+    match uncached {
+        .Some(u) => {
+            let total_input = u + cached + cache_write
+            let clamped_reasoning = if reasoning > output { output } else { reasoning }
+            let used = match total_opt {
+                .Some(t) if t > 0 => t,
+                _ => total_input + output
+            }
+            if used <= 0 { return .None }
+            let obj = std.json.object()
+            obj.push("usedTokens", std.json.Value.from_i64(used))
+            match limit {
+                .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+                .None => obj.push("maxTokens", .Null)
+            }
+            obj.push("inputTokens", std.json.Value.from_i64(total_input))
+            obj.push("cachedInputTokens", std.json.Value.from_i64(cached))
+            obj.push("outputTokens", std.json.Value.from_i64(output))
+            obj.push("reasoningOutputTokens", std.json.Value.from_i64(clamped_reasoning))
+            obj.push("updatedAt", .Str(now_iso.clone()))
+            .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+        },
+        .None => match total_opt {
+            .Some(t) if t > 0 => {
+                let obj = std.json.object()
+                obj.push("usedTokens", std.json.Value.from_i64(t))
+                match limit {
+                    .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+                    .None => obj.push("maxTokens", .Null)
+                }
+                obj.push("updatedAt", .Str(now_iso.clone()))
+                .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+            },
+            _ => .None
+        }
+    }
+}
+
+// Parse Pi `get_session_stats` data into live context tokenUsage JSON.
+fn parse_pi_stats_token_usage(stats: std.json.Value, fallback_used: Option<i64>, now_iso: str) -> Option<str> {
+    if !stats.is_object() { return .None }
+    let ctx = stats.get("contextUsage") ?? std.json.Value.Null
+    if !ctx.is_object() { return .None }
+    let max_opt = safe_token_count(ctx, "contextWindow")
+    let used_opt: Option<i64> = match safe_token_count(ctx, "tokens") {
+        .Some(v) => .Some(v),
+        .None => fallback_used
+    }
+    let .Some(used) = used_opt else { return .None }
+    let limit: Option<i64> = match max_opt {
+        .Some(m) if m > 0 => .Some(m),
+        _ => .None
+    }
+    let obj = std.json.object()
+    obj.push("usedTokens", std.json.Value.from_i64(used))
+    match limit {
+        .Some(m) => obj.push("maxTokens", std.json.Value.from_i64(m)),
+        .None => obj.push("maxTokens", .Null)
+    }
+    let totals = stats.get("tokens") ?? std.json.Value.Null
+    if totals.is_object() {
+        let u = safe_token_count(totals, "input") ?? 0i64
+        let c = safe_token_count(totals, "cacheRead") ?? 0i64
+        let cw = safe_token_count(totals, "cacheWrite") ?? 0i64
+        let o = safe_token_count(totals, "output") ?? 0i64
+        let r = safe_token_count(totals, "reasoning") ?? 0i64
+        obj.push("inputTokens", std.json.Value.from_i64(u + c + cw))
+        obj.push("cachedInputTokens", std.json.Value.from_i64(c))
+        obj.push("outputTokens", std.json.Value.from_i64(o))
+        obj.push("reasoningOutputTokens", std.json.Value.from_i64(if r > o { o } else { r }))
+    }
+    obj.push("updatedAt", .Str(now_iso.clone()))
+    .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
+}
+
+@derive(Copy)
+struct PiTurnUsageAccum {
+    has_usage: bool,
+    uncached_input: i64,
+    cached_input: i64,
+    cache_creation: i64,
+    output_tokens: i64,
+    reasoning_tokens: i64,
+    has_subagents: bool
+}
+
+// Build terminal turnTokenUsage JSON for run-usage:* receipts.
+// Pi's input, cacheRead, and cacheWrite counters are disjoint, so total inputTokens = sum of all three.
+fn build_pi_turn_token_usage(acc: PiTurnUsageAccum, terminal_status: str) -> str {
+    if !acc.has_usage {
+        return unavailable_codex_turn_token_usage(acc.has_subagents)
+    }
+    let total_input = acc.uncached_input + acc.cached_input + acc.cache_creation
+    let clamped_reasoning = if acc.reasoning_tokens > acc.output_tokens { acc.output_tokens } else { acc.reasoning_tokens }
+    let status_label = if terminal_status == "completed" { "complete" } else { "partial" }
+    let obj = std.json.object()
+    obj.push("usageStatus", .Str(status_label))
+    obj.push("usageScope", .Str("main_agent"))
+    obj.push("inputTokens", std.json.Value.from_i64(total_input))
+    obj.push("cachedInputTokens", std.json.Value.from_i64(acc.cached_input))
+    if acc.cache_creation > 0 { obj.push("cacheCreationTokens", std.json.Value.from_i64(acc.cache_creation)) }
+    obj.push("outputTokens", std.json.Value.from_i64(acc.output_tokens))
+    if clamped_reasoning > 0 { obj.push("reasoningTokens", std.json.Value.from_i64(clamped_reasoning)) }
+    obj.push("hasSubagents", .Bool(acc.has_subagents))
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+struct PiCliOutput {
+    spawned: bool,
+    timed_out: bool,
+    exit_code: i64,
+    stdout: str,
+    stderr: str
+}
+
+// Run a short-lived Pi CLI probe command (`--version`) outside DB locks.
+priv fn pi_run_cli_probe(
+    binary: str,
+    args: [str],
+    workspace: str,
+    env_entries: [str],
+    timeout_ns: u64
+) -> PiCliOutput needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(binary)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = workspace.clone()
+    let env_copy: Vec<str> = Vec.new()
+    for e in env_entries { env_copy.push(e.clone()) }
+    cmd.env = .Some(env_copy)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Capture
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else {
+        return PiCliOutput { spawned: false, timed_out: false, exit_code: -1, stdout: "", stderr: "" }
+    }
+    let deadline = std.sys.Clock.now() + timeout_ns
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let timed_out = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            timed_out = true
+            break
+        }
+        let rem = deadline - now
+        let wait = if rem > 150_000_000 { 150_000_000u64 } else { rem }
+        let n_out = try { child.read_stdout_within(mut out, wait)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => 1u64,
+            std.sys.IoError { .. } => 0u64
+        }
+        let _ = try { child.read_stderr_within(mut err, 5_000_000u64)? } catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if n_out == 0 || out.len() >= 65536 { break }
+    }
+    if timed_out {
+        std.sys.IoChild.abort(move child)
+        return PiCliOutput { spawned: true, timed_out: true, exit_code: -1, stdout: "", stderr: "" }
+    }
+    let _ = try { child.read_stderr_within(mut err, 50_000_000u64)? } catch {
+        std.sys.IoError { .. } => 0u64
+    }
+    let wait_res = try std.sys.IoChild.wait(move child)
+    let code: i64 = match wait_res {
+        .Ok(st) => match st {
+            .Code { code } => code.to_i64(),
+            _ => -1i64
+        },
+        .Err(_) => -1i64
+    }
+    PiCliOutput {
+        spawned: true,
+        timed_out: false,
+        exit_code: code,
+        stdout: out.to_str() ?? "",
+        stderr: err.to_str() ?? ""
+    }
+}
+
+// Run a single Pi JSONL RPC request during probing (no MCP needed).
+priv fn pi_probe_rpc_call(
+    mut child: std.sys.IoChild,
+    mut wire: CodexWire,
+    cmd_type: str,
+    deadline: u64
+) -> Result<std.json.Value, str> needs { std.sys.Clock } fails { CodexError, std.sys.IoError, std.Malformed } {
+    wire.serial += 1
+    let rid = "tot-${wire.serial}"
+    let req = "{\"id\":${std.json.encode(rid)},\"type\":${std.json.encode(cmd_type)}}"
+    codex_send(mut child, req, deadline)?
+    loop {
+        let frame = pi_read_frame(mut child, mut wire, deadline)?
+        if frame.is_null() {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        if attr(frame, "type") == "response" && attr(frame, "id") == rid {
+            if (frame.get("success") ?? std.json.Value.Null).as_bool() == .Some(true) {
+                return .Ok(frame.get("data") ?? std.json.Value.Null)
+            }
+            let err_msg = attr(frame, "error")
+            return .Err(if err_msg != "" { err_msg } else { "Pi RPC $cmd_type failed." })
+        }
+    }
+}
+
+// Probe a Pi provider instance via:
+//   1. `<binary> --version` (enforcing >= 0.80.5)
+//   2. `resolve_pi_launch_args(spec.launch_args)`
+//   3. `<binary> --mode rpc --no-session <launch_args>` -> `get_state` + `get_available_models`
+// Runs outside DB write locks, sends zero user prompts, never mutates sessions (`--no-session`),
+// and never stores or returns API keys, tokens, emails, or raw stderr.
+fn probe_pi_instance(
+    host: Tx,
+    spec: ProviderLaunchSpec,
+    workspace: str,
+    host_home: str,
+    now_iso: str,
+    now_ms: i64
+) -> str needs { SQLite, std.sys.Clock, std.sys.Process, std.sys.Env } fails { DbError } {
+    if !spec.enabled {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('false'),'installed',json('false'),
+            'version',NULL,'status','disabled','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Pi is disabled in Tot settings.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+    if spec.binary == "" {
+        let msg = if spec.configured_binary.trim() == "" {
+            "No local Pi CLI executable is configured. Set Binary path in Providers or configure TOT_BLOOD_PI."
+        } else {
+            "Could not start Pi CLI. Check Binary path in Providers settings and make sure the executable exists and can be run."
+        }
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?1,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [msg, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    let base_vars = std.sys.Env.vars()
+    let .Ok(env_entries) = try pi_build_env(spec.home_path, spec.env_json, host_home, base_vars.view_of()) else {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Invalid Pi provider environment configuration.','checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),
+            'models',json_array())"#, [now_iso.clone(), "$now_ms"], "")?
+    }
+
+    // Step 1: `<binary> --version`
+    let ver_out = pi_run_cli_probe(spec.binary, ["--version"], workspace, env_entries.view_of(), 4_000_000_000)
+    if !ver_out.spawned {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('false'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Could not start Pi CLI. Check Binary path in Providers settings and make sure the executable exists and can be run.',
+            'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+            [now_iso.clone(), "$now_ms"], "")?
+    }
+    if ver_out.timed_out {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Pi CLI is installed but timed out while running `pi --version`.',
+            'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+            [now_iso.clone(), "$now_ms"], "")?
+    }
+    let version = parse_pi_version("${ver_out.stdout}\n${ver_out.stderr}")
+    if ver_out.exit_code != 0 {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+            'version',nullif(?1,''),'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Pi CLI is installed but failed to run.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [version, now_iso.clone(), "$now_ms"], "")?
+    }
+    if version == "" {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+            'version',NULL,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Tot could not determine the Pi version. Pi 0.80.5 or newer is required.',
+            'checkedAt',?1,'checkedAtMs',CAST(?2 AS INTEGER),'models',json_array())"#,
+            [now_iso.clone(), "$now_ms"], "")?
+    }
+    if !pi_version_supported(version) {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+            'version',?1,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Pi ' || ?1 || ' is unsupported. Update to Pi 0.80.5 or newer.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json_array())"#,
+            [version, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    // Step 2: validate launchArgs
+    let resolved = resolve_pi_launch_args(spec.launch_args)
+    if !resolved.ok {
+        return first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+            'version',?1,'status','error','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message',?2,'checkedAt',?3,'checkedAtMs',CAST(?4 AS INTEGER),'models',json_array())"#,
+            [version, resolved.message, now_iso.clone(), "$now_ms"], "")?
+    }
+
+    // Step 3: `<binary> --mode rpc --no-session <launch_args>` -> get_state + get_available_models
+    let rpc_cmd = std.sys.command(spec.binary)
+    std.sys.arg(mut rpc_cmd, "--mode")
+    std.sys.arg(mut rpc_cmd, "rpc")
+    std.sys.arg(mut rpc_cmd, "--no-session")
+    for tok in resolved.args {
+        std.sys.arg(mut rpc_cmd, tok)
+    }
+    rpc_cmd.cwd = workspace.clone()
+    rpc_cmd.env = .Some(env_entries)
+
+    let discovered: Option<PiDiscoveredModels> = if (try codex_spawn(rpc_cmd)) is .Ok(child) {
+        defer std.sys.IoChild.abort(move child)
+        let wire = codex_wire()
+        let deadline = std.sys.Clock.now() + 8_000_000_000
+        try {
+            match pi_probe_rpc_call(mut child, mut wire, "get_state", deadline)? {
+                .Ok(state_val) => match pi_probe_rpc_call(mut child, mut wire, "get_available_models", deadline)? {
+                    .Ok(models_val) => .Some(pi_normalize_discovered_models(host, models_val, state_val)?),
+                    .Err(_) => .None
+                },
+                .Err(_) => .None
+            }
+        } catch {
+            CodexError { .. } | std.sys.IoError { .. } | std.Malformed { .. } | DbError { .. } => .None
+        }
+    } else { .None }
+
+    match discovered {
+        .None => first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+            'version',?1,'status','ready','auth','unknown','authType',NULL,'authLabel',NULL,
+            'message','Pi is available, but Tot could not refresh its models. The live session will retry startup.',
+            'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json(?4))"#,
+            [version, now_iso.clone(), "$now_ms", PI_FALLBACK_MODELS_JSON.clone()], "")?,
+        .Some(res) => {
+            if res.discovered_count == 0 {
+                first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+                    'version',?1,'status','warning','auth','unauthenticated','authType','pi','authLabel',NULL,
+                    'message','Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent.',
+                    'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json(?4))"#,
+                    [version, now_iso.clone(), "$now_ms", res.models_json], "")?
+            } else {
+                first(host, r#"SELECT json_object('driver','pi','enabled',json('true'),'installed',json('true'),
+                    'version',?1,'status','ready','auth','authenticated','authType','pi','authLabel','Pi',
+                    'message',NULL,'checkedAt',?2,'checkedAtMs',CAST(?3 AS INTEGER),'models',json(?4))"#,
+                    [version, now_iso.clone(), "$now_ms", res.models_json], "")?
+            }
+        }
+    }
+}

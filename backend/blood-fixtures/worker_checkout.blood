@@ -1,0 +1,95 @@
+namespace worker_fixture
+
+priv fn approvals(mut p: Peer) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let parent = std.path.parent(p.cwd)?
+    let command = put(parse(r#"{"type":"commandExecution","id":"review-command","status":"inProgress","command":"git status --short"}"#)?,"cwd",.Str(p.cwd.clone()))
+    item(p,"started",command)?
+    let approval = put(parse(r#"{"itemId":"review-command","kind":"command","environmentId":"local","command":"git status --short","availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{}},"cancel"]}"#)?,"cwd",.Str(p.cwd.clone()))
+    let method = "item/commandExecution/requestApproval"
+    let i = 0u64
+    for (key,value) in [("cwd",parent.clone()),("environmentId","foreign"),("command","changed"),("itemId","other"),("grantRoot","/")] {
+        reject(mut p,i,method,put(approval,key,.Str(value.clone())))?
+        i += 1
+    }
+    ask(p,parse("75")?,method,approval)?
+    assert eq(read(mut p)?,parse(r#"{"id":75,"result":{"decision":"cancel"}}"#)?)
+    resolved(parse("75")?)?
+    item(p,"completed",put(command,"status",.Str("declined")))?
+    let file_method = "item/fileChange/requestApproval"
+    i = 0
+    for outside in ["../sibling","$parent/sibling",".git/config"] {
+        let invalid = parse("{\"type\":\"fileChange\",\"id\":\"invalid-$i\",\"status\":\"inProgress\",\"changes\":[{\"path\":${std.json.encode(outside)},\"kind\":{\"type\":\"add\"},\"diff\":\"outside\"}]}")?
+        item(p,"started",invalid)?
+        reject(mut p,100+i,file_method,put(parse("{}")?,"itemId",invalid.get("id")?))?
+        item(p,"completed",put(invalid,"status",.Str("declined")))?
+        i += 1
+    }
+    let file = parse(r#"{"type":"fileChange","id":"review-file","status":"inProgress","changes":[{"path":"marker","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-baseline\n+worker edit"}]}"#)?
+    item(p,"started",file)?
+    ask(p,parse("76")?,file_method,parse(r#"{"itemId":"review-file","reason":null,"grantRoot":null}"#)?)?
+    assert eq(read(mut p)?,parse(r#"{"id":76,"result":{"decision":"accept"}}"#)?)
+    resolved(parse("76")?)?
+    std.sys.write_text("marker","worker edit")?
+    item(p,"completed",put(file,"status",.Str("completed")))?
+}
+
+fn checkout(mut p: Peer, scenario: str, s: std.json.Value, t: std.json.Value, resume: bool, linked: bool) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let revision = scenario == "review-revision-one" || scenario == "review-revision-two"
+    let expected: Vec<str> = ["tot_terminal","tot_skills","tot_request_secret"]
+    let sandbox = attr(s,"sandbox")
+    let policy = t.get("sandboxPolicy")?
+    let input = t.get("input")?
+    if (scenario == "review-worker" || revision) && exists("editable-review")? {
+        assert linked && input.len() == 1 && attr(input.at(0)?,"type") == "text"
+        if std.sys.Fs.read_text("expected-review-mode")? == "full-access" {
+            assert sandbox == "danger-full-access" && policy == parse(r#"{"type":"dangerFullAccess"}"#)?
+            assert attr(s,"approvalPolicy") == "never" && attr(t,"approvalPolicy") == "never"
+        } else {
+            assert sandbox == "workspace-write" && policy == parse(r#"{"type":"workspaceWrite"}"#)?
+            assert attr(s,"approvalPolicy") == "on-request" && attr(t,"approvalPolicy") == "on-request"
+        }
+        assert attr(s,"approvalsReviewer") == "user" && attr(t,"approvalsReviewer") == "user"
+        if !revision {
+            assert !resume && p.tools == expected
+            touch("isolated-active")?
+            if exists("async-review")? { wait("release-isolated",12)? }
+        } else { assert resume && p.tools.is_empty() && exists("isolated-active")? }
+        let previous = if scenario == "review-worker" { "baseline" } else if scenario == "review-revision-one" { "review-worker" } else { "review-revision-one" }
+        assert std.sys.Fs.read_text("marker")? == previous
+        std.sys.write_text("marker",scenario)?
+        if exists("apply-worker")? {
+            assert git(["symbolic-ref","HEAD"])?.starts_with("refs/heads/tot/")
+            let _ = git(["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","Worker change","--","marker"])?
+            assert git(["status","--porcelain"])? == ""
+        }
+    } else if revision {
+        assert resume && p.tools.is_empty() && linked && exists("isolated-active")?
+        assert sandbox == "read-only" && attr(policy,"type") == "readOnly"
+        assert input.len() == 1 && attr(input.at(0)?,"type") == "text"
+        assert std.sys.Fs.read_text("marker")? == "baseline"
+    } else if linked {
+        assert p.tools == expected && (scenario == "model-next" || scenario == "review-worker")
+        assert terminal(mut p,901,"list",parse("{}")?,true)? == parse("[]")?
+        let _ = terminal(mut p,902,"start",parse(r#"{"name":"Denied","command":"exit 9"}"#)?,false)?
+        assert std.sys.Fs.read_text("marker")? == "baseline"
+        if sandbox == "workspace-write" {
+            assert attr(s,"approvalPolicy") == "on-request" && attr(t,"approvalPolicy") == "on-request"
+            assert policy == parse(r#"{"type":"workspaceWrite"}"#)?
+            approvals(mut p)?
+        } else { assert sandbox == "read-only" && attr(policy,"type") == "readOnly" }
+        if exists("worker-questions")? {
+            for id in ["optional","legacy"] {
+                let question = parse("{\"itemId\":\"$id\",\"questions\":[{\"id\":\"topic\",\"header\":\"Worker\",\"question\":\"Which change?\"}]}")?
+                if id == "optional" { question = put(question,"isBlocking",.Bool(false)) }
+                ask(p,.Str(id.clone()),"item/tool/requestUserInput",question)?
+                assert eq(read(mut p)?,parse("{\"id\":\"$id\",\"result\":{\"answers\":{\"topic\":{\"answers\":[\"$id\"]}}}}")?)
+                resolved(.Str(id.clone()))?
+            }
+        }
+        touch("isolated-active")?
+        if exists("async-review")? {
+            assert scenario == "review-worker" && sandbox == "read-only" && policy == parse(r#"{"type":"readOnly"}"#)?
+        }
+        if scenario != "review-worker" || exists("async-review")? { wait("release-isolated",12)? }
+    } else if exists("delegate")? { assert sandbox == "read-only" && p.tools == expected }
+}

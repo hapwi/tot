@@ -1,0 +1,44 @@
+namespace tot
+
+test "ordered requests retain owners, stops, resumption evidence and retries after reopen" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-order", |dir: str| -> () {
+            let path = std.ffi.CStr.from_str("$dir/host.sqlite")?
+            let initial = std.json.decode<std.json.Value>(r#"{"action":"order","version":0,"evidence":"defer","items":[
+                {"id":"a","workId":"w","title":"Check","request":"Review","finishCriteria":"Tested","gate":"deferred","completion":"outcome"}]}"#)?
+            let change = std.json.decode<std.json.Value>(r#"{"action":"order","version":1,"workId":"w","gate":"continue","evidence":"Go ahead"}"#)?
+            let receipt = ""
+            {
+                let db = SQLite.open(path)
+                assert db!=0
+                defer { let _ = SQLite.close(db) }
+                initialize(db)?
+                let host = Tx { db }
+                save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+                save_setting(host,"discovery",r#"{"projects":[{"id":"p"}]}"#)?
+                run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('w','p','c','Review','','running','now','now')",[])?
+                save_setting(host,"workers:w",r#"[{"projectId":"p","threadId":"t","runId":"r","environmentId":"env"}]"#)?
+                save_setting(host,"work-environment:w",r#""other""#)?
+                assert order_request(host,"first","defer",initial)?==""
+                save_setting(host,"work-environment:w",r#""env""#)?
+                assert order_request(host,"first","defer",initial)?!=""
+                assert held(host,"w")?
+                receipt = order_request(host,"second","Go ahead",change)?
+                assert receipt!="" && !held(host,"w")?
+                assert attr(stored_json(host,"task-resumption:w")?,"sourceWorkId")=="second"
+            }
+            let db = SQLite.open(path)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            let host = Tx { db }
+            assert order_request(host,"second","Go ahead",change)?==receipt
+            save_setting(host,"stopped-run:r","true")?
+            let retry = std.json.decode<std.json.Value>(r#"{"action":"order","version":2,"workId":"w","gate":"continue","evidence":"resume"}"#)?
+            assert order_request(host,"third","resume",retry)?!=""
+            assert held(host,"w")?
+            assert scalar(host,"SELECT value->>'$.items[0].gate' FROM settings WHERE key=?","ordered-work","")?=="stopped"
+            assert attr(stored_json(host,"task-resumption:w")?,"sourceWorkId")=="second"
+        })?
+    }
+}

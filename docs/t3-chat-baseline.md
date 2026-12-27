@@ -1,6 +1,9 @@
 # T3 chat baseline
 
-**Current ownership:** Tot now owns project execution and result coordination in its bundled Orchestrator V2 backend. Regular T3 is a separate app. [Project ownership](owned-projects.md) supersedes the external-worker routing described in the historical baseline below.
+**Historical engineering reference.** This records the original client and
+server integration. Its version pins, paths, fixtures and setup commands
+belong to that implementation. For current operation and tests use
+[the Blood host guide](blood-rune.md).
 
 ## Tot-owned synchronization, controls and media
 

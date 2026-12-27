@@ -1,0 +1,292 @@
+namespace tot
+
+// The review queue: open pull requests waiting for the user. A decision is
+// tied to the exact commit it was made on, so a later push is always reviewed
+// again. Approve merges, or lets GitHub merge once checks pass. Request
+// changes goes to the project's bot, which continues on the same branch.
+
+// Workers whose branch is the pull request's branch, plus links saved earlier.
+priv fn review_workers(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(json_object('project',project,'thread',thread,'branch',branch,'key',key,'at',at)) FROM (
+        SELECT project_id project,thread_id thread,payload_json->>'branch' branch,NULL key,payload_json->>'updatedAt' at
+          FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND coalesce(payload_json->>'branch','')!='' AND payload_json->>'worktreePath' IS NOT NULL
+        UNION ALL SELECT t.project_id,t.thread_id,NULL,lower((p.value->>'host')||'/'||(p.value->>'repository')||'#'||(p.value->>'number')),coalesce(p.value->>'linkedAt',t.payload_json->>'updatedAt')
+          FROM orchestration_v2_projection_threads t,json_each(t.payload_json,'$.pullRequests') p
+          WHERE t.deleted_at IS NULL AND json_type(t.payload_json,'$.pullRequests')='array' AND coalesce(p.value->>'source','')!='stack-dismissed')"#,[],"[]")?
+}
+
+// ?1 workers, ?2 one key or nothing for the whole queue.
+priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_each(coalesce((SELECT value FROM settings WHERE key='review-decisions'),'{}'))),
+    helpers AS (SELECT p.key,w.value->>'thread' AS thread FROM tot_review_pulls p JOIN json_each(?1) w
+        ON w.value->>'key'=p.key OR (w.value->>'branch'=p.data->>'headBranch' AND w.value->>'project'=p.project_id)),
+    tasks AS (SELECT p.key,l.value->>'taskId' AS task,l.value->>'linkedAt' AS at FROM tot_review_pulls p,settings s,json_each(s.value) l
+          WHERE s.key='task-pr-links' AND lower(l.value->>'prId')=p.key
+        UNION ALL SELECT h.key,substr(s.key,9),'' FROM helpers h,settings s,json_each(s.value) w
+          WHERE s.key GLOB 'workers:*' AND w.value->>'threadId'=h.thread),
+    proofs AS (SELECT p.key,s.value AS record FROM settings s JOIN tot_review_pulls p
+        ON lower(s.value->>'pullRequest')=p.key OR (coalesce(s.value->>'pullRequest','')='' AND s.value->>'taskId' IN (SELECT task FROM tasks WHERE tasks.key=p.key))
+        WHERE s.key GLOB 'proof-attachment:*'),
+    files AS (SELECT key,id,max(at) AS at,file FROM (SELECT p.key,(f.value->>'sha256')||'.'||lower(replace(f.value->>'name',rtrim(f.value->>'name',replace(f.value->>'name','.','')),'')) AS id,
+          p.record->>'recordedAt' AS at,f.value AS file FROM proofs p,json_each(p.record,'$.files') f) GROUP BY key,id),
+    judged AS (SELECT p.*,d.d,CASE WHEN p.data->>'state'!='open' THEN p.data->>'state'
+          WHEN p.data->'isDraft'='true' AND NOT (coalesce(d.d->>'state','')='rejected' AND d.d->>'headSha' IS p.data->>'headSha') THEN 'draft'
+          WHEN d.d->>'state'='approved' AND d.d->>'headSha' IS p.data->>'headSha' THEN 'merging'
+          WHEN d.d->>'state'='rejected' THEN CASE WHEN d.d->>'headSha' IS p.data->>'headSha' THEN 'changes-requested' ELSE 'updated' END
+          ELSE 'needs-review' END AS status
+        FROM tot_review_pulls p LEFT JOIN decisions d USING(key) WHERE p.data->>'$.ref.host'='github.com'),
+    items AS (SELECT j.key,j.project_id,j.status,j.data->>'updatedAt' AS updated,j.data->>'state' AS state,j.d,json_set(json_remove(j.data,'$.behind','$.canMerge','$.method','$.createdAt'),
+        '$.key',j.key,'$.status',j.status,'$.decision',json(j.d),
+        '$.blockers',json((SELECT json_group_array(json_object('kind',kind,'text',text,'blocking',json(blocking))) FROM (
+            SELECT 'conflicts' kind,'Conflicts with '||(j.data->>'baseBranch') text,'true' blocking WHERE j.data->>'mergeability'='conflicting'
+            UNION ALL SELECT 'checks-failed',(j.data->>'$.checks.failed')||CASE j.data->>'$.checks.failed' WHEN 1 THEN ' check failing' ELSE ' checks failing' END,'true' WHERE j.data->>'$.checks.failed'>0
+            UNION ALL SELECT 'checks-pending',(j.data->>'$.checks.pending')||CASE j.data->>'$.checks.pending' WHEN 1 THEN ' check running' ELSE ' checks running' END,'false' WHERE j.data->>'$.checks.pending'>0
+            UNION ALL SELECT 'draft','Draft','false' WHERE j.data->'isDraft'='true'
+            UNION ALL SELECT 'behind','Behind '||(j.data->>'baseBranch'),'false' WHERE j.data->'behind'='true'))),
+        '$.task',json((SELECT json_object('id',t.task,'title',(SELECT nullif(substr(trim(w.request),1,120),'') FROM work w WHERE w.id=t.task)) FROM tasks t WHERE t.key=j.key ORDER BY t.at DESC LIMIT 1)),
+        '$.byTot',json(CASE WHEN EXISTS(SELECT 1 FROM tasks t WHERE t.key=j.key) OR EXISTS(SELECT 1 FROM helpers h WHERE h.key=j.key) THEN 'true' ELSE 'false' END),
+        '$.proofCount',(SELECT count(*) FROM files f WHERE f.key=j.key)) AS item
+      FROM judged j WHERE ?2='' OR j.key=?2)"#
+
+priv fn review_events(env: str) -> str {
+    let _ = env
+    r#"events AS (SELECT p.value AS project,e.value AS event FROM json_each(?3) p JOIN settings s ON s.key='pull-events:'||json_array(?4,p.value),json_each(s.value,'$.events') e),
+    shared AS (SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(?1) w WHERE w.value->>'project'=project AND (w.value->>'key'=event->>'key'
+          OR w.value->>'branch'=(SELECT data->>'headBranch' FROM tot_review_pulls WHERE key=event->>'key')))
+        THEN json_set(event,'$.threadIds',json((SELECT json_group_array(thread ORDER BY thread) FROM (SELECT DISTINCT w.value->>'thread' AS thread FROM json_each(?1) w WHERE w.value->>'project'=project AND (w.value->>'key'=event->>'key'
+          OR w.value->>'branch'=(SELECT data->>'headBranch' FROM tot_review_pulls WHERE key=event->>'key'))))))
+        ELSE event END AS event FROM events)"#
+}
+
+// The saved timeline, without asking either forge.
+fn saved_pull_events(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let ids: Vec<str> = Vec.new()
+    for item in local_projects(host,tx,"")? { ids.push(item.entry.id.clone()) }
+    first(host,"WITH ${review_events(env)} SELECT json_group_array(json(event)) FROM shared WHERE ?2=''",[review_workers(tx)?,"",std.json.encode(ids),env.clone()],"[]")?
+}
+
+priv fn review_list(host: Tx, tx: Tx, env: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let ids: Vec<str> = Vec.new()
+    for item in local_projects(host,tx,"")? { ids.push(item.entry.id.clone()) }
+    first(host,"""
+        WITH $REVIEW_ITEMS, ${review_events(env)}, known AS (SELECT value AS id FROM json_each(?3)),
+        gone AS (SELECT event->>'key' AS key FROM shared WHERE event->>'state'='merged'),
+        queue AS (SELECT * FROM (SELECT * FROM items WHERE project_id IN (SELECT id FROM known) AND ((state='open' AND status!='draft')
+              OR (state!='open' AND d IS NOT NULL AND julianday(updated)>julianday('now','-7 days'))) ORDER BY updated DESC LIMIT 60)
+            WHERE state='merged' OR key NOT IN (SELECT key FROM gone)),
+        chat AS (SELECT key,json_object('projectId',project_id,'host',data->>'$$.ref.host','repository',data->>'$$.ref.repository','number',data->'$$.ref.number','url',data->>'url',
+              'state',data->>'state','isDraft',json(data->'isDraft'),'observedAt',observed,
+              'checksFailing',json(CASE WHEN data->>'state'='open' AND data->>'$$.checks.failed'>0 THEN 'true' ELSE 'false' END),
+              'failedChecks',CASE WHEN data->>'state'='open' THEN nullif(data->>'$$.checks.failed',0) END) AS pull,data->>'state' AS state,data->>'updatedAt' AS updated
+            FROM tot_review_pulls WHERE project_id IN (SELECT id FROM known) AND observed>=(unixepoch()-120)*1000 AND (data->>'state'='merged' OR key NOT IN (SELECT key FROM gone))
+            ORDER BY data->>'state'='open' DESC,updated DESC LIMIT 240)
+        SELECT json_object('items',json((SELECT json_group_array(json(item) ORDER BY updated DESC) FROM queue)),
+          'waiting',(SELECT count(*) FROM queue WHERE status IN ('needs-review','updated')),
+          'chatPullRequests',json((SELECT json_group_array(json(pull) ORDER BY state='open' DESC,updated DESC) FROM chat)),
+          'pullEvents',json((SELECT json_group_array(json(event)) FROM shared)),
+          'errors',json((SELECT json_group_array(json_object('title',title,'message',error)) FROM (SELECT p.value->>'title' AS title,r.error FROM tot_review_projects r
+            JOIN settings s ON s.key='discovery' JOIN json_each(s.value,'$$.projects') p ON p.value->>'id'=r.project_id
+            WHERE r.error!='' AND r.project_id IN (SELECT id FROM known)))))
+        """,[review_workers(tx)?,"",std.json.encode(ids),env.clone()],"")?
+}
+
+priv fn review_activity(host: Tx, tx: Tx, env: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    // Chat only follows recent work. Ask about a project when it has a moving
+    // pull request, or a worker branch that changed within the hour.
+    let active: Vec<LocalProject> = Vec.new()
+    let workers = review_workers(tx)?
+    let ids: Vec<str> = Vec.new()
+    for item in local_projects(host,tx,"")? {
+        ids.push(item.entry.id.clone())
+        if first(host,r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM json_each(?1) w WHERE w.value->>'project'=?2 AND julianday(w.value->>'at')>julianday('now','-1 hour'))
+            OR EXISTS(SELECT 1 FROM settings s,json_each(s.value,'$.events') e WHERE s.key='pull-events:'||json_array(?3,?2)
+              AND e.value->>'state' IN ('open','draft') AND julianday(e.value->>'updatedAt')>julianday('now','-1 hour'))"#,
+            [workers.clone(),item.entry.id.clone(),env.clone()],"")?=="1" { active.push(item.clone()) }
+    }
+    refresh_reviews(host,active,55000)?
+    first(host,"""
+        WITH ${review_events(env)} SELECT json_group_array(json(event)) FROM shared WHERE ?2='' AND (event->'threadIds' IS NOT NULL
+          OR julianday(event->>'updatedAt')>julianday('now','-1 hour') OR julianday(event->>'activityAt')>julianday('now','-1 hour'))
+        """,[workers,"",std.json.encode(ids),env.clone()],"[]")?
+}
+
+priv fn pull_read(host: Tx, tx: Tx, key: str) -> str needs { SQLite } fails { DbError } {
+    first(host,"""
+        WITH $REVIEW_ITEMS SELECT json_set(i.item,'$$.body',substr(p.body,1,20000),'$$.allChecks',json(p.checks),'$$.canMerge',json(p.data->'canMerge'),
+          '$$.proof',json((SELECT json_group_array(json_object('id',id,'name',file->>'name','mimeType',file->>'mimeType','sizeBytes',file->'sizeBytes',
+            'type',file->>'type','recordedAt',at) ORDER BY at DESC) FROM files WHERE files.key=i.key)))
+        FROM items i JOIN tot_review_pulls p USING(key)
+        """,[review_workers(tx)?,key.clone()],"")?
+}
+
+priv fn save_decision(host: Tx, key: str, decision: str) needs { SQLite } fails { DbError } {
+    transaction(host.db,true,|mut t: Tx| -> () {
+        let all = setting(t,"review-decisions","{}")?
+        // Keys hold dots and slashes, so merge whole objects instead of paths.
+        save_setting(t,"review-decisions",first(t,r#"SELECT json_group_object(key,json(value)) FROM (
+            SELECT key,value FROM json_each(?1) WHERE key!=?2 UNION ALL SELECT ?2,?3 WHERE ?3!='')"#,[all,key.clone(),decision.clone()],"{}")?)?
+        // The next list asks GitHub again.
+        run_sql(t,"UPDATE tot_review_projects SET at=0 WHERE project_id=(SELECT project_id FROM tot_review_pulls WHERE key=?)",[key.clone()])?
+    })?
+}
+
+priv fn tell_project(host: Tx, execution: u64, project: str, text: str, source: str) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno, GitHubError } {
+    let answer = transaction(host.db,true,|mut t: Tx| -> str {
+        transaction(execution,true,|mut tx: Tx| -> str {
+            let bot = bot_id(t,connected_environment(t)?,project)?
+            send_direct(t,tx,DirectSend { bot, thread: "", text: text.clone(), source: "review-${digest(source)}", origin: "review:${digest(source)}" })?
+        })?
+    })?
+    if !answer.starts_with("{") { fail GitHubError { status: 400, error: answer } }
+    scalar(host,"SELECT coalesce((SELECT value->>'title' FROM json_each((SELECT value->'projects' FROM settings WHERE key='discovery')) WHERE value->>'id'=?),'The project')",project,"")?
+}
+
+fn review_http(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root()
+    let raw = std.json.encode(input.to_value())
+    let action = field(input,"action")
+    let tx = Tx { db: execution }
+    let env = channel_environment(host,tx)?
+    if env=="" { return denied(400,"Tot Chat is not connected yet.") }
+    let data = try {
+        if action=="list" {
+            refresh_reviews(host,local_projects(host,tx,"")?,55000)?
+            review_list(host,tx,env)?
+        } else if action=="activity" { review_activity(host,tx,env)? } else {
+            let ref = first(host,r#"SELECT CASE WHEN json_type(?1,'$.ref.projectId')='text' AND json_type(?1,'$.ref.repository')='text' AND json_type(?1,'$.ref.number')='integer'
+                AND ?1->>'$.ref.number'>0 AND lower(coalesce(?1->>'$.ref.host','github.com'))='github.com' THEN ?1->'ref' ELSE '' END"#,[raw.clone()],"")?
+            if ref=="" { return denied(400,"Choose a pull request.") }
+            let known = local_projects(host,tx,scalar(host,"SELECT ?->>'projectId'",ref,"")?)?
+            if known.len()!=1 { return denied(400,"This project is no longer registered here.") }
+            let repository = scalar(host,"SELECT ?->>'repository'",ref,"")?
+            let number = std.num.parse_i64(scalar(host,"SELECT ?->>'number'",ref,"")?) ?? 0
+            refresh_review(host,known[0],repository,number)?
+            let key = "github.com/${std.text.lower(repository)}#$number"
+            let item = pull_read(host,tx,key)?
+            if item=="" { return denied(400,"This pull request is no longer available.") }
+            let pull = scalar(host,"SELECT data FROM tot_review_pulls WHERE key=?",key,"{}")?
+            match action {
+                "read" => item,
+                "approve" | "reject" | "reopen" => {
+                    let head = field(input,"headSha")
+                    if head=="" || scalar(host,"SELECT coalesce(?->>'headSha','')",pull,"")?!=head {
+                        return denied(400,"This pull request changed since you opened it. Look over the new changes, then decide again.")
+                    }
+                    if action=="approve" { approve_pull(host,known[0],key,item,pull,input)? }
+                    else if action=="reject" { reject_pull(host,execution,known[0],key,item,field(input,"feedback").trim(),scalar(host,"SELECT coalesce(json_type(?,'$$.comment'),'')",raw,"")?!="false")? }
+                    else {
+                        if scalar(host,"SELECT ?->>'status'",item,"")?!="changes-requested" {
+                            return denied(400,"This request is no longer waiting for changes. Refresh the review queue.")
+                        }
+                        save_decision(host,key,"")?
+                        "{\"status\":\"needs-review\"}"
+                    }
+                },
+                "proof" => {
+                    let note = reply_excerpt(field(input,"note").trim(),2000)
+                    let words = first(host,r#"SELECT 'Before I review pull request #'||(?1->>'$.ref.number')||' "'||(?1->>'title')||'" ('||(?1->>'url')||'), show me it working.'||char(10)||
+                        'Run it from branch '||(?1->>'headBranch')||' and attach proof with tot_attach_file and this pull request URL: screenshots of each changed screen or output, and a short screen recording if the change is interactive. Note what each shows.'||
+                        CASE WHEN ?2='' THEN '' ELSE char(10)||char(10)||'Specifically: '||?2 END"#,[item.clone(),note],"")?
+                    let title = tell_project(host,execution,known[0].entry.id,words,"proof:$key:${scalar(host,"SELECT coalesce(?->>'headSha','')",item,"")?}:${worker_now(host)?}")?
+                    scalar(host,"SELECT json_object('sentTo',?)",title,"")?
+                },
+                _ => return denied(400,"Choose a review action.")
+            }
+        }
+    } catch {
+        GitHubError { error, .. } => return denied(400,error),
+        other => fail other
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(data)?)
+}
+
+priv fn approve_pull(host: Tx, project: LocalProject, key: str, item: str, pull: str, input: std.json.DocNode) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let sure = if (input.get("override") ?? input).to_value().as_bool() == .Some(true) { "yes" } else { "" }
+    let refusal = first(host,r#"SELECT CASE WHEN ?1->>'state'='merged' THEN 'merged'
+        WHEN ?1->>'state'='closed' THEN 'This pull request is closed. Reopen it on GitHub to review it again.'
+        WHEN ?1->'canMerge'!='true' THEN 'Open this pull request on its host to merge it.'
+        WHEN ?1->'isDraft'='true' THEN 'This pull request is still a draft.'
+        WHEN ?2='changes-requested' THEN 'You sent this back for changes. Approve it after the branch updates.'
+        WHEN ?1->>'mergeability'='conflicting' THEN 'It conflicts with '||(?1->>'baseBranch')||'. Request changes so the agent resolves them.'
+        WHEN ?1->>'$.checks.failed'>0 AND ?3='' THEN 'Checks are failing. Request changes, or approve anyway if the failures don''t matter.' ELSE '' END"#,
+        [pull.clone(),scalar(host,"SELECT ?->>'status'",item,"")?,sure],"")?
+    if refusal=="merged" { return "{\"status\":\"merged\"}" }
+    if refusal!="" { fail GitHubError { status: 400, error: refusal } }
+    let waiting = first(host,"SELECT 1 WHERE ?1->>'$$.checks.pending'>0 OR ?1->'behind'='true'",[pull.clone()],"")?=="1"
+    let args: Vec<str> = ["pr","merge",scalar(host,"SELECT ?->>'$$.ref.number'",pull,"")?,"--repo",scalar(host,"SELECT ?->>'$$.ref.repository'",pull,"")?,
+        "--${scalar(host,"SELECT ?->>'method'",pull,"")?}","--match-head-commit",scalar(host,"SELECT ?->>'headSha'",pull,"")?]
+    if waiting { args.push("--auto") }
+    if !waiting || scalar(host,"SELECT ?->'autoMerge'",pull,"")?!="true" {
+        let _ = try { gh(args.view_of(),project.root)? } catch {
+            GitHubError { status, error } => fail GitHubError { status, error: if waiting {
+                "Checks are still running and auto-merge isn't available here ($error). Approve again when they finish."
+            } else { error } }
+        }
+    }
+    save_decision(host,key,first(host,"SELECT json_object('state','approved','headSha',?1->>'headSha','at',?2,'armed',json(?3))",
+        [pull.clone(),worker_now(host)?,if waiting { "true" } else { "false" }],"")?)?
+    if waiting { "{\"status\":\"merging\"}" } else { "{\"status\":\"merged\"}" }
+}
+
+priv fn reject_pull(host: Tx, execution: u64, project: LocalProject, key: str, item: str, text: str, comment: bool) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno, GitHubError } {
+    if text=="" { fail GitHubError { status: 400, error: "Say what needs to change so the agent can pick it up." } }
+    if units(text)>8000 { fail GitHubError { status: 400, error: "Keep the feedback under 8,000 characters." } }
+    if scalar(host,"SELECT ?->>'state'",item,"")?!="open" { fail GitHubError { status: 400, error: "Only an open pull request can go back for changes." } }
+    let number = scalar(host,"SELECT ?->>'$$.ref.number'",item,"")?
+    let repository = scalar(host,"SELECT ?->>'$$.ref.repository'",item,"")?
+    // Stop GitHub from merging the rejected commit before anything else.
+    if scalar(host,"SELECT ?->'autoMerge'",item,"")?=="true" {
+        let _ = gh(["pr","merge",number.clone(),"--repo",repository.clone(),"--disable-auto"],project.root)?
+    }
+    let words = first(host,r#"SELECT 'Review feedback on pull request #'||(?1->>'$.ref.number')||' "'||(?1->>'title')||'" ('||(?1->>'url')||'), branch '||(?1->>'headBranch')||':'||char(10)||char(10)||?2||char(10)||char(10)||
+        'Make these changes on the same branch so this pull request updates; do not open a new one. When it''s ready, attach fresh proof with tot_attach_file and the pull request URL (screenshots, and a short recording if it''s visual), and say what changed. It returns to the review queue as soon as the branch moves.'||
+        CASE WHEN ?1->>'$.task.id' IS NULL THEN '' ELSE char(10)||char(10)||'This belongs to task '||(?1->>'$.task.id')||'.' END"#,[item.clone(),text.clone()],"")?
+    // The same tap reuses its delivery. A new decision on this commit sends again.
+    let attempt = scalar(host,"SELECT coalesce(?->>'$$.decision.at','first')",item,"")?
+    let title = tell_project(host,execution,project.entry.id,words,"reject:$key:${scalar(host,"SELECT ?->>'headSha'",item,"")?}:$attempt:${digest(text)}")?
+    if comment {
+        let _ = try gh(["pr","comment",number,"--repo",repository,"--body-file","-"],project.root,.Some("**Changes requested in Tot review**\n\n$text"))
+    }
+    save_decision(host,key,first(host,"SELECT json_object('state','rejected','headSha',?1->>'headSha','at',?2,'feedback',?3)",[item.clone(),worker_now(host)?,text.clone()],"")?)?
+    scalar(host,"SELECT json_object('status','changes-requested','sentTo',?)",title,"")?
+}
+
+priv fn photo_data(tx: Tx, id: str) -> Vec<u8> needs { SQLite } fails { DbError } {
+    let rows = statement(tx,"SELECT data FROM tot_photos WHERE id=? AND typeof(data)='blob'",[id.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    if next_row(rows)? { file_bytes(rows,0)? } else { Vec.new<u8>() }
+}
+
+// A pull request address names its card in the queue.
+fn pull_key(url: str) -> str {
+    let .Ok(path) = try std.text.strip_prefix(std.text.lower(url.trim()),"https://github.com/") else { return "" }
+    let parts = path.split("/")
+    if parts.len()<4 || parts[2]!="pull" || !github_name("${parts[0]}/${parts[1]}") || (std.num.parse_i64(parts[3]) ?? 0)<1 { return "" }
+    "github.com/${parts[0]}/${parts[1]}#${parts[3]}"
+}
+
+// Proof is only readable while a record names it.
+fn review_proof(host: Tx, tx: Tx, id: str) -> http.Response needs { SQLite, std.sys.Fs } fails { DbError } {
+    if first(host,"SELECT 1 WHERE length(?1) BETWEEN 67 AND 70 AND substr(?1,65,1)='.' AND substr(?1,1,64) NOT GLOB '*[^0-9a-f]*' AND substr(?1,66) NOT GLOB '*[^a-z0-9]*'",[id.clone()],"")?=="" {
+        return denied(404,"Unknown proof file.")
+    }
+    let file = first(host,r#"SELECT f.value FROM settings s,json_each(s.value,'$.files') f WHERE s.key GLOB 'proof-attachment:*' AND f.value->>'sha256'=? LIMIT 1"#,[id[0..64].clone()],"")?
+    if file=="" { return denied(404,"Unknown proof file.") }
+    let mime = scalar(host,"SELECT ?->>'mimeType'",file,"")?
+    let photo = scalar(host,"SELECT coalesce(?->>'photoId','')",file,"")?
+    let bytes: Vec<u8> = Vec.new()
+    if photo!="" { bytes = photo_data(tx,photo)? }
+    for folder in ["proof","tot-dev.execution/workspace/proof"] {
+        if bytes.len()>0 { break }
+        if (try std.sys.Fs.read_regular_bounded_nofollow("$folder/$id",52428800)) is .Ok(found) { bytes = std.bytes.Bytes.into_vec(move found) }
+    }
+    if bytes.len()==0 { return denied(404,"That proof file is no longer stored on this computer.") }
+    http.Response.bytes(200,move bytes).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+        .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+        .with_header("Content-Disposition","inline; filename*=UTF-8''${provider_component(scalar(host,"SELECT ?->>'name'",file,"")?)}")
+}

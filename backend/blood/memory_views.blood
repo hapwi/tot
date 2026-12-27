@@ -1,0 +1,153 @@
+namespace tot
+
+// The active inventory is the only source of additional addressable projects.
+const VISIBLE: str = r#"(SELECT '__workspace__' UNION SELECT json_extract(p.value,'$.id')
+    FROM settings s, json_each(s.value,'$.projects') p WHERE s.key='discovery')"#
+
+fn visible_projects(tx: Tx) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx, r#"SELECT json_group_array(json_object('id',id,'title',coalesce(nullif(title,''),id)))
+        FROM (SELECT '__workspace__' id,'You' title UNION ALL
+          SELECT json_extract(p.value,'$.id'),json_extract(p.value,'$.title')
+          FROM settings s, json_each(s.value,'$.projects') p WHERE s.key='discovery')"#, [], "[]")?
+    std.json.decode<std.json.Value>(raw)?
+}
+
+fn query_arg(req: http.Request, key: str, fallback: str) -> str {
+    let params = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    http.Form.get_cloned(params, key) ?? fallback.clone()
+}
+
+@derive(std.Json)
+struct MemoryList {
+    scopes: std.json.Value, facts: Vec<std.json.Value>, journal: Vec<std.json.Value>
+}
+
+fn visible_rows(tx: Tx, query: str, secrets: regex.Matcher) -> Vec<std.json.Value>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let stmt = prepare(tx, query)?
+    defer { let _ = SQLite.finish(stmt) }
+    let rows: Vec<std.json.Value> = Vec.new()
+    while next_row(stmt)? {
+        if !regex.is_match(secrets, column(stmt, 0)?) {
+            rows.push(std.json.decode<std.json.Value>(column(stmt, 1)?)?)
+        }
+    }
+    rows
+}
+
+fn list_memory(tx: Tx, secrets: regex.Matcher) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let prefix = r#"SELECT value, json_object('scope',scope,'key',key,'category',category,
+        'value',value,'status',status,'corrected',json(CASE corrected WHEN 0 THEN 'false' ELSE 'true' END),
+        'source',json(CASE WHEN json_valid(source) THEN json_object('kind',json_extract(source,'$.kind'),
+        'quote',json_extract(source,'$.quote'),'reference',json_extract(source,'$.reference')) END),
+        'updatedAt',updated_at) FROM memory_facts WHERE scope IN "#
+    let facts = visible_rows(tx, "$prefix$VISIBLE ORDER BY updated_at DESC LIMIT 500", secrets)?
+    let journal = visible_rows(tx, "SELECT text,json_object('id',id,'scope',scope,'kind',kind,'text',text,'createdAt',created_at) FROM memory_journal WHERE scope IN $VISIBLE ORDER BY created_at DESC LIMIT 300", secrets)?
+    http.Response.json(200, MemoryList { scopes: visible_projects(tx)?, facts, journal })
+}
+
+const FACT_FIELDS: str = "SELECT f.key id,f.scope,f.key,f.category,f.value,f.status,f.source,f.updated_at date,NULL currentValue,NULL currentSource FROM memory_facts f WHERE "
+const CURRENT: str = "f.status IN ('current','open')"
+const REVIEW: str = r#"SELECT p.id,p.scope,p.key,f.category,p.value,'proposal' status,p.source,p.created_at date,
+    f.value currentValue,f.source currentSource FROM memory_proposals p JOIN memory_facts f USING(scope,key)
+    WHERE p.dismissed=0 AND p.previous_value=f.value AND f.status IN ('current','open') UNION ALL "#
+const HISTORY: str = r#"f.status NOT IN ('current','open')
+    UNION ALL SELECT CAST(r.id AS TEXT),r.scope,r.key,r.category,r.value,'previous',r.source,r.recorded_at,NULL,NULL
+      FROM memory_revisions r JOIN memory_facts f USING(scope,key) WHERE r.recorded_at >= f.created_at
+    UNION ALL SELECT j.id,j.scope,'',j.kind,j.text,'note',j.source,j.created_at,NULL,NULL FROM memory_journal j
+      WHERE j.kind NOT IN ('profile','preference','decision','commitment','project')"#
+
+@derive(std.Json)
+struct Evidence {
+    kind: str, reference: str, quote: Option<str>,
+    @std.Json(rename: "recordedAt") recorded: Option<str>,
+    @std.Json(rename: "confirmedAt") confirmed: Option<str>
+}
+@derive(std.Json)
+struct MemoryEntry {
+    id: str, scope: str, key: str, category: str, value: str, status: str, date: str,
+    source: Option<Evidence>,
+    @std.Json(rename: "currentValue") current: Option<str>,
+    @std.Json(rename: "currentSource") previous: Option<Evidence>
+}
+@derive(std.Json)
+struct MemoryPage {
+    scopes: std.json.Value, page: u64,
+    @std.Json(rename: "pageSize") size: u64,
+    total: u64, more: bool, entries: Vec<MemoryEntry>
+}
+
+fn evidence(s: str, secrets: regex.Matcher) -> Option<Evidence> {
+    if s == "" || regex.is_match(secrets, s) { return .None }
+    (try std.json.decode<Evidence>(s)).ok()
+}
+
+fn memory_page(tx: Tx, req: http.Request, secrets: regex.Matcher) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let view_name = query_arg(req, "view", "all")
+    if view_name == "all" { return list_memory(tx, secrets)? }
+    let source = match view_name {
+        "current" => "$FACT_FIELDS$CURRENT",
+        "history" => "$FACT_FIELDS$HISTORY",
+        "review" => "$REVIEW$FACT_FIELDS$CURRENT AND f.category IN ('project','decision','commitment') AND f.updated_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days')",
+        _ => return denied(400, "Unknown memory view.")
+    }
+    let scope = query_arg(req, "scope", "")
+    if scope != "" && !authorized(tx, scope)? { return denied(400, NOT_ALLOWED) }
+    let q = std.text.lower(std.text.trim(query_arg(req, "q", "")))
+    let requested = std.text.parse_u64(query_arg(req, "page", "0")) ?? 0u64
+    let query = "SELECT id,scope,key,category,value,status,date,source,coalesce(currentValue,''),coalesce(currentSource,'') FROM ($source) WHERE scope IN $VISIBLE AND (?1='' OR scope=?1) AND (?2='' OR instr(lower(value),substr(?2,1,200)) OR instr(lower(key),substr(?2,1,200)) OR instr(lower(currentValue),substr(?2,1,200))) ORDER BY date DESC,scope,status,id"
+    let stmt = statement(tx, query, [scope,q])?
+    defer { let _ = SQLite.finish(stmt) }
+    // Keep only the selected page or the last page when the request is out of range.
+    let rows: Vec<MemoryEntry> = Vec.new()
+    let total = 0u64
+    let page = 0u64
+    while next_row(stmt)? {
+        let value = column(stmt, 4)?
+        let previous = column(stmt, 8)?
+        if regex.is_match(secrets, value) || regex.is_match(secrets, previous) { continue }
+        let index = total / 24
+        total += 1
+        if index > requested { continue }
+        if index != page { rows.truncate(0); page = index }
+        let status = column(stmt, 5)?
+        let current: Option<str> = if status == "proposal" { Option.Some(previous) } else { Option.None }
+        rows.push(MemoryEntry {
+            id: column(stmt, 0)?, scope: column(stmt, 1)?, key: column(stmt, 2)?, category: column(stmt, 3)?,
+            value, status, date: column(stmt, 6)?, source: evidence(column(stmt, 7)?, secrets),
+            current, previous: evidence(column(stmt, 9)?, secrets)
+        })
+    }
+    http.Response.json(200, MemoryPage { scopes: visible_projects(tx)?, page, size: 24,
+        total, more: total > (page + 1) * 24, entries: rows })
+}
+
+fn export_section(tx: Tx, secrets: regex.Matcher, scope: str, title: str, query: str) -> str
+    needs { SQLite } fails { DbError } {
+    let stmt = statement(tx, query, [scope.clone()])?
+    defer { let _ = SQLite.finish(stmt) }
+    let lines: Vec<str> = Vec.new()
+    while next_row(stmt)? {
+        let row = column(stmt, 0)?
+        if !regex.is_match(secrets, row) { lines.push(move row) }
+    }
+    "# $title\n${std.text.join(lines, "\n")}"
+}
+
+fn memory_export(tx: Tx, req: http.Request, secrets: regex.Matcher) -> http.Response
+    needs { SQLite } fails { DbError } {
+    let scope = query_arg(req, "projectId", WORKSPACE)
+    if !authorized(tx, scope)? { return denied(400, NOT_ALLOWED) }
+    let filter = " WHERE scope IN $VISIBLE AND (?1='__workspace__' OR scope=?1)"
+    let sections: Vec<str> = Vec.new()
+    sections.push("Secret-bearing records are omitted from this export; original legacy snapshots remain in the private database.")
+    sections.push(export_section(tx, secrets, scope, "Facts", "SELECT json_object('scope',scope,'key',key,'category',category,'value',value,'status',status,'source',source,'corrected',corrected,'created_at',created_at,'updated_at',updated_at) FROM memory_facts$filter")?)
+    sections.push(export_section(tx, secrets, scope, "Suggested changes", "SELECT json_object('id',id,'scope',scope,'key',key,'previous_value',previous_value,'value',value,'source',source,'created_at',created_at,'dismissed',dismissed) FROM memory_proposals$filter")?)
+    sections.push(export_section(tx, secrets, scope, "Prior fact values", "SELECT json_object('id',id,'scope',scope,'key',key,'category',category,'value',value,'status',status,'source',source,'corrected',corrected,'recorded_at',recorded_at) FROM memory_revisions$filter")?)
+    sections.push(export_section(tx, secrets, scope, "Journal", "SELECT json_object('id',id,'scope',scope,'kind',kind,'text',text,'source',source,'created_at',created_at) FROM memory_journal$filter")?)
+    sections.push(export_section(tx, secrets, scope, "Legacy knowledge snapshots", "SELECT json_object('id',id,'scope',scope,'text',text,'details',details,'recorded_at',recorded_at) FROM knowledge_history$filter ORDER BY recorded_at DESC,rowid DESC LIMIT 50")?)
+    http.Response.text(200, std.text.join(sections, "\n\n"))
+        .with_header("Content-Disposition", "attachment; filename=\"tot-memory.txt\"")
+        .with_header("Content-Security-Policy", "default-src 'none'; sandbox")
+}

@@ -1,0 +1,102 @@
+namespace tot
+
+test "pairing origin, remote endpoint, t3 endpoint and error redaction rules" {
+    assert pairing_origin("https://tot-a.fixture.ts.net") == "https://tot-a.fixture.ts.net"
+    assert pairing_origin("https://tot-a.fixture.ts.net:443") == "https://tot-a.fixture.ts.net"
+    assert pairing_origin("https://tot-a.fixture.ts.net:8443/") == "https://tot-a.fixture.ts.net:8443"
+    assert pairing_origin("http://127.0.0.1:4317") == "http://127.0.0.1:4317"
+    assert pairing_origin("http://localhost:80") == "http://localhost"
+    assert pairing_origin("http://[::1]:4317") == "http://[::1]:4317"
+    for bad in ["", "http://tot-a.fixture.ts.net", "https://tot-a.fixture.ts.net/path",
+                "https://tot-a.fixture.ts.net?a=1", "https://tot-a.fixture.ts.net#x",
+                "https://user@tot-a.fixture.ts.net", "https://tot-a.fixture.ts.net:0"] {
+        assert pairing_origin(bad) == ""
+    }
+
+    assert validate_remote_endpoint("https://mac.tailnet.ts.net") == "https://mac.tailnet.ts.net"
+    assert validate_remote_endpoint("https://mac.tailnet.ts.net:8443/mcp") == "https://mac.tailnet.ts.net:8443"
+    for bad_rem in ["http://mac.tailnet.ts.net", "https://127.0.0.1:8443", "https://localhost:8443",
+                    "https://0.0.0.0:8443", "https://169.254.169.254", "https://printer.local",
+                    "https://singlelabel", "https://mac.tailnet.ts.net/other"] {
+        assert validate_remote_endpoint(bad_rem) == ""
+    }
+
+    assert validate_t3_endpoint("http://127.0.0.1:3773/mcp", true, "") == "http://127.0.0.1:3773"
+    assert validate_t3_endpoint("https://mac.tailnet.ts.net:8443", true, "") == "https://mac.tailnet.ts.net:8443"
+    assert validate_t3_endpoint("https://custom.example.com", false, "https://custom.example.com") == "https://custom.example.com"
+    assert validate_t3_endpoint("https://custom.example.com", true, "") == ""
+    assert validate_t3_endpoint("http://example.com:3773", true, "") == ""
+
+    let redacted = redact_remote_error("Failed Bearer secretTokenValue123 sk-1234567890abcdef aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsecond line")
+    assert !redacted.contains("secretTokenValue123")
+    assert !redacted.contains("sk-1234567890abcdef")
+    assert !redacted.contains("aaaaaaaaaaaaaaa")
+    assert !redacted.contains("second line")
+}
+
+test "parse_pairing_link validates tot-pairing-v1 fragment links" {
+    let now = 1700000000000i64
+    let code = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+    let raw_json = "{\"protocol\":\"tot-pairing-v1\",\"invitationId\":\"inv-1\",\"instanceId\":\"inst-b\",\"endpoint\":\"https://tot-b.fixture.ts.net:8443\",\"origin\":\"https://tot-a.fixture.ts.net:8443\",\"label\":\"Host B\",\"code\":\"$code\",\"expiresAt\":${now + 60000}}"
+    let link = "https://tot-a.fixture.ts.net:8443/#tot-pair=${percent_encode(raw_json)}"
+    let .Ok(parsed) = parse_pairing_link(link, now) else { assert false; return }
+    assert parsed.instance_id == "inst-b"
+    assert parsed.endpoint == "https://tot-b.fixture.ts.net:8443"
+    assert parsed.origin == "https://tot-a.fixture.ts.net:8443"
+    assert parsed.label == "Host B"
+    assert parsed.code == code
+
+    // Expired link is rejected.
+    assert parse_pairing_link(link, now + 120000) is .Err
+    // Mismatched link base origin is rejected.
+    let bad_base = "https://evil.example/#tot-pair=${percent_encode(raw_json)}"
+    assert parse_pairing_link(bad_base, now) is .Err
+}
+
+test "host-addressed invitations approve cross-origin exchange and bearer without setting browser cookies" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        let host_b = "https://tot-b.fixture.ts.net:8443"
+        let host_a = "https://tot-a.fixture.ts.net:8443"
+        let inst_b = "instance-beta"
+        let now = 1700000000000i64
+
+        let inv_doc = std.json.Doc.parse("{\"origin\":\"$host_a\",\"label\":\"Host A\",\"access\":\"control\"}")?
+        let inv_res = invite(tx, inv_doc.root(), host_b, inst_b, now)?
+        assert inv_res.status == 200
+        let .Text(inv_raw) = inv_res.body else { assert false; return }
+        let inv_val = std.json.decode<std.json.Value>(inv_raw)?
+        assert attr(inv_val, "origin") == host_a
+        assert attr(inv_val, "endpoint") == host_b
+        let code = attr(inv_val, "code")
+        assert approved_origin(tx, host_a, host_b, now)?
+        assert !approved_origin(tx, "https://other.invalid", host_b, now)?
+
+        // Cross-origin exchange with wrong Origin fails.
+        let ex_doc = std.json.Doc.parse("{\"code\":\"$code\",\"deviceLabel\":\"Tot host A\"}")?
+        let wrong_ex = exchange(tx, host_b, ex_doc.root(), host_b, inst_b, now)?
+        assert wrong_ex.status == 401
+
+        // Cross-origin exchange with exact host_a Origin succeeds without Set-Cookie.
+        let ok_ex = exchange(tx, host_a, ex_doc.root(), host_b, inst_b, now)?
+        assert ok_ex.status == 201
+        assert ok_ex.header("Set-Cookie").is_none()
+        let .Text(ex_raw) = ok_ex.body else { assert false; return }
+        let ex_val = std.json.decode<std.json.Value>(ex_raw)?
+        let token = attr(ex_val, "accessToken")
+        assert valid_token(token)
+
+        // Authenticated Bearer POST to /api/fleet without X-Tot-Request succeeds for approved host_a.
+        let raw_fleet = "POST /api/fleet HTTP/1.1\r\nHost: tot-b.fixture.ts.net:8443\r\nX-Forwarded-Host: tot-b.fixture.ts.net:8443\r\nX-Forwarded-Proto: https\r\nX-Forwarded-For: 100.64.0.10\r\nOrigin: $host_a\r\nAuthorization: Bearer $token\r\nX-Tot-Instance: $inst_b\r\nContent-Type: application/json\r\n\r\n"
+        let rx = std.bytes.Bytes.new()
+        rx.push_str(raw_fleet)
+        let head = http.parse_head(rx.view_of(), rx.len())?
+        let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+        let req = http.Request { head, route_id: 167u32, body_span: span, rx: move rx }
+        assert guard(tx, req, host_b, inst_b, now)?.is_none()
+    }
+}

@@ -1,0 +1,64 @@
+namespace tot
+
+// Keep all grant operations on one dedicated slow lane. TEMP grants are
+// connection-local, so dispatching them across the general pool loses tickets.
+fn viewer_worker_request(req: http.Request) -> bool {
+    req.route_id()<347 && workbench_assets_request(req)
+}
+
+fn init_viewer_worker(db: u64) needs { SQLite } fails { DbError } {
+    init_workbench_assets(db,"")?
+    check_db(SQLite.exec(db,c"CREATE TEMP TABLE viewer_worker(ready INTEGER)"))?
+}
+
+priv fn office_suffix(name: str) -> str {
+    let .Ok(parts) = try std.text.rsplit_once(name,".") else { return "" }
+    let ext = std.text.lower(parts.after)
+    let allowed: Vec<str> = ["doc","docx","xls","xlsx","ppt","pptx","odt","ods","odp","rtf"]
+    if allowed.contains(ext) { ext } else { "" }
+}
+
+priv fn office_document(name: str, mime: str) -> bool {
+    if mime=="" || mime=="application/octet-stream" { return office_suffix(name)!="" }
+    let types: Vec<str> = ["application/msword","application/vnd.ms-excel","application/vnd.ms-powerpoint",
+        "application/rtf","application/vnd.oasis.opendocument.text","application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.presentation"]
+    mime.starts_with("application/vnd.openxmlformats-officedocument.") || types.contains(mime)
+}
+
+priv const OFFICE_FAILED: str = "Tot couldn’t prepare a preview of this document. Save it to open it."
+priv const OFFICE_MISSING: str = "Install LibreOffice on the Tot host to preview this document, or save it to open it."
+
+priv fn convert_office(file: PreviewFile, command: str, dir: str, timeout: u64) -> Result<PreviewFile,str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if file.bytes.len()==0 || file.bytes.len()>52428800 { return .Err(OFFICE_FAILED) }
+    if (try std.sys.Fs.create_dir_mode(dir,448u32)) is .Err { return .Err(OFFICE_FAILED) }
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let ext = office_suffix(file.name)
+    if ext=="" { ext="docx" }
+    let input = "$dir/document.$ext"
+    if (try provider_file(input,file.bytes.view_of())) is .Err { return .Err(OFFICE_FAILED) }
+    let cmd = std.sys.command(command)
+    cmd.cwd=dir.clone()
+    let args: Vec<str> = ["-env:UserInstallation=file://$dir/profile","--headless","--norestore","--nologo",
+        "--convert-to","pdf","--outdir",dir.clone(),input]
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    let path = std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"
+    cmd.env=.Some(["PATH=$path","HOME=$dir","TMPDIR=$dir","LANG=en_US.UTF-8"])
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group=true
+    options.stdin=.Null
+    options.stdout=.Null
+    options.stderr=.Null
+    let child = match (try std.sys.spawn_io(cmd,options)) {
+        .Ok(child) => move child,
+        .Err(error) => { return .Err(if error.kind==.NotFound { OFFICE_MISSING } else { OFFICE_FAILED }) }
+    }
+    let success = (try child.wait_within(timeout)) is .Ok(.Some(.Code { code: 0 }))
+    std.sys.IoChild.abort(move child)
+    if !success { return .Err(OFFICE_FAILED) }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("$dir/document.pdf",52428800) else { return .Err(OFFICE_FAILED) }
+    let name = file.name.clone()
+    if (try std.text.rsplit_once(name,".")) is .Ok(parts) && parts.after!="" { name=parts.before.clone() }
+    .Ok(PreviewFile { name: "$name.pdf", mime: "application/pdf", bytes: std.bytes.Bytes.into_vec(move bytes) })
+}

@@ -1,0 +1,206 @@
+namespace tot
+
+// Review and remove the checkouts Tot made for a project's workers.
+//
+// One rule decides whether a checkout can go: nothing in it may be lost. It
+// has to be idle, hold no uncommitted or unexplained local files, and every
+// commit on it must already be in the project. Paths come from Tot's own
+// records and never from the request, which can only narrow that list.
+const REGENERABLE: [str; 15] = ["node_modules",".vite-hooks",".vite",".turbo",".next",".nuxt",".svelte-kit",
+    ".parcel-cache",".cache","dist","out","build","coverage","__pycache__",".pytest_cache"]
+
+priv struct StorageRow { thread: str, title: str, path: str, branch: str, root: str, pinned: bool }
+
+priv fn storage_rows(tx: Tx, project: str) -> Vec<StorageRow> needs { SQLite } fails { DbError } {
+    let out: Vec<StorageRow> = Vec.new()
+    let rows = statement(tx,r#"SELECT t.thread_id,coalesce(t.title,''),t.payload_json->>'worktreePath',
+          coalesce(t.payload_json->>'branch',''),k.workspace_root,t.payload_json->>'pinnedAt' IS NOT NULL
+        FROM tot_worker_checkouts k JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN projection_projects p USING(project_id)
+        WHERE t.project_id=? AND p.workspace_root=k.workspace_root AND t.payload_json->>'worktreePath' IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM tot_worktree_bases b WHERE b.thread_id=k.thread_id AND b.retired_at IS NOT NULL)
+        ORDER BY t.rowid DESC LIMIT 200"#,[project.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        out.push(StorageRow { thread: column(rows,0)?, title: column(rows,1)?, path: column(rows,2)?,
+            branch: column(rows,3)?, root: column(rows,4)?, pinned: column(rows,5)?=="1" })
+    }
+    out
+}
+
+priv fn regenerable(path: str) -> bool {
+    if path.ends_with(".tsbuildinfo") { return true }
+    for part in path.split("/") {
+        for name in REGENERABLE { if part==name { return true } }
+    }
+    false
+}
+
+// Ignored files disappear with the checkout too, so only installed
+// dependencies and build output may be left in it.
+priv fn checkout_index(path: str, admin: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    for name in ["MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD","rebase-apply","rebase-merge","sequencer","BISECT_START","index.lock"] {
+        if std.sys.Fs.exists("$admin/$name") ?? true { return "A Git operation is still in progress" }
+    }
+    let .Some(keys) = checkout_git(path,["config","--name-only","--null","--list"]) else { return "Its local files could not be checked" }
+    for key in keys.split("\0") {
+        if key.starts_with("filter.") { return "It uses a Git filter Tot does not run" }
+    }
+    // `S` and lower-case index flags hide edits from the status below.
+    let .Some(flags) = checkout_read(path,["ls-files","-v","-z"],8388608) else { return "Its local files could not be checked" }
+    for line in flags.split("\0") {
+        if line!="" && (line.byte(0)==83 || (line.byte(0)>=97 && line.byte(0)<=122)) {
+            return "Git is set to hide changes in it"
+        }
+    }
+    return ""
+}
+
+priv fn storage_files(path: str, admin: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    checkout_files(path,admin,"")
+}
+
+priv fn checkout_files(path: str, admin: str, generated: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let state = checkout_index(path,admin)
+    if state!="" { return state }
+    let .Some(status) = checkout_git(path,["status","--porcelain=v1","-z","--ignore-submodules=none",
+        "--untracked-files=all","--ignored=matching"]) else { return "Its local files could not be checked" }
+    for line in status.split("\0") {
+        if line=="" { continue }
+        if !line.starts_with("!! ") { return "It has uncommitted changes" }
+        let name = line[3..line.len()]
+        if generated!="" && (name==".env" || name==".env.local") && generated.starts_with("$name:") {
+            let .Ok(file) = try std.sys.Fs.lstat("$path/$name") else { return "Local settings changed" }
+            if file.kind!=.File || file.len>65536 { return "Local settings changed" }
+            let content = std.sys.Fs.read_text("$path/$name") ?? return "Local settings changed"
+            if generated=="$name:${digest(content)}" { continue }
+        }
+        if !regenerable(name) { return "It has ignored local files, such as settings or notes" }
+    }
+    ""
+}
+
+// The commits must be on the project's own checkout or on its remote's
+// default branch as last fetched. Nothing here contacts the remote.
+priv fn storage_delivered(root: str, head: str) -> bool needs { std.sys.Process } {
+    for ref in ["HEAD","refs/remotes/origin/HEAD"] {
+        if checkout_git(root,["rev-parse","--verify","--quiet","$ref^{commit}"]).is_some() &&
+           checkout_git(root,["merge-base","--is-ancestor",head.clone(),ref.clone()]).is_some() { return true }
+    }
+    false
+}
+
+priv fn storage_head(path: str) -> str needs { std.sys.Process } {
+    (checkout_git(path,["rev-parse","--verify","HEAD^{commit}"]) ?? "").trim()
+}
+
+priv fn storage_block(tx: Tx, row: StorageRow) -> str needs { SQLite } fails { DbError } {
+    if row.pinned { return "The worker is pinned" }
+    if worker_delete_block(tx,row.thread)?!="" { return "The worker still has unfinished work" }
+    if first(tx,"SELECT 1 FROM tot_terminals WHERE status IN ('starting','running') AND (thread=?1 OR cwd=?2 OR substr(cwd,1,length(?2)+1)=?2||'/') LIMIT 1",
+        [row.thread.clone(),row.path.clone()],"")?=="1" { return "A terminal is open in it" }
+    // Another registration or worker may live inside this folder.
+    if first(tx,r#"SELECT 1 FROM projection_projects WHERE deleted_at IS NULL
+          AND (workspace_root=?1 OR substr(workspace_root,1,length(?1)+1)=?1||'/')
+        UNION ALL SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id!=?2 AND deleted_at IS NULL
+          AND (payload_json->>'worktreePath'=?1 OR substr(payload_json->>'worktreePath',1,length(?1)+1)=?1||'/') LIMIT 1"#,
+        [row.path.clone(),row.thread.clone()],"")?=="1" { return "Other work uses this folder" }
+    ""
+}
+
+// Returns the reason to keep the checkout, or empty when it is safe to remove.
+priv fn storage_keep(row: StorageRow) -> str needs { std.sys.Process, std.sys.Fs } {
+    let .Some(link) = linked_checkout(row.root,row.thread,row.path,row.branch) else {
+        return "It no longer matches the checkout Tot created"
+    }
+    let files = storage_files(row.path,link.admin)
+    if files!="" { return files }
+    let head = storage_head(row.path)
+    if head=="" || !storage_delivered(row.root,head) { return "It has commits that are not in the project yet" }
+    ""
+}
+
+priv fn storage_remove(row: StorageRow) -> str needs { std.sys.Process, std.sys.Fs } {
+    storage_remove_at(row,"")
+}
+
+priv fn storage_remove_at(row: StorageRow, expected: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let reason = storage_keep(row)
+    if reason!="" { return reason }
+    drop_verified_checkout(row,expected)
+}
+
+priv fn drop_verified_checkout(row: StorageRow, expected: str) -> str needs { std.sys.Process } {
+    let head = storage_head(row.path)
+    if head=="" || (expected!="" && head!=expected) { return "The worker checkout changed." }
+    // Without --force Git refuses if tracked or untracked files appeared since.
+    if checkout_git(row.root,["worktree","remove","--",row.path.clone()]).is_none() { return "Git could not remove it" }
+    // The old value makes this a no-op if anything moved the branch meanwhile.
+    let _ = checkout_git(row.root,["update-ref","-d","refs/heads/${row.branch}",head])
+    ""
+}
+
+priv fn storage_claim(tx: Tx, row: StorageRow) -> str needs { SQLite } fails { DbError } {
+    let block = storage_block(tx,row)?
+    if block!="" { return block }
+    // An unverified checkout cannot start another turn.
+    run_sql(tx,"UPDATE tot_worker_checkouts SET verified=0 WHERE thread_id=?",[row.thread.clone()])?
+    ""
+}
+
+fn project_storage(host: Tx, execution: u64, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = doc.root().to_value()
+    let raw = std.json.encode(input)
+    let cleanup = req.route_id()==239
+    let preview = if cleanup { "cleanup" } else { scalar(host,"SELECT coalesce(json_type(?,'$.preview'),'')",raw,"")? }
+    let valid = first(host,r#"SELECT 1 WHERE json_type(?1,'$.projectId')='text' AND (?2 IN ('true','cleanup') OR (?2='false'
+        AND json_type(?1,'$.paths')='array' AND json_array_length(?1,'$.paths') BETWEEN 1 AND 1000
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.paths') WHERE type!='text' OR length(value)>4096)))"#,
+        [raw.clone(),preview.clone()],"")?
+    if valid=="" { return denied(400,"Select the worktrees to remove.") }
+    let project = attr(input,"projectId")
+    let tx = Tx { db: execution }
+    if owned_project_row(host,tx,project)? is .Err(rejected) { return rejected }
+    let entries = "[]"
+    let removed: u64 = 0
+    let kept: u64 = 0
+    let failed: u64 = 0
+    for row in storage_rows(tx,project)? {
+        if preview=="false" && first(host,"SELECT 1 FROM json_each(?,'$.paths') WHERE value=?",[raw.clone(),row.path.clone()],"")?=="" { continue }
+        if !(std.sys.Fs.exists(row.path) ?? true) { continue }
+        let outcome = "kept"
+        let reason = ""
+        if preview=="true" {
+            reason = storage_block(tx,row)?
+            if reason=="" { reason = storage_keep(row) }
+        } else {
+            reason = transaction(execution,true,|mut work: Tx| -> str { storage_claim(work,row)? })?
+            if reason=="" {
+                reason = storage_remove(row)
+                if reason=="" { outcome = "removed" }
+                else {
+                    if reason=="Git could not remove it" { outcome = "failed" }
+                    if verify_worker_checkout(row.root,row.thread,row.path,row.branch) {
+                        run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1 WHERE thread_id=?",[row.thread.clone()])?
+                    }
+                }
+            }
+        }
+        let eligible = preview=="true" && reason==""
+        if eligible { reason = "Finished, and its work is already in the project" }
+        if outcome=="removed" { reason = "Removed. Its work stays in the project."; removed += 1 }
+        else if outcome=="failed" { failed += 1 } else { kept += 1 }
+        entries = first(host,r#"SELECT json_insert(?1,'$[#]',json_object('kind','worktree','outcome',?2,'reason',?3,
+            'path',?4,'threadId',?5,'threadTitle',nullif(?6,''),'bytes',NULL,'files',NULL,'eligible',json(?7)))"#,
+            [entries,outcome,reason,row.path.clone(),row.thread.clone(),row.title.clone(),"$eligible"],"[]")?
+    }
+    if cleanup {
+        entries = scalar(host,r#"SELECT json_group_array(json_object('path',value->>'path','outcome',value->>'outcome',
+            'reason',value->>'reason')) FROM json_each(?)"#,entries,"[]")?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(first(host,r#"SELECT json_object('projectId',?1,'removed',CAST(?2 AS INTEGER),
+        'kept',CAST(?3 AS INTEGER),'failed',CAST(?4 AS INTEGER),'bytesFreed',0,'entries',json(?5))"#,
+        [project,"$removed","$kept","$failed",entries],"{}")?)?)
+}

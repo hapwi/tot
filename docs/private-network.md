@@ -26,11 +26,13 @@ Once **Test & connect** succeeds, the simulator host is saved in Tot and is reus
 
 `network/tailnet` is a small Go helper using pinned Tailscale `tsnet`. The host starts it only after explicit enablement, or restores a previously enabled configuration. Its stdin lifetime is bound to Tot. It serves HTTPS only inside the tailnet and forwards HTTP, streaming responses and duplex upgrades to Tot's loopback listener. The proxy discards spoofed forwarding/identity headers and records the real incoming address so remote requests cannot become local host-management requests.
 
-Packaged hosts compile and include `bin/tot-tailnet` and third-party notices. Packaging requires Go 1.27.3; modules and checksums are locked. Development can build without starting a node:
+Development builds use the computer’s Tailscale by default and skip Go. To keep using a separate Tot identity in development, run `TOT_BUILD_TAILNET=1 vp run start` or `TOT_BUILD_TAILNET=1 vp run desktop:dev`. If the helper is absent, an existing built-in connection stays unavailable until you supply it again. Tot does not transfer that identity to the computer’s Tailscale.
+
+Packaged hosts include `resources/bin/tot-tailnet` and third-party notices when Go is available. Distribution workflows install Go 1.27.3. Modules and checksums are locked. To build the helper once and reuse it in development, run
 
 ```
-node scripts/tailnet-build.ts
-TOT_TAILNET_BINARY=/absolute/path/to/out/tot-tailnet npm start
+scripts/tot tailnet "$PWD/out/tot-tailnet"
+TOT_TAILNET_BINARY="$PWD/out/tot-tailnet" vp run start
 ```
 
 Focused checks: Go proxy forwarding/stream/upgrade tests, Node helper lifecycle/status tests, the isolated real-host HTTP setup test, and paired-device authorization/revocation tests. These use loopback fixtures and do not join a tailnet. Real Tailscale sign-in, two-device access and physical Mac acceptance still require an explicitly enabled installed host. No live network configuration or installed artifact is changed by source development.

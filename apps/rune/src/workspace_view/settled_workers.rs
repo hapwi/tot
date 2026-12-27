@@ -5,14 +5,26 @@ pub(super) fn section(s: &State, project: &Channel, c: &Colors) -> Option<El> {
     if workers.is_empty() {
         return None;
     }
+    // Completion and manual settlement are separate. Keep recent outcomes
+    // visible when the last running thread leaves the active list.
+    let count = workers.iter().take(3).take_while(|w| w.settled == Some(false)).count();
+    let (recent, history) = workers.split_at(count);
+    let mut section = col().key("team-settled").gap(5.).w_full().pt(15.);
+    if !recent.is_empty() {
+        section = section.child(row().px(8.).child(label("Recent threads", SECTION, c.secondary)))
+            .child(thread_rows(s, project, recent, c));
+    }
+    if history.is_empty() { return Some(section); }
     let expanded = s.expanded_settled.contains(&project.id);
     let id = project.id.clone();
-    let header = team_disclosure(s, c, "Settled", workers.len(), expanded).key("team-settled-toggle")
+    let header = team_disclosure(s, c, "Thread history", history.len(), expanded).key("team-settled-toggle")
         .on_press(move |s: &mut State| {
             if !s.expanded_settled.remove(&id) { s.expanded_settled.insert(id.clone()); }
         });
-    let section = col().key("team-settled").gap(5.).w_full().pt(15.).child(header);
-    if !expanded { return Some(section); }
+    Some(section.child(header).children(expanded.then(|| thread_rows(s, project, history, c))))
+}
+
+fn thread_rows(s: &State, project: &Channel, workers: &[crate::host::SettledWorker], c: &Colors) -> El {
     let mut group = well(col(), c, 11.).w_full().gap(2.).padding(3.);
     for worker in workers {
         let page = Page::Worker { project: project.id.clone(), thread: worker.thread_id.clone() };
@@ -43,5 +55,5 @@ pub(super) fn section(s: &State, project: &Channel, c: &Colors) -> Option<El> {
             });
         group = group.child(if selected { selected_fill(item, c) } else { item });
     }
-    Some(section.child(group))
+    group
 }

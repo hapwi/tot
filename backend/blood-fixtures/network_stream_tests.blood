@@ -1,0 +1,95 @@
+namespace private_test
+
+fn stream(s: Site, path: str, auth: str) -> std.sys.Command {
+    curl(s,true,"GET",path,"$auth\nAccept: text/event-stream","")
+}
+
+// Keep unread frames when several events arrive in a single TLS record.
+fn part(mut child: std.sys.IoChild, mut pending: str, delimiter: str) -> str fails { std.sys.IoError, std.Malformed } {
+    loop {
+        if (try pending.find(delimiter)) is .Ok(pos) {
+            let line = pending[0..pos].clone()
+            pending = pending[pos+delimiter.len()..pending.len()].clone()
+            return line
+        }
+        let buf = std.bytes.Bytes.new()
+        if child.read_stdout_within(mut buf,6000000000)?==0 {
+            assert pending==""
+            return ""
+        }
+        pending.push(buf.to_str()?)
+    }
+}
+
+fn opened(s: Site, mut child: std.sys.IoChild, mut pending: str, cookie: bool) fails { std.sys.IoError, std.Malformed } {
+    let r = Response { head: part(mut child,mut pending,"\r\n\r\n")?, body: "" }
+    assert r.head.starts_with("HTTP/1.1 200") && header(r,"Content-Type")=="text/event-stream"
+    assert header(r,"X-Tot-Instance")==s.id && (header(r,"Set-Cookie")!="")==cookie
+    if cookie { assert header(r,"Vary")=="Origin, Authorization, Cookie" }
+}
+
+fn closed(mut child: std.sys.IoChild, mut pending: str) fails { std.sys.IoError, std.Malformed } {
+    for _ in 0..5 {
+        if part(mut child,mut pending,"\n\n")?=="" {
+            assert child.wait_within(1000000000)? is .Some(.Code { code: 0 })
+            return
+        }
+    }
+    assert false
+}
+
+fn event(mut child: std.sys.IoChild, mut pending: str, name: str) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let prefix = if name=="" { "data: " } else { "event: $name\ndata: " }
+    for _ in 0..12 {
+        let frame = part(mut child,mut pending,"\n\n")?
+        assert frame!=""
+        let clean = ""
+        for line in frame.lines() { if !line.starts_with("id: ") { clean.push("$line\n") } }
+        if clean.starts_with(prefix) { return read_json(clean[prefix.len()..clean.len()].trim())? }
+    }
+    fail NotFound {}
+}
+
+fn live(a: Site, b: Site, browser: std.json.Value, cookie: str, auth: str, second: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let updates = "/api/events?chatUpdates=1&live=1"
+    let scoped = "/api/agent?threadId=worker-a&updates=1&content=recent&delta=1&view=worker-progress"
+    let first = std.sys.spawn_io(stream(a,updates,cookie),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move first)
+    let general = std.sys.spawn_io(stream(a,"/api/events",auth),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move general)
+    let worker = std.sys.spawn_io(stream(a,scoped,auth),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move worker)
+    let other = std.sys.spawn_io(stream(b,updates,bearer(b,second)),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move other)
+    let x = ""
+    let y = ""
+    let z = ""
+    let w = ""
+    opened(a,mut first,mut x,true)?
+    assert part(mut first,mut x,"\n\n")?=="data: ready"
+    let r = Response { head: part(mut general,mut y,"\r\n\r\n")?, body: "" }
+    assert r.head.starts_with("HTTP/1.1 200") && header(r,"X-Tot-Instance")==a.id
+    assert header(r,"Access-Control-Allow-Origin")==a.public && header(r,"Set-Cookie")==""
+    let revision = event(mut general,mut y,"")?.get("revision")?.as_i64() ?? -1
+    assert revision>=0
+    let terms = event(mut general,mut y,"agent-terminals")?
+    assert terms==read_json(r#"{"terminals":[],"canStop":true}"#)?
+    opened(a,mut worker,mut z,false)?
+    let page = event(mut worker,mut z,"thread-history-v1")?
+    assert page.get("v")?.as_i64()==.Some(1) && std.json.encode(page.get("page")?).contains("initial worker reply")
+    opened(b,mut other,mut w,false)?
+    assert part(mut other,mut w,"\n\n")?=="data: ready"
+    insert_item(a,2,"streamed over tls")?
+    let patch = event(mut worker,mut z,"thread-history-v1")?
+    assert patch.get("base")?==page.get("sequence")? && std.json.encode(patch.get("items")?).contains("streamed over tls")
+    assert (event(mut general,mut y,"change")?.get("revision")?.as_i64() ?? -1)>revision
+    revoke(a,browser)?
+    closed(mut first,mut x)?
+    let _ = remote(a,"/pairing/revoke",auth,"{}",200)?
+    closed(mut general,mut y)?
+    closed(mut worker,mut z)?
+    let _ = remote(b,"/api/profile/name",bearer(b,second),"",200)?
+    assert other.wait_within(10000000)?.is_none()
+    revoke(b,second)?
+    closed(mut other,mut w)?
+}

@@ -1,0 +1,104 @@
+namespace tools
+
+fn sha(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
+
+fn regular(path: str) needs { std.sys.Host } fails { std.sys.IoError, Failure } {
+    require(std.sys.Fs.lstat(path)?.kind==.File,"Expected a regular file: $path")?
+}
+
+fn asset(name: str) -> bool {
+    if name=="" || name.contains("\\") || name.contains("\0") || name.starts_with("assets/pwa/") || name.lower().ends_with(".webmanifest") { return false }
+    for part in name.split("/") {
+        if part=="" || part=="." || part==".." || part=="node_modules" { return false }
+    }
+    name=="office.html" || name=="pdf-preview.html" || name=="LICENSE" || name=="LICENSE.t3" ||
+        name.starts_with("assets/") || name.starts_with("static/") || name.starts_with("licenses/")
+}
+
+fn viewer_snapshot(input: str, output: str, commit: str) -> str
+    needs { std.sys.Host } fails { std.sys.IoError, Failure, std.Malformed, std.json.Bad, NotFound } {
+    let path = "$input/tot-client-build.json"
+    regular(path)?
+    let manifest = std.sys.Fs.read_text(path)?
+    let build = std.json.decode<std.json.Value>(manifest)?
+    require(attr(build,"sourceCommit")==commit && (build.get("hosted") ?? .Null).as_bool()==.Some(false) &&
+        (build.get("sourceDirty") ?? .Null).as_bool()==.Some(false),"Rebuild the viewers on the current clean commit.")?
+    let files = build.get("files") ?? .Null
+    require(attr(files,"office.html")!="" && attr(files,"pdf-preview.html")!="","Missing document viewer entry.")?
+    let .Object { keys, values } = files else { fail Failure { message:"Missing viewer files." } }
+    for i in 0..keys.len() {
+        let name = keys[i]
+        require(asset(name),"Unexpected viewer asset: $name")?
+        let src = "$input/$name"
+        regular(src)?
+        require(std.sys.Fs.resolve(src)?.starts_with("${std.sys.Fs.resolve(input)?}/"),"Viewer path leaves its directory.")?
+        let bytes = std.sys.Fs.read(src)?
+        require(sha(bytes.view_of())==(values[i].as_str() ?? ""),"The Tot document viewer asset changed: $name")?
+        if output!="" {
+            let target = "$output/$name"
+            std.sys.Fs.make_dir_all(std.path.parent(target)?)?
+            std.sys.Fs.write(target,bytes)?
+        }
+    }
+    if output!="" { std.sys.write_text("$output/tot-client-build.json",manifest)? }
+    manifest
+}
+
+fn validate_tree(root: str, prefix: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, Failure } {
+    for entry in std.sys.Fs.list("$root/$prefix")? {
+        let name = "${prefix}${entry.name}"
+        let path = "$root/$name"
+        let leaf = std.text.lower(entry.name)
+        require(leaf!="node_modules" && leaf!=".git" && leaf!=".env" && !leaf.starts_with(".env.") && !leaf.starts_with(".git."),"Unexpected packaged path: $name")?
+        if entry.kind==.Dir { validate_tree(root,"$name/")?; continue }
+        require(entry.kind==.File,"Unsupported host dependency: $name")?
+        let allowed = match name {
+            "LICENSE" | "backend-LICENSE" | "Blood-NOTICES.txt" | "bin/tot-host" | "tot-host-release.json" |
+            "resources/UPGRADE.md" | "resources/bin/tot-tailnet" | "resources/bin/Tailscale-NOTICES.txt" | "resources/dist/tot-client-build.json" => true,
+            _ => name.starts_with("resources/hapstack/") || name.starts_with("resources/shadcn/") ||
+              (name.starts_with("resources/dist/") && asset(name[15..name.len()].clone()))
+        }
+        require(allowed,"Unexpected host file: $name")?
+        let example = match name {
+            "resources/shadcn/assets/showcase/color-pair.tsx" => "6028f0b677912216822fdaf76ae6b8863c429916ed4a9626b73f4de4506f8ee4",
+            "resources/shadcn/assets/showcase/state-matrix.tsx" => "07794119fe05ff735358b3f8ca30a8297617ab64dfb3901dce4d89fe5f443458",
+            _ => ""
+        }
+        if example!="" {
+            require(sha(std.sys.Fs.read(path)?.view_of())==example,"Unexpected bundled design example.")?
+            continue
+        }
+        for ext in [".ts",".tsx",".cts",".mts",".ctsx",".mtsx",".jsx",".map",".tsbuildinfo",".rs",".go",".cc",".cpp",".cxx",".h",".hpp",".zip",".tgz",".tar",".tar.gz",".asar"] {
+            require(!leaf.ends_with(ext),"Source or archive in bundle: $name")?
+        }
+        if leaf.ends_with(".js") || leaf.ends_with(".mjs") || leaf.ends_with(".cjs") || leaf.ends_with(".css") {
+            let text = std.sys.Fs.read_text(path)?
+            if text.contains("sourceMappingURL") {
+                let compact = text.replace(" ","").replace("\t","").replace("\n","").replace("\r","")
+                require(!compact.contains("sourceMappingURL=data:"),"Inline source map in $name")?
+            }
+        }
+    }
+}
+
+fn verify_bundle(root: str, commit: str) needs { std.sys.Host } fails { std.sys.IoError, Failure, std.Malformed, std.json.Bad, NotFound } {
+    validate_tree(root,"")?
+    for name in ["LICENSE","backend-LICENSE","Blood-NOTICES.txt","bin/tot-host","resources/UPGRADE.md","resources/hapstack/SOURCE.json","resources/shadcn/SOURCE.json"] {
+        regular("$root/$name")?
+    }
+    if std.os.target() is .Linux {
+        let dynamic = invoke("readelf",["-d","--","$root/bin/tot-host"],".",true)?
+        require(!dynamic.contains("libsqlite3.so"),"The Linux host must include SQLite.")?
+    }
+    require(std.sys.Fs.exists("$root/resources/bin/tot-tailnet")?==std.sys.Fs.exists("$root/resources/bin/Tailscale-NOTICES.txt")?,"Incomplete Tailscale helper or notices.")?
+    let _ = viewer_snapshot("$root/resources/dist","",commit)?
+}
+
+fn verify_host(root: str) needs { std.sys.Host } fails { std.sys.IoError, Failure, std.Malformed, std.json.Bad, NotFound } {
+    regular("$root/tot-host-release.json")?
+    let doc = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$root/tot-host-release.json")?)?
+    let commit = attr(doc,"sourceCommit")
+    require(attr(doc,"product")=="Tot" && attr(doc,"hostProgram")=="blood-v1" && commit.len()==40 && attr(doc,"sourceDigest").len()==64,"Invalid host identity.")?
+    verify_bundle(root,commit)?
+    require(sha(std.sys.Fs.read("$root/bin/tot-host")?.view_of())==attr(doc,"binarySha256"),"Host binary digest mismatch.")?
+}

@@ -1,0 +1,209 @@
+namespace worker_fixture
+
+struct Peer {
+    buf: std.bytes.Bytes
+    pos: u64 = 0
+    turn: str = ""
+    main_chat: bool = false
+    cwd: str
+    context: str = ""
+    quote: str = ""
+    tools: Vec<str>
+    prefix: str = "call"
+}
+
+fn parse(s: str) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(s)? }
+fn attr(v: std.json.Value, key: str) -> str { (v.get(key) ?? .Null).as_str() ?? "" }
+fn has(v: std.json.Value, key: str) -> bool { (try v.get(key)).is_ok() }
+fn eq(a: std.json.Value, b: std.json.Value) -> bool {
+    if a is .Object { keys, values } {
+        if !(b is .Object { .. }) || keys.len() != b.len() { return false }
+        for i in 0..keys.len() {
+            let .Ok(other) = try b.get(keys[i]) else { return false }
+            if !eq(values[i],other) { return false }
+        }
+        return true
+    }
+    if a is .List { items } {
+        if !b.is_array() || items.len() != b.len() { return false }
+        for i in 0..items.len() { if !eq(items[i],b.at(i) ?? .Null) { return false } }
+        return true
+    }
+    a == b
+}
+fn put(v: std.json.Value, key: str, item: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != key { out.push(keys[i],values[i]) } }
+    }
+    out.push(key,item)
+    std.json.ObjectBuilder.finish(move out)
+}
+fn exists(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(path)? }
+fn touch(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.close(move std.sys.Fs.open(path,.Append)?)?
+}
+fn wait(path: str, seconds: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now()+seconds*1000000000
+    while !exists(path)? {
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+fn send(raw: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$raw\n")?
+}
+fn line(mut p: Peer) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    fixture_io.read_line(mut p.buf,mut p.pos)?
+}
+fn read(mut p: Peer) -> std.json.Value needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    parse(line(mut p)?)?
+}
+fn request(mut p: Peer, method: str) -> std.json.Value needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let frame = read(mut p)?
+    assert attr(frame,"method") == method
+    frame
+}
+fn reply(request: std.json.Value, result: str) needs { std.sys.Stdio } fails { std.sys.IoError, NotFound } {
+    send("{\"id\":${request.get("id")?},\"result\":$result}")?
+}
+fn base(p: Peer) -> str { "\"threadId\":\"fixture-thread\",\"turnId\":\"${p.turn}\"" }
+fn event(p: Peer, method: str, fields: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    send("{\"method\":\"$method\",\"params\":{${base(p)},$fields}}")?
+}
+fn complete(p: Peer, status: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"fixture-thread\",\"turn\":{\"id\":\"${p.turn}\",\"status\":\"$status\"}}}")?
+}
+fn rpc(mut p: Peer, id: std.json.Value, tool: str, args: std.json.Value, expected: Option<bool>) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let key = id.as_str() ?? std.json.encode(id)
+    send("{\"method\":\"item/tool/call\",\"id\":$id,\"params\":{${base(p)},\"tool\":\"$tool\",\"callId\":\"${p.prefix}-$key\",\"arguments\":$args}}")?
+    let answer = read(mut p)?
+    assert answer.get("id")? == id
+    let result = answer.get("result")?
+    let success = result.get("success")?
+    if expected is .Some(ok) { assert success == .Bool(ok) }
+    if success == .Bool(true) { return parse(attr(result.get("contentItems")?.at(0)?,"text"))? }
+    .Null
+}
+fn call(mut p: Peer, n: u64, tool: str, args: std.json.Value, ok: bool) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    rpc(mut p,parse("$n")?,tool,args,.Some(ok))?
+}
+fn git(args: [str]) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, NotFound } {
+    let parent = std.path.parent(std.sys.Fs.resolve(".")?)?
+    assert leaf(parent).starts_with("tot-project-review-")
+    let cmd = std.sys.command("git")
+    cmd.env = .Some(["PATH=/usr/bin:/bin","GIT_CONFIG_GLOBAL=/dev/null","GIT_CONFIG_NOSYSTEM=1","GIT_OPTIONAL_LOCKS=0"])
+    std.sys.arg(mut cmd,"-c")
+    std.sys.arg(mut cmd,"core.hooksPath=/dev/null")
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    let result = std.sys.run_bytes(cmd,1048576)?
+    assert result.status is .Code { code: 0 }
+    result.stdout.to_str()?.trim()
+}
+fn blood_text(n: u64) -> str {
+    let out = "x"
+    for _ in 0..n { out.push("🩸") }
+    out
+}
+
+priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let args = std.os.args()
+    let cwd = std.sys.Fs.resolve(".")?
+    let main_chat = cwd.ends_with("/tot-dev.execution/workspace")
+    let p = Peer { buf: std.bytes.Bytes.new(), main_chat, cwd: cwd.clone(), tools: [] }
+    let hello = request(mut p,"initialize")?
+    if exists("exit-before-initialize")? { return 2 }
+    reply(hello,r#"{"userAgent":"offline/0.171.0"}"#)?
+    let _ = request(mut p,"initialized")?
+    let start = read(mut p)?
+    if main_chat && attr(start,"method") == "account/read" {
+        assert start.get("params")? == parse("{}")?
+        if exists("signed-out")? && std.sys.Fs.read_text("signed-out")? == "yes" {
+            reply(start,r#"{"account":null,"requiresOpenaiAuth":true}"#)?
+            assert line(mut p)? == ""
+            fixture_io.check_codex_launch(args,false)
+            return 0
+        }
+        reply(start,r#"{"account":{"type":"chatgpt","email":"private@example.invalid"},"requiresOpenaiAuth":true}"#)?
+        start = request(mut p,"model/list")?
+    }
+    if attr(start,"method") == "model/list" {
+        assert start.get("params")? == parse("{}")?
+        reply(start,r#"{"data":[{"model":"hidden","hidden":true}],"nextCursor":"more"}"#)?
+        let last = request(mut p,"model/list")?
+        assert last.get("params")? == parse(r#"{"cursor":"more"}"#)?
+        let model = parse(r#"{"model":"offline","displayName":"Offline","isDefault":true}"#)?
+        if exists("audio-enabled")? { model = put(model,"inputModalities",parse(r#"["text","audio"]"#)?) }
+        let alt = r#"{"model":"alternate","displayName":"Alternate","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}"#
+        reply(last,"{\"data\":[$model,$alt],\"nextCursor\":null}")?
+        let frame = line(mut p)?
+        if frame == "" {
+            fixture_io.check_codex_launch(args,false)
+            return 0
+        }
+        start = parse(frame)?
+    }
+    // A turn with audio checks input modalities before it opens its thread.
+    fixture_io.check_codex_launch(args,true)
+    let linked = exists(".git")? && std.sys.Fs.stat(".git")?.kind == .File
+    let resume = (main_chat || (exists(".git")? && std.sys.Fs.stat(".git")?.kind == .Dir && !exists("delegate")?) ||
+        exists("resume-worker")? || exists("review-assignment")?) && exists("deliveries")?
+    if !main_chat && exists("isolation")? {
+        resume = attr(start.get("params")?,"developerInstructions")!="" && exists("lead-deliveries")?
+    }
+    assert attr(start,"method") == (if resume { "thread/resume" } else { "thread/start" })
+    let s = start.get("params")?
+    if main_chat { assert attr(s,"developerInstructions").contains("You are Tot") }
+    if resume { assert attr(s,"threadId") == "fixture-thread" }
+    assert attr(s,"cwd") == cwd && (main_chat || exists("tot-dev.execution.sqlite")? || exists(".git")?)
+    if resume && linked && exists("revision-barrier")? { touch("revision-opening")?; wait("revision-opened",10)? }
+    if exists("revoke-project")? && exists("project-chat")? {
+        assert attr(s,"sandbox") == "read-only" && attr(s,"approvalPolicy") == "never"
+        touch("opening")?
+        wait("opened",10)?
+    }
+    if exists("revoke")? && linked {
+        assert attr(s,"sandbox") == "workspace-write"
+        touch("opening")?
+        wait("opened",10)?
+    }
+    if exists("hold-thread-start")? { touch("thread-requested")?; assert line(mut p)? == ""; return 0 }
+    reply(start,r#"{"thread":{"id":"fixture-thread"}}"#)?
+    let turn = request(mut p,"turn/start")?
+    if exists("revoke-project")? { touch("unexpected-turn")? }
+    let t = turn.get("params")?
+    let dynamic = s.get("dynamicTools") ?? .Null
+    for i in 0..dynamic.len() { p.tools.push(attr(dynamic.at(i)?,"name")) }
+    let (scenario, access, worker) = classify(mut p,s,t,resume)?
+    let delivery = if access != "" { access.clone() } else { scenario.clone() }
+    fixture_io.append(if scenario=="project-launch" || scenario=="project-return" { "lead-deliveries" } else { "deliveries" },delivery)?
+    if scenario == "lost-ack" { touch("awaiting-ack")?; assert line(mut p)? == ""; return 0 }
+    if scenario == "delayed" { wait("return-turn-id",10)? }
+    p.turn = if linked { "$scenario-${leaf(cwd)}" } else { delivery.clone() }
+    if scenario == "context-check" { p.turn = if main_chat { "context-check-main" } else { "context-check-project" } }
+    if scenario == "review-wake" {
+        let n = if has(worker,"runs") { worker.get("runs")?.len() } else { 1u64 }
+        p.turn = "${p.turn}-$n"
+    }
+    reply(turn,"{\"turn\":{\"id\":\"${p.turn}\"}}")?
+    if access.contains("terminal-") { terminals(mut p,access)? }
+    if decisions(mut p,scenario)? { return 0 }
+    if scenario == "project-launch" { assign_project(mut p)? }
+    else if scenario == "project-return" { assert resume && p.tools.is_empty() }
+    else if scenario == "direct-launch" || (scenario == "worker-report" && exists("direct-receipt")?) {
+        direct(mut p,scenario)?
+    } else if scenario == "review-project" || scenario == "review-wake" {
+        review(mut p,scenario,worker,exists("editable-review")?)?
+    } else if scenario == "delegate" { delegate(mut p)? }
+    else { checkout(mut p,scenario,s,t,resume,linked)? }
+    finish(mut p,scenario)?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()? } catch { _ => { std.sys.Stdio.eprintln("worker fixture protocol failure"); 1u8 } }
+}
+fn leaf(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len()-1].clone()
+}

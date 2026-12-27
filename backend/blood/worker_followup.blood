@@ -1,0 +1,430 @@
+namespace tot
+
+// A lead can steer its live worker. Other follow-ups and model changes
+// start once the worker's current run is terminal and its
+// checkpoint is captured, whether that run was idle already, was interrupted
+// for a model change or finished on its own. Each start is a new run in the
+// same thread and checkout, so approvals, results and restart recovery keep
+// using the existing run authority.
+const CONTINUE_ASSIGNMENT: str = "Continue the current assignment in this checkout. Carry over the progress and constraints and finish the remaining work."
+
+const FOLLOWUP_SCHEMA: str = r#"
+CREATE TABLE IF NOT EXISTS tot_worker_followups (
+    command_id TEXT PRIMARY KEY, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, requested_run TEXT NOT NULL,
+    delivery TEXT NOT NULL CHECK(delivery IN ('start','restart','queue')), selection_json TEXT NOT NULL,
+    message TEXT NOT NULL, sender TEXT NOT NULL, input_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','started','cancelled')), reason TEXT NOT NULL DEFAULT '',
+    source_run TEXT UNIQUE, run_id TEXT UNIQUE, accepted_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tot_worker_followup_pending ON tot_worker_followups(thread_id) WHERE status='pending';
+-- A start is authorized only through the exact row, receipt and continuation.
+CREATE VIEW IF NOT EXISTS tot_worker_followup_links AS
+    SELECT f.thread_id,f.run_id,f.source_run,f.command_id FROM tot_worker_followups f
+    JOIN tot_codex_resumes l ON l.run_id=f.run_id AND l.source_run_id=f.source_run AND l.command_id=f.command_id
+      AND l.thread_id=f.thread_id AND l.environment_id=f.environment_id
+    JOIN tot_delegations d ON d.thread_id=f.thread_id AND d.environment_id=f.environment_id
+    JOIN tot_worker_continuations c ON c.worker_run=d.run_id AND c.run_id=f.run_id
+    WHERE f.status='started' AND c.binding=json_set(d.binding,'$.runId',f.run_id,'$.dispatch',f.command_id,
+      '$.boundAt',c.binding->>'boundAt');
+"#
+
+struct FollowupAsk {
+    action: str, message: str, mode: str, request: str, selection: str, sender: str
+}
+
+struct WorkerSwitch {
+    env: str, thread: str, source: str, command: str, message: str, sender: str, now: str
+}
+
+fn followup_pending(tx: Tx, thread: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(tx,"SELECT 1 FROM tot_worker_followups WHERE thread_id=? AND status='pending' LIMIT 1",thread,"")? == "1"
+}
+
+fn cancel_followups(tx: Tx, thread: str, restarts_only: bool, reason: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"UPDATE tot_worker_followups SET status='cancelled',reason=?2,
+        accepted_json=json_set(accepted_json,'$.status','cancelled','$.reason',?2)
+        WHERE thread_id=?1 AND status='pending' AND (?3='false' OR delivery='restart') RETURNING 1"#,
+        [thread.clone(),reason.clone(),"$restarts_only"],"")? == "1"
+}
+
+// Only a message still waiting for the current turn can be withdrawn. A model
+// change has already asked the provider to stop.
+fn cancel_queued_followup(tx: Tx, env: str, thread: str, command: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"UPDATE tot_worker_followups SET status='cancelled',reason='The message was cancelled.',
+        accepted_json=json_set(accepted_json,'$.status','cancelled','$.reason','The message was cancelled.')
+        WHERE command_id=? AND environment_id=? AND thread_id=? AND status='pending' AND delivery='queue' RETURNING 1"#,
+        [command.clone(),env.clone(),thread.clone()],"")? == "1"
+}
+
+// Accept the public model shape and return the exact catalog selection.
+fn worker_model(host: Tx, env: str, raw: str, mode: str) -> str needs { SQLite } fails { DbError } {
+    let choice = first(host,r#"SELECT json_object('providerId',coalesce(?1->>'instanceId',?1->>'providerInstanceId',?1->>'provider'),
+        'modelId',coalesce(?1->>'model',?1->>'modelId'),'options',json(CASE json_type(?1,'$.options')
+          WHEN 'array' THEN (SELECT json_group_object(value->>'id',json(value->'value')) FROM json_each(?1,'$.options'))
+          ELSE coalesce(?1->'options','{}') END))
+        WHERE json_valid(?1) AND json_type(?1)='object'
+          AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN
+            ('instanceId','providerInstanceId','provider','model','modelId','options'))
+          AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key!='options' AND (type!='text' OR trim(value)='' OR trim(value)!=value))
+          AND (SELECT count(DISTINCT value) FROM json_each(?1) WHERE key IN ('instanceId','providerInstanceId','provider'))=1
+          AND (SELECT count(DISTINCT value) FROM json_each(?1) WHERE key IN ('model','modelId'))=1
+          AND NOT EXISTS(SELECT 1 FROM json_each(CASE WHEN json_type(?1,'$.options')='array' THEN ?1->'options' ELSE '[]' END) o
+            WHERE CASE WHEN o.type!='object' THEN 1 ELSE json_type(o.value,'$.id') IS NOT 'text'
+              OR json_type(o.value,'$.value') IS NULL END)"#,[raw.clone()],"")?
+    if choice == "" { return "" }
+    let model = codex_run_model(host,env,choice)?
+    if model == "" { return "" }
+    // A provider that cannot enforce this worker's access never receives it.
+    if first(host,r#"SELECT 1 FROM settings s,json_each(s.value,'$.providers') p
+        WHERE s.key='chat-catalog' AND s.value->>'environmentId'=?1 AND p.value->>'instanceId'=?2->>'instanceId'
+          AND EXISTS(SELECT 1 FROM json_each(coalesce(p.value->'supportedRuntimeModes',
+            json_array('approval-required','auto-accept-edits','auto','full-access'))) WHERE value=?3) LIMIT 1"#,
+        [env.clone(),model.clone(),mode.clone()],"")? != "1" { return "" }
+    model
+}
+
+// The caller verified an idle thread. Keep prior native threads available so
+// a return to that provider only needs the missing history.
+priv fn set_worker_model(tx: Tx, thread: str, model: str, key: str, now: str)
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let old = scalar(tx,"SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let inst = scalar(tx,"SELECT ?->>'instanceId'",model,"")?
+    let data = first(tx,r#"SELECT json_set(payload_json,'$.providerInstanceId',?2,'$.modelSelection',json(?3),'$.updatedAt',?4)
+        FROM orchestration_v2_projection_threads WHERE thread_id=?1 AND payload_json->'modelSelection' IS NOT json(?3)"#,
+        [thread.clone(),inst.clone(),model.clone(),now.clone()],"")?
+    if data == "" { return }
+    let cmd = std.json.decode<std.json.Value>(first(tx,"SELECT json_object('threadId',?,'commandId',?)",
+        [thread.clone(),key.clone()],"")?)?
+    let sequence = emit_thread(tx,cmd,if old == inst { "thread.model-selection-updated" } else { "thread.provider-switched" },data,inst,"",now)?
+    if old != inst {
+        let detached = detach_old_provider_session(tx,ProviderSessionDetach { thread: thread.clone(), old_inst: old, cid: key.clone(), now: now.clone() })?
+        if detached > sequence { sequence = detached }
+    }
+    let receipt = Receipt { command: key.clone(), kind: "thread", target: thread.clone(), command_type: "thread.model-selection.set",
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+}
+
+// Record that this command continues a source with another saved model.
+// Manual resume and review corrections use it when the selection changed.
+fn record_switch(tx: Tx, s: WorkerSwitch) needs { SQLite } fails { DbError } {
+    run_sql(tx,r#"INSERT INTO tot_worker_followups(command_id,environment_id,thread_id,requested_run,delivery,selection_json,
+        message,sender,input_json,status,source_run,accepted_json,created_at) VALUES(?1,?2,?3,?4,'start','',?5,?6,'[]','started',?4,'{}',?7)"#,
+        [s.command.clone(),s.env.clone(),s.thread.clone(),s.source.clone(),s.message.clone(),s.sender.clone(),s.now.clone()])?
+}
+
+fn finish_switch(tx: Tx, command: str, accepted: str) needs { SQLite } fails { DbError } {
+    if first(tx,r#"UPDATE tot_worker_followups SET run_id=?2->>'runId',accepted_json=?2
+        WHERE command_id=?1 AND status='started' AND run_id IS NULL RETURNING 1"#,[command.clone(),accepted.clone()],"")? != "1" {
+        fail DbError { code: 19 }
+    }
+}
+
+fn worker_model_changed(tx: Tx, thread: str, run: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE t.thread_id=? AND r.run_id=? AND r.payload_json->'modelSelection' IS NOT t.payload_json->'modelSelection'"#,
+        [thread.clone(),run.clone()],"")? == "1"
+}
+
+// Accept one change under both write locks. The row and any interrupt commit
+// together, so a crash cannot stop the worker and lose the continuation.
+fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value, record: std.json.Value, ask: FollowupAsk) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let env = target.env
+    let thread = target.thread
+    let run = target.run
+    let set = ask.action == "set-model"
+    if ask.mode != "auto" && ask.mode != "steer" && ask.mode != "restart" { return denied(400,"Choose auto, steer or restart for this follow-up.") }
+    if set && ask.selection == "" { return denied(400,"Choose an available worker model.") }
+    let text = ask.message.trim()
+    if !set && (text == "" || units(text) > 60000 || ask.request.trim() == "") {
+        return denied(400,"A follow-up needs text and a stable clientRequestId.")
+    }
+    let identity = first(tx,r#"SELECT json_array(?1,?2,?3,CASE WHEN ?4!='' THEN ?4 WHEN ?5!='' THEN json(?5) END)"#,
+        [env.clone(),thread.clone(),run.clone(),ask.request.clone(),if set { ask.selection.clone() } else { "" }],"")?
+    let key = digest(identity)
+    let command = "tot-worker-follow-up:$key"
+    // Without a request ID, choosing a cancelled model again is a new choice.
+    // The cancelled row never dispatched, so its identity is free to reuse.
+    if set && ask.request == "" {
+        run_sql(tx,"DELETE FROM tot_worker_followups WHERE command_id=? AND status='cancelled'",[command.clone()])?
+    }
+    let input = first(tx,"SELECT json_array(nullif(?1,''),json(coalesce(nullif(?2,''),'null')),?3)",
+        [ask.message.clone(),ask.selection.clone(),ask.mode.clone()],"")?
+    let prior = first(tx,r#"SELECT json_object('input',input_json,'accepted',json(accepted_json)) FROM tot_worker_followups WHERE command_id=?1
+        UNION ALL SELECT json_object('input',s.input_json,'accepted',json_set(s.accepted_json,'$.status',
+            CASE WHEN e.status='succeeded' THEN 'delivered' WHEN e.status IN ('pending','running') THEN 'pending' ELSE 'unconfirmed' END))
+          FROM tot_worker_steers s LEFT JOIN orchestration_v2_effect_outbox e ON e.command_id=s.command_id
+            AND e.thread_id=s.thread_id AND e.effect_type='provider-turn.steer'
+          WHERE s.command_id=?1"#,[command.clone()],"")?
+    let saved = if prior != "" { prior } else { setting(host,"worker-follow-up:$key","")? }
+    if saved != "" {
+        if scalar(tx,"SELECT ?->>'input'",saved,"")? != input { return denied(409,"This follow-up ID already belongs to another message.") }
+        repair_followup_owner(host,tx,command)?
+        return http.Response.json(200,std.json.decode<std.json.Value>(scalar(tx,"SELECT ?->'accepted'",saved,"null")?)?)
+    }
+    if target.latest != run { return denied(409,"The worker moved to another run. Read its current state.") }
+    if first(tx,r#"SELECT 1 FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        WHERE d.thread_id=? AND d.environment_id=? AND coalesce(c.run_id,d.run_id)=? AND coalesce(c.binding,d.binding)=?"#,
+        [thread.clone(),env.clone(),run.clone(),setting(host,"acting-for:$env:$thread:run:$run","")?],"")? != "1" {
+        return denied(409,"Only a worker started by this Tot host can change here.")
+    }
+    if !local_work_enabled(host)? { return denied(409,"Local work is turned off. Enable it in Host & devices.") }
+    let status = scalar(tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",run,"")?
+    let active = status == "preparing" || status == "starting" || status == "running" || status == "waiting"
+    let lead = !set && ask.sender.starts_with("tot-project-bot:") && ask.sender==attr(owner,"parentThreadId")
+    let waiting = followup_pending(tx,thread)?
+    if scalar(tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='queued' LIMIT 1",thread,"")? == "1" ||
+       (!active && waiting && !lead) {
+        return denied(409,"The worker already has queued work. Read its state again after that work starts.")
+    }
+    if scalar(tx,"SELECT 1 FROM tot_worker_followups WHERE thread_id=? AND status='pending' AND delivery='restart'",thread,"")? == "1" {
+        return denied(409,"This worker is already changing models. Read its state again after that work starts.")
+    }
+    if (!lead || ask.selection!="") && scalar(tx,"SELECT 1 FROM tot_pending_inputs WHERE thread_id=? AND status IN ('pending','answering','sent') LIMIT 1",thread,"")? == "1" {
+        return denied(409,"The worker has a pending decision.")
+    }
+    let origin = attr(owner,"originId")
+    let parent_run = attr(owner,"parentRunId")
+    if marked(host,"stop:$origin")? || marked(host,"stopped-run:$parent_run")? {
+        return denied(409,"The user stopped this worker's original request.")
+    }
+    let current = std.json.encode(record.get("modelSelection") ?? std.json.Value.Null)
+    let mode = attr(record,"runtimeMode")
+    let model = if ask.selection == "" { "" } else { worker_model(host,env,ask.selection,mode)? }
+    if ask.selection != "" && model == "" { return denied(409,"Choose an available worker model that supports this worker's access.") }
+    let stopped = marked(host,"stopped-run:$run")?
+    let changed = model != "" && first(tx,r#"SELECT 1 WHERE json(?1) IS NOT json((SELECT CASE WHEN ?3='true'
+        THEN payload_json->'modelSelection' ELSE ?4 END FROM orchestration_v2_projection_runs WHERE run_id=?2))"#,
+        [model.clone(),run.clone(),"$active",current.clone()],"")? == "1"
+    let now = worker_now(tx)?
+    if set && !(active && changed && !stopped) && !(status == "failed" && settlement_usage_limit(tx,thread)?) {
+        if active && changed { return denied(409,"This worker already has a stop or pause request.") }
+        if changed { set_worker_model(tx,thread,model,"tot-worker-model:$key:${std.Uuid.v4()?.text()}",now)? }
+        let result = first(tx,r#"SELECT json_object('environmentId',?1,'threadId',?2,'runId',?3,'status',?4,'modelSelection',json(?5))"#,
+            [env.clone(),thread.clone(),run.clone(),if stopped && status == "interrupted" { "paused" } else { status.clone() },model],"")?
+        if status == "failed" || status == "completed" { result = scalar(tx,"SELECT json_set(?,'$.nextAction','follow-up')",result,"")? }
+        return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+    }
+    if stopped || (!active && status != "completed" && status != "failed") {
+        return denied(409,"This worker is paused or stopped. Resolve that before sending a follow-up.")
+    }
+    if !worker_continuation_allowed(host,owner)? { return denied(409,"This request is still on hold.") }
+    if active && changed && ask.mode == "steer" {
+        return denied(409,"Steering keeps the active model. Use a handoff to apply the new selection now.")
+    }
+    if ask.mode == "restart" && !(active && changed) { return denied(409,"Choose a new model or effort for the exact active worker run.") }
+    if mode == "auto-accept-edits" && worker_edit_state(host,tx,env,thread,run)? == "" {
+        return denied(409,"The worker's edit access or checkout changed.")
+    }
+    if lead && !changed && !waiting && status=="running" {
+        let cmd = first(tx,r#"SELECT json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
+            'text',?3,'createdBy','agent','creationSource','mcp','senderThreadId',?4,'attachments',json_array())"#,
+            [thread.clone(),command.clone(),text.clone(),ask.sender.clone()],"")?
+        if steer_chat(tx,std.json.decode<std.json.Value>(cmd)?,run,now)? {
+            let accepted = first(tx,r#"SELECT json_object('environmentId',?,'threadId',?,'runId',?,'messageId',?,
+                'status','pending','delivery','steered')"#,[env.clone(),thread.clone(),run.clone(),command.clone()],"")?
+            run_sql(tx,"INSERT INTO tot_worker_steers(command_id,thread_id,run_id,sender,input_json,accepted_json) VALUES(?,?,?,?,?,?)",
+                [command,thread.clone(),run.clone(),ask.sender.clone(),input,accepted.clone()])?
+            return http.Response.json(200,std.json.decode<std.json.Value>(accepted)?)
+        }
+    }
+    if ask.mode == "steer" { return denied(409,"This worker cannot be steered now. Use auto to queue the message on the same worker.") }
+    let delivery = if !active && !waiting { "start" } else if active && changed { "restart" } else { "queue" }
+    // A finishing turn is already waiting for its checkpoint and needs no stop.
+    if delivery == "restart" && (status == "running" || status == "starting") && !request_interrupt(tx,thread,run,now)? {
+        return denied(409,"No matching active local provider turn.")
+    }
+    let accepted = first(tx,r#"SELECT json_object('environmentId',?1,'threadId',?2,'runId',?3,'messageId',?4,
+        'status',CASE ?5 WHEN 'restart' THEN 'restarting' ELSE 'queued' END,
+        'delivery',CASE ?5 WHEN 'restart' THEN 'restarted' ELSE 'queued' END)"#,
+        [env.clone(),thread.clone(),run.clone(),command.clone(),delivery.clone()],"")?
+    run_sql(tx,r#"INSERT INTO tot_worker_followups(command_id,environment_id,thread_id,requested_run,delivery,selection_json,
+        message,sender,input_json,status,accepted_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?)"#,
+        [command.clone(),env.clone(),thread.clone(),run.clone(),delivery,model,if set { CONTINUE_ASSIGNMENT.clone() } else { text.clone() },
+         ask.sender.clone(),input,accepted,now])?
+    if !waiting || changed && active { let _ = advance_followup(host,tx,command)? }
+    let result = scalar(tx,"SELECT accepted_json FROM tot_worker_followups WHERE command_id=?",command,"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}
+
+// Restarts go first. Messages then run in the order Tot accepted them.
+priv fn next_followup(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(command_id) FROM (SELECT f.command_id FROM tot_worker_followups f
+        JOIN tot_delegations d ON d.thread_id=f.thread_id AND d.environment_id=f.environment_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE f.status='pending' AND f.environment_id=(SELECT id FROM tot_environment)
+          AND r.status NOT IN ('queued','preparing','starting','running','waiting')
+          AND NOT EXISTS(SELECT 1 FROM tot_codex_starts WHERE thread_id=f.thread_id)
+          AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=f.thread_id)
+          AND f.rowid=(SELECT x.rowid FROM tot_worker_followups x WHERE x.thread_id=f.thread_id AND x.status='pending'
+            ORDER BY x.delivery!='restart',x.rowid LIMIT 1)
+        ORDER BY f.rowid)"#,[],"[]")?
+}
+
+// Every lane calls this between jobs. The index is empty except during a
+// change, and held work is checked under read locks only.
+fn start_pending_followups(db: u64) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(Tx { db },"SELECT 1 FROM tot_worker_followups WHERE status='pending' LIMIT 1",[],"")? == "" { return false }
+    let ready = next_followup(Tx { db })?
+    if ready == "[]" { return false }
+    let settings = SQLite.open(c"tot-dev.sqlite")
+    if settings == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(settings) }
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
+    let commands: Vec<str> = Vec.new()
+    {
+        let rows = statement(Tx { db },"SELECT value FROM json_each(?)",[ready])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { commands.push(column(rows,0)?) }
+    }
+    for command in commands {
+        let blocked = transaction(settings,false,|mut host: Tx| -> str {
+            transaction(db,false,|mut tx: Tx| -> str { followup_blocker(host,tx,command)? })?
+        })?
+        if blocked == "wait" { continue }
+        return transaction(settings,true,|mut host: Tx| -> bool {
+            transaction(db,true,|mut tx: Tx| -> bool { advance_followup(host,tx,command)? })?
+        })?
+    }
+    false
+}
+
+// Return an empty string to start, "wait" to keep the row, or the reason to
+// cancel it. Recheck every grant that could change since acceptance.
+priv fn followup_blocker(host: Tx, tx: Tx, command: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"SELECT json_object('env',f.environment_id,'thread',f.thread_id,'run',r.run_id,'status',r.status,
+        'delivery',f.delivery,'model',f.selection_json,'binding',coalesce(c.binding,d.binding),'mode',t.runtime_mode,
+        'open',CASE WHEN t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+          AND t.payload_json->>'settledOverride' IS NOT 'settled' THEN 'yes' ELSE 'no' END,'chat',w.chat_thread,'epoch',w.epoch,
+        'busy',CASE WHEN EXISTS(SELECT 1 FROM orchestration_v2_projection_runs x WHERE x.thread_id=f.thread_id
+            AND x.status IN ('queued','preparing','starting','running','waiting'))
+          OR EXISTS(SELECT 1 FROM tot_codex_starts WHERE thread_id=f.thread_id)
+          OR EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=f.thread_id)
+          OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=f.thread_id AND status IN ('pending','answering','sent'))
+          OR EXISTS(SELECT 1 FROM tot_chat_delivery m JOIN orchestration_v2_projection_runs x USING(thread_id,run_id)
+            WHERE m.message_id=w.message_id AND x.status IN ('queued','preparing','starting','running','waiting'))
+          THEN 'yes' ELSE 'no' END)
+        FROM tot_worker_followups f JOIN tot_delegations d ON d.thread_id=f.thread_id AND d.environment_id=f.environment_id
+        JOIN tot_worker_results w ON w.worker_run=d.run_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE f.command_id=? AND f.status='pending'"#,[command.clone()],"")?
+    if raw == "" { return "wait" }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let env = attr(row,"env")
+    let session = chat_owner(host,tx)?
+    // Startup restores the host session before any worker may continue.
+    if session == "" || connected_environment(host)? != env { return "wait" }
+    let thread = attr(row,"thread")
+    let run = attr(row,"run")
+    let owner = std.json.decode<std.json.Value>(attr(row,"binding"))?
+    let origin = attr(owner,"originId")
+    let parent_run = attr(owner,"parentRunId")
+    if attr(row,"open") != "yes" || marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? {
+        return "The worker was closed."
+    }
+    if marked(host,"stop:$origin")? || marked(host,"stopped-run:$parent_run")? { return "The user stopped this worker's original request." }
+    let correction = scalar(tx,"SELECT source_id FROM tot_project_followups WHERE command_id=?",command,"")?
+    if correction!="" && held(host,correction)? {
+        if marked(host,"stop:${owner_id(host,correction)?}")? { return "The follow-up request was stopped." }
+        return "wait"
+    }
+    let stop = stored_json(host,"stopped-run:$run")?
+    if !stop.is_null() {
+        if attr(stop,"stopMode") != "pause" { return "The worker was stopped." }
+        return if attr(row,"delivery") == "restart" { "The worker was paused before the model change." } else { "wait" }
+    }
+    if first(host,"SELECT 1 WHERE ?1->>'threadId'=?2 AND ?1->>'epoch'=?3",[session,attr(row,"chat"),attr(row,"epoch")],"")? != "1" {
+        return "The conversation that owns this worker changed."
+    }
+    if setting(host,"acting-for:$env:$thread:run:$run","")? != attr(row,"binding") ||
+       !authorized(host,attr(owner,"projectId"))? { return "The worker's project or owner changed." }
+    let status = attr(row,"status")
+    if status == "cancelled" || status == "rolled_back" { return "The worker's turn was cancelled." }
+    if attr(row,"busy") != "no" || !local_work_enabled(host)? || !worker_continuation_allowed(host,owner)? ||
+       (status == "interrupted" && attr(row,"delivery") != "restart") { return "wait" }
+    let model = attr(row,"model")
+    if model != "" && worker_model(host,env,model,attr(row,"mode"))? != model { return "The chosen model is no longer available." }
+    if attr(row,"mode") == "auto-accept-edits" && worker_edit_state(host,tx,env,thread,run)? == "" {
+        return "The worker's edit access or checkout changed."
+    }
+    ""
+}
+
+priv fn advance_followup(host: Tx, tx: Tx, command: str) -> bool
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let blocked = followup_blocker(host,tx,command)?
+    if blocked == "wait" { return false }
+    let raw = first(tx,r#"SELECT json_object('env',f.environment_id,'thread',f.thread_id,'root',d.run_id,'run',r.run_id,
+        'project',t.project_id,'delivery',f.delivery,'model',f.selection_json,'message',f.message,'sender',f.sender,
+        'binding',coalesce(c.binding,d.binding))
+        FROM tot_worker_followups f JOIN tot_delegations d ON d.thread_id=f.thread_id AND d.environment_id=f.environment_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE f.command_id=? AND f.status='pending'"#,[command.clone()],"")?
+    if raw == "" { return false }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let env = attr(row,"env")
+    let thread = attr(row,"thread")
+    let source = attr(row,"run")
+    let now = worker_now(tx)?
+    let target = WorkerTarget { env: env.clone(), thread: thread.clone(), run: source.clone(), project: attr(row,"project"), latest: source.clone() }
+    if blocked != "" {
+        run_sql(tx,r#"UPDATE tot_worker_followups SET status='cancelled',reason=?2,
+            accepted_json=json_set(accepted_json,'$.status','cancelled','$.reason',?2) WHERE command_id=?1"#,[command.clone(),blocked])?
+        // The model change stopped this turn. Leave it resumable, not stranded.
+        if attr(row,"delivery") == "restart" { hold_interrupted_worker(host,tx,target,now)? }
+        return true
+    }
+    let model = attr(row,"model")
+    if model != "" { set_worker_model(tx,thread,model,"tot-worker-model:$command",now)? }
+    // This worker owes the conversation a new report for the added work.
+    run_sql(tx,"UPDATE tot_worker_results SET message_id=NULL WHERE worker_run=?",[attr(row,"root")])?
+    run_sql(tx,"UPDATE tot_worker_followups SET status='started',source_run=? WHERE command_id=?",[source.clone(),command.clone()])?
+    let dispatch = first(tx,r#"SELECT json_set(json_object('type','message.dispatch','threadId',?1,'commandId',?2,'messageId',?2,
+        'text',?3,'createdBy',CASE WHEN ?4='' THEN 'user' ELSE 'agent' END,'creationSource',CASE WHEN ?4='' THEN 'server' ELSE 'mcp' END,
+        'dispatchMode',json_object('type','start_immediately'),'attachments',json_array()),
+        CASE WHEN ?4='' THEN '$.createdBy' ELSE '$.senderThreadId' END,CASE WHEN ?4='' THEN 'user' ELSE ?4 END)"#,
+        [thread.clone(),command.clone(),attr(row,"message"),attr(row,"sender")],"")?
+    let inst = scalar(tx,"SELECT provider_instance_id FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+    let _ = start_turn_tx(tx,std.json.decode<std.json.Value>(dispatch)?,
+        AdapterTarget { driver: host_provider_driver(host,inst)?, instance: inst, shared_session: true },now)?
+    let result = link_followup(tx,target,command)?
+    finish_switch(tx,command,result)?
+    let key = std.text.strip_prefix(command,"tot-worker-follow-up:") ?? command
+    let input = scalar(tx,"SELECT input_json FROM tot_worker_followups WHERE command_id=?",command,"")?
+    save_setting(host,"worker-follow-up:$key",first(host,"SELECT json_object('input',?,'accepted',json(?))",[input,result.clone()],"")?)?
+    let record = std.json.decode<std.json.Value>(thread_record(tx,thread)?)?
+    continue_worker_records(host,tx,target,record,std.json.decode<std.json.Value>(attr(row,"binding"))?,result,now,false)?
+    true
+}
+
+priv fn link_followup(tx: Tx, target: WorkerTarget, command: str) -> str needs { SQLite } fails { DbError } {
+    let result = first(tx,r#"INSERT INTO tot_codex_resumes
+        SELECT ?1,?2,m.thread_id,m.run_id,?3,json_object('environmentId',?2,'threadId',m.thread_id,'runId',m.run_id,
+            'sourceRunId',?1,'messageId',?3,'status','starting','delivery',CASE f.delivery WHEN 'restart' THEN 'restarted' ELSE 'started' END)
+        FROM orchestration_v2_projection_messages m JOIN tot_codex_starts s USING(thread_id,run_id)
+        JOIN tot_worker_followups f ON f.command_id=m.message_id AND f.thread_id=m.thread_id
+        WHERE m.message_id=?3 AND m.thread_id=?4 RETURNING accepted_json"#,
+        [target.run.clone(),target.env.clone(),command.clone(),target.thread.clone()],"")?
+    if result == "" { fail DbError { code: 19 } }
+    result
+}
+
+// Execution commits before the host. A replay restores the exact owner.
+priv fn repair_followup_owner(host: Tx, tx: Tx, command: str) needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"SELECT json_object('env',f.environment_id,'thread',f.thread_id,'run',f.run_id,'binding',c.binding)
+        FROM tot_worker_followup_links l JOIN tot_worker_followups f USING(command_id)
+        JOIN tot_worker_continuations c ON c.run_id=f.run_id WHERE f.command_id=?"#,[command.clone()],"")?
+    if raw == "" { return }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let env = attr(row,"env")
+    let thread = attr(row,"thread")
+    let run = attr(row,"run")
+    if setting(host,"acting-for:$env:$thread:run:$run","")? == "" { save_run_owner(host,env,thread,run,attr(row,"binding"))? }
+}

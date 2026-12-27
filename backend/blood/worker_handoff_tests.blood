@@ -1,0 +1,300 @@
+namespace tot
+
+struct HandoffHost {
+    root: str
+    repo: str
+    origin: str
+    host: Tx
+    tx: Tx
+    project: str = ""
+    count: u64 = 0
+    bot: str = ""
+}
+struct HandoffWorker { thread: str, run: str }
+
+const WH_CLAUDE: str = r#"{"instanceId":"claudeAgent","model":"claude-opus-4-6"}"#
+const WH_GPT: str = r#"{"instanceId":"codex","model":"gpt-5.4"}"#
+
+fn wh_json(raw: str) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(raw)? }
+
+fn wh_call(h: HandoffHost, path: str, body: str, expected: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cmd = std.sys.command("curl")
+    for arg in ["--max-time","8","--noproxy","*","-sS","-w","%{http_code}","-H","Origin: ${h.origin}",
+        "-H","X-Tot-Request: 1","${h.origin}/api/$path"] { std.sys.arg(mut cmd,arg) }
+    if body != "" { std.sys.arg(mut cmd,"--json"); std.sys.arg(mut cmd,body) }
+    let result = std.sys.run_bytes(cmd,4000000)?
+    assert result.status is .Code { code: 0 }
+    let raw = result.stdout.to_str()?
+    assert raw.len() >= 3
+    let status = raw[raw.len()-3..raw.len()]
+    let accepted = if expected == 0 { status == "200" || status == "202" } else { status == "$expected" }
+    if !accepted {
+        let wanted = if expected == 0 { "200 or 202" } else { "$expected" }
+        std.sys.Stdio.eprintln("$path expected $wanted received $status")
+    }
+    assert accepted
+    wh_json(raw[0..raw.len()-3])?
+}
+
+fn wh_events(h: HandoffHost, event: str) -> Vec<std.json.Value> needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name = if event == "claude_prompt" { "claude" } else { "codex" }
+    let path = "${h.root}/$name.jsonl"
+    let out: Vec<std.json.Value> = []
+    if std.sys.Fs.exists(path)? {
+        for line in std.sys.Fs.read_text(path)?.lines() {
+            let e = wh_json(line)?
+            if attr(e,"event") == event { out.push(move e) }
+        }
+    }
+    out
+}
+
+fn wh_pause(deadline: u64) needs { std.sys.Clock } {
+    assert std.sys.Clock.now() < deadline
+    std.sys.Clock.sleep(std.time.millis(30))
+}
+fn wh_deadline() -> u64 needs { std.sys.Clock } { std.sys.Clock.now()+15000000000 }
+fn wh_idle(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let deadline = wh_deadline()
+    loop {
+        if h.bot != "" {
+            if first(h.tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id GLOB 'tot-project-bot:*' AND status NOT IN ('completed','failed')",[],"")? == "" { break }
+        } else {
+            let state = wh_call(h,"state?native=1&messages=1","",200)?
+            if attr(state.get("coordinator")?.get("session")?,"state") == "idle" &&
+                first(h.tx,"SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id GLOB 'tot-chat:*' AND status NOT IN ('completed','failed','interrupted','cancelled')",[],"")? == "" { break }
+        }
+        wh_pause(deadline)
+    }
+}
+fn wh_event(h: HandoffHost, name: str, idx: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let deadline = wh_deadline()
+    loop {
+        let log = wh_events(h,name)?
+        if log.len() > idx { return log[idx].clone() }
+        wh_pause(deadline)
+    }
+}
+fn wh_tool(mut h: HandoffHost, words: str, name: str, args: str, ok: bool) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_idle(h)?
+    let before = wh_events(h,"tool")?.len()
+    h.count += 1
+    let key = "000${h.count}"
+    let suffix = key[key.len()-4..key.len()]
+    let call = "{\"tool\":\"$name\",\"arguments\":$args}".replace("never said","never\\u0020said")
+    let text = std.json.encode("$words TOOL::$call")
+    if h.bot == "" {
+        let _ = wh_call(h,"message","{\"id\":\"fixture-message-$suffix\",\"text\":$text,\"clientBrowser\":\"none\"}",0)?
+    } else {
+        let _ = wh_call(h,"project-chat/message","{\"id\":\"${h.bot}\",\"messageId\":\"lead-message-$suffix\",\"text\":$text}",0)?
+    }
+    let result = wh_event(h,"tool",before)?
+    assert result.get("ok")? == .Bool(ok)
+    if ok { return wh_json(attr(result,"text"))? }
+    result.get("text")?
+}
+fn wh_launch(mut h: HandoffHost, task: str, editable: bool) -> HandoffWorker needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let extra = if editable { r#","isolation":"worktree","readOnly":false"# } else { "" }
+    let args = "{\"task\":\"$task\",\"title\":\"Work\",\"clientRequestId\":\"job-${h.count}\"$extra}"
+    wh_assign(mut h,args)?
+}
+
+fn wh_assign(mut h: HandoffHost, args: str) -> HandoffWorker needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_idle(h)?
+    let count = wh_events(h,"tool")?.len()
+    let calls: Vec<str> = [
+        "{\"match\":\"Project coordination context supplied by Tot\",\"reply\":\"Checking.\",\"call\":{\"tool\":\"tot_thread_start\",\"arguments\":$args}}",
+        "{\"match\":\"Start the worker.\",\"reply\":\"Handed off.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Handle this assignment.\"}}}"
+    ]
+    std.sys.write_text("${h.root}/turns.jsonl",std.text.join(calls,"\n"))?
+    h.count+=1
+    let _ = wh_call(h,"message","{\"id\":\"fixture-request-000${h.count}\",\"text\":\"Start the worker.\",\"clientBrowser\":\"none\"}",0)?
+    let main = wh_event(h,"tool",count)?
+    let lead = wh_event(h,"tool",count+1)?
+    std.sys.Fs.remove("${h.root}/turns.jsonl")?
+    assert flag(main,"ok") && flag(lead,"ok")
+    let worker = wh_json(if attr(main,"text").contains("taskId") { attr(main,"text") } else { attr(lead,"text") })?
+    assert attr(worker,"taskId")!=""
+    HandoffWorker { thread: attr(worker,"threadId"), run: attr(worker,"runId") }
+}
+fn wh_control(mut h: HandoffHost, w: HandoffWorker, action: str, extra: str, ok: bool) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let words = if h.bot == "" { "Switch that worker now." } else { "Use Claude." }
+    let evidence = if h.bot == "" { "Switch that worker now" } else { "Use Claude" }
+    let args = wh_json(extra)?
+    if args.get_view("evidence").is_none() { args = with_member(args,"evidence",json_text(evidence)) }
+    args = with_member(with_member(with_member(args,"action",json_text(action)),"threadId",json_text(w.thread)),"runId",json_text(w.run))
+    wh_tool(mut h,words,"tot_worker_control",std.json.encode(args),ok)?
+}
+fn wh_native(h: HandoffHost, w: HandoffWorker, action: str, status: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, DbError } {
+    let env = first(h.tx,"SELECT id FROM tot_environment",[],"")?
+    let extra = if action == "set-model" { ",\"modelSelection\":$WH_CLAUDE" } else { "" }
+    wh_call(h,"agent/native-control","{\"action\":\"$action\",\"environmentId\":\"$env\",\"threadId\":\"${w.thread}\",\"runId\":\"${w.run}\"$extra}",status)?
+}
+fn wh_runs(h: HandoffHost, thread: str) -> std.json.Value needs { SQLite } fails { std.json.Bad, DbError } {
+    wh_json(scalar(h.tx,r#"SELECT json_group_array(json_object('id',run_id,'status',status,'provider',provider_instance_id) ORDER BY ordinal)
+        FROM orchestration_v2_projection_runs WHERE thread_id=?"#,thread,"")?)?
+}
+fn wh_settled(h: HandoffHost, thread: str, count: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.json.Bad, NotFound, DbError } {
+    let deadline = wh_deadline()
+    loop {
+        let runs = wh_runs(h,thread)?
+        if runs.len() == count {
+            let status = attr(runs.at(count-1)?,"status")
+            if status == "completed" || status == "failed" { return runs }
+        }
+        wh_pause(deadline)
+    }
+}
+fn wh_reported(h: HandoffHost, thread: str) needs { SQLite, std.sys.Clock } fails { DbError } {
+    let deadline = wh_deadline()
+    while scalar(h.tx,"SELECT coalesce(w.message_id,'') FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run WHERE d.thread_id=?",thread,"")? == "" {
+        wh_pause(deadline)
+    }
+}
+fn wh_checkout(h: HandoffHost, thread: str) -> str needs { SQLite } fails { DbError } {
+    scalar(h.tx,"SELECT payload_json->>'worktreePath' FROM orchestration_v2_projection_threads WHERE thread_id=?",thread,"")?
+}
+fn wh_start(root: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
+    cmd.cwd = "$root/host"
+    cmd.env = .Some(["HOME=$root/home","PATH=/usr/bin:/bin","TOT_BLOOD_CODEX=$root/codex","TOT_BLOOD_CLAUDE=$root/claude","TOT_BLOOD_PORT=0"])
+    cmd
+}
+fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = "$root/repo"
+    for dir in ["host","home","repo"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    let _ = fixture_git(repo,["init","-qb","main"])?
+    let _ = fixture_git(repo,["config","user.email","t@example.invalid"])?
+    let _ = fixture_git(repo,["config","user.name","T"])?
+    let _ = fixture_git(repo,["commit","-qm","init","--allow-empty"])?
+    for (peer,exe) in [("worker_handoff","codex"),("worker_claude","claude")] {
+        let cp = std.sys.command("cp")
+        std.sys.arg(mut cp,".blood/$peer")
+        std.sys.arg(mut cp,"$root/$exe")
+        assert std.sys.run_bytes(cp,1000)?.status is .Code { code: 0 }
+    }
+    let initial = if name == "skills" { skills_prepare(root)? } else { "" }
+    let cmd = if name == "skills" { skills_command(root)? } else if name == "github" { gh_command(root)? } else { wh_start(root)? }
+    if name=="eval_provider" { cmd = eval_command(root)? }
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let origin = read_origin(mut child)?
+    assert origin.starts_with("http://127.0.0.1:")
+    let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+    defer { let _ = SQLite.close(db) }
+    let settings = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+    defer { let _ = SQLite.close(settings) }
+    assert db != 0 && settings != 0
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    let h = HandoffHost { root: root.clone(), repo: repo.clone(), origin, host: Tx { db: settings }, tx: Tx { db } }
+    let foreign = [
+        ("acting-for:other:worker-x:run:run-x",r#"{"environmentId": "other", "threadId":"worker-x","runId":"run-x"}"#),
+        ("workers:other-request",r#"[{"environmentId": "other","threadId":"worker-x","runId":"run-x","status":"running"}]"#)]
+    for (key,value) in foreign { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,?)",[key.clone(),value.clone()])? }
+    let mode = if name == "mid_turn" || name == "storage" || name=="eval_provider" { "auto-accept-edits" } else { "approval-required" }
+    if name=="project_return" || name=="project_recheck" || name=="project_queues" { mode="full-access" }
+    let model=if name=="eval_provider" { std.sys.Env.var("TOT_EVAL_MODEL") ?? "gpt-5.4" } else { "gpt-5.4" }
+    let _ = wh_call(h,"chat/selection","{\"providerId\":\"codex\",\"modelId\":${std.json.encode(model)},\"runtimeMode\":\"$mode\"}",0)?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Demo\",\"workspaceRoot\":\"$repo\"}",0)?
+    h.project = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",repo,"")?
+    assert h.project != ""
+    if name.starts_with("eval_") { eval_scenario(mut h,name)? }
+    else if name == "skills" { skills_scenario(mut h,initial,mut child)? }
+    else if name == "project_catalog" { project_catalog_case(mut h)? }
+    else if name == "github" { gh_scenario(mut h,mut child)? }
+    else if name == "private_requests" { private_requests_scenario(mut h,mut child)? }
+    else if name == "early_steers" { early_steers_case(mut h)? }
+    else if name == "saving_report" { saving_report_case(mut h)? }
+    else if name == "chain_steers" { chain_steers_case(mut h)? }
+    else if name == "unconfirmed_steer" { unconfirmed_steer_case(mut h)? }
+    else if name == "project_handoff" { project_handoff_case(mut h)? }
+    else if name == "project_return" || name=="project_recheck" { project_return_case(mut h,name=="project_recheck")? }
+    else if name == "project_steers" || name == "project_queues" { project_followup_case(mut h,name=="project_steers")? }
+    else { wh_scenario(mut h,name,mut child)? }
+    for (key,value) in foreign { assert scalar(h.host,"SELECT value FROM settings WHERE key=?",key,"")? == value }
+    assert first(h.tx,"SELECT 1 FROM tot_worker_followups WHERE status='pending'",[],"")? == ""
+    assert first(h.tx,"SELECT message_id FROM orchestration_v2_projection_messages GROUP BY message_id HAVING count(*)>1",[],"")? == ""
+}
+
+test "worker handoff mid_turn" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"mid_turn")? })?
+    }
+}
+
+test "worker handoff queued" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"queued")? })?
+    }
+}
+
+test "worker handoff effort" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"effort")? })?
+    }
+}
+
+test "worker handoff pause" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"pause")? })?
+    }
+}
+
+test "worker handoff stop" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"stop")? })?
+    }
+}
+
+test "worker handoff restart" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"restart")? })?
+    }
+}
+
+test "worker handoff decision" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"decision")? })?
+    }
+}
+
+test "worker handoff waiting" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"waiting")? })?
+    }
+}
+
+test "worker handoff lead" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"lead")? })?
+    }
+}
+
+test "worker handoff whole_request" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"whole_request")? })?
+    }
+}
+
+test "worker handoff storage" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"storage")? })?
+    }
+}
+
+test "worker handoff files" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"files")? })?
+    }
+}
+fn wh_process(program: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    assert std.sys.run_bytes(cmd,4096)?.status is .Code { code: 0 }
+}
+fn wh_stop(mut child: std.sys.IoChild) needs { std.sys.Host } fails { std.sys.IoError } {
+    assert child.pid() > 0
+    wh_process("kill",["${child.pid()}"])?
+    assert child.wait_within(5000000000)?.is_some()
+}

@@ -1,0 +1,166 @@
+namespace tot
+
+// Only managed project work created with a recorded origin opts a project in.
+// Retained external threads, shared work and pre-upgrade checkouts are never
+// candidates. The registration, access mode and remote must still match.
+priv fn managed_project(host: Tx, tx: Tx, env: str, project: str, root: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if env=="" || !local_work_enabled(host)? || chat_access_mode(host)?!="full-access" ||
+       !refresh_worktree(host,project)? || channel_environment(host,tx)?!=env ||
+       main_project_root(host,tx,project)?!=root || first(tx,"SELECT 1 FROM tot_quit_guard",[],"")?=="1" { return false }
+    first(tx,r#"SELECT 1 FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
+        JOIN tot_delegations d USING(thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE t.project_id=? AND k.workspace_root=? AND d.environment_id=? AND k.verified=1
+          AND t.deleted_at IS NULL AND b.retired_at IS NULL AND b.origin_hash!=''
+          AND d.binding->>'route'='child' AND d.binding->>'runtimeMode'='full-access' LIMIT 1"#,
+        [project.clone(),root.clone(),env.clone()],"")?=="1"
+}
+
+priv fn primary_idle(tx: Tx, project: str, root: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT 1 FROM tot_terminals WHERE status IN ('starting','running')
+          AND (cwd=?2 OR substr(cwd,1,length(?2)+1)=?2||'/')
+        UNION ALL SELECT 1 FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id)
+          WHERE (t.project_id=?1 OR p.workspace_root=?2) AND t.deleted_at IS NULL
+          AND t.payload_json->>'worktreePath' IS NULL AND (
+              EXISTS(SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+                AND r.status IN ('running','waiting','queued','starting','preparing'))
+              OR EXISTS(SELECT 1 FROM tot_worker_followups f WHERE f.thread_id=t.thread_id AND f.status='pending')
+              OR EXISTS(SELECT 1 FROM tot_provider_jobs j WHERE j.thread_id=t.thread_id))
+        LIMIT 1"#,[project.clone(),root.clone()],"")?==""
+}
+
+priv fn current_origin(root: str, base: WorktreeBase) -> bool needs { std.sys.Process } {
+    base.source=="origin" && base.origin!="" && base.origin==digest(worktree_origin(root)) &&
+        worktree_ref(root,"refs/remotes/origin/${base.branch}")==base.head
+}
+
+priv fn sync_primary(root: str, base: WorktreeBase, allow_move: bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let ref = "refs/heads/${base.branch}"
+    if checkout_repository(root)!=.Some("$root/.git") || !current_origin(root,base) ||
+       checkout_git(root,["symbolic-ref","-q","HEAD"])!=.Some("$ref\n") ||
+       checkout_git(root,["rev-parse","--symbolic-full-name","@{upstream}"])!=.Some("refs/remotes/origin/${base.branch}\n") ||
+       checkout_index(root,"$root/.git")!="" || !integration_clean(root) { return false }
+    let old = integration_head(root)
+    if old==base.head { return true }
+    if !allow_move || !full_commit(old) || checkout_git(root,["--no-replace-objects","merge-base","--is-ancestor",old.clone(),base.head.clone()]).is_none() ||
+       checkout_git(root,["symbolic-ref","-q","HEAD"])!=.Some("$ref\n") ||
+       integration_head(root)!=old { return false }
+    // No checkout, reset, discard, stash, conflict resolution or push.
+    checkout_git(root,["--no-replace-objects","-c","maintenance.auto=false","merge","--ff-only",
+        "--no-autostash","--no-overwrite-ignore",base.head.clone()]).is_some() &&
+        integration_head(root)==base.head && checkout_git(root,["symbolic-ref","-q","HEAD"])==.Some("$ref\n")
+}
+
+priv fn integrated_checkout(row: StorageRow, base: WorktreeBase, initial: str, generated: str) -> str
+    needs { std.sys.Process, std.sys.Fs } {
+    if row.pinned || !full_commit(initial) || !current_origin(row.root,base) { return "" }
+    let .Some(link) = linked_checkout(row.root,row.thread,row.path,row.branch) else { return "" }
+    let head = integration_head(row.path)
+    if !full_commit(head) || head==initial ||
+       checkout_git(row.root,["--no-replace-objects","merge-base","--is-ancestor",initial.clone(),head.clone()]).is_none() ||
+       checkout_git(row.root,["--no-replace-objects","merge-base","--is-ancestor",head.clone(),base.head.clone()]).is_none() ||
+       checkout_files(row.path,link.admin,generated)!="" { return "" }
+    head
+}
+
+priv fn accepted_checkout(host: Tx, tx: Tx, env: str, project: str, row: StorageRow, base: WorktreeBase) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if storage_block(tx,row)?!="" { return "" }
+    let raw = first(tx,r#"SELECT json_object('owner',json(coalesce(c.binding,d.binding)),'task',q.task_id,
+            'initial',b.commit_id,'generated',b.template_hash,'snapshot',t.updated_at)
+        FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
+        JOIN tot_delegations d USING(thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN tot_review_tasks q ON q.worker_run=d.run_id
+        LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE t.thread_id=?1 AND t.project_id=?2 AND k.workspace_root=?3 AND k.verified=1 AND b.origin_hash=?4
+          AND t.payload_json->>'worktreePath'=?5 AND t.payload_json->>'branch'=?6 AND d.environment_id=?7
+          AND d.binding->>'route'='child' AND d.binding->>'runtimeMode'='full-access'
+          AND r.status='completed' AND b.retired_at IS NULL AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND t.payload_json->>'pinnedAt' IS NULL AND t.payload_json->>'snoozedAt' IS NULL
+          AND t.payload_json->>'autoSettleDisabledAt' IS NULL AND coalesce(t.payload_json->>'settledOverride','settled')='settled'
+          AND t.payload_json->>'activeRunId' IS NULL AND coalesce(json_array_length(t.payload_json,'$.pendingBackgroundTasks'),0)=0
+          AND NOT EXISTS(SELECT 1 FROM json_each(t.payload_json,'$.pullRequests') pr
+            WHERE coalesce(pr.value->>'$.snapshot.state','') NOT IN ('closed','merged'))
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs later WHERE later.thread_id=t.thread_id AND later.ordinal>r.ordinal)"#,
+        [row.thread.clone(),project.clone(),row.root.clone(),base.origin.clone(),row.path.clone(),row.branch.clone(),env.clone()],"")?
+    if raw=="" { return "" }
+    let data = std.json.decode<std.json.Value>(raw)?
+    let owner = data.get("owner") ?? .Null
+    let run = attr(owner,"runId")
+    let lead = attr(owner,"parentThreadId")
+    let origin = attr(owner,"originId")
+    let thread = row.thread
+    if lead=="" || origin=="" || !worker_continuation_allowed(host,owner)? || held(host,origin)? ||
+       ordered_item_stopped(host,origin)? || !assert_ordered_continuation(host,origin)? ||
+       scalar(host,"SELECT 1 FROM work WHERE id=? AND status!='completed'",origin,"")?=="1" ||
+       scalar(host,r#"SELECT 1 FROM settings s,json_each(s.value,'$.target.threadIds') id
+          WHERE s.key GLOB 'project-worktree-cleanup:*' AND s.value->>'status' IN ('kept','pending')
+          AND id.value=? LIMIT 1"#,thread,"")?=="1" ||
+       first(host,r#"SELECT 1 FROM tot_review_pulls WHERE project_id=? AND data->>'headBranch'=?
+          AND data->>'state'='open' LIMIT 1"#,[project.clone(),row.branch.clone()],"")?=="1" ||
+       marked(host,"report-only:$origin")? || marked(host,"stopped-run:$run")? ||
+       marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
+       setting(host,"acting-for:$env:$thread:run:$run","")?!=std.json.encode(owner) ||
+       worker_turn_block(tx,lead)?!="" { return "" }
+    let key = revision_key(host,env,lead,thread,attr(data,"task"))?
+    if first(host,"SELECT 1 FROM settings WHERE key=? AND value->>'runId'=? AND value->>'action'='accept'",
+        [key,run],"")?!="1" { return "" }
+    raw
+}
+
+// Do the slow work outside SQLite. Fence new starts with settlement and the
+// existing checkout claim. Recheck identity and content before removal.
+priv fn finish_merged_worktree(host: Tx, tx: Tx, env: str, project: str, row: StorageRow, base: WorktreeBase)
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let receipt = accepted_checkout(host,tx,env,project,row,base)?
+    if receipt=="" { return }
+    let data = std.json.decode<std.json.Value>(receipt)?
+    let initial = attr(data,"initial")
+    let generated = attr(data,"generated")
+    let head = integrated_checkout(row,base,initial,generated)
+    if head=="" { return }
+    let claimed = transaction(host.db,true,|mut h: Tx| -> bool {
+        transaction(tx.db,true,|mut t: Tx| -> bool {
+            if !managed_project(h,t,env,project,row.root)? ||
+               accepted_checkout(h,t,env,project,row,base)?!=receipt ||
+               !auto_settle_worker(t,row.thread,attr(data,"snapshot"),worker_now(t)?)? { return false }
+            storage_claim(t,row)?==""
+        })?
+    })?
+    if !claimed { return }
+    if integrated_checkout(row,base,initial,generated)==head && drop_verified_checkout(row,head)=="" {
+        run_sql(tx,"UPDATE tot_worktree_bases SET retired_at=? WHERE thread_id=?",[worker_now(tx)?,row.thread.clone()])?
+    } else if verify_worker_checkout(row.root,row.thread,row.path,row.branch) {
+        run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1 WHERE thread_id=?",[row.thread.clone()])?
+    }
+}
+
+priv fn maintain_worktrees(host: Tx, tx: Tx, env: str)
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(tx,"SELECT 1 FROM tot_worktree_bases WHERE origin_hash!='' AND retired_at IS NULL LIMIT 1",[],"")?=="" { return }
+    for item in local_projects(host,tx,"")? {
+        let project = item.entry.id
+        let root = item.root
+        if !managed_project(host,tx,env,project,root)? || !primary_idle(tx,project,root)? ||
+           checkout_repository(root)!=.Some("$root/.git") { continue }
+        let url = worktree_origin(root)
+        if url=="" || first(tx,r#"SELECT 1 FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
+            WHERE k.workspace_root=? AND b.origin_hash=? AND b.retired_at IS NULL AND k.verified=1 LIMIT 1"#,
+            [root.clone(),digest(url)],"")?=="" { continue }
+        let .Some(base) = fresh_worktree_base(root,url) else { continue }
+        // Fetch outside the lock. If the branch actually needs to move, use
+        // the same lock order as worker starts and manual integration.
+        let synced = if integration_head(root)==base.head {
+            managed_project(host,tx,env,project,root)? && primary_idle(tx,project,root)? && sync_primary(root,base,false)
+        } else {
+            transaction(host.db,true,|mut h: Tx| -> bool {
+                transaction(tx.db,true,|mut t: Tx| -> bool {
+                    managed_project(h,t,env,project,root)? && primary_idle(t,project,root)? && sync_primary(root,base,true)
+                })?
+            })?
+        }
+        if !synced { continue }
+        for row in storage_rows(tx,project)? { finish_merged_worktree(host,tx,env,project,row,base)? }
+    }
+}

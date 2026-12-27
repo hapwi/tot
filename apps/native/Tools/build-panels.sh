@@ -11,7 +11,7 @@ assets='themes.json draft.js limits.js orb.js thread.js'
 source_dir=${TOT_IOS_PREBUILT_PANELS:-$dest}
 if [ -z "${TOT_IOS_PREBUILT_PANELS:-}" ]; then
   repo=$(cd "$(dirname "$0")/../../.." && pwd -P)
-  node "$repo/apps/native/Panels/build.ts" "$source_dir"
+  bun "$repo/apps/native/Panels/build.ts" "$source_dir"
 fi
 for asset in $assets; do
   test -s "$source_dir/$asset"

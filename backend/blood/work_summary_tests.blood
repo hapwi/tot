@@ -1,0 +1,67 @@
+namespace tot
+
+test "flight tasks group owner rows and prioritize live decisions, stops, holds and current assessments" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES
+            ('chat','app','main','Hello','','completed','1','1'),
+            ('login','app','main','Fix login','','completed','2','2'),
+            ('later','app','main','Also on mobile','','completed','3','3'),
+            ('control','app','main','Control','','completed','4','4')"#,[])?
+        save_setting(tx,"work-goal:later",std.json.encode("login"))?
+        save_setting(tx,"work-goal:control",std.json.encode("login"))?
+        save_setting(tx,"work-kind:control",std.json.encode("provider-control"))?
+        save_setting(tx,"workers:login",r#"[{"environmentId":"env","threadId":"t","projectId":"app","runId":"old","status":"running"}]"#)?
+        save_setting(tx,"workers:later",r#"[{"environmentId":"env","threadId":"t","projectId":"app","runId":"new","status":"completed"}]"#)?
+        save_setting(tx,"provider-outcome:login",r#"{"status":"blocked","evidence":"Old run"}"#)?
+        save_setting(tx,"provider-outcome:later",r#"{"status":"blocked","evidence":"Needs integration."}"#)?
+        let tasks = flight_tasks(tx,"[]")?
+        assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1)=1 AND ?1->>'$[0].id'='login'
+          AND ?1->>'$[0].title'='Fix login' AND ?1->'$[0].workIds'='["login","later"]'
+          AND ?1->>'$[0].state'='blocked' AND ?1->>'$[0].reason'='Needs integration.'
+          AND ?1->>'$[0].isWorking'=0 AND json_array_length(?1,'$[0].threads')=1"#,tasks,"")?=="1"
+        save_setting(tx,"worker-report:r",r#"{"event":{"workId":"later"},"status":"blocked","text":"Worker update\n> quote\nWaiting for access."}"#)?
+        assert scalar(tx,"SELECT ?->>'$[0].reason'",flight_tasks(tx,"[]")?,"")?=="Waiting for access."
+        save_setting(tx,"ordered-work",r#"{"items":[{"gate":"deferred","workId":"later","title":"Wait until Friday"}]}"#)?
+        assert scalar(tx,"SELECT ?->>'$[0].label'",flight_tasks(tx,"[]")?,"")?=="On hold"
+        save_setting(tx,"stop:login","true")?
+        assert scalar(tx,"SELECT ?->>'$[0].label'",flight_tasks(tx,"[]")?,"")?=="Stopped"
+        assert scalar(tx,"SELECT ?->>'$[0].state'",flight_tasks(tx,r#"[{"threadId":"t","status":"pending"}]"#)?,"")?=="needs-input"
+        save_setting(tx,"stop:login","false")?
+        save_setting(tx,"ordered-work","{}")?
+        save_setting(tx,"provider-outcome:later",r#"{"status":"completed"}"#)?
+        assert flight_tasks(tx,"[]")? == "[]"
+        save_setting(tx,"task-status:login",r#"{"state":"blocked","recordedAt":"4","reason":"Check preview"}"#)?
+        assert scalar(tx,"SELECT ?->>'$[0].reason'",flight_tasks(tx,"[]")?,"")?=="Check preview"
+        save_setting(tx,"task-status:login",r#"{"state":"blocked","recordedAt":"2","reason":"Old"}"#)?
+        assert flight_tasks(tx,"[]")? == "[]"
+    }
+}
+
+test "flight tasks retain active blockers and discard stale assessments and merged work" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('one','app','main','Fix','','completed','1','1')",[])?
+        save_setting(tx,"workers:one",r#"[{"environmentId":"env","threadId":"t","runId":"r","status":"running","projectId":"app"}]"#)?
+        save_setting(tx,"goal:one",r#"{"version":1,"title":"Fix keyboard","parts":[{"state":"blocked","blocker":"Device needed","next":"Test on mobile"}]}"#)?
+        assert scalar(tx,r#"SELECT 1 WHERE ?1->>'$[0].state'='working' AND ?1->>'$[0].blocked'=1
+            AND ?1->>'$[0].reason'='Device needed' AND ?1->>'$[0].next'='Test on mobile'"#,flight_tasks(tx,"[]")?,"")? == "1"
+        save_setting(tx,"workers:one",r#"[{"environmentId":"env","threadId":"t","runId":"r","status":"completed","projectId":"app"}]"#)?
+        save_setting(tx,"goal:one","null")?
+        save_setting(tx,"provider-outcome:one",r#"{"status":"blocked","workersBasis":"stale"}"#)?
+        assert scalar(tx,"SELECT ?->>'$[0].state'",flight_tasks(tx,"[]")?,"")? == "checking"
+        let basis = digest(r#"[["env","t","r"]]"#)
+        save_setting(tx,"provider-outcome:one",scalar(tx,"SELECT json_object('status','blocked','workersBasis',?)",basis,"")?)?
+        assert scalar(tx,"SELECT ?->>'$[0].state'",flight_tasks(tx,"[]")?,"")? == "blocked"
+        save_setting(tx,"pull-request-cards",r#"[{"state":"merged","associations":[{"workId":"one"}]}]"#)?
+        assert flight_tasks(tx,"[]")? == "[]"
+    }
+}

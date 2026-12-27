@@ -1248,19 +1248,19 @@ pub fn settings_hapstack_body<S: 'static>(
                             .gap(6.)
                             .items_center()
                             .flex_wrap()
-                            .child(txt("Worker guidance", LABEL, c.text))
+                            .child(txt("Hapstack skills", LABEL, c.text))
                             .children(
                                 s.hapstack
                                     .as_ref()
                                     .and_then(|h| h.version.as_deref())
-                                    .map(|v| badge_pill(&format!("Host pin: v{v}"), c.pill, c.secondary)),
+                                    .map(|v| badge_pill(&format!("v{v}"), c.pill, c.secondary)),
                             ),
                     )
                     .child(txt(
                         if s.host_prefs.hapstack {
-                            "New requests start with this host’s pin. Existing work can retain an earlier pin."
+                            "Tot and project agents use Tot’s own copy on this host. Tot checks for updates every six hours and leaves global installs alone."
                         } else {
-                            "Tot won’t include Hapstack guidance in new worker assignments."
+                            "Tot and project agents won’t use Hapstack for new requests."
                         },
                         META,
                         c.secondary,
@@ -1319,7 +1319,7 @@ pub fn settings_hapstack_body<S: 'static>(
                 col().w_full().gap(2.)
                     .child(txt(&line, META, c.secondary).w_full().wrap())
                     .children(usage.last_version.as_deref().map(|version| {
-                        txt(&format!("Last worker pin: v{version}"), META, c.secondary).w_full().wrap()
+                        txt(&format!("Last used by a worker · v{version}"), META, c.secondary).w_full().wrap()
                     })),
             );
         }

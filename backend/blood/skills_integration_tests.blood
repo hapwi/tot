@@ -1,0 +1,130 @@
+namespace tot
+
+test "skills local updates and worker usage" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-skills", |dir: str| -> () { wh_case(dir,"skills")? })?
+    }
+}
+
+
+fn skill_commit(repo: str, version: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    if version != "" {
+        for file in ["plugin.json","package.json",".claude-plugin/plugin.json"] {
+            let path = "$repo/$file"
+            let data = wh_json(std.sys.Fs.read_text(path)?)?
+            std.sys.write_text(path,std.json.encode(with_member(data,"version",json_text(version))))?
+        }
+    }
+    let _ = fixture_git(repo,["add","-A"])?
+    let _ = fixture_git(repo,["-c","user.name=T","-c","user.email=t@example.invalid","commit","-qm","next"])?
+    fixture_git(repo,["rev-parse","HEAD"])?.trim()
+}
+
+fn skills_prepare(root: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let vendor = std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_VENDOR") ?? "../../vendor")?
+    std.sys.Fs.make_dir_all("$root/resources")?
+    for name in ["hapstack","shadcn"] { wh_process("cp",["-R","$vendor/$name","$root/resources/$name"])? }
+    let repo = "$root/published"
+    wh_process("cp",["-R","$vendor/hapstack",repo.clone()])?
+    std.sys.Fs.remove_tree("$repo/SOURCE.json")?
+    let _ = fixture_git(repo,["init","-qb","main"])?
+    let initial = skill_commit(repo,"")?
+    std.sys.Fs.make_dir_all("$repo/tests")?
+    initial
+}
+
+fn skills_command(root: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = wh_start(root)?
+    // The missing-remote case must also remain offline.
+    cmd.env = .Some(["HOME=$root/home","PATH=/usr/bin:/bin","TOT_BLOOD_CODEX=$root/codex","TOT_BLOOD_CLAUDE=$root/claude",
+        "TOT_BLOOD_PORT=0","TOT_RESOURCES=$root/resources","GIT_CONFIG_NOSYSTEM=1","GIT_ALLOW_PROTOCOL=file",
+        "GIT_CONFIG_COUNT=2","GIT_CONFIG_KEY_0=url.$root/published.insteadOf","GIT_CONFIG_VALUE_0=https://github.com/hapwi/hapstack.git",
+        "GIT_CONFIG_KEY_1=uploadpack.allowAnySHA1InWant","GIT_CONFIG_VALUE_1=true"])
+    cmd
+}
+
+fn skills_state(h: HandoffHost) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_call(h,"state?native=1&messages=1","",200)?.get("hapstack")?
+}
+
+
+fn skills_scenario(mut h: HandoffHost, initial: str, mut child: std.sys.IoChild) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let root = h.root
+    let shipped = attr(wh_json(std.sys.Fs.read_text("$root/resources/hapstack/SOURCE.json")?)?,"version")
+    let deadline = wh_deadline()
+    let state = skills_state(h)?
+    while !one_of(attr(state.get("update")?,"status"),["up_to_date","check_failed"]) {
+        wh_pause(deadline)
+        state = skills_state(h)?
+    }
+    assert attr(state,"version") == shipped && state.get_view("root").is_none()
+    assert attr(state,"commit") == initial && attr(state,"source") == "app-managed" && state.get("update")?.get("stale")? == .Bool(false)
+    for (kind,required) in [("skills","hap-mode"),("playbooks","bug-fix"),("principles","")] {
+        let entries = state.get("contents")?.get(kind)?
+        let found = false
+        let described = false
+        for i in 0u64..entries.len() {
+            let entry = entries.at(i)?
+            if attr(entry,"name") == required { found = true }
+            if attr(entry,"description") != "" { described = true }
+            else { assert kind == "playbooks" }
+        }
+        assert described && (if kind == "principles" { entries.len() > 5 } else { found })
+    }
+    let usage = state.get("usage")?
+    assert usage.len() == 3 && usage.get("workerCount")? == wh_json("0")? && usage.get("lastSuppliedAt")? == .Null && usage.get("lastVersion")? == .Null
+    let repo = "$root/published"
+    std.sys.write_text("$repo/tests/x","no")?
+    let second = skill_commit(repo,"0.99.0")?
+    let _ = wh_call(h,"hapstack/check","{}",202)?
+    state = skills_state(h)?
+    assert attr(state,"version") == "0.99.0" && attr(state,"commit") == second && attr(state.get("update")?,"availableVersion") == "0.99.0"
+    let copy = "$root/host/hapstack/versions/$second"
+    assert std.sys.Fs.exists("$copy/skills/hap-mode/SKILL.md")? && !std.sys.Fs.exists("$copy/tests")?
+    for item in std.sys.Fs.list("$root/host/hapstack")? { assert !item.name.starts_with("stage-") }
+    let skill = "$repo/skills/hap-mode/SKILL.md"
+    for (version,reason) in [("1.0.0","major version"),("0.99.1","broken link"),("0.10.0","older")] {
+        if version == "0.99.1" { std.sys.write_text(skill,"[gone](nowhere.md)")? }
+        if version == "0.10.0" { std.sys.write_text(skill,std.sys.Fs.read_text("$root/resources/hapstack/skills/hap-mode/SKILL.md")?)? }
+        let _ = skill_commit(repo,version)?
+        let _ = wh_call(h,"hapstack/check","{}",202)?
+        state = skills_state(h)?
+        let update = state.get("update")?
+        assert attr(state,"commit") == second && attr(update,"status") == "incompatible" && attr(update,"error").contains(reason)
+    }
+    wh_process("ln",["-s","LICENSE","$repo/docs/link"])?
+    let _ = skill_commit(repo,"0.99.2")?
+    let _ = wh_call(h,"hapstack/check","{}",202)?
+    let update = skills_state(h)?.get("update")?
+    assert attr(update,"error").contains("link") && attr(update,"lastSuccessfulAt") != ""
+    std.sys.Fs.rename(repo,"$root/gone")?
+    let _ = wh_call(h,"hapstack/check","{}",202)?
+    state = skills_state(h)?
+    assert attr(state.get("update")?,"status") == "check_failed" && attr(state,"version") == "0.99.0"
+    skills_tools(mut h,second,copy)?
+    wh_idle(h)?
+    wh_stop(mut child)?
+    {
+        let next = std.sys.spawn_io(skills_command(root)?,std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move next)
+        h.origin = read_origin(mut next)?
+        assert attr(skills_state(h)?,"version") == "0.99.0"
+        wh_stop(mut next)?
+    }
+    std.sys.Fs.rename(copy,"$root/moved")?
+    // Dev launches point at the checkout. Its kits live one level below the viewer assets.
+    std.sys.Fs.rename("$root/resources","$root/bundled")?
+    std.sys.Fs.make_dir_all("$root/resources")?
+    std.sys.Fs.rename("$root/bundled","$root/resources/vendor")?
+    let last = std.sys.spawn_io(skills_command(root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move last)
+    h.origin = read_origin(mut last)?
+    let seeded = skills_state(h)?
+    assert attr(seeded,"version") == shipped && attr(seeded,"source")=="app-managed"
+    let seed = "$root/host/hapstack/versions/${attr(seeded,"commit")}"
+    assert attr(seeded,"entryPath")=="$seed/skills/hap-mode/SKILL.md"
+    std.sys.Fs.rename("$root/resources","$root/detached")?
+    let _ = wh_call(h,"preferences",r#"{"hapstack":true}"#,0)?
+    let installed = ask_skills(mut h,r#"{"action":"invoke","id":"hapstack:catchup"}"#)?
+    assert attr(installed,"folder")=="$seed/skills/catch-up" && attr(installed,"revision")==attr(seeded,"commit")
+}

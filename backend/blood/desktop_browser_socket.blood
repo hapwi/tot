@@ -1,0 +1,195 @@
+namespace tot
+
+// The live reactor owns detached descriptors. No socket or command crosses
+// into a replacement generation, including a reconnect on the same device.
+struct DesktopPipe {
+    id: http.ConnId, channel: str, socket: bool, fd: i32, heartbeat: i64,
+    rx: std.bytes.Bytes, out: std.bytes.Bytes, answer: str = ""
+}
+
+priv fn desktop_attach(host: Tx, req: http.Request, endpoint: str, instance: str, channel: str, now: i64) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.route_id()==362 {
+        if guard(host,req,endpoint,instance,now)?.is_some() { return "" }
+        return first(host,r#"UPDATE desktop_clients SET channel=?,live_auth=?,live_endpoint=?,ticket=NULL
+            WHERE id=? AND device=? AND engine='' RETURNING id"#,
+            [channel.clone(),request_hash(req),endpoint.clone(),query_arg(req,"clientId",""),window_device(chat_device(host,req)?)],"")?
+    }
+    if req.route_id()!=361 || req.query().len()!=0 || !checked_headers(req,endpoint.starts_with("https://")) ||
+       (req.header("Origin") ?? endpoint.clone())!=endpoint ||
+       std.text.lower(req.header("Upgrade") ?? "")!="websocket" ||
+       std.text.lower(req.header("Connection") ?? "")!="upgrade" ||
+       req.header("Sec-WebSocket-Version")!=.Some("13") { return "" }
+    let accept = http.websocket_accept_key(req.header("Sec-WebSocket-Key") ?? "")
+    let protocols = (req.header("Sec-WebSocket-Protocol") ?? "").split(",")
+    if accept=="" || protocols.len()!=2 { return "" }
+    let cred = if protocols[0].trim()=="tot-browser-v1" { protocols[1].trim() }
+        else if protocols[1].trim()=="tot-browser-v1" { protocols[0].trim() } else { "" }
+    if !cred.starts_with("ticket.") || cred.len()!=50 { return "" }
+    let hash = digest(cred[7..50])
+    let auth = first(host,"SELECT auth FROM desktop_clients WHERE ticket=? AND endpoint=? AND expires>?",
+        [hash.clone(),endpoint.clone(),"$now"],"missing")?
+    if auth=="missing" || !desktop_authorized(host,auth,endpoint,instance,now)? { return "" }
+    first(host,"UPDATE desktop_clients SET channel=?,live_auth=auth,live_endpoint=endpoint,ticket=NULL WHERE ticket=? RETURNING ?",
+        [channel.clone(),hash,accept],"")?
+}
+
+fn desktop_stream(db: u64, req: http.Request, endpoint: str, instance: str, id: http.ConnId, date: [u8],
+    mut out: std.bytes.Bytes, mut pipes: Vec<DesktopPipe>) -> http.StreamAction needs { SQLite, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    let channel = "${id.raw()}"
+    let result = transaction(db,true,|mut host: Tx| -> str {
+        let accepted = desktop_attach(host,req,endpoint,instance,channel,now)?
+        if accepted!="" {
+            // Bindings must be confirmed by the replacement channel's inventory.
+            run_sql(host,"UPDATE desktop_owned SET observed=NULL WHERE client=?",[accepted.clone()])?
+            run_sql(host,"UPDATE desktop_tabs SET control=NULL WHERE client=(SELECT id FROM desktop_clients WHERE channel=?)",[channel.clone()])?
+        }
+        accepted
+    }) ?? ""
+    if result=="" {
+        http.write_response(mut out,http.Response.status(403),date,true,.Full)
+        return .Respond
+    }
+    let socket = req.route_id()==361
+    let initial = std.bytes.Bytes.new()
+    let ready = r#"{"type":"ready","heartbeatMs":15000}"#
+    let inventory = r#"{"type":"inventory"}"#
+    if socket {
+        out.push_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $result\r\nSec-WebSocket-Protocol: tot-browser-v1\r\n\r\n")
+        http.ws_encode_frame_into(mut initial,true,1,std.bytes.of_str(ready),.None)
+        http.ws_encode_frame_into(mut initial,true,1,std.bytes.of_str(inventory),.None)
+    } else {
+        let response = http.begin_response(mut out,200,date)
+        let _ = response.header(mut out,"Content-Type","application/x-ndjson")
+        let _ = response.header(mut out,"Cache-Control","no-store")
+        let _ = response.header(mut out,"X-Accel-Buffering","no")
+        let _ = response.header(mut out,"Connection","close")
+        http.finish_headers(mut out,move response)
+        out.push_str("{\"type\":\"heartbeat\"}\n$inventory\n")
+    }
+    pipes.push(DesktopPipe { id,channel,socket,fd: -1,heartbeat: now+15000,rx: std.bytes.Bytes.new(),out: move initial })
+    if socket { .UpgradeDetach } else { .StartSse { config: http.SseConfig { max_queue_bytes: 1048576 } } }
+}
+
+fn desktop_detach(mut pipes: Vec<DesktopPipe>, move conn: http.DetachedConn) needs { std.sys.Net } {
+    for i in 0..pipes.len() {
+        if pipes[i].id==conn.id() && pipes[i].socket && pipes[i].fd<0 {
+            let (_,raw,buf) = conn.into_raw()
+            pipes[i].fd = raw
+            pipes[i].rx = move buf
+            return
+        }
+    }
+    conn.close()
+}
+
+priv fn desktop_frames(host: Tx, mut pipe: DesktopPipe) -> bool needs { SQLite } fails { DbError } {
+    for _ in 0..32 {
+        match http.ws_decode_frame(pipe.rx.view_of(),3145728) {
+            .Incomplete => return pipe.rx.len()<=3145742,
+            .Frame { frame, consumed } => {
+                if !frame.masked || !frame.fin { return false }
+                pipe.rx.consume(consumed)
+                if frame.opcode==9 {
+                    http.ws_encode_frame_into(mut pipe.out,true,10,frame.payload.view_of(),.None)
+                } else if frame.opcode==1 {
+                    let .Ok(doc) = try std.json.Doc.parse_bytes(frame.payload.view_of()) else { return false }
+                    if !desktop_event(host,pipe.channel,doc.root().to_value())? { return false }
+                } else if frame.opcode!=10 { return false }
+            },
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn desktop_pump(host: Tx, mut pipe: DesktopPipe, fd: std.os.Fd) -> bool needs { SQLite, std.sys.Net } {
+    if pipe.rx.len()<3145742 {
+        let n = try { std.sys.Net.recv_upto(fd,mut pipe.rx,65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 1u64,
+            std.sys.IoError { .. } => return false
+        }
+        if n==0 { return false }
+    }
+    if !(desktop_frames(host,mut pipe) ?? false) { return false }
+    if pipe.out.len()>0 {
+        let n = try { std.sys.Net.send_from(fd,pipe.out,0)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0u64,
+            std.sys.IoError { .. } => return false
+        }
+        pipe.out.consume(n)
+    }
+    true
+}
+
+priv fn desktop_write(host: Tx, mut pipe: DesktopPipe, instance: str, now: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let binding = scalar(host,"SELECT json_array(live_auth,live_endpoint) FROM desktop_clients WHERE channel=?",pipe.channel,"")?
+    if binding=="" || !desktop_authorized(host,scalar(host,"SELECT ?->>0",binding,"")?,scalar(host,"SELECT ?->>1",binding,"")?,instance,now)? { return false }
+    if pipe.socket && pipe.fd<0 { return now<pipe.heartbeat }
+    let lines: Vec<str> = []
+    if now>=pipe.heartbeat {
+        lines.push(r#"{"type":"heartbeat"}"#)
+        pipe.heartbeat = now+15000
+    }
+    let line = scalar(host,"DELETE FROM desktop_outbox WHERE rowid=(SELECT min(rowid) FROM desktop_outbox WHERE channel=?) RETURNING body",pipe.channel,"")?
+    if line!="" { lines.push(line) }
+    for body in lines {
+        if pipe.socket { http.ws_encode_frame_into(mut pipe.out,true,1,std.bytes.of_str(body),.None) }
+        else { pipe.out.push_str("$body\n") }
+    }
+    pipe.out.len()<=1048576
+}
+
+fn desktop_tick(host: Tx, instance: str, mut pipes: Vec<DesktopPipe>, mut reactor: http.Reactor, sockets: http.SocketTransport, ms: u64, mut sending: Vec<http.ConnId>)
+    needs { SQLite, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1000000
+    let i = 0u64
+    while i<pipes.len() {
+        if pipes[i].answer!="" {
+            let answer = pipes[i].answer.clone()
+            let status = scalar(host,"SELECT status FROM desktop_signins WHERE id=?",answer,"") ?? ""
+            let id = pipes[i].id
+            if status=="opening" && now<pipes[i].heartbeat && reactor.stream_queued(id).is_some() { i+=1; continue }
+            if status=="opening" {
+                run_sql(host,"UPDATE desktop_signins SET status='unavailable' WHERE id=?",[answer.clone()]) ?? ()
+                run_sql(host,"DELETE FROM desktop_outbox WHERE body->>'requestId'=?",[answer]) ?? ()
+            }
+            let reply = http.Response.json(200,DesktopAnswer { status: if status=="waitingForUser" { status } else { "unavailable" } })
+            let bytes = std.bytes.Bytes.new()
+            http.write_response(mut bytes,reply.with_header("Cache-Control","no-store").with_header("X-Tot-Instance",instance),pipes[i].rx.view_of(),true,.Full)
+            let sent = reactor.push_sse_raw_sockets(sockets,id,bytes.view_of(),ms)
+            if sent==.Sent || sent==.Queued { sending.push(id) }
+            let _ = try pipes.swap_remove(i)
+            continue
+        }
+        let ok = desktop_write(host,mut pipes[i],instance,now) ?? false
+        if pipes[i].socket {
+            if pipes[i].fd>=0 {
+                let fd = std.os.from_raw(pipes[i].fd)
+                ok = ok && desktop_pump(host,mut pipes[i],fd)
+                if ok { pipes[i].fd = std.os.into_raw(move fd) } else { std.sys.Net.close_quiet(move fd) }
+            }
+        } else {
+            let id = pipes[i].id
+            ok = ok && reactor.stream_queued(id).is_some()
+            if ok && pipes[i].out.len()>0 {
+                let sent = reactor.push_sse_raw_sockets(sockets,id,pipes[i].out.view_of(),ms)
+                ok = sent==.Sent || sent==.Queued
+                pipes[i].out.clear()
+            }
+            if !ok { let _ = reactor.close_stream_sockets(sockets,id) }
+        }
+        if ok { i+=1; continue }
+        let channel = pipes[i].channel.clone()
+        run_sql(host,"UPDATE desktop_clients SET channel=NULL WHERE channel=?",[channel.clone()]) ?? ()
+        run_sql(host,"DELETE FROM desktop_outbox WHERE channel=?",[channel]) ?? ()
+        let _ = try pipes.swap_remove(i)
+    }
+}
+
+fn desktop_shutdown(mut pipes: Vec<DesktopPipe>) needs { std.sys.Net } {
+    for pipe in pipes { if pipe.fd>=0 { std.sys.Net.close_quiet(std.os.from_raw(pipe.fd)) } }
+    pipes.clear()
+}

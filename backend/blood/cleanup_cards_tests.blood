@@ -1,0 +1,44 @@
+namespace tot
+
+test "cleanup cards bind the active session, reject changed files and replay an exact removal" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-cleanup", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let .Some(w) = allocate_worker_checkout(root,"worker") else { assert false; return }
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            terminal_init(tx)?
+            pending_owner_fixture(tx)?
+            run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','Project',?,'[]','now','now')",[root.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex','approval-required',
+                'default',NULL,'now','now',NULL,NULL,json_object('id','worker','worktreePath',?,'branch',?,
+                'lineage',json_object('parentThreadId','parent','relationshipToParent','subagent')),'codex')"#,[w.path.clone(),w.branch.clone()])?
+            run_sql(tx,"INSERT INTO tot_worker_checkouts VALUES('run','job','hash','worker',?,1)",[root.clone()])?
+            run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('done','worker',1,'codex','codex',NULL,'completed','now',NULL,'{}')",[])?
+            run_sql(tx,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('origin','p','c','task','','completed','now','now')",[])?
+            let offer = first(tx,r#"SELECT json_object('sessionId','s','environmentId','env','id','card','status','pending','messageId','msg',
+                'title','Task','originId','origin','target',json_object('projectId','p','path',?,'branch',?,'expectedHead',?,
+                'threadIds',json_array('worker'),'projectBotCleanup',json_object('parentThreadId','parent')))"#,
+                [w.path.clone(),w.branch.clone(),storage_head(root)],"")?
+            let answer = std.json.decode<std.json.Value>(r#"{"id":"card","remove":true}"#)?
+            let key = "project-worktree-cleanup:card"
+            save_setting(tx,key,offer.replace("env\"","other\""))?
+            assert cleanup_answer(tx,tx,answer)?.status==404
+            save_setting(tx,key,offer)?
+            let cards = cleanup_cards(tx,chat_owner(tx,tx)?,"env")?
+            assert cards.contains("card") && !cards.contains(w.path)
+            std.sys.write_text("${w.path}/note","keep")?
+            assert parity_body(cleanup_answer(tx,tx,answer)?).contains("pending")
+            assert std.sys.Fs.read_text("${w.path}/note")?=="keep"
+            std.sys.Fs.remove("${w.path}/note")?
+            assert parity_body(cleanup_answer(tx,tx,answer)?).contains("removed")
+            assert !std.sys.Fs.exists(w.path)?
+            assert parity_body(cleanup_answer(tx,tx,answer)?).contains("removed")
+            assert std.sys.Fs.read_text("$root/file")?=="original"
+        })?
+    }
+}

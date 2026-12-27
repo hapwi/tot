@@ -1,0 +1,190 @@
+namespace worker_fixture
+
+priv fn rejected_apply(mut p: Peer, n: u64, args: std.json.Value, head: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let _ = call(mut p,n,"tot_project_apply_worker",args,false)?
+    assert git(["rev-parse","HEAD"])? == head && std.sys.Fs.read_text("marker")? == "baseline"
+}
+
+priv fn verify_apply(mut p: Peer, args: std.json.Value, checkout_path: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let head = attr(args,"expectedHead")
+    let commit = attr(args,"workerCommit")
+    let n = 61u64
+    for directory in [checkout_path.clone(),p.cwd.clone()] {
+        let dirty = "$directory/local-work.txt"
+        {
+            let fd = std.sys.Fs.open(dirty,.CreateNew)?
+            defer { std.sys.Fs.close(move fd) ?? () }
+            std.sys.Fs.write_all(fd,"preserve me")?
+        }
+        rejected_apply(mut p,n,args,head)?
+        assert std.sys.Fs.read_text(dirty)? == "preserve me"
+        std.sys.Fs.remove(dirty)?
+        n += 1
+    }
+    rejected_apply(mut p,63,put(args,"expectedBranch",.Str("refs/heads/other")),head)?
+    rejected_apply(mut p,64,put(args,"expectedHead",.Str(commit.clone())),head)?
+    rejected_apply(mut p,65,put(args,"workerCommit",.Str(head.clone())),head)?
+    for (number,status) in [(66u64,"applied"),(67u64,"already-applied")] {
+        let applied = call(mut p,number,"tot_project_apply_worker",args,true)?
+        assert eq(applied,parse("{\"status\":\"$status\",\"branch\":\"refs/heads/main\",\"commit\":\"$commit\"}")?)
+        assert git(["rev-parse","HEAD"])? == commit && std.sys.Fs.read_text("marker")? == "review-worker"
+    }
+}
+
+priv fn poll_call(mut p: Peer, mut n: u64, tool: str, args: std.json.Value, deadline: u64) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    loop {
+        n += 1
+        let result = rpc(mut p,parse("$n")?,tool,args,.None)?
+        if result != .Null { return result }
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.millis(80))
+    }
+}
+
+fn review(mut p: Peer, scenario: str, assignment: std.json.Value, access: bool) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    p.prefix = "review"
+    let wake = scenario == "review-wake"
+    let worker = assignment.clone()
+    if !wake {
+        project_tools(p)
+        let args = parse(r#"{"clientRequestId":"inspect-source","isolation":"worktree","title":"Inspect source","task":"review-worker",
+            "outcome":{"goal":"Verify the project source","context":"Offline fixture","criteria":["The thread checkout contains the expected marker."],
+            "risk":"A different checkout might look similar.","inspect":"Read marker","proof":"direct","effort":"medium"}}"#)?
+        if exists("quick-worker")? { args = put(args,"outcome",.Str("quick")) }
+        if access { args = put(args,"readOnly",.Bool(false)) }
+        worker = call(mut p,1,"tot_thread_start",args,true)?
+        assert attr(worker,"status") == "accepted" && attr(worker,"taskId") != ""
+    }
+    let organize = "t3_thread_organize"
+    let thread = worker.get("threadId")?
+    let task = worker.get("taskId")?
+    let settle = parse("{\"action\":\"settle\",\"threadId\":$thread}")?
+    let settled = parse("{\"threadId\":$thread,\"status\":\"settled\"}")?
+    if !wake && exists("quick-worker")? {
+        let n = 1u64
+        assert eq(poll_call(mut p,mut n,organize,settle,std.sys.Clock.now()+10000000000)?,settled) && n <= 200
+        std.sys.write_text("review-accepted",std.json.encode(worker))?
+        return
+    }
+    if !wake && exists("async-review")? {
+        std.sys.write_text("review-assignment",std.json.encode(worker))?
+        return
+    }
+    let pin = put(settle,"action",.Str("pin"))
+    let tool = "tot_project_review"
+    let page_args = parse(r#"{"action":"read","path":"marker"}"#)?
+    let inspect = parse("{\"action\":\"inspect\",\"taskId\":$task}")?
+    let accept = put(parse(r#"{"action":"accept","evidenceIds":["latest-read"],"findings":["The thread checkout has the expected marker."]}"#)?,"taskId",task)
+    accept = put(accept,"runId",worker.get("runId")?)
+    if !wake {
+        let _ = call(mut p,2,"tot_project_files",page_args,false)?
+        let _ = call(mut p,3,tool,accept,false)?
+        touch("early-rejected")?
+        wait("allow-inspect",10)?
+    } else {
+        let _ = call(mut p,2,"tot_thread_start",parse(r#"{"clientRequestId":"unauthorized","title":"Extra work","task":"review-worker","outcome":"quick","isolation":"worktree"}"#)?,false)?
+    }
+    let limit = if exists("resume-worker")? { 2u64 } else { 0u64 }
+    let runs: Vec<str> = []
+    if (try worker.get("runs")) is .Ok(history) {
+        for i in 0..history.len() { runs.push(history.at(i)?.as_str() ?? "") }
+    } else { runs.push(attr(worker,"runId")) }
+    let finished = true
+    let attempt = 100u64
+    for revision in runs.len()-1..=limit {
+        let deadline = std.sys.Clock.now()+10000000000
+        let inspected = poll_call(mut p,mut attempt,tool,inspect,deadline)?
+        assert inspected.get("taskId")? == task && inspected.get("threadId")? == thread
+        assert attr(inspected.get("workerResult")?,"text") == "finished"
+        let run = runs[runs.len()-1].clone()
+        assert attr(inspected,"isolation") == "worktree"
+        if wake {
+            let control = "tot_worker_control"
+            let read = put(parse(r#"{"action":"read"}"#)?,"threadId",thread)
+            let detail = call(mut p,201,control,read,true)?
+            assert attr(detail,"runId")==run && attr(detail,"isolation")=="worktree" && detail.get("taskId")?==task
+            let list = call(mut p,202,control,parse(r#"{"action":"list"}"#)?,true)?
+            assert list.get("workers")?.len()==1 && eq(list.get("workers")?.at(0)?,detail)
+            let _ = call(mut p,203,control,put(read,"runId",.Str("other")),false)?
+            let _ = call(mut p,204,control,put(read,"threadId",.Str("other")),false)?
+            let _ = call(mut p,205,control,put(put(read,"action",.Str("pause")),"runId",.Str(run.clone())),false)?
+        }
+        assert attr(inspected,"runId") == run && inspected.get("revision")? == parse("$revision")?
+        assert inspected.get("remaining")? == parse("${2u64-revision}")?
+        assert inspected.get("evidence")? == parse("[]")? && attr(inspected.get("plan")?,"proof") == "direct"
+        accept = put(accept,"runId",.Str(run.clone()))
+        let n = 10*revision
+        let _ = call(mut p,n+4,tool,accept,false)?
+        let _ = call(mut p,n+9,organize,settle,false)?
+        let _ = call(mut p,n+7,"tot_project_files",put(page_args,"path",.Str("evidence.txt")),false)?
+        let page = call(mut p,n+5,"tot_project_files",page_args,true)?
+        let marker = if exists("editable-review")? {
+            match revision { 0 => "review-worker", 1 => "review-revision-one", _ => "review-revision-two" }
+        } else { "baseline" }
+        assert attr(page,"path") == "marker" && attr(page,"text") == marker
+        if limit == 0 { break }
+        let reason = match revision { 0 => "review-revision-one", 1 => "review-revision-two", _ => "review-revision-three" }
+        let revise = parse("{\"action\":\"revise\",\"taskId\":$task,\"runId\":\"$run\",\"reason\":\"$reason\"}")?
+        let changed = call(mut p,n+6,tool,revise,revision != limit)?
+        if revision == limit { break }
+        assert changed.get("taskId")? == task && changed.get("threadId")? == thread
+        let next = attr(changed,"runId")
+        assert next != "" && !runs.contains(next)
+        if revision == 0 && !wake {
+            touch("revision-accepted")?
+            while !exists("retry-revision")? {
+                assert std.sys.Clock.now() < deadline
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        }
+        assert eq(call(mut p,n+7,tool,revise,true)?,changed)
+        if revision == 0 && !wake { touch("revision-retried")? }
+        let _ = call(mut p,n+8,tool,put(revise,"reason",.Str("different correction")),false)?
+        runs.push(move next)
+        if wake {
+            std.sys.write_text("review-assignment",std.json.encode(put(worker,"runs",parse(std.json.encode(runs))?)))?
+            finished = false
+            break
+        }
+        if exists("revoke-revision")? { break }
+    }
+    let checkout_path = "${p.cwd}-tot-${attr(worker,"threadId")}"
+    let apply_args = std.json.Value.Null
+    if exists("apply-worker")? {
+        assert std.sys.Fs.stat("$checkout_path/.git")?.kind == .File
+        let head = git(["rev-parse","HEAD"])?
+        let commit = git(["-C",checkout_path.clone(),"rev-parse","HEAD"])?
+        assert head != commit && git(["rev-parse","$commit^"])? == head
+        apply_args = parse("{\"threadId\":$thread,\"expectedBranch\":\"refs/heads/main\",\"expectedHead\":\"$head\",\"workerCommit\":\"$commit\"}")?
+        assert git(["status","--porcelain"])? == "" && git(["-C",checkout_path.clone(),"status","--porcelain"])? == ""
+        rejected_apply(mut p,60,apply_args,head)?
+    }
+    let last = std.json.Value.Str(runs[runs.len()-1].clone())
+    if exists("revoke-revision")? { touch("lead-finished")? }
+    else if exists("block-review")? {
+        let blocked = parse("{\"action\":\"blocked\",\"taskId\":$task,\"runId\":$last,\"reason\":\"Missing proof\"}")?
+        let decision = call(mut p,41,tool,blocked,true)?
+        let _ = call(mut p,42,organize,settle,false)?
+        std.sys.write_text("review-accepted",std.json.encode(put(decision,"threadId",thread)))?
+    } else if finished {
+        let decision = call(mut p,41,tool,accept,true)?
+        assert eq(decision,parse("{\"action\":\"accept\",\"taskId\":$task,\"runId\":$last}")?)
+        assert eq(call(mut p,42,tool,accept,true)?,decision)
+        let _ = call(mut p,43,tool,put(accept,"findings",parse(r#"["Changed finding"]"#)?),false)?
+        if apply_args != .Null { verify_apply(mut p,apply_args,checkout_path)? }
+        let _ = call(mut p,44,organize,put(settle,"threadId",.Str("other")),false)?
+        let _ = call(mut p,45,organize,put(settle,"runId",last),false)?
+        if exists("pin-worker")? {
+            let pinned = call(mut p,46,organize,pin,true)?
+            assert (pinned.get("sequence")?.as_i64() ?? 0) > 0 && eq(call(mut p,47,organize,pin,true)?,pinned)
+            let _ = call(mut p,48,organize,settle,false)?
+        } else if !exists("manual-settle")? {
+            if wake { let _ = call(mut p,46,organize,pin,false)? }
+            assert eq(call(mut p,47,organize,settle,true)?,settled)
+            assert eq(call(mut p,48,organize,settle,true)?,settled)
+            let _ = call(mut p,49,organize,pin,false)?
+            let _ = call(mut p,50,tool,inspect,false)?
+        }
+        std.sys.write_text("review-accepted",std.json.encode(put(decision,"runs",parse(std.json.encode(runs))?)))?
+    }
+}

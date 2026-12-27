@@ -1,0 +1,1425 @@
+namespace tot
+
+// The desktop stages the package. Only a verified installation can finish the update.
+
+priv const UPDATES_CONTROLLER_TTL_MS: i64 = 45000i64
+priv const UPDATES_LATEST_CHECK_MAX_TTL_MS: i64 = 120000i64
+priv const UPDATES_MIGRATION_GUIDANCE: str = "Keep using Latest, or back up this host and recover a compatible pre-Latest copy separately."
+
+priv struct UpdatesHostReleaseInfo {
+    version: str,
+    source_commit: Option<str>,
+}
+
+priv struct UpdatesControllerState {
+    id: str,
+    version: str,
+    seen_at: i64,
+    channel: Option<str>,
+    installed_channel: Option<str>,
+    source_commit: Option<str>,
+    staging: bool,
+    latest_staging: bool,
+    sequence: Option<u64>,
+}
+
+priv struct UpdatesRequestState {
+    id: str,
+    version: str,
+    source_commit: Option<str>,
+    return_to_stable: bool,
+    snapshot_sequence: Option<u64>,
+    phase: str,
+    error: Option<str>,
+    detail: Option<str>,
+    progress: Option<i64>,
+}
+
+priv struct UpdatesLatestCheck {
+    id: str,
+    expires_at: i64,
+    offer: Option<UpdatesSnapshotTarget>,
+    error: Option<str>,
+}
+
+priv struct UpdatesEphemeral {
+    seen_id: str,
+    seen_at: i64,
+    latest_check: Option<UpdatesLatestCheck>,
+}
+
+priv struct UpdatesHostState {
+    controller: Option<UpdatesControllerState>,
+    request: Option<UpdatesRequestState>,
+}
+
+priv struct UpdatesRejection {
+    status: u16,
+    message: str,
+}
+
+// Reset ephemeral in-memory-equivalent update state at host startup while keeping
+// persisted `settings['host-app-update']` requests intact across restarts.
+fn updates_init(db: u64) needs { SQLite } fails { DbError } {
+    transaction(db, true, |mut tx: Tx| -> () {
+        run_sql(tx, "DROP TABLE IF EXISTS tot_update_ephemeral", [])?
+        updates_ensure_ephemeral_table(tx)?
+        updates_ensure_release_cache(tx)?
+    })?
+}
+
+priv fn updates_ensure_ephemeral_table(tx: Tx) needs { SQLite } fails { DbError } {
+    run_sql(tx, r#"CREATE TABLE IF NOT EXISTS tot_update_ephemeral (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        seen_id TEXT NOT NULL DEFAULT '',
+        seen_at INTEGER NOT NULL DEFAULT 0,
+        latest_check_json TEXT NOT NULL DEFAULT 'null'
+    )"#, [])?
+}
+
+priv fn updates_parse_host_release(release_json: str) -> UpdatesHostReleaseInfo {
+    let .Ok(val) = try std.json.decode<std.json.Value>(release_json) else {
+        return UpdatesHostReleaseInfo { version: "0.1.0-dev", source_commit: .None }
+    }
+    let ver = attr(val, "version")
+    let commit = attr(val, "sourceCommit")
+    UpdatesHostReleaseInfo {
+        version: if ver != "" { ver } else { "0.1.0-dev" },
+        source_commit: if updates_is_commit(commit) { .Some(commit) } else { .None },
+    }
+}
+
+// Local hosting desktop control: direct loopback transport, no forwarded headers,
+// no paired bearer/cookie credential, same-origin or omitted Origin.
+priv fn updates_is_host_control(req: http.Request, endpoint: str) -> bool {
+    if endpoint == "" || endpoint.starts_with("https://") { return false }
+    if request_hash(req) != "" { return false }
+    if req.header("Authorization").is_some() || req.header("X-Tot-Instance").is_some() { return false }
+    if req.header("X-Forwarded-Proto").is_some() || req.header("X-Forwarded-Host").is_some() ||
+       req.header("X-Forwarded-For").is_some() { return false }
+    let orig = req.header("Origin") ?? ""
+    orig == "" || orig == endpoint
+}
+
+// Full control: either the local hosting desktop or an active paired device with all control scopes.
+priv fn updates_is_device_control(host: Tx, req: http.Request, endpoint: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if updates_is_host_control(req, endpoint) { return true }
+    let hash = request_hash(req)
+    hash != "" && terminal_control(host, hash)?
+}
+
+priv fn updates_is_preparing_phase(phase: str) -> bool {
+    phase == "preparing" || phase == "staging" || phase == "prepared"
+}
+
+priv fn updates_is_active_phase(phase: str) -> bool {
+    phase != "completed" && phase != "error"
+}
+
+priv fn updates_is_policy_blocking_phase(phase: str) -> bool {
+    phase == "queued" || phase == "downloading" || phase == "committing" || phase == "installing"
+}
+
+// A candidate can answer health checks before the supervisor selects it.
+// Check the published receipt only at completion, outside the live state feed.
+priv fn updates_release_selected(rel: UpdatesHostReleaseInfo) -> bool
+    needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = std.sys.Env.var("TOT_SUPERVISOR") else { return true }
+    let .Some(instance) = std.sys.Env.var("TOT_NATIVE_INSTANCE") else { return false }
+    let .Ok(parent) = try std.path.parent(dir) else { return false }
+    let path = "$parent/installation.json"
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return false }
+    if info.kind!=.File || info.len>1048576 { return false }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(raw) = text else { return false }
+    let .Ok(record) = try std.json.decode<std.json.Value>(raw) else { return false }
+    instance!="" && attr(record,"product")=="Tot" && attr(record,"runtime")=="blood" &&
+        attr(record,"instanceId")==instance && attr(record,"version")==rel.version &&
+        rel.source_commit==.Some(attr(record,"sourceCommit"))
+}
+
+priv fn updates_v2_migration_name(id: i64) -> str {
+    match id {
+        55 => "OrchestrationV2",
+        56 => "RemoveRedundantProjectionIndexes",
+        57 => "ScheduledTaskWebhooks",
+        58 => "WebhookRelayDeliveries",
+        59 => "McpAppModelContext",
+        60 => "ThreadSnapshotWindowIndexes",
+        61 => "PullRequestReviewGuides",
+        62 => "ThreadFailureLookupIndex",
+        63 => "DropUnusedV1Projections",
+        64 => "TurnItemMessageOrdinalIndex",
+        65 => "NativeAttemptReceipts",
+        66 => "ConversationHistoryIndexes",
+        67 => "TotOutcomeReceipts",
+        68 => "PerformanceIndexes",
+        69 => "TurnItemsThreadTypeIndex",
+        70 => "RestartRecoveryIndexes",
+        71 => "TimelineReadIndexes",
+        72 => "MessageSearch",
+        _ => "",
+    }
+}
+
+// Verify host and execution SQLite schemas before authorizing a Latest -> Stable switch.
+priv fn updates_stable_preflight(host: Tx, execution: u64, backend_commit: Option<str>) -> str
+    needs { SQLite } fails { DbError } {
+    let .Some(commit) = backend_commit else {
+        return "The running Tot Chat build could not be verified. $UPDATES_MIGRATION_GUIDANCE"
+    }
+    if !updates_is_commit(commit) {
+        return "The running Tot Chat build could not be verified. $UPDATES_MIGRATION_GUIDANCE"
+    }
+    if first(host, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_host_schema'", [], "")? == "1" {
+        let ok = first(host, r#"SELECT 1 FROM tot_host_schema WHERE singleton=1
+            AND typeof(schema_version)='integer' AND typeof(min_reader_version)='integer'
+            AND schema_version>=min_reader_version AND min_reader_version<=1
+            AND (SELECT count(*) FROM tot_host_schema)=1"#, [], "")?
+        if ok != "1" {
+            return "Tot could not verify the host database migration history. $UPDATES_MIGRATION_GUIDANCE"
+        }
+    }
+    if execution == 0 {
+        return "Tot could not verify the host database migration history. $UPDATES_MIGRATION_GUIDANCE"
+    }
+    let etx = Tx { db: execution }
+    if first(etx, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_execution_schema'", [], "")? == "1" {
+        let ok = first(etx, r#"SELECT 1 FROM tot_execution_schema WHERE singleton=1
+            AND typeof(schema_version)='integer' AND typeof(min_reader_version)='integer'
+            AND schema_version>=min_reader_version AND schema_version<=1 AND min_reader_version<=1
+            AND (SELECT count(*) FROM tot_execution_schema)=1"#, [], "")?
+        if ok != "1" {
+            return "Tot could not verify the host database migration history. $UPDATES_MIGRATION_GUIDANCE"
+        }
+    }
+    if first(etx, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='effect_sql_migrations'", [], "")? == "1" {
+        let rows = prepare(etx, "SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id LIMIT 513")?
+        defer { let _ = SQLite.finish(rows) }
+        let seen = 0u64
+        while next_row(rows)? {
+            seen += 1
+            if seen > 512 {
+                return "Tot could not verify the host database migration history. $UPDATES_MIGRATION_GUIDANCE"
+            }
+            let mid = std.text.parse_i64(column(rows, 0)?) ?? -1i64
+            let mname = column(rows, 1)?
+            if mid < 1 || mid > 72 {
+                return "The host database has migration $mid that this build cannot verify. $UPDATES_MIGRATION_GUIDANCE"
+            }
+            if mid >= 55 && updates_v2_migration_name(mid) != mname {
+                return "The host database has migration $mid that this build cannot verify. $UPDATES_MIGRATION_GUIDANCE"
+            }
+        }
+    }
+    ""
+}
+
+priv fn updates_read_ephemeral(host: Tx) -> UpdatesEphemeral needs { SQLite } fails { DbError } {
+    if first(host, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_update_ephemeral'", [], "")? != "1" {
+        return UpdatesEphemeral { seen_id: "", seen_at: 0i64, latest_check: .None }
+    }
+    let stmt = prepare(host, "SELECT seen_id, seen_at, latest_check_json FROM tot_update_ephemeral WHERE singleton=1")?
+    defer { let _ = SQLite.finish(stmt) }
+    if !next_row(stmt)? {
+        return UpdatesEphemeral { seen_id: "", seen_at: 0i64, latest_check: .None }
+    }
+    let seen_id = column(stmt, 0)?
+    let seen_at = std.text.parse_i64(column(stmt, 1)?) ?? 0i64
+    let check_raw = column(stmt, 2)?
+    let latest_check: Option<UpdatesLatestCheck> = .None
+    if check_raw != "" && check_raw != "null" {
+        if (try std.json.decode<std.json.Value>(check_raw)) is .Ok(cv) && cv.is_object() {
+            let cid = attr(cv, "id")
+            let exp = (cv.get("expiresAt") ?? std.json.Value.Null).as_i64() ?? 0i64
+            if cid != "" && exp > 0 {
+                let offer = updates_parse_snapshot_value(cv.get("offer") ?? std.json.Value.Null)
+                let err_opt = (cv.get("error") ?? std.json.Value.Null).as_str()
+                latest_check = .Some(UpdatesLatestCheck { id: cid, expires_at: exp, offer, error: err_opt })
+            }
+        }
+    }
+    UpdatesEphemeral { seen_id, seen_at, latest_check }
+}
+
+priv fn updates_write_ephemeral(host: Tx, eph: UpdatesEphemeral) needs { SQLite } fails { DbError } {
+    updates_ensure_ephemeral_table(host)?
+    let check_json = match eph.latest_check {
+        .None => "null",
+        .Some(lc) => {
+            let obj = std.json.object()
+            obj.push("id", .Str(lc.id.clone()))
+            obj.push("expiresAt", std.json.Value.from_i64(lc.expires_at))
+            if lc.offer is .Some(off) { obj.push("offer", updates_snapshot_to_value(off)) }
+            if lc.error is .Some(err) { obj.push("error", .Str(err.clone())) }
+            std.json.encode(std.json.ObjectBuilder.finish(move obj))
+        }
+    }
+    run_sql(host, r#"INSERT INTO tot_update_ephemeral(singleton, seen_id, seen_at, latest_check_json)
+        VALUES(1, ?1, CAST(?2 AS INTEGER), ?3)
+        ON CONFLICT(singleton) DO UPDATE SET
+          seen_id = excluded.seen_id,
+          seen_at = excluded.seen_at,
+          latest_check_json = excluded.latest_check_json"#,
+        [eph.seen_id.clone(), "${eph.seen_at}", check_json])?
+}
+
+priv fn updates_decode_controller(val: std.json.Value) -> Option<UpdatesControllerState> {
+    if !val.is_object() { return .None }
+    let id = attr(val, "id")
+    let version = attr(val, "version")
+    let seen_at = (val.get("seenAt") ?? std.json.Value.Null).as_i64() ?? 0i64
+    if id == "" || version == "" { return .None }
+    let ch_raw = attr(val, "channel")
+    let channel: Option<str> = if ch_raw == "latest" || ch_raw == "stable" { .Some(ch_raw) } else { .None }
+    let ich_raw = attr(val, "installedChannel")
+    let installed_channel: Option<str> = if ich_raw == "latest" || ich_raw == "stable" { .Some(ich_raw) } else { .None }
+    let sc_raw = attr(val, "sourceCommit")
+    let source_commit: Option<str> = if updates_is_commit(sc_raw) { .Some(sc_raw) } else { .None }
+    let staging = (val.get("staging") ?? std.json.Value.Null).as_bool() == .Some(true)
+    let latest_staging = (val.get("latestStaging") ?? std.json.Value.Null).as_bool() == .Some(true)
+    let sequence = updates_parse_sequence_value(val.get("sequence") ?? std.json.Value.Null)
+    .Some(UpdatesControllerState {
+        id, version, seen_at, channel, installed_channel, source_commit, staging, latest_staging, sequence,
+    })
+}
+
+priv fn updates_encode_controller(c: UpdatesControllerState) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("id", .Str(c.id.clone()))
+    obj.push("version", .Str(c.version.clone()))
+    obj.push("seenAt", std.json.Value.from_i64(c.seen_at))
+    if c.channel is .Some(v) { obj.push("channel", .Str(v.clone())) }
+    if c.installed_channel is .Some(v) { obj.push("installedChannel", .Str(v.clone())) }
+    if c.source_commit is .Some(v) { obj.push("sourceCommit", .Str(v.clone())) }
+    if c.sequence is .Some(v) { obj.push("sequence", std.json.Value.from_u64(v)) }
+    if c.latest_staging { obj.push("latestStaging", .Bool(true)) }
+    if c.staging { obj.push("staging", .Bool(true)) }
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+priv fn updates_decode_request(val: std.json.Value) -> Option<UpdatesRequestState> {
+    if !val.is_object() { return .None }
+    let id = attr(val, "id")
+    let version = attr(val, "version")
+    let phase = attr(val, "phase")
+    if id == "" || version == "" || phase == "" { return .None }
+    let sc_raw = attr(val, "sourceCommit")
+    let source_commit: Option<str> = if updates_is_commit(sc_raw) { .Some(sc_raw) } else { .None }
+    let return_to_stable = (val.get("returnToStable") ?? std.json.Value.Null).as_bool() == .Some(true)
+    let snapshot_sequence = updates_parse_sequence_value(val.get("snapshotSequence") ?? std.json.Value.Null)
+    let error = (val.get("error") ?? std.json.Value.Null).as_str()
+    let detail = (val.get("detail") ?? std.json.Value.Null).as_str()
+    let progress = (val.get("progress") ?? std.json.Value.Null).as_i64()
+    .Some(UpdatesRequestState {
+        id, version, source_commit, return_to_stable, snapshot_sequence, phase, error, detail, progress,
+    })
+}
+
+priv fn updates_encode_request(r: UpdatesRequestState) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("id", .Str(r.id.clone()))
+    obj.push("version", .Str(r.version.clone()))
+    if r.source_commit is .Some(v) { obj.push("sourceCommit", .Str(v.clone())) }
+    if r.return_to_stable { obj.push("returnToStable", .Bool(true)) }
+    if r.snapshot_sequence is .Some(v) { obj.push("snapshotSequence", std.json.Value.from_u64(v)) }
+    obj.push("phase", .Str(r.phase.clone()))
+    if r.error is .Some(v) { obj.push("error", .Str(v.clone())) }
+    if r.detail is .Some(v) { obj.push("detail", .Str(v.clone())) }
+    if r.progress is .Some(v) { obj.push("progress", std.json.Value.from_i64(v)) }
+    std.json.ObjectBuilder.finish(move obj)
+}
+
+priv fn updates_read_persisted_state(host: Tx) -> UpdatesHostState
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = stored_json(host, "host-app-update")?
+    if !raw.is_object() { return UpdatesHostState { controller: .None, request: .None } }
+    let controller = updates_decode_controller(raw.get("controller") ?? std.json.Value.Null)
+    let request = updates_decode_request(raw.get("request") ?? std.json.Value.Null)
+    UpdatesHostState { controller, request }
+}
+
+priv fn updates_read_live_state(host: Tx) -> (UpdatesHostState, UpdatesEphemeral)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let state = updates_read_persisted_state(host)?
+    let eph = updates_read_ephemeral(host)?
+    let bumped: Option<UpdatesControllerState> = if state.controller is .Some(c) && eph.seen_id == c.id && eph.seen_at > c.seen_at {
+        let nc = c.clone()
+        nc.seen_at = eph.seen_at
+        .Some(nc)
+    } else { .None }
+    if bumped.is_some() {
+        state.controller = bumped
+    }
+    (state, eph)
+}
+
+priv fn updates_save_persisted_state(host: Tx, state: UpdatesHostState) needs { SQLite } fails { DbError } {
+    let obj = std.json.object()
+    if state.controller is .Some(c) { obj.push("controller", updates_encode_controller(c)) }
+    if state.request is .Some(r) { obj.push("request", updates_encode_request(r)) }
+    save_setting(host, "host-app-update", std.json.encode(std.json.ObjectBuilder.finish(move obj)))?
+}
+
+priv fn updates_same_opt_str(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => match b { .Some(y) => x == y, .None => false }
+    }
+}
+
+priv fn updates_same_opt_u64(a: Option<u64>, b: Option<u64>) -> bool {
+    match a {
+        .None => b.is_none(),
+        .Some(x) => match b { .Some(y) => x == y, .None => false }
+    }
+}
+
+priv fn updates_superseded(state: UpdatesHostState, rel: UpdatesHostReleaseInfo) -> bool {
+    let .Some(req) = state.request else { return false }
+    if req.phase == "completed" { return false }
+    if req.return_to_stable {
+        let ic: Option<str> = match state.controller { .Some(c) => c.installed_channel.clone(), .None => .None }
+        if ic != .Some("stable") { return false }
+    }
+    if req.snapshot_sequence is .Some(want_seq) {
+        let ok_latest = match state.controller {
+            .Some(c) => c.installed_channel == .Some("latest") && c.sequence == .Some(want_seq),
+            .None => false
+        }
+        if !ok_latest { return false }
+    }
+    let ctrl_ver = match state.controller { .Some(c) => c.version.clone(), .None => "" }
+    let ctrl_commit: Option<str> = match state.controller { .Some(c) => c.source_commit.clone(), .None => .None }
+    let commit_matches = match req.source_commit {
+        .None => true,
+        .Some(rc) => ctrl_commit == .Some(rc.clone()) && rel.source_commit == .Some(rc.clone())
+    }
+    if req.phase == "error" {
+        return ctrl_ver == rel.version &&
+            (req.version == rel.version || updates_newer_version(rel.version, req.version)) &&
+            commit_matches
+    }
+    if updates_newer_version(rel.version, req.version) && req.source_commit.is_none() { return true }
+    req.phase != "installing" && ctrl_ver == rel.version && req.version == rel.version && commit_matches
+}
+
+priv fn updates_active_request(state: UpdatesHostState, rel: UpdatesHostReleaseInfo) -> bool {
+    let .Some(req) = state.request else { return false }
+    updates_is_active_phase(req.phase) && !updates_superseded(state, rel)
+}
+
+priv fn updates_verified_offer(state: UpdatesHostState, eph: UpdatesEphemeral, now: i64) -> Option<UpdatesLatestCheck> {
+    let .Some(owner) = state.controller else { return .None }
+    let .Some(check) = eph.latest_check else { return .None }
+    if owner.channel == .Some("latest") && owner.latest_staging &&
+       check.id == owner.id && check.expires_at > now {
+        return .Some(check.clone())
+    }
+    .None
+}
+
+priv fn updates_controller_available(state: UpdatesHostState, now: i64) -> bool {
+    let .Some(c) = state.controller else { return false }
+    if now - c.seen_at >= UPDATES_CONTROLLER_TTL_MS { return false }
+    if c.channel == .Some("latest") { c.latest_staging } else { c.installed_channel != .Some("latest") }
+}
+
+priv fn updates_request_matches(req_opt: Option<UpdatesRequestState>, version: str, snapshot: Option<UpdatesSnapshotTarget>) -> bool {
+    let .Some(req) = req_opt else { return false }
+    if req.version != version { return false }
+    match snapshot {
+        .Some(s) => req.snapshot_sequence == .Some(s.sequence) && req.source_commit == .Some(s.source_commit.clone()),
+        .None => req.snapshot_sequence.is_none() && req.source_commit.is_none()
+    }
+}
+
+priv fn updates_require_latest_offer(state: UpdatesHostState, eph: UpdatesEphemeral,
+    version: str, snapshot: Option<UpdatesSnapshotTarget>, now: i64) -> Result<UpdatesSnapshotTarget, UpdatesRejection> {
+    let ch: Option<str> = match state.controller { .Some(c) => c.channel.clone(), .None => .None }
+    if ch != .Some("latest") || !updates_controller_available(state, now) {
+        return .Err(UpdatesRejection { status: 409u16, message: "This computer changed its update channel. Check it again." })
+    }
+    let .Some(snap) = snapshot else {
+        return .Err(UpdatesRejection { status: 409u16, message: "The verified Latest offer changed or expired. Check this computer again." })
+    }
+    let verified: Option<UpdatesSnapshotTarget> = match updates_verified_offer(state, eph, now) {
+        .Some(c) => c.offer,
+        .None => .None
+    }
+    if snap.version != version || !updates_same_snapshot(verified, .Some(snap.clone())) {
+        return .Err(UpdatesRejection { status: 409u16, message: "The verified Latest offer changed or expired. Check this computer again." })
+    }
+    .Ok(snap.clone())
+}
+
+priv fn updates_build_host_view(instance_id: str, hostname: str, state: UpdatesHostState,
+    eph: UpdatesEphemeral, rel: UpdatesHostReleaseInfo, now: i64,
+    blocking_decision: Option<std.json.Value>) -> std.json.Value {
+    let hidden = updates_superseded(state, rel)
+    let available = updates_controller_available(state, now)
+    let check = updates_verified_offer(state, eph, now)
+    let out = std.json.object()
+    out.push("instanceId", .Str(instance_id.clone()))
+    out.push("hostName", .Str(hostname.clone()))
+    out.push("backendVersion", .Str(rel.version.clone()))
+    match state.controller {
+        .Some(c) => {
+            out.push("appVersion", .Str(c.version.clone()))
+            out.push("available", .Bool(available))
+            out.push("staging", .Bool(c.staging))
+            if c.channel is .Some(v) { out.push("channel", .Str(v.clone())) }
+            if c.installed_channel is .Some(v) { out.push("installedChannel", .Str(v.clone())) }
+            if c.source_commit is .Some(v) { out.push("sourceCommit", .Str(v.clone())) }
+            match rel.source_commit {
+                .Some(bc) => out.push("backendSourceCommit", .Str(bc.clone())),
+                .None => out.push("backendSourceCommit", .Null)
+            }
+            if c.sequence is .Some(v) { out.push("sequence", std.json.Value.from_u64(v)) }
+        },
+        .None => {
+            out.push("appVersion", .Null)
+            out.push("available", .Bool(false))
+            out.push("staging", .Bool(false))
+            match rel.source_commit {
+                .Some(bc) => out.push("backendSourceCommit", .Str(bc.clone())),
+                .None => out.push("backendSourceCommit", .Null)
+            }
+        }
+    }
+    if available {
+        if check is .Some(ch) {
+            if ch.offer is .Some(off) { out.push("latestOffer", updates_snapshot_to_value(off)) }
+            if ch.error is .Some(err) { out.push("latestError", .Str(err.clone())) }
+            out.push("latestChecked", .Bool(true))
+        } else {
+            out.push("latestChecked", .Bool(false))
+        }
+    } else {
+        out.push("latestChecked", .Bool(false))
+    }
+    if hidden {
+        out.push("request", .Null)
+    } else {
+        match state.request {
+            .Some(r) => out.push("request", updates_encode_request(r)),
+            .None => out.push("request", .Null)
+        }
+    }
+    if blocking_decision is .Some(dec) {
+        out.push("blockingDecision", dec)
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+// Show the oldest actionable input keeping this host busy. Never reveal
+// question text, answers or provider payloads through the update endpoint.
+priv fn updates_read_blocking_decision(host: Tx, execution: u64) -> Option<std.json.Value>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if execution==0 { return .None }
+    let env = attr(stored_json(host,"chat-t3-runtime")?,"environmentId")
+    if env=="" { return .None }
+    let pending = first(Tx { db: execution },r#"SELECT json_object(
+        'environmentId',i.environment_id,'projectId',p.project_id,'projectTitle',p.title,
+        'threadId',i.thread_id,'threadTitle',t.title,'requestId',i.request_id,'kind',i.kind)
+        FROM tot_pending_inputs i
+        JOIN orchestration_v2_projection_runs r ON r.run_id=i.run_id AND r.thread_id=i.thread_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=i.thread_id
+        JOIN projection_projects p ON p.project_id=t.project_id
+        WHERE i.environment_id=? AND i.status='pending' AND i.kind!='dynamic_tool_call'
+          AND r.status IN ('running','waiting','starting','queued')
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND p.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM tot_optional_inputs o WHERE o.key=i.key)
+        ORDER BY i.created_at,i.key LIMIT 1"#,[env.clone()],"")?
+    if pending=="" { return .None }
+    let project = attr(std.json.decode<std.json.Value>(pending)?,"projectId")
+    let bot = bot_id(host,env,project)?
+    let data = first(host,"SELECT json_set(?,'$.botId',?)",[pending,bot],"null")?
+    .Some(std.json.decode<std.json.Value>(data)?)
+}
+
+priv fn updates_host_view_response(host: Tx, execution: u64, req: http.Request, endpoint: str,
+    release: str, hostname: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let rel = updates_parse_host_release(release)
+
+    let instance_id = stored_json(host, "pairing:instanceId")?.as_str() ?? ""
+    let (state, eph) = updates_read_live_state(host)?
+    let want_decision = query_arg(req, "reviewDecision", "") == "1"
+    let can_control = updates_is_device_control(host, req, endpoint)?
+    let blocking: Option<std.json.Value> = if want_decision && can_control && !updates_superseded(state, rel) {
+        match state.request {
+            .Some(r) if r.phase == "installing" => updates_read_blocking_decision(host, execution)?,
+            _ => .None
+        }
+    } else { .None }
+    let view = updates_build_host_view(instance_id, hostname, state, eph, rel, now, blocking)
+    let resp = http.Response.json(200, view)
+    if want_decision && can_control { return resp.with_header("Cache-Control", "no-store") }
+    resp
+}
+
+// SSE helper: compute the exact `event: host-update` JSON payload for live_server.blood.
+fn updates_host_notice_json(host: Tx, release: str, hostname: str, now: i64) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let rel = updates_parse_host_release(release)
+
+    let instance_id = stored_json(host, "pairing:instanceId")?.as_str() ?? ""
+    let (state, eph) = updates_read_live_state(host)?
+    let view = updates_build_host_view(instance_id, hostname, state, eph, rel, now, .None)
+    std.json.encode(updates_host_notice_from_view(view))
+}
+
+// Apply a controller heartbeat / phase report / local install announcement.
+// Caller must already enforce `updates_is_host_control(req, endpoint)`.
+priv fn updates_host_controller_apply(host: Tx, execution: u64, input: std.json.DocNode,
+    rel: UpdatesHostReleaseInfo, hostname: str, now: i64) -> Result<std.json.Value, UpdatesRejection>
+    needs { SQLite, std.sys.Env, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !input.is_object() {
+        return .Err(UpdatesRejection { status: 400u16, message: "Invalid host desktop identity." })
+    }
+    let ctrl_id = field(input, "id")
+    let ctrl_ver = field(input, "version")
+    if ctrl_id == "" || !updates_release_version(ctrl_ver) {
+        return .Err(UpdatesRejection { status: 400u16, message: "Invalid host desktop identity." })
+    }
+    let ich_raw = field(input, "installedChannel")
+    let installed_channel: Option<str> = if ich_raw == "latest" || ich_raw == "stable" { .Some(ich_raw) } else { .None }
+    let ch_raw = field(input, "channel")
+    let channel: Option<str> = if ch_raw == "latest" || ch_raw == "stable" {
+        .Some(ch_raw)
+    } else if installed_channel == .Some("latest") {
+        .Some("latest")
+    } else { .None }
+    let sc_raw = field(input, "sourceCommit")
+    let app_commit: Option<str> = if updates_is_commit(sc_raw) { .Some(sc_raw) } else { .None }
+    let sequence: Option<u64> = if installed_channel == .Some("latest") {
+        if input.get("sequence") is .Some(sn) { updates_parse_sequence_node(sn) } else { .None }
+    } else { .None }
+    let latest_staging = if input.get("latestStaging") is .Some(n) { n.as_bool() == .Some(true) } else { false }
+    let staging = if input.get("staging") is .Some(n) { n.as_bool() == .Some(true) } else { false }
+
+    let instance_id = stored_json(host, "pairing:instanceId")?.as_str() ?? ""
+    if input.get("instanceId") is .Some(inst_node) {
+        if inst_node.as_str() != .Some(instance_id.clone()) {
+            return .Err(UpdatesRejection { status: 409u16, message: "The selected Tot host changed." })
+        }
+    }
+
+    let (state, eph) = updates_read_live_state(host)?
+    if state.controller is .Some(prev) {
+        if prev.id != ctrl_id && now - prev.seen_at < UPDATES_CONTROLLER_TTL_MS {
+            let relaunch_takeover = match state.request {
+                .Some(r) => r.phase == "installing" && r.version == ctrl_ver &&
+                    (r.source_commit.is_none() || r.source_commit == app_commit) &&
+                    (r.snapshot_sequence.is_none() || (installed_channel == .Some("latest") && r.snapshot_sequence == sequence)) &&
+                    (!r.return_to_stable || installed_channel == .Some("stable")),
+                .None => false
+            }
+            if !relaunch_takeover {
+                return .Err(UpdatesRejection { status: 409u16, message: "Another hosting desktop owns the updater." })
+            }
+        }
+    }
+
+    // Update ephemeral verified Latest check.
+    let next_check = eph.latest_check
+    let check_matches_owner = match next_check { .Some(lc) => lc.id == ctrl_id, .None => false }
+    if channel != .Some("latest") || !latest_staging || !check_matches_owner {
+        next_check = .None
+    }
+    if channel == .Some("latest") && latest_staging {
+        if input.get("latestCheck") is .Some(lc_node) && lc_node.is_object() {
+            let exp_opt: Option<i64> = if lc_node.get("expiresAt") is .Some(en) { en.as_i64() } else { .None }
+            if exp_opt is .Some(exp) && exp > now && exp <= now + UPDATES_LATEST_CHECK_MAX_TTL_MS {
+                let prev_exp = match next_check { .Some(lc) => lc.expires_at, .None => 0i64 }
+                if next_check.is_none() || prev_exp <= exp {
+                    let offer: Option<UpdatesSnapshotTarget> = if lc_node.get("offer") is .Some(on) { updates_parse_snapshot_node(on) } else { .None }
+                    let exact_owner = app_commit.is_some() && app_commit == rel.source_commit && ctrl_ver == rel.version
+                    let next_ok = match offer {
+                        .Some(off) => {
+                            let seq_ok = installed_channel != .Some("latest") ||
+                                match sequence { .Some(cur_s) => off.sequence > cur_s, .None => false }
+                            exact_owner && Option.Some(off.source_commit.clone()) != app_commit &&
+                                seq_ok && !updates_newer_version(ctrl_ver, off.version)
+                        },
+                        .None => false
+                    }
+                    let kept_offer: Option<UpdatesSnapshotTarget> = if next_ok { offer.clone() } else { .None }
+                    let raw_err: Option<str> = if lc_node.get("error") is .Some(en) { en.as_str() } else { .None }
+                    let kept_err: Option<str> = if !exact_owner {
+                        .Some("The hosting app and its backend do not report the same build.")
+                    } else if raw_err is .Some(es) {
+                        let (clipped, _) = updates_clip_units(es, 240u64)
+                        .Some(clipped)
+                    } else if offer.is_some() && !next_ok {
+                        .Some("The verified Latest build is not newer than this computer.")
+                    } else { .None }
+                    next_check = .Some(UpdatesLatestCheck {
+                        id: ctrl_id.clone(), expires_at: exp, offer: kept_offer, error: kept_err,
+                    })
+                }
+            }
+        }
+    }
+
+    let owner = UpdatesControllerState {
+        id: ctrl_id.clone(),
+        version: ctrl_ver.clone(),
+        seen_at: now,
+        channel: channel.clone(),
+        installed_channel: installed_channel.clone(),
+        source_commit: app_commit.clone(),
+        staging,
+        latest_staging,
+        sequence,
+    }
+    let req_opt = state.request.clone()
+    let clear_superseded = if req_opt is .Some(r) && r.phase != "completed" && r.phase != "error" {
+        let probe = UpdatesHostState { controller: .Some(owner.clone()), request: .Some(r.clone()) }
+        updates_superseded(probe, rel)
+    } else { false }
+    if clear_superseded {
+        req_opt = .None
+    }
+    let takeover_req: Option<UpdatesRequestState> = if req_opt is .Some(r) && state.controller is .Some(prev) &&
+       prev.id != ctrl_id && now - prev.seen_at >= UPDATES_CONTROLLER_TTL_MS {
+        if updates_is_preparing_phase(r.phase) || r.phase == "committing" {
+            let cur = r.clone()
+            cur.phase = "error"
+            cur.error = .Some("The hosting desktop closed before the prepared update could be used. Prepare it again.")
+            cur.detail = .None
+            cur.progress = .None
+            .Some(cur)
+        } else if r.phase == "downloading" {
+            let cur = r.clone()
+            cur.phase = "queued"
+            .Some(cur)
+        } else if r.phase == "installing" {
+            let mismatched = r.version != ctrl_ver ||
+                (r.source_commit.is_some() && r.source_commit != app_commit) ||
+                (r.snapshot_sequence.is_some() && (installed_channel != .Some("latest") || r.snapshot_sequence != sequence)) ||
+                (r.return_to_stable && installed_channel != .Some("stable"))
+            if mismatched {
+                let cur = r.clone()
+                cur.phase = "error"
+                cur.error = .Some("The hosting app did not reopen at the requested version. Its saved update can be retried.")
+                .Some(cur)
+            } else { .None }
+        } else { .None }
+    } else { .None }
+    if takeover_req.is_some() {
+        req_opt = takeover_req
+    }
+
+    // Local update announcement (`localTarget`).
+    if input.get("localTarget") is .Some(lt_node) {
+        let returning = if input.get("localReturnToStable") is .Some(rn) { rn.as_bool() == .Some(true) } else { false }
+        let lt_ver = lt_node.as_str() ?? ""
+        let commit_node = input.get("localTargetCommit")
+        let commit_str = if commit_node is .Some(cn) { cn.as_str() ?? "" } else { "" }
+        let has_snapshot = commit_node.is_some() && updates_is_commit(commit_str)
+        let commit_opt: Option<str> = if has_snapshot { .Some(commit_str.clone()) } else { .None }
+        let seq_node = input.get("localTargetSequence")
+        let local_seq: Option<u64> = if seq_node is .Some(sn) { updates_parse_sequence_node(sn) } else { .None }
+
+        let bad_seq = seq_node.is_some() && (
+            !has_snapshot || returning || local_seq.is_none() ||
+            match sequence {
+                .Some(cur_s) => match local_seq { .Some(ls) => ls <= cur_s, .None => true },
+                .None => false
+            }
+        )
+        let bad_target = if returning {
+            !has_snapshot ||
+                (!(Option.Some(commit_str.clone()) == app_commit && lt_ver == ctrl_ver) &&
+                    !updates_newer_version(lt_ver, ctrl_ver))
+        } else if has_snapshot {
+            channel != .Some("latest") || app_commit.is_none() ||
+                Option.Some(commit_str.clone()) == app_commit || updates_newer_version(ctrl_ver, lt_ver)
+        } else {
+            !updates_newer_version(lt_ver, ctrl_ver)
+        }
+        if lt_ver == "" || !updates_release_version(lt_ver) ||
+           (commit_node.is_some() && !has_snapshot) || bad_seq || bad_target ||
+           updates_newer_version(rel.version, lt_ver) {
+            return .Err(UpdatesRejection {
+                status: 400u16,
+                message: if has_snapshot { "A local update must identify a newer exact Tot build." }
+                    else { "A local update must identify a newer exact release." }
+            })
+        }
+        if returning {
+            if installed_channel != .Some("latest") || app_commit.is_none() ||
+               app_commit != rel.source_commit || ctrl_ver != rel.version {
+                return .Err(UpdatesRejection {
+                    status: 409u16,
+                    message: "The running desktop and local host do not match. Keep using Latest and check the host before switching."
+                })
+            }
+            let reason = updates_stable_preflight(host, execution, rel.source_commit)?
+            if reason != "" {
+                return .Err(UpdatesRejection { status: 409u16, message: reason })
+            }
+        }
+        let existing_req = req_opt.clone()
+        match existing_req {
+            .None => {
+                req_opt = .Some(UpdatesRequestState {
+                    id: std.Uuid.v4()?.text(),
+                    version: lt_ver,
+                    source_commit: commit_opt,
+                    return_to_stable: returning,
+                    snapshot_sequence: local_seq,
+                    phase: "installing",
+                    error: .None,
+                    detail: .None,
+                    progress: .None,
+                })
+            },
+            .Some(r) if r.phase == "completed" || r.phase == "error" => {
+                req_opt = .Some(UpdatesRequestState {
+                    id: std.Uuid.v4()?.text(),
+                    version: lt_ver,
+                    source_commit: commit_opt,
+                    return_to_stable: returning,
+                    snapshot_sequence: local_seq,
+                    phase: "installing",
+                    error: .None,
+                    detail: .None,
+                    progress: .None,
+                })
+            },
+            .Some(r) => {
+                if r.version != lt_ver || !updates_same_opt_str(r.source_commit, commit_opt) ||
+                   !updates_same_opt_u64(r.snapshot_sequence, local_seq) || r.return_to_stable != returning ||
+                   updates_is_preparing_phase(r.phase) || r.phase == "committing" {
+                    return .Err(UpdatesRejection { status: 409u16, message: "Another Tot update is already in progress." })
+                }
+                if r.phase != "installing" {
+                    let cur = r.clone()
+                    cur.phase = "installing"
+                    req_opt = .Some(cur)
+                }
+            }
+        }
+    }
+
+    // Progress and phase transitions for the active request.
+    let next_eph = UpdatesEphemeral { seen_id: ctrl_id.clone(), seen_at: now, latest_check: next_check }
+    let step_req: Option<UpdatesRequestState> = if req_opt is .Some(r) {
+        let input_req_id = field(input, "requestId")
+        if input_req_id == r.id && updates_is_active_phase(r.phase) {
+            let in_phase = field(input, "phase")
+            let cur = r.clone()
+            if in_phase != "error" && cur.phase != "installing" {
+                let bad_staging = (updates_is_preparing_phase(cur.phase) || cur.phase == "committing") && !staging
+                let bad_channel = if cur.snapshot_sequence.is_some() {
+                    channel != .Some("latest") || !latest_staging
+                } else {
+                    channel == .Some("latest") || installed_channel == .Some("latest")
+                }
+                if bad_staging || bad_channel {
+                    cur.phase = "error"
+                    cur.error = .Some("The hosting desktop changed its update channel. Check this computer again.")
+                    cur.detail = .None
+                    cur.progress = .None
+                }
+            }
+            if cur.return_to_stable && in_phase == "installing" {
+                if installed_channel != .Some("latest") || app_commit.is_none() ||
+                   app_commit != rel.source_commit || ctrl_ver != rel.version {
+                    return .Err(UpdatesRejection {
+                        status: 409u16,
+                        message: "The running desktop and local host do not match. Keep using Latest and check the host before switching."
+                    })
+                }
+                let reason = updates_stable_preflight(host, execution, rel.source_commit)?
+                if reason != "" {
+                    return .Err(UpdatesRejection { status: 409u16, message: reason })
+                }
+            }
+            if cur.snapshot_sequence is .Some(snap_seq) {
+                let needs_offer_check =
+                    (cur.phase == "queued" && in_phase == "downloading") ||
+                    (cur.phase == "preparing" && in_phase == "staging") ||
+                    (cur.phase == "staging" && in_phase == "prepared") ||
+                    ((cur.phase == "downloading" || cur.phase == "committing") && in_phase == "installing")
+                if needs_offer_check {
+                    let probe_state = UpdatesHostState { controller: .Some(owner.clone()), request: .None }
+                    let verified: Option<UpdatesSnapshotTarget> = match updates_verified_offer(probe_state, next_eph, now) {
+                        .Some(lc) => lc.offer,
+                        .None => .None
+                    }
+                    let want_snap: Option<UpdatesSnapshotTarget> = match cur.source_commit {
+                        .Some(sc) => .Some(UpdatesSnapshotTarget {
+                            version: cur.version.clone(), source_commit: sc.clone(), sequence: snap_seq,
+                        }),
+                        .None => .None
+                    }
+                    if channel != .Some("latest") || !latest_staging || !updates_same_snapshot(verified, want_snap) {
+                        return .Err(UpdatesRejection {
+                            status: 409u16,
+                            message: "The verified Latest offer changed or expired. Check this computer again."
+                        })
+                    }
+                }
+            }
+            if input.get("detail") is .Some(dn) && dn.as_str() is .Some(d_str) {
+                let (clipped, _) = updates_clip_units(d_str, 300u64)
+                cur.detail = .Some(clipped)
+            }
+            if input.get("progress") is .Some(pn) && pn.as_f64() is .Some(p_val) {
+                let clamped = if p_val < 0.0 { 0.0 } else if p_val > 100.0 { 100.0 } else { p_val }
+                cur.progress = .Some((clamped + 0.5).to_i64())
+            }
+            if in_phase == "error" {
+                cur.phase = "error"
+                let err_msg = if input.get("error") is .Some(en) && en.as_str() is .Some(es) {
+                    let (clipped, _) = updates_clip_units(es, 300u64)
+                    clipped
+                } else {
+                    "The host desktop update failed."
+                }
+                cur.error = .Some(err_msg)
+            } else if in_phase == "downloading" && cur.phase == "queued" {
+                cur.phase = "downloading"
+            } else if staging && in_phase == "staging" && cur.phase == "preparing" {
+                cur.phase = "staging"
+            } else if staging && in_phase == "prepared" && cur.phase == "staging" {
+                cur.phase = "prepared"
+                cur.detail = .None
+                cur.progress = .None
+            } else if in_phase == "installing" && (cur.phase == "downloading" || cur.phase == "committing") {
+                cur.phase = "installing"
+                cur.detail = .None
+                cur.progress = .None
+            }
+            .Some(cur)
+        } else { .None }
+    } else { .None }
+    if step_req.is_some() {
+        req_opt = step_req
+    }
+
+    // Verify exact app + backend + channel + commit + sequence completion.
+    let done_req: Option<UpdatesRequestState> = if req_opt is .Some(r) && r.phase == "installing" &&
+       r.version == rel.version && r.version == ctrl_ver &&
+       (!r.return_to_stable || installed_channel == .Some("stable")) &&
+       (r.snapshot_sequence.is_none() || (installed_channel == .Some("latest") && r.snapshot_sequence == sequence)) &&
+       (r.source_commit.is_none() || (r.source_commit == app_commit && r.source_commit == rel.source_commit)) &&
+       updates_release_selected(rel) {
+        let cur = r.clone()
+        cur.phase = "completed"
+        cur.error = .None
+        cur.detail = .None
+        cur.progress = .None
+        .Some(cur)
+    } else { .None }
+    if done_req.is_some() {
+        req_opt = done_req
+    }
+
+    // Persist `settings['host-app-update']` only when owner identity/capabilities or request changed.
+    let saved = updates_read_persisted_state(host)?
+    updates_write_ephemeral(host, next_eph)?
+    let prev_req_json = match saved.request {
+        .Some(r) => std.json.encode(updates_encode_request(r)),
+        .None => "null"
+    }
+    let next_req_json = match req_opt {
+        .Some(r) => std.json.encode(updates_encode_request(r)),
+        .None => "null"
+    }
+    let owner_changed = match saved.controller {
+        .None => true,
+        .Some(sc) => sc.id != owner.id || sc.version != owner.version ||
+            !updates_same_opt_str(sc.channel, owner.channel) ||
+            !updates_same_opt_str(sc.installed_channel, owner.installed_channel) ||
+            !updates_same_opt_str(sc.source_commit, owner.source_commit) ||
+            !updates_same_opt_u64(sc.sequence, owner.sequence) ||
+            sc.latest_staging != owner.latest_staging ||
+            sc.staging != owner.staging
+    }
+    let final_state = UpdatesHostState { controller: .Some(owner), request: req_opt }
+    if owner_changed || prev_req_json != next_req_json {
+        updates_save_persisted_state(host, final_state)?
+    }
+    .Ok(updates_build_host_view(instance_id, hostname, final_state, next_eph, rel, now, .None))
+}
+
+// Core staging transitions (prepare / commit / cancel) given an optional pre-fetched
+// Stable offered version (so GitHub fetches happen outside any SQLite write lock).
+priv fn updates_host_stage_commit_tx(host: Tx, action: str, version: str, req_id: str,
+    snapshot: Option<UpdatesSnapshotTarget>, expected_ctrl_id: str, offered_version: Option<str>,
+    rel: UpdatesHostReleaseInfo, hostname: str, now: i64) -> Result<std.json.Value, UpdatesRejection>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let instance_id = stored_json(host, "pairing:instanceId")?.as_str() ?? ""
+
+    let (state, eph) = updates_read_live_state(host)?
+    let avail = updates_controller_available(state, now)
+
+    if action == "cancel" {
+        let ok = match state.request {
+            .Some(r) => r.id == req_id && updates_request_matches(.Some(r.clone()), version, snapshot) &&
+                updates_is_preparing_phase(r.phase),
+            .None => false
+        }
+        if !ok {
+            return .Err(UpdatesRejection { status: 409u16, message: "This preparation changed. Check the computer again." })
+        }
+        let next_state = UpdatesHostState { controller: state.controller.clone(), request: .None }
+        updates_save_persisted_state(host, next_state)?
+        return .Ok(updates_build_host_view(instance_id, hostname, next_state, eph, rel, now, .None))
+    }
+
+    let ctrl_staging = match state.controller { .Some(c) => c.staging, .None => false }
+    if !avail || !ctrl_staging {
+        return .Err(UpdatesRejection {
+            status: 409u16,
+            message: "This host cannot prepare updates remotely. Open a compatible Stable desktop on that computer."
+        })
+    }
+
+    if action == "commit" {
+        let .Some(r) = state.request.clone() else {
+            return .Err(UpdatesRejection { status: 409u16, message: "This prepared update changed. Check the computer again." })
+        }
+        if r.id != req_id || !updates_request_matches(.Some(r.clone()), version, snapshot) {
+            return .Err(UpdatesRejection { status: 409u16, message: "This prepared update changed. Check the computer again." })
+        }
+        if r.phase == "prepared" {
+            let is_latest = match state.controller { .Some(c) => c.channel == .Some("latest"), .None => false }
+            if snapshot.is_some() || is_latest {
+                let _ = match updates_require_latest_offer(state, eph, version, snapshot, now) {
+                    .Ok(s) => s,
+                    .Err(rej) => return .Err(rej)
+                }
+            }
+            let next_req = r.clone()
+            next_req.phase = "committing"
+            let next_state = UpdatesHostState { controller: state.controller.clone(), request: .Some(next_req) }
+            updates_save_persisted_state(host, next_state)?
+            return .Ok(updates_build_host_view(instance_id, hostname, next_state, eph, rel, now, .None))
+        }
+        if r.phase != "committing" && r.phase != "installing" && r.phase != "completed" {
+            return .Err(UpdatesRejection { status: 409u16, message: "Wait for this update to finish preparing before installing." })
+        }
+        return .Ok(updates_build_host_view(instance_id, hostname, state, eph, rel, now, .None))
+    }
+
+    if action != "prepare" {
+        return .Err(UpdatesRejection { status: 400u16, message: "Unknown update staging action." })
+    }
+    if expected_ctrl_id != "" {
+        let cur_cid = match state.controller { .Some(c) => c.id.clone(), .None => "" }
+        let is_latest = match state.controller { .Some(c) => c.channel == .Some("latest"), .None => false }
+        if cur_cid != expected_ctrl_id || !avail || is_latest || !ctrl_staging {
+            return .Err(UpdatesRejection { status: 409u16, message: "The hosting desktop changed. Check the computer again." })
+        }
+    }
+    if updates_active_request(state, rel) {
+        if state.request is .Some(r) && updates_request_matches(.Some(r.clone()), version, snapshot) &&
+           updates_is_preparing_phase(r.phase) {
+            return .Ok(updates_build_host_view(instance_id, hostname, state, eph, rel, now, .None))
+        }
+        return .Err(UpdatesRejection { status: 409u16, message: "Another Tot update is already in progress." })
+    }
+    let is_latest = match state.controller { .Some(c) => c.channel == .Some("latest"), .None => false }
+    if snapshot.is_some() || is_latest {
+        let exact = match updates_require_latest_offer(state, eph, version, snapshot, now) {
+            .Ok(s) => s,
+            .Err(rej) => return .Err(rej)
+        }
+        let next_req = UpdatesRequestState {
+            id: std.Uuid.v4()?.text(),
+            version: version.clone(),
+            source_commit: .Some(exact.source_commit),
+            return_to_stable: false,
+            snapshot_sequence: .Some(exact.sequence),
+            phase: "preparing",
+            error: .None,
+            detail: .None,
+            progress: .None,
+        }
+        let next_state = UpdatesHostState { controller: state.controller.clone(), request: .Some(next_req) }
+        updates_save_persisted_state(host, next_state)?
+        return .Ok(updates_build_host_view(instance_id, hostname, next_state, eph, rel, now, .None))
+    }
+    let ctrl_ver = match state.controller { .Some(c) => c.version.clone(), .None => "" }
+    if offered_version != .Some(version.clone()) || !updates_newer_version(version, ctrl_ver) ||
+       updates_newer_version(rel.version, version) {
+        return .Err(UpdatesRejection { status: 409u16, message: UPDATES_CHANGED_OFFER })
+    }
+    let next_req = UpdatesRequestState {
+        id: std.Uuid.v4()?.text(),
+        version: version.clone(),
+        source_commit: .None,
+        return_to_stable: false,
+        snapshot_sequence: .None,
+        phase: "preparing",
+        error: .None,
+        detail: .None,
+        progress: .None,
+    }
+    let next_state = UpdatesHostState { controller: state.controller.clone(), request: .Some(next_req) }
+    updates_save_persisted_state(host, next_state)?
+    .Ok(updates_build_host_view(instance_id, hostname, next_state, eph, rel, now, .None))
+}
+
+// Core remote/local update request commit step (outside-lock GitHub offer already resolved when Stable).
+priv fn updates_host_request_commit_tx(host: Tx, requested: str, latest: bool,
+    snapshot: Option<UpdatesSnapshotTarget>, expected_ctrl_id: str, offered_version: Option<str>,
+    rel: UpdatesHostReleaseInfo, hostname: str, now: i64) -> Result<std.json.Value, UpdatesRejection>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let instance_id = stored_json(host, "pairing:instanceId")?.as_str() ?? ""
+
+    let (state, eph) = updates_read_live_state(host)?
+
+    if snapshot.is_some() {
+        if updates_active_request(state, rel) {
+            if state.request is .Some(r) && updates_request_matches(.Some(r.clone()), requested, snapshot) &&
+               !updates_is_preparing_phase(r.phase) {
+                return .Ok(updates_build_host_view(instance_id, hostname, state, eph, rel, now, .None))
+            }
+            return .Err(UpdatesRejection { status: 409u16, message: "Another Tot update is already in progress." })
+        }
+        let exact = match updates_require_latest_offer(state, eph, requested, snapshot, now) {
+            .Ok(s) => s,
+            .Err(rej) => return .Err(rej)
+        }
+        let next_req = UpdatesRequestState {
+            id: std.Uuid.v4()?.text(),
+            version: requested.clone(),
+            source_commit: .Some(exact.source_commit),
+            return_to_stable: false,
+            snapshot_sequence: .Some(exact.sequence),
+            phase: "queued",
+            error: .None,
+            detail: .None,
+            progress: .None,
+        }
+        let next_state = UpdatesHostState { controller: state.controller.clone(), request: .Some(next_req) }
+        updates_save_persisted_state(host, next_state)?
+        return .Ok(updates_build_host_view(instance_id, hostname, next_state, eph, rel, now, .None))
+    }
+
+    if updates_active_request(state, rel) {
+        let .Some(r) = state.request.clone() else {
+            return .Err(UpdatesRejection { status: 409u16, message: "Another Tot update is already in progress." })
+        }
+        if updates_is_preparing_phase(r.phase) {
+            return .Err(UpdatesRejection { status: 409u16, message: "An update is being prepared. Use Tot’s prepared update controls." })
+        }
+        if r.source_commit.is_some() || (r.version != requested && !(latest && updates_newer_version(r.version, requested))) {
+            return .Err(UpdatesRejection { status: 409u16, message: "Another Tot update is already in progress." })
+        }
+        return .Ok(updates_build_host_view(instance_id, hostname, state, eph, rel, now, .None))
+    }
+    if !latest && state.request is .Some(r) && r.source_commit.is_none() && r.phase == "completed" &&
+       r.version == requested && rel.version == requested {
+        if state.controller is .Some(c) && c.version == requested {
+            return .Ok(updates_build_host_view(instance_id, hostname, state, eph, rel, now, .None))
+        }
+    }
+    let ch: Option<str> = match state.controller { .Some(c) => c.channel.clone(), .None => .None }
+    if ch == .Some("latest") {
+        return .Err(UpdatesRejection { status: 409u16, message: "This host tracks Latest. Choose an update on its desktop." })
+    }
+    let avail = updates_controller_available(state, now)
+    if !avail {
+        return .Err(UpdatesRejection { status: 409u16, message: "Open Tot on the hosting computer to enable its coordinated updater." })
+    }
+    let version = if latest {
+        match offered_version {
+            .Some(ov) if updates_newer_version(ov, requested) => ov.clone(),
+            _ => requested.clone()
+        }
+    } else { requested.clone() }
+    let ctrl_ver = match state.controller { .Some(c) => c.version.clone(), .None => "" }
+    if offered_version != .Some(version.clone()) || updates_newer_version(rel.version, version) ||
+       updates_newer_version(ctrl_ver, version) {
+        return .Err(UpdatesRejection { status: 409u16, message: UPDATES_CHANGED_OFFER })
+    }
+    if expected_ctrl_id != "" {
+        let cur_cid = match state.controller { .Some(c) => c.id.clone(), .None => "" }
+        if cur_cid != expected_ctrl_id || !avail || updates_newer_version(ctrl_ver, version) {
+            return .Err(UpdatesRejection { status: 409u16, message: "The hosting desktop changed. Check the computer again." })
+        }
+    }
+    let next_req = UpdatesRequestState {
+        id: std.Uuid.v4()?.text(),
+        version,
+        source_commit: .None,
+        return_to_stable: false,
+        snapshot_sequence: .None,
+        phase: "queued",
+        error: .None,
+        detail: .None,
+        progress: .None,
+    }
+    let next_state = UpdatesHostState { controller: state.controller.clone(), request: .Some(next_req) }
+    updates_save_persisted_state(host, next_state)?
+    .Ok(updates_build_host_view(instance_id, hostname, next_state, eph, rel, now, .None))
+}
+
+priv fn updates_host_stage_run(db: u64, action: str, version: str, req_id: str,
+    has_snapshot: bool, snapshot: Option<UpdatesSnapshotTarget>,
+    rel: UpdatesHostReleaseInfo, hostname: str, now: i64) -> Result<std.json.Value, UpdatesRejection>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    if !updates_release_version(version) {
+        return .Err(UpdatesRejection { status: 400u16, message: "Choose an exact Tot release." })
+    }
+    if has_snapshot && snapshot.is_none() {
+        return .Err(UpdatesRejection { status: 400u16, message: "Choose an exact Latest build." })
+    }
+    // Check whether a Stable release catalog lookup is needed before taking a write lock.
+    let need_stable_lookup = false
+    let expected_ctrl_id = ""
+    if action == "prepare" && snapshot.is_none() {
+        let pre = transaction(db, false, |mut tx: Tx| -> (bool, str, Option<UpdatesRejection>) {
+
+            let (st, _) = updates_read_live_state(tx)?
+            let avail = updates_controller_available(st, now)
+            let ctrl_staging = match st.controller { .Some(c) => c.staging, .None => false }
+            if !avail || !ctrl_staging {
+                return (false, "", .Some(UpdatesRejection {
+                    status: 409u16,
+                    message: "This host cannot prepare updates remotely. Open a compatible Stable desktop on that computer."
+                }))
+            }
+            if updates_active_request(st, rel) {
+                return (false, "", .None)
+            }
+            let is_latest = match st.controller { .Some(c) => c.channel == .Some("latest"), .None => false }
+            if is_latest { return (false, "", .None) }
+            let cid = match st.controller { .Some(c) => c.id.clone(), .None => "" }
+            (true, cid, .None)
+        })?
+        if pre.2 is .Some(rej) { return .Err(rej) }
+        need_stable_lookup = pre.0
+        expected_ctrl_id = pre.1
+    }
+    let offered_version: Option<str> = .None
+    if need_stable_lookup {
+        let fetched = updates_desktop_view_value(db, rel.version, false, now)?
+        match fetched {
+            .Ok(v) => { offered_version = (v.get("version") ?? std.json.Value.Null).as_str() },
+            .Err(msg) => return .Err(UpdatesRejection { status: 502u16, message: msg })
+        }
+    }
+    transaction(db, true, |mut tx: Tx| -> Result<std.json.Value, UpdatesRejection> {
+        let now2 = std.sys.Clock.wall().ns / 1000000
+        let ts = if now2 > now { now2 } else { now }
+        updates_host_stage_commit_tx(tx, action, version, req_id, snapshot, expected_ctrl_id, offered_version, rel, hostname, ts)?
+    })?
+}
+
+priv fn updates_host_request_run(db: u64, requested: str, latest: bool,
+    has_snapshot: bool, snapshot: Option<UpdatesSnapshotTarget>,
+    rel: UpdatesHostReleaseInfo, hostname: str, now: i64) -> Result<std.json.Value, UpdatesRejection>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    if !updates_release_version(requested) {
+        return .Err(UpdatesRejection { status: 400u16, message: "Choose an exact Tot release." })
+    }
+    if has_snapshot && snapshot.is_none() {
+        return .Err(UpdatesRejection { status: 400u16, message: "Choose an exact Latest build." })
+    }
+    let need_stable_lookup = false
+    let expected_ctrl_id = ""
+    if snapshot.is_none() {
+        let pre = transaction(db, false, |mut tx: Tx| -> (bool, str, Option<UpdatesRejection>) {
+
+            let (st, _) = updates_read_live_state(tx)?
+            if updates_active_request(st, rel) { return (false, "", .None) }
+            if !latest && st.request is .Some(r) && r.source_commit.is_none() && r.phase == "completed" &&
+               r.version == requested && rel.version == requested {
+                if st.controller is .Some(c) && c.version == requested { return (false, "", .None) }
+            }
+            let ch: Option<str> = match st.controller { .Some(c) => c.channel.clone(), .None => .None }
+            if ch == .Some("latest") {
+                return (false, "", .Some(UpdatesRejection {
+                    status: 409u16,
+                    message: "This host tracks Latest. Choose an update on its desktop."
+                }))
+            }
+            if !updates_controller_available(st, now) {
+                return (false, "", .Some(UpdatesRejection {
+                    status: 409u16,
+                    message: "Open Tot on the hosting computer to enable its coordinated updater."
+                }))
+            }
+            let cid = match st.controller { .Some(c) => c.id.clone(), .None => "" }
+            (true, cid, .None)
+        })?
+        if pre.2 is .Some(rej) { return .Err(rej) }
+        need_stable_lookup = pre.0
+        expected_ctrl_id = pre.1
+    }
+    let offered_version: Option<str> = .None
+    if need_stable_lookup {
+        let fetched = updates_desktop_view_value(db, rel.version, true, now)?
+        match fetched {
+            .Ok(v) => { offered_version = (v.get("version") ?? std.json.Value.Null).as_str() },
+            .Err(msg) => return .Err(UpdatesRejection { status: 502u16, message: msg })
+        }
+    }
+    transaction(db, true, |mut tx: Tx| -> Result<std.json.Value, UpdatesRejection> {
+        let now2 = std.sys.Clock.wall().ns / 1000000
+        let ts = if now2 > now { now2 } else { now }
+        updates_host_request_commit_tx(tx, requested, latest, snapshot, expected_ctrl_id, offered_version, rel, hostname, ts)?
+    })?
+}
+
+// Host update policy (GET/POST /api/host-app-update-policy).
+priv fn updates_policy_view_value(host: Tx, instance: str) -> std.json.Value
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let policy_raw = stored_json(host, "host-app-update-policy")?
+    let available = if policy_raw.is_object() {
+        (policy_raw.get("available") ?? std.json.Value.Null).as_bool() != .Some(false)
+    } else { true }
+    let enabled = if policy_raw.is_object() {
+        (policy_raw.get("continueThreadsAfterServerUpdate") ?? std.json.Value.Null).as_bool() == .Some(true)
+    } else { false }
+    let overrides = setting(host, "project-settings-overrides", "{}")?
+    let paused = std.text.parse_u64(first(host, r#"SELECT count(*) FROM json_each(?1)
+        WHERE type='object' AND json_type(value,'$.continueThreadsAfterServerUpdate')='false'"#,
+        [overrides], "0")?) ?? 0u64
+    let out = std.json.object()
+    out.push("instanceId", .Str(instance.clone()))
+    out.push("available", .Bool(available))
+    out.push("enabled", .Bool(enabled))
+    out.push("pausedProjects", std.json.Value.from_u64(paused))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn updates_policy_http(db: u64, req: http.Request, endpoint: str, instance: str,
+    release: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.method() == .Get {
+        return transaction(db, false, |mut tx: Tx| -> http.Response {
+            http.Response.json(200, updates_policy_view_value(tx, instance)?)
+        })?
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else {
+        return denied(400, "Invalid JSON.")
+    }
+    let root = doc.root()
+    transaction(db, true, |mut tx: Tx| -> http.Response {
+        if !updates_is_device_control(tx, req, endpoint)? {
+            return denied(403, "Changing update recovery requires full control access.")
+        }
+        let req_inst = if root.is_object() { field(root, "instanceId") } else { "" }
+        let enabled_opt: Option<bool> = if root.is_object() && root.get("enabled") is .Some(en) {
+            en.as_bool()
+        } else { .None }
+        let .Some(enabled) = enabled_opt else {
+            return denied(409, "Recheck this hosting computer's update settings.")
+        }
+        if req_inst != instance {
+            return denied(409, "Recheck this hosting computer's update settings.")
+        }
+        let rel = updates_parse_host_release(release)
+
+        let (st, _) = updates_read_live_state(tx)?
+        if !updates_superseded(st, rel) {
+            if st.request is .Some(r) && updates_is_policy_blocking_phase(r.phase) {
+                return denied(409, "Wait for the current update before changing recovery settings.")
+            }
+        }
+        let current_policy = updates_policy_view_value(tx, instance)?
+        if (current_policy.get("available") ?? std.json.Value.Null).as_bool() != .Some(true) {
+            return denied(409, "Update this host while idle before enabling thread recovery.")
+        }
+        let existing = setting(tx, "host-app-update-policy", "{}")?
+        let base = if scalar(tx, "SELECT coalesce(json_type(?),'')", existing, "")? == "object" { existing } else { "{}" }
+        let updated = first(tx, "SELECT json_set(?1,'$.continueThreadsAfterServerUpdate',json(?2))",
+            [base, if enabled { "true" } else { "false" }], "{}")?
+        save_setting(tx, "host-app-update-policy", updated)?
+        http.Response.json(200, updates_policy_view_value(tx, instance)?)
+    })?
+}
+
+// Handles GET/POST /api/host-app-update (193, 194) and POST /api/host-app-update-stage (195).
+priv fn updates_host_app_http(db: u64, execution: u64, req: http.Request, endpoint: str,
+    instance: str, release: str, hostname: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    if req.route_id() == 193u32 {
+        return transaction(db, false, |mut tx: Tx| -> http.Response {
+            updates_host_view_response(tx, execution, req, endpoint, release, hostname, now)?
+        })?
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else {
+        return denied(400, "Invalid JSON.")
+    }
+    let root = doc.root()
+    if !root.is_object() {
+        return denied(400, "Invalid JSON.")
+    }
+    let rel = updates_parse_host_release(release)
+    if req.route_id() == 194u32 {
+        if field(root, "action") == "controller" {
+            if !updates_is_host_control(req, endpoint) {
+                return denied(403, "Only the local hosting desktop can own its updater.")
+            }
+            let res = transaction(db, true, |mut tx: Tx| -> Result<std.json.Value, UpdatesRejection> {
+                updates_host_controller_apply(tx, execution, root, rel, hostname, now)?
+            })?
+            return match res {
+                .Ok(val) => http.Response.json(200, val),
+                .Err(rej) => denied(rej.status, rej.message)
+            }
+        }
+        let allowed = transaction(db, false, |mut tx: Tx| -> bool {
+            updates_is_device_control(tx, req, endpoint)?
+        })?
+        if !allowed {
+            return denied(403, "Updating Tot requires full control access.")
+        }
+        if field(root, "instanceId") != instance {
+            return denied(409, "The selected Tot host changed. Recheck its update before continuing.")
+        }
+        let ver = field(root, "version")
+        let latest = if root.get("latest") is .Some(ln) { ln.as_bool() == .Some(true) } else { false }
+        let snap_node = root.get("snapshot")
+        let has_snap = snap_node.is_some()
+        let snap: Option<UpdatesSnapshotTarget> = if snap_node is .Some(sn) { updates_parse_snapshot_node(sn) } else { .None }
+        return match updates_host_request_run(db, ver, latest, has_snap, snap, rel, hostname, now)? {
+            .Ok(val) => http.Response.json(200, val),
+            .Err(rej) => denied(rej.status, rej.message)
+        }
+    }
+    if req.route_id() == 195u32 {
+        let allowed = transaction(db, false, |mut tx: Tx| -> bool {
+            updates_is_device_control(tx, req, endpoint)?
+        })?
+        if !allowed {
+            return denied(403, "Full control is required.")
+        }
+        let req_inst_opt: Option<str> = if root.get("instanceId") is .Some(n) { n.as_str() } else { .None }
+        let ver_opt: Option<str> = if root.get("version") is .Some(n) { n.as_str() } else { .None }
+        let action = field(root, "action")
+        let req_id_opt: Option<str> = if root.get("requestId") is .Some(n) { n.as_str() } else { .None }
+        let req_id = req_id_opt ?? ""
+        if req_inst_opt.is_none() || ver_opt.is_none() ||
+           (action != "prepare" && action != "commit" && action != "cancel") ||
+           (action != "prepare" && req_id == "") {
+            return denied(400, "Choose an exact computer, release and staging action.")
+        }
+        if req_inst_opt != .Some(instance.clone()) {
+            return denied(409, "The selected Tot host changed. Check the computer again.")
+        }
+        let snap_node = root.get("snapshot")
+        let has_snap = snap_node.is_some()
+        let snap: Option<UpdatesSnapshotTarget> = if snap_node is .Some(sn) { updates_parse_snapshot_node(sn) } else { .None }
+        return match updates_host_stage_run(db, action, ver_opt ?? "", req_id, has_snap, snap, rel, hostname, now)? {
+            .Ok(val) => http.Response.json(200, val),
+            .Err(rej) => denied(rej.status, rej.message)
+        }
+    }
+    http.Response.status(404)
+}

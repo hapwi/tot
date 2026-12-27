@@ -1,0 +1,209 @@
+namespace tot
+
+// Build only the fields used by the phone projection. Provider requests,
+// reasoning, command output and background control prompts stay on the host.
+fn conversation_snapshot(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    conversation_page(tx,thread,"")?
+}
+
+fn conversation_children(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    let native = if table_exists(tx,"orchestration_v2_projection_subagents")? {
+        scalar(tx,r#"SELECT json_group_array(json_object('id',subagent_id,'childThreadId',child_thread_id,'status',status,
+            'title','Background task')) FROM orchestration_v2_projection_subagents WHERE thread_id=?
+            AND status IN ('pending','queued','preparing','starting','running','waiting')"#,thread,"[]")?
+    } else { "[]" }
+    first(tx,r#"SELECT json_group_array(json(item)) FROM (
+        SELECT value item FROM json_each(?2) UNION ALL
+        SELECT json_object('id',t.thread_id,'childThreadId',t.thread_id,'status',r.status,'title',substr(t.title,1,160))
+        FROM orchestration_v2_projection_threads t JOIN orchestration_v2_projection_runs r USING(thread_id)
+        WHERE t.payload_json->>'$.lineage.parentThreadId'=?1 AND t.payload_json->>'$.lineage.relationshipToParent'='subagent'
+          AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE value->>'childThreadId'=t.thread_id)
+          AND r.status IN ('pending','queued','preparing','starting','running','waiting')
+          AND r.ordinal=(SELECT max(ordinal) FROM orchestration_v2_projection_runs WHERE thread_id=t.thread_id))"#,
+        [thread.clone(),native],"[]")?
+}
+
+// Keyset pagination keeps the boundary stable when a new message arrives.
+fn conversation_page(tx: Tx, thread: str, cursor: str) -> str needs { SQLite } fails { DbError } {
+    let rows = statement(tx,r#"WITH boundary AS (
+        SELECT created_at stamp,0 kind,rowid pos FROM orchestration_v2_projection_messages
+          WHERE thread_id=?1 AND message_id=substr(?2,3) AND substr(?2,1,2)='m:'
+        UNION ALL SELECT created_at,0,rowid+1 FROM orchestration_v2_projection_messages
+          WHERE thread_id=?1 AND message_id=substr(?2,11) AND substr(?2,1,10)='inclusive:'
+        UNION ALL SELECT updated_at,1,rowid FROM orchestration_v2_projection_turn_items
+          WHERE thread_id=?1 AND turn_item_id=substr(?2,3) AND substr(?2,1,2)='v:'),
+      visible AS (
+        SELECT m.message_id id,m.run_id run,m.created_at created,m.updated_at updated,m.role role,m.streaming streaming,
+          length(cast(m.payload_json->'text' AS blob)) encoded_size,m.payload_json->>'createdBy' author,m.payload_json->>'creationSource' source,
+          (SELECT json_group_array(json_object('id',a.value->>'id','type',a.value->>'type','name',a.value->>'name',
+              'mimeType',a.value->>'mimeType','sizeBytes',a.value->>'sizeBytes'))
+            FROM json_each(m.payload_json,'$.attachments') a WHERE a.value->>'type' IN ('image','file')) attachments,m.rowid pos
+        FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id=?1 AND m.role IN ('user','assistant') AND json_type(m.payload_json,'$.text')='text'
+          AND (m.role='assistant' OR (m.payload_json->>'createdBy'='user' AND m.payload_json->'notification' IS NULL))
+          AND (?2='' OR (m.created_at,0,m.rowid)<(SELECT * FROM boundary))
+        ORDER BY m.created_at DESC,m.rowid DESC LIMIT 81),
+      items AS (SELECT json_object('id',coalesce((SELECT i.turn_item_id FROM orchestration_v2_projection_turn_items i
+          WHERE i.thread_id=?1 AND i.run_id=v.run AND i.payload_json->>'messageId'=v.id LIMIT 1),'message:'||id),
+          'ordinal',(SELECT i.ordinal FROM orchestration_v2_projection_turn_items i
+              WHERE i.thread_id=?1 AND i.run_id=v.run AND i.payload_json->>'messageId'=v.id LIMIT 1),
+          'threadId',?1,'messageId',id,'runId',run,'type',role||'_message','role',role,'createdBy',author,
+          'creationSource',source,'startedAt',created,'createdAt',created,'updatedAt',updated,
+          'status',CASE WHEN streaming THEN 'running' ELSE 'completed' END,'streaming',json(CASE WHEN streaming THEN 'true' ELSE 'false' END),
+          'attachments',json(coalesce(attachments,'[]'))) item,id,role,created,0 kind,pos,encoded_size FROM visible v
+        UNION ALL SELECT json_set(json_remove(v.value,'$.output'),'$.outputOmitted',json('true')),'','visual',i.updated_at,1,i.rowid,0
+          FROM json_each(?3) v JOIN orchestration_v2_projection_turn_items i ON i.turn_item_id=v.value->>'id'
+          WHERE i.thread_id=?1 AND (?2='' OR (i.updated_at,1,i.rowid)<(SELECT * FROM boundary)))
+        SELECT item,id,role,encoded_size FROM items ORDER BY created DESC,kind DESC,pos DESC LIMIT 81"#,
+        [thread.clone(),cursor.clone(),conversation_visuals(tx,thread)?])?
+    defer { let _ = SQLite.finish(rows) }
+    let items: Vec<str> = []
+    let size = 0u64
+    let more = false
+    let deferred = ""
+    while next_row(rows)? {
+        if items.len()>=80 || size>=420000 { more=true; break }
+        let id = column(rows,1)?
+        // Sort only IDs and sizes. Avoid copying every large message into
+        // the page or decoding an HTTP-only body on the socket reactor.
+        let encoded = std.text.parse_i64(column(rows,3)?) ?? 0i64
+        if encoded>420000 {
+            if items.len()>0 { more=true; break }
+            if cursor=="" { deferred=id; more=true; break }
+            // Match the provider transport's 16 MiB frame bound.
+            if encoded>16777216 { return "" }
+        }
+        let body = if id=="" { "" } else {
+            first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
+                [thread.clone(),id.clone()],"")?
+        }
+        let text = if column(rows,2)?=="assistant" { live_reply_text(body) } else { body }
+        let item = first(tx,"SELECT json_set(?,'$.text',?)",[column(rows,0)?,text],"")?
+        if size+item.len()>420000 {
+            if items.len()>0 { more=true; break }
+            // The phone reads complete items, not partial strings. Defer this
+            // one to its authenticated HTTP page instead of splitting UTF-8.
+            if cursor=="" && id!="" { deferred=id; more=true; break }
+        }
+        size+=item.len()
+        items.push(item)
+    }
+    if cursor!="" && items.len()==0 { return "" }
+    let raw = std.text.join(items,",")
+    let page = first(tx,r#"SELECT json_object('items',json_group_array(json_object('sourceThreadId',?1,
+        'sourceItemId',value->>'id','visibility','local','item',json(value)) ORDER BY key DESC),
+        'hasMoreHistory',json(?3),'nextCursor',CASE WHEN ?3='true' THEN coalesce('m:'||(?2->>'$[#-1].messageId'),'v:'||(?2->>'$[#-1].id')) END)
+        FROM json_each(?2)"#,[thread.clone(),"[$raw]","$more"],"")?
+    if cursor!="" { return page }
+    if deferred!="" {
+        page=first(tx,"SELECT json_set(?,'$.nextCursor','inclusive:'||?)",[page,deferred.clone()],"")?
+    }
+    let active = scalar(tx,"SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id=? AND status='running' ORDER BY ordinal DESC LIMIT 1",thread,"")?
+    let steering = if active!="" && driver_supports_active_steering(execution_thread_driver(tx,thread,"")?) &&
+        main_continue_mode(tx,thread,active)?!="" && !waiting_for_decision(tx,thread,active)? &&
+        first(tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND run_id=? AND type IN ('compaction','run_interrupt_request') AND status='running'",[thread.clone(),active.clone()],"")?=="" {
+        active_turn_binding(tx,thread,active)?
+    } else { "" }
+    let data = first(tx,r#"WITH runs AS (SELECT * FROM orchestration_v2_projection_runs WHERE thread_id=?1 AND
+        (run_id IN (SELECT value->>'runId' FROM json_each(?2)) OR run_id IN (
+          SELECT run_id FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND message_id=?6) OR status IN ('running','queued','waiting','preparing','starting')))
+      SELECT json_object('kind','snapshot','snapshotSequence',coalesce((SELECT max(sequence) FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?1),0),
+        'historyCursor',?3->>'nextCursor','hasMoreHistory',json(?3->'hasMoreHistory'),
+        'projection',json_object('thread',json_object('id',?1),'messages',json((SELECT json_group_array(json_set(value,'$.id',value->>'messageId') ORDER BY key DESC) FROM json_each(?2) WHERE value->>'messageId' IS NOT NULL)),
+          'turnItems',json_array(),'attempts',json_array(),'nodes',json_array(),'runtimeRequests',json_array(),
+          'plans',json_array(),'checkpointScopes',json_array(),'checkpoints',json_array(),'contextHandoffs',json_array(),
+          'contextTransfers',json_array(),'visibleTurnItems',json(?3->'items'),
+          'runs',json((SELECT json_group_array(json_object('id',run_id,'threadId',?1,'status',status,'ordinal',ordinal,
+              'providerThreadId',provider_thread_id,'activeAttemptId',payload_json->>'activeAttemptId','rootNodeId',payload_json->>'rootNodeId',
+              'requestedAt',requested_at,'startedAt',payload_json->>'startedAt','completedAt',completed_at,
+              'userMessageId',payload_json->>'userMessageId') ORDER BY ordinal) FROM runs)),
+          'providerThreads',json((SELECT json_group_array(json_object('id',provider_thread_id,'providerSessionId',provider_session_id))
+              FROM orchestration_v2_projection_provider_threads WHERE thread_id=?1 AND provider_thread_id=?5->>'providerThreadId')),
+          'providerSessions',json((SELECT json_group_array(json_object('id',?5->>'providerSessionId','capabilities',
+              json_object('turns',json_object('supportsActiveSteering',json('true'))))) WHERE ?5->>'providerSessionId' IS NOT NULL)),
+          'providerTurns',json((SELECT json_group_array(json_object('id',provider_turn_id,'runAttemptId',run_attempt_id,'nodeId',node_id,'status',status))
+              FROM orchestration_v2_projection_provider_turns WHERE thread_id=?1 AND provider_turn_id=?5->>'providerTurnId')),
+          'subagents',json(?4)),
+        'turnItemsOmitLocalVisible',json('true'))"#,[thread.clone(),"[$raw]",page,conversation_children(tx,thread)?,if steering=="" { "{}" } else { steering },deferred.clone()],"")?
+    if deferred!="" { data=scalar(tx,"SELECT json_set(?,'$.loadNewestPage',json('true'))",data,"")? }
+    if data.len()>1000000 { "" } else { data }
+}
+
+fn conversation_limits(host: Tx, env: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"SELECT json_array(json_object('type','snapshot','config',json_object('providers',json((
+        SELECT json_group_array(json_object('driver',a.value->>'provider','instanceId',a.value->>'provider','displayName',a.value->>'label',
+            'auth',json_object('label',a.value->>'plan'),'enabled',json('true'),'installed',json('true'),'availability','available',
+            'usageLimits',json_object('checkedAt',a.value->>'checkedAt','windows',json(a.value->'windows'))))
+        FROM json_each(l.snapshot,'$.accounts') a WHERE a.value->>'provider' IN ('codex','claudeAgent','grok','opencode','antigravity'))))),
+        json_object('type','usageLimitSourcesUpdated','payload',json_object('sources',json_array())))
+        FROM tot_limits l WHERE env=? AND expires>unixepoch() AND json_array_length(snapshot,'$.accounts')>0"#,env,"")?
+}
+
+priv fn socket_rejected(id: str) -> str {
+    "{\"_tag\":\"Exit\",\"requestId\":$id,\"exit\":{\"_tag\":\"Failure\",\"cause\":[{\"_tag\":\"Fail\",\"error\":{\"detail\":\"This request is unavailable for the current conversation.\"}}]}}"
+}
+
+fn conversation_write(host: Tx, tx: Tx, binding: str, cmd: str, enabled: bool) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, Refused } {
+    let session = chat_owner(host,tx)?
+    if session=="" || !enabled { return "" }
+    let thread = scalar(host,"SELECT ?->>'threadId'",binding,"")?
+    let input = std.json.decode<std.json.Value>(cmd)?
+    if attr(input,"type")=="queued-message.promote-to-steer" {
+        return conversation_promote(tx,scalar(host,"SELECT ?->>'environmentId'",binding,"")?,thread,input)?
+    }
+    let device = scalar(host,"SELECT coalesce(?->>'deviceId','')",binding,"")?
+    let raw = first(host,r#"SELECT json_patch(json_object('id',?1->>'messageId','text',?1->>'text','clientBrowser','none',
+        'photos',json((SELECT json_group_array(a.value->>'id' ORDER BY a.key) FROM json_each(?1,'$.attachments') a))),
+        CASE WHEN json_type(?1,'$.context')='object' THEN json_object('context',json(?1->'context')) ELSE '{}' END)
+        WHERE ?1->>'threadId'=?2 AND ?1->>'type'='message.dispatch' AND ?1->>'commandId'='tot-ios:'||(?1->>'messageId')
+        AND json_type(?1,'$.messageId')='text' AND json_type(?1,'$.text')='text' AND json_type(?1,'$.attachments')='array'
+        AND json_array_length(?1,'$.attachments')<=100
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.attachments') a
+            WHERE CASE WHEN a.type!='object' THEN 1 ELSE json_type(a.value,'$.id') IS NOT 'text' END)
+        AND ?1->>'createdBy'='user' AND ?1->>'creationSource'='mobile' AND ?1->>'deliveryIntent'='auto'
+        AND ?1->'preserveActiveModel'='true' AND ?1->>'$.dispatchMode.type' IN ('start_immediately','steer_active')
+        AND coalesce(json_type(?1,'$.context'),'object')='object'
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN ('threadId','type','commandId','messageId','text','attachments',
+            'createdBy','creationSource','deliveryIntent','preserveActiveModel','dispatchMode','context'))"#,[cmd.clone(),thread.clone()],"")?
+    if raw=="" { return "" }
+    let doc = std.json.Doc.parse(raw)?
+    let msg = field(doc.root(),"id")
+    let target = scalar(tx,"SELECT CASE WHEN ?1->>'$.dispatchMode.type'='steer_active' THEN coalesce(?1->>'$.dispatchMode.targetRunId','!') ELSE '' END",cmd,"")?
+    if target=="" && attr(member(input,"dispatchMode"),"type")=="steer_active" { return "" }
+    let reply = accept_chat_input(host,tx,session,doc.root(),device,enabled,doc.root().get("context").is_some())?
+    if reply.status!=202 { fail Refused { error: "Message was not accepted." } }
+    let seq = first(tx,r#"SELECT result_sequence FROM orchestration_command_receipts WHERE command_id='tot-chat:'||?1
+        AND aggregate_id=?2 AND status='accepted' AND (?3='' OR EXISTS(SELECT 1 FROM tot_chat_steers
+        WHERE thread_id=?2 AND message_id=?1 AND run_id=?3))"#,[msg,thread,target],"")?
+    if seq=="" { fail Refused { error: "Message was not accepted." } }
+    seq
+}
+
+// Use the worker command's durable identity. A retransmission can arrive after
+// the target run ends, so check the exact receipt before checking eligibility.
+fn conversation_promote(tx: Tx, env: str, thread: str, cmd: std.json.Value) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno, Refused } {
+    let queued = attr(cmd,"queuedRunId")
+    let target = attr(cmd,"targetRunId")
+    if queued=="" || target=="" || attr(cmd,"threadId")!=thread || attr(cmd,"commandId")!="tot-ios:steer:$queued:$target" { return "" }
+    let identity = first(tx,"SELECT json_array(?,?,?,?)",[env.clone(),thread.clone(),queued.clone(),target.clone()],"")?
+    let key = "tot-worker-send-queued:${digest(identity)}"
+    let lookup = "SELECT result_sequence FROM orchestration_command_receipts WHERE command_id=? AND aggregate_id=? AND command_type='queued-message.promote-to-steer' AND status='accepted'"
+    let prior = first(tx,lookup,[key.clone(),thread.clone()],"")?
+    if prior!="" { return prior }
+    if first(tx,r#"SELECT 1 FROM json_each(?1) q JOIN tot_chat_delivery d ON d.run_id=q.value AND d.thread_id=?2
+        WHERE q.value=?3 AND NOT EXISTS(SELECT 1 FROM tot_turn_guidance WHERE message_id=d.message_id)
+          AND NOT EXISTS(SELECT 1 FROM tot_worker_results WHERE message_id=d.message_id)
+          AND NOT EXISTS(SELECT 1 FROM tot_background_deliveries WHERE message_id=d.message_id)"#,
+        [steer_candidates(tx,thread,target)?,thread.clone(),queued.clone()],"")?=="" { return "" }
+    if remove_queued(tx,env,thread,queued,target)?.status!=200 { fail Refused { error: "Not queued." } }
+    // The message now belongs to the active run. Keep its original identity
+    // and device so chat reconciliation and retries see the same input.
+    run_sql(tx,r#"INSERT INTO tot_chat_steers SELECT message_id,thread_id,?,identity_hash,device_id
+        FROM tot_chat_delivery WHERE thread_id=? AND run_id=?"#,[target,thread.clone(),queued.clone()])?
+    run_sql(tx,"DELETE FROM tot_chat_delivery WHERE thread_id=? AND run_id=?",[thread.clone(),queued])?
+    let seq = first(tx,lookup,[key,thread.clone()],"")?
+    if seq=="" { fail DbError { code: 19 } }
+    seq
+}

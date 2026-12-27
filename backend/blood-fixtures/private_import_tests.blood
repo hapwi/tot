@@ -1,0 +1,66 @@
+namespace private_test
+
+fn includes(rows: std.json.Value, key: str, value: str) -> bool {
+    if rows is .List { items } {
+        for i in 0..items.len() { if field(items[i],key)==value { return true } }
+    }
+    false
+}
+
+priv fn index(s: Site) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } { read_json(local(s,"/api/projects","",200)?.body)? }
+
+priv fn import_projects(s: Site) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let dir = s.root
+    for i in 0..2 { std.sys.Fs.create_dir_mode("$dir/repo-$i",448u32)? }
+    let number = port()?
+    let origin = "http://127.0.0.1:$number"
+    std.sys.write_text("$dir/origin",origin)?
+    let cmd = command(dir,[std.sys.Env.var("TOT_TEST_SOCAT") ?? "socat","TCP4-LISTEN:$number,bind=127.0.0.1,reuseaddr,fork","EXEC:./relay import"])
+    let server = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move server)
+    let deadline = std.sys.Clock.now()+5000000000
+    loop {
+        if (try std.sys.Net.connect(std.sys.SocketAddr.localhost(number),.None)) is .Ok(fd) { std.sys.Net.close_quiet(move fd); break }
+        pause_until(deadline)
+    }
+    let conn = local(s,"/api/projects/import/connect","{\"endpoint\":\"$origin\"}",200)?
+    let url = field(read_json(conn.body)?,"url")
+    let query = std.text.strip_prefix(url,"$origin/oauth/authorize?")?
+    assert field(index(s)?.get("importSource")?,"state")=="pending"
+    let iss = ""
+    std.url.encode_component(mut iss,origin)
+    let _ = local(s,"/auth/projects/callback?state=wrong&code=x&iss=$iss","",400)?
+    assert network_peer.param(query,"scope")?=="orchestration:read" && network_peer.param(query,"code_challenge_method")?=="S256"
+    assert network_peer.param(query,"resource")?=="$origin/mcp" && network_peer.param(query,"client_id")?=="client-1"
+    std.sys.write_text("$dir/challenge",network_peer.param(query,"code_challenge")?)?
+    let state = network_peer.param(query,"state")?
+    let cb = local(s,"/auth/projects/callback?state=$state&code=auth-code-1&iss=$iss","",200)?
+    assert header(cb,"Content-Type").contains("text/html") && cb.body.contains("2 imported; 1 unavailable")
+    let after = index(s)?
+    let source = after.get("importSource")?
+    assert source.get("connected")?.as_bool()==.Some(true) && source.get("projectCount")?.as_i64()==.Some(3)
+    let projects = after.get("projects")?
+    assert projects.len()==2 && includes(projects,"title","Imported One") && includes(projects,"title","Imported Two")
+    let again = read_json(local(s,"/api/projects/import","{}",200)?.body)?
+    assert again.get("imported")?.len()==2 && again.get("unavailable")?.len()==1
+    assert std.sys.Fs.read_text("$dir/pages")?=="0\n1\n2\n0\n1\n2\n"
+    let off = read_json(local(s,"/api/projects/import/disconnect","{}",200)?.body)?
+    assert off.get("connected")?.as_bool()==.Some(false) && field(off,"state")=="disconnected"
+    assert off.get("projectCount")?.as_i64()==.Some(3) && index(s)?.get("projects")?.len()==2
+}
+
+test "private network project import OAuth and paginated MCP" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("oauth", |dir: str| -> () {
+            init(dir)?
+            let number = port()?
+            let relay = std.sys.spawn_io(proxy(dir,number)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move relay)
+            let url = "https://tot-a.fixture.ts.net:$number"
+            let child = std.sys.spawn_io(host(dir,["TOT_PUBLIC_ORIGIN=$url"]),std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let s = start_site(dir,url,mut child)?
+            import_projects(s)?
+        })?
+    }
+}

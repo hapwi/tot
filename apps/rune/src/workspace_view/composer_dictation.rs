@@ -78,14 +78,11 @@ pub(super) fn focus_key(s: &State) -> &'static str {
 
 pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
     if s.embedded || s.dictation.phase().is_some() { return None; }
-    let enabled = s.voice.is_none();
     let raw = s.surfaces.record_audio && s.accepts_attachments() && supports_audio(s, None);
-    let help = if raw && enabled {
+    let help = if raw {
         "Record audio. Finish to attach a WAV to this draft on your Tot host."
-    } else if enabled {
-        "Dictate message. Audio stays on this device."
     } else {
-        "End Live Voice to dictate"
+        "Dictate message. Audio stays on this device."
     };
     Some(
         el().key("dictation-button")
@@ -97,7 +94,6 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
             .label(if raw { "Record audio" } else { "Dictate message" })
             .help(help)
             .focusable(true)
-            .disabled(!enabled)
             .child(
                 el().key("dictation-face").size(24., 24.)
                     .center()
@@ -105,13 +101,13 @@ pub(super) fn button(s: &State, c: &Colors) -> Option<El> {
                     .fill(c.pill)
                     .child(if raw {
                         row().items_center().gap(1.5).a11y_hidden().children([5., 10., 14., 8., 4.].into_iter()
-                            .map(|height| el().w(1.5).h(height).radius(1.).fill(if enabled { c.accent } else { c.muted })))
+                            .map(|height| el().w(1.5).h(height).radius(1.).fill(c.accent)))
                     } else {
-                        glyph(&icons::MIC, 13., if enabled { c.text } else { c.muted })
+                        glyph(&icons::MIC, 13., c.text)
                     }),
             )
             .on_press_tx(move |s: &mut State, tx| {
-                if s.can_chat && s.voice.is_none() && s.dictation.phase().is_none() {
+                if s.can_chat && s.dictation.phase().is_none() {
                     let recipient = composer_commands::recipient(s).cloned();
                     if raw && s.attachments.entries(&s.page).len() >= crate::attachments::MAX_ATTACHMENTS {
                         s.dictation.notice = Some("Remove an attachment before recording.".into());

@@ -1,0 +1,151 @@
+namespace parallel_peer
+
+// An offline stdio server and CLI for both the handler and HTTP tests.
+priv fn mcp() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let buffer = std.bytes.Bytes.new()
+    let offset = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buffer,mut offset)?
+        if line=="" { return }
+        let message = std.json.decode<std.json.Value>(line)?
+        let method = message.get("method")?.as_str() ?? ""
+        let result = match method {
+            "initialize" => r#"{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}"#,
+            "tools/list" => r#"{"tools":[{"name":"echo","description":"Echo offline","inputSchema":{"type":"object","properties":{}}}]}"#,
+            "tools/call" => r#"{"content":[{"type":"text","text":"fixture result"}]}"#,
+            _ => continue,
+        }
+        let id = message.get("id")?
+        std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}\n")?
+    }
+}
+
+priv fn plugin(args: Vec<str>) -> u8 needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    if args.contains("--help") {
+        std.sys.Stdio.write_out("Usage: claude plugin [list|install|uninstall|enable|disable|update] --json --available --scope user --keep-data\n")?
+        return 0
+    }
+    if args.len()<2 || args[0]!="plugin" { return 2 }
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let file = "$root/claude_state.json"
+    let state = std.json.decode<std.json.Value>(std.sys.Fs.read_text(file)?)?
+    if (state.get("fail") ?? .Null)==.Bool(true) {
+        std.sys.Stdio.eprintln("SECRET_STDERR_SHOULD_BE_WITHHELD")
+        return 1
+    }
+    let installed = state.get("installed")?==.Bool(true)
+    let enabled = state.get("enabled")?==.Bool(true)
+    match args[1] {
+        "list" => {
+            let present = if installed { "[{\"pluginId\":\"sample@fixture\",\"scope\":\"user\",\"enabled\":$enabled,\"version\":\"1.0.0\"}]" } else { "[]" }
+            let available = if args.contains("--available") { "[{\"pluginId\":\"sample@fixture\",\"version\":\"1.0.0\",\"name\":\"Sample\"}]" } else { "[]" }
+            std.sys.Stdio.write_out("{\"installed\":$present,\"available\":$available}\n")?
+            return 0
+        }
+        "install" => { installed = true; enabled = true }
+        "uninstall" => installed = false,
+        "enable" => enabled = true,
+        "disable" => enabled = false,
+        _ => return 2,
+    }
+    std.sys.write_text(file,"{\"installed\":$installed,\"enabled\":$enabled}")?
+    std.sys.Stdio.write_out("{\"success\":true}\n")?
+    0
+}
+
+priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let args = std.os.args()
+    if args.len()==0 { mcp()?; return 0 }
+    if args[0]=="serve" { serve(args)?; return 0 }
+    plugin(args)?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()? } catch { _ => { std.sys.Stdio.eprintln("Offline peer failed"); 1u8 } }
+}
+
+const FEED: str = "version: 2.30.0\nfiles:\n  - url: Tot-2.30.0-linux-x64.AppImage\n    sha512: fixture\npath: Tot-2.30.0-linux-x64.AppImage\n"
+
+priv fn response(status: str,body: str,extra: str="") -> str {
+    "HTTP/1.0 $status\r\nContent-Length: ${body.len()}\r\n$extra\r\n$body"
+}
+
+priv fn github(path: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(FEED)))
+    let n = FEED.len()
+    let release = "{\"id\":12,\"tag_name\":\"v2.30.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"2026-12-10T00:00:00Z\",\"body\":\"Release 2.30.0 notes\",\"assets\":[{\"id\":2301,\"name\":\"Tot-2.30.0-linux-x64.AppImage\",\"size\":4096,\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"id\":2302,\"name\":\"latest-linux.yml\",\"size\":$n,\"digest\":\"sha256:$digest\"},{\"id\":2303,\"name\":\"evil.sh\",\"size\":12}]}"
+    let json = "Content-Type: application/json\r\n"
+    if path.starts_with("/repos/hapwi/tot-releases/releases?") {
+        return response("200 OK","[{\"id\":10,\"tag_name\":\"v2.29.0\",\"draft\":false,\"prerelease\":false,\"published_at\":\"2026-11-01T00:00:00Z\",\"body\":\"Release 2.29.0 notes\",\"assets\":[]},{\"id\":11,\"tag_name\":\"v2.31.0\",\"draft\":true,\"prerelease\":false,\"published_at\":\"2026-12-20T00:00:00Z\",\"body\":\"Unpublished draft\",\"assets\":[]},$release]",json)
+    }
+    match path {
+        "/repos/hapwi/tot-releases/releases/tags/v2.30.0" => response("200 OK",release,json),
+        "/repos/hapwi/tot-releases/releases/assets/2301" => response("302 Found","","Location: https://release-assets.githubusercontent.com/fixture/Tot-2.30.0-linux-x64.AppImage?sig=ok\r\n"),
+        "/hapwi/tot-releases/releases/download/v2.30.0/latest-linux.yml" => response("200 OK",FEED,"Content-Type: application/yaml\r\n"),
+        _ => response("404 Not Found","{}"),
+    }
+}
+
+priv fn serve(args: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move server) }
+    std.sys.Stdio.write_out("http://127.0.0.1:${std.sys.Net.local_port(server)?}\n")?
+    let state = "null"
+    loop {
+        let .Ok(client) = try std.sys.Net.accept(server) else { break }
+        defer { std.sys.Net.close_quiet(move client) }
+        let buffer = std.bytes.Bytes.new()
+        while buffer.len()<65536 {
+            if std.sys.Net.recv_upto(client,mut buffer,4096)?==0 { break }
+            let raw = buffer.to_str()?
+            let .Ok(end) = try raw.find("\r\n\r\n") else { continue }
+            let head = raw[0..end].clone()
+            let size = 0u64
+            let id = ""
+            let token = ""
+            let origin = ""
+            for line in head.lines() {
+                let .Ok(colon) = try line.find(":") else { continue }
+                let value = line[colon+1..line.len()].trim()
+                match std.text.lower(line[0..colon]) {
+                    "content-length" => size = std.num.parse_u64(value) ?? 0,
+                    "x-tot-instance" => id = value.clone(),
+                    "authorization" => token = value.clone(),
+                    "origin" => origin = value.clone(),
+                    _ => (),
+                }
+            }
+            if raw.len()<end+4+size { continue }
+            let path = head.split(" ")[1].clone()
+            if args[1]=="github" {
+                std.sys.Net.send(client,github(path))?
+                break
+            }
+            let instance = args[1]
+            let headers = "Content-Type: application/json\r\nX-Tot-Instance: $instance\r\n"
+            if id!=instance || token!="Bearer ${args[2]}" || origin!=args[3] {
+                std.sys.Net.send(client,response("401 Unauthorized","{}",headers))?
+                break
+            }
+            let staging = instance=="peer-inst-1"
+            if path=="/api/host-app-update-stage" && !staging {
+                std.sys.write_text("legacy-stage","404")?
+                std.sys.Net.send(client,response("404 Not Found","{\"error\":\"not found\"}",headers))?
+                break
+            }
+            assert path=="/api/host-app-update"
+            if head.starts_with("POST ") {
+                assert state=="null"
+                let body = std.json.decode<std.json.Value>(raw[end+4..raw.len()])?
+                assert (body.get("version") ?? .Null)==.Str("2.30.0")
+                state = "{\"id\":\"peer-req-1\",\"version\":\"2.30.0\",\"phase\":\"queued\"}"
+                std.sys.Net.send(client,response("503 Restarting","{\"error\":\"restarting\"}",headers))?
+                break
+            }
+            let view = "{\"instanceId\":\"$instance\",\"hostName\":\"peer-box\",\"backendVersion\":\"2.28.0\",\"appVersion\":\"2.28.0\",\"available\":true,\"staging\":$staging,\"channel\":\"stable\",\"installedChannel\":\"stable\",\"backendSourceCommit\":null,\"latestChecked\":false,\"request\":$state}"
+            std.sys.Net.send(client,response("200 OK",view,headers))?
+            break
+        }
+    }
+}

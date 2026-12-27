@@ -80,7 +80,7 @@ export async function buildLocalPackages(
   };
   if (target !== "linux-x64") return packageTarget();
 
-  await joinBuilds(run("scripts/check-local.ts"), packageTarget());
+  await joinBuilds(run("scripts/tot", "suite", "local"), packageTarget());
 }
 
 export async function localRelease(
@@ -164,7 +164,7 @@ export async function localRelease(
         else reject(new Error(`${args[0]} failed (${signal ?? `exit ${code}`}).`));
       });
     });
-  const node = (script: string, ...args: string[]) => run(process.execPath, script, ...args);
+  const runScript = (script: string, ...args: string[]) => run(process.execPath, script, ...args);
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
   const draft = () => {
     if (!releaseId || !/^[1-9]\d*$/.test(releaseId))
@@ -204,24 +204,12 @@ export async function localRelease(
         throw new Error(
           "This build already has a receipt. Preserve it; use upload or a separate clean build checkout.",
         );
-      const native = existsSync("out/tot-chat-artifact.json")
-        ? JSON.parse(readFileSync("out/tot-chat-artifact.json", "utf8"))
-        : null;
-      const needsBackend =
-        !native ||
-        native.sourceCommit !== sha ||
-        native.sourceDirty !== false ||
-        native.version !== version ||
-        native.platform !== process.platform ||
-        native.arch !== process.arch ||
-        !existsSync(native.entry);
-      await joinBuilds(
-        run("vp", "run", "build"),
-        needsBackend ? node("scripts/tot-chat-build.ts") : Promise.resolve(),
+      await runScript("run", "build");
+      await buildLocalPackages(target, (script, ...args) =>
+        script === "scripts/tot" ? run(script, ...args) : runScript(script, ...args),
       );
-      await buildLocalPackages(target, node);
-      await node("scripts/release-verify.ts", target);
-      await node("scripts/release-smoke.ts", target, "--local");
+      await runScript("scripts/release-verify.ts", target);
+      await runScript("scripts/release-smoke.ts", target, "--local");
       const directory = join("out/install", target);
       const receipt: Proof = {
         format: 1,
@@ -241,9 +229,7 @@ export async function localRelease(
       };
       writeFileSync(proof, JSON.stringify(receipt, null, 2) + "\n");
       console.log(`Verified ${target}: ${proof}`);
-      await withBuildLock(root, "backend", () =>
-        withBuildLock(root, target, () => cleanupBuildCopies(root, version, sha, target)),
-      );
+      await withBuildLock(root, target, () => cleanupBuildCopies(root, version, sha, target));
       console.log("Removed verified build intermediates; installers, receipts and logs remain.");
     });
   } else if (action === "upload") {

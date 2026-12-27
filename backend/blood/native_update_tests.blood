@@ -1,0 +1,52 @@
+namespace tot
+
+test "import limits host.env to address and provider settings" {
+    let values = imported_settings("CODEX_HOME='/path with spaces'\nTOT_APNS_TOPIC=test # comment\nTOT_PUBLIC_ORIGIN=https://old\nexport TOT_PUBLIC_ORIGIN=\"https://example.ts.net\"\nNODE_OPTIONS=old\nTOT_PORT=42\nTOT_BLOOD_CODEX=/path\nSECRET=value\n")?
+    assert values.len()==3
+    assert values.lookup("CODEX_HOME")==.Some("/path with spaces")
+    assert values.lookup("TOT_APNS_TOPIC")==.Some("test")
+    assert values.lookup("TOT_PUBLIC_ORIGIN")==.Some("https://example.ts.net")
+    assert (try imported_settings("TOT_PUBLIC_ORIGIN=\"incomplete")) is .Err(_)
+}
+
+test "native host transition verifies identity and channel before copying resources" {
+    let a = "0123456789abcdef0123456789abcdef01234567"
+    let b = "1123456789abcdef0123456789abcdef01234567"
+    assert valid_host_transition("","","2.30.2",a,false)
+    assert valid_host_transition("2.30.1",a,"2.30.1",b,false)
+    assert valid_host_transition("2.30.1",a,"2.30.2",b,true)
+    assert valid_host_transition("2.30.1-alpha.9",a,"0.1.0",b,true)
+    assert valid_host_transition("2.30.1",a,"2.30.1",a,true)
+    assert !valid_host_transition("2.30.1",a,"2.30.1",b,true)
+    assert !valid_host_transition("2.30.2",a,"2.30.1",b,false)
+    assert !valid_host_transition("2.30.1",a,"2.31.0-alpha.1",b,false)
+    assert !valid_host_transition("2.30.1-alpha.9",a,"2.30.1-alpha.1",b,false)
+    assert !valid_host_transition("2.30.1","unknown","2.30.2",b,false)
+    assert !valid_host_transition("","","invalid",b,false)
+    assert !valid_host_transition("",a,"2.30.1",b,false)
+    assert !valid_host_transition("","","2.30.1","",false)
+}
+
+test "native update copies private resources without following links or replacing existing files" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-stage", |dir: str| -> () {
+            std.sys.Fs.create_dir_mode("$dir/data",448u32)?
+            std.sys.Fs.create_dir_mode("$dir/data/ns",448u32)?
+            std.sys.write_text("$dir/data/ns/page","local")?
+            copy_host_resources("$dir/data","$dir/copy",0)?
+            assert std.sys.Fs.read_text("$dir/copy/ns/page")?=="local"
+            std.sys.write_text("$dir/data/ns/page","changed")?
+            let kept = try {
+                stage_host_file("$dir/data/ns/page","$dir/copy/ns/page")?
+                false
+            } catch { std.sys.IoError { .. } => true, _ => ? }
+            assert kept && std.sys.Fs.read_text("$dir/copy/ns/page")?=="local"
+            std.sys.Fs.symlink("$dir/copy","$dir/data/link")?
+            let refused = try {
+                copy_host_resources("$dir/data","$dir/other",0)?
+                false
+            } catch { DbError { code } => code==14, _ => ? }
+            assert refused && !std.sys.Fs.exists("$dir/other/link")?
+        })?
+    }
+}

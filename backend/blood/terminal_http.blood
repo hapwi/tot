@@ -1,0 +1,33 @@
+namespace tot
+
+fn terminal_http(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = channel_environment(host,tx)?
+    if env=="" || query_arg(req,"environmentId",env)!=env { return denied(403,"Choose the local environment.") }
+    let control = terminal_control(host,request_hash(req))?
+    if req.route_id()==78 {
+        if !control { return denied(403,"Stopping a terminal requires full control access.") }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Choose a terminal.") }
+        let thread = field(doc.root(),"threadId")
+        let id = field(doc.root(),"terminalId")
+        if !valid_id(thread) || !valid_id(id) { return denied(400,"Select an agent terminal.") }
+        if !terminal_stop(tx,env,thread,id)? { return denied(404,"The selected terminal no longer exists.") }
+        return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"closed":true}"#)?)
+    }
+    let params = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    if http.Form.get_cloned(params,"terminalId") is .Some(id) {
+        if !control { return denied(403,"Terminal output requires full control access.") }
+        let thread = query_arg(req,"threadId","")
+        if !valid_id(thread) || !valid_id(id) { return denied(400,"Select an agent terminal.") }
+        let state = terminal_read(tx,env,thread,id)?
+        if state=="" { return denied(404,"Output for this agent terminal is unavailable.") }
+        return http.Response.json(200,std.json.decode<std.json.Value>(state)?)
+    }
+    if query_arg(req,"count","")=="1" {
+        let result = scalar(tx,r#"SELECT json_object('runningCount',count(*)) FROM tot_terminals
+            WHERE environment=? AND status IN ('running','starting')"#,env,"")?
+        return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+    }
+    let rows = terminal_list(tx,env,"","")?
+    http.Response.json(200,std.json.decode<std.json.Value>("{\"terminals\":$rows,\"canStop\":$control}")?)
+}

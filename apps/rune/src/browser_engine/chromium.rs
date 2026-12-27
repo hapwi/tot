@@ -1508,7 +1508,7 @@ fn cef_managed_smoke() {
         e.send(Cmd::Show {
             id: Some(id),
             rect: [0, 0, w, 600],
-            cuts: [None; 5],
+            cuts: [None; 4],
             viewport: None,
         })
     };
@@ -1549,7 +1549,7 @@ fn cef_managed_smoke() {
     });
     // Advance only the residency clock. Exercise the real sidecar and keep
     // the mock URL, tab identity and browser profile across a cold wake.
-    let hide = || e.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None });
+    let hide = || e.send(Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4], viewport: None });
     let advance_idle = |seconds| {
         let mut s = e.state.borrow_mut();
         assert!(s.host.engine_tab_hibernation(), "Engine lacks tab hibernation");
@@ -1688,7 +1688,7 @@ fn cef_managed_smoke() {
     // A narrow work area must leave the requested CSS size intact. Check that real
     // Chromium selection uses the second press, rather than a synthetic dblclick.
     e.send(Cmd::Show {
-        id: Some(id), rect: [0, 0, 320, 200], cuts: [None; 5], viewport: Some((1280., 800.)),
+        id: Some(id), rect: [0, 0, 320, 200], cuts: [None; 4], viewport: Some((1280., 800.)),
     });
     e.script(id, r#"
         const field = document.querySelector('#name');

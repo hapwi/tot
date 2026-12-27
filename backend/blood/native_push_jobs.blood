@@ -1,0 +1,118 @@
+namespace tot
+
+fn poll_push(host: Tx, tx: Tx, push: ApplePush, now: i64) needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let active: Vec<str> = []
+    let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
+    for c in devices(host)? {
+        if active_device(c.device,c.device.endpoint,instance,now) && c.device.scopes.contains("read") { active.push(c.device.device_id.clone()) }
+    }
+    let ids = std.json.encode(active)
+    run_sql(host,"DELETE FROM native_push_subscriptions WHERE device_id NOT IN (SELECT value FROM json_each(?))",[ids.clone()])?
+    run_sql(host,"DELETE FROM native_live_activities WHERE device_id NOT IN (SELECT value FROM json_each(?))",[ids])?
+    run_sql(host,"UPDATE native_live_activities SET ended_at=?1 WHERE ended_at=0 AND created_at<?1-43200000",["$now"])?
+    run_sql(host,"DELETE FROM native_live_activities WHERE ended_at>0 AND ended_at<?1-86400000",["$now"])?
+    push_activities(host,tx,push,now)?
+    collect_push(host,tx,now)?
+    for _ in 0u64..16 {
+        if std.tasks.scope_cancelled() { return }
+        let raw = claim_alert(host,now)?
+        if raw=="" { break }
+        let claim = std.json.decode<std.json.Value>(raw)?
+        let token = attr(claim,"token")
+        let row = scalar(host,"SELECT ?->>'row'",raw,"")?
+        let code = send_apple(push,token,attr(claim,"payload"),false,true,now)
+        transaction(host.db,true,|mut h: Tx| -> () { finish_alert(h,row,token,code)? })?
+    }
+}
+
+fn queue_push(host: Tx, event: std.json.Value, now: i64) needs { SQLite } fails { DbError } {
+    let kind = attr(event,"kind")
+    let body = match kind {
+        "question" => "Project work needs your input. Open Tot to respond.",
+        "completed" => "Project work finished. Open Tot to review the result.",
+        "failed" => "Project work stopped with an error. Open Tot to review it.",
+        "routine-failed" => "Your routine couldn’t finish. Open Tot to review the run.",
+        "routine-succeeded" => "Your routine finished. Open Tot to see the run.",
+        "reply" => "Tot has a reply. Open Tot to read it.",
+        _ => return
+    }
+    let id = attr(event,"id")
+    let env = attr(event,"environmentId")
+    let thread = attr(event,"threadId")
+    let category = match kind { "reply" => "replies", "completed" | "failed" => "projects", "question" => "attention", _ => "routines" }
+    let group = digest(if category=="routines" { attr(event,"routineId") } else { "$env$thread" })
+    let at = member(event,"at").as_i64() ?? now
+    run_sql(host,"INSERT OR IGNORE INTO push_events VALUES(?,?,?,?,?)",[id.clone(),kind.clone(),env,thread,"$at"])?
+    run_sql(host,r#"INSERT OR IGNORE INTO native_push_deliveries(event_id,device_id,state,payload)
+        SELECT e.id,s.device_id,CASE WHEN s.focused_at>0 AND ?2-s.focused_at<45000 THEN 'focused' ELSE 'queued' END,
+          json_object('aps',json_object('alert',json_object('title','Tot','body',?3),'sound','default','thread-id',?4),
+          'tot',json_set(json_remove(?5,'$.at','$.id'),'$.instanceId',(SELECT value->>'$' FROM settings WHERE key='pairing:instanceId')))
+        FROM push_events e JOIN native_push_subscriptions s ON s.created_at<=e.observed_at
+        LEFT JOIN native_push_preferences p USING(device_id)
+        WHERE e.id=?1 AND (p.categories IS NULL OR ?6 IN (SELECT value FROM json_each(p.categories)))
+        AND NOT EXISTS(SELECT 1 FROM settings m,json_each(m.value) j WHERE m.key='push-muted-kinds' AND j.value=e.kind)"#,
+        [id,"$now",body,"tot-${group[0..24]}",std.json.encode(event),category])?
+}
+
+fn collect_push(host: Tx, tx: Tx, now: i64) needs { SQLite } fails { DbError, std.json.Bad } {
+    let floor = first(host,"SELECT min(created_at) FROM native_push_subscriptions HAVING count(*)>0",[],"")?
+    if floor=="" { return }
+    let env = channel_environment(host,tx)?
+    let events = scalar(host,r#"SELECT json_group_array(json_object('id','routine:'||id,'kind','routine-'||(value->>'status'),
+        'routineRunId',id,'routineId',routine_id,'at',value->>'finishedAt','environmentId','','threadId',''))
+        FROM tot_routine_runs WHERE json_extract(value,'$.finishedAt')>=CAST(? AS INTEGER)
+        AND value->>'status' IN ('succeeded','failed') AND NOT EXISTS(SELECT 1 FROM push_events e WHERE e.id='routine:'||tot_routine_runs.id)"#,floor,"[]")?
+    if env!="" {
+        let owner = chat_owner(host,tx)?
+        events = first(tx,r#"WITH observed AS (
+            SELECT json_object('kind',CASE WHEN d.thread_id IS NULL THEN 'reply' ELSE r.status END,
+                'id',json_array(?1,r.thread_id,r.run_id,r.status),'environmentId',?1,'threadId',r.thread_id,'runId',r.run_id,
+                'at',CAST(unixepoch(r.completed_at,'subsec')*1000 AS INTEGER)) event
+            FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t USING(thread_id)
+            LEFT JOIN tot_delegations d ON d.thread_id=r.thread_id AND d.environment_id=?1 AND d.run_id=r.run_id
+            WHERE t.deleted_at IS NULL AND r.status IN ('completed','failed') AND r.completed_at>=strftime('%Y-%m-%dT%H:%M:%fZ',?2/1000.0,'unixepoch')
+              AND (d.thread_id IS NOT NULL OR (r.status='completed' AND r.thread_id=(?4->>'threadId')
+                AND EXISTS(SELECT 1 FROM tot_chat_delivery c JOIN orchestration_v2_projection_messages m USING(thread_id,run_id)
+                  WHERE c.run_id=r.run_id AND m.role='assistant' AND m.streaming=0 AND length(trim(m.payload_json->>'text'))>0)))
+            UNION ALL SELECT json_object('kind','question','id',json_array(?1,thread_id,request_id,'question'),
+                'environmentId',?1,'threadId',thread_id,'requestKey',key)
+              FROM tot_pending_inputs q WHERE environment_id=?1 AND status='pending' AND NOT EXISTS(SELECT 1 FROM tot_optional_inputs o WHERE o.key=q.key)
+            UNION ALL SELECT value FROM json_each(?3))
+            SELECT json_group_array(json(event)) FROM observed"#,[env,floor,events,if owner=="" { "{}" } else { owner }],"[]")?
+    }
+    // Deduplicate before opening a write transaction on idle ticks.
+    events = scalar(host,r#"SELECT json_group_array(json(j.value)) FROM json_each(?) j
+        WHERE NOT EXISTS(SELECT 1 FROM push_events e WHERE e.id=j.value->>'id')"#,events,"[]")?
+    let list = std.json.decode<Vec<std.json.Value>>(events)?
+    if list.len()==0 { return }
+    transaction(host.db,true,|mut h: Tx| -> () {
+        for event in list { queue_push(h,event,now)? }
+    })?
+}
+
+fn claim_alert(host: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
+    // Claim before I/O. A crash leaves an uncertain delivery, never a replay.
+    first(host,r#"WITH due AS (SELECT d.rowid FROM native_push_deliveries d
+        WHERE state IN ('queued','retry') AND attempts<5 AND (attempted_at=0 OR ?1-attempted_at>=min(300000,10000<<attempts))
+        ORDER BY attempted_at,rowid LIMIT 1)
+        UPDATE native_push_deliveries SET state='sending',attempts=attempts+1,attempted_at=?1
+        WHERE rowid IN due RETURNING json_object('row',rowid,'payload',payload,'token',(
+            SELECT s.token FROM native_push_subscriptions s LEFT JOIN native_push_preferences p USING(device_id)
+            JOIN settings a ON a.key='pairing:devices' JOIN json_each(a.value) c ON c.value->>'deviceId'=s.device_id
+            WHERE s.device_id=native_push_deliveries.device_id AND c.value->>'revokedAt' IS NULL
+              AND coalesce(c.value->>'expiresAt',9223372036854775807)>CAST(?1 AS INTEGER)
+              AND c.value->>'instanceId'=payload->>'$.tot.instanceId'
+              AND (p.categories IS NULL OR CASE payload->>'$.tot.kind' WHEN 'completed' THEN 'projects' WHEN 'failed' THEN 'projects'
+                WHEN 'reply' THEN 'replies' WHEN 'routine-failed' THEN 'routines' WHEN 'routine-succeeded' THEN 'routines'
+                ELSE 'attention' END IN (SELECT value FROM json_each(p.categories)))))"#,["$now"],"")?
+}
+
+fn finish_alert(host: Tx, row: str, token: str, code: i64) needs { SQLite } fails { DbError } {
+    if code==410 {
+        run_sql(host,"DELETE FROM native_push_subscriptions WHERE token=? AND device_id=(SELECT device_id FROM native_push_deliveries WHERE rowid=?)",[token.clone(),row.clone()])?
+    }
+    run_sql(host,r#"UPDATE native_push_deliveries SET status_code=nullif(CAST(?1 AS INTEGER),0),state=CASE
+        WHEN ?3='' THEN 'revoked' WHEN ?1='200' THEN 'accepted' WHEN ?1='410' THEN 'expired' WHEN ?1='0' THEN 'uncertain'
+        WHEN (?1='429' OR CAST(?1 AS INTEGER)>=500) AND attempts<5 THEN 'retry' ELSE 'failed' END
+        WHERE rowid=?2 AND state='sending'"#,["$code",row.clone(),token.clone()])?
+}

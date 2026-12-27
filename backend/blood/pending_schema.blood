@@ -1,0 +1,97 @@
+namespace tot
+
+// Only item/tool/requestUserInput reaches this adapter. Codex does not offer
+// multiselect or value aliases. Never project secret prompts into Rune.
+fn pending_questions(tx: Tx, params: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = std.json.encode(params)
+    if scalar(tx,r#"SELECT 1 WHERE json_type(?1,'$.questions')='array'
+        AND json_array_length(?1,'$.questions') BETWEEN 1 AND 100
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.questions') q WHERE CASE WHEN q.type!='object' THEN 1 ELSE
+            json_type(q.value,'$.id') IS NOT 'text' OR q.value->>'id'=''
+            OR json_type(q.value,'$.header') IS NOT 'text' OR json_type(q.value,'$.question') IS NOT 'text'
+            OR coalesce(json_type(q.value,'$.isSecret'),'false')!='false'
+            OR coalesce(json_type(q.value,'$.isOther'),'false') NOT IN ('true','false')
+            OR coalesce(json_type(q.value,'$.options'),'null') NOT IN ('array','null')
+            OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_type(q.value,'$.options')='array' THEN q.value->'options' ELSE '[]' END) o WHERE CASE WHEN o.type!='object' THEN 1 ELSE
+                json_type(o.value,'$.label') IS NOT 'text' OR json_type(o.value,'$.description') IS NOT 'text' END)
+            END)"#,raw,"")?=="" { return "" }
+    scalar(tx,r#"SELECT json_group_array(json_object('id',q.value->>'id','header',q.value->>'header',
+        'question',q.value->>'question','options',json((SELECT json_group_array(json_object(
+          'label',o.value->>'label','description',o.value->>'description')) FROM json_each(CASE WHEN json_type(q.value,'$.options')='array' THEN q.value->'options' ELSE '[]' END) o)),
+        'allowCustomAnswer',json(CASE WHEN q.value->>'isOther'=1 OR coalesce(json_array_length(q.value,'$.options'),0)=0
+          THEN 'true' ELSE 'false' END))) FROM json_each(?,'$.questions') q
+        HAVING count(DISTINCT q.value->>'id')=count(*)"#,raw,"")?
+}
+
+priv fn answer_text(value: str) -> bool {
+    for c in value.chars() {
+        if !((c>=9 && c<=13) || c==32 || c==160 || c==5760 || (c>=8192 && c<=8202) ||
+             c==8232 || c==8233 || c==8239 || c==8287 || c==12288 || c==65279) { return true }
+    }
+    false
+}
+
+// Validate against the saved question set. Look up opaque IDs as object keys,
+// never as JSON paths. Preserve the exact answer including whitespace.
+fn pending_answers(tx: Tx, questions: str, answers: std.json.Value) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse(questions) else { return "" }
+    let list = doc.root()
+    if !list.is_array() || list.len()==0 || list.len()>100 || !(answers is .Object { .. }) { return "" }
+    let input = std.json.Doc.parse(std.json.encode(answers))?
+    let ids: Set<str> = Set.new()
+    let entries: Vec<str> = []
+    let it = list.elems()
+    while it.next(list) is .Some(q) {
+        let id = field(q,"id")
+        if id=="" || !ids.insert(id.clone()) { return "" }
+        if q.get("isSecret") is .Some(secret) && secret.to_value().as_bool()!=.Some(false) { return "" }
+        for key in ["multiSelect","allowCustomAnswer","required"] {
+            if q.get(key) is .Some(v) && !v.to_value().is_null() && v.to_value().as_bool().is_none() { return "" }
+        }
+        for key in ["header","question"] {
+            let .Some(v) = q.get(key) else { return "" }
+            if v.as_str().is_none() { return "" }
+        }
+        if q.get("initialAnswer") is .Some(v) && !v.to_value().is_null() && v.as_str().is_none() { return "" }
+        let .Some(options) = q.get("options") else { return "" }
+        if !options.is_array() { return "" }
+        let required = if q.get("required") is .Some(v) { v.to_value().as_bool()!=.Some(false) } else { true }
+        let .Some(value) = input.root().get(id) else {
+            if required { return "" }
+            continue
+        }
+        let choices: Set<str> = Set.new()
+        let opts = options.elems()
+        while opts.next(options) is .Some(option) {
+            let .Some(label) = option.get("label") else { return "" }
+            let .Some(text) = label.as_str() else { return "" }
+            if option.get("value") is .Some(v) && !v.to_value().is_null() && v.as_str().is_none() { return "" }
+            let choice = if option.get("value") is .Some(v) { v.as_str() ?? text } else { text }
+            let _ = choices.insert(choice)
+        }
+        let result: Vec<str> = []
+        if value.is_array() {
+            let .Some(multi) = q.get("multiSelect") else { return "" }
+            if multi.to_value().as_bool()!=.Some(true) || value.len()==0 || value.len()>choices.len() { return "" }
+            let selected: Set<str> = Set.new()
+            let items = value.elems()
+            while items.next(value) is .Some(item) {
+                let .Some(text) = item.as_str() else { return "" }
+                if !choices.contains(text) || !selected.insert(text.clone()) { return "" }
+                result.push(text)
+            }
+        } else {
+            let .Some(text) = value.as_str() else { return "" }
+            if units(text)>24000 { return "" }
+            if !choices.contains(text) {
+                if q.get("allowCustomAnswer") is .Some(v) && v.to_value().as_bool()==.Some(false) { return "" }
+                if required && q.get("initialAnswer").is_none() && !answer_text(text) { return "" }
+            }
+            result.push(text)
+        }
+        entries.push("${std.json.encode(id)}:{\"answers\":${std.json.encode(result)}}")
+    }
+    if scalar(tx,"SELECT count(*) FROM json_each(?)",std.json.encode(answers),"")?!="${entries.len()}" { return "" }
+    let data = std.text.join(entries,",")
+    "{\"answers\":{$data}}"
+}

@@ -1,0 +1,213 @@
+namespace tot
+
+// Pull requests waiting on Tot's projects. One GitHub request covers several
+// projects and returns everything the queue shows, so listing never needs a
+// second read for each pull request. The table is a disposable copy.
+fn init_reviews(db: u64) needs { SQLite } fails { DbError } {
+    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_review_pulls; DROP TABLE IF EXISTS tot_review_projects; CREATE TABLE tot_review_pulls(key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL); CREATE TABLE tot_review_projects(project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL)"))?
+}
+
+priv const REVIEW_PULL: str = r#"fragment Review on PullRequest {
+  number title url state isDraft headRefName baseRefName headRefOid createdAt updatedAt mergedAt closedAt
+  additions deletions changedFiles reviewDecision mergeable mergeStateStatus autoMergeRequest { enabledAt }
+  author { __typename login }
+  labels(first: 1) { nodes { name color } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+    __typename
+    ... on StatusContext { context state targetUrl description }
+    ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
+  } } } } } }
+}"#
+priv const REVIEW_REPOSITORY: str = "nameWithOwner viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed"
+priv const REVIEW_PAGE: str = r#"
+    open: pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...Review } }
+    done: pullRequests(first: 20, states: [CLOSED, MERGED], orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...Review } }"#
+
+// The repository a checkout publishes to: gh's own choice, then its usual order.
+priv fn github_slug(root: str) -> str needs { std.sys.Process } {
+    let raw = checkout_git(root,["config","--null","--get-regexp","^remote\\..*\\.(url|gh-resolved)$$"]) ?? ""
+    let best = ""
+    let rank = 9u64
+    for entry in raw.split("\0") {
+        let .Ok(pair) = try std.text.split_once(entry,"\n") else { continue }
+        if !pair.before.ends_with(".url") { continue }
+        let name = pair.before[7..pair.before.len()-4]
+        let place = if raw.contains("remote.$name.gh-resolved\nbase") { 0u64 } else if name=="upstream" { 1u64 }
+            else if name=="github" { 2u64 } else if name=="origin" { 3u64 } else { 4u64 }
+        let url = std.text.lower(pair.after)
+        let .Ok(at) = try url.find("github.com") else { continue }
+        let host = url[0..at]
+        if host!="" && !host.ends_with("@") && !host.ends_with("//") && !host.ends_with("www.") { continue }
+        let path = pair.after[at+10..pair.after.len()]
+        if !path.starts_with("/") && !path.starts_with(":") { continue }
+        let slug = path[1..path.len()].clone()
+        slug = std.text.strip_prefix(slug,"443/") ?? slug.clone()
+        while slug.ends_with("/") { slug = slug[0..slug.len()-1].clone() }
+        slug = std.text.strip_suffix(slug,".git") ?? slug.clone()
+        if !github_name(slug) || place>=rank { continue }
+        best = slug.clone()
+        rank = place
+    }
+    best
+}
+
+priv fn github_name(slug: str) -> bool {
+    let slashes = 0u64
+    for c in std.bytes.of_str(slug) {
+        if c==47 { slashes += 1; continue }
+        if !(c>=97 && c<=122 || c>=65 && c<=90 || c>=48 && c<=57 || c==45 || c==46 || c==95) { return false }
+    }
+    slashes==1 && !slug.starts_with("/") && !slug.ends_with("/") && slug.len()<=200
+}
+
+// GitHub answers what it can and lists the rest as errors, so gh may fail
+// while the reply still holds every other project.
+priv fn github_query(host: Tx, query: str, root: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    let extra = [("GH_PROMPT_DISABLED","1"),("NO_COLOR","1"),("GH_NO_UPDATE_NOTIFIER","1")]
+    let result = run_tool("gh",["api","graphql","--hostname","github.com","-f","query=$query"],root,.None,extra,45000000000,25165824)
+    let data = scalar(host,"SELECT CASE WHEN json_valid(?1) THEN coalesce(?1->'data','') ELSE '' END",result.out,"")?
+    if !data.starts_with("{") { fail github_failure(result) }
+    data
+}
+
+// Replace one project's rows, or a single row when only that one was read.
+priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, single: bool, forge: str="github.com")
+    needs { SQLite } fails { DbError } {
+    if !single {
+        run_sql(host,"DELETE FROM tot_review_pulls WHERE project_id=?",[item.entry.id.clone()])?
+        run_sql(host,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,'',CAST(unixepoch('subsec')*1000 AS INTEGER))",[item.entry.id.clone()])?
+    }
+    run_sql(host,"""
+        INSERT OR REPLACE INTO tot_review_pulls(key,project_id,data,checks,body,observed)
+        WITH ${pull_rows_sql()}, shown AS (SELECT at,v,data AS d FROM summary)
+        SELECT ?5||'/'||lower(?2->>'nameWithOwner')||'#'||(d->>'number'),?3,
+          json_object('ref',json_object('projectId',?3,'host',?5,'repository',?2->>'nameWithOwner','number',d->'number'),
+            'project',json_object('id',?3,'title',?4),'title',d->>'title','url',d->>'url','author',d->>'$$.author.login',
+            'state',CASE d->>'status' WHEN 'draft' THEN 'open' ELSE d->>'status' END,'isDraft',json(CASE WHEN d->>'status'='draft' THEN 'true' ELSE 'false' END),
+            'headSha',nullif(v->>'headRefOid',''),'headBranch',d->>'headBranch','baseBranch',d->>'baseBranch','additions',d->'additions','deletions',d->'deletions',
+            'changedFiles',coalesce(v->>'changedFiles',0),'createdAt',d->>'createdAt','updatedAt',d->>'updatedAt','mergedAt',d->>'mergedAt','checks',json(d->'checks'),
+            'mergeability',CASE v->>'mergeable' WHEN 'MERGEABLE' THEN 'mergeable' WHEN 'CONFLICTING' THEN 'conflicting' ELSE 'unknown' END,
+            'autoMerge',json(CASE WHEN json_type(v,'$$.autoMergeRequest')='object' THEN 'true' ELSE 'false' END),
+            'behind',json(CASE WHEN v->>'mergeStateStatus'='BEHIND' THEN 'true' ELSE 'false' END),
+            'canMerge',json(CASE WHEN ?2->>'viewerPermission' IN ('ADMIN','MAINTAIN','WRITE') THEN 'true' ELSE 'false' END),
+            'method',CASE WHEN ?2->'squashMergeAllowed'='true' THEN 'squash' WHEN ?2->'mergeCommitAllowed'='true' THEN 'merge' ELSE 'rebase' END),
+          (SELECT json_group_array(json_object('name',name,'status',status,'description',description,'url',url,
+              'required',json(CASE WHEN required THEN 'true' ELSE 'false' END)) ORDER BY first)
+            FROM (SELECT runs.*,EXISTS(SELECT 1 FROM named n WHERE n.at=runs.at AND n.name=runs.name AND n.c->'isRequired'='true') AS required FROM runs) r WHERE r.at=shown.at),
+          coalesce(v->>'body',''),CAST(unixepoch('subsec')*1000 AS INTEGER)
+        FROM shown
+        """,[rows.clone(),repository.clone(),item.entry.id.clone(),item.entry.title.clone(),forge.clone()])?
+}
+
+// The list only shows a moving window, so an absent pull request is never
+// proof that it closed. Each one keeps a single event across restarts.
+priv fn save_pull_events(host: Tx, env: str, project: str) needs { SQLite } fails { DbError } {
+    let key = "pull-events:${first(host,"SELECT json_array(?,?)",[env.clone(),project.clone()],"")?}"
+    let saved = setting(host,key,"")?
+    let next = first(host,r#"WITH clock AS (SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS ms,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS iso),
+        old AS (SELECT key AS at,value->>'key' AS key,value AS e FROM json_each(coalesce(nullif(?1,'')->'events','[]'))),
+        fresh AS (SELECT p.rowid AS at,p.key,p.data->>'title' AS title,p.data AS d,p.data->>'updatedAt' AS updated,
+            CASE WHEN p.data->'isDraft'='true' THEN 'draft' ELSE p.data->>'state' END AS state,
+            p.data->>'state'='open' AND p.data->>'$.checks.failed'>0 AS failing FROM tot_review_pulls p WHERE p.project_id=?2),
+        joined AS (SELECT coalesce(old.at,1000000+fresh.at) AS at,coalesce(old.key,fresh.key) AS key,old.e,fresh.d,fresh.title,fresh.updated,fresh.state,fresh.failing,
+            old.e IS NOT NULL AND (old.e->>'state'!=fresh.state OR (fresh.failing AND coalesce(old.e->>'checksFailing',0)=0)) AS moved,
+            fresh.d IS NOT NULL AND NOT (old.e IS NOT NULL AND (old.e->>'state'='merged' OR julianday(old.e->>'updatedAt')>julianday(fresh.updated)))
+              AND NOT (old.e IS NULL AND fresh.d->>'state'!='open' AND unixepoch(fresh.d->>'createdAt')*1000<coalesce(nullif(?1,'')->>'since',(SELECT ms FROM clock))) AS taken
+          FROM fresh FULL JOIN old USING(key)),
+        events AS (SELECT at,CASE WHEN taken THEN json_object('key',key,'url',d->>'url','ref',json(d->'ref'),'projectTitle',d->>'$.project.title','title',title,
+              'createdAt',coalesce(e->>'createdAt',d->>'createdAt'),'updatedAt',updated,'state',state,
+              'activityAt',CASE WHEN moved THEN (SELECT iso FROM clock) ELSE coalesce(e->>'activityAt',CASE WHEN d->>'state'!='open' THEN updated ELSE d->>'createdAt' END) END,
+              'checksFailing',json(CASE WHEN failing THEN 'true' ELSE 'false' END)) ELSE e END AS event FROM joined WHERE taken OR e IS NOT NULL)
+        SELECT json_object('since',coalesce(nullif(?1,'')->>'since',(SELECT ms FROM clock)),'events',json((SELECT json_group_array(json(event) ORDER BY at) FROM events)))"#,
+        [saved.clone(),project.clone()],"")?
+    if next!=saved { save_setting(host,key,next)? }
+}
+
+// Read projects whose copy is older than `age_ms`, several per request.
+fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let env = connected_environment(host)?
+    let due: Vec<LocalProject> = Vec.new()
+    let slugs: Vec<str> = Vec.new()
+    for item in projects {
+        if first(host,"SELECT 1 FROM tot_review_projects WHERE project_id=? AND at>CAST(unixepoch('subsec')*1000 AS INTEGER)-CAST(? AS INTEGER)",
+            [item.entry.id.clone(),"$age_ms"],"")?=="1" { continue }
+        // A Source origin owns its own PR numbers even when a GitHub mirror
+        // has exactly the same owner, repository and branch names.
+        let origin = pull_origin(item.root)
+        if origin.0=="source.tanstack.com" {
+            let rows = source_pull_rows(host,item.root,origin.1,"all",70)?
+            if pull_origin(item.root)!=origin { continue }
+            transaction(host.db,true,|mut t: Tx| -> () {
+                if rows=="" {
+                    run_sql(t,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+                        [item.entry.id.clone(),"Could not read Source pull requests for ${origin.1}."])?
+                } else {
+                    let repo = scalar(t,"SELECT json_object('nameWithOwner',?)",origin.1,"")?
+                    save_pulls(t,item,repo,rows,false,origin.0)?
+                    save_pull_events(t,env,item.entry.id)?
+                }
+            })?
+            continue
+        }
+        let slug = github_slug(item.root)
+        if slug=="" {
+            transaction(host.db,true,|mut t: Tx| -> () { save_pulls(t,item,"{}","[]",false)? })?
+            continue
+        }
+        due.push(LocalProject { entry: MainProject { id: item.entry.id.clone(), title: item.entry.title.clone() }, root: item.root.clone() })
+        slugs.push(slug)
+    }
+    let start = 0u64
+    while start<due.len() {
+        let end = std.num.min(start+5,due.len())
+        let query = "query {"
+        for i in start..end {
+            let .Ok(parts) = try std.text.split_once(slugs[i],"/") else { continue }
+            query.push(" p$i: repository(owner: \"${parts.before}\", name: \"${parts.after}\") { $REVIEW_REPOSITORY $REVIEW_PAGE }")
+        }
+        query.push(" } $REVIEW_PULL")
+        let error = ""
+        let data = try { github_query(host,query,due[start].root)? } catch {
+            GitHubError { error: message, .. } => { error = message; "{}" },
+            other => fail other
+        }
+        for i in start..end {
+            let repository = first(host,"SELECT coalesce(?1->?2,'null')",[data.clone(),"$$.p$i"],"null")?
+            let rows = scalar(host,"SELECT json_group_array(json(value)) FROM (SELECT value FROM json_each(?1,'$$.open.nodes') UNION ALL SELECT value FROM json_each(?1,'$$.done.nodes')) WHERE value IS NOT NULL",
+                repository,"[]")?
+            transaction(host.db,true,|mut t: Tx| -> () {
+                if repository=="null" {
+                    // Keep the last good copy. A failed read says nothing new.
+                    run_sql(t,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+                        [due[i].entry.id.clone(),if error=="" { "GitHub can’t find ${slugs[i]} with this sign-in." } else { error.clone() }])?
+                } else {
+                    save_pulls(t,due[i],repository,rows,false)?
+                    save_pull_events(t,env,due[i].entry.id)?
+                }
+            })?
+        }
+        start = end
+    }
+}
+
+// One pull request exactly as it is now, for a decision.
+fn refresh_review(host: Tx, item: LocalProject, repository: str, number: i64)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, GitHubError } {
+    if pull_origin(item.root).0=="source.tanstack.com" {
+        fail GitHubError { status: 400, error: "Open this pull request on Source to review it." }
+    }
+    let slug = github_slug(item.root)
+    if std.text.lower(slug)!=std.text.lower(repository) {
+        fail GitHubError { status: 400, error: "That pull request belongs to another repository. Refresh the review queue." }
+    }
+    let .Ok(parts) = try std.text.split_once(slug,"/") else { fail GitHubError { status: 400, error: "This project has no GitHub remote." } }
+    let required = "isRequired(pullRequestNumber: $number)"
+    let fragment = std.text.replace(std.text.replace(REVIEW_PULL,"targetUrl description","targetUrl description $required"),"detailsUrl","detailsUrl $required")
+    let data = github_query(host,"query { p: repository(owner: \"${parts.before}\", name: \"${parts.after}\") { $REVIEW_REPOSITORY pull: pullRequest(number: $number) { ...Review body } } } $fragment",item.root)?
+    if scalar(host,"SELECT coalesce(json_type(?,'$$.p.pull'),'')",data,"")?!="object" { fail GitHubError { status: 400, error: "This pull request is no longer available." } }
+    let kept = scalar(host,"SELECT ?->'p'",data,"{}")?
+    let rows = scalar(host,"SELECT json_array(json(?->'$$.p.pull'))",data,"[]")?
+    transaction(host.db,true,|mut t: Tx| -> () { save_pulls(t,item,kept,rows,true)? })?
+}

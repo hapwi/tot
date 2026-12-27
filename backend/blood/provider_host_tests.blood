@@ -1,0 +1,769 @@
+namespace tot
+
+priv struct ProviderSite {
+    origin: str
+    instance: str = ""
+    token: str = ""
+}
+
+priv fn provider_site_call(site: ProviderSite, route: str, body: str, status: u64) -> str
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let base = site.origin
+    assert base.starts_with("http://127.0.0.1:")
+    let cmd = std.sys.command("curl")
+    for arg in ["-q","-sS","--max-time","20","--noproxy","*","-w","%{http_code}","-H","Origin: $base","-H","X-Tot-Request: 1"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    if site.instance!="" {
+        std.sys.arg(mut cmd,"-H")
+        std.sys.arg(mut cmd,"X-Tot-Instance: ${site.instance}")
+    }
+    if site.token!="" {
+        std.sys.arg(mut cmd,"-H")
+        std.sys.arg(mut cmd,"Authorization: Bearer ${site.token}")
+    }
+    if body!="" { std.sys.arg(mut cmd,"--json"); std.sys.arg(mut cmd,body) }
+    std.sys.arg(mut cmd,"$base/$route")
+    let reply = std.sys.run_bytes(cmd,4000000)?.stdout.to_str()?
+    assert reply.len()>=3
+    if !reply.ends_with("$status") { std.sys.Stdio.eprintln("$route expected $status received ${reply[reply.len()-3..reply.len()]}") }
+    assert reply.ends_with("$status")
+    reply[0..reply.len()-3].clone()
+}
+
+priv fn provider_test_host(root: str, extra: [str]) -> std.sys.Command needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let exe = std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?
+    let cmd = std.sys.command(if std.os.target() is .Linux { "setpriv" } else { exe.clone() })
+    if std.os.target() is .Linux {
+        std.sys.arg(mut cmd,"--pdeathsig")
+        std.sys.arg(mut cmd,"TERM")
+        std.sys.arg(mut cmd,exe)
+    }
+    cmd.cwd = root.clone()
+    let env: Vec<str> = ["HOME=$root","TMPDIR=$root","PATH=/usr/bin:/bin","TOT_BLOOD_PORT=0","TOT_BLOOD_CODEX=$root/primary"]
+    for item in extra { env.push(item.clone()) }
+    cmd.env = .Some(env)
+    cmd
+}
+
+fn provider_test_origin(mut host: std.sys.IoChild) -> str fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    while host.read_stdout_within(mut bytes,10000000000)?!=0 {
+        let text = bytes.to_str()?
+        if text.contains("\n") { return text.trim() }
+    }
+    ""
+}
+
+priv fn provider_test_peers(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.copy_file_with(".blood/provider_peer","$root/primary",std.sys.CopyOptions { mode: .Preserve })?
+    std.sys.write_text("$root/primary.json",std.text.replace(r#"{"log":"ROOT/primary_log","userAgent":"codex-cli/0.114.0 (linux)","account":{"account":{"type":"chatgpt","planType":"plus","email":"secret-primary@example.invalid","accountId":"acct_secret_123"},"requiresOpenaiAuth":true},"models":[{"model":"gpt-5.4","displayName":"GPT-5.4","isDefault":true,"inputModalities":["text"],"supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"medium"},{"model":"gpt-5.4-mini","displayName":"GPT-5.4 Mini","isDefault":false,"inputModalities":["text"],"supportedReasoningEfforts":[{"reasoningEffort":"low"}],"defaultReasoningEffort":"low"}],"threadId":"01950000-0000-7000-8000-000000000001","turnId":"turn-primary-1","reply":"primary reply"}"#,"ROOT/", "$root/"))?
+    let _ = std.sys.Fs.copy_file_with(".blood/provider_peer","$root/work",std.sys.CopyOptions { mode: .Preserve })?
+    std.sys.write_text("$root/work.json",std.text.replace(r#"{"log":"ROOT/work_log","hold":"ROOT/hold_file","userAgent":"codex-work/0.115.2 (linux)","account":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true},"models":[{"model":"gpt-5.4-work","displayName":"GPT-5.4 Work","isDefault":true,"inputModalities":["text"],"supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"}],"threadId":"01950000-0000-7000-8000-000000000002","turnId":"turn-work-1","reply":"work instance reply"}"#,"ROOT/", "$root/"))?
+    let _ = std.sys.Fs.copy_file_with(".blood/provider_peer","$root/signed_out",std.sys.CopyOptions { mode: .Preserve })?
+    std.sys.write_text("$root/signed_out.json",std.text.replace(r#"{"log":"ROOT/signed_out_log","userAgent":"codex-cli/0.114.0","account":{"account":null,"requiresOpenaiAuth":true},"models":[],"threadId":"01950000-0000-7000-8000-000000000003","turnId":"turn-out-1"}"#,"ROOT/", "$root/"))?
+}
+
+priv fn provider_row(tx: Tx, raw: str, name: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,"SELECT value FROM json_each(?1,'$.providers') WHERE value->>'instanceId'=?2",[raw.clone(),name.clone()],"")?
+}
+
+priv fn provider_start_log(path: str) -> str needs { std.sys.Fs,std.sys.Clock } fails { std.sys.IoError,std.Malformed } {
+    let deadline = std.sys.Clock.now()+10000000000
+    while std.sys.Clock.now()<deadline {
+        let log = std.sys.Fs.read_text(path)?
+        if log.contains("turn/start") { return log }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    ""
+}
+
+priv fn provider_wait_complete(tx: Tx, key: str) needs { SQLite,std.sys.Clock } fails { DbError } {
+    let deadline = std.sys.Clock.now()+10000000000
+    while std.sys.Clock.now()<deadline {
+        let status = scalar(tx,"SELECT status FROM work WHERE id=?",key,"")?
+        if status=="completed" { return }
+        assert status!="failed"
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail DbError { code: 5 }
+}
+
+test "provider management compiled host protects credentials, busy edits and restart" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-providers",|dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            provider_test_peers(root)?
+            std.sys.Fs.make_dir_all("$root/work-home")?
+            {
+                let host = std.sys.spawn_io(provider_test_host(root,[])?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = provider_test_origin(mut host)?
+                let site = ProviderSite { origin: origin.clone() }
+                let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+                assert db!=0
+                defer { let _ = SQLite.close(db) }
+                let tx = Tx { db }
+                let initial = provider_site_call(site,"api/providers","",200)?
+                assert scalar(tx,"SELECT json_array_length(?,'$.providers')",initial,"")?=="6"
+                assert !initial.contains("secret-primary") && !initial.contains("acct_secret_123")
+                assert provider_row(tx,initial,"codex")?.contains("0.114.0")
+                for id in ["claudeAgent","opencode","grok","pi","antigravity"] {
+                    assert scalar(tx,"SELECT ?->>'installed'",provider_row(tx,initial,id)?,"")?=="0"
+                }
+                let instance = stored_json(tx,"pairing:instanceId")?.as_str() ?? ""
+                let invite = provider_site_call(site,"api/machines/invite","{\"origin\":\"$origin\",\"access\":\"read\"}",200)?
+                let code = scalar(tx,"SELECT ?->>'code'",invite,"")?
+                let device = provider_site_call(ProviderSite { origin: origin.clone(),instance: instance.clone() },"pairing/exchange","{\"code\":\"$code\",\"deviceLabel\":\"Reader\"}",201)?
+                let token = scalar(tx,"SELECT ?->>'accessToken'",device,"")?
+                let reader = ProviderSite { origin: origin.clone(),instance: instance.clone(),token: token.clone() }
+                let _ = provider_site_call(reader,"api/providers","",200)?
+                let _ = provider_site_call(ProviderSite { origin: origin.clone(),instance: "wrong",token },"api/providers","",401)?
+                let primary = r#"{"instanceId":"codex"}"#
+                for path in ["create","remove","update","settings","check","update-checks"] {
+                    let _ = provider_site_call(reader,"api/providers/$path",primary,403)?
+                }
+                let control_invite = provider_site_call(site,"api/machines/invite","{\"origin\":\"$origin\",\"access\":\"control\"}",200)?
+                let exchange = scalar(tx,"SELECT json_object('code',?->>'code','deviceLabel','Control')",control_invite,"")?
+                let paired = provider_site_call(ProviderSite { origin: origin.clone(),instance: instance.clone() },"pairing/exchange",exchange,201)?
+                let control = ProviderSite { origin: origin.clone(),instance: instance.clone(),token: scalar(tx,"SELECT ?->>'accessToken'",paired,"")? }
+                let partial = ProviderSite { origin: origin.clone(),instance: instance.clone(),token: secret()? }
+                run_sql(tx,r#"UPDATE settings SET value=json_insert(value,'$[#]',json_set(value->0,'$.deviceId','partial',
+                    '$.scopes',json('["read","settings:write"]'),'$.tokenHash',?)) WHERE key='pairing:devices'"#,[digest(partial.token)])?
+                assert provider_site_call(partial,"api/providers/settings",r#"{"instanceId":"codex","displayName":"Primary"}"#,200)?.contains("Primary")
+                for field in ["binaryPath","homePath","launchArgs"] {
+                    let body = scalar(tx,"SELECT json_object('instanceId','codex',?,'/tmp/test')",field,"")?
+                    let _ = provider_site_call(partial,"api/providers/settings",body,403)?
+                }
+                for path in ["create","remove","update"] {
+                    let _ = provider_site_call(partial,"api/providers/$path",primary,403)?
+                }
+                let _ = provider_site_call(site,"api/machines/revoke",scalar(tx,"SELECT json_object('deviceId',?->>'deviceId')",device,"")?,200)?
+                let _ = provider_site_call(reader,"api/providers","",401)?
+                let _ = provider_site_call(site,"api/providers/update-checks",r#"{"enabled":"yes"}"#,400)?
+                let _ = provider_site_call(site,"api/providers/update-checks",r#"{"enabled":false}"#,200)?
+                let before = std.sys.Fs.read_text("$root/primary_log")?
+                let _ = provider_site_call(site,"api/providers/check",r#"{"automatic":true}"#,200)?
+                assert std.sys.Fs.read_text("$root/primary_log")?==before
+                for _ in 0..2 { let _ = provider_site_call(site,"api/providers/check",r#"{"automatic":false}"#,200)? }
+                assert std.sys.Fs.read_text("$root/primary_log")?.lines().len()==before.lines().len()+1
+                let _ = provider_site_call(site,"api/providers/update-checks",r#"{"enabled":true}"#,200)?
+                for id in ["9bad","bad id",""] {
+                    let _ = provider_site_call(site,"api/providers/create","{\"instanceId\":\"$id\",\"driver\":\"codex\"}",400)?
+                }
+                let _ = provider_site_call(site,"api/providers/remove",primary,409)?
+                let create = r#"{"instanceId":"codex-work","driver":"codex","displayName":"Codex Work"}"#
+                let _ = provider_site_call(control,"api/providers/create",create,200)?
+                let _ = provider_site_call(site,"api/providers/create",create,409)?
+                let config = first(tx,r#"SELECT json_object('instanceId','codex-work','binaryPath',?1,'homePath',?2,'launchArgs','--profile ''work space'' -c "tier=fast"')"#,["$root/work","$root/work-home"],"")?
+                let view = provider_site_call(control,"api/providers/settings",config,200)?
+                assert provider_row(tx,view,"codex-work")?.contains("0.115.2")
+                let log = std.sys.Fs.read_text("$root/work_log")?
+                assert log.contains("work space") && log.contains("tier=fast") && log.contains("$root/work-home")
+                let state = provider_site_call(site,"api/state?native=1&messages=1","",200)?
+                assert state.contains("codex-work") && !state.contains("$root/work-home")
+                run_sql(tx,r#"UPDATE settings SET value=json_set(value,
+                  '$.providerInstances.codex-work.environment',json('[{"name":"FIXTURE_ENV","value":"secret-env-token","sensitive":true}]'),
+                  '$.providerInstances.codex-work.config.customModels',json('[{"id":"custom-work"}]'),
+                  '$.providerInstances.muse',json('{"driver":"muse","enabled":true,"config":{"binaryPath":"muse-cli"}}'))
+                  WHERE key='provider-registry'"#,[])?
+                let renamed = provider_site_call(site,"api/providers/settings",r#"{"instanceId":"codex-work","displayName":"Work Custom"}"#,200)?
+                assert !renamed.contains("secret-env-token")
+                let registry = setting(tx,"provider-registry","")?
+                assert registry.contains("custom-work") && registry.contains("muse-cli") && registry.contains("secret-env-token")
+                let select = r#"{"providerId":"codex-work","modelId":"gpt-5.4-work","runtimeMode":"approval-required"}"#
+                let _ = provider_site_call(site,"api/chat/selection",select,200)?
+                let work = r#"{"instanceId":"codex-work"}"#
+                let disable = r#"{"instanceId":"codex-work","enabled":false}"#
+                let _ = provider_site_call(site,"api/providers/settings",disable,409)?
+                let _ = provider_site_call(site,"api/providers/remove",work,409)?
+                std.sys.write_text("$root/hold_file","hold")?
+                let _ = provider_site_call(site,"api/message",r#"{"id":"prov-msg-1002003004005006","text":"hello work codex"}"#,202)?
+                let events = provider_start_log("$root/work_log")?
+                assert events.contains("turn/start") && events.contains("secret-env-token")
+                let _ = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"codex-work\",\"homePath\":\"$root\"}",409)?
+                let _ = provider_site_call(site,"api/providers/settings",disable,409)?
+                let _ = provider_site_call(site,"api/providers/remove",work,409)?
+                let update = r#"{"instanceId":"codex-work","version":"0.116.0"}"#
+                assert provider_site_call(site,"api/providers/update",update,409)?.contains("working with this provider")
+                std.sys.Fs.remove("$root/hold_file")?
+                provider_wait_complete(tx,"prov-msg-1002003004005006")?
+                assert provider_site_call(site,"api/messages?limit=20","",200)?.contains("work instance reply")
+                assert provider_site_call(site,"api/providers/update",update,409)?.contains("not supported")
+                let _ = provider_site_call(site,"api/chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4"}"#,200)?
+                let _ = provider_site_call(site,"api/chat/selection",select,200)?
+                let prefs = r#"{"workerModel":{"providerId":"codex-work","modelId":"gpt-5.4-work"},"projectBotModel":{"providerId":"codex-work","modelId":"gpt-5.4-work"}}"#
+                assert provider_site_call(site,"api/preferences",prefs,200)?.contains("codex-work")
+                let _ = provider_site_call(site,"api/providers/create",r#"{"instanceId":"codex_temp","driver":"codex"}"#,200)?
+                for path in ["missing","signed_out"] {
+                    let out = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"codex_temp\",\"binaryPath\":\"$root/$path\"}",200)?
+                    let row = provider_row(tx,out,"codex_temp")?
+                    assert scalar(tx,"SELECT ?->>'status'",row,"")?=="error"
+                    if path=="signed_out" { assert row.contains("unauthenticated") }
+                }
+                let temp = r#"{"instanceId":"codex_temp"}"#
+                let _ = provider_site_call(site,"api/providers/remove",temp,200)?
+                let _ = provider_site_call(site,"api/providers/remove",temp,404)?
+            }
+            let host = std.sys.spawn_io(provider_test_host(root,[])?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let site = ProviderSite { origin: provider_test_origin(mut host)? }
+            let view = provider_site_call(site,"api/providers","",200)?
+            assert view.contains("Work Custom") && !view.contains("codex_temp") && !view.contains("secret-env-token")
+            assert provider_site_call(site,"api/state?native=1&messages=1","",200)?.contains("codex-work")
+        })?
+    }
+}
+
+priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: str, options: str, reply: str)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, DbError } {
+    std.r#test.with_temp_dir("tot-$name",|dir: str| -> () {
+        let root = std.sys.Fs.resolve(dir)?
+        provider_test_peers(root)?
+        let source = ".blood/provider_probe"
+        let _ = std.sys.Fs.copy_file_with(source,"$root/$binary",std.sys.CopyOptions { mode: .Preserve })?
+        let external = r#"{"environmentId":"ext-env","threadId":"ext-thread","runId":"ext-run","inputTokens":42,"outputTokens":7}"#
+        for turn in 1..3 {
+            let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_$variable=$root/$binary"])?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let site = ProviderSite { origin: provider_test_origin(mut host)? }
+            let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            if turn==1 {
+                save_setting(tx,"run-usage:external",external)?
+                let view = provider_site_call(site,"api/providers","",200)?
+                let row = provider_row(tx,view,name)?
+                assert scalar(tx,"SELECT ?->>'status'",row,"")?=="ready"
+                assert !view.contains("secret-user@example.invalid")
+                let selection = first(tx,"SELECT json_object('providerId',?1,'modelId',?2,'runtimeMode','approval-required','options',json(?3))",[name.clone(),model.clone(),options.clone()],"")?
+                let selected = provider_site_call(site,"api/chat/selection",selection,200)?
+                assert selected.contains(model)
+            }
+            let key = "offline-provider-${turn}-00000001"
+            let photos = if turn==1 { provider_uploads(tx,site,root,name=="antigravity")? } else { "[]" }
+            let body = first(tx,"SELECT json_object('id',?1,'text',?2,'photos',json(?3))",[key.clone(),"Offline turn $turn",photos],"")?
+            let _ = provider_site_call(site,"api/message",body,202)?
+            if turn==1 { provider_answer_prompts(tx,site)? }
+            if turn==2 && (name=="pi" || name=="antigravity") {
+                for _ in 0..100 {
+                    if std.sys.Fs.exists("$root/steering")? { break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                assert std.sys.Fs.exists("$root/steering")?
+                let _ = provider_site_call(site,"api/message",r#"{"id":"fixture-steer-00001","text":"STEER_ACCEPT"}"#,202)?
+                if name=="pi" {
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"fixture-steer-00002","text":"STEER_REJECT"}"#,202)?
+                }
+            }
+            provider_wait_complete(tx,key)?
+            let messages = provider_site_call(site,"api/messages?limit=20","",200)?
+            assert messages.contains(reply) && !messages.contains("DISCARD_REPLAY")
+            assert setting(tx,"run-usage:external","")?==external
+            let (input,output) = match name {
+                "claudeAgent" => ("2000","180"),
+                "grok" => ("1600","250"),
+                "pi" => ("1500","220"),
+                _ => ("1100","400")
+            }
+            assert first(tx,"SELECT 1 FROM settings WHERE key GLOB 'run-usage:*' AND value->>'inputTokens'=cast(? AS integer) AND value->>'outputTokens'=cast(? AS integer) LIMIT 1",[input,output],"")?=="1"
+            if turn==2 {
+                if name=="pi" || name=="antigravity" {
+                    assert std.sys.Fs.exists("$root/steered")?
+                    for _ in 0..100 {
+                        if first(tx,"SELECT 1 FROM settings WHERE key GLOB 'chat-session:*' AND value->>'state'='idle'",[],"")?=="1" { break }
+                        std.sys.Clock.sleep(std.time.millis(50))
+                    }
+                }
+                let original = first(tx,"SELECT json_object('providerId',?1,'modelId',?2,'runtimeMode','approval-required','options',json(?3))",[name.clone(),model.clone(),options.clone()],"")?
+                provider_handoff(tx,site,name,original)?
+                let _ = provider_site_call(site,"api/message",r#"{"id":"provider-interrupt-00001","text":"HOLD_FOR_INTERRUPT"}"#,202)?
+                for _ in 0..150 {
+                    if std.sys.Fs.exists("$root/held")? { break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                assert std.sys.Fs.exists("$root/held")?
+                let _ = provider_site_call(site,"api/chat/interrupt",r#"{"messageId":"provider-interrupt-00001"}"#,200)?
+                for _ in 0..150 {
+                    if std.sys.Fs.exists("$root/cancelled")? { break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                let stopped = std.sys.Fs.read_text("$root/cancelled")?
+                assert stopped!=""
+                if name=="grok" { assert stopped.contains("ctrl_c") }
+                let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+                defer { let _ = SQLite.close(execution) }
+                let run = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
+                let exec = Tx { db: execution }
+                check_db(SQLite.exec(execution,c"PRAGMA busy_timeout=3000"))?
+                for _ in 0..150 {
+                    if scalar(exec,run,"provider-interrupt-00001","")?=="interrupted" { break }
+                    std.sys.Clock.sleep(std.time.millis(50))
+                }
+                assert scalar(exec,run,"provider-interrupt-00001","")?=="interrupted"
+                if name!="claudeAgent" {
+                    let idle = "SELECT 1 FROM settings WHERE key GLOB 'chat-session:*' AND value->>'state'='idle'"
+                    for _ in 0..150 {
+                        let _ = provider_site_call(site,"api/state?native=1&messages=1","",200)?
+                        if first(tx,idle,[],"")?=="1" { break }
+                        std.sys.Clock.sleep(std.time.millis(50))
+                    }
+                    assert first(tx,idle,[],"")?=="1"
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"provider-error-000001","text":"FORCE_PROVIDER_ERROR"}"#,202)?
+                    if name=="antigravity" {
+                        for _ in 0..100 {
+                            if std.sys.Fs.exists("$root/quota-path")? { break }
+                            std.sys.Clock.sleep(std.time.millis(50))
+                        }
+                        let path = std.sys.Fs.read_text("$root/quota-path")?
+                        assert path.starts_with("$root/") && !path.contains("/../")
+                        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+                        let conv = SQLite.open(std.ffi.CStr.from_str(path)?)
+                        defer { let _ = SQLite.close(conv) }
+                        run_sql(Tx { db: conv },"CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_payload BLOB)",[])?
+                        run_sql(Tx { db: conv },"INSERT INTO steps VALUES(1,17,cast('RESOURCE_EXHAUSTED (code 429): reason: QUOTA_EXHAUSTED' AS blob))",[])?
+                        std.sys.write_text("$root/quota-ready","done")?
+                    }
+                    for _ in 0..150 {
+                        if scalar(exec,run,"provider-error-000001","")?=="failed" { break }
+                        std.sys.Clock.sleep(std.time.millis(50))
+                    }
+                    assert scalar(exec,run,"provider-error-000001","")?=="failed"
+                }
+            }
+        }
+        let log = std.sys.Fs.read_text(if name=="claudeAgent" { "$root/claude.jsonl" } else { "$root/$name.log" })?
+        let marker = match name {
+            "grok" => "session/load",
+            "antigravity" => "session/resume",
+            "pi" => "switch_session",
+            _ => r#""is_resume":true"#
+        }
+        assert log.contains(marker)
+        assert log.split(if name=="claudeAgent" { "claude_prompt" } else { "prompt" }).len()==(if name=="claudeAgent" { 4u64 } else { 5u64 })
+    })?
+}
+
+test "provider host Grok ACP resumes without replay" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } {
+        exercise_provider_turns("grok","grok","GROK","grok-4.6",r#"{"reasoningEffort":"xhigh"}"#,"grok offline reply")?
+    }
+}
+test "provider host Antigravity resumes ACP with model configuration" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } {
+        exercise_provider_turns("antigravity","agy","ANTIGRAVITY","gemini-4-neon",r#"{"thought_level":"high"}"#,"antigravity offline reply")?
+    }
+}
+test "provider host Pi resumes RPC session with thinking options" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } {
+        exercise_provider_turns("pi","pi","PI","openrouter/deepseek/deepseek-v4-flash",r#"{"thinking":"xhigh"}"#,"pi offline reply")?
+    }
+}
+test "provider host Claude resumes with effort and extended context" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } {
+        exercise_provider_turns("claudeAgent","claude","CLAUDE","claude-opus-4-6",r#"{"effort":"high","contextWindow":"1m","fastMode":true}"#,"Claude offline reply")?
+    }
+}
+
+test "provider host OpenCode v1 and authenticated v2 deliver SSE and reject unsafe settings" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-oc",|dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            provider_test_peers(root)?
+            let peer = std.sys.Fs.resolve(".blood/opencode_probe")?
+            let _ = std.sys.Fs.copy_file_with(peer,"$root/opencode-old",std.sys.CopyOptions { mode: .Preserve })?
+            let cmd = std.sys.command(peer)
+            cmd.cwd = root.clone()
+            std.sys.arg(mut cmd,"päss€word")
+            let server = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move server)
+            let url = provider_test_origin(mut server)?
+            let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_OPENCODE=$peer"])?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let site = ProviderSite { origin: provider_test_origin(mut host)? }
+            let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let view = provider_site_call(site,"api/providers","",200)?
+            assert provider_row(tx,view,"opencode")?.contains("1.18.32")
+            for id in ["opencode-old","opencode-v2"] {
+                let _ = provider_site_call(site,"api/providers/create","{\"instanceId\":\"$id\",\"driver\":\"opencode\"}",200)?
+            }
+            let out = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"opencode-old\",\"binaryPath\":\"$root/opencode-old\"}",200)?
+            let row = provider_row(tx,out,"opencode-old")?
+            assert row.contains("1.14.18") && scalar(tx,"SELECT ?->>'status'",row,"")?=="error"
+            let _ = provider_site_call(site,"api/providers/remove",r#"{"instanceId":"opencode-old"}"#,200)?
+            for bad in ["http://192.0.2.1:1234","http://0.0.0.0:1234","https://user:pw@127.0.0.1:1234"] {
+                let _ = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"opencode-v2\",\"serverUrl\":\"$bad\"}",400)?
+            }
+            for password in ["wrong-secret","päss€word"] {
+                let config = first(tx,"SELECT json_object('instanceId','opencode-v2','serverUrl',?1,'serverPassword',?2)",[url.clone(),password.clone()],"")?
+                let checked = provider_site_call(site,"api/providers/settings",config,200)?
+                assert !checked.contains(password)
+                let status = scalar(tx,"SELECT ?->>'status'",provider_row(tx,checked,"opencode-v2")?,"")?
+                assert status==(if password=="wrong-secret" { "error" } else { "ready" })
+            }
+            let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+            defer { let _ = SQLite.close(execution) }
+            check_db(SQLite.exec(execution,c"PRAGMA busy_timeout=3000"))?
+            let exec = Tx { db: execution }
+            for version in ["v1","v2"] {
+                let selection = if version=="v1" {
+                    r#"{"providerId":"opencode","modelId":"anthropic/claude-sonnet-4-6","options":{"variant":"high","agent":"build"},"runtimeMode":"approval-required"}"#
+                } else {
+                    r#"{"providerId":"opencode-v2","modelId":"zen/step-5","options":{"variant":"high"},"runtimeMode":"approval-required"}"#
+                }
+                let _ = provider_site_call(site,"api/chat/selection",selection,200)?
+                let key = "opencode-$version-00000001"
+                let photos = if version=="v1" { provider_uploads(tx,site,root,false)? } else { "[]" }
+                let body = first(tx,"SELECT json_object('id',?1,'text',?2,'photos',json(?3))",[key.clone(),"ASK_OPENCODE_$version",photos],"")?
+                let _ = provider_site_call(site,"api/message",body,202)?
+                if version=="v1" {
+                    provider_wait_text(site,"api/coordinator/status",r#""kind":"permission""#)?
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"oc-queued-after-0001","text":"Queued follow-up after decisions"}"#,202)?
+                    assert first(exec,"SELECT count(*) FROM tot_chat_steers WHERE message_id='oc-queued-after-0001'",[],"")?=="0"
+                    provider_answer_prompts(tx,site)?
+                    provider_wait_complete(tx,"oc-queued-after-0001")?
+                }
+                provider_wait_complete(tx,key)?
+                let page = provider_site_call(site,"api/messages?limit=20","",200)?
+                assert page.contains("OpenCode $version offline reply")
+                if version=="v1" {
+                    assert first(tx,"SELECT 1 FROM settings WHERE key GLOB 'run-usage:*' AND value->>'inputTokens'=1850 AND value->>'outputTokens'=150 LIMIT 1",[],"")?=="1"
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"oc-steer-base-00001","text":"HOLD_FOR_V1_STEER"}"#,202)?
+                    provider_wait_text(site,"api/messages?limit=20","Steer base ready")?
+                    let effect = "SELECT status FROM orchestration_v2_effect_outbox WHERE command_id=? AND effect_type='provider-turn.steer'"
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"oc-steer-good-00001","text":"Steer v1 adjust"}"#,202)?
+                    provider_wait_value(exec,effect,"tot-chat:oc-steer-good-00001","succeeded")?
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"oc-steer-bad-000001","text":"REJECT_V1_STEER"}"#,202)?
+                    provider_wait_value(exec,effect,"tot-chat:oc-steer-bad-000001","failed")?
+                    provider_wait_complete(tx,"oc-steer-base-00001")?
+                    provider_wait_text(site,"api/messages?limit=20","Steered v1 reply")?
+                    assert first(exec,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE type='system_notice' AND payload_json->>'title'='Steering not confirmed'",[],"")?=="1"
+                    let _ = provider_site_call(site,"api/message",r#"{"id":"oc-interrupt-base-01","text":"HOLD_AND_INTERRUPT"}"#,202)?
+                    provider_wait_text(site,"api/messages?limit=20","Working on hold")?
+                    let _ = provider_site_call(site,"api/chat/interrupt",r#"{"messageId":"oc-interrupt-base-01"}"#,200)?
+                    provider_wait_value(exec,"SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?","oc-interrupt-base-01","interrupted")?
+                    provider_handoff(tx,site,"opencode",selection)?
+                }
+            }
+            provider_v2_project(root,site,exec)?
+        })?
+    }
+}
+
+priv fn provider_handoff(tx: Tx, site: ProviderSite, name: str, selection: str)
+    needs { SQLite,std.sys.Host } fails { DbError,std.sys.IoError,std.Malformed } {
+    for _ in 0..100 {
+        let state = provider_site_call(site,"api/state?native=1&messages=1","",200)?
+        if scalar(tx,"SELECT ?->>'$.coordinator.session.state'",state,"")?=="idle" { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let switched = provider_site_call(site,"api/chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required"}"#,200)?
+    assert scalar(tx,"SELECT ?->>'providerId'",switched,"")?=="codex"
+    let restored = provider_site_call(site,"api/chat/selection",selection,200)?
+    assert scalar(tx,"SELECT ?->>'providerId'",restored,"")?==name
+}
+
+priv fn provider_wait_text(site: ProviderSite, route: str, text: str)
+    needs { std.sys.Host } fails { std.sys.IoError,std.Malformed } {
+    for _ in 0..120 {
+        if provider_site_call(site,route,"",200)?.contains(text) { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    std.sys.Stdio.eprintln("Missing $text from $route")
+    assert false
+}
+
+priv fn provider_wait_value(tx: Tx, sql: str, key: str, expected: str)
+    needs { SQLite,std.sys.Clock,std.sys.Stdio } fails { DbError } {
+    for _ in 0..120 {
+        if scalar(tx,sql,key,"")?==expected { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    std.sys.Stdio.eprintln("Expected $expected for $key")
+    assert false
+}
+
+priv fn provider_v2_project(root: str, site: ProviderSite, tx: Tx)
+    needs { std.sys.Host,SQLite } fails { std.sys.IoError,std.Malformed,DbError } {
+    let repo = "$root/project"
+    std.sys.Fs.make_dir_all(repo)?
+    provider_git(repo,["init","-q","-b","main"])?
+    let _ = provider_site_call(site,"api/projects/add",scalar(tx,"SELECT json_object('title','OpenCode project','workspaceRoot',?)",repo,"")?,200)?
+    let bots = provider_site_call(site,"api/act-as","",200)?
+    let bot = scalar(tx,"SELECT ?->>'$.projectBots[0].id'",bots,"")?
+    let model = "{\"id\":\"$bot\",\"model\":{\"providerId\":\"opencode-v2\",\"modelId\":\"zen/step-5\",\"options\":{\"variant\":\"high\"}}}"
+    let _ = provider_site_call(site,"api/project-chat/model",model,200)?
+    let route = "api/project-chat/message"
+    let _ = provider_site_call(site,route,"{\"id\":\"$bot\",\"messageId\":\"oc-project-form-0001\",\"text\":\"V2_ASK_FORM\"}",200)?
+    provider_wait_text(site,"api/pending-input","Select scope")?
+    let pending = provider_site_call(site,"api/pending-input","",200)?
+    let answer = scalar(tx,r#"SELECT json_object('key',?1->>'$.requests[0].key','schemaHash',?1->>'$.requests[0].schemaHash','answers',json_object('scope','local'))"#,pending,"")?
+    let _ = provider_site_call(site,"api/pending-input/answer",answer,200)?
+    let thread = first(tx,"SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id LIKE 'tot-project-bot:%'",[],"")?
+    let env = first(tx,"SELECT id FROM tot_environment",[],"")?
+    let page = "api/agent?environmentId=$env&threadId=$thread&view=messages"
+    let run = "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1"
+    let effects = "SELECT count(*) FROM orchestration_v2_effect_outbox WHERE thread_id=?1 AND effect_type='provider-turn.steer' AND status=?2"
+    provider_wait_text(site,page,"Form answered local")?
+    provider_wait_value(tx,run,thread,"completed")?
+    for stop in [false,true] {
+        let base = "oc2-project-base-$stop"
+        let prompt = if stop { "V2_HOLD_STEER_INTERRUPT" } else { "V2_HOLD_FOR_STEER" }
+        let _ = provider_site_call(site,route,"{\"id\":\"$bot\",\"messageId\":\"$base\",\"text\":\"$prompt\"}",200)?
+        provider_wait_text(site,page,"Waiting for steer $stop")?
+        let text = if stop { "V2 steer before stop" } else { "V2 steer adjust" }
+        let _ = provider_site_call(site,route,"{\"id\":\"$bot\",\"messageId\":\"oc2-project-steer-$stop\",\"text\":\"$text\"}",200)?
+        if stop {
+            for _ in 0..120 {
+                if std.sys.Fs.exists("$root/inbox-pending")? { break }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            assert std.sys.Fs.exists("$root/inbox-pending")?
+            std.sys.Clock.sleep(std.time.millis(150))
+            let _ = provider_site_call(site,"api/chat/interrupt","{\"projectBotId\":\"$bot\",\"messageId\":\"$base\"}",200)?
+            provider_wait_value(tx,run,thread,"interrupted")?
+            assert std.sys.Fs.read_text("$root/inbox-cancelled")?.starts_with("msg_t3_steer_")
+        } else {
+            provider_wait_text(site,page,"V2 steered reply: V2 steer adjust")?
+            provider_wait_value(tx,run,thread,"completed")?
+        }
+        assert first(tx,effects,[thread.clone(),if stop { "cancelled" } else { "succeeded" }],"")?=="1"
+    }
+}
+
+priv fn provider_answer_prompts(tx: Tx, site: ProviderSite) needs { SQLite,std.sys.Process,std.sys.Stdio,std.sys.Clock }
+    fails { DbError,std.sys.IoError,std.Malformed } {
+    for permission in [true,false] {
+        let route = if permission { "api/coordinator/status" } else { "api/pending-input" }
+        let card = ""
+        for _ in 0..100 {
+            let state = provider_site_call(site,route,"",200)?
+            card = if permission { scalar(tx,"SELECT value FROM json_each(?,'$.pending') WHERE value->>'kind'='permission'",state,"")? }
+                else { scalar(tx,"SELECT coalesce(?->'$.requests[0]','')",state,"")? }
+            if card!="" { break }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        assert card!=""
+        if permission {
+            let answer = scalar(tx,"SELECT json_object('key',?->>'key','decision','accept')",card,"")?
+            let _ = provider_site_call(site,"api/coordinator/answer",answer,200)?
+        } else {
+            let answer = scalar(tx,r#"SELECT json_object('key',?1->>'key','schemaHash',?1->>'schemaHash',
+                'answers',json_object(?1->>'$.questions[0].id','Staging'))"#,card,"")?
+            let _ = provider_site_call(site,"api/pending-input/answer",answer,200)?
+        }
+    }
+}
+
+priv fn provider_git(repo: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = repo.clone()
+    cmd.env = .Some(["PATH=/usr/bin:/bin","HOME=$repo","GIT_CONFIG_NOSYSTEM=1"])
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    assert std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }
+}
+
+priv fn provider_custom_lead(site: ProviderSite, root: str, name: str, binary: str, selection: str) -> str
+    needs { SQLite,std.sys.Host,std.mem.Arena } fails { DbError,std.sys.IoError,std.Malformed } {
+    let dir = "$root/custom"
+    std.sys.Fs.make_dir_all("$dir/config")?
+    let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    let tx = Tx { db }
+    let id = "$binary-work"
+    let _ = provider_site_call(site,"api/providers/create","{\"instanceId\":\"$id\",\"driver\":\"$name\"}",200)?
+    let _ = std.sys.Fs.copy_file_with(".blood/provider_probe","$dir/$binary",std.sys.CopyOptions { mode: .Preserve })?
+    if name!="claudeAgent" {
+        let variants: Vec<str> = if name=="pi" { ["pi-old","pi-unauth"] } else { ["grok-unauth","grok-warn"] }
+        for variant in variants {
+            let _ = std.sys.Fs.copy_file_with(".blood/provider_probe","$dir/$variant",std.sys.CopyOptions { mode: .Preserve })?
+            let checked = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"$id\",\"binaryPath\":\"$dir/$variant\"}",200)?
+            let row = provider_row(tx,checked,id)?
+            let status = if variant=="pi-old" || variant=="grok-unauth" { "error" } else { "warning" }
+            assert scalar(tx,"SELECT ?->>'status'",row,"")?==status
+            if variant.ends_with("-unauth") { assert scalar(tx,"SELECT ?->>'auth'",row,"")?=="unauthenticated" }
+            if variant=="pi-old" { assert row.contains("0.80.5") }
+        }
+        if name=="pi" {
+            let bad = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"$id\",\"binaryPath\":\"$dir/pi\",\"launchArgs\":\"--resume bad\"}",200)?
+            let row = provider_row(tx,bad,id)?
+            assert scalar(tx,"SELECT ?->>'status'",row,"")?=="error" && row.contains("--resume")
+        }
+        let key = if name=="pi" { "OPENROUTER_API_KEY" } else { "XAI_API_KEY" }
+        run_sql(tx,r#"UPDATE settings SET value=json_set(value,'$.providerInstances.'||?1||'.environment',
+            json_array(json_object('name',?2,'value','offline-secret','sensitive',json('true')))) WHERE key='provider-registry'"#,[id.clone(),key.clone()])?
+    }
+    let args = match name {
+        "grok" => "--always-approve -y --permission-mode auto --verbose",
+        "claudeAgent" => "--debug-file $dir/debug.log --dangerously-skip-permissions",
+        _ => "--verbose"
+    }
+    let config = first(tx,"SELECT json_object('instanceId',?1,'binaryPath',?2,'homePath',?3,'launchArgs',?4)",[id.clone(),"$dir/$binary","$dir/config",args],"")?
+    let view = provider_site_call(site,"api/providers/settings",config,200)?
+    let row = provider_row(tx,view,id)?
+    assert !view.contains("offline-secret") && scalar(tx,"SELECT ?->>'status'",row,"")?=="ready"
+    if name=="grok" { assert row.contains("1.0.42") && row.contains("xAI API key") && row.contains("XAI_API_KEY") }
+    if name=="pi" { assert row.contains("1.0.2") && row.contains("OPENROUTER_API_KEY") }
+    if name=="claudeAgent" { assert row.contains("2.1.111") && row.contains("Claude API Key") }
+    let state = provider_site_call(site,"api/state?native=1&messages=1","",200)?
+    assert state.contains(id) && !state.contains("offline-secret") && !state.contains("$dir/config")
+    first(tx,"SELECT json_set(?1,'$.providerId',?2)",[selection.clone(),id],"")?
+}
+
+priv fn provider_worker(name: str, binary: str, variable: str, model: str)
+    needs { std.sys.Host,SQLite,std.mem.Arena } fails { std.sys.IoError,std.Malformed,DbError } {
+    std.r#test.with_temp_dir("tot-worker-$name",|dir: str| -> () {
+        let root = std.sys.Fs.resolve(dir)?
+        let repo = "$root/project"
+        std.sys.Fs.make_dir_all(repo)?
+        provider_git(repo,["init","-q","-b","main"])?
+        std.sys.write_text("$repo/marker","baseline")?
+        provider_git(repo,["add","marker"])?
+        provider_git(repo,["-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","baseline"])?
+        provider_test_peers(root)?
+        let _ = std.sys.Fs.copy_file_with(if name=="opencode" { ".blood/opencode_probe" } else { ".blood/provider_probe" },"$root/$binary",std.sys.CopyOptions { mode: .Preserve })?
+        let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_$variable=$root/$binary"])?,std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move host)
+        let site = ProviderSite { origin: provider_test_origin(mut host)? }
+        let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+        let _ = provider_site_call(site,"api/projects/add",scalar(tx,"SELECT json_object('title','Provider project','workspaceRoot',?)",repo,"")?,200)?
+        let selection = first(tx,"SELECT json_object('providerId',?1,'modelId',?2,'runtimeMode',?3)",[name.clone(),model.clone(),if name=="grok" { "auto" } else { "auto-accept-edits" }],"")?
+        let _ = provider_site_call(site,"api/chat/selection",selection,200)?
+        let bots = provider_site_call(site,"api/act-as","",200)?
+        let bot = scalar(tx,"SELECT ?->>'$.projectBots[0].id'",bots,"")?
+        let lead_model = if name=="pi" || name=="grok" || name=="claudeAgent" { provider_custom_lead(site,root,name,binary,selection)? } else { selection.clone() }
+        let project_model = first(tx,"SELECT json_object('id',?1,'model',json(?2))",[bot.clone(),lead_model],"")?
+        let _ = provider_site_call(site,"api/project-chat/model",project_model,200)?
+        let message = scalar(tx,"SELECT json_object('id',?,'messageId','offline-project-00001','text','PROJECT_LEAD_CHECK')",bot,"")?
+        let _ = provider_site_call(site,"api/project-chat/message",message,200)?
+        let lead = "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id LIKE 'tot-project-bot:%' ORDER BY ordinal DESC LIMIT 1"
+        for _ in 0..150 {
+            if first(tx,lead,[],"")?=="completed" { break }
+            std.sys.Clock.sleep(std.time.millis(60))
+        }
+        assert first(tx,lead,[],"")?=="completed"
+        let _ = provider_site_call(site,"api/message",r#"{"id":"offline-delegate-0001","text":"LAUNCH_ISOLATED"}"#,202)?
+        let card = ""
+        for _ in 0..150 {
+            let state = provider_site_call(site,"api/coordinator/status","",200)?
+            card = scalar(tx,"SELECT value FROM json_each(?,'$.workerPermissions') WHERE value->>'status'='pending'",state,"")?
+            if card!="" { break }
+            std.sys.Clock.sleep(std.time.millis(60))
+        }
+        assert card.contains("created.txt") && !card.contains("../escape.txt")
+        let answer = scalar(tx,r#"SELECT json_object('environmentId',?1->>'environmentId','threadId',?1->>'threadId',
+            'projectId',?1->>'projectId','runId',?1->>'runId','key',?1->>'key','decision','accept')"#,card,"")?
+        let _ = provider_site_call(site,"api/worker-permission/answer",answer,200)?
+        let query = "SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?1->>'runId' AND thread_id=?1->>'threadId'"
+        for _ in 0..150 {
+            if scalar(tx,query,card,"")?=="completed" { break }
+            std.sys.Clock.sleep(std.time.millis(60))
+        }
+        assert scalar(tx,query,card,"")?=="completed"
+        let reported = "SELECT 1 FROM tot_worker_results w JOIN orchestration_v2_projection_runs r ON r.thread_id=w.chat_thread AND r.payload_json->>'userMessageId'=w.message_id WHERE r.status='completed' LIMIT 1"
+        for _ in 0..180 {
+            if first(tx,reported,[],"")?=="1" { break }
+            std.sys.Clock.sleep(std.time.millis(60))
+        }
+        assert first(tx,reported,[],"")?=="1"
+        assert !std.sys.Fs.exists("$repo/created.txt")? && !std.sys.Fs.exists("$root/escape.txt")?
+        let worktree = std.sys.Fs.read_text("$root/edited")?
+        assert worktree!=repo && std.sys.Fs.read_text("$worktree/created.txt")?=="offline edit\n"
+    })?
+}
+
+test "provider isolated Grok worker" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("grok","grok","GROK","grok-4.6")? }
+}
+test "provider isolated Pi worker" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("pi","pi","PI","openrouter/deepseek/deepseek-v4-flash")? }
+}
+test "provider isolated Claude worker" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("claudeAgent","claude","CLAUDE","claude-opus-4-6")? }
+}
+test "provider isolated Antigravity worker" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("antigravity","agy","ANTIGRAVITY","gemini-4-neon")? }
+}
+test "provider isolated OpenCode worker" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("opencode","opencode","OPENCODE","anthropic/claude-sonnet-4-6")? }
+}
+
+priv fn provider_uploads(tx: Tx, site: ProviderSite, root: str, audio: bool) -> str
+    needs { SQLite,std.sys.Process,std.sys.Fs,std.sys.Stdio } fails { DbError,std.sys.IoError,std.Malformed } {
+    let ids: Vec<str> = []
+    let origin = site.origin
+    for media in ["image/png","audio/wav"] {
+        let image = media=="image/png"
+        let name = if image { "dot.png" } else { "clip.wav" }
+        let data = if image { "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=" }
+            else { "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==" }
+        std.sys.Fs.write("$root/$name",std.enc.base64_decode_vec(std.bytes.of_str(data),.Standard)?)?
+        let cmd = std.sys.command("curl")
+        for arg in ["-q","--max-time","5","--noproxy","*","-H","Origin: $origin","-H","X-Tot-Request: 1",
+            "-H","Content-Type: $media","-H","X-Tot-File-Name: $name","--data-binary","@$root/$name","$origin/api/photos"] {
+            std.sys.arg(mut cmd,arg)
+        }
+        let id = scalar(tx,"SELECT ?->>'id'",std.sys.run_bytes(cmd,10000)?.stdout.to_str()?,"")?
+        assert id!=""
+        if image || audio { ids.push(id) }
+        else {
+            let body = scalar(tx,"SELECT json_object('id','offline-audio-00001','text','Audio check','photos',json_array(?))",id,"")?
+            let _ = provider_site_call(site,"api/message",body,409)?
+        }
+    }
+    std.json.encode(ids)
+}
+
+test "provider host Antigravity legacy harness, auth redaction and setup status" {
+    provide { SQLite,std.sys.Host,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-legacy",|dir: str| -> () {
+            let root = std.sys.Fs.resolve(dir)?
+            provider_test_peers(root)?
+            std.sys.Fs.make_dir_all("$root/signed-out")?
+            for bin in ["agy","agy_acp_server.par","signed-out/agy"] {
+                let _ = std.sys.Fs.copy_file_with(".blood/provider_probe","$root/$bin",std.sys.CopyOptions { mode: .Preserve })?
+            }
+            let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_ANTIGRAVITY=$root/agy"])?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let site = ProviderSite { origin: provider_test_origin(mut host)? }
+            let db = SQLite.open(c":memory:")
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let _ = provider_site_call(site,"api/providers","",200)?
+            let setup = "api/providers/antigravity"
+            assert provider_site_call(site,"$setup?instanceId=antigravity&action=install","",200)?.contains("1.5.22")
+            assert provider_site_call(site,"$setup?instanceId=antigravity&action=sign-in","",200)?.contains("succeeded")
+            let _ = provider_site_call(site,setup,r#"{"instanceId":"antigravity","action":"cancel"}"#,409)?
+            let _ = provider_site_call(site,setup,r#"{"instanceId":"codex","action":"sign-in"}"#,404)?
+            for id in ["legacy","signed-out"] {
+                let _ = provider_site_call(site,"api/providers/create","{\"instanceId\":\"$id\",\"driver\":\"antigravity\"}",200)?
+            }
+            let cfg = scalar(tx,r#"SELECT json_object('instanceId','legacy','binaryPath',?,'authMethod','gemini-api-key',
+                'launchArgs','--verbose --yolo --gemini-dir /bad --api-key evil')"#,"$root/agy_acp_server.par","")?
+            let invalid = provider_site_call(site,"api/providers/settings",cfg,200)?
+            assert provider_row(tx,invalid,"legacy")?.contains("Gemini API key")
+            let with_key = scalar(tx,"SELECT json_set(?,'$.apiKey','AIza-offline-test')",cfg,"")?
+            let missing = provider_site_call(site,"api/providers/settings",with_key,200)?
+            assert provider_row(tx,missing,"legacy")?.contains("localharness_external")
+            let _ = std.sys.Fs.copy_file_with(".blood/provider_probe","$root/localharness_external",std.sys.CopyOptions { mode: .Preserve })?
+            let valid = provider_site_call(site,"api/providers/settings",with_key,200)?
+            assert !valid.contains("AIza-offline-test")
+            let row = provider_row(tx,valid,"legacy")?
+            assert row.contains("agy_acp_server_1.1.1") && row.contains("authenticated")
+            let signed_out = provider_site_call(site,"api/providers/settings","{\"instanceId\":\"signed-out\",\"binaryPath\":\"$root/signed-out/agy\"}",200)?
+            assert !signed_out.contains("secretstate123") && provider_row(tx,signed_out,"signed-out")?.contains("unauthenticated")
+            assert !provider_site_call(site,"api/state?native=1&messages=1","",200)?.contains("AIza-offline-test")
+        })?
+    }
+}

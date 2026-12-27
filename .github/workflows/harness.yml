@@ -10,26 +10,21 @@ jobs:
   harness:
     name: Milestone and focused harness
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
-      # Vite+ installs with the pinned Bun; tests keep setup-node's Node 26.
-      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
-        with:
-          node-manager: false
-          run-install: false
-      - name: Install locked dependencies without lifecycle scripts
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
+      - name: Install locked viewer and packaging dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Prepare the host toolchain
         run: |
-          vp install --frozen-lockfile --ignore-scripts
-          # Some focused tests import backend sources; Vite+ installs those with the backend's pnpm.
-          vp -C backend install --filter "t3..." --frozen-lockfile --ignore-scripts
-      - name: Milestone
-        run: vp run test:milestone
-      - name: Fixed harness checks
-        run: node scripts/check-local.ts --focused
+          sudo apt-get update
+          sudo apt-get install -y clang lld socat sqlite3
+          bash scripts/ci-blood.sh
+      - name: Check viewer and packaging types
+        run: bun run typecheck
+      - name: Blood milestones, integration and client contracts
+        run: scripts/tot suite local

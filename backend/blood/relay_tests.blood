@@ -1,0 +1,138 @@
+namespace tot
+
+test "relay limits, private credentials and retry dates" {
+    assert relay_retry_ms("36000",0)==36000000
+    assert relay_retry_ms("9999999999999999999999",0)==172800000
+    assert relay_retry_ms("Thu, 01 Jan 1970 00:00:09 GMT",3000)==6000
+    assert relay_retry_ms("0",3000)==1000 && relay_retry_ms("invalid",0)==0
+    assert relay_url("https://host.example/hooks/routines/d1-2",false,false)
+    assert relay_url("http://127.0.0.1:9187/wake",true,false)
+    for bad in ["http://outside.test/wake","https://outside.test/wake?x","https://user@host/wake",
+        "http://127.0.0.1.evil.test/wake","https://host/wake/../","https://host/wake#key"] {
+        assert !relay_url(bad,true,false)
+    }
+    let example=r#"{"inboundKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","upstream":{"key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","url":"https://tot.example/hooks/routines/id"}}"#
+    let doc=std.json.decode<std.json.Value>(example)?
+    assert relay_config(doc,"/demo")?.db=="/demo/routine-webhook-relay.sqlite"
+    for field in [r#""listen":{"host":"0.0.0.0"}"#,r#""limits":{"maxAttempts":0}"#,r#""wakeKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#] {
+        let invalid=std.json.decode<std.json.Value>("{$field,${example[1..example.len()]}")?
+        assert (try relay_config(invalid,"/demo")).is_err()
+    }
+}
+
+priv fn relay_due(db: u64, now: i64) -> RelayJob needs { SQLite } fails { DbError } {
+    let .Send {job}=relay_next(db,now)? else { fail DbError {code:19} }
+    job
+}
+
+test "relay wakes never bypass retry after or replace an active request" {
+    provide { SQLite, std.mem.Arena } {
+        let db=relay_open(":memory:")?
+        defer { let _=SQLite.close(db) }
+        let limits=RelayLimits {pending:2,receipts:1}
+        let payload=r#"{"id":"one","text":"λ"}"#
+        assert relay_accept(db,"one",payload,100,limits)? is .Accepted
+        assert relay_accept(db,"one",payload,101,limits)? is .Duplicate
+        assert relay_accept(db,"one","other",102,limits)? is .Conflict
+        let first_job=relay_due(db,102)?
+        assert first_job.body==payload
+        assert relay_finish(db,first_job,RelayReply {status:429,retry:"120"},120,limits,0)?=="busy"
+        assert relay_accept(db,"two","{}",122,limits)? is .Accepted
+        assert relay_accept(db,"three","{}",123,limits)? is .Full
+        assert relay_wake(db,1000)?.contains("retryAt")
+        assert relay_next(db,120119)? is .Wait {until:120120}
+        let again=relay_due(db,120120)?
+        assert again.seq==first_job.seq
+        assert !relay_wake(db,120121)?.contains("retryAt")
+        assert relay_finish(db,again,RelayReply {status:202},120122,limits,0)?=="delivered"
+        assert relay_accept(db,"one",payload,120123,limits)? is .Duplicate
+        assert relay_finish(db,relay_due(db,120123)?,RelayReply {status:200},120124,limits,0)?=="delivered"
+        let status=relay_status(Tx {db},120125)?
+        assert status.contains("\"delivered\":1") && status.contains("\"backlogBytes\":0")
+        assert relay_next(db,120126)? is .Park
+    }
+}
+
+test "relay key holds and per-item failures preserve dead letters for explicit recovery" {
+    provide { SQLite,std.mem.Arena } {
+        let db=relay_open(":memory:")?
+        defer { let _=SQLite.close(db) }
+        let limits=RelayLimits {attempts:2,min_delay:1000,age:60000}
+        for id in ["one","two","three"] { assert relay_accept(db,id,"{}",0,limits)? is .Accepted }
+        let job=relay_due(db,1)?
+        assert relay_finish(db,job,RelayReply {status:401},2,limits,0)?=="blocked"
+        assert relay_next(db,5000)? is .Wait {until:60000}
+        let _=relay_wake(db,5001)?
+        assert relay_finish(db,relay_due(db,5001)?,RelayReply {status:500},5002,limits,20)?=="retry"
+        let other=relay_due(db,5003)?
+        assert other.seq!=job.seq
+        assert relay_finish(db,other,RelayReply {status:400},5004,limits,0)?=="rejected"
+        assert relay_finish(db,relay_due(db,5005)?,RelayReply {status:409},5006,limits,0)?=="paused"
+        assert relay_next(db,6006)? is .Wait {..}
+        let _=relay_wake(db,6007)?
+        assert relay_finish(db,relay_due(db,6008)?,RelayReply {status:500},6008,limits,0)?=="dead"
+        assert relay_edit(db,true,false,["one","three"],6009,limits.age)?=="1"
+        assert relay_edit(db,false,true,[],6010,limits.age)?=="1"
+        assert relay_next(db,66010)? is .Park
+        assert relay_status(Tx {db},66010)?.contains("\"dead\":2")
+    }
+}
+
+priv fn relay_roundtrip(dir: str) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError,std.os.Errno,RelayError } {
+    let listener=std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer { let _=try std.sys.Net.close(move listener) }
+    let inbound=secret()?
+    let token=secret()?
+    let wake=secret()?
+    let url="http://127.0.0.1:${std.sys.Net.local_port(listener)?}/hooks/routines/id-1"
+    let file="$dir/config.json"
+    let queue="$dir/queue"
+    std.sys.write_text(file,"{\"database\":\"queue\",\"listen\":{\"port\":0},\"inboundKey\":\"$inbound\",\"wakeKey\":\"$wake\",\"upstream\":{\"url\":\"$url\",\"key\":\"$token\"}}")?
+    wh_process("chmod",["600",file.clone()])?
+    let db=relay_open(queue)?
+    defer { let _=SQLite.close(db) }
+    let payload=r#"{"id":"retained","data":{"notice":"test"}}"#
+    for phase in [0u64,1] {
+        let cmd=std.sys.command(".blood/tot-relay")
+        std.sys.arg(mut cmd,"serve")
+        std.sys.arg(mut cmd,"--config")
+        std.sys.arg(mut cmd,file)
+        let child=std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let info=read_origin(mut child)?
+        let origin=attr(wh_json(info.split("\n")[0])?,"url")
+        assert origin.starts_with("http://127.0.0.1:")
+        if phase==0 {
+            assert relay_send("$origin/hook",wake,payload,2000).status==401
+            assert relay_send("$origin/hook",inbound,payload,2000).status==202
+            assert relay_status(Tx {db},0)?.contains("\"pending\":1")
+        } else {
+            assert relay_send("$origin/wake",inbound,"",2000).status==401
+            assert relay_send("$origin/wake",wake,"",2000).status==202
+        }
+        let conn=std.sys.Net.accept(listener)?
+        defer { let _=try std.sys.Net.close(move conn) }
+        let bytes=std.bytes.Bytes.new()
+        while !bytes.to_str()?.ends_with(payload) {
+            assert bytes.len()<32768 && std.sys.Net.recv_upto(conn,mut bytes,4096)?>0
+        }
+        let request=bytes.to_str()?
+        assert request.starts_with("POST /hooks/routines/id-1 ") && request.contains("Bearer $token")
+        let code=if phase==0 { "401 Unauthorized" } else { "202 Accepted" }
+        std.sys.Net.send(conn,"HTTP/1.1 $code\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")?
+        let deadline=wh_deadline()
+        let expected=if phase==0 { "\"blocked\":{\"status\":401" } else { "\"delivered\":1" }
+        while !relay_status(Tx {db},0)?.contains(expected) { wh_pause(deadline) }
+        assert relay_send("$origin/hook",inbound,payload,2000).status==202
+        assert relay_send("$origin/hook",inbound,"$payload ",2000).status==409
+        std.sys.Process.kill(child.pid().to_u64(),15)?
+        assert child.wait_within(5000000000)? is .Some(.Code {code:0})
+    }
+}
+
+test "relay acknowledges before delivery and replays its private queue after restart" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-relay", |dir: str| -> () { relay_roundtrip(dir)? })?
+    }
+}

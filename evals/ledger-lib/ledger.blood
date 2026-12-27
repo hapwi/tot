@@ -1,0 +1,15 @@
+namespace ledger
+
+pub fn total(entries: [std.json.Value]) -> f64 {
+    let sum=0.0f64
+    for entry in entries {
+        sum+=(entry.get("amount") ?? .Null).as_f64() ?? 0.0f64
+    }
+    sum
+}
+
+test "empty and numeric totals" {
+    assert total([])==0.0
+    let item=std.json.decode<std.json.Value>(r#"{"amount":4.5}"#)?
+    assert total([item.clone(),item.clone()])==9.0
+}

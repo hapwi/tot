@@ -1,0 +1,91 @@
+namespace tot
+
+test "thread dispatch binds native identity, rolls back conflicts and preserves visits across replay" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("thread", |dir: str| -> () {
+            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let db = SQLite.open(path)
+            assert db != 0
+            init_execution(db)?
+            let now = "2026-01-01T00:00:00.000Z"
+            let later = "2026-01-02T00:00:00.000Z"
+            let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+            assert dispatch_project(db,project,"project",now)?.sequence == 1
+            let raw = r#"{"type":"thread.create","commandId":"create","threadId":"t","projectId":"p",
+                "createdBy":"user","creationSource":"server","title":"Request","branch":null,"worktreePath":null,
+                "runtimeMode":"approval-required","interactionMode":"default",
+                "modelSelection":{"instanceId":"codex_local","model":"example"},
+                "importedNativeThread":{"ref":{"driver":"codex","strength":"strong","nativeId":"alpha:β /%!*'()"}}}"#
+            let create = std.json.decode<std.json.Value>(raw)?
+            assert dispatch_thread(db,create,now)?.sequence == 3
+            let tx = Tx { db }
+            let key = "provider-thread:provider:codex:provider-instance:codex_local:native-thread:alpha%3A%CE%B2%20%2F%25!*'()"
+            let events = read_events(tx,EventFilter { command: "create", threads_only: true })?
+            assert events.len() == 2 && events[0].version == 0 && events[1].version == 1
+            assert events[0].event.event_type == "thread.created" && events[1].event.event_type == "provider-thread.updated"
+            assert attr(events[1].event.payload,"id") == key
+            assert attr(events[1].event.metadata,"driver") == "codex" && events[1].event.actor == "server"
+            assert attr(events[0].event.metadata,"providerInstanceId") == "codex_local"
+            let other = scalar(tx,"SELECT json_set(?,'$.threadId','other','$.commandId','second')",raw,"")?
+            let conflict: Option<Receipt> = try dispatch_thread(db,std.json.decode<std.json.Value>(other)?,now)
+            assert conflict.is_none() && read_receipt(tx,"second")?.is_none()
+            assert thread_record(tx,"other")? == "" && read_events(tx,EventFilter { command: "second" })?.len() == 0
+            let plain = scalar(tx,"SELECT json_remove(?,'$.importedNativeThread')",other,"")?
+            assert dispatch_thread(db,std.json.decode<std.json.Value>(plain)?,now)?.sequence == 4
+            let visit = std.json.decode<std.json.Value>(r#"{"type":"thread.visit","commandId":"visit","threadId":"t","visitedAt":"2026-01-02T02:00:00.127+02:00"}"#)?
+            let stale = std.json.decode<std.json.Value>(r#"{"type":"thread.visit","commandId":"stale","threadId":"t","visitedAt":"2026-01-01T00:00:00.000Z"}"#)?
+            assert dispatch_thread(db,visit,later)?.sequence == 5 && dispatch_thread(db,stale,later)?.sequence == 6
+            let record = std.json.decode<std.json.Value>(thread_record(tx,"t")?)?
+            assert attr(record,"activeProviderThreadId") == key && attr(record,"updatedAt") == now
+            assert attr(record,"lastVisitedAt") == "2026-01-02T00:00:00.127Z"
+            let mode = std.json.decode<std.json.Value>(r#"{"type":"thread.interaction-mode.set","commandId":"mode","threadId":"t","interactionMode":"plan"}"#)?
+            assert dispatch_thread(db,mode,later)?.sequence == 7
+            let before = thread_record(tx,"t")?
+            assert attr(std.json.decode<std.json.Value>(before)?,"interactionMode") == "plan"
+            assert SQLite.close(db) == 0
+            let reopened = SQLite.open(path)
+            assert reopened != 0
+            defer { let _ = SQLite.close(reopened) }
+            init_execution(reopened)?
+            assert dispatch_thread(reopened,create,later)?.sequence == 3
+            replay_thread(reopened,"t")?
+            let restored = Tx { db: reopened }
+            assert thread_record(restored,"t")? == before && thread_record(restored,"other")? != ""
+            assert read_events(restored,EventFilter {})?.len() == 7
+            assert scalar(restored,"SELECT payload_json->>'$.nativeThreadRef.nativeId' FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id=?",key,"")? == "alpha:β /%!*'()"
+            // A selected provider already has a running turn. Queue without launching it again.
+            let active = scalar(restored,r#"SELECT json_object('id','active','threadId','t','ordinal',1,
+                'rootNodeId','root','providerInstanceId','codex_local','providerThreadId',?,'status','running',
+                'requestedAt','2026-01-02T00:00:00.000Z','delegatedTaskId','task')"#,key,"")?
+            let initial = std.json.decode<std.json.Value>(r#"{"threadId":"t","commandId":"initial"}"#)?
+            let _ = emit_thread(restored,initial,"run.created",active,"codex_local","",later)?
+            let target = QueueTarget { run: "active", provider_thread: key.clone(), held: true }
+            let followup = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"follow","threadId":"t",
+                "messageId":"m","senderThreadId":"sender","createdBy":"user","creationSource":"web","text":"next 🩸","attachments":[]}"#)?
+            run_sql(restored,"CREATE TRIGGER reject_message BEFORE INSERT ON orchestration_v2_projection_messages BEGIN SELECT RAISE(ABORT,'test'); END",[])?
+            let failed: Option<Receipt> = try queue_message(reopened,followup,target,later)
+            assert failed.is_none() && read_receipt(restored,"follow")?.is_none()
+            assert first(restored,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")? == "1"
+            assert read_events(restored,EventFilter { command: "follow" })?.len() == 0
+            run_sql(restored,"DROP TRIGGER reject_message",[])?
+            assert queue_message(reopened,followup,target,later)?.sequence == 12
+            assert queue_message(reopened,followup,target,later)?.sequence == 12
+            let queued = read_events(restored,EventFilter { command: "follow" })?
+            assert queued.len() == 4 && queued[3].event.event_type == "message.updated"
+            assert attr(queued[3].event.payload,"senderThreadId") == "sender"
+            assert attr(queued[0].event.metadata,"runId") == "run:thread:t:ordinal:2"
+            assert attr(queued[3].event.metadata,"nodeId") == "node:run:run%3Athread%3At%3Aordinal%3A2:root"
+            let stale_run = scalar(restored,"SELECT json_remove(?,'$.delegatedTaskId')",active,"")?
+            let _ = emit_thread(restored,initial,"run.updated",stale_run,"codex_local","",later)?
+            replay_thread(reopened,"t")?
+            assert first(restored,"SELECT payload_json->>'delegatedTaskId' FROM orchestration_v2_projection_runs WHERE run_id='active'",[],"")? == "task"
+            assert first(restored,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_messages m
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+                JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id)
+                JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+                WHERE r.status='queued' AND n.status='pending' AND a.status='pending' AND m.streaming=0
+                AND r.payload_json->>'queueHeld'=1 AND r.payload_json->>'queuePosition'=1
+                AND r.payload_json->>'activeAttemptId'=a.attempt_id AND a.root_node_id=n.node_id"#,[],"")? == "next 🩸"
+        })?
+    }
+}

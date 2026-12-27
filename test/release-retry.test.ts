@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { assertReleaseSource } from "../scripts/release-source.ts";
 
 const script = resolve("scripts/release-draft.ts");
-const fakeGithub = String.raw`#!/usr/bin/env node
+const fakeGithub = String.raw`#!/usr/bin/env bun
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -151,7 +151,8 @@ function fixture(t: test.TestContext) {
         join(dir, `${base}.manifest.json`),
         JSON.stringify({
           version: "1.2.3",
-          hostProgram: "javascript-v1",
+          hostProgram: "blood-v1",
+          serviceMode: "supervised-native",
           signing: "Developer ID Application: Fixture (0123456789)",
           notarization: "Notarized and stapled",
           sourceCommit: sha,

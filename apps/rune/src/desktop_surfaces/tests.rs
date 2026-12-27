@@ -1229,7 +1229,8 @@ fn lead_settings_picker_preserves_query_and_current_selection_until_success() {
     let attempt = |s: &mut DesktopSurfacesState| {
         s.choose_composer_model("codex".into(), "fixture-next".into(), "Next fixture".into());
         assert!(s.lead_model_picker_open && s.composer_model_open);
-        assert!(s.composer_model_switching);
+        assert!(!s.composer_model_switching);
+        assert_eq!(s.pending_model.as_ref().map(|(_, label)| label.as_str()), Some("Next fixture"));
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while s.mutation.is_pending() {
             assert!(std::time::Instant::now() < deadline);
@@ -1920,144 +1921,6 @@ fn pending_theme_changes_survive_navigation_and_save_in_order() {
     assert!(s.settings_load.take().is_none());
 }
 
-#[test]
-fn live_voice_key_is_sent_once_to_the_host_and_never_shown() {
-    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = format!("http://{}", server.local_addr().unwrap());
-    let secret = "sk-test-0123456789abcdefghijklmnop";
-    let srv = thread::spawn(move || {
-        let (mut socket, _) = server.accept().unwrap();
-        let mut reader = BufReader::new(socket.try_clone().unwrap());
-        let mut first = String::new();
-        reader.read_line(&mut first).unwrap();
-        let mut length = 0usize;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = v.trim().parse().unwrap();
-            }
-        }
-        assert!(first.starts_with("POST /api/voice/key "), "{first}");
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        let reply = r#"{"configured":true,"source":"settings"}"#;
-        write!(
-            socket,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
-            reply.len()
-        )
-        .unwrap();
-        serde_json::from_slice::<Value>(&body).unwrap()
-    });
-
-    let client = DesktopClient::new(&endpoint, "", "", None, None).unwrap();
-    let mut surfaces =
-        DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
-    surfaces.active = Some(DesktopSurface::Settings);
-    surfaces.settings_tab = SettingsTab::Providers;
-    surfaces.voice_key = Some(VoiceKeyStatus { configured: false, source: None });
-    let mut rt = Runtime::new(
-        HarnessState { surfaces },
-        |s: &HarnessState, cx| {
-            let c = s.surfaces.colors(cx.system_dark());
-            view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.)
-        },
-        (1100., 1200.),
-        Env::new(false, 1.),
-    );
-    rt.frame(0.);
-    let has = |rt: &Runtime<HarnessState>, key: &str| {
-        rt.elements().iter().any(|el| el.key.as_deref() == Some(key))
-    };
-    assert!(has(&rt, "voice-key-section"));
-    assert!(!has(&rt, "voice-key-clear"));
-
-    rt.state.surfaces.voice_key_input = TextEdit::new(secret).secure();
-    rt.invalidate();
-    rt.frame(1. / 60.);
-    assert!(rt.elements().iter().all(|el| el.text.as_deref().is_none_or(|t| !t.contains(secret))));
-    click_key(&mut rt, "voice-key-save");
-    assert!(rt.state.surfaces.voice_key_input.text.is_empty());
-
-    let sent = srv.join().unwrap();
-    assert_eq!(sent["action"], "save");
-    assert_eq!(sent["key"], secret);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while rt.state.surfaces.voice_key.as_ref().is_some_and(|k| !k.configured) {
-        assert!(std::time::Instant::now() < deadline, "voice key status never updated");
-        rt.state.surfaces.poll(0.);
-        thread::sleep(Duration::from_millis(10));
-    }
-    rt.invalidate();
-    rt.frame(2. / 60.);
-    assert!(has(&rt, "voice-key-clear"));
-    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice key saved on this Tot host."));
-}
-
-#[test]
-fn live_voice_model_picker_saves_on_the_host() {
-    let models = serde_json::json!([
-        { "id": "gpt-realtime-2.1", "label": "GPT-Realtime 2.1" }
-    ]);
-    let initial = serde_json::json!({ "selection": null, "effectiveLabel": "GPT-Realtime 2.1", "models": models });
-    let (origin, handle) = spawn_disposable_http(move |method, path, body| {
-        if path == "/__shutdown" { return (200, "{}".into()); }
-        if (method, path) != ("POST", "/api/voice/settings") { return (404, "{}".into()); }
-        assert_eq!(serde_json::from_str::<Value>(body).unwrap(), serde_json::json!({ "model": "gpt-realtime-2.1" }));
-        (200, serde_json::json!({ "selection": "gpt-realtime-2.1", "effectiveLabel": "GPT-Realtime 2.1", "models": models }).to_string())
-    });
-    let client = DesktopClient::new(&origin, "", "", None, None).unwrap();
-    let mut surfaces = DesktopSurfacesState::with_appearance_store(client, AppearanceStore::new(None));
-    surfaces.active = Some(DesktopSurface::Settings);
-    surfaces.settings_tab = SettingsTab::Providers;
-    surfaces.voice_settings = Some(serde_json::from_value(initial).unwrap());
-    surfaces.voice_key = Some(VoiceKeyStatus { configured: true, source: Some("settings".into()) });
-    let mut rt = Runtime::new(
-        HarnessState { surfaces },
-        |s: &HarnessState, cx| {
-            let c = s.surfaces.colors(cx.system_dark());
-            rune::col().w_full().h_full().fill(c.panel)
-                .child(view(s, |st| &st.surfaces, |st| &mut st.surfaces, &c, false, &Default::default(), 0.))
-        },
-        (900., 900.),
-        Env::new(false, 1.),
-    );
-    rt.frame(0.);
-    let items = rt.elements();
-    for (key, label) in [("default", "Use host default"), ("gpt-realtime-2.1", "GPT-Realtime 2.1")] {
-        let key = format!("voice-model-{key}");
-        assert!(items.iter().any(|el| el.key.as_deref() == Some(&key) && el.label.as_deref() == Some(label)));
-    }
-    assert!(!items.iter().any(|el| el.key.as_deref() == Some("voice-model-gpt-live-1.1")));
-    click_key(&mut rt, "voice-model-gpt-realtime-2.1");
-    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Saving voice model…"));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while rt.state.surfaces.settings_notice.as_deref() == Some("Saving voice model…") {
-        assert!(std::time::Instant::now() < deadline, "voice model save never settled");
-        rt.state.surfaces.poll(0.);
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(rt.state.surfaces.settings_error.is_none(), "{:?}", rt.state.surfaces.settings_error);
-    assert_eq!(rt.state.surfaces.voice_settings.as_ref().unwrap().selection.as_deref(), Some("gpt-realtime-2.1"));
-    assert_eq!(rt.state.surfaces.settings_notice.as_deref(), Some("Voice model saved for the next call."));
-    if let Some(path) = std::env::var_os("TOT_VOICE_MODEL_CAPTURE") {
-        let gpu = rune::render::Gpu::headless();
-        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
-        let target = rune::render::Offscreen::new(&gpu.device, 900, 900);
-        rt.invalidate();
-        for _ in 0..20 { rt.frame(1. / 60.); }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-        rune::render::write_png(&std::path::PathBuf::from(path), 900, 900, &target.read(&gpu.device)).unwrap();
-    }
-    let _ = reqwest::blocking::get(format!("{origin}/__shutdown"));
-    handle.join().unwrap();
-}
-
 #[cfg(not(target_os = "ios"))]
 #[test]
 fn dictation_settings_report_missing_assets_and_keep_cleanup_device_local() {
@@ -2566,7 +2429,7 @@ fn workspace_settings_collection_shows_actions_and_explains_empty_states() {
             let action = find(&rt, key);
             assert!(action.focusable && action.rect == action.visible, "{width} {tab:?} clipped or disabled: {:?}", action.rect);
             if tab == SettingsTab::Hapstack {
-                for label in ["Host pin: v0.8.0", "Last worker pin: v0.6.0"] {
+                for label in ["Hapstack skills", "v0.8.0", "Last used by a worker · v0.6.0"] {
                     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(label)),
                         "{width}px {tab:?}: missing {label}");
                 }

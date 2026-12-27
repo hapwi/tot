@@ -1,0 +1,130 @@
+namespace tot
+
+priv fn office_main(path: str) -> str {
+    let name = std.text.lower(path)
+    if name.ends_with(".docx") { return "word/document.xml" }
+    if name.ends_with(".xlsx") { return "xl/workbook.xml" }
+    if name.ends_with(".pptx") { return "ppt/presentation.xml" }
+    ""
+}
+
+// Inspect the ZIP directory without inflating untrusted document content.
+priv fn office_container(path: str, data: [u8]) -> bool {
+    let main = office_main(path)
+    if main=="" || data.len<22 || data.len>52428800 || std.bytes.load_u32_le(data,0)!=0x04034b50 { return false }
+    let end = data.len-22
+    while std.bytes.load_u32_le(data,end)!=0x06054b50 || end+22+std.bytes.load_u16_le(data,end+20).to_u64()!=data.len {
+        if end==0 || data.len-end>=65557 { return false }
+        end -= 1
+    }
+    let count = std.bytes.load_u16_le(data,end+10).to_u64()
+    let directory = std.bytes.load_u32_le(data,end+16).to_u64()
+    let at = directory
+    if std.bytes.load_u32_le(data,end+4)!=0 || at+std.bytes.load_u32_le(data,end+12).to_u64()!=end { return false }
+    let types = false
+    let found = false
+    for _ in 0u64..count {
+        if at+46>end || std.bytes.load_u32_le(data,at)!=0x02014b50 || std.bytes.load_u16_le(data,at+8)%2!=0 { return false }
+        let n = std.bytes.load_u16_le(data,at+28).to_u64()
+        let local = std.bytes.load_u32_le(data,at+42).to_u64()
+        if at+46+n>end || local+30+n>directory || std.bytes.load_u32_le(data,local)!=0x04034b50 ||
+            std.bytes.load_u16_le(data,local+6)%2!=0 || std.bytes.load_u16_le(data,local+26).to_u64()!=n { return false }
+        let start = local+30+n+std.bytes.load_u16_le(data,local+28).to_u64()
+        if start+std.bytes.load_u32_le(data,at+20).to_u64()>directory { return false }
+        let .Ok(name) = try std.bytes.to_str(data[at+46..at+46+n]) else { return false }
+        if name=="" || (std.bytes.to_str(data[local+30..local+30+n]) ?? "")!=name || name.contains("\0") ||
+            name.contains("\\") || name.starts_with("/") || name.contains("../") || std.text.lower(name).ends_with("vbaproject.bin") { return false }
+        if name==main { found=true }
+        if name=="[Content_Types].xml" { types=true }
+        at += 46+n+std.bytes.load_u16_le(data,at+30).to_u64()+std.bytes.load_u16_le(data,at+32).to_u64()
+    }
+    at==end && found && types
+}
+
+// Keep the viewer's periodic version check independent of the document size.
+priv fn office_stamp(root: str, path: str) -> str needs { std.sys.Fs } {
+    let target = "$root/$path"
+    let .Ok(info) = try std.sys.Fs.lstat(target) else { return "" }
+    if info.kind!=.File || info.nlink!=1 || info.len>52428800 || (std.sys.Fs.resolve(target) ?? "")!=target { return "" }
+    "${info.dev}-${info.inode}-${info.changed.ns}-${info.len}"
+}
+
+priv fn office_file(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if root=="" || office_main(path)=="" || bench_path(path)!=.Some(path.clone()) { return .None }
+    let target = "$root/$path"
+    let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return .None }
+    defer { std.sys.Fs.close(move fd) ?? () }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if info.kind!=.File || info.nlink!=1 || info.len>52428800 || !bench_pinned(fd,target) { return .None }
+    let data = std.bytes.Bytes.new()
+    if (std.sys.Fs.read_at(fd,0,info.len,mut data) ?? 0)!=info.len || !bench_pinned(fd,target) { return .None }
+    let .Ok(after) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if info!=after || !office_container(path,data.view_of()) { return .None }
+    .Some(std.bytes.Bytes.into_vec(move data))
+}
+
+priv fn office_root(host: Tx, tx: Tx, project: str, thread: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" { return "" }
+    scalar(host,"SELECT ?->>'root'",workspace,"")?
+}
+
+priv fn office_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, device: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let project = query_arg(req,"projectId","")
+    let .Some(path) = bench_path(query_arg(req,"path","")) else { return http.Response.status(400) }
+    let .Some(thread) = bench_thread(query_arg(req,"target",""),"") else { return http.Response.status(400) }
+    let root = office_root(host,tx,project,thread)?
+    if office_file(root,path).is_none() { return denied(422,"Choose a regular DOCX, XLSX or PPTX file inside this workspace.") }
+    let key = secret()?
+    if first(host,"INSERT INTO temp.viewer_grants(key,kind,origin,device,expires,path,project,thread,root) SELECT ?,'pending',?,?,?,?,?,?,? WHERE (SELECT count(*) FROM temp.viewer_grants WHERE kind IN ('pending','session'))<256 RETURNING key",
+        [digest(key),endpoint.clone(),device.clone(),"${now+60000}",path,project,thread,root],"")?=="" { return denied(429,"Too many open documents.") }
+    parity_json(scalar(host,"SELECT json_object('token',?,'office',json('true'))",key,"")?)?
+}
+
+priv fn office_view(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let action = req.route_id()
+    let token = req.header("X-Tot-Office") ?? ""
+    let key = digest(token)
+    let row = statement(host,"SELECT device,path,coalesce(project,''),coalesce(thread,''),coalesce(root,''),coalesce(revision,''),data,coalesce(stamp,'') FROM temp.viewer_grants WHERE key=? AND origin=? AND kind=?",
+        [key.clone(),endpoint.clone(),if action==342 { "pending" } else { "session" }])?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? || !viewer_allowed(host,column(row,0)?,endpoint,instance,now,true)? { return denied(403,"Open the document again from Tot.") }
+    let path = column(row,1)?
+    let root = column(row,4)?
+    let attachment = root==""
+    let prior = column(row,5)?
+    if !attachment && office_root(host,tx,column(row,2)?,column(row,3)?)?!=root { return denied(409,"The workspace changed. Open the file again.") }
+    let stamp = if attachment { "attachment" } else { office_stamp(root,path) }
+    let changed = stamp!=column(row,7)?
+    let session = if action==342 { secret()? } else { token.clone() }
+    run_sql(host,"UPDATE temp.viewer_grants SET key=?,kind='session',expires=? WHERE key=?",[digest(session),"${now+43200000}",key.clone()])?
+    if action==344 {
+        return parity_json(first(host,"SELECT json_object('working',json('false'),'changed',json(?),'missing',json(?))",["$changed","${stamp==""}"],"")?)?
+    }
+    if action==345 {
+        if prior=="" || changed || req.header("X-Tot-Revision")!=.Some(prior.clone()) { return denied(409,"This document changed. Select the updated content again.") }
+        if req.body_bytes().len>8192 { return http.Response.status(413) }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return http.Response.status(400) }
+        let anchor = field(doc.root(),"anchor")
+        let .Some(value) = doc.root().get("quote") else { return http.Response.status(400) }
+        let .Some(quote) = value.as_str() else { return http.Response.status(400) }
+        if anchor=="" || units(anchor)>512 || units(quote)>3000 { return denied(400,"Choose a smaller selection.") }
+        let text = first(host,"SELECT 'Document selection '||json_patch(json_object('path',?,'revision',?,'anchor',?),json_object('quote',nullif(?,''),'attachment',json(nullif(?,'false'))))",[path,prior,anchor,quote,"$attachment"],"")?
+        let id = secret()?
+        if first(host,"INSERT INTO temp.viewer_grants(key,kind,origin,device,expires,selection) SELECT ?,'selection',?,?,?,? WHERE (SELECT count(*) FROM temp.viewer_grants WHERE kind='selection')<128 RETURNING key",
+            [digest(id),endpoint.clone(),column(row,0)?,"${now+30000}",text.clone()],"")?=="" { return http.Response.status(429) }
+        return parity_json(first(host,"SELECT json_object('id',?,'text',?)",[id,text],"")?)?
+    }
+    let bytes = if attachment { file_bytes(row,6)? } else {
+        let .Some(data) = office_file(root,path) else { return denied(422,"Could not read this Office document.") }
+        if stamp=="" || stamp!=office_stamp(root,path) { return denied(409,"Document changed while opening. Try again.") }
+        move data
+    }
+    let revision = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    run_sql(host,"UPDATE temp.viewer_grants SET revision=?,stamp=? WHERE key=?",[revision.clone(),stamp,digest(session)])?
+    http.Response.bytes(200,move bytes).with_content_type("application/octet-stream")
+        .with_header("X-Tot-Office",session).with_header("X-Tot-Path",provider_component(path)).with_header("X-Tot-Revision",revision)
+}

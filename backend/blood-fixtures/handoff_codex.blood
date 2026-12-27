@@ -1,0 +1,63 @@
+namespace handoff_peer
+
+fn codex(root: str, mut input: Input, work: bool) -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, std.json.Bad, NotFound } {
+    let log = "$root/codex.jsonl"
+    let home = std.json.encode(std.sys.Env.var("CODEX_HOME") ?? "")
+    let thread = ""
+    loop {
+        let msg = frame(mut input)?
+        if msg == .Null { return 0 }
+        let method = field(msg,"method")
+        let id = msg.get("id") ?? .Null
+        let params = msg.get("params") ?? .Null
+        let result = match method {
+            "initialize" => r#"{"userAgent":"codex-offline/0.116.0"}"#,
+            "account/read" => r#"{"account":{"type":"chatgpt"},"requiresOpenaiAuth":false}"#,
+            "model/list" => r#"{"data":[{"model":"gpt-5.4","displayName":"GPT-5.4","isDefault":true,"hidden":false,"inputModalities":["text","image"],"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}],"nextCursor":null}"#,
+            "thread/start" | "thread/resume" => {
+                if method == "thread/start" && work && std.sys.Fs.exists("$root/fail-codex-work")? {
+                    fixture_io.append(log,"{\"event\":\"codex_forced_fail\",\"method\":\"thread/start\",\"codex_home\":$home}")?
+                    return 2
+                }
+                thread = if method == "thread/start" { "codex-thread-${std.Uuid.v4()?.text()}" } else { field(params,"threadId") }
+                fixture_io.append(log,"{\"event\":\"$method\",\"threadId\":\"$thread\",\"codex_home\":$home,\"cwd\":${std.json.encode(field(params,"cwd"))}}")?
+                "{\"thread\":{\"id\":\"$thread\"}}"
+            },
+            "turn/start" => {
+                let turn = "codex-turn-${std.Uuid.v4()?.text()}"
+                let text = content(params.get("input")?)?
+                assert field(params,"threadId") == thread
+                fixture_io.append(log,"{\"event\":\"turn/start\",\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"text\":${std.json.encode(text)},\"model\":${params.get("model")?},\"codex_home\":$home}")?
+                emit("{\"id\":$id,\"result\":{\"turn\":{\"id\":\"$turn\"}}}")?
+                if !work && text.contains("HOLD_CODEX") {
+                    let deadline = std.sys.Clock.now()+15000000000
+                    while std.sys.Fs.exists("$root/hold-codex")? {
+                        assert std.sys.Clock.now() < deadline
+                        std.sys.Clock.sleep(std.time.millis(50))
+                    }
+                }
+                let base = "\"threadId\":\"$thread\",\"turnId\":\"$turn\""
+                let reply = if text.contains("ASK_CODEX_QUESTION") {
+                    let question = r#"{"id":"choice","header":"Mode","question":"Pick branch?","options":[{"label":"Main","description":"Use main"},{"label":"Feature","description":"Use feature"}]}"#
+                    let key = "q-${std.Uuid.v4()?.text()}"
+                    emit("{\"id\":\"$key\",\"method\":\"item/tool/requestUserInput\",\"params\":{$base,\"itemId\":\"qitem-1\",\"questions\":[$question]}}")?
+                    let answer = frame(mut input)?
+                    assert field(answer,"id") == key
+                    assert answer.get("result")?.get("answers")?.get("choice")?.get("answers")?.at(0)? == .Str("Main")
+                    emit("{\"method\":\"serverRequest/resolved\",\"params\":{\"threadId\":\"$thread\",\"requestId\":\"$key\"}}")?
+                    "Codex question answered: Main"
+                } else if text.contains("ALPHA-42") { "Codex stored secret ALPHA-42." }
+                else if text.contains("Project turn one") { "Codex project reply P1-TOKEN." }
+                else if text.contains("Context handoff (") { "Codex resumed with delta handoff." }
+                else { "Codex reply: $text" }
+                let tokens = r#"{"totalTokens":1200,"inputTokens":900,"cachedInputTokens":100,"outputTokens":200,"reasoningOutputTokens":0}"#
+                emit("{\"method\":\"thread/tokenUsage/updated\",\"params\":{$base,\"tokenUsage\":{\"modelContextWindow\":200000,\"total\":$tokens,\"last\":$tokens}}}")?
+                emit("{\"method\":\"item/completed\",\"params\":{$base,\"item\":{\"id\":\"msg-$turn\",\"type\":\"agentMessage\",\"text\":${std.json.encode(reply)},\"phase\":\"final_answer\"}}}")?
+                emit("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"$turn\",\"status\":\"completed\"}}}")?
+                continue
+            },
+            _ => continue
+        }
+        emit("{\"id\":$id,\"result\":$result}")?
+    }
+}

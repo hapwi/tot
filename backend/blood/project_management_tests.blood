@@ -1,0 +1,119 @@
+namespace tot
+
+priv fn manage_add(h: HandoffHost, full: ManageClient, folder: str, title: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let dir = std.json.encode("${h.repo}/$folder")
+    let result = manage_call(h,full,"projects/add","{\"workspaceRoot\":$dir,\"title\":\"$title\"}",200)?
+    attr(result,"id")
+}
+
+priv fn manage_group(h: HandoffHost, reader: ManageClient, full: ManageClient, beta: str, plain: str, env: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let path = "projects/group"
+    let a = h.project
+    let body = "{\"title\":\"Alpha + Beta\",\"projectIds\":[\"$a\",\"$beta\"]}"
+    let _ = manage_call(h,reader,path,body,403)?
+    for invalid in ["\"$a\"","\"$a\",\"$a\"","\"$a\",\"$plain\""] {
+        let _ = manage_call(h,full,path,"{\"title\":\"Invalid\",\"projectIds\":[$invalid]}",400)?
+    }
+    let group = manage_call(h,full,path,body,200)?
+    let id = attr(group,"id")
+    assert id.starts_with("tot-group:") && attr(group,"title")=="Alpha + Beta"
+    let dir = attr(group,"workspaceRoot")
+    for name in ["alpha","beta"] { assert std.sys.Fs.stat("$dir/$name/README.md")?.kind==.File }
+    let manifest = wh_json(std.sys.Fs.read_text("${std.path.parent(dir)?}/members.json")?)?
+    assert manifest.get("members")?.len()==2 && attr(manifest,"environment")==env
+    let retry = manage_call(h,full,path,"{\"title\":\"Alpha + Beta\",\"projectIds\":[\"$beta\",\"$a\"]}",200)?
+    assert attr(retry,"id")==id
+    let _ = manage_call(h,full,path,"{\"title\":\"Nested\",\"projectIds\":[\"$id\",\"$a\"]}",400)?
+    id
+}
+
+priv fn manage_disconnect(h: HandoffHost, reader: ManageClient, full: ManageClient) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let path = "projects/import/disconnect"
+    let _ = manage_call(h,reader,path,"{}",403)?
+    let disc = manage_call(h,full,path,"{}",200)?
+    assert disc.get("connected")?.as_bool()==.Some(false) && disc.get("endpoint")?==.Null
+    assert disc.get("projectCount")?.as_i64()==.Some(1) && attr(disc,"state")=="disconnected"
+    assert disc.get("lastImport")?.get("imported")?.as_i64()==.Some(1) && !std.json.encode(disc).contains("secret")
+}
+
+priv fn manage_delete(h: HandoffHost, reader: ManageClient, full: ManageClient, beta: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let path = "projects/delete"
+    let body = "{\"projectId\":\"$beta\",\"confirmTitle\":\"Beta\"}"
+    let _ = manage_call(h,reader,path,body,403)?
+    let _ = manage_call(h,full,path,"{\"projectId\":\"$beta\",\"confirmTitle\":\"Wrong\"}",400)?
+    manage_threads(h.tx,beta)?
+    let _ = manage_call(h,full,path,body,409)?
+    run_sql(h.tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='run-b-1'",[])?
+    run_sql(h.tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.historyOrigin','external') WHERE thread_id='thr-b-arch'",[])?
+    let _ = manage_call(h,full,path,body,409)?
+    let remaining = "SELECT count(*) FROM orchestration_v2_projection_threads WHERE project_id=? AND deleted_at IS NULL"
+    assert scalar(h.tx,remaining,beta,"")?=="2"
+    run_sql(h.tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_remove(payload_json,'$.historyOrigin') WHERE thread_id='thr-b-arch'",[])?
+    assert manage_call(h,full,path,body,200)?==wh_json("{\"projectId\":\"$beta\",\"deletedThreads\":2}")?
+    assert std.sys.Fs.stat("${h.repo}/repo-beta")?.kind==.Dir && scalar(h.tx,remaining,beta,"")?=="0"
+    assert first(h.tx,"SELECT count(*) FROM orchestration_events WHERE event_type='thread.deleted' AND stream_id IN ('thr-b-active','thr-b-arch')",[],"")?=="2"
+    assert scalar(h.tx,"SELECT deleted_at IS NOT NULL FROM projection_projects WHERE project_id=?",beta,"")?=="1"
+    assert manage_call(h,full,path,body,200)?==wh_json("{\"projectId\":\"$beta\",\"deletedThreads\":0}")?
+    let fresh = manage_add(h,full,"repo-beta","Beta 2")?
+    assert fresh!=beta && fresh.starts_with("tot-project:")
+    assert first(h.host,"SELECT 1 FROM work WHERE id='w-ext' AND thread_id='ext-thread' AND run_id='ext-run' AND status='running'",[],"")?=="1"
+    assert first(h.host,"SELECT value->>'environmentId' FROM settings WHERE key='connection:env-old'",[],"")?=="ext-env"
+    fresh
+}
+
+priv fn manage_restart(mut h: HandoffHost, group: str, beta: str, fresh: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let child = std.sys.spawn_io(wh_start(h.root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    h.origin = read_origin(mut child)?
+    assert h.origin.starts_with("http://127.0.0.1:")
+    let index = wh_call(h,"projects","",200)?
+    let projects = index.get("projects")?
+    for id in [h.project.clone(),group.clone(),fresh.clone(),beta.clone()] {
+        let found = false
+        for i in 0..projects.len() { if attr(projects.at(i)?,"id")==id { found = true } }
+        assert found==(id!=beta)
+    }
+    assert attr(index.get("importSource")?,"state")=="disconnected"
+    let p = wh_call(h,"projects/preferences","{\"projectId\":\"${h.project}\"}",200)?
+    assert attr(p,"title")=="Alpha Renamed" && attr(p,"icon")=="assets/custom.png"
+    assert attr(p,"checkout")=="worktree" && flag(p,"pull")
+    assert p.get("actions")?.len()==1 && attr(p.get("actions")?.at(0)?,"name")=="Build"
+}
+
+test "project management permissions and restart persistence" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("manage", |root: str| -> () {
+            manage_files(root)?
+            let child = std.sys.spawn_io(wh_start(root)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let origin = read_origin(mut child)?
+            assert origin.starts_with("http://127.0.0.1:")
+            let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+            defer { let _ = SQLite.close(db) }
+            let exec = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+            defer { let _ = SQLite.close(exec) }
+            assert db!=0 && exec!=0
+            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
+            check_db(SQLite.exec(exec,c"PRAGMA busy_timeout=5000"))?
+            let h = HandoffHost { root: root.clone(), repo: "$root/repos", origin, host: Tx { db }, tx: Tx { db: exec } }
+            let env = first(h.tx,"SELECT id FROM tot_environment",[],"")?
+            let reader = manage_pair(h,"read")?
+            let full = manage_pair(h,"control")?
+            h.project = manage_add(h,full,"repo-alpha","Alpha")?
+            let beta = manage_add(h,full,"repo-beta","Beta")?
+            let plain = manage_add(h,full,"plain-folder","Plain")?
+            transaction(db,true,|mut tx: Tx| -> () { manage_seed(tx,h.project,env)? })?
+            manage_icons(h,reader,env,beta)?
+            manage_preferences(h,reader,full)?
+            manage_brief(h,reader)?
+            let group = manage_group(h,reader,full,beta,plain,env)?
+            manage_disconnect(h,reader,full)?
+            let fresh = manage_delete(h,reader,full,beta)?
+            let _ = manage_call(h,full,"machines/revoke","{\"deviceId\":\"${reader.device}\"}",200)?
+            let _ = manage_icon(h,reader,h.project,"",401)?
+            let _ = manage_call(h,reader,"workbench/brief?projectId=${h.project}","",401)?
+            wh_stop(mut child)?
+            manage_restart(mut h,group,beta,fresh)?
+        })?
+    }
+}

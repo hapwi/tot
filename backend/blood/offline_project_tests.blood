@@ -1,0 +1,52 @@
+namespace tot
+
+fn offline_command(root: str, path: str, public: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = wh_start(root)?
+    cmd.env = .Some(["HOME=$root/home","PATH=$path","TOT_BLOOD_CODEX=$root/codex",
+        "TOT_BLOOD_CLAUDE=$root/claude","TOT_BLOOD_PORT=0","TOT_PUBLIC_ORIGIN=$public"])
+    cmd
+}
+
+fn offline_project(root: str, pages: bool) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = "$root/repo"
+    for dir in ["host","home","repo","bin"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    let _ = fixture_git(repo,["init","-qb","main"])?
+    let _ = fixture_git(repo,["-c","user.name=T","-c","user.email=t@example.invalid","commit","-qm","init","--allow-empty"])?
+    for (peer,exe) in [("worker_handoff","codex"),("worker_claude","claude"),("review_gh","bin/gh"),("preview_tools","bin/tailscale")] {
+        if (pages && peer=="review_gh") || (!pages && peer=="preview_tools") { continue }
+        wh_process("cp",[".blood/$peer","$root/$exe"])?
+    }
+    std.sys.write_text("$root/bin/serve.json","{}")?
+    let child = std.sys.spawn_io(offline_command(root,"$root/bin:/usr/bin:/bin","")?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let origin = read_origin(mut child)?
+    assert origin.starts_with("http://127.0.0.1:")
+    let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+    defer { let _ = SQLite.close(db) }
+    let settings = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+    defer { let _ = SQLite.close(settings) }
+    assert db!=0 && settings!=0
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    let h = HandoffHost { root: root.clone(), repo: repo.clone(), origin, host: Tx { db: settings }, tx: Tx { db } }
+    let _ = wh_call(h,"chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required"}"#,0)?
+    let _ = wh_call(h,"projects/add","{\"title\":\"Demo\",\"workspaceRoot\":\"$repo\"}",0)?
+    h.project = scalar(h.tx,"SELECT project_id FROM projection_projects WHERE workspace_root=?",repo,"")?
+    assert h.project!=""
+    if pages { preview_scenario(mut h,mut child)? }
+    else { review_scenario(mut h)? }
+    assert first(h.tx,"SELECT 1 FROM tot_worker_followups WHERE status='pending'",[],"")?==""
+    assert first(h.tx,"SELECT message_id FROM orchestration_v2_projection_messages GROUP BY message_id HAVING count(*)>1",[],"")?==""
+}
+
+fn offline_http(h: HandoffHost, path: str, body: str, headers: [str], expected: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let cmd = std.sys.command("curl")
+    for arg in ["--max-time","8","--noproxy","*","-sS","-w","%{http_code}","-D","${h.root}/headers","${h.origin}$path"] { std.sys.arg(mut cmd,arg) }
+    for value in headers { std.sys.arg(mut cmd,"-H"); std.sys.arg(mut cmd,value) }
+    if body!="" { std.sys.arg(mut cmd,"-H"); std.sys.arg(mut cmd,"X-Tot-Request: 1"); std.sys.arg(mut cmd,"--json"); std.sys.arg(mut cmd,body) }
+    let result = std.sys.run_bytes(cmd,4000000)?
+    assert result.status is .Code { code: 0 }
+    let raw = result.stdout.to_str()?
+    assert raw.ends_with("$expected")
+    wh_json(raw[0..raw.len()-3])?
+}

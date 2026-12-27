@@ -1,0 +1,99 @@
+namespace tot
+
+// Project each stored event at its original sequence. Reading today's message
+// row for an earlier delta would publish later text before its own sequence.
+fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { SQLite } fails { DbError } {
+    if raw=="" { return "" }
+    if kind=="message.updated" || kind=="turn-item.updated" {
+        let role = first(tx,r#"SELECT CASE WHEN (?2='message.updated' AND ?1->>'role'='assistant') OR (?2='turn-item.updated' AND ?1->>'type'='assistant_message') THEN 'assistant'
+            WHEN ((?2='message.updated' AND ?1->>'role'='user') OR (?2='turn-item.updated' AND ?1->>'type'='user_message')) AND ?1->>'createdBy'='user'
+              AND ?1->'notification' IS NULL AND ?1->'delegatedCompletion' IS NULL THEN 'user' ELSE '' END"#,[raw.clone(),kind.clone()],"")?
+        if role!="" {
+            let body = scalar(tx,"SELECT ?->>'text'",raw,"")?
+            let text = if role=="assistant" { live_reply_text(body) } else { body }
+            return first(tx,r#"SELECT json_object('id',?1->>'id','threadId',?2,'runId',?1->>'runId','nodeId',?1->>'nodeId',
+                'type',?1->>'type','messageId',?1->>'messageId','role',?3,'createdBy',?1->>'createdBy',
+                'creationSource',?1->>'creationSource','inputIntent',?1->>'inputIntent','text',?4,
+                'streaming',json(CASE WHEN ?1->'streaming'='true' THEN 'true' ELSE 'false' END),
+                'createdAt',?1->>'createdAt','updatedAt',?1->>'updatedAt','startedAt',?1->>'startedAt',
+                'status',?1->>'status','ordinal',?1->>'ordinal','attachments',json((SELECT json_group_array(
+                    json_object('id',value->>'id','type',value->>'type','name',value->>'name','mimeType',value->>'mimeType',
+                        'sizeBytes',value->>'sizeBytes')) FROM json_each(?1,'$.attachments') WHERE value->>'type' IN ('image','file'))))
+                WHERE json_type(?1,'$.text')='text' AND json_type(?1,'$.id')='text'"#,[raw.clone(),thread.clone(),role,text],"")?
+        }
+        if kind=="message.updated" { return "" }
+        let item = scalar(tx,"SELECT ?->>'type'",raw,"")?
+        if item=="user_message" || item=="assistant_message" { return "" }
+        if item=="dynamic_tool" {
+            let visual = first(tx,"SELECT json_set(json_remove(value,'$.output'),'$.outputOmitted',json('true')) FROM json_each(?) WHERE value->>'id'=?->>'id'",
+                [conversation_visuals(tx,thread)?,raw.clone()],"")?
+            if visual!="" {
+                // A later projection must not publish completion at an earlier sequence.
+                if scalar(tx,"SELECT ?->>'status'",raw,"")?!=scalar(tx,"SELECT ?->>'status'",visual,"")? { return "" }
+                return visual
+            }
+        }
+    }
+    // Visibility, steering, and child status use only these fields. Never
+    // include tool arguments, provider transcripts, or background prompts.
+    if kind=="thread.deleted" || kind=="checkpoint.rollback-requested" { return "" }
+    first(tx,r#"SELECT json_object('id',?1->>'id','threadId',?2,'type',?1->>'type','ordinal',?1->>'ordinal',
+        'runId',?1->>'runId','userMessageId',?1->>'userMessageId','nodeId',?1->>'nodeId',
+        'activeAttemptId',?1->>'activeAttemptId','runAttemptId',?1->>'runAttemptId','rootNodeId',?1->>'rootNodeId',
+        'status',?1->>'status','startedAt',?1->>'startedAt','updatedAt',?1->>'updatedAt','completedAt',?1->>'completedAt',
+        'providerThreadId',?1->>'providerThreadId','providerSessionId',?1->>'providerSessionId',
+        'childThreadId',?1->>'childThreadId','capabilities',json_object('turns',json_object('supportsActiveSteering',
+            json(CASE WHEN ?1->'$.capabilities.turns.supportsActiveSteering'='true' THEN 'true' ELSE 'false' END))))"#,
+        [raw.clone(),thread.clone()],"")?
+}
+
+// Global sequence numbers may skip other threads. Stream versions may not.
+// A missing anchor, pruned middle, or incompatible event requires a snapshot.
+fn conversation_replay(tx: Tx, thread: str, mut c: ConversationSocket, tail: i64) -> bool needs { SQLite } fails { DbError } {
+    if c.after<0 || c.after>tail { return false }
+    let anchor = if c.after==0 { -1i64 } else {
+        std.text.parse_i64(first(tx,r#"SELECT stream_version FROM orchestration_events WHERE aggregate_kind='thread'
+            AND stream_id=? AND sequence=? AND application_event_version=2"#,[thread.clone(),"${c.after}"],"")?) ?? -2i64
+    }
+    if anchor < -1 { return false }
+    let catching = c.through>=0
+    let end = if catching { c.through } else { tail }
+    if end>tail || end<c.after { return false }
+    let rows = statement(tx,r#"SELECT sequence,stream_version,event_type,occurred_at,event_id,
+        CASE WHEN application_event_version=2 AND length(cast(payload_json AS blob))<=900000 THEN payload_json ELSE '' END
+        FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=? AND sequence>? AND sequence<=?
+        ORDER BY sequence LIMIT 32"#,[thread.clone(),"${c.after}","$end"])?
+    defer { let _ = SQLite.finish(rows) }
+    let values: Vec<str> = []
+    let version = anchor
+    let last = c.after
+    let size = 0u64
+    while next_row(rows)? {
+        version+=1
+        if column(rows,1)?!="$version" { return false }
+        let seq = column(rows,0)?
+        let kind = column(rows,2)?
+        let payload = conversation_event(tx,thread,kind,column(rows,5)?)?
+        if payload=="" { return false }
+        let event = first(tx,r#"SELECT json_object('kind','event','sequence',cast(? AS integer),
+            'event',json_object('threadId',?,'type',?,'occurredAt',?,'eventId',?,'payload',json(?)))"#,
+            [seq.clone(),thread.clone(),kind,column(rows,3)?,column(rows,4)?,payload],"")?
+        if values.len()>0 && size+event.len()>450000 { break }
+        if event.len()>950000 { return false }
+        size+=event.len()
+        values.push(event)
+        last=std.text.parse_i64(seq) ?? -1i64
+    }
+    if last==c.after && last!=end { return false }
+    if catching && last==end {
+        values.push(r#"{"kind":"synchronized"}"#)
+        c.through=-1
+    }
+    if values.len()!=0 {
+        let batch = std.text.join(values,",")
+        conversation_text(mut c,"{\"_tag\":\"Chunk\",\"requestId\":${c.subscription},\"values\":[$batch]}")
+        c.awaiting=true
+        c.after=last
+    }
+    true
+}

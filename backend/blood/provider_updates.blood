@@ -1,0 +1,136 @@
+namespace tot
+
+// Only offer updates for an installation whose owner we recognize. Never
+// execute an installer, package name or command supplied by an API request.
+priv fn provider_package(driver: str, current: str) -> str {
+    match driver {
+        "codex" => "@openai/codex",
+        "pi" => "@earendil-works/pi-coding-agent",
+        "claudeAgent" => "@anthropic-ai/claude-code",
+        "opencode" => if current.starts_with("2.") { "@opencode/cli" } else { "opencode-ai" },
+        _ => ""
+    }
+}
+
+priv fn provider_manager(spec: ProviderLaunchSpec, current: str, home: str) -> str needs { std.sys.Fs } {
+    if !spec.enabled || spec.binary=="" || spec.server_url!="" || !home.starts_with("/") { return "" }
+    let path = spec.binary
+    let real = std.sys.Fs.resolve(path) ?? ""
+    let pkg = provider_package(spec.driver,current)
+    if spec.driver=="antigravity" && path==managed_agy_path(spec.instance_id) { return "Tot" }
+    if pkg!="" && path.starts_with("$home/.local/share/vite-plus/bin/") && real.ends_with("/bin/vp") { return "Vite+" }
+    if pkg!="" && real.contains("/lib/node_modules/$pkg/") && real.starts_with("$home/") { return "npm" }
+    if spec.driver=="claudeAgent" && real.starts_with("$home/.local/share/claude/versions/") { return "Claude" }
+    if spec.driver=="opencode" && path=="$home/.opencode/bin/opencode" { return "OpenCode" }
+    if spec.driver=="grok" && path=="$home/.grok/bin/grok" { return "Grok" }
+    ""
+}
+
+priv fn release_json(url: str) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let result = run_tool("/usr/bin/curl",["-q","--proto","=https","-fsS","--max-time","5","--max-filesize","1048576",url.clone()],".",.None,[],6000000000,1048576)
+    if result.code!=0 { return .Null }
+    std.json.decode<std.json.Value>(result.out) ?? .Null
+}
+
+priv fn agy_manifest() -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let system = run_tool("/usr/bin/uname",["-sm"],".",.None,[],2000000000,128)
+    let target = match system.out.trim() {
+        "Linux x86_64" => "linux_amd64",
+        "Darwin arm64" => "darwin_arm64",
+        _ => return .Null
+    }
+    release_json("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/$target.json")
+}
+
+priv fn managed_agy_path(id: str) -> str needs { std.sys.Fs } {
+    let .Ok(root) = try std.sys.Fs.resolve("tot-dev.execution") else { return "" }
+    "$root/agy-${digest(id)}/agy"
+}
+
+priv fn agy_manifest_valid(doc: std.json.Value) -> bool {
+    let url = attr(doc,"url")
+    let sha = attr(doc,"sha512")
+    let version = attr(doc,"version")
+    if !updates_stable_version(version).is_some() || sha.len()!=128 ||
+        !url.starts_with("https://storage.googleapis.com/antigravity-public/antigravity-cli/$version-") ||
+        !url.ends_with(".tar.gz") || url.contains("..") { return false }
+    for b in std.bytes.of_str(sha) { if !(b>=48 && b<=57 || b>=97 && b<=102) { return false } }
+    true
+}
+
+priv fn agy_download(id: str, doc: std.json.Value) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if !agy_manifest_valid(doc) { return false }
+    let path = managed_agy_path(id)
+    let .Ok(dir) = try std.path.parent(path) else { return false }
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir,448u32)? }
+    if std.sys.Fs.lstat(dir)?.kind!=.Dir { return false }
+    let tmp = "$dir/download-${std.sys.Clock.now()}"
+    std.sys.Fs.create_dir_mode(tmp,448u32)?
+    defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+    let result = run_tool("/usr/bin/curl",["-q","--proto","=https","-fsS","--max-time","180","--max-filesize","536870912","-o","payload",attr(doc,"url")],tmp,.None,[],185000000000,1024)
+    if result.code!=0 { return false }
+    let check = if executable_file("/usr/bin/sha512sum")!="" {
+        run_tool("/usr/bin/sha512sum",["payload"],tmp,.None,[],30000000000,1024)
+    } else {
+        run_tool("/usr/bin/shasum",["-a","512","payload"],tmp,.None,[],30000000000,1024)
+    }
+    if check.code!=0 || !check.out.starts_with("${attr(doc,"sha512")} ") { return false }
+    // Extract exactly one member to stdout, never honor archive paths or links.
+    let cmd = std.sys.command("/usr/bin/tar")
+    cmd.cwd = tmp.clone()
+    cmd.args = ["-xOzf","payload","antigravity"]
+    cmd.stdout = .File { path: "$tmp/agy" }
+    cmd.timeout_ns = 30000000000
+    if !(std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }) { return false }
+    if run_tool("/bin/chmod",["700","agy"],tmp,.None,[],2000000000,1024).code!=0 { return false }
+    let verified = run_tool("$tmp/agy",["--version"],tmp,.None,[("AGY_CLI_DISABLE_AUTO_UPDATE","true")],10000000000,4096)
+    if verified.code!=0 || parse_antigravity_semver(verified.out)!=attr(doc,"version") { return false }
+    std.sys.Fs.rename("$tmp/agy",path)?
+    true
+}
+
+priv fn provider_offer(spec: ProviderLaunchSpec, current: str, manager: str) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if manager=="" || updates_stable_version(current).is_none() { return "" }
+    let latest = if manager=="Tot" { attr(agy_manifest(),"version") }
+    else if manager=="Grok" {
+        let res = run_tool(spec.binary,["update","--check","--json"],".",.None,[],7000000000,16384)
+        if res.code!=0 { return "" }
+        attr(std.json.decode<std.json.Value>(res.out) ?? .Null,"latestVersion")
+    } else {
+        let pkg = provider_package(spec.driver,current)
+        if pkg=="" { return "" }
+        attr(release_json("https://registry.npmjs.org/$pkg/latest"),"version")
+    }
+    if updates_stable_version(latest).is_some() { latest } else { "" }
+}
+
+priv fn provider_upgrade(spec: ProviderLaunchSpec, current: str, manager: str, version: str, home: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if updates_stable_version(version).is_none() || compare_semver_versions(version,current)<=0 { return false }
+    if manager=="Tot" {
+        let doc = agy_manifest()
+        return attr(doc,"version")==version && (agy_download(spec.instance_id,doc) ?? false)
+    }
+    let pkg = provider_package(spec.driver,current)
+    let binary = spec.binary.clone()
+    let args: Vec<str> = match manager {
+        "Claude" => ["install",version.clone()],
+        "OpenCode" => ["upgrade",version.clone()],
+        "Grok" => ["update","--version",version.clone()],
+        "Vite+" => {
+            binary = "$home/.local/share/vite-plus/bin/vp"
+            ["install","-g","$pkg@${version}"]
+        },
+        "npm" => {
+            let real = std.sys.Fs.resolve(spec.binary) ?? ""
+            let .Ok(at) = try real.find("/lib/node_modules/$pkg/") else { return false }
+            let prefix = real[0..at].clone()
+            binary = "$prefix/bin/npm"
+            ["install","--global","--prefix",prefix,"$pkg@${version}"]
+        },
+        _ => return false
+    }
+    run_tool(binary,args.view_of(),home,.None,[],180000000000,1048576).code==0
+}

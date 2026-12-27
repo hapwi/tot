@@ -1,0 +1,78 @@
+namespace tools
+
+fn chat(args: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.json.Bad,std.Malformed } {
+    require(args.len()>=2 && args.len()<=3,"Usage: scripts/tot chat COMMAND [JSON] or scripts/tot runtime status")?
+    let action = args[1]
+    let routes: Vec<str> = ["status","setup","prepare","request-acknowledgement","activate","cancel","pause","resume"]
+    require(routes.contains(action) && (args[0]=="chat" || (action=="status" && args.len()==2)),"Invalid chat command.")?
+    let input = if action=="status" { "" } else if args.len()==3 { args[2].clone() } else { "{}" }
+    let doc = local_api("chat/$action",input)?
+    std.sys.Stdio.write_out("${std.json.encode(doc)}\n")?
+}
+
+priv fn local_api(path: str, input: str) -> std.json.Value needs { std.sys.Host } fails { Failure,std.sys.IoError,std.json.Bad,std.Malformed } {
+    let port = std.text.parse_u64(source_vars()?.get("TOT_PORT") ?? "4317") ?? 0u64
+    require(port>0 && port<65536,"Invalid TOT_PORT.")?
+    let origin = "http://127.0.0.1:$port"
+    let dir = scratch()?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let flags: Vec<str> = ["-q","-sS","--noproxy","*","--max-time","120","-H","Origin: $origin","-H","X-Tot-Request: 1","-w","%{http_code}"]
+    if input!="" {
+        let _ = std.json.decode<std.json.Value>(input)?
+        std.sys.write_text("$dir/input",input)?
+        flags.push("-H")
+        flags.push("Content-Type: application/json")
+        flags.push("--data-binary")
+        flags.push("@input")
+    }
+    flags.push("$origin/api/$path")
+    let response = invoke("/usr/bin/curl",flags.view_of(),dir,true)?
+    require(response.len()>=3,"Missing HTTP status.")?
+    let end = response.len()-3
+    let status = std.text.parse_u64(response[end..response.len()]) ?? 0u64
+    let doc = std.json.decode<std.json.Value>(response[0..end])?
+    if status<200 || status>=300 {
+        let message = attr(doc,"error")
+        fail Failure { message: if message!="" { message.clone() } else { "Host request failed (HTTP $status)." } }
+    }
+    doc
+}
+
+// Keep grants off stdout and resolve all state through the running host.
+fn pair(args: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.json.Bad,std.Malformed } {
+    let usage = "Usage: scripts/tot pair list | revoke --device ID | grant --origin ORIGIN --out FILE [--access read|control] [--label NAME]"
+    if args.len()==1 && args[0]=="list" {
+        let machines = local_api("machines","")?
+        return std.sys.Stdio.write_out("${std.json.encode(machines)}\n")?
+    }
+    if args.len()==3 && args[0]=="revoke" && args[1]=="--device" && args[2]!="" {
+        let doc = local_api("machines/revoke","{\"deviceId\":${std.json.encode(args[2])}}")?
+        return std.sys.Stdio.write_out("${std.json.encode(doc)}\n")?
+    }
+    require(args.len()>=5 && args[0]=="grant" && args.len()%2==1,usage)?
+    let options: Map<str,str> = Map.new()
+    let keys: Vec<str> = ["--origin","--out","--label","--access"]
+    let i = 1u64
+    while i<args.len() {
+        require(keys.contains(args[i]) && !options.contains(args[i]) && args[i+1]!="",usage)?
+        options.insert(args[i].clone(),args[i+1].clone())
+        i+=2
+    }
+    let path = options.get("--out") ?? ""
+    let origin = options.get("--origin") ?? ""
+    let label = options.get("--label") ?? "My machine"
+    let access = options.get("--access") ?? "read"
+    require(path!="" && origin!="" && (access=="control" || access=="read"),usage)?
+    let body = "{\"origin\":${std.json.encode(origin)},\"label\":${std.json.encode(label)},\"access\":\"$access\"}"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384u32)?
+    let saved = false
+    defer {
+        let _ = try std.sys.Fs.close(move fd)
+        if !saved { let _ = try std.sys.Fs.remove(path) }
+    }
+    let invitation = local_api("machines/invite",body)?
+    require(attr(invitation,"protocol")=="tot-pairing-v1" && attr(invitation,"code")!="","Invalid invitation.")?
+    std.sys.Fs.write_all(fd,std.bytes.of_str(std.json.encode(invitation)).view_of())?
+    saved = true
+    std.sys.Stdio.write_out("Private invitation written. Use it within five minutes.\n")?
+}

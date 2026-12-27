@@ -1,0 +1,111 @@
+namespace private_test
+
+priv const AUTHORITY: str = "tot.fixture.ts.net"
+priv const PUBLIC: str = "https://tot.fixture.ts.net"
+priv const MACHINES: str = "/api/machines"
+priv const ACCESS: str = "/api/device-access"
+priv const UPDATE: str = "/api/environments/local"
+priv const DISABLED: str = r#"{"enabled":false}"#
+
+priv fn forwarded_headers() -> str {
+    "Host: $AUTHORITY\nX-Forwarded-Host: $AUTHORITY\nX-Forwarded-Proto: https\nX-Forwarded-For: 192.0.2.1\nSec-Fetch-Site: same-origin"
+}
+
+priv fn browser_call(s: Site, path: str, cookie: str, body: str, status: u16) -> Response needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let headers = forwarded_headers()
+    if cookie!="" { headers.push("\nCookie: $cookie") }
+    if body!="" { headers.push("\nOrigin: $PUBLIC\nX-Tot-Request: 1") }
+    request(s,false,if body=="" { "GET" } else { "POST" },path,headers,body,status)?
+}
+
+priv fn browser_pair(s: Site, scope: str) -> (str,str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let invitation = local(s,"/api/machines/invite","{\"origin\":\"$PUBLIC\",\"access\":\"$scope\"}",200)?
+    let code = field(read_json(invitation.body)?,"code")
+    let body = "{\"code\":\"$code\",\"deviceLabel\":\"Browser\"}"
+    let headers = "${forwarded_headers()}\nOrigin: $PUBLIC\nX-Tot-Request: 1\nX-Tot-Instance: ${s.id}"
+    let paired = request(s,false,"POST","/pairing/exchange",headers,body,201)?
+    let _ = request(s,false,"POST","/pairing/exchange",headers,body,401)?
+    let device = read_json(paired.body)?
+    let cookie = "tot-device=${field(device,"accessToken")}"
+    assert header(paired,"Set-Cookie")=="$cookie; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=34560000"
+    (field(device,"deviceId"),"theme=dark; $cookie")
+}
+
+priv fn browser_reader(s: Site) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let (reader,cookie) = browser_pair(s,"read")?
+    assert read_json(browser_call(s,ACCESS,cookie,"",200)?.body)?.get("paired")?.as_bool()==.Some(true)
+    let response = browser_call(s,MACHINES,cookie,"",200)?
+    assert header(response,"X-Tot-Instance")==s.id && header(response,"Set-Cookie")!=""
+    let view = read_json(response.body)?.get("host")?
+    assert field(view,"currentDeviceId")==reader && view.get("canManageDevices")?.as_bool()==.Some(false)
+    assert view.get("canManageHost")?.as_bool()==.Some(false) && !response.body.contains("tokenHash") && !response.body.contains("accessToken")
+    assert read_json(browser_call(s,"/api/terminals",cookie,"",200)?.body)?.get("canStop")?.as_bool()==.Some(false)
+    let headers = "${forwarded_headers()}\nCookie: $cookie"
+    let _ = request(s,false,"GET","/api/terminals",headers.replace("Sec-Fetch-Site: same-origin",""),"",403)?
+    let _ = browser_call(s,MACHINES,"$cookie; $cookie","",401)?
+    for extra in ["","\nAuthorization: Bearer invalid"] {
+        let _ = request(s,false,"GET",MACHINES,"$headers\nOrigin: $PUBLIC\nX-Tot-Instance: ${s.id}$extra","",401)?
+    }
+    let _ = request(s,false,"GET",MACHINES,headers.replace("same-origin","cross-site"),"",403)?
+    let _ = browser_call(s,"$MACHINES?token=x",cookie,"",400)?
+    let _ = browser_call(s,UPDATE,cookie,DISABLED,403)?
+    for expiry in ["CAST(unixepoch('subsec')*1000 AS INTEGER)+60000","1"] {
+        let _ = sql(s.root,"","UPDATE settings SET value=json_set(value,'$[0].expiresAt',$expiry) WHERE key='pairing:devices'")?
+        if expiry!="1" {
+            let renewed = header(browser_call(s,MACHINES,cookie,"",200)?,"Set-Cookie")
+            let seconds = std.num.parse_u64(renewed.split("Max-Age=")[1]) ?? 0
+            assert seconds>0 && seconds<=60
+        }
+    }
+    let _ = browser_call(s,MACHINES,cookie,"",401)?
+    assert read_json(browser_call(s,ACCESS,cookie,"",200)?.body)?.get("paired")?.as_bool()==.Some(false)
+}
+
+priv fn browser_controller(s: Site) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let (control,cookie) = browser_pair(s,"control")?
+    let headers = "${forwarded_headers()}\nCookie: $cookie"
+    for change in ["X-Tot-Request: 1","Origin: https://other.invalid\nX-Tot-Request: 1","Origin: $PUBLIC"] {
+        let _ = request(s,false,"POST",UPDATE,"$headers\n$change",DISABLED,403)?
+    }
+    assert read_json(browser_call(s,UPDATE,cookie,DISABLED,200)?.body)?.get("ok")?.as_bool()==.Some(true)
+    let cmd = curl(s,false,"GET","/api/events?chatUpdates=1&live=1",headers,"")
+    let events = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move events)
+    let pending = ""
+    opened(s,mut events,mut pending,true)?
+    assert part(mut events,mut pending,"\n\n")?=="data: ready"
+    let _ = local(s,"/api/machines/revoke","{\"deviceId\":\"$control\"}",200)?
+    assert part(mut events,mut pending,"\n\n")?==""
+    assert events.wait_within(1000000000)? is .Some(.Code { code: 0 })
+    let _ = browser_call(s,MACHINES,cookie,"",401)?
+    assert read_json(browser_call(s,ACCESS,cookie,"",200)?.body)?.get("paired")?.as_bool()==.Some(false)
+}
+
+test "private network forwarded browser pairing and expiry" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("browser", |dir: str| -> () {
+            init(dir)?
+            for bad in ["http://$AUTHORITY","$PUBLIC/","$PUBLIC:0","$PUBLIC:443","$PUBLIC?x","https://user@$AUTHORITY","https://a..net"] {
+                let cmd = command("$dir/host",["timeout","3",binary("TOT_TEST_HOST")])
+                cmd.env = .Some(["HOME=$dir","PATH=$dir:/usr/bin:/bin","TOT_PUBLIC_ORIGIN=$bad"])
+                let r = std.sys.run_bytes(cmd,65536)?
+                assert r.status is .Code { code: 1 } && r.stderr.to_str()?.contains("Invalid private HTTPS origin")
+            }
+            let child = std.sys.spawn_io(host(dir,["TOT_PUBLIC_ORIGIN=$PUBLIC"]),std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let s = start_site(dir,PUBLIC,mut child)?
+            assert read_json(local(s,ACCESS,"",200)?.body)?.get("requiresPairing")?.as_bool()==.Some(false)
+            assert read_json(browser_call(s,ACCESS,"","",200)?.body)?==read_json(r#"{"requiresPairing":true,"paired":false}"#)?
+            let _ = browser_call(s,MACHINES,"","",401)?
+            let base = forwarded_headers()
+            let direct = std.text.strip_prefix(s.local,"http://")?
+            for bad in [base.replace("Host: $AUTHORITY\nX-Forwarded-Host","Host: $direct\nX-Forwarded-Host"),
+                base.replace("X-Forwarded-Host: $AUTHORITY","X-Forwarded-Host: other.invalid"),
+                base.replace("X-Forwarded-For: 192.0.2.1",""),base.replace("Proto: https","Proto: http"),"$base\nForwarded: for=x"] {
+                let _ = request(s,false,"GET",MACHINES,bad,"",403)?
+            }
+            browser_reader(s)?
+            browser_controller(s)?
+        })?
+    }
+}

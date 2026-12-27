@@ -1,0 +1,69 @@
+namespace review_gh
+
+// Simulate gh's partial GraphQL response, including its nonzero exit status.
+priv fn run() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.Malformed } {
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let args = std.os.args()
+    if std.sys.Process.self_path()?.ends_with("/src") && args[0]=="pr" && args[1]=="list" {
+        if args[2]!="--repo" || args[3]!="acme/demo" || !args.contains("--json") || std.json.encode(args).contains("mergedAt") { return 1 }
+        std.sys.Stdio.write_out(std.sys.Fs.read_text("$root/source-prs")?)?
+        return 0
+    }
+    let input = "null"
+    if args.contains("--body-file") {
+        let bytes = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut bytes)? != 0 { }
+        input = std.json.encode(bytes.to_str()?)
+    }
+    let read = args[0]=="api" && args[1]=="graphql"
+    let log = if read { "reads" } else { "writes" }
+    fixture_io.append("$root/$log","{\"args\":${std.json.encode(args)},\"stdin\":$input}")?
+    if !read {
+        if std.sys.Fs.exists("$root/refuse")? {
+            std.sys.Stdio.eprintln("auto-merge is not allowed for this repository")
+            return 1
+        }
+        return 0
+    }
+    if std.sys.Fs.exists("$root/offline")? { std.sys.Stdio.eprintln("dial tcp: no such host"); return 1 }
+    let pulls = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$root/pulls")?)?
+    let data = ""
+    let errors = false
+    for query in args {
+        if !query.starts_with("query=") { continue }
+        let parts = query.split(": repository(owner: \"")
+        for i in 1u64..parts.len() {
+            if data!="" { data.push(",") }
+            let prefix = parts[i-1].split(" ")
+            let alias = prefix[prefix.len()-1]
+            data.push("\"$alias\":")
+            if !parts[i].starts_with("acme\", name: \"demo\")") {
+                data.push("null")
+                errors = true
+                continue
+            }
+            data.push(r#"{"nameWithOwner":"Acme/Demo","viewerPermission":"WRITE","mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false,"#)
+            if query.contains("pullRequest(number: ") {
+                let key = query.split("pullRequest(number: ")[1].split(")")[0]
+                data.push("\"pull\":${std.json.encode(pulls.get(key) ?? .Null)}")
+            } else {
+                let open: Vec<std.json.Value> = []
+                let done: Vec<std.json.Value> = []
+                for n in 1..9 {
+                    if (try pulls.get("$n")) is .Ok(p) {
+                        if p.get("state")?.as_str()==.Some("OPEN") { open.push(p) } else { done.push(p) }
+                    }
+                }
+                data.push("\"open\":{\"nodes\":${std.json.encode(open)}},\"done\":{\"nodes\":${std.json.encode(done)}}")
+            }
+            data.push("}")
+        }
+    }
+    let extra = if errors { r#","errors":[{"message":"Could not resolve"}]"# } else { "" }
+    std.sys.Stdio.write_out("{\"data\":{$data}$extra}\n")?
+    if errors { 1 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()? } catch { _ => { std.sys.Stdio.eprintln("review_gh fixture failed"); 1u8 } }
+}

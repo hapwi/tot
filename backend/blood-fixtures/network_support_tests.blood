@@ -1,0 +1,159 @@
+namespace private_test
+
+struct Site {
+    root: str
+    local: str = ""
+    public: str = ""
+    id: str = ""
+}
+
+struct Response { head: str, body: str }
+
+fn binary(key: str) -> str needs { std.sys.Env } {
+    let path = std.sys.Env.var(key) ?? ""
+    assert path.starts_with("/")
+    path
+}
+
+fn command(dir: str, args: [str]) -> std.sys.Command {
+    // A failed assertion aborts the test process before defers can run.
+    let c = std.sys.command(if std.os.target() is .Linux { "setpriv" } else { args[0].clone() })
+    if std.os.target() is .Linux {
+        std.sys.arg(mut c,"--pdeathsig")
+        std.sys.arg(mut c,"TERM")
+        std.sys.arg(mut c,args[0])
+    }
+    c.cwd = dir.clone()
+    c.env = .Some(["HOME=$dir","PATH=/usr/bin:/bin","TMPDIR=$dir"])
+    for i in 1..args.len() { std.sys.arg(mut c,args[i]) }
+    c
+}
+
+fn output(c: std.sys.Command) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let r = std.sys.run_bytes(c,8000000)?
+    if !(r.status is .Code { code: 0 }) { std.sys.Stdio.eprintln(r.stderr.to_str()?) }
+    assert r.status is .Code { code: 0 }
+    r.stdout.to_str()?
+}
+
+fn sql(root: str, suffix: str, query: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    output(command(root,["sqlite3","-batch","-bail","-cmd",".timeout 3000","host/tot-dev$suffix.sqlite",query.clone()]))?.trim().clone()
+}
+
+fn read_json(raw: str) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(raw)? }
+fn field(v: std.json.Value, key: str) -> str { (v.get(key) ?? .Null).as_str() ?? "" }
+
+fn init(dir: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode("$dir/host",448u32)?
+    std.sys.Fs.symlink(binary("TOT_TEST_NETWORK_PEER"),"$dir/tailscale")?
+    std.sys.write_text("$dir/status.json",r#"{"BackendState":"Running","Self":{"DNSName":"Desk.example.ts.net."}}"#)?
+    std.sys.write_text("$dir/serve.json","{}")?
+}
+
+fn host(dir: str, extra: [str]) -> std.sys.Command needs { std.sys.Env } {
+    let c = command("$dir/host",[binary("TOT_TEST_HOST")])
+    let env: Vec<str> = Vec.new()
+    for item in ["HOME=$dir","PATH=$dir:/usr/bin:/bin","TMPDIR=$dir","TS_AUTHKEY=never-forward",
+        "TOT_HOST_MAP=desk.example.ts.net=127.0.0.1,tot-a.fixture.ts.net=127.0.0.1,tot-b.fixture.ts.net=127.0.0.1,kept.invalid=127.0.0.1,drop.invalid=127.0.0.1","SSL_CERT_FILE=$dir/cert.pem","TOT_TAILNET_BINARY=$dir/helper"] { env.push(item.clone()) }
+    for item in extra { env.push(item.clone()) }
+    c.env = .Some(env)
+    c
+}
+
+fn announce(mut child: std.sys.IoChild) -> str fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut buf,15000000000)?!=0 {
+        if buf.to_str()?.contains("\n") { break }
+    }
+    let local = buf.to_str()?.trim().clone()
+    assert local.starts_with("http://127.0.0.1:")
+    local
+}
+
+fn port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.local_port(listener)?
+}
+
+fn proxy(dir: str, number: u16) -> std.sys.Command needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let _ = output(command(dir,["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+        "-subj","/CN=Offline Fixture CA","-addext","basicConstraints=critical,CA:TRUE,pathlen:0",
+        "-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout","ca.key","-out","cert.pem"]))?
+    let _ = output(command(dir,["openssl","req","-newkey","rsa:2048","-nodes","-subj","/CN=desk.example.ts.net",
+        "-keyout","key.pem","-out","server.csr"]))?
+    std.sys.write_text("$dir/san.cnf",r#"subjectAltName=DNS:desk.example.ts.net,DNS:tot-a.fixture.ts.net,DNS:tot-b.fixture.ts.net
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
+"#)?
+    let _ = output(command(dir,["openssl","x509","-req","-in","server.csr","-CA","cert.pem","-CAkey","ca.key",
+        "-CAcreateserial","-out","server.pem","-days","1","-extfile","san.cnf"]))?
+    relay_command(dir,number)?
+}
+
+fn relay_command(dir: str, number: u16) -> std.sys.Command needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.symlink(binary("TOT_TEST_NETWORK_PEER"),"$dir/relay")?
+    command(dir,[std.sys.Env.var("TOT_TEST_SOCAT") ?? "socat",
+        "OPENSSL-LISTEN:$number,bind=127.0.0.1,reuseaddr,fork,cert=server.pem,key=key.pem,verify=0","EXEC:./relay proxy"])
+}
+
+fn curl(site: Site, tls: bool, method: str, path: str, headers: str, body: str) -> std.sys.Command {
+    let base = if tls { site.public.clone() } else { site.local.clone() }
+    let c = command(site.root,["curl","-q","-sS","--noproxy","*","--http1.1","-H","Expect:","-i","-N","--max-time","15","-X",method.clone(),"$base$path"])
+    if tls {
+        std.sys.arg(mut c,"--cacert")
+        std.sys.arg(mut c,"cert.pem")
+        std.sys.arg(mut c,"--resolve")
+        std.sys.arg(mut c,"${base.split("//")[1]}:127.0.0.1")
+    }
+    for line in headers.lines() {
+        if line!="" { std.sys.arg(mut c,"-H"); std.sys.arg(mut c,line) }
+    }
+    if body!="" { std.sys.arg(mut c,"--json"); std.sys.arg(mut c,body) }
+    c
+}
+
+fn header(r: Response, name: str) -> str {
+    let found = ""
+    for line in r.head.lines() {
+        if line.starts_with("$name:") {
+            assert found==""
+            found = line[name.len()+1..line.len()].trim().clone()
+        }
+    }
+    found
+}
+
+fn request(site: Site, tls: bool, method: str, path: str, headers: str, body: str, status: u16) -> Response needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let reply = output(curl(site,tls,method,path,headers,body))?
+    let received = std.text.strip_prefix(reply,"HTTP/1.1 100 Continue\r\n\r\n") ?? reply
+    let raw = std.text.strip_prefix(received,"HTTP/1.1 103 Early Hints\r\n\r\n") ?? received
+    let end = raw.find("\r\n\r\n") ?? 0
+    assert end>0
+    let r = Response { head: raw[0..end].clone(), body: raw[end+4..raw.len()].clone() }
+    if r.head.split(" ")[1]!="$status" { std.sys.Stdio.eprintln("$method $path expected $status got $raw") }
+    assert r.head.split(" ")[1]=="$status"
+    if status>=400 { assert header(r,"X-Tot-Instance")=="" && header(r,"Set-Cookie")=="" }
+    r
+}
+
+fn local(site: Site, path: str, body: str, status: u16) -> Response needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    if body=="" { return request(site,false,"GET",path,"","",status)? }
+    request(site,false,"POST",path,"Origin: ${site.local}\nX-Tot-Request: 1",body,status)?
+}
+
+fn machine(site: Site) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    read_json(local(site,"/api/machines","",200)?.body)?.get("host")?
+}
+
+fn configure(site: Site, body: str, status: u16) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    field(read_json(local(site,"/api/machines/network",body,status)?.body)?,"error")
+}
+
+fn pause_until(deadline: u64) needs { std.sys.Clock } {
+    assert std.sys.Clock.now()<deadline
+    std.sys.Clock.sleep(std.time.millis(60))
+}

@@ -16,34 +16,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.3'
           cache-dependency-path: network/tailnet/go.sum
-      # Vite+ installs with the pinned package managers (Bun for Tot, pnpm for the backend).
-      # Keep setup-node's runtime: the host bundle ships that Node binary.
-      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
-        with:
-          node-manager: false
-          run-install: false
       - name: Install locked packaging dependencies without lifecycle scripts
-        run: vp install --frozen-lockfile --ignore-scripts
-      - name: Build the document viewers and pinned backend
-        run: |
-          vp run build
-          vp run chat:build
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Prepare the pinned Blood compiler and locked host packages
+        run: bash scripts/ci-blood.sh
+      - name: Build the document viewers
+        run: bun run build
       - name: Package development Mac arm64 client
         id: package
         env:
           TOT_BUILD_CHANNEL: development
         run: |
           test "$(uname -m)" = arm64
-          echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
-          node scripts/desktop-build.ts darwin-arm64
+          echo "version=$(bun -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+          bun scripts/desktop-build.ts darwin-arm64
           cp scripts/install.sh out/install/darwin-arm64/install.sh
       - name: Retain private development installer and Mac asset triplet
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

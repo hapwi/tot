@@ -789,6 +789,7 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
     let name = item.project_title.clone();
     let number = format!("#{}", pr.number);
     let key = item.key.clone();
+    let url = item.url.clone();
     let state = if verified_merge { "merged" } else { &item.state };
     let failed = item.checks_failing && matches!(state, "open" | "draft");
     let tone = if failed { c.error } else { crate::work_area_project::view::status_color(state, c) };
@@ -803,8 +804,11 @@ pub(super) fn chat_event(item: &PullEvent, verified_merge: bool, column: f32, em
     let prefix = if state == "draft" { format!("Draft {number}") } else { number };
     activity_row(format!("chat-review/{key}"), column, embedded, tone, icon, [label(&prefix, LABEL, c.text)], &item.title, false, c)
         .role("link").label(description.clone()).help(description)
-        .on_press(move |s: &mut State| {
-            if s.embedded {
+        .on_press_tx(move |s: &mut State, tx| {
+            if pr.host == "source.tanstack.com" {
+                if pull_request_links::source_link(&url, pr.number)
+                    && let crate::ChatLink::System(link) = s.route_chat_link(&url) { let _ = tx.open_url(&link); }
+            } else if s.embedded {
                 s.open_review();
                 s.review.deselect();
                 s.review.selected = Some(key.clone());

@@ -1,0 +1,95 @@
+namespace tot
+
+// A new checkout gets its own dependencies. Never symlink node_modules, copy
+// private settings from the primary tree or run an install hook as the host.
+priv fn tracked_setup_file(path: str, name: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.lstat("$path/$name") else { return false }
+    file.kind==.File && checkout_git(path,["ls-files","--error-unmatch","--",name.clone()])==.Some("$name\n")
+}
+
+priv fn seed_development_config(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    // Prefer an explicit development template. Only create an ignored file,
+    // once, with user-only permissions. A modified copy blocks later cleanup.
+    for name in [".env.local",".env"] {
+        if std.sys.Fs.exists("$path/$name") ?? true { return "" }
+    }
+    for (template,target) in [(".env.local.example",".env.local"),(".env.example",".env.local"),(".env.example",".env")] {
+        if !tracked_setup_file(path,template) ||
+           checkout_git(path,["check-ignore","--",target.clone()])!=.Some("$target\n") { continue }
+        let .Ok(file) = try std.sys.Fs.lstat("$path/$template") else { return "" }
+        if file.len>65536 { return "" }
+        let content = std.sys.Fs.read_text("$path/$template") ?? return ""
+        if content.contains("\0") { return "" }
+        let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path/$target"),.CreateNew,384u32) else { return "" }
+        let ok = (try std.sys.Fs.write_all(fd,std.bytes.of_str(content).view_of())).is_ok()
+        let _ = try std.sys.Fs.close(move fd)
+        if ok { return "$target:${digest(content)}" }
+        return ""
+    }
+    ""
+}
+
+priv fn install_dependencies(path: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !tracked_setup_file(path,"package.json") {
+        if tracked_setup_file(path,"package.blood") && tracked_setup_file(path,"package.lock") {
+            return frozen_install(path,"blood",["pkg","fetch","--frozen"])
+        }
+        return ""
+    }
+    if std.sys.Fs.exists("$path/node_modules") ?? true { return "Existing dependencies left in place. Check them before use." }
+    let manager = ""
+    for (name,tool) in [("bun.lock","bun"),("bun.lockb","bun"),("package-lock.json","npm"),("npm-shrinkwrap.json","npm"),
+                       ("pnpm-lock.yaml","pnpm"),("yarn.lock","yarn")] {
+        if !tracked_setup_file(path,name) { continue }
+        if manager!="" && manager!=tool { return "Multiple lockfiles. Follow the project's package manager instructions for setup." }
+        manager=tool.clone()
+    }
+    if manager=="" { return "No supported lockfile. Use the project's documented setup if needed." }
+    // Custom package-manager plugins and redirects can execute code even
+    // during a script-free install. Let the scoped thread inspect these first.
+    for name in [".pnpmfile.cjs",".pnpmfile.mjs",".yarnrc",".yarnrc.yml","bunfig.toml",".npmrc"] {
+        if std.sys.Fs.exists("$path/$name") ?? true { return "Custom $name configuration. Inspect it and run the project's setup in this checkout." }
+    }
+    if manager=="npm" { return frozen_install(path,"npm",["ci","--ignore-scripts","--no-audit","--no-fund","--silent"]) }
+    if manager=="pnpm" { return frozen_install(path,"pnpm",["install","--frozen-lockfile","--ignore-scripts","--ignore-pnpmfile","--reporter=silent"]) }
+    frozen_install(path,manager,["install","--frozen-lockfile","--ignore-scripts","--silent"])
+}
+
+priv fn frozen_install(path: str, tool: str, args: [str]) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let search = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let exe = resolve_codex_binary_with_path(tool,"",home,search)
+    if exe=="" { return "$tool was not on the host PATH. Locate the project's toolchain and finish setup here." }
+    let vars = std.sys.EnvMap.from([("HOME",home),("PATH",search),("CI","1"),("GIT_TERMINAL_PROMPT","0"),
+        ("COREPACK_ENABLE_DOWNLOAD_PROMPT","0"),("npm_config_ignore_scripts","true"),("YARN_ENABLE_SCRIPTS","false")]) ?? return "Check the local dependency setup."
+    provide { std.sys.Env.Fixed(vars) } {
+        let result = run_tool(exe,args,path,.None,[],45000000000,65536)
+        if result.code==0 { return "Installed the locked $tool dependencies without lifecycle scripts. Check any required native build steps." }
+        let reason = if result.timed_out { "timed out" } else { "did not finish successfully" }
+        "The $tool install $reason. Inspect the local setup and finish it here before verification."
+    }
+}
+
+// Preparation belongs to the first worker run, outside the lead's RPC and
+// both database transactions. A retry can inspect a partial install without
+// reinstalling over work or repeating a setup script.
+priv fn prepare_thread_start(tx: Tx, plan: CodexStart) -> bool
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if plan.mode!="full-access" || plan.thread.starts_with("tot-") { return false }
+    let head = first(tx,r#"SELECT b.commit_id FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
+        JOIN tot_delegations d USING(thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
+        WHERE b.thread_id=? AND d.run_id=? AND k.verified=1 AND b.setup IS NULL AND b.retired_at IS NULL
+          AND t.payload_json->>'worktreePath'=? AND d.binding->>'messageId'=? AND d.binding->>'route'='child'"#,
+        [plan.thread.clone(),plan.run.clone(),plan.cwd.clone(),plan.message.clone()],"")?
+    if head=="" || !verify_delegation(tx,plan)? || clean_head(plan.cwd)!=head { return false }
+    let claimed = scalar(tx,r#"UPDATE tot_worktree_bases SET setup='Check for interrupted workspace preparation before continuing.'
+        WHERE thread_id=? AND setup IS NULL AND retired_at IS NULL RETURNING 1"#,plan.thread,"")?
+    if claimed!="1" { return false }
+    let seed = seed_development_config(plan.cwd)
+    let note = if seed!="" { "Seeded ${seed.split(":")[0]} from a tracked example. Treat placeholders as unconfigured. " } else { "" }
+    note.push(install_dependencies(plan.cwd))
+    run_sql(tx,"UPDATE tot_worktree_bases SET setup=?,template_hash=nullif(?,'') WHERE thread_id=?",
+        [note,seed,plan.thread.clone()])?
+    true
+}

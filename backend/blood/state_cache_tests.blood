@@ -1,0 +1,41 @@
+namespace tot
+
+priv fn state_read(tx: Tx, query: str) -> str needs { SQLite } fails { DbError, std.json.Bad, http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("GET /api/state?$query HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+    let req = http.Request { head, route_id: 45u32, body_span: span, rx: move rx }
+    let .Text(body) = chat_page(tx,tx,req,"")?.body else { return "" }
+    body
+}
+
+test "state reuse respects message limits, cursor validation, rollback and both database writers" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-state", |dir: str| -> () {
+            let file = std.ffi.CStr.from_str("$dir/host")?
+            let db = SQLite.open(file)
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            let other = SQLite.open(file)
+            defer { let _ = SQLite.close(other) }
+            let host = Tx { db }
+            run_sql(host,"INSERT INTO messages VALUES('1','p','user','first-message',NULL,'1'),('2','p','assistant','second-message',NULL,'2')",[])?
+            let one = state_read(host,"messages=1")?
+            assert one.contains("second-message") && !one.contains("first-message")
+            let writes = first(host,"SELECT total_changes()",[],"")?
+            assert state_read(host,"messages=1")?==one
+            assert first(host,"SELECT total_changes()",[],"")?==writes
+            assert state_read(host,"messages=2")?.contains("first-message")
+            assert state_read(host,"messages=2&before=invalid")?.contains("Invalid history cursor")
+            run_sql(host,"SAVEPOINT edit",[])?
+            run_sql(host,"UPDATE messages SET text='local-edit'",[])?
+            assert state_read(host,"messages=2")?.contains("local-edit")
+            run_sql(host,"ROLLBACK TO edit",[])?
+            run_sql(host,"RELEASE edit",[])?
+            assert state_read(host,"messages=2")?.contains("first-message")
+            run_sql(Tx { db: other },"UPDATE messages SET text='other-edit'",[])?
+            assert state_read(host,"messages=2")?.contains("other-edit")
+        })?
+    }
+}

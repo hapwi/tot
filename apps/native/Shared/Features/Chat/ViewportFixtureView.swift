@@ -21,7 +21,6 @@ struct ViewportFixtureView: View {
     @State private var showProofBrowser = false
     @State private var showTeam = false
     @State private var showQuestionProject = false
-    @State private var fixtureVoice = LiveVoice()
     private let workerQuestionScenario = ProcessInfo.processInfo.environment["TOT_UI_TEAM_QUESTION_FIXTURE"] == "1"
     private let attachmentScenario = ProcessInfo.processInfo.environment["TOT_UI_ATTACHMENT_FIXTURE"] == "1"
 
@@ -116,8 +115,7 @@ struct ViewportFixtureView: View {
                 let bot = WorkerReference(threadId: attachmentScenario ? AttachmentFixtureHost.threadID : "fixture-bot",
                                           environmentId: "fixture", title: "Viewport project", status: "waiting")
                 let channel = TotStore.PhoneChannel(id: "fixture-bot", title: bot.title, projectId: "fixture", thread: bot)
-                PhoneChannelView(channel: channel, hostID: "fixture", openChannels: {}, openTeam: { _ in },
-                                 voice: fixtureVoice, openVoice: {}, callDock: AnyView(EmptyView()))
+                PhoneChannelView(channel: channel, hostID: "fixture", openChannels: {}, openTeam: { _ in })
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button(attachmentScenario ? "Close project files" : "Done") { showQuestionProject = false }
@@ -523,7 +521,6 @@ final class AppearanceFixtureHost: URLProtocol, @unchecked Sendable {
 struct SenderFixtureView: View {
     enum Surface: String, CaseIterable { case main = "Main", project = "Project", worker = "Worker" }
     @State private var surface: Surface = .main
-    @State private var voice = LiveVoice()
 
     private let projectChannel = TotStore.PhoneChannel(
         id: "project-bot-field",
@@ -549,8 +546,7 @@ struct SenderFixtureView: View {
                     ConversationView(openActivity: {})
                 case .project:
                     PhoneChannelView(channel: projectChannel, hostID: SenderFixtureHost.record.instanceId,
-                                     openChannels: {}, openTeam: { _ in },
-                                     voice: voice, openVoice: {}, callDock: AnyView(EmptyView()))
+                                     openChannels: {}, openTeam: { _ in })
                 case .worker:
                     WorkerThreadView(worker: workerReference)
                 }

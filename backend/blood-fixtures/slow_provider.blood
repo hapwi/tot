@@ -1,0 +1,30 @@
+namespace slow_provider
+
+priv fn serve() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    if std.os.args().contains("--version") {
+        std.sys.Stdio.write_out("codex-cli 0.114.0\n")?
+        return
+    }
+    let buf = std.bytes.Bytes.new()
+    let offset = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buf,mut offset)?
+        if line == "" { break }
+        let request = std.json.decode<std.json.Value>(line)?
+        let .Ok(id) = try request.get("id") else { continue }
+        let result = match request.get("method")?.as_str() ?? "" {
+            "initialize" => {
+                std.sys.Clock.sleep(std.time.millis(1500))
+                r#"{"userAgent":"codex-cli/0.114.0 (linux)"}"#
+            }
+            "account/read" => r#"{"account":{"type":"chatgpt","planType":"plus","email":"peer@example.invalid"},"requiresOpenaiAuth":true}"#,
+            "model/list" => r#"{"data":[],"nextCursor":null}"#,
+            _ => "{}",
+        }
+        std.sys.Stdio.write_out("{\"id\":$id,\"result\":$result}\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { serve()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("slow provider failed"); 1u8 } }
+}

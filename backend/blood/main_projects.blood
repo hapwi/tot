@@ -1,0 +1,153 @@
+namespace tot
+
+const PROJECTS_TOOL: str = r#"{
+    "name":"tot_projects",
+    "description":"List projects and current lead and thread activity with {}. Idle projects omit activity. Use the returned projectId with tot_project_handoff for repository questions and work. The lead already has its folder. When the user requests registration, use add for an existing absolute folder or create for a new project. Create without a path uses Tot's managed workspaces.",
+    "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+        "action":{"type":"string","enum":["list","add","create"]},
+        "workspaceRoot":{"type":"string","description":"Absolute folder on the execution host. Required for add. For create specify a new folder under an existing parent only if the user chose a location."},
+        "title":{"type":"string","maxLength":160,"description":"Project name. Required for create. Defaults to the folder name for add."}
+    }}
+}"#
+
+// Registration has the same full-control boundary as the desktop's Add action.
+// A background wake, a worker result or a chat-only device cannot acquire it.
+priv fn project_registration_allowed(host: Tx, tx: Tx, plan: CodexStart) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if main_tool_request(host,tx,plan)?=="" || !local_work_enabled(host)? { return false }
+    let rows = statement(tx,"SELECT DISTINCT device_id FROM tot_chat_inputs WHERE thread_id=? AND run_id=? AND device_id!=''",
+        [plan.thread.clone(),plan.run.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let id = column(rows,0)?
+        let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
+        let now = window_now(host)?
+        let allowed = false
+        for entry in devices(host)? {
+            let d = entry.device
+            if d.device_id!=id || !active_device(d,d.endpoint,instance,now) { continue }
+            for scope in scopes(true) { if !d.scopes.contains(scope) { return false } }
+            allowed = true
+        }
+        if !allowed { return false }
+    }
+    true
+}
+
+fn projects_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !args.is_object() { return "" }
+    let action = attr(args,"action")
+    if args.len()==0 || (args.len()==1 && action=="list") {
+        if main_tool_request(host,tx,plan)?=="" && ordered_tool_request(host,tx,plan)?=="" &&
+           routine_tool_request(host,tx,plan)?=="" && group_tool_request(host,tx,plan)?=="" { return report_projects(host,tx,plan)? }
+        if !local_work_enabled(host)? { return r#"{"projects":[]}"# }
+        return scalar(tx,"SELECT json_object('projects',json(?),'handoff','Use tot_project_handoff with the projectId. The lead already has the checkout.')",project_overview(host,tx)?,"")?
+    }
+    if (action!="add" && action!="create") || scalar(tx,r#"SELECT 1 FROM json_each(?)
+        WHERE key NOT IN ('action','title','workspaceRoot') OR type!='text' LIMIT 1"#,std.json.encode(args),"")? != "" { return "" }
+    if !project_registration_allowed(host,tx,plan)? { return "Adding a project requires a live user request with full control on this host." }
+    let title = attr(args,"title").trim()
+    let root = attr(args,"workspaceRoot")
+    if (title=="" && action=="create") || title.contains("\0") || units(title)>160 { return "Choose a project title of up to 160 characters." }
+    if args.get_view("workspaceRoot").is_some() && (!root.starts_with("/") || root=="/" || root.contains("\0")) {
+        return "Use the absolute path of a project folder on the host."
+    }
+    if action=="create" {
+        if root=="" {
+            // The same human request may be replayed after the provider loses a receipt.
+            let key: Vec<str> = [plan.thread.clone(),latest_instruction(tx,plan)?,title.clone()]
+            let runtime = stored_json(host,"chat-t3-runtime")?
+            root = managed_project_folder(runtime,digest(std.json.encode(key))) ?? ""
+            if root=="" { return "Could not create a managed project folder on this host." }
+        } else {
+            if std.path.normalize(root)!=root { return "Choose a normalized absolute folder path." }
+            if is_folder(root) {
+                let resolved = std.sys.Fs.resolve(root) ?? ""
+                if resolved=="" || scalar(tx,"$PROJECT_VIEW AND workspace_root=?",resolved,"")?=="" {
+                    return "This folder already exists. Use add to register the existing folder without changing it."
+                }
+            } else if (try std.sys.Fs.create_dir_mode(root,448u32)).is_err() {
+                return "Could not create the folder. Choose a new directory under an existing writable parent."
+            }
+        }
+    }
+    match register_project_folder_tx(host,tx,root,title,"")? {
+        .Err(reason) => reason,
+        .Ok(raw) => {
+            let project = std.json.decode<std.json.Value>(raw)?
+            let id = attr(project,"id")
+            refresh_projects(host,tx,connected_environment(host)?)?
+            if main_project_root(host,tx,id)?=="" { fail DbError { code: 19 } }
+            first(tx,r#"SELECT json_object('status','registered','projectId',?,'title',?,'workspaceRoot',?)"#,
+                [id,attr(project,"title"),attr(project,"workspaceRoot")],"")?
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct MainProject {
+    @std.Json(rename: "projectId") id: str,
+    title: str
+}
+
+priv struct LocalProject { entry: MainProject, root: str }
+
+// Discovery limits the inventory visible to chat. The local execution store
+// must independently confirm each ID and root, and supplies the current title.
+priv fn local_projects(host: Tx, tx: Tx, wanted: str) -> Vec<LocalProject>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let result: Vec<LocalProject> = Vec.new()
+    let env = connected_environment(host)?
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if env == "" || attr(runtime,"environmentId") != env || first(tx,"SELECT id FROM tot_environment",[],"")? != env {
+        return result
+    }
+    let workspace = std.path.normalize(attr(runtime,"workspace"))
+    let base = attr(runtime,"baseDir")
+    let scratch = std.path.normalize("$base/scratch")
+    let inventory = scalar(host,r#"SELECT value->'projects' FROM settings WHERE key='discovery'
+        AND value->>'environmentId'=? AND json_type(value,'$.projects')='array'"#,env,"[]")?
+    let rows = statement(tx,r#"WITH discovered AS (
+            SELECT value->>'id' id,value FROM json_each(?1)
+            WHERE type='object' AND (?2='' OR value->>'id'=?2)
+            GROUP BY value->>'id' HAVING count(*)=1)
+        SELECT p.project_id,p.title,p.workspace_root
+        FROM discovered d JOIN projection_projects p ON p.project_id=d.id
+        WHERE p.deleted_at IS NULL
+          AND p.project_id!=?3 AND p.project_id NOT GLOB 'tot-chat-project:*'
+          AND p.workspace_root=d.value->>'workspaceRoot' AND d.value->>'deletedAt' IS NULL
+          AND coalesce(d.value->>'environmentId',?4)=?4
+          AND p.project_id NOT IN (SELECT value FROM json_each(?5))
+        ORDER BY p.title COLLATE NOCASE,p.project_id"#,
+        [inventory,wanted.clone(),WORKSPACE,env,setting(host,"tot-project-tombstones","[]")?])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let id = column(rows,0)?
+        let root = column(rows,2)?
+        if !valid_id(id) || !root.starts_with("/") || root.contains("\0") || root != std.path.normalize(root) ||
+           root == workspace || (base != "" && root == scratch) { continue }
+        result.push(LocalProject { entry: MainProject { id, title: column(rows,1)? }, root })
+    }
+    result
+}
+
+fn main_projects(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let entries: Vec<MainProject> = Vec.new()
+    for item in local_projects(host,tx,"")? { entries.push(item.entry.clone()) }
+    std.json.encode(entries)
+}
+
+fn main_project_root(host: Tx, tx: Tx, project: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if !valid_id(project) { return "" }
+    let projects = local_projects(host,tx,project)?
+    if projects.len() == 1 { projects[0].root.clone() } else { "" }
+}
+
+fn bench_project_ids(host: Tx, tx: Tx) -> Vec<str> needs { SQLite } fails { DbError, std.json.Bad } {
+    let ids: Vec<str> = Vec.new()
+    for item in local_projects(host,tx,"")? {
+        if bench_unique(host,item.entry.id,item.root)? { ids.push(item.entry.id.clone()) }
+    }
+    ids
+}

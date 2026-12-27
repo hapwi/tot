@@ -1,0 +1,67 @@
+namespace network_peer
+
+pub fn param(query: str, key: str) -> str fails { std.Malformed, NotFound } {
+    for pair in query.split("&") {
+        if pair.starts_with("$key=") {
+            let decoded = ""
+            std.url.decode_component(pair[key.len()+1..pair.len()],mut decoded)?
+            return decoded
+        }
+    }
+    fail NotFound {}
+}
+
+priv fn reply(status: str, body: str, headers: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n$headers\r\n$body")?
+}
+
+priv fn mcp(headers: str, body: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    if !std.text.lower(headers).contains("\nauthorization: bearer fixture-token\r\n") || !std.sys.Fs.exists("issued")? {
+        reply("401 Unauthorized","{}","")?
+        return
+    }
+    let msg = std.json.decode<std.json.Value>(body)?
+    let method = msg.get("method")?.as_str() ?? ""
+    if method=="notifications/initialized" { reply("204 No Content","","")?; return }
+    let id = std.json.encode(msg.get("id")?)
+    let result = r#"{"protocolVersion":"2025-06-18"}"#
+    if method=="tools/call" {
+        assert std.text.lower(headers).contains("\nmcp-session-id: session-1\r\n")
+        let params = msg.get("params")?
+        assert params.get("name")?.as_str()==.Some("t3_project_list")
+        let cursor = params.get("arguments")?.get("cursor")?.as_i64() ?? -1
+        assert cursor>=0 && cursor<3
+        let title = if cursor==0 { "Imported One" } else if cursor==1 { "Imported Two" } else { "Gone Folder" }
+        let next = if cursor<2 { "${cursor+1}" } else { "null" }
+        let path = "${std.sys.Fs.resolve(".")?}/repo-$cursor"
+        let item = "{\"id\":\"ext-proj-$cursor\",\"title\":\"$title\",\"workspaceRoot\":${std.json.encode(path)}}"
+        result = "{\"structuredContent\":{\"projects\":[$item],\"nextCursor\":$next}}"
+        fixture_io.append("pages","$cursor")?
+    } else { assert method=="initialize" }
+    reply("200 OK","{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}","MCP-Session-Id: session-1\r\n")?
+}
+
+fn import_request(headers: str, body: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let origin = std.sys.Fs.read_text("origin")?
+    let path = headers.split(" ")[1]
+    if path=="/.well-known/t3/environment" {
+        reply("200 OK",r#"{"environmentId":"t3-external-env-99","orchestrationProtocolVersion":2,"serverVersion":"0.18.0-fixture","label":"Fixture T3 Code"}"#,"")?
+    } else if path=="/.well-known/oauth-authorization-server" {
+        reply("200 OK","{\"issuer\":\"$origin\",\"registration_endpoint\":\"$origin/oauth/register\",\"authorization_endpoint\":\"$origin/oauth/authorize\",\"token_endpoint\":\"$origin/oauth/token\"}","")?
+    } else if path=="/oauth/register" {
+        let client = std.json.decode<std.json.Value>(body)?
+        assert client.get("redirect_uris")?.len()==1
+        reply("201 Created","{\"client_id\":\"client-1\"}","")?
+    } else if path=="/oauth/token" {
+        let verifier = param(body,"code_verifier")?
+        let challenge = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)),.UrlNoPad)
+        if param(body,"code")?!="auth-code-1" || param(body,"client_id")?!="client-1" ||
+            std.sys.Fs.exists("issued")? || challenge!=std.sys.Fs.read_text("challenge")? {
+            reply("400 Bad Request","{\"error\":\"invalid_grant\"}","")?
+            return
+        }
+        std.sys.write_text("issued","1")?
+        reply("200 OK",r#"{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600,"scope":"orchestration:read"}"#,"")?
+    } else if path=="/mcp" { mcp(headers,body)? }
+    else { reply("404 Not Found","{}","")? }
+}

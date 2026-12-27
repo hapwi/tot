@@ -1,0 +1,163 @@
+namespace tot
+
+priv fn card_list(move values: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.List { items: values.items }
+}
+
+priv fn card_fields(mut out: std.json.ObjectBuilder, v: std.json.Value, keys: [str]) {
+    for key in keys {
+        let value = member(v,key)
+        if value.is_str() { out.push(key,json_text(clip(attr(v,key),256))) }
+        else if value.is_bool() || value.is_number() { out.push(key,value) }
+    }
+}
+
+priv fn native_routine_card(v: std.json.Value) -> Option<std.json.Value> {
+    let routines = member(v,"routines")
+    if attr(v,"owner")!="tot" || !routines.is_array() || parse_iso_ms(attr(v,"checkedAt")) is .None { return .None }
+    let entries: Vec<std.json.Value> = []
+    for i in 0u64..std.num.min(routines.len(),20u64) {
+        let r = routines.at(i) ?? std.json.Value.Null
+        let s = member(r,"schedule")
+        if !member(r,"id").is_str() || !member(r,"title").is_str() || !member(r,"enabled").is_bool() ||
+            !member(r,"timeZone").is_str() || !member(s,"type").is_str() { continue }
+        let row = std.json.object()
+        card_fields(mut row,r,["id","title","enabled","timeZone","nextRunAt"])
+        let schedule = std.json.object()
+        card_fields(mut schedule,s,["type","runAt","timeOfDay","everyMs","delayMinutes","windowId","instanceId","event","maxRunsPerDay"])
+        let days = member(s,"weekdays")
+        if days.is_array() && days.len()<=7 {
+            let valid = true
+            for j in 0u64..days.len() {
+                let day = (days.at(j) ?? std.json.Value.Null).as_i64() ?? -1i64
+                if day<0 || day>7 { valid=false }
+            }
+            if valid { schedule.push("weekdays",days) }
+        }
+        if attr(s,"type")=="file_watch" && member(s,"paths").is_array() && member(s,"everyMs").is_number() && member(s,"maxRunsPerDay").is_number() {
+            // scheduledTiming only needs the count.
+            let paths = Vec.filled<std.json.Value>(std.num.min(member(s,"paths").len(),8u64),std.json.Value.Null)
+            schedule.push("paths",card_list(move paths))
+        }
+        row.push("schedule",std.json.ObjectBuilder.finish(move schedule))
+        entries.push(std.json.ObjectBuilder.finish(move row))
+    }
+    let out = std.json.object()
+    card_fields(mut out,v,["owner","checkedAt"])
+    if member(v,"total").as_i64() is .Some(total) && total>=0 { out.push("total",std.json.Value.from_i64(total)) }
+    out.push("routines",card_list(move entries))
+    .Some(std.json.ObjectBuilder.finish(move out))
+}
+
+// Preserve equality for cross-source pooling without returning account identities.
+priv fn card_alias(mut ids: Map<str,str>, value: str) -> str {
+    if ids.lookup(value) is .Some(alias) { return alias.clone() }
+    let n = ids.len()
+    let alias = "account-$n"
+    ids.insert(value.clone(),alias.clone())
+    alias
+}
+
+priv fn card_identity(mut out: std.json.ObjectBuilder, auth: std.json.Value, mut ids: Map<str,str>) {
+    let email = std.text.lower(attr(auth,"email").trim())
+    let workspace = attr(auth,"workspaceId")
+    if email!="" { out.push("email",json_text(card_alias(mut ids,email))) }
+    if workspace!="" { out.push("workspaceId",json_text(card_alias(mut ids,workspace))) }
+}
+
+priv fn card_limits(limits: std.json.Value, mut ids: Map<str,str>) -> std.json.Value {
+    let safe = std.json.object()
+    card_fields(mut safe,limits,["checkedAt"])
+    let fingerprint = attr(limits,"credentialFingerprint")
+    if fingerprint!="" { safe.push("credentialFingerprint",json_text(card_alias(mut ids,fingerprint))) }
+    let reason = attr(member(limits,"unavailable"),"reason")
+    if reason=="unsupported" || reason=="probeFailed" {
+        let unavailable = std.json.object()
+        unavailable.push("reason",json_text(reason))
+        safe.push("unavailable",std.json.ObjectBuilder.finish(move unavailable))
+    }
+    let windows = member(limits,"windows")
+    let bars: Vec<std.json.Value> = []
+    if windows.is_array() {
+        for j in 0u64..windows.len() {
+            let w = windows.at(j) ?? std.json.Value.Null
+            if !member(w,"usedPercent").is_number() || !member(w,"label").is_str() ||
+                !member(w,"kind").is_str() || !member(w,"id").is_str() { continue }
+            let bar = std.json.object()
+            card_fields(mut bar,w,["id","kind","label","usedPercent","resetsAt","windowDurationMins"])
+            bars.push(std.json.ObjectBuilder.finish(move bar))
+        }
+    }
+    safe.push("windows",card_list(move bars))
+    std.json.ObjectBuilder.finish(move safe)
+}
+
+// The phone only uses these plan labels for weighting pooled windows.
+priv fn card_plan(mut out: std.json.ObjectBuilder, key: str, v: std.json.Value, driver: str) {
+    let plan = attr(v,key)
+    if driver=="codex" {
+        let plans: Vec<str> = ["ChatGPT Plus Subscription","ChatGPT Pro 100 Subscription","ChatGPT Pro 200 Subscription"]
+        if plans.contains(plan) { out.push(key,json_text(plan)) }
+    } else if driver=="claudeAgent" {
+        let normalized = std.text.lower(plan.trim()).replace("claude ","").replace(" subscription","")
+        let plans: Vec<str> = ["pro","max 5x","max 20x","ultra"]
+        if plans.contains(normalized) { out.push(key,json_text(normalized)) }
+    }
+}
+
+priv fn card_accounts(values: std.json.Value, provider: bool, mut ids: Map<str,str>) -> std.json.Value {
+    let rows: Vec<std.json.Value> = []
+    for i in 0u64..values.len() {
+        let v = values.at(i) ?? std.json.Value.Null
+        let key = if provider { "instanceId" } else { "id" }
+        if !member(v,key).is_str() || !member(v,"driver").is_str() { continue }
+        let limits = member(v,"usageLimits")
+        let row = std.json.object()
+        row.push(key,json_text(card_alias(mut ids,attr(v,key))))
+        card_fields(mut row,v,["driver"])
+        if provider {
+            let auth = member(v,"auth")
+            if !auth.is_object() { continue }
+            let identity = std.json.object()
+            card_identity(mut identity,auth,mut ids)
+            if attr(auth,"status")=="authenticated" { identity.push("status",json_text("authenticated")) }
+            card_plan(mut identity,"label",auth,attr(v,"driver"))
+            card_fields(mut row,v,["enabled","installed","availability"])
+            row.push("auth",std.json.ObjectBuilder.finish(move identity))
+        } else {
+            if !member(limits,"checkedAt").is_str() { continue }
+            card_identity(mut row,v,mut ids)
+            card_plan(mut row,"plan",v,attr(v,"driver"))
+        }
+        if member(limits,"checkedAt").is_str() { row.push("usageLimits",card_limits(limits,mut ids)) }
+        rows.push(std.json.ObjectBuilder.finish(move row))
+    }
+    card_list(move rows)
+}
+
+priv fn native_usage_card(v: std.json.Value) -> Option<std.json.Value> {
+    let providers = member(v,"providers")
+    let sources = member(v,"sources")
+    if attr(v,"kind")!="usage-limits" || parse_iso_ms(attr(v,"readAt")) is .None ||
+        !providers.is_array() || !sources.is_array() { return .None }
+    let ids = Map.new<str,str>()
+    let visual = std.json.object()
+    card_fields(mut visual,v,["kind","readAt"])
+    visual.push("providers",card_accounts(providers,true,mut ids))
+    let groups: Vec<std.json.Value> = []
+    for i in 0u64..sources.len() {
+        let source = sources.at(i) ?? std.json.Value.Null
+        let accounts = member(source,"accounts")
+        if !member(source,"id").is_str() || !member(source,"label").is_str() || !accounts.is_array() { continue }
+        let group = std.json.object()
+        group.push("id",json_text("source-$i"))
+        group.push("label",json_text("Usage source"))
+        if attr(source,"error")!="" { group.push("error",json_text("Could not read limits.")) }
+        group.push("accounts",card_accounts(accounts,false,mut ids))
+        groups.push(std.json.ObjectBuilder.finish(move group))
+    }
+    visual.push("sources",card_list(move groups))
+    let out = std.json.object()
+    out.push("visual",std.json.ObjectBuilder.finish(move visual))
+    .Some(std.json.ObjectBuilder.finish(move out))
+}

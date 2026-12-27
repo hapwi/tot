@@ -6,7 +6,7 @@ permissions:
 jobs:
   transport:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -15,17 +15,16 @@ jobs:
         with:
           go-version: '1.27.3'
           cache-dependency-path: network/tailnet/go.sum
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
       - name: Private transport regression checks
         run: go test -mod=readonly -timeout 30s ./...
         working-directory: network/tailnet
       - name: Helper lifecycle and remote authorization
-        run: node --test test/builtin-tailnet.test.ts test/paired-desktop.test.ts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld socat sqlite3
+          bash scripts/ci-blood.sh scripts/tot suite transport
       - name: Build packaged helper and notices
-        run: node scripts/tailnet-build.ts
+        run: scripts/tot tailnet "$PWD/out/tot-tailnet"
       - name: Compile the supported Mac transport
         run: go build -mod=readonly -trimpath -o /tmp/tot-tailnet-mac .
         working-directory: network/tailnet

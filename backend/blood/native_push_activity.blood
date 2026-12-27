@@ -1,0 +1,67 @@
+namespace tot
+
+// A missing environment is an unknown reading. Only two available readings
+// spanning ten seconds may end a phone's existing activity.
+fn activity_content(host: Tx, inventory: str, id: str, now: i64) -> str needs { SQLite } fails { DbError } {
+    let raw = first(host,r#"WITH row AS (SELECT * FROM native_live_activities WHERE activity_id=?1 AND ended_at=0),
+        agents AS (SELECT value a FROM json_each(?2,'$.agents') UNION ALL SELECT value FROM json_each(?2,'$.paused')),
+        matching AS (SELECT a,CASE a->>'attention' WHEN 'approval' THEN 0 WHEN 'question' THEN 1
+            ELSE CASE WHEN a->>'status' IN ('pending','queued','preparing','starting','running','waiting') THEN 2 ELSE 3 END END rank
+            FROM agents,row WHERE a->>'ownedByTot'=1 AND (a->>'runId' IS NOT NULL OR a->>'status' IN ('starting','preparing'))
+            AND (a->>'status' IN ('pending','queued','preparing','starting','running','waiting') OR
+              (a->>'resumable'=1 AND a->>'stopMode' IS NOT 'stop'))
+            AND project_key=CASE WHEN length(a->>'projectId')>0 THEN 'project:'||(a->>'environmentId')||':'||(a->>'projectId')
+                ELSE 'thread:'||(a->>'environmentId')||char(0)||(a->>'threadId') END),
+        lead AS (SELECT * FROM matching ORDER BY rank,a->>'startedAt',a->>'threadId' LIMIT 1)
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(?2,'$.errors')) OR EXISTS(SELECT 1 FROM json_each(?2,'$.unverified'))
+          OR NOT EXISTS(SELECT 1 FROM json_each(?2,'$.environments') e WHERE
+            instr(project_key,'project:'||(e.value->>'environmentId')||':')=1 OR
+            instr(project_key,'thread:'||(e.value->>'environmentId')||char(0))=1) THEN ''
+          WHEN a IS NOT NULL THEN json_object('title',substr(coalesce(a->>'title',''),1,120),
+            'count',(SELECT count(*) FROM matching),'status',CASE rank WHEN 0 THEN 'approval' WHEN 1 THEN 'question' WHEN 2 THEN 'working' ELSE 'paused' END,
+            'startedAt',coalesce(unixepoch(a->>'startedAt','subsec'),content->>'startedAt',created_at/1000.0))
+          WHEN absent_count>0 AND ?3-absent_since>=10000 THEN json_object('title',coalesce(content->>'title',''),
+            'count',0,'status','finished','startedAt',coalesce(content->>'startedAt',created_at/1000.0))
+          ELSE 'absent' END FROM row LEFT JOIN lead ON true"#,[id.clone(),inventory.clone(),"$now"],"")?
+    if raw=="absent" {
+        run_sql(host,"UPDATE native_live_activities SET absent_count=absent_count+1,absent_since=CASE WHEN absent_count=0 THEN ? ELSE absent_since END WHERE activity_id=?",["$now",id.clone()])?
+        return ""
+    }
+    if raw=="" || scalar(host,"SELECT ?->>'status'",raw,"")?!="finished" {
+        run_sql(host,"UPDATE native_live_activities SET absent_count=0,absent_since=0 WHERE activity_id=? AND absent_count>0",[id.clone()])?
+    }
+    raw
+}
+
+fn push_activities(host: Tx, tx: Tx, push: ApplePush, now: i64)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let ids = first(host,r#"SELECT json_group_array(activity_id) FROM native_live_activities
+        WHERE ended_at=0 AND (attempts=0 OR ?1-attempted_at>=min(300000,10000<<min(5,attempts-1)))"#,["$now"],"[]")?
+    if ids=="[]" { return }
+    let inventory = agent_snapshot(host,tx,now)?
+    for id in std.json.decode<Vec<str>>(ids)? {
+        if std.tasks.scope_cancelled() { return }
+        let content = activity_content(host,inventory,id,now)?
+        if content=="" { continue }
+        let info = first(host,r#"SELECT json_object('token',token,'previous',content->>'status') FROM native_live_activities a
+            JOIN settings s ON s.key='pairing:devices' JOIN json_each(s.value) d ON d.value->>'deviceId'=a.device_id
+            WHERE activity_id=?1 AND ended_at=0 AND (content IS NOT ?2 OR ?3-sent_at>=600000)
+            AND d.value->>'revokedAt' IS NULL AND coalesce(d.value->>'expiresAt',9223372036854775807)>CAST(?3 AS INTEGER)"#,
+            [id.clone(),content.clone(),"$now"],"")?
+        if info=="" { continue }
+        let row = std.json.decode<std.json.Value>(info)?
+        let token = attr(row,"token")
+        let state = scalar(host,"SELECT ?->>'status'",content,"")?
+        let end = state=="finished"
+        let priority = end || (if attr(row,"previous")=="" { state!="working" } else { state!=attr(row,"previous") })
+        let payload = first(host,r#"SELECT json_object('aps',json_patch(json_object('timestamp',?1/1000,'content-state',json(?2)),
+            CASE WHEN ?2->>'status'='finished' THEN json_object('event','end','dismissal-date',?1/1000+600)
+            ELSE json_object('event','update','stale-date',?1/1000+900,'relevance-score',
+              CASE WHEN ?2->>'status' IN ('question','approval') THEN 1 ELSE 0.5 END) END))"#,["$now",content.clone()],"")?
+        let code = send_apple(push,token,payload,true,priority,now)
+        run_sql(host,r#"UPDATE native_live_activities SET content=CASE WHEN ?1='200' THEN ?2 ELSE content END,
+            attempts=CASE WHEN ?1='200' THEN 0 ELSE attempts+1 END,attempted_at=?3,sent_at=CASE WHEN ?1='200' THEN ?3 ELSE sent_at END,
+            ended_at=CASE WHEN ?1='410' OR (?1='200' AND ?2->>'status'='finished') THEN ?3 ELSE 0 END
+            WHERE activity_id=?4 AND token=?5 AND ended_at=0"#,["$code",content,"$now",id.clone(),token])?
+    }
+}

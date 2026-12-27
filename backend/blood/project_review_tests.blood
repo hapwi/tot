@@ -1,0 +1,148 @@
+namespace tot
+
+const REVIEW_RECEIPTS: str = "SELECT value FROM settings WHERE key GLOB 'outcome-review:*'"
+
+fn review_case(temp: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    // The offline peer only permits Git operations beneath this disposable prefix.
+    let root = "$temp/tot-project-review-host"
+    let repo = "$root/project"
+    std.sys.Fs.make_dir_all(repo)?
+    let _ = fixture_git(repo,["init","-qb","main"])?
+    std.sys.write_text("$repo/.gitignore","deliveries\nevidence.txt\nearly-rejected\nallow-inspect\nreview-accepted\n")?
+    std.sys.write_text("$repo/marker","baseline")?
+    let delayed = name.starts_with("delayed") || name == "stopped"
+    let revoke = name.ends_with("revoke")
+    let corrections = revoke || name == "manual" || name.ends_with("editable")
+    let full = name == "apply" || name == "delayed-full"
+    let editable = full || name.contains("editable")
+    let mode = if full { "full-access" } else if editable { "auto-accept-edits" } else { "approval-required" }
+    for (file,enabled) in [("project-chat",true),("delegate",true),("quick-worker",name == "quick"),
+        ("block-review",name == "blocked"),("manual-settle",name == "manual"),("pin-worker",name == "pin"),
+        ("async-review",delayed),("resume-worker",corrections),("revision-barrier",corrections && !delayed),
+        ("revoke-revision",revoke),("editable-review",editable),("apply-worker",name == "apply")] {
+        if enabled { std.sys.write_text("$repo/$file","")? }
+    }
+    if name == "apply" { std.sys.write_text("$repo/.git/info/exclude","/isolated-active\n")? }
+    std.sys.write_text("$repo/expected-review-mode",mode)?
+    let _ = fixture_git(repo,["add","."])?
+    let _ = fixture_git(repo,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","base"])?
+    let base = fixture_git(repo,["rev-parse","HEAD"])?
+    std.sys.write_text("$repo/evidence.txt","primary-only-marker")?
+    let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
+    cmd.cwd = root.clone()
+    let peer = std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_WORKER") ?? "./worker_fixture")?
+    cmd.env = .Some(["HOME=$root","PATH=/usr/bin:/bin","TOT_BLOOD_CODEX=$peer","TOT_BLOOD_PORT=0"])
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let origin = read_origin(mut child)?
+    assert origin.starts_with("http://127.0.0.1:")
+    let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+    defer { let _ = SQLite.close(db) }
+    let settings = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+    defer { let _ = SQLite.close(settings) }
+    assert db != 0 && settings != 0
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    let h = HandoffHost { root: root.clone(), repo: repo.clone(), origin, host: Tx { db: settings }, tx: Tx { db } }
+    let _ = wh_call(h,"projects/add","{\"title\":\"Review project\",\"workspaceRoot\":\"$repo\"}",200)?
+    let bots = wh_call(h,"act-as","",200)?.get("projectBots")?
+    assert bots.len() == 1
+    h.bot = attr(bots.at(0)?,"id")
+    let _ = wh_call(h,"chat/selection","{\"providerId\":\"codex\",\"modelId\":\"offline\",\"runtimeMode\":\"$mode\"}",200)?
+    let workspace = "$root/tot-dev.execution/workspace"
+    std.sys.write_text("$workspace/expect-review-report",mode)?
+    if name == "blocked" { std.sys.write_text("$workspace/expect-blocked","")? }
+    if name == "stopped" { std.sys.write_text("$workspace/expect-unverified","")? }
+    std.sys.write_text("$workspace/release-worker-report","")?
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"${h.bot}\",\"messageId\":\"request-00000001\",\"text\":\"review-project\"}",200)?
+    let deadline = std.sys.Clock.now() + (if corrections { 40000000000 } else { 18000000000 })
+    let original = review_lead(h,name,deadline)?
+    if name != "apply" {
+        assert fixture_git(repo,["rev-parse","HEAD"])? == base && std.sys.Fs.read_text("$repo/marker")? == "baseline"
+    }
+    let reviewer = if delayed { review_delayed(h,original,name,deadline)? } else { original.clone() }
+    if name == "stopped" || revoke { return }
+    let decision = wh_json(std.sys.Fs.read_text("$repo/review-accepted")?)?
+    if name == "quick" || name == "blocked" { review_short(h,name,decision,deadline)?; return }
+    let worker = review_accept(h,decision,original,reviewer,name)?
+    review_history(h,decision,worker,name,deadline)?
+    review_check_files(h,decision,worker,base,name)?
+}
+
+test "project review accept" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"accept")? })?
+    }
+}
+
+test "project review pin" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"pin")? })?
+    }
+}
+
+test "project review quick" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"quick")? })?
+    }
+}
+
+test "project review blocked" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"blocked")? })?
+    }
+}
+
+test "project review manual" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"manual")? })?
+    }
+}
+
+test "project review revoke" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"revoke")? })?
+    }
+}
+
+test "project review editable" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"editable")? })?
+    }
+}
+
+test "project review editable-revoke" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"editable-revoke")? })?
+    }
+}
+
+test "project review delayed" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"delayed")? })?
+    }
+}
+
+test "project review stopped" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"stopped")? })?
+    }
+}
+
+test "project review delayed-editable" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"delayed-editable")? })?
+    }
+}
+
+test "project review delayed-full" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"delayed-full")? })?
+    }
+}
+
+test "project review apply" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-review", |dir: str| -> () { review_case(dir,"apply")? })?
+    }
+}

@@ -164,7 +164,7 @@ function companionAssets(): Plugin {
       if (!building || !buildSource) return;
       cpSync(`${root}LICENSE`, `${output}/LICENSE`);
       files.add("LICENSE");
-      cpSync(`${root}native-viewers/src/lib/chat/LICENSE.t3`, `${output}/LICENSE.t3`);
+      cpSync(`${root}native-viewers/LICENSE.t3`, `${output}/LICENSE.t3`);
       files.add("LICENSE.t3");
       const source = `${root}public/assets`;
       if (existsSync(source))

@@ -1,0 +1,98 @@
+namespace tot
+
+fn review_expected(name: str) -> Vec<str> {
+    if name == "manual" || name.ends_with("editable") { return ["review-worker","review-revision-one","review-revision-two"] }
+    ["review-worker"]
+}
+
+fn review_history(h: HandoffHost, decision: std.json.Value, worker: str, name: str, deadline: u64) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let expected = review_expected(name)
+    let ids = decision.get("runs")?
+    let task = attr(decision,"taskId")
+    let log = wh_json(scalar(h.tx,r#"SELECT json_group_array(json_array(l.environment_id,l.source_run_id,l.run_id,l.command_id,v.revision,v.prompt)
+        ORDER BY v.revision) FROM tot_review_revisions v JOIN tot_codex_resumes l USING(run_id) WHERE v.task_id=?"#,task,"")?)?
+    assert ids.len() == expected.len() && log.len()+1 == expected.len()
+    for i in 0u64..log.len() {
+        let n = i+1
+        let row = log.at(i)?
+        assert row.at(4)? == wh_json("$n")? && row.at(1)? == ids.at(i)? && row.at(2)? == ids.at(n)?
+        let tuple: Vec<str> = ["outcome",row.at(0)?.as_str() ?? "",task.clone(),row.at(1)?.as_str() ?? ""]
+        let key = std.json.encode(tuple)
+        let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(key)))
+        assert row.at(3)? == json_text(digest[0..40].clone())
+        let prompt = row.at(5)?.as_str() ?? ""
+        let parts = prompt.split("\n\n")
+        assert parts.len() == 2 && parts[1] == expected[n]
+        let header = std.text.strip_prefix(parts[0],"Outcome to review (lead criteria) ") ?? ""
+        assert wh_json(header)?.get("revision")? == wh_json("$n")?
+    }
+    let runs = wh_json(scalar(h.tx,r#"SELECT json_group_array(json_array(run_id,status,provider_instance_id,provider_thread_id) ORDER BY ordinal)
+        FROM orchestration_v2_projection_runs WHERE thread_id=?"#,worker,"")?)?
+    assert runs.len() == expected.len()
+    let provider = runs.at(0)?.at(3)?.as_str() ?? ""
+    assert provider != ""
+    for i in 0u64..runs.len() {
+        let row = runs.at(i)?
+        assert row.at(0)? == ids.at(i)? && row.at(1)? == json_text("completed") && row.at(2)? == json_text("codex") && row.at(3)? == json_text(provider)
+    }
+    let results = wh_json(first(h.tx,"SELECT json_group_array(worker_run) FROM tot_worker_results",[],"")?)?
+    assert results.len() == 1 && results.at(0)? == ids.at(0)?
+    loop {
+        let reports = first(h.tx,r#"SELECT json_group_array(r.status) FROM tot_chat_delivery d JOIN orchestration_v2_projection_runs r
+            USING(thread_id,run_id) WHERE d.message_id GLOB 'worker:*'"#,[],"")?
+        if reports == r#"["completed"]"# { break }
+        assert one_of(reports,["[]",r#"["starting"]"#,r#"["running"]"#,r#"["waiting"]"#])
+        wh_pause(deadline)
+    }
+    let workspace = "${h.root}/tot-dev.execution/workspace"
+    assert std.sys.Fs.read_text("$workspace/reported-run")? == attr(decision,"runId")
+    assert std.sys.Fs.read_text("$workspace/deliveries")? == "worker-report\n"
+    let bots = wh_call(h,"act-as","",200)?.get("projectBots")?
+    assert bots.len() == 1
+    // Pinning keeps the finished thread visible without marking it settled.
+    let history = bots.at(0)?.get("settledWorkers")?
+    assert history.len() == 1
+    let item = history.at(0)?
+    assert item.get("settled")?.as_bool() == .Some(name != "pin")
+    assert attr(item,"threadId") == worker && attr(item,"runId") == attr(decision,"runId")
+    let messages = wh_call(h,"agent?threadId=$worker&view=messages","",200)?.get("items")?
+    let finals: Vec<str> = []
+    for i in 0u64..messages.len() {
+        let message = messages.at(i)?
+        if attr(message,"phase") == "final_answer" { finals.push(attr(message,"runId")) }
+    }
+    assert text_array(finals)? == ids
+}
+
+fn review_check_files(h: HandoffHost, decision: std.json.Value, worker: str, base: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = h.repo
+    let isolated = "${h.root}/project-tot-$worker"
+    assert std.sys.Fs.exists("$isolated/isolated-active")? && !std.sys.Fs.exists("$isolated/evidence.txt")?
+    let expected = review_expected(name)
+    let log = ""
+    for label in expected { log = "$log$label\n" }
+    assert std.sys.Fs.read_text("$isolated/deliveries")? == log
+    if name == "apply" {
+        let commit = fixture_git(isolated,["rev-parse","HEAD"])?
+        assert fixture_git(repo,["symbolic-ref","HEAD"])?.trim() == "refs/heads/main"
+        assert fixture_git(repo,["rev-parse","HEAD"])? == commit && fixture_git(repo,["rev-parse","HEAD^"])? == base
+        assert fixture_git(repo,["diff","--name-only",base.trim().clone(),commit.trim().clone()])? == "marker\n"
+        assert std.sys.Fs.read_text("$repo/marker")? == "review-worker"
+        assert fixture_git(repo,["status","--porcelain"])? == "" && fixture_git(isolated,["status","--porcelain"])? == ""
+    }
+    if std.sys.Fs.exists("$repo/editable-review")? {
+        assert std.sys.Fs.read_text("$isolated/marker")? == expected[expected.len()-1]
+        assert fixture_git(isolated,["diff","--cached","--name-only"])? == ""
+        let refs = wh_json(scalar(h.tx,r#"SELECT json_group_array(json_array(run_id,payload_json->>'ref') ORDER BY ordinal_within_scope)
+            FROM orchestration_v2_projection_checkpoints WHERE thread_id=? AND status='ready'"#,worker,"")?)?
+        assert refs.len() == expected.len()+1
+        for i in 0u64..refs.len() {
+            let row = refs.at(i)?
+            let id = if i == 0 { std.json.Value.Null } else { decision.get("runs")?.at(i-1)? }
+            assert row.at(0)? == id
+            let reference = row.at(1)?.as_str() ?? ""
+            let marker = if i == 0 { "baseline" } else { expected[i-1].clone() }
+            assert fixture_git(repo,["show","$reference:marker"])? == marker
+        }
+    }
+}

@@ -1,0 +1,84 @@
+namespace tot
+
+// The caller owns the write transaction and authorizes the requested mode.
+// Receipt sequences include any session detachments after the mode snapshot.
+fn set_runtime_mode(tx: Tx, thread: str, cid: str, mode: str, now: str) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if thread.trim()=="" || cid.trim()=="" || now=="" ||
+       (mode!="approval-required" && mode!="auto-accept-edits" && mode!="auto" && mode!="full-access") {
+        return false
+    }
+    let kind = "thread.runtime-mode.set"
+    if read_receipt(tx,cid)? is .Some(old) {
+        if old.kind!="thread" || old.target!=thread || old.command_type!=kind || old.status!="accepted" { return false }
+        return first(tx,r#"SELECT 1 FROM orchestration_events e
+            JOIN orchestration_command_receipts c ON c.command_id=e.command_id
+            WHERE c.command_id=?1 AND e.aggregate_kind='thread' AND e.stream_id=?2
+              AND e.event_type='thread.runtime-mode-updated' AND e.payload_json->>'id'=?2
+              AND e.payload_json->>'runtimeMode'=?3 AND e.sequence<=c.result_sequence
+              AND EXISTS(SELECT 1 FROM orchestration_events last WHERE last.sequence=c.result_sequence
+                AND last.command_id=?1 AND last.stream_id=?2 AND last.aggregate_kind='thread')"#,
+            [cid.clone(),thread.clone(),mode.clone()],"")?=="1"
+    }
+    let snapshot = first(tx,r#"SELECT json_set(payload_json,'$.runtimeMode',?2,'$.updatedAt',?3)
+        FROM orchestration_v2_projection_threads WHERE thread_id=?1 AND deleted_at IS NULL AND archived_at IS NULL
+          AND payload_json->>'deletedAt' IS NULL AND payload_json->>'archivedAt' IS NULL
+          AND payload_json->>'id'=thread_id AND payload_json->>'runtimeMode'=runtime_mode
+          AND payload_json->>'providerInstanceId'=provider_instance_id
+          AND NOT EXISTS(SELECT 1 FROM orchestration_events WHERE command_id=?4)
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id=?1
+            AND status NOT IN ('completed','failed','cancelled','interrupted','rolled_back'))
+          AND NOT EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=?1 AND status IN ('pending','answering','sent'))
+          AND NOT EXISTS(SELECT 1 FROM tot_codex_starts WHERE thread_id=?1)
+          AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=?1)
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?1
+            AND effect_type GLOB 'provider-turn.*' AND status IN ('pending','running'))"#,
+        [thread.clone(),mode.clone(),now.clone(),cid.clone()],"")?
+    if snapshot=="" { return false }
+    // Only the local adapter can detach without a separate provider effect.
+    // Leave an external live session alone unless it supports switching.
+    let sessions = statement(tx,r#"SELECT b.provider_session_id,s.driver,s.provider_instance_id
+        FROM orchestration_v2_projection_provider_session_bindings b
+        LEFT JOIN orchestration_v2_projection_provider_sessions s USING(provider_session_id)
+        WHERE b.thread_id=? AND coalesce(s.status,'unknown') NOT IN ('stopped','error')
+          AND s.payload_json->>'$.capabilities.sessions.supportsRuntimeModeSwitchInSession' IS NOT 1"#,[thread.clone()])?
+    defer { let _ = SQLite.finish(sessions) }
+    let payload = std.json.decode<std.json.Value>(snapshot)?
+    let inst = attr(payload,"providerInstanceId")
+    let detach_id = ""
+    let detach_driver = "codex"
+    while next_row(sessions)? {
+        detach_id = column(sessions,0)?
+        if detach_id!="provider-session:provider-instance:$inst:shared" { return false }
+        detach_driver = column(sessions,1)?
+        if !provider_driver_supported(detach_driver) || column(sessions,2)?!=inst { return false }
+    }
+    let metadata = std.json.object()
+    metadata.push("providerInstanceId",.Str(inst.clone()))
+    let event = Event { id: "runtime-mode:${digest(cid)}", kind: "thread", stream: thread.clone(),
+        event_type: "thread.runtime-mode-updated", occurred: now.clone(), actor: "server",
+        command: .Some(cid.clone()), correlation: .Some(cid.clone()), payload,
+        metadata: std.json.ObjectBuilder.finish(move metadata) }
+    let sequence = append_event(tx,event)?
+    apply_thread(tx,event)?
+
+    // A local process ends with its turn. Retire unsupported bindings only
+    // for this thread and preserve its native conversation for resume.
+    if detach_id!="" {
+        let body = first(tx,r#"SELECT json_object('providerSessionId',?,'detachedAt',?,'reason','Runtime mode changed.')"#,
+            [detach_id,now.clone()],"")?
+        let dmeta = std.json.object()
+        dmeta.push("providerInstanceId",.Str(inst))
+        dmeta.push("driver",.Str(detach_driver))
+        let detach = Event { id: "runtime-detach:${digest(cid)}", kind: "thread", stream: thread.clone(),
+            event_type: "provider-session.detached", occurred: now.clone(), actor: "server",
+            command: .Some(cid.clone()), correlation: .Some(cid.clone()), payload: std.json.decode<std.json.Value>(body)?,
+            metadata: std.json.ObjectBuilder.finish(move dmeta) }
+        sequence = append_event(tx,detach)?
+        apply_thread(tx,detach)?
+    }
+    let receipt = Receipt { command: cid.clone(), kind: "thread", target: thread.clone(), command_type: kind,
+        accepted: now.clone(), sequence, status: "accepted", error: .None }
+    if !write_receipt(tx,receipt,false)? { fail DbError { code: 19 } }
+    true
+}

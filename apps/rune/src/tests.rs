@@ -2227,9 +2227,9 @@ fn project_jobs_group_work_without_losing_pause_controls() {
     let project = &mut s.catalog.project_bots[0];
     project.workers = serde_json::from_value(json!([
         {"threadId":"worker-a","title":"Inspect audio","status":"running","activeRunId":"a",
-            "job":{"id":"review","title":"Review Live Voice"}},
+            "job":{"id":"review","title":"Review audio"}},
         {"threadId":"worker-b","title":"Test delegation","status":"interrupted","paused":true,"runId":"b",
-            "job":{"id":"review","title":"Review Live Voice"}},
+            "job":{"id":"review","title":"Review audio"}},
         {"threadId":"worker-c","title":"Check billing","status":"waiting",
             "job":{"id":"billing","title":"Please check billing for me"}}
     ])).unwrap();
@@ -2239,7 +2239,7 @@ fn project_jobs_group_work_without_losing_pause_controls() {
     settle(&mut rt);
     let y = |key| find(&rt, key).unwrap()[1];
     assert!(rt.elements().iter().all(|el| !matches!(el.text.as_deref(),
-        Some("Review Live Voice" | "Please check billing for me"))));
+        Some("Review audio" | "Please check billing for me"))));
     assert!(y("project-job/review") < y("team/worker-a"));
     assert!(y("team/worker-a") < y("team/worker-b"));
     assert!(y("team/worker-b") < y("project-job/billing"));
@@ -3103,6 +3103,7 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
         DecisionsSnapshot {
             pending_inputs: Ok(vec![]),
             coordinator: Ok(host::CoordinatorStatus {
+                worker_permissions: vec![],
                 prompt_suggestion: None,
                 backend: Some("tot-t3".into()),
                 session: Some(host::CoordinatorSession {
@@ -3114,6 +3115,7 @@ fn last_message_rests_fully_above_composer_and_drawer_at_latest() {
                     ..Default::default()
                 }),
                 pending: vec![CoordinatorPendingRequest {
+                    allowed_decisions: None,
                     key: "perm-1".into(),
                     kind: "permission".into(),
                     status: "pending".into(),
@@ -3259,8 +3261,8 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
         let elements = rt.elements();
         let text_rect = |text| elements.iter().find(|el| !el.exiting && el.text.as_deref() == Some(text)).unwrap().rect;
         let [left, _, width, _] = find(&rt, "entry/status").unwrap();
-        assert!((text_rect("I’ll move it.")[0] - left - 14.).abs() <= 1., "{page:?} reply should be leading");
-        assert!((text_rect("The panel is ready for review.")[0] - left - 14.).abs() <= 1., "{page:?} follow-up should be leading");
+        assert!((text_rect("I’ll move it.")[0] - left).abs() <= 1., "{page:?} reply should be leading");
+        assert!((text_rect("The panel is ready for review.")[0] - left).abs() <= 1., "{page:?} follow-up should be leading");
         for id in ["own", "reply", "followup"] {
             assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
         }
@@ -3273,6 +3275,14 @@ fn writable_chat_aligns_agent_messages_and_identity_separately_from_own_sends() 
             let key = format!("entry/{id}/sender-heading");
             let heading = elements.iter().find(|el| el.key.as_deref() == Some(&key)).unwrap();
             assert_eq!(heading.label.as_deref(), Some(format!("Message from {name}").as_str()));
+            if matches!(page, Page::Project(_)) {
+                let [x, _, w, _] = heading.rect;
+                assert!((x + w / 2. - (left + width / 2.)).abs() <= 1., "{id} sender should be centered");
+                let [x, _, w, _] = text_rect(body);
+                assert!((x + w + 14. - left - width).abs() <= 1., "{id} should align with my prompts");
+                assert!(find(&rt, &format!("entry/{id}/agent-inset")).is_none());
+                continue;
+            }
             assert!((heading.rect[0] - left).abs() <= 1., "{page:?} {id} sender should be leading, got {} instead of {left}", heading.rect[0]);
             let key = format!("entry/{id}/agent-inset");
             let inset = elements.iter().find(|el| el.key.as_deref() == Some(&key)).expect("agent body has an inset");
@@ -5675,25 +5685,15 @@ fn unread_project_divider_resolves_delivery_ids_when_history_arrives() {
 
 #[cfg(not(target_os = "ios"))]
 #[test]
-fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view() {
+fn empty_main_composer_offers_dictation() {
     for width in [390., 1280.] {
         let mut s = state("http://127.0.0.1:1", false);
         s.page = Page::Main;
-        s.voice_notice = Some("Allow microphone access for Tot, then start voice again.".into());
         let mut rt = Runtime::new(s, view, (width, 800.), Env::new(true, 1.));
         rt.frame(0.);
         let elements = rt.elements();
         let find = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
         assert_eq!(find("dictation-button").label.as_deref(), Some("Dictate message"));
-        let [sx, _, sw, _] = find("voice-strip").rect;
-        let surface = if width < 720. { "voice-overlay" } else { "voice-docked" };
-        let [x, _, w, _] = find(surface).rect;
-        assert!((sx - x).abs() <= 1. && (sw - w).abs() <= 1., "{width}: voice panel stays inside {surface}");
-        for (key, label) in [("voice-retry", "Try again"), ("voice-dismiss", "Dismiss")] {
-            let [bx, _, bw, _] = find(key).rect;
-            assert_eq!(find(key).label.as_deref(), Some(label));
-            assert!(bx >= sx && bx + bw <= sx + sw, "{width}: {key} stays inside the strip");
-        }
     }
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Main;
@@ -5703,376 +5703,6 @@ fn empty_main_composer_offers_dictation_and_a_failed_call_keeps_recovery_in_view
     let elements = rt.elements();
     let send = elements.iter().find(|e| e.key.as_deref() == Some("send-button")).unwrap();
     assert_eq!(send.label.as_deref(), Some("Send message"));
-    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-strip")));
-
-    for page in [Page::Project("project".into()), Page::Worker {
-        project: "project".into(), thread: "worker".into(),
-    }] {
-        let mut s = state("http://127.0.0.1:1", false);
-        s.page = page;
-        s.voice_notice = Some("Allow microphone access for Tot.".into());
-        let mut rt = Runtime::new(s, view, (1280., 800.), Env::new(true, 1.));
-        rt.frame(0.);
-        let elements = rt.elements();
-        assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-dismiss")));
-        assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-retry")));
-        press(&mut rt, "voice-retry");
-        assert!(rt.state.voice.is_some());
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-#[test]
-fn tot_chat_live_voice_button_stays_visible_without_hover() {
-    let mut rt = Runtime::new(state("http://127.0.0.1:1", false), view, (1100., 734.), Env::new(true, 1.));
-    rt.frame(0.);
-    let opacity = |rt: &Runtime<State>| {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some("main-call")).unwrap().opacity
-    };
-    let [row_x, row_y, _, row_h] = find(&rt, "main").unwrap();
-    let [call_x, call_y, call_w, call_h] = find(&rt, "main-call").unwrap();
-    assert!(opacity(&rt) > 0.99, "Live Voice is visible at rest");
-    rt.pointer_move(row_x + 24., row_y + row_h / 2.);
-    settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the phone stays visible on row hover");
-    rt.pointer_move(call_x + call_w / 2., call_y + call_h / 2.);
-    settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the phone stays visible under the pointer");
-    rt.pointer_leave();
-    settle(&mut rt);
-    assert!(opacity(&rt) > 0.99, "the phone stays visible when the pointer leaves");
-}
-
-#[cfg(not(target_os = "ios"))]
-#[test]
-fn tot_chat_unread_dot_keeps_trailing_edge_beside_phone() {
-    let opacity = |rt: &Runtime<State>, key: &str| {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity
-    };
-    let centre_y = |r: [f32; 4]| r[1] + r[3] / 2.;
-    for size in [(1100., 734.), (1280., 800.), (900., 640.)] {
-        let mut s = state("http://127.0.0.1:1", false);
-        s.catalog.latest_reply_id = Some("reply".into());
-        s.page = Page::Project("project".into());
-        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
-        rt.frame(0.);
-        let row = find(&rt, "main").unwrap();
-        let label = rt.elements().into_iter()
-            .find(|e| e.text.as_deref() == Some("Tot chat")).map(|e| e.rect).unwrap();
-        let toggle = find(&rt, "sidebar-toggle").unwrap();
-        let dot = find(&rt, "sidebar-unread/main").unwrap();
-        let phone = find(&rt, "main-call").unwrap();
-        let row_end = row[0] + row[2];
-        assert!(opacity(&rt, "main-call") > 0.99, "Live Voice is visible at rest");
-        assert!(row_end - (dot[0] + dot[2]) <= 10., "{size:?}: dot sits at the row's trailing edge: {dot:?} in {row:?}");
-        assert!(phone[0] + phone[2] + 4. <= dot[0] + 0.5, "{size:?}: phone and dot keep a gap: {phone:?} {dot:?}");
-        assert!((centre_y(phone) - centre_y(dot)).abs() < 0.5 && (centre_y(dot) - centre_y(row)).abs() < 0.5);
-
-        // Hover does not move the phone or unread dot.
-        rt.pointer_move(row[0] + 24., centre_y(row));
-        settle(&mut rt);
-        assert!(opacity(&rt, "main-call") > 0.99 && opacity(&rt, "sidebar-unread/main") > 0.99);
-        assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot, "the dot doesn't jump on hover");
-        assert_eq!(find(&rt, "main-call").unwrap(), phone);
-        // Separate hit targets: the phone calls; the dot is not part of it.
-        rt.pointer_move(phone[0] + phone[2] / 2., centre_y(phone));
-        settle(&mut rt);
-        assert!(opacity(&rt, "main-call") > 0.99);
-        rt.pointer_leave();
-        settle(&mut rt);
-
-        // Keyboard focus on the row preserves the same layout.
-        for _ in 0..30 {
-            if rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")) {
-                break;
-            }
-            rt.key(KeyEvent { key: Key::Tab, mods: Default::default() });
-            rt.frame(0.);
-        }
-        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("main")));
-        settle(&mut rt);
-        assert!(opacity(&rt, "main-call") > 0.99, "the phone stays visible on keyboard focus");
-        assert_eq!(find(&rt, "sidebar-unread/main").unwrap(), dot);
-
-        // Read: the phone takes the trailing edge; label and the sidebar toggle stay put.
-        let mut s = state("http://127.0.0.1:1", false);
-        s.page = Page::Project("project".into());
-        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
-        rt.frame(0.);
-        assert!(find(&rt, "sidebar-unread/main").is_none());
-        let phone = find(&rt, "main-call").unwrap();
-        assert!(row_end - (phone[0] + phone[2]) <= 10., "{size:?}: phone at the trailing edge");
-        assert_eq!(find(&rt, "main").unwrap(), row);
-        assert_eq!(find(&rt, "sidebar-toggle").unwrap(), toggle);
-        let read_label = rt.elements().into_iter()
-            .find(|e| e.text.as_deref() == Some("Tot chat")).map(|e| e.rect).unwrap();
-        assert_eq!(read_label[..2], label[..2]);
-
-        // In a call the phone is gone and the dot keeps the same trailing edge.
-        let mut s = state("http://127.0.0.1:1", false);
-        s.catalog.latest_reply_id = Some("reply".into());
-        s.page = Page::Project("project".into());
-        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
-        rt.frame(0.);
-        press(&mut rt, "main-call");
-        settle(&mut rt);
-        assert!(find(&rt, "main-call").is_none());
-        assert_eq!(find(&rt, "sidebar-unread/main").unwrap()[0], dot[0]);
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-#[test]
-fn tot_chat_row_phone_calls_main_chat_from_any_page_without_opening_it() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Project("project".into());
-    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
-    rt.frame(0.);
-    let elements = rt.elements();
-    let phone = elements.iter().find(|e| e.key.as_deref() == Some("main-call")).expect("phone in Tot chat row");
-    assert_eq!((&*phone.role, phone.label.as_deref()), ("button", Some("Start Live Voice with Tot")));
-    let row = find(&rt, "main").unwrap();
-    assert!(phone.rect[0] >= row[0] && phone.rect[0] + phone.rect[2] <= row[0] + row[2], "phone stays in the row");
-    press(&mut rt, "main-call");
-    assert!(rt.state.voice.is_some(), "the phone starts Live Voice");
-    assert_eq!(rt.state.page, Page::Project("project".into()), "the call leaves the page as it was");
-    settle(&mut rt);
-    assert!(find(&rt, "voice-docked").is_some());
-    assert!(find(&rt, "main-call").is_none(), "no second call while one is active");
-    press(&mut rt, "main");
-    assert_eq!(rt.state.page, Page::Main, "the row itself still opens Tot chat");
-
-    let mut s = state("http://127.0.0.1:1", false);
-    s.can_chat = false;
-    let mut rt = Runtime::new(s, view, (1180., 760.), Env::new(true, 1.));
-    rt.frame(0.);
-    assert!(find(&rt, "main-call").is_none(), "no phone without chat access");
-}
-
-#[cfg(not(target_os = "ios"))]
-#[test]
-fn voice_connection_preserves_waveform_timer_and_controls_geometry() {
-    for (size, sidebar) in [((940., 734.), true), ((940., 734.), false), ((390., 680.), false)] {
-        let mut s = state("http://127.0.0.1:1", false);
-        s.sidebar = sidebar;
-        let call = crate::voice::VoiceCall::connecting_fixture();
-        let snapshot = call.snapshot();
-        s.voice = Some((call, snapshot));
-        let mut rt = Runtime::new(s, view, size, Env::new(true, 1.));
-        settle(&mut rt);
-        assert!(find(&rt, "voice-transcript").is_none());
-        press(&mut rt, "voice-captions");
-        settle(&mut rt);
-        let keys = ["voice-strip", "voice-timer", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"];
-        let connecting = keys.map(|key| find(&rt, key).unwrap());
-        let elements = rt.elements();
-        let orb = elements.iter().find(|e| e.key.as_deref() == Some("voice-orb")).unwrap();
-        assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Connecting…")));
-        assert!(elements.iter().all(|e| e.text.as_deref() != Some("00:00")));
-        let spinner = find(&rt, "voice-connecting-spinner").unwrap();
-        assert!((spinner[0] + spinner[2] / 2. - connecting[1][0] - connecting[1][2] / 2.).abs() < 1.);
-        rt.update(|s, _| {
-            let shown = &mut s.voice.as_mut().unwrap().1;
-            shown.phase = crate::voice::Phase::Listening;
-            shown.elapsed_seconds = Some(0);
-        });
-        settle(&mut rt);
-        assert!(find(&rt, "voice-connecting-spinner").is_none());
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("00:00")));
-        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "call layout shifts after connecting");
-        rt.update(|s, _| {
-            s.voice.as_mut().unwrap().1.phase = crate::voice::Phase::Waiting;
-        });
-        settle(&mut rt);
-        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "waiting moves the call controls");
-        assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Waiting for a reply")),
-            "an older host's waiting state must not replace the waveform");
-        rt.update(|s, _| s.voice.as_mut().unwrap().1.retry_reply = true);
-        settle(&mut rt);
-        assert!(find(&rt, "voice-readback-retry").is_none(), "no recovery action without a failure notice");
-        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()));
-        rt.update(|s, _| s.voice.as_mut().unwrap().1.notice = Some("Voice couldn’t confirm it spoke the reply.".into()));
-        settle(&mut rt);
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("voice-readback-retry") &&
-            e.label.as_deref() == Some("Retry voice reply audio")));
-        assert_eq!(connecting[3][2..], find(&rt, "voice-transcript").unwrap()[2..]);
-        rt.update(|s, _| {
-            let shown = &mut s.voice.as_mut().unwrap().1;
-            shown.notice = None;
-            shown.retry_reply = false;
-            shown.transcript_lines = Some((0..9).flat_map(|i| [
-                crate::voice::SpokenLine { id: format!("{i}/t"), speaker: crate::voice::Speaker::Tot,
-                    text: if i == 8 { "Live Tot caption".into() } else { format!("Settled Tot transcript {i}") } },
-                crate::voice::SpokenLine { id: format!("{i}/u"), speaker: crate::voice::Speaker::You,
-                    text: if i == 8 { "Live caller caption".into() } else { format!("Settled caller transcript {i}") } },
-            ]).collect());
-        });
-        settle(&mut rt);
-        assert_eq!(connecting, keys.map(|key| find(&rt, key).unwrap()), "captions and history must not resize the panel");
-        let visible = |rt: &Runtime<State>, text| rt.elements().iter()
-            .any(|e| e.text.as_deref() == Some(text) && e.visible[3] > 0.);
-        assert!(visible(&rt, "Live caller caption") && visible(&rt, "Live Tot caption"));
-        assert!(find(&rt, "8/t").unwrap()[1] < find(&rt, "8/u").unwrap()[1]);
-        let [x, y, w, h] = connecting[3];
-        rt.wheel(x + w / 2., y + h / 2., 1200.);
-        settle(&mut rt);
-        assert!(visible(&rt, "Settled caller transcript 0"), "older call text is reachable by scrolling");
-
-        press(&mut rt, "voice-end");
-        settle(&mut rt);
-        assert!(find(&rt, "voice-strip").is_none());
-        assert!(visible(&rt, "Preparing the call overview for Tot chat…"));
-        let event = if sidebar { json!({"type":"ended", "reason":"Tot couldn’t generate an overview."}) }
-            else { json!({"type":"ended", "reason":null}) };
-        rt.update(|s, tx| {
-            let Some(workspace_view::voice_strip::Overview::Finishing(call)) = &s.voice_overview else { panic!("ending dropped the call receipt") };
-            call.finish_fixture(json!({"type":"summarizing"}));
-            call.finish_fixture(event);
-            workspace_view::voice_strip::poll(s, tx);
-            s.messages.push(serde_json::from_value(json!({
-                "id":"voice-call-overview:fixture", "role":"assistant",
-                "text":"**Voice call overview** · Call ended · 1m 7s\n\nThe build finished."
-            })).unwrap());
-        });
-        settle(&mut rt);
-        assert!(find(&rt, "voice-strip").is_none());
-        assert_eq!(visible(&rt, "Tot couldn’t generate an overview."), sidebar);
-        assert!(visible(&rt, "1m 7s"));
-        let key = "entry/voice-call-overview:fixture";
-        let card = find(&rt, &format!("{key}/voice-overview-card")).unwrap();
-        let heading = find(&rt, &format!("{key}/voice-overview")).unwrap();
-        let elements = rt.elements();
-        let summary = elements.iter().find(|e| e.text.as_deref() == Some("The build finished.")).unwrap();
-        assert!(find(&rt, &format!("{key}/sender")).is_none(), "the overview has no Tot sender header");
-        assert!((heading[0] + heading[2] / 2. - card[0] - card[2] / 2.).abs() < 1.);
-        assert!(summary.rect[1] > heading[1] && summary.rect[1] + summary.rect[3] <= card[1] + card[3]);
-        assert!(rt.elements().iter().all(|e| e.text.as_deref().is_none_or(|text| !text.contains("Call ended"))));
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
-#[test]
-fn connected_voice_docks_and_floats_without_losing_controls() {
-    let mut s = state("http://127.0.0.1:1", false);
-    s.page = Page::Main;
-    let call = crate::voice::VoiceCall::connected_fixture();
-    let mut snapshot = call.snapshot();
-    snapshot.transcript = vec![crate::voice::CallTurn {
-        id: "fixture-call-turn".into(),
-        caller: "Did the build pass?".into(),
-        tot: Some("The release build finished.".into()),
-    }];
-    snapshot.caption = Some((true, "The release build finished.".into()));
-    s.voice = Some((call, snapshot));
-    let mut rt = Runtime::new(s, view, (960., 680.), Env::new(true, 1.));
-    rt.on_key = Some(on_key);
-    rt.frame(0.);
-    if let Some(dir) = std::env::var_os("TOT_VOICE_CAPTURE") {
-        let gpu = rune::Gpu::headless();
-        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
-        for dark in [true, false] {
-            let mut capture = state("http://127.0.0.1:1", false);
-            let call = crate::voice::VoiceCall::connected_fixture();
-            // Use an in-memory theme so a saved host preference cannot mask light mode.
-            capture.surfaces.appearance = crate::appearance::AppearanceStore::default();
-            capture.surfaces.appearance.set_device_override(Some(crate::appearance::AppearancePreference {
-                mode: if dark { crate::appearance::AppearanceMode::Dark } else { crate::appearance::AppearanceMode::Light },
-                ..Default::default()
-            })).unwrap();
-            let mut snapshot = call.snapshot();
-            snapshot.speaker.rotate_right(8);
-            capture.voice = Some((call, snapshot));
-            capture.history_loaded = true;
-            capture.catalog_loaded = true;
-            let mut preview = Runtime::new(capture, view, (960., 680.), Env::new(dark, 1.));
-            for font in APP_FONTS { preview.add_font(*font); }
-            preview.set_font_families("Inter", "OpenMono");
-            settle(&mut preview);
-            for (name, action) in [("docked", None), ("floating", Some("sidebar-toggle")), ("compact", Some("voice-size")), ("redocked", Some("sidebar-toggle"))] {
-                if let Some(key) = action { press(&mut preview, key); }
-                settle(&mut preview);
-                let target = rune::render::Offscreen::new(&gpu.device, 960, 680);
-                renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut preview);
-                let path = std::path::PathBuf::from(&dir).join(format!("voice-{dark}-{name}.png"));
-                rune::render::write_png(&path, 960, 680, &target.read(&gpu.device)).unwrap();
-            }
-        }
-    }
-    assert!(find(&rt, "voice-size").is_none());
-    let timer = find(&rt, "voice-timer").unwrap();
-    let bar = find(&rt, "voice-header").unwrap();
-    assert!((timer[0] + timer[2] - bar[0] - bar[2]).abs() <= 1.);
-    press(&mut rt, "sidebar-toggle");
-    settle(&mut rt);
-    press(&mut rt, "voice-size");
-    settle(&mut rt);
-    assert!(find(&rt, "voice-strip").unwrap()[3] <= 64.);
-    for key in ["voice-size", "voice-end", "voice-mute", "voice-header"] {
-        assert!(find(&rt, key).is_some());
-    }
-    for hidden in [false, true, false] {
-        press(&mut rt, "sidebar-toggle");
-        settle(&mut rt);
-        assert_eq!(find(&rt, "voice-overlay").is_some(), hidden);
-        assert_eq!(find(&rt, "voice-docked").is_some(), !hidden);
-        assert_eq!(find(&rt, "voice-size").is_some(), hidden);
-        assert_eq!(find(&rt, "voice-waveform").is_some(), !hidden);
-    }
-    press(&mut rt, "voice-captions");
-    settle(&mut rt);
-    let elements = rt.elements();
-    let by_key = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
-    assert!(elements.iter().any(|e| e.key.as_deref() == Some("voice-docked")));
-    assert_eq!(by_key("voice-phase").text.as_deref(), Some("Speaking"));
-    let orb = by_key("voice-orb");
-    assert_eq!((&*orb.role, orb.label.as_deref()), ("status", Some("Tot is speaking")));
-    assert_eq!(elements.iter().filter(|e| e.text.as_deref() == Some("The release build finished.")).count(), 1,
-        "a settled caption appears once in the call conversation");
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("Did the build pass?")));
-    assert!(elements.iter().any(|e| e.text.as_deref() == Some("00:00")));
-    let [sx, sy, sw, sh] = by_key("voice-strip").rect;
-    let inside_strip = |rect: [f32; 4]| {
-        rect[0] >= sx - 0.5
-            && rect[0] + rect[2] <= sx + sw + 0.5
-            && rect[1] >= sy - 0.5
-            && rect[1] + rect[3] <= sy + sh + 0.5
-    };
-    assert!(elements.iter().all(|e| e.key.as_deref() != Some("voice-interrupt")), "talking interrupts Tot");
-    for key in ["voice-header", "voice-orb", "voice-waveform", "voice-transcript", "voice-mute", "voice-end"] {
-        let rect = by_key(key).rect;
-        assert!(inside_strip(rect), "{key} {rect:?} outside voice-strip [{sx},{sy},{sw},{sh}]");
-    }
-    let [mx, _, mw, _] = by_key("voice-mute").rect;
-    let [ex, _, _, _] = by_key("voice-end").rect;
-    assert!(mx + mw < ex, "mute and end controls must not overlap");
-
-    rt.key(chord('b'));
-    rt.frame(0.5);
-    let rect = |rt: &Runtime<State>, key: &str| {
-        find(rt, key).unwrap_or_else(|| panic!("{key} is missing from the call layout"))
-    };
-    press(&mut rt, "voice-size");
-    settle(&mut rt);
-    let [x, y, w, h] = rect(&rt, "voice-header");
-    let [before_x, before_y, _, _] = rect(&rt, "voice-overlay");
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    rt.pointer_move(x + w / 2. - 128., y + h / 2. + 150.);
-    rt.frame(0.6);
-    rt.pointer_up(x + w / 2. - 128., y + h / 2. + 150.);
-    rt.frame(0.8);
-    let [after_x, after_y, _, _] = rect(&rt, "voice-overlay");
-    assert!((before_x - after_x - 128.).abs() < 2. && (after_y - before_y - 150.).abs() < 2.);
-    let [x, y, w, h] = rect(&rt, "voice-mute");
-    rt.pointer_down(x + w / 2., y + h / 2.);
-    rt.pointer_up(x + w / 2., y + h / 2.);
-    rt.frame(0.9);
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("Unmute microphone")));
-    assert!(rt.elements().iter().any(|e| e.label.as_deref() == Some("End call")));
-    rt.key(chord('b'));
-    rt.frame(1.2);
-    assert!(find(&rt, "voice-overlay").is_none());
-    assert!(find(&rt, "voice-docked").is_some());
-    assert!(find(&rt, "voice-transcript").is_some());
 }
 
 #[test]
@@ -7962,6 +7592,22 @@ fn main_project_exchanges_expand_only_the_selected_report() {
 }
 
 #[test]
+fn source_chat_card_opens_the_source_pull_in_the_work_area() {
+    let mut s = main_activity_fixture();
+    let url = "https://source.tanstack.com/@acme/demo/pull/1";
+    s.review.load_for_test(json!({"pullEvents": [{
+        "key":"source.tanstack.com/acme/demo#1",
+        "ref":{"host":"source.tanstack.com","projectId":"demo","repository":"acme/demo","number":1},
+        "projectTitle":"Demo","title":"Fix sidebar","state":"open","url":url,"createdAt":"2026-12-08T10:00:00Z"
+    }]}), None);
+    let mut rt = Runtime::new(s, view, (980., 650.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "chat-review/source.tanstack.com/acme/demo#1");
+    assert!(rt.state.work_area);
+    assert_eq!(rt.state.work_area_state.take_open_url().as_deref(), Some(url));
+}
+
+#[test]
 fn bot_exchange_receipts_open_independently_around_tots_reply() {
     let mut s = state("http://127.0.0.1:1", false);
     let bot = json!({"id":"project","name":"Field Notes","threadId":"bot-thread",
@@ -7991,7 +7637,42 @@ fn bot_exchange_receipts_open_independently_around_tots_reply() {
 }
 
 #[test]
-fn project_tot_activity_expands_without_hiding_direct_chat() {
+fn project_receipt_and_later_review_share_one_incoming_row() {
+    let mut s = state("http://127.0.0.1:1", false);
+    s.page = Page::Project("project".into());
+    s.messages = [
+        json!({"itemId":"incoming","type":"user_message","clientRequestId":"same-input","runId":"lead",
+            "senderIdentity":{"kind":"main","name":"Tot"},"text":"Check the layout."}),
+        json!({"itemId":"review","type":"assistant_message","runId":"review","projectRequestId":"same-input",
+            "projectRequest":"Check the layout.","text":"Checked the layout."}),
+        json!({"itemId":"direct","type":"user_message","text":"My direct request."}),
+        json!({"itemId":"queued","type":"user_message","clientRequestId":"follow-up","runId":"next",
+            "senderIdentity":{"kind":"main","name":"Tot"},"queueStatus":"queued","text":"Also check the sidebar."}),
+    ].into_iter().map(|value| serde_json::from_value::<transcript::ThreadItem>(value).unwrap().present(true).unwrap()).collect();
+    let mut rt = Runtime::new(s, view, (980., 650.), Env::new(true,1.));
+    settle(&mut rt);
+    capture_surface(&mut rt, "project-prompts", 980, 650);
+    for (id, text) in [("incoming", "Check the layout."), ("queued", "Also check the sidebar.")] {
+        let [x, _, width, _] = find(&rt, &format!("entry/{id}")).unwrap();
+        let [sx, _, sw, _] = find(&rt, &format!("entry/{id}/sender-heading")).unwrap();
+        assert!((sx + sw / 2. - (x + width / 2.)).abs() <= 1., "{id} sender should be centered");
+        let prompt = rt.elements().into_iter().find(|el| el.text.as_deref() == Some(text)).unwrap();
+        let [px, _, pw, _] = prompt.rect;
+        assert!((px + pw + 14. - x - width).abs() <= 1., "{id} prompt should be on the right");
+    }
+    assert!(find(&rt, "entry/queued/delivery-status").is_some());
+    assert!(find(&rt, "received/entry/review").is_none());
+    let [left, _, width, _] = find(&rt, "entry/review").unwrap();
+    let [x, _, w, _] = find(&rt, "messaged/entry/review").unwrap();
+    assert!((x + w / 2. - left - width / 2.).abs() <= 1.);
+    let reply = rt.elements().into_iter().find(|el| el.text.as_deref() == Some("Checked the layout.")).unwrap();
+    assert!((reply.rect[0] - left).abs() <= 1.);
+    assert!(find(&rt, "entry/direct").is_some());
+    assert!(find(&rt, "received/entry/direct").is_none());
+}
+
+#[test]
+fn project_tot_activity_restores_missing_prompt_and_keeps_the_reply_visible() {
     let mut s = state("http://127.0.0.1:1", false);
     s.page = Page::Project("project".into());
     s.messages = serde_json::from_value(json!([
@@ -8003,15 +7684,16 @@ fn project_tot_activity_expands_without_hiding_direct_chat() {
     settle(&mut rt);
     assert!(find(&rt, "entry/direct").is_some());
     assert!(find(&rt, "received/entry/report").is_some());
-    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checked the layout.")));
-    press(&mut rt, "messaged/entry/report");
-    settle(&mut rt);
-    for text in ["Check the layout.", "Checked the layout."] {
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(text)));
+    let [x, _, width, _] = find(&rt, "entry/report").unwrap();
+    let prompt = rt.elements().into_iter().find(|el| el.text.as_deref() == Some("Check the layout.")).unwrap();
+    assert!((prompt.rect[0] + prompt.rect[2] + 14. - x - width).abs() <= 1.);
+    for text in ["Checked the layout.", "Your direct reply."] {
+        let reply = rt.elements().into_iter().find(|el| el.text.as_deref() == Some(text)).unwrap();
+        assert!((reply.rect[0] - x).abs() <= 1.);
     }
     press(&mut rt, "messaged/entry/report");
     settle(&mut rt);
-    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Checked the layout.")));
+    assert_eq!(rt.state.page, Page::Main);
 }
 
 #[test]

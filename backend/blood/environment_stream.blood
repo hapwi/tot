@@ -1,0 +1,235 @@
+namespace tot
+
+// Only read sessions and short-lived socket tickets cross this boundary.
+// Peer errors are never persisted, since they can include the ticket URL.
+service RemoteRead {
+    fn get(origin: str, path: str, token: str) -> (u16,str)
+}
+
+layer RemoteHTTPS: RemoteRead needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
+    std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    fn get(origin: str, path: str, token: str) -> (u16,str) {
+        let headers: Vec<(str,str)> = []
+        if token!="" { headers.push(("Authorization","Bearer $token")) }
+        let method: http.Method = if path=="/api/auth/websocket-ticket" { .Post } else { .Get }
+        let .Ok(response) = try outbound_http(method,"$origin$path",headers.view_of(),"",10000,false,1000000)
+            else { return (0u16,"") }
+        (response.status,response.body)
+    }
+}
+
+fn remote_verify(host: Tx, feed: RemoteFeed, ticket: bool, now: i64) -> str
+    needs { SQLite, RemoteRead } fails { DbError } {
+    if !remote_bound(host,feed,now)? { return "" }
+    let (status,descriptor) = RemoteRead.get(feed.endpoint,"/.well-known/t3/environment","")
+    if status!=200 || first(host,r#"SELECT 1 WHERE ?1->>'environmentId'=?2
+        AND ?1->>'orchestrationProtocolVersion'=2"#,[descriptor,feed.environment.clone()],"")?!="1" { return "" }
+    let token = scalar(host,"SELECT ?->>'accessToken'",feed.grant,"")?
+    let (code,session) = RemoteRead.get(feed.endpoint,"/api/auth/session",token)
+    if code==401 || code==403 { return "revoked" }
+    if code!=200 { return "" }
+    if !stream_read_session(host,session)? { return "revoked" }
+    if !ticket { return "valid" }
+    let (result,body) = RemoteRead.get(feed.endpoint,"/api/auth/websocket-ticket",token)
+    if result==401 || result==403 { return "revoked" }
+    if result!=200 { return "" }
+    let value = scalar(host,"SELECT ?1->>'ticket' WHERE json_type(?1,'$.ticket')='text'",body,"")?
+    if value=="" || value.len()>16384 { return "" }
+    let authority = std.text.strip_prefix(feed.endpoint,"https://") ?? return ""
+    "wss://$authority/ws?wsTicket=${percent_encode(value)}&orchestrationProtocol=2"
+}
+
+fn remote_revoke(host: Tx, feed: RemoteFeed, now: i64) needs { SQLite } fails { DbError } {
+    transaction(host.db,true,|mut h: Tx| -> () {
+        let slot = feed.slot
+        if setting(h,"worker-stream-auth:$slot","")?!=feed.grant { return }
+        remote_state(h,feed,"awaiting-pairing","The worker read grant was revoked or changed. Pair again to resume live updates.",now)?
+        run_sql(h,"DELETE FROM settings WHERE key=?",["worker-stream-auth:$slot"])?
+    })?
+}
+
+priv fn remote_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns/1000000 }
+
+fn remote_slots(host: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT json_group_array(slot) FROM (SELECT r.value->>'slot' slot
+        FROM settings s JOIN json_each(s.value,'$.remotes') r JOIN settings a ON a.key='worker-stream-auth:'||(r.value->>'slot')
+        WHERE s.key='environment-registry' AND a.value->>'expiresAt'>cast(? AS integer)
+        AND coalesce(r.value->>'historical',0)=0 AND r.value->>'label' IS NOT 'Previous T3 work'
+        GROUP BY slot ORDER BY slot LIMIT 8)"#,["$now"],"[]")?
+}
+
+enum RemoteFrame { Idle, Control, End, Text(str) }
+
+priv fn remote_read_frame(mut socket: http.WsConn) -> RemoteFrame
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { http.WsConnError } {
+    let event = try { socket.next_event(std.sys.Clock.now()+500000000)? } catch {
+        http.WsConnError.Transport(http.FetchError.Timeout { .. }) => return .Idle,
+        err => fail err
+    }
+    let .Some(value) = event else { return .End }
+    match value {
+        .Message(.Text(raw)) => .Text(raw.clone()),
+        .Closed(_) | .Message(.Binary(_)) => .End,
+        _ => .Control
+    }
+}
+
+priv fn follow_remote(host: Tx, feed: RemoteFeed, slots: str, mut socket: http.WsConn)
+    needs { SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random }
+    fails { DbError, std.json.Bad, http.WsConnError } {
+    let count = std.json.decode<Vec<std.json.Value>>(feed.targets)?.len()
+    if !remote_bound(host,feed,remote_now())? { return }
+    let retry: Vec<u64> = []
+    for i in 0..count {
+        retry.push(0u64)
+        let subscribe = remote_subscribe(host,feed,i)?
+        socket.send_text(subscribe,std.sys.Clock.now()+5000000000)?
+    }
+    let last = std.sys.Clock.now()
+    let check = last
+    let verify = last+60000000000
+    while !std.tasks.scope_cancelled() {
+        let tick = std.sys.Clock.now()
+        if tick>=check {
+            if tick-last>90000000000 || remote_slots(host,remote_now())?!=slots || !remote_bound(host,feed,remote_now())? { return }
+            confirm_remote_results(host,feed,remote_now())?
+            // An Exit ends one RPC, not the other threads on this socket.
+            for i in 0..count {
+                if retry[i]!=0 && retry[i]<=tick {
+                    socket.send_text(remote_subscribe(host,feed,i)?,std.sys.Clock.now()+5000000000)?
+                    retry[i] = 0
+                }
+            }
+            check = tick+1000000000
+        }
+        if tick>=verify {
+            let result = remote_verify(host,feed,false,remote_now())?
+            if result=="revoked" { remote_revoke(host,feed,remote_now())? }
+            if result!="valid" { return }
+            verify = tick+60000000000
+        }
+        let frame = remote_read_frame(mut socket)?
+        if frame is .Idle { continue }
+        if frame is .End { return }
+        last = std.sys.Clock.now()
+        let .Text(raw) = frame else { continue }
+        let reply = remote_frame(host,feed,raw,remote_now())?
+        if reply=="" {
+            let frame = std.json.decode<std.json.Value>(raw)?
+            let id = std.num.parse_u64(attr(frame,"requestId")) ?? 0
+            if attr(frame,"_tag")!="Exit" || id==0 || id>count || count==1 { return }
+            retry[id-1] = last+15000000000
+            continue
+        }
+        socket.send_text(reply,std.sys.Clock.now()+5000000000)?
+    }
+}
+
+priv fn open_remote(host: Tx, feed: RemoteFeed, slots: str)
+    needs { SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, http.WsConnError } {
+    let url = remote_verify(host,feed,true,remote_now())?
+    if url=="revoked" { remote_revoke(host,feed,remote_now())?; return }
+    if url=="" || !remote_bound(host,feed,remote_now())? { return }
+    let config = http.WsDialConfig { allow_private_ips: true, client: http.WsClientConfig { max_frame_bytes: 4194304 } }
+    provide { http.DnsLookup } {
+        let socket = http.WsConn.connect(url,[],.None,config)?
+        defer { http.WsConn.abort(move socket) }
+        follow_remote(host,feed,slots,mut socket)?
+    }
+}
+
+// One independent reader per paired computer. Multiplex its accepted threads
+// by request id, rebuilding the subscriptions whenever their owners change.
+priv fn remote_lane(slot: str, slots: str)
+    needs { SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db==0 { return }
+    defer { let _ = SQLite.close(db) }
+    if SQLite.exec(db,c"PRAGMA busy_timeout=3000")!=0 { return }
+    let host = Tx { db }
+    let delay = 1u64
+    while !std.tasks.scope_cancelled() && (remote_slots(host,remote_now()) ?? "")==slots {
+        let current = remote_feed(host,slot,remote_now()) ?? .None
+        if current is .Some(feed) {
+            if (try confirm_remote_results(host,feed,remote_now())) is .Err {
+                std.sys.Clock.sleep(std.time.millis(1000))
+                continue
+            }
+        }
+        if current is .Some(feed) && feed.targets!="[]" {
+            let before = std.sys.Clock.now()
+            let _ = open_remote(host,feed,slots) ?? ()
+            if std.tasks.scope_cancelled() { return }
+            if !(remote_bound(host,feed,remote_now()) ?? false) { delay = 1; continue }
+            if (try remote_state(host,feed,"disconnected","The worker stream disconnected. Saved work and cursors are preserved.",remote_now())) is .Err {
+                std.sys.Clock.sleep(std.time.millis(1000))
+                continue
+            }
+            if std.sys.Clock.now()-before>30000000000 { delay = 1 }
+            for _ in 0..delay {
+                if std.tasks.scope_cancelled() || !(remote_current(host,feed,remote_now()) ?? false) || (remote_slots(host,remote_now()) ?? "")!=slots { break }
+                std.sys.Clock.sleep(std.time.millis(1000))
+            }
+            if delay<32 { delay *= 2 }
+        } else {
+            if current is .Some(feed) {
+                if (try remote_state(host,feed,"authorized","",remote_now())) is .Err {
+                    std.sys.Clock.sleep(std.time.millis(1000))
+                    continue
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+    }
+}
+
+fn expire_remote_grants(host: Tx, now: i64) needs { SQLite } fails { DbError } {
+    if scalar(host,"SELECT 1 FROM settings WHERE key GLOB 'worker-stream-auth:env-*' AND value->>'expiresAt'<=cast(? AS integer) LIMIT 1","$now","")?!="1" { return }
+    transaction(host.db,true,|mut h: Tx| -> () {
+        run_sql(h,r#"INSERT OR REPLACE INTO settings(key,value)
+            SELECT replace(key,'worker-stream-auth:','worker-stream-state:'),
+              json_object('phase','awaiting-pairing','reason','The worker read grant expired. Pair again to resume live updates.','observedAt',?1)
+            FROM settings WHERE key GLOB 'worker-stream-auth:env-*' AND value->>'expiresAt'<=cast(?2 AS integer)"#,[iso_ms(now),"$now"])?
+        run_sql(h,"DELETE FROM settings WHERE key GLOB 'worker-stream-auth:env-*' AND value->>'expiresAt'<=cast(? AS integer)",["$now"])?
+    })?
+}
+
+fn serve_environment_streams()
+    needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
+        std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db==0 { return }
+    defer { let _ = SQLite.close(db) }
+    if SQLite.exec(db,c"PRAGMA busy_timeout=3000")!=0 { return }
+    let vars = std.sys.Env.vars()
+    let fixed = std.sys.EnvMap.from(vars.view_of()) ?? return
+    while !std.tasks.scope_cancelled() {
+        if (try expire_remote_grants(Tx { db },remote_now())) is .Err {
+            std.sys.Clock.sleep(std.time.millis(1000))
+            continue
+        }
+        let slots = remote_slots(Tx { db },remote_now()) ?? "[]"
+        let names = std.json.decode<Vec<str>>(slots) ?? []
+        if !names.is_empty() {
+            let _ = std.tasks.run_workers(names.len(),|i| -> () {
+                start_remote_lane(names[i],slots,fixed)
+            })
+        }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+}
+
+priv fn start_remote_lane(slot: str, slots: str, fixed: std.sys.EnvMap)
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } {
+    provide { std.sys.Env.Fixed(fixed.clone()) } {
+        run_remote_lane(slot,slots)
+    }
+}
+
+priv fn run_remote_lane(slot: str, slots: str)
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    provide { RemoteHTTPS } {
+        remote_lane(slot,slots)
+    }
+}

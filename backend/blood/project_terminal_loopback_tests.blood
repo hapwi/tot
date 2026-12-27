@@ -1,0 +1,44 @@
+namespace tot
+
+priv fn project_pty_loopback(local: DeviceClient, host: Tx, tx: Tx, root: str, workspace: str)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let project = "$root/project"
+    std.sys.Fs.make_dir_all(project)?
+    let _ = fixture_git(project,["init","-q"])?
+    std.sys.write_text("$project/project-chat","")?
+    let _ = device_call(local,"/api/projects/add","{\"title\":\"Project PTY\",\"workspaceRoot\":${std.json.encode(project)}}",200)?
+    let bots = device_call(local,"/api/act-as","",200)?.get("projectBots")?
+    assert bots.len()==1
+    let bot = bots.at(0)?
+    pty_select(local,"approval-required")?
+    let lead = ""
+    for mode in ["approval-required","full-access"] {
+        let source = "project-request-$mode"
+        let body = "{\"id\":${bot.get("id")?},\"messageId\":\"$source\",\"text\":\"access-$mode\"}"
+        let _ = device_call(local,"/api/project-chat/message",body,200)?
+        let query = r#"SELECT r.status FROM tot_project_chat b JOIN orchestration_v2_projection_runs r USING(thread_id,run_id) WHERE b.source_id=?"#
+        wait_record(tx,query,source,"completed")?
+        let thread = first(tx,r#"SELECT t.thread_id FROM tot_project_chat b JOIN orchestration_v2_projection_threads t USING(thread_id)
+            WHERE b.source_id=? AND t.runtime_mode=?"#,[source,mode.clone()],"")?
+        assert thread.starts_with("tot-project-bot:")
+        if lead=="" {
+            lead=thread.clone()
+            let target = first(tx,"SELECT json_object('projectId',?,'threadId',?,'cwd',?)",[attr(bot,"projectId"),lead.clone(),project.clone()],"")?
+            std.sys.write_text("$workspace/project-terminal-target",target)?
+            pty_select(local,"full-access")?
+            pty_turn(local,host,"project-terminal-denied")?
+            assert device_call(local,"/api/terminals","",200)?.get("terminals")?.len()==0
+            assert !std.sys.Fs.exists("$project/terminal-pid")?
+        } else {
+            assert thread==lead
+            pty_turn(local,host,"project-terminal-run")?
+            pty_check(local,workspace,project,lead)?
+        }
+    }
+}
+
+test "compiled host requires a full-access project lead before a project PTY can launch" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-terminal",|root: str| -> () { pty_loopback(root,true)? })?
+    }
+}

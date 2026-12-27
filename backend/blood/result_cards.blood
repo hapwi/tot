@@ -1,0 +1,83 @@
+namespace tot
+
+priv fn league_id(id: str) -> bool {
+    if id.len()<10 || id.len()>22 { return false }
+    for b in std.bytes.of_str(id) { if b<48 || b>57 { return false } }
+    true
+}
+
+priv fn avatar_url(raw: str) -> str {
+    if raw.len()==32 && all_hex(std.text.lower(raw)) { return "https://sleepercdn.com/avatars/thumbs/$raw" }
+    match app_https_url(raw) { .Ok(url) => url, .Err(_) => "" }
+}
+
+priv fn league_avatars(host: Tx, body: str) -> str needs { SQLite } fails { DbError } {
+    let rows = statement(host,r#"WITH members AS (
+        SELECT trim(value->>'$.metadata.team_name') AS name,value->>'$.metadata.avatar' AS custom,value->>'avatar' AS avatar
+        FROM json_each(?1) WHERE type='object' AND json_type(value,'$.metadata.team_name')='text')
+        SELECT name,coalesce(custom,''),coalesce(avatar,'') FROM members WHERE name!='' GROUP BY name HAVING count(*)=1"#,[body.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let result = std.json.object()
+    while next_row(rows)? {
+        let image = avatar_url(column(rows,1)?)
+        if image=="" { image=avatar_url(column(rows,2)?) }
+        if image!="" { result.push(column(rows,0)?,.Str(image)) }
+    }
+    std.json.encode(std.json.ObjectBuilder.finish(move result))
+}
+
+fn sleeper_cards(host: Tx, league: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    let empty = http.Response.json(200,std.json.ObjectBuilder.finish(std.json.object()))
+    if !league_id(league) { return empty }
+    run_sql(host,"CREATE TEMP TABLE IF NOT EXISTS tot_league_images(league TEXT PRIMARY KEY,expires INTEGER,images TEXT)",[])?
+    let cached = first(host,"SELECT images FROM temp.tot_league_images WHERE league=? AND expires>?",[league.clone(),std.json.encode(now)],"")?
+    if cached!="" { return http.Response.json(200,std.json.decode<std.json.Value>(cached)?) }
+    let .Ok(reply) = try outbound_http(.Get,"https://api.sleeper.app/v1/league/$league/users",[],"",4000,false,1048576) else { return empty }
+    if reply.status<200 || reply.status>=300 || !reply.body.trim().starts_with("[") ||
+        scalar(host,"SELECT json_valid(?)",reply.body,"")?!="1" { return empty }
+    let images = league_avatars(host,reply.body)?
+    run_sql(host,"INSERT OR REPLACE INTO temp.tot_league_images VALUES(?,?,?)",[league.clone(),std.json.encode(now+1800000),images.clone()])?
+    run_sql(host,"DELETE FROM temp.tot_league_images WHERE rowid IN (SELECT rowid FROM temp.tot_league_images ORDER BY rowid DESC LIMIT -1 OFFSET 64)",[])?
+    http.Response.json(200,std.json.decode<std.json.Value>(images)?)
+}
+
+// Keep paths private until the accepted worker and its checkout are resolved again.
+fn result_cards(host: Tx, env: str, id: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"WITH accepted AS (
+        SELECT p.key AS n,p.value AS item FROM settings s,json_each(s.value) p
+        WHERE s.key='chat-result-previews' AND ?1!='' AND p.value->>'environmentId'=?1
+        AND (?2='' OR p.value->>'id'=?2) AND EXISTS (
+          SELECT 1 FROM settings w,json_each(w.value) a WHERE w.key='workers:'||(p.value->>'workId')
+          AND a.value->>'environmentId'=?1 AND a.value->>'projectId'=p.value->>'projectId'
+          AND a.value->>'threadId'=p.value->>'threadId' AND a.value->>'runId'=p.value->>'runId')
+        ORDER BY p.key DESC LIMIT 50)
+        SELECT CASE WHEN ?2!='' THEN coalesce((SELECT item FROM accepted LIMIT 1),'')
+        ELSE json_group_array(json_object('id',item->>'id','title',item->>'title','workId',item->>'workId',
+          'displayWorkId',item->>'displayWorkId')) END FROM (SELECT item FROM accepted ORDER BY n)"#,[env.clone(),id.clone()],"")?
+}
+
+fn result_target(host: Tx, tx: Tx, id: str) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    let unavailable = denied(404,"This result preview is no longer available in the connected project environment.")
+    if id=="" { return unavailable }
+    let raw = result_cards(host,connected_environment(host)?,id)?
+    if raw=="" { return unavailable }
+    let item = std.json.decode<std.json.Value>(raw)?
+    let project = attr(item,"projectId")
+    let thread = attr(item,"threadId")
+    if project=="" || thread=="" { return unavailable }
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" { return unavailable }
+    let root = attr(std.json.decode<std.json.Value>(workspace)?,"root")
+    let key = attr(item,"workspaceKey")
+    if key!="" && key!=digest(root) { return denied(409,"The worker workspace changed.") }
+    let .Some(path) = bench_path(attr(item,"path")) else { return unavailable }
+    let lower = std.text.lower(path)
+    if !(lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdown")) { return unavailable }
+    let .Some(file) = bench_read(root,path,1048576) else { return unavailable }
+    if bench_text(file.data,file.size>1048576).is_none() { return unavailable }
+    let target = first(host,"SELECT json_object('kind','file','projectId',?,'path',?,'workspace',json_object('kind','thread','threadId',?))",[project,path,thread],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(target)?)
+}

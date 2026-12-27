@@ -4,6 +4,8 @@ use std::path::Path;
 mod lists;
 
 fn main() {
+    #[cfg(feature = "blood-orb")]
+    build_blood_orb();
     for name in ["GeistMonoHighlight", "GeistMonoHighlightDark"] {
         let source = format!("assets/geist/{name}.ttf.gz");
         println!("cargo:rerun-if-changed={source}");
@@ -57,6 +59,28 @@ fn main() {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
 
     println!("cargo:rustc-env=TOT_APP_VERSION={version}");
+}
+
+// Only the desktop development launcher opts into this renderer. Link it once
+// so frames never need to cross a process or network boundary.
+#[cfg(feature = "blood-orb")]
+fn build_blood_orb() {
+    for entry in std::fs::read_dir("paint").unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "blood") {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let status = std::process::Command::new("blood")
+        .current_dir("paint")
+        .args(["build", "paint", "--release", "--emit", "staticlib", "-o"])
+        .arg(out.join("libtot_paint.a"))
+        .status()
+        .expect("Blood compiler for the Tot Dev orb");
+    assert!(status.success(), "Blood orb build failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=tot_paint");
 }
 
 fn build_wayland_host() {

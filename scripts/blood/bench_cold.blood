@@ -1,0 +1,95 @@
+namespace tools
+
+// The initial untimed launch creates the same stores as a fresh installation.
+// Keep every run on its own private home, with no real provider or skill fetch.
+priv fn seed_history(dir: str) needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    run("sqlite3",["-batch","-bail","data/tot-dev.sqlite",r#"
+        WITH RECURSIVE series(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM series WHERE i<4999)
+        INSERT INTO messages(id,project_id,role,text,created_at)
+        SELECT 'reply-'||i,'synthetic',CASE WHEN i%2 THEN 'assistant' ELSE 'user' END,
+            'Synthetic update '||i||': '||replace(hex(zeroblob(48)),'00','**Decision**. '),
+            strftime('%Y-%m-%dT%H:%M:%fZ','2026-01-01','+'||i||' seconds') FROM series;
+    "#],dir)?
+}
+
+priv fn benchmark_ms(us: u64) -> str {
+    let fraction="${1000+us%1000}"
+    "${us/1000}.${fraction[1..4]}"
+}
+
+priv fn cold_reads(dir: str, origin: str, history: bool) -> Map<str,str>
+    needs { std.sys.Host } fails { Failure,std.sys.IoError } {
+    let args: Vec<str> = ["-q","-fsS","--noproxy","*","--max-time","4","-H","Origin: $origin","-H","X-Tot-Request: 1",
+        "-w","%{http_code} %{filename_effective} %{time_total}\n"]
+    if history {
+        for a in ["--parallel","--parallel-max","2","-o","catalog","$origin/api/act-as","-o","history","$origin/api/messages?limit=50&view=native"] {
+            args.push(a.clone())
+        }
+    } else {
+        args.push("-o")
+        args.push("identity")
+        args.push("$origin/api/machines?identity=1")
+    }
+    let result: Map<str,str> = Map.new()
+    for line in invoke("/usr/bin/curl",args.view_of(),dir,true)?.lines() {
+        let columns=line.split(" ")
+        require(columns.len()==3 && columns[0]=="200","Failed host benchmark request.")?
+        result.insert(columns[1].clone(),benchmark_ms(transfer_us(columns[2])?))
+    }
+    result
+}
+
+priv fn cold_trial(bundle: str, dir: str, side: u64, pass: u64, expected: str) -> str
+    needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let home="$dir/home"
+    if pass==0 {
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text("$home/.gitconfig","[url \"/nonexistent/\"]\n insteadOf = https://github.com/\n")?
+    }
+    if pass==1 { seed_history(dir)? }
+    let port=desktop_port()?
+    let origin="http://127.0.0.1:$port"
+    let cmd=std.sys.command("$bundle/bin/tot-host")
+    cmd.cwd=bundle.clone()
+    cmd.env=.Some(["PATH=/usr/bin:/bin","HOME=$home","TMPDIR=$home","TOT_HOST_RELEASE=1",
+        "TOT_APP_SERVICE_LEASE=1","TOT_BLOOD_CODEX=/bin/false","TOT_PORT=$port","TOT_DATA_DIR=$dir/data"])
+    let start=std.sys.Clock.now()
+    let host=std.sys.spawn_io(cmd,std.sys.SpawnOptions {stdin:.Pipe,stdout:.Capture,stderr:.Inherit,own_group:true,reset_sigpipe:true})?
+    defer std.sys.IoChild.abort(move host)
+    let bytes=std.bytes.Bytes.new()
+    while bytes.len()<128 && host.read_stdout_within(mut bytes,5000000000)?!=0 {
+        if bytes.to_str()?.contains("\n") { break }
+    }
+    let listening=benchmark_ms((std.sys.Clock.now()-start)/1000)
+    require(bytes.to_str()?.trim()==origin,"The staged host did not start on the expected port.")?
+    let digest=expected.clone()
+    if pass>0 {
+        let identity=cold_reads(dir,origin,false)?.get("identity")?
+        require(attr(std.json.decode<std.json.Value>(std.sys.Fs.read_text("$dir/identity")?)?,"instanceId")!="","Missing host identity.")?
+        let reads=cold_reads(dir,origin,true)?
+        let catalog=std.json.decode<std.json.Value>(std.sys.Fs.read_text("$dir/catalog")?)?
+        let body=std.sys.Fs.read_text("$dir/history")?
+        let history=std.json.decode<std.json.Value>(body)?
+        let rows=history.get("messages")?
+        require(attr(catalog,"latestReplyId")=="reply-4999" && rows.len()==50 && attr(rows.at(49)?,"id")=="reply-4999","Unexpected conversation history.")?
+        digest=sha(std.bytes.of_str(std.json.encode(history)))
+        require(expected=="" || digest==expected,"Conversation history changed across host launches.")?
+        let sample="{\"trial\":${pass-1},\"digest\":\"$digest\",\"side\":$side,\"listeningMs\":$listening,\"identityMs\":$identity,\"catalogMs\":${reads.get("catalog")?},\"historyMs\":${reads.get("history")?},\"responseBytes\":${body.len()}}"
+        std.sys.Stdio.write_out("$sample\n")?
+    }
+    host.close_stdin()
+    require(host.wait_within(5000000000)? is .Some(.Code {code:0}),"The staged host did not shut down cleanly.")?
+    digest
+}
+
+fn benchmark_cold(programs: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let root=scratch()?
+    defer { let _=try std.sys.Fs.remove_tree(root) }
+    let digest=""
+    for pass in 0u64..9 {
+        for i in 0..programs.len() {
+            let side=if pass==0 || pass%2==1 { i } else { programs.len()-1-i }
+            digest=cold_trial(std.sys.Fs.resolve(programs[side])?,"$root/$side",side,pass,digest)?
+        }
+    }
+}

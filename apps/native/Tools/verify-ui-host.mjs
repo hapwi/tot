@@ -1,23 +1,13 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { pairingCommand } from '../../../src/pairing.ts';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { readMachines, invite, revoke } from './host-api.mjs';
 
 const [device, label = 'standard'] = process.argv.slice(2);
 const project = process.env.TOT_IOS_QA_PROJECT;
 if (!project || !device || !/^[A-Za-z0-9 -]+$/.test(device) || !/^[a-z0-9-]{1,64}$/.test(label))
   throw new Error('Set TOT_IOS_QA_PROJECT to the Mac checkout’s apps/native path and pass an existing QA simulator UDID or exact name.');
-const directory = process.env.TOT_DATA_DIR ?? join(homedir(), '.local/share/tot');
-const readMachines = async () => {
-  const response = await fetch('http://127.0.0.1:4317/api/machines');
-  if (!response.ok) throw new Error(`Host read failed: ${response.status}`);
-  return response.json();
-};
 const machine = await readMachines();
-const invitation = await pairingCommand(directory, {
-  command: 'grant', origin: machine.host.endpoint, label: `Tot iOS ${label.slice(0, 18)} ${randomUUID()}`, access: 'control',
-});
+const invitation = await invite(machine.host.endpoint, `Tot iOS ${label.slice(0, 18)} ${randomUUID()}`, 'control');
 const link = invitation.origin + '/#tot-pair=' + encodeURIComponent(JSON.stringify(invitation));
 const input = {
   project, device, label, filter: process.env.TOT_UI_TEST_FILTER ?? '',
@@ -63,6 +53,6 @@ try {
   const owned = after.devices.filter(device => device.label === invitation.label);
   // Pairing revocations share one device registry and are acknowledged in order.
   // react-doctor-disable-next-line react-doctor/async-await-in-loop
-  for (const device of owned) await pairingCommand(directory, { command: 'revoke', deviceId: device.deviceId });
+  for (const device of owned) await revoke(device.deviceId);
   console.log(`Revoked ${owned.length} temporary simulator pairing grant(s).`);
 }

@@ -1,0 +1,145 @@
+namespace tot
+
+const WORKER_CONTROL_TOOL: str = r#"{
+    "name":"tot_worker_control",
+    "description":"List and read existing project threads. Use follow-up on the same thread for corrections and unfinished work. A project lead can steer an active turn. Otherwise messages wait in order or start on an idle worker. Use set-model to change models. Reuse clientRequestId on retry. Every change needs the exact run and the user's exact words as evidence. Check the receipt. Pending delivery is not confirmation.",
+    "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
+        "action":{"enum":["list","read","pause","settle","set-model","resume","follow-up"]},
+        "environmentId":{"type":"string"},"projectId":{"type":"string"},"threadId":{"type":"string"},"runId":{"type":"string"},
+        "modelSelection":{"type":"object","description":"Exact provider instanceId and model, with options when the user requests an effort."},
+        "message":{"type":"string"},"mode":{"enum":["auto","steer","restart"]},"clientRequestId":{"type":"string"},"evidence":{"type":"string"}}}
+}"#
+
+// The caller verified the live provider turn and holds both write locks.
+// Reports and other background turns can read. Only the user's own words in
+// this turn authorize a change.
+fn worker_control_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let raw = std.json.encode(args)
+    if first(tx,r#"SELECT 1 WHERE json_type(?1)='object' AND NOT EXISTS(SELECT 1 FROM json_each(?1)
+        WHERE CASE key WHEN 'modelSelection' THEN type!='object'
+          WHEN 'action' THEN type!='text' WHEN 'environmentId' THEN type!='text' WHEN 'projectId' THEN type!='text'
+          WHEN 'threadId' THEN type!='text' WHEN 'runId' THEN type!='text' WHEN 'message' THEN type!='text'
+          WHEN 'mode' THEN type!='text' WHEN 'clientRequestId' THEN type!='text' WHEN 'evidence' THEN type!='text' ELSE 1 END)"#,
+        [raw.clone()],"")? != "1" { return "Choose a supported worker action." }
+    let action = attr(args,"action")
+    let session = chat_owner(host,tx)?
+    let env = connected_environment(host)?
+    if session == "" || env == "" || scalar(host,"SELECT ?->>'environmentId'",session,"")? != env ||
+       (args.get_view("environmentId").is_some() && attr(args,"environmentId") != env) {
+        return "Choose a worker on the current Tot host."
+    }
+    let lead = plan.thread.starts_with("tot-project-bot:")
+    let text = if lead { lead_request(host,tx,plan)? } else { main_tool_request(host,tx,plan)? }
+    if lead && text == "" { return review_worker_status(host,tx,plan,args)? }
+    let parent = if lead { plan.thread.clone() } else { "" }
+    if action == "list" { return list_workers(host,tx,env,parent,attr(args,"projectId"))? }
+    let change = action != "read"
+    if change && action != "pause" && action != "settle" && action != "set-model" && action != "resume" && action != "follow-up" {
+        return "Choose a supported worker action."
+    }
+    let evidence = attr(args,"evidence").trim()
+    if change && (text == "" || evidence == "" || !text.contains(evidence)) {
+        return "Changing a worker needs the current user's exact instruction."
+    }
+    let thread = attr(args,"threadId")
+    let run = attr(args,"runId")
+    if !valid_id(thread) || thread == plan.thread || thread.starts_with("tot-") || (change && !valid_id(run)) {
+        return "Choose the exact worker thread and run."
+    }
+    if marked(host,"closed-worker:$env:$thread")? { return "This worker was closed." }
+    if action == "resume" && args.get_view("modelSelection").is_some() { return "Set the model first, then resume the paused run." }
+    let model = if args.get_view("modelSelection").is_some() { std.json.encode(args.get("modelSelection") ?? std.json.Value.Null) } else { "" }
+    let mode = if args.get_view("mode").is_some() { attr(args,"mode") } else { "auto" }
+    let follow = lead && action=="follow-up"
+    let request = attr(args,"clientRequestId")
+    if follow && request.trim()!="" { request="${latest_instruction(tx,plan)?}:$request" }
+    let response = worker_action(host,tx,env,WorkerAsk { action: action.clone(), thread: thread.clone(), run, active: "", parent, enabled: true,
+        followup: FollowupAsk { action, message: attr(args,"message"), mode, request,
+            selection: model, sender: plan.thread.clone() } })?
+    let .Text(body) = response.body else { return "Cannot read the worker's state." }
+    if response.status==200 && follow {
+        let assigned = first(tx,r#"INSERT INTO tot_project_followups(command_id,source_id,worker_run)
+            SELECT ?1->>'messageId',h.source_id,d.run_id FROM tot_project_chat b JOIN tot_project_handoffs h ON h.lead_run=b.run_id
+            JOIN tot_delegations d ON d.parent_thread=b.thread_id AND d.environment_id=b.environment_id
+            WHERE b.thread_id=?2 AND b.run_id=?3 AND d.thread_id=?4 AND h.report IS NULL
+            ORDER BY h.rowid DESC LIMIT 1 ON CONFLICT(command_id) DO NOTHING RETURNING worker_run"#,
+            [body.clone(),plan.thread.clone(),plan.run.clone(),thread],"")?
+        // A worker first opened for a quick direct question may have no
+        // review task. Its first assignment through Tot needs one too.
+        if assigned!="" && scalar(tx,"SELECT 1 FROM tot_review_tasks WHERE worker_run=?",assigned,"")?=="" {
+            let task = attr(args,"message")
+            let review = assignment_review(tx,task,task)?
+            run_sql(tx,r#"INSERT INTO tot_review_tasks(task_id,worker_run,plan,revision,prompt)
+                SELECT binding->>'messageId',run_id,?,0,? FROM tot_delegations WHERE run_id=?"#,
+                [review.clone(),outcome_prompt(tx,review,task,0)?,assigned])?
+        }
+    }
+    if response.status == 200 { return body }
+    scalar(tx,"SELECT coalesce(?->>'error','Cannot change this worker.')",body,"")?
+}
+
+// A review is a server notification. Revalidate its exact completed assignment
+// rather than treating it as human authority to see queues or change a thread.
+priv fn review_worker_status(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let task = scalar(tx,"SELECT task_id FROM tot_review_wakes WHERE run_id=?",plan.run,"")?
+    if task=="" { return "The project request is no longer authorized to continue." }
+    let target = review_target(host,tx,plan,task)?
+    if target=="" { return "This review is no longer current. Inspect the latest completed assignment." }
+    let action = attr(args,"action")
+    if action!="list" && action!="read" {
+        return "During a review use tot_project_review revise for corrections to the inspected task."
+    }
+    let row = first(tx,r#"SELECT json_object('environmentId',?1->>'environmentId','projectId',t.project_id,
+        'threadId',t.thread_id,'title',t.title,'taskId',?1->>'taskId','runId',?1->>'runId','status','completed',
+        'isolation',?1->>'isolation','modelSelection',json(t.payload_json->'modelSelection'))
+        FROM orchestration_v2_projection_threads t WHERE t.thread_id=?1->>'threadId'
+          AND (?2->>'action'='list' OR ?2->>'threadId'=t.thread_id)
+          AND NOT EXISTS(SELECT 1 FROM json_each(?2) WHERE key!='action' AND
+            (key NOT IN ('environmentId','projectId','threadId','runId') OR value IS NOT json_extract(?1,'$.'||key)))"#,
+        [target,std.json.encode(args)],"")?
+    if row=="" { return "Choose only the thread and run from this review." }
+    if action=="read" { return row }
+    scalar(tx,"SELECT json_object('environmentId',?1->>'environmentId','status','listed','workers',json_array(json(?1)))",row,"")?
+}
+
+priv fn lead_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if plan.mode != chat_access_mode(host)? || !project_turn_authorized(host,tx,plan.thread,plan.run)? { return "" }
+    let raw = first(tx,r#"SELECT json_object('origin',b.source_id,'text',m.payload_json->>'text') FROM tot_project_chat b
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        WHERE b.thread_id=? AND b.run_id=? AND b.message_id=? AND m.payload_json->>'createdBy'='user'"#,
+        [plan.thread.clone(),plan.run.clone(),plan.message.clone()],"")?
+    if raw == "" { return "" }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let origin = attr(row,"origin")
+    if marked(host,"report-only:$origin")? { return "" }
+    handoff_input(tx,plan,attr(row,"text"))?
+}
+
+priv fn list_workers(host: Tx, tx: Tx, env: str, parent: str, project: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let rows = statement(tx,r#"SELECT t.project_id,r.run_id,json_object('threadId',t.thread_id,'runId',r.run_id,'title',t.title,
+        'isolation',CASE WHEN coalesce(t.payload_json->>'worktreePath','')='' THEN 'shared' ELSE 'worktree' END,
+        'projectId',t.project_id,'status',r.status,'modelSelection',json(t.payload_json->'modelSelection'),
+        'queuedFollowUps',(SELECT count(*) FROM tot_worker_followups f WHERE f.thread_id=t.thread_id AND f.status='pending'))
+        FROM tot_delegations d LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=d.thread_id
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
+        WHERE d.environment_id=?1 AND (?2='' OR d.parent_thread=?2) AND (?3='' OR t.project_id=?3)
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.payload_json->>'settledAt' IS NULL
+          AND t.payload_json->>'settledOverride' IS NOT 'settled' ORDER BY t.updated_at DESC LIMIT 50"#,
+        [env.clone(),parent.clone(),project.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    let list = "[]"
+    while next_row(rows)? {
+        if !authorized(host,column(rows,0)?)? { continue }
+        let item = column(rows,2)?
+        let run = column(rows,1)?
+        if attr(stored_json(host,"stopped-run:$run")?,"stopMode") == "pause" {
+            item = first(tx,"SELECT json_set(?1,'$.status',CASE WHEN ?1->>'status' IN ('starting','running','waiting') THEN 'pausing' ELSE 'paused' END)",[item],"")?
+        }
+        list = first(tx,"SELECT json_insert(?,'$[#]',json(?))",[list,item],"")?
+    }
+    first(tx,"SELECT json_object('environmentId',?,'status','listed','workers',json(?))",[env.clone(),list],"")?
+}

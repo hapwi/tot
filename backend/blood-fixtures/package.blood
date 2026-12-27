@@ -1,0 +1,5 @@
+Package {
+    name: "tot-fixtures"
+    version: "0.1.0"
+    entry: "background_fixture.main"
+}

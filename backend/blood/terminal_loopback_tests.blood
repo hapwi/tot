@@ -1,0 +1,97 @@
+namespace tot
+
+priv fn loopback_device(origin: str, host: Tx) -> DeviceClient needs { SQLite } fails { DbError, std.json.Bad } {
+    let instance = std.json.decode<str>(setting(host,"pairing:instanceId","")?)?
+    DeviceClient { origin: origin.clone(), instance }
+}
+
+priv fn pty_select(local: DeviceClient, mode: str) needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let _ = device_call(local,"/api/chat/selection","{\"providerId\":\"codex\",\"modelId\":\"offline\",\"runtimeMode\":\"$mode\"}",200)?
+}
+
+priv fn pty_turn(local: DeviceClient, host: Tx, text: str)
+    needs { std.sys.Host, SQLite } fails { std.sys.IoError, std.Malformed, std.json.Bad, DbError } {
+    let _ = device_call(local,"/api/message","{\"id\":\"message-$text\",\"text\":\"$text\"}",202)?
+    wait_record(host,"SELECT status FROM work WHERE id=?","message-$text","completed")?
+}
+
+priv fn pty_check(local: DeviceClient, workspace: str, cwd: str, lead: str)
+    needs { std.sys.Host, SQLite } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let project = lead!=""
+    let prefix = if project { "project-" } else { "" }
+    let raw = std.sys.Fs.read_text("$workspace/${prefix}terminal-ready")?
+    let key = wh_json(raw)?
+    let thread = attr(key,"threadId")
+    let id = attr(key,"terminalId")
+    let read = "/api/terminals?threadId=${provider_component(thread)}&terminalId=${provider_component(id)}"
+    let stop = "/api/terminals/stop"
+    let control = DeviceClient { token: attr(device_pair(local,"control")?,"accessToken"), ..local.clone() }
+    let reader = if project { control.clone() } else {
+        DeviceClient { token: attr(device_pair(local,"read")?,"accessToken"), ..local.clone() }
+    }
+    let listing = device_call(reader,"/api/terminals","",200)?
+    assert listing.get("canStop")? == .Bool(project)
+    let items = listing.get("terminals")?
+    assert items.len()==1
+    let item = items.at(0)?
+    assert attr(item,"cwd")==cwd && attr(item,"threadId")==thread && attr(item,"terminalId")==id
+    assert item.get_view("output").is_none() && item.get_view("command").is_none()
+    if project { assert thread==lead } else {
+        assert attr(item,"name")=="Test job"
+        assert device_call(reader,"/api/terminals?count=1","",200)? == wh_json(r#"{"runningCount":1}"#)?
+        let _ = device_call(reader,read,"",403)?
+        let _ = device_call(reader,stop,raw,403)?
+        let _ = device_call(control,stop,std.json.encode(with_member(key,"threadId",json_text("other"))),404)?
+    }
+    let deadline = wh_deadline()
+    loop {
+        let current = device_call(control,read,"",200)?
+        assert attr(current,"status")=="running"
+        if attr(current,"output")==if project { "project-running" } else { "streaming" } { break }
+        wh_pause(deadline)
+    }
+    let pid = std.sys.Fs.read_text("$cwd/terminal-pid")?.trim()
+    assert std.sys.Fs.exists("/proc/$pid")?
+    assert device_call(control,stop,raw,200)? == wh_json(r#"{"closed":true}"#)?
+    assert !std.sys.Fs.exists("/proc/$pid")?
+    assert device_call(control,"/api/terminals","",200)?.get("terminals")?.len()==0
+    assert device_call(local,"/api/terminals?count=1","",200)? == wh_json(r#"{"runningCount":0}"#)?
+    let _ = device_call(control,read,"",404)?
+}
+
+priv fn pty_loopback(root: str, project: bool)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let child = std.sys.spawn_io(worker_host(root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let origin = read_origin(mut child)?
+    assert origin.starts_with("http://127.0.0.1:")
+    let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+    defer { let _ = SQLite.close(db) }
+    let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+    defer { let _ = SQLite.close(execution) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(execution,c"PRAGMA busy_timeout=3000"))?
+    let host = Tx { db }
+    let tx = Tx { db: execution }
+    let local = loopback_device(origin,host)?
+    let workspace = "$root/tot-dev.execution/workspace"
+    if project {
+        project_pty_loopback(local,host,tx,root,workspace)?
+        return
+    }
+    pty_select(local,"approval-required")?
+    pty_turn(local,host,"terminal-denied")?
+    let empty = device_call(local,"/api/terminals","",200)?
+    assert empty.get("terminals")?.len()==0 && flag(empty,"canStop")
+    assert scalar(tx,r#"UPDATE projection_projects SET scripts_json='[{"id":"status","name":"Status","command":"printf ''ready''; exit 7"}]'
+        WHERE workspace_root=? RETURNING 1"#,workspace,"")?=="1"
+    pty_select(local,"full-access")?
+    pty_turn(local,host,"terminal-run")?
+    pty_check(local,workspace,workspace,"")?
+}
+
+test "compiled host enforces paired PTY read and stop permissions and reaps children" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-terminal",|root: str| -> () { pty_loopback(root,false)? })?
+    }
+}

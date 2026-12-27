@@ -1,0 +1,5 @@
+Package {
+    name: "tot-tools"
+    version: "0.1.0"
+    entry: "tools.main"
+}

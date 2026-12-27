@@ -1,0 +1,431 @@
+namespace background_fixture
+
+// Offline Codex app-server fixture for compiled Blood background-work tests.
+// Implements the Codex JSON-RPC-over-stdio protocol for a single turn.
+
+struct FixtureError { reason: str }
+
+
+priv fn send_line(json: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$json\n")?
+}
+
+priv fn esc_str(s: str) -> str {
+    let out = "\""
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push("\\\"") }
+        else if b == 92u8 { out.push("\\\\") }
+        else if b == 10u8 { out.push("\\n") }
+        else if b == 13u8 { out.push("\\r") }
+        else if b == 9u8 { out.push("\\t") }
+        else { out.push(s[i..i+1]) }
+        i += 1
+    }
+    out.push("\"")
+    out
+}
+
+priv fn doc_str(node: std.json.DocNode, key: str) -> str {
+    if node.get(key) is .Some(v) { return v.as_str() ?? "" }
+    ""
+}
+
+priv fn doc_i64(node: std.json.DocNode, key: str) -> i64 {
+    if node.get(key) is .Some(v) { return v.as_i64() ?? 0i64 }
+    0i64
+}
+
+priv fn doc_bool(node: std.json.DocNode, key: str) -> bool {
+    if node.get(key) is .Some(v) { return v.as_bool() ?? false }
+    false
+}
+
+priv fn wait_file(name: str, deadline: u64) -> bool
+    needs { std.sys.Fs, std.sys.Clock } {
+    while !(std.sys.Fs.exists(name) ?? false) {
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+
+priv fn path_leaf(p: str) -> str {
+    let parts = p.split("/")
+    if parts.len() == 0 { return "" }
+    parts[parts.len()-1].clone()
+}
+
+priv fn path_parent_leaf(p: str) -> str {
+    let parts = p.split("/")
+    if parts.len() < 2 { return "" }
+    parts[parts.len()-2].clone()
+}
+
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let result = try { run()? } catch {
+            std.Malformed { .. } => 1u8,
+            std.sys.IoError { .. } => 1u8,
+            std.json.Bad { .. } => 1u8,
+            FixtureError { .. } => 1u8,
+        }
+        result
+    }
+}
+
+priv fn run() -> u8
+    needs { std.sys.Host } fails { std.Malformed, std.sys.IoError, std.json.Bad, FixtureError } {
+    let args = std.os.args()
+    if args.len() < 3 || args[0] != "app-server" || args[1] != "--listen" || args[2] != "stdio://" {
+        std.sys.Stdio.eprintln("background_fixture: expected app-server --listen stdio://")
+        return 1u8
+    }
+
+    let buf = std.bytes.Bytes.new()
+    let offset = 0u64
+
+    // initialize
+    let hello_doc_line = fixture_io.read_line(mut buf, mut offset)?
+    let hello_doc = std.json.Doc.parse_bytes(std.bytes.of_str(hello_doc_line))?
+    let hello_id = doc_str(hello_doc.root(), "id")
+    send_line("{\"id\":\"${hello_id}\",\"result\":{\"userAgent\":\"offline-bg/0.171.0\"}}")?
+
+    // initialized (no response needed)
+    let _ = fixture_io.read_line(mut buf, mut offset)?
+
+    let cwd = std.sys.Fs.resolve(".")?
+    let cwd_leaf = path_leaf(cwd)
+    let cwd_parent_leaf = path_parent_leaf(cwd)
+    let main_chat = cwd_leaf == "workspace" && cwd_parent_leaf == "tot-dev.execution"
+
+    let start_line = fixture_io.read_line(mut buf, mut offset)?
+    if start_line == "" { return 0u8 }
+    let start_doc = std.json.Doc.parse_bytes(std.bytes.of_str(start_line))?
+    let start_method = doc_str(start_doc.root(), "method")
+    let start_id = doc_str(start_doc.root(), "id")
+
+    // Handle optional account/read
+    if main_chat && start_method == "account/read" {
+        send_line("{\"id\":\"${start_id}\",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"bg@example.invalid\"},\"requiresOpenaiAuth\":true}}")?
+        let next_doc_line = fixture_io.read_line(mut buf, mut offset)?
+    let next_doc = std.json.Doc.parse_bytes(std.bytes.of_str(next_doc_line))?
+        start_method = doc_str(next_doc.root(), "method")
+        start_id = doc_str(next_doc.root(), "id")
+    }
+
+    if start_method == "model/list" {
+        send_line("{\"id\":\"${start_id}\",\"result\":{\"data\":[{\"model\":\"offline\",\"displayName\":\"Offline\",\"isDefault\":true}],\"nextCursor\":null}}")?
+        let next_line = fixture_io.read_line(mut buf, mut offset)?
+        if next_line == "" { return 0u8 }
+        let next_doc = std.json.Doc.parse_bytes(std.bytes.of_str(next_line))?
+        start_method = doc_str(next_doc.root(), "method")
+        start_id = doc_str(next_doc.root(), "id")
+    }
+
+    let resume = if main_chat { std.sys.Fs.exists("deliveries")? } else { start_method=="thread/resume" }
+    let expected = if resume { "thread/resume" } else { "thread/start" }
+    if start_method != expected { fail FixtureError { reason: "wrong thread method" } }
+
+    let thread_id = if main_chat { "bg-main-thread" } else { "bg-worker-$cwd_leaf" }
+    let thread_id_json = esc_str(thread_id)
+    send_line("{\"id\":\"${start_id}\",\"result\":{\"thread\":{\"id\":${thread_id_json}}}}")?
+
+    // turn/start
+    let turn_doc_line = fixture_io.read_line(mut buf, mut offset)?
+    let turn_doc = std.json.Doc.parse_bytes(std.bytes.of_str(turn_doc_line))?
+    let turn_id_num = doc_str(turn_doc.root(), "id")
+    let turn_params = turn_doc.root().get("params") ?? turn_doc.root()
+    let sandbox = if turn_params.get("sandboxPolicy") is .Some(sp) { doc_str(sp, "type") } else { "" }
+
+    // Extract text from input[0].text
+    let full_text = if turn_params.get("input") is .Some(input_arr) {
+        let it = input_arr.elems()
+        if it.next(input_arr) is .Some(first_input) {
+            doc_str(first_input, "text")
+        } else { "" }
+    } else { "" }
+
+    let text = if full_text.contains("\n\nHow Tot workers work:\n") {
+        full_text.split("\n\nHow Tot workers work:\n")[0].clone()
+    } else {
+        full_text.clone()
+    }
+
+    let delivery_count = fixture_io.delivery_count()?
+    let turn_num = delivery_count + 1
+    let turn_id = "${thread_id}-turn-${turn_num}"
+    let turn_id_json = esc_str(turn_id)
+
+    send_line("{\"id\":\"${turn_id_num}\",\"result\":{\"turn\":{\"id\":${turn_id_json},\"status\":\"inProgress\"}}}")?
+    send_line("{\"method\":\"turn/started\",\"params\":{\"threadId\":${thread_id_json},\"turn\":{\"id\":${turn_id_json},\"status\":\"inProgress\"}}}")?
+
+    let label = text.clone()
+    let reply = if main_chat {
+        if text == "retain-work" {
+            handle_retain_work(mut buf, mut offset, thread_id, turn_id, sandbox)?
+            "Initial reply sent; follow-up retained."
+        } else if text.starts_with("Internal unfinished-request check.") {
+            label = "unfinished-check"
+            handle_unfinished_check(mut buf, mut offset, thread_id, turn_id, sandbox)?
+            "Unfinished request checked and addressed."
+        } else if text == "launch-two-workers" {
+            handle_launch_workers(mut buf, mut offset, thread_id, turn_id)?
+            "Launched two project workers."
+        } else if text == "unpause-check" {
+            std.sys.write_text("unpause-active", "")?
+            let deadline = std.sys.Clock.now() + 10000000000u64
+            if !wait_file("release-unpause", deadline) { fail FixtureError { reason: "timeout waiting for release-unpause" } }
+            "Resumed main chat reply."
+        } else if text.starts_with("Project lead reports for request") {
+            label = "worker-notification"
+            if sandbox != "readOnly" { fail FixtureError { reason: "expected the chat access mode" } }
+            if !text.contains("worker-keep finished") { fail FixtureError { reason: "missing worker-keep finished" } }
+            if text.contains("worker-dismiss") { fail FixtureError { reason: "unexpected worker-dismiss" } }
+            if text.contains("ext-env-remote") { fail FixtureError { reason: "unexpected ext-env-remote" } }
+            "Delivered surviving worker update."
+        } else { "done" }
+    } else {
+        if text.starts_with("launch-two-workers") {
+            delegate_workers(mut buf,mut offset,thread_id,turn_id)?
+            "Checking with the workers."
+        } else if text.starts_with("A worker finished.") {
+            if text.contains("worker-keep finished") { fail FixtureError { reason: "worker output in review prompt" } }
+            "Checked that worker-keep finished."
+        } else if text == "worker-keep" { "worker-keep finished" }
+        else if text == "worker-dismiss" { "worker-dismiss finished" }
+        else { "done" }
+    }
+
+    fixture_io.append("deliveries", label)?
+
+    let reply_json = esc_str(reply)
+    send_line("{\"method\":\"item/completed\",\"params\":{\"threadId\":${thread_id_json},\"turnId\":${turn_id_json},\"item\":{\"type\":\"agentMessage\",\"id\":${turn_id_json},\"phase\":\"final_answer\",\"text\":${reply_json}}}}")?
+    send_line("{\"method\":\"turn/completed\",\"params\":{\"threadId\":${thread_id_json},\"turn\":{\"id\":${turn_id_json},\"status\":\"completed\"}}}")?
+
+    0u8
+}
+
+priv fn call_tool_raw(mut buf: std.bytes.Bytes, mut offset: u64, number: i64, tool: str,
+    thread_id: str, turn_id: str, arguments: str) -> (bool, str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad } {
+    let thread_json = esc_str(thread_id)
+    let turn_json = esc_str(turn_id)
+    let tool_json = esc_str(tool)
+    let call_id_json = esc_str("bg-call-${number}")
+    send_line("{\"method\":\"item/tool/call\",\"id\":${number},\"params\":{\"threadId\":${thread_json},\"turnId\":${turn_json},\"tool\":${tool_json},\"callId\":${call_id_json},\"arguments\":${arguments}}}")?
+    let resp_doc_line = fixture_io.read_line(mut buf, mut offset)?
+    let resp_doc = std.json.Doc.parse_bytes(std.bytes.of_str(resp_doc_line))?
+    let resp_id = doc_i64(resp_doc.root(), "id")
+    if resp_id != number { return (false, "") }
+    let result = resp_doc.root().get("result") ?? resp_doc.root()
+    let success = doc_bool(result, "success")
+    let content_text = if result.get("contentItems") is .Some(items) {
+        let it = items.elems()
+        if it.next(items) is .Some(first) { doc_str(first, "text") } else { "" }
+    } else { "" }
+    (success, content_text)
+}
+
+priv fn call_ok(mut buf: std.bytes.Bytes, mut offset: u64, number: i64, tool: str,
+    thread_id: str, turn_id: str, arguments: str) -> std.json.Doc
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let (success, text) = call_tool_raw(mut buf, mut offset, number, tool, thread_id, turn_id, arguments)?
+    if !success { fail FixtureError { reason: "expected tool success for ${tool}/${number}" } }
+    let doc = std.json.Doc.new()
+    doc.parse_bytes_into(std.bytes.of_str(text))?
+    doc
+}
+
+priv fn call_fail(mut buf: std.bytes.Bytes, mut offset: u64, number: i64, tool: str,
+    thread_id: str, turn_id: str, arguments: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let (success, _) = call_tool_raw(mut buf, mut offset, number, tool, thread_id, turn_id, arguments)?
+    if success { fail FixtureError { reason: "expected tool failure for ${tool}/${number}" } }
+}
+
+priv fn req_ok(mut buf: std.bytes.Bytes, mut offset: u64, number: i64, args: str, tid: str, turnid: str) -> std.json.Doc
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    call_ok(mut buf, mut offset, number, "tot_requests", tid, turnid, args)?
+}
+
+priv fn req_fail(mut buf: std.bytes.Bytes, mut offset: u64, number: i64, args: str, tid: str, turnid: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    call_fail(mut buf, mut offset, number, "tot_requests", tid, turnid, args)?
+}
+
+priv fn five_tasks() -> str {
+    let s = "["
+    let i = 0u64
+    while i < 5u64 {
+        if i > 0u64 { s.push(",") }
+        s.push("{\"id\":\"part-${i}\",\"title\":\"Part ${i}\",\"request\":\"Keep work\",\"finishCriteria\":\"Verified\",\"gate\":\"deferred\",\"completion\":\"outcome\"}")
+        i += 1
+    }
+    s.push("]")
+    s
+}
+
+priv fn two_tasks() -> str {
+    "[{\"id\":\"part-0\",\"title\":\"Part 0\",\"request\":\"Keep work\",\"finishCriteria\":\"Verified\",\"gate\":\"deferred\",\"completion\":\"outcome\"},{\"id\":\"part-1\",\"title\":\"Part 1\",\"request\":\"Keep work\",\"finishCriteria\":\"Verified\",\"gate\":\"deferred\",\"completion\":\"outcome\"}]"
+}
+
+priv fn five_tasks_dup() -> str {
+    let s = five_tasks()
+    s.push(",{\"id\":\"part-0\",\"title\":\"Part 0 dup\",\"request\":\"Keep work\",\"finishCriteria\":\"Verified\",\"gate\":\"deferred\",\"completion\":\"outcome\"}]")
+    // remove last ] from five_tasks first
+    let base = five_tasks()
+    let without_bracket = base[0..base.len()-1]
+    "${without_bracket},${s[s.len()-120..s.len()]}"
+}
+
+priv fn items_first_field(doc: std.json.Doc, field_name: str) -> str {
+    if doc.root().get("items") is .Some(arr) {
+        let it = arr.elems()
+        if it.next(arr) is .Some(e) { return doc_str(e, field_name) }
+    }
+    ""
+}
+
+priv fn items_first_i64(doc: std.json.Doc, field_name: str) -> i64 {
+    if doc.root().get("items") is .Some(arr) {
+        let it = arr.elems()
+        if it.next(arr) is .Some(e) { return doc_i64(e, field_name) }
+    }
+    0i64
+}
+
+priv fn handle_retain_work(mut buf: std.bytes.Bytes, mut offset: u64, thread_id: str, turn_id: str, sandbox: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    if sandbox != "dangerFullAccess" { fail FixtureError { reason: "expected dangerFullAccess" } }
+
+    let tasks = five_tasks()
+    let tasks2 = two_tasks()
+    let tasks_dup = build_five_plus_one_dup()
+
+    let d101 = req_ok(mut buf, mut offset, 101i64, "{\"action\":\"order\"}", thread_id, turn_id)?
+    if doc_i64(d101.root(), "version") != 0i64 { fail FixtureError { reason: "expected version 0" } }
+
+    req_fail(mut buf, mut offset, 102i64, "{\"action\":\"order\",\"version\":0,\"items\":${tasks},\"evidence\":\"invented\"}", thread_id, turn_id)?
+
+    let d103 = req_ok(mut buf, mut offset, 103i64, "{\"action\":\"order\",\"version\":0,\"items\":${tasks},\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+    if doc_i64(d103.root(), "version") != 1i64 { fail FixtureError { reason: "expected version 1" } }
+    if !doc_bool(d103.root(), "recorded") { fail FixtureError { reason: "expected recorded true" } }
+
+    let _ = req_ok(mut buf, mut offset, 104i64, "{\"action\":\"order\",\"version\":0,\"items\":${tasks},\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+
+    req_fail(mut buf, mut offset, 105i64, "{\"action\":\"order\",\"version\":0,\"items\":${tasks2},\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+    req_fail(mut buf, mut offset, 106i64, "{\"action\":\"order\",\"version\":1,\"items\":${tasks2},\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+    req_fail(mut buf, mut offset, 107i64, "{\"action\":\"order\",\"version\":1,\"items\":${tasks_dup},\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+
+    let d108 = req_ok(mut buf, mut offset, 108i64, "{\"action\":\"order\",\"offset\":0}", thread_id, turn_id)?
+    if doc_i64(d108.root(), "nextOffset") != 4i64 { fail FixtureError { reason: "expected nextOffset 4" } }
+
+    let d109 = req_ok(mut buf, mut offset, 109i64, "{\"action\":\"order\",\"offset\":4}", thread_id, turn_id)?
+    if items_first_field(d109, "id") != "part-4" { fail FixtureError { reason: "expected part-4" } }
+
+    let d110 = req_ok(mut buf, mut offset, 110i64, "{\"action\":\"order\",\"version\":1,\"workId\":\"ordered:part-2\",\"gate\":\"cancelled\",\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+    if doc_i64(d110.root(), "version") != 2i64 { fail FixtureError { reason: "expected version 2" } }
+
+    let d111 = req_ok(mut buf, mut offset, 111i64, "{\"action\":\"order\"}", thread_id, turn_id)?
+    if doc_i64(d111.root(), "hiddenFinishedCount") != 1i64 { fail FixtureError { reason: "expected hiddenFinishedCount 1" } }
+
+    let d112 = req_ok(mut buf, mut offset, 112i64, "{\"action\":\"order\",\"workId\":\"part-2\"}", thread_id, turn_id)?
+    if items_first_i64(d112, "revision") != 2i64 { fail FixtureError { reason: "expected part-2 revision 2" } }
+
+    let d113 = req_ok(mut buf, mut offset, 113i64, "{\"action\":\"order\",\"workId\":\"part-3\"}", thread_id, turn_id)?
+    if items_first_i64(d113, "revision") != 1i64 { fail FixtureError { reason: "expected part-3 revision 1" } }
+
+    req_fail(mut buf, mut offset, 114i64, "{\"action\":\"order\",\"version\":3,\"items\":${tasks},\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+
+    let d_ret = req_ok(mut buf, mut offset, 1i64, "{\"action\":\"retain\",\"reason\":\"Verify follow-up step\"}", thread_id, turn_id)?
+    if !doc_bool(d_ret.root(), "retained") { fail FixtureError { reason: "expected retained true" } }
+    if doc_str(d_ret.root(), "status") != "pending" { fail FixtureError { reason: "expected status pending" } }
+    if doc_i64(d_ret.root(), "revision") != 1i64 { fail FixtureError { reason: "expected revision 1" } }
+
+    std.sys.write_text("retain-started", "")?
+    let deadline = std.sys.Clock.now() + 10000000000u64
+    if !wait_file("release-retain", deadline) { fail FixtureError { reason: "timeout waiting for release-retain" } }
+}
+
+priv fn build_five_plus_one_dup() -> str {
+    let s = "["
+    let i = 0u64
+    while i < 5u64 {
+        if i > 0u64 { s.push(",") }
+        s.push("{\"id\":\"part-${i}\",\"title\":\"Part ${i}\",\"request\":\"Keep work\",\"finishCriteria\":\"Verified\",\"gate\":\"deferred\",\"completion\":\"outcome\"}")
+        i += 1
+    }
+    s.push(",{\"id\":\"part-0\",\"title\":\"Part 0 dup\",\"request\":\"Keep work\",\"finishCriteria\":\"Verified\",\"gate\":\"deferred\",\"completion\":\"outcome\"}]")
+    s
+}
+
+priv fn handle_unfinished_check(mut buf: std.bytes.Bytes, mut offset: u64, thread_id: str, turn_id: str, sandbox: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    if sandbox != "dangerFullAccess" { fail FixtureError { reason: "expected the chat access mode" } }
+
+    req_fail(mut buf, mut offset, 115i64,
+        "{\"action\":\"order\",\"workId\":\"part-2\",\"version\":2,\"gate\":\"continue\",\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+
+    let d10 = req_ok(mut buf, mut offset, 10i64, "{\"action\":\"read\"}", thread_id, turn_id)?
+    let (work_id, revision) = if d10.root().get("items") is .Some(arr) {
+        let it = arr.elems()
+        if it.next(arr) is .Some(e) { (doc_str(e, "workId"), doc_i64(e, "revision")) } else { ("", 0i64) }
+    } else { ("", 0i64) }
+    if work_id != "bg-retain-000001" { fail FixtureError { reason: "wrong workId" } }
+    if revision != 1i64 { fail FixtureError { reason: "expected revision 1" } }
+
+    let work_id_json = esc_str(work_id)
+
+    req_fail(mut buf, mut offset, 11i64,
+        "{\"action\":\"cancelled\",\"workId\":${work_id_json},\"revision\":1,\"reason\":\"cancel\",\"evidence\":\"retain-work\"}", thread_id, turn_id)?
+    req_fail(mut buf, mut offset, 12i64,
+        "{\"action\":\"addressed\",\"workId\":${work_id_json},\"revision\":99,\"reason\":\"wrong rev\"}", thread_id, turn_id)?
+    let _ = req_ok(mut buf, mut offset, 13i64,
+        "{\"action\":\"read\",\"workId\":\"out-of-scope-99\"}", thread_id, turn_id)?
+
+    let d14 = req_ok(mut buf, mut offset, 14i64,
+        "{\"action\":\"addressed\",\"workId\":${work_id_json},\"revision\":1,\"reason\":\"Verified follow-up complete.\"}", thread_id, turn_id)?
+    if doc_str(d14.root(), "status") != "addressed" { fail FixtureError { reason: "expected status addressed" } }
+    if doc_i64(d14.root(), "revision") != 2i64 { fail FixtureError { reason: "expected revision 2" } }
+}
+
+priv fn handle_launch_workers(mut buf: std.bytes.Bytes, mut offset: u64, thread_id: str, turn_id: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let (raw_ok, raw_text) = call_tool_raw(mut buf, mut offset, 20i64, "tot_projects", thread_id, turn_id, "{}")?
+    if !raw_ok { fail FixtureError { reason: "tot_projects failed: $raw_text" } }
+    let d20 = std.json.Doc.new()
+    d20.parse_bytes_into(std.bytes.of_str(raw_text))?
+    let pid = if d20.root().get("projects") is .Some(arr) {
+        let it = arr.elems()
+        if it.next(arr) is .Some(e) { doc_str(e, "projectId") } else { "" }
+    } else { "" }
+    if pid == "" { fail FixtureError { reason: "no project found in: $raw_text" } }
+    let pid_json = esc_str(pid)
+
+    let (ok, result) = call_tool_raw(mut buf,mut offset,21i64,"tot_project_handoff",thread_id,turn_id,
+        "{\"projectId\":${pid_json},\"brief\":\"Check both tasks independently.\"}")?
+    if !ok { fail FixtureError { reason: "handoff failed: $result" } }
+}
+
+priv fn delegate_workers(mut buf: std.bytes.Bytes, mut offset: u64, thread_id: str, turn_id: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let (ok21, text21) = call_tool_raw(mut buf, mut offset, 21i64, "tot_thread_start", thread_id, turn_id,
+        "{\"task\":\"worker-keep\",\"title\":\"Keep worker\",\"clientRequestId\":\"keep-1\",\"isolation\":\"shared\"}")?
+    if !ok21 { fail FixtureError { reason: "tot_thread_start#21 failed: $text21" } }
+    let d21 = std.json.Doc.new()
+    d21.parse_bytes_into(std.bytes.of_str(text21))?
+    let keep_id = doc_str(d21.root(), "threadId").clone()
+
+    let (ok22, text22) = call_tool_raw(mut buf, mut offset, 22i64, "tot_thread_start", thread_id, turn_id,
+        "{\"task\":\"worker-dismiss\",\"title\":\"Dismiss worker\",\"clientRequestId\":\"dismiss-1\",\"isolation\":\"shared\"}")?
+    if !ok22 { fail FixtureError { reason: "tot_thread_start#22 failed: $text22" } }
+    let d22 = std.json.Doc.new()
+    d22.parse_bytes_into(std.bytes.of_str(text22))?
+    let dismiss_id = doc_str(d22.root(), "threadId").clone()
+
+    std.sys.write_text("launched-threads", "{\"keep\":${esc_str(keep_id)},\"dismiss\":${esc_str(dismiss_id)}}")?
+}

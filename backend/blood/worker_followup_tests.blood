@@ -1,0 +1,57 @@
+namespace tot
+
+test "worker model choices accept one exact catalog model that supports the worker's access" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        let host = Tx { db }
+        run_sql(host,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+        save_setting(host,"chat-catalog",r#"{"environmentId":"env","providers":[
+            {"instanceId":"codex","driver":"codex","status":"ready","models":[{"slug":"first","name":"First"}]},
+            {"instanceId":"pi","driver":"pi","status":"ready","supportedRuntimeModes":["full-access"],"models":[{"slug":"small","name":"Small"}]}]}"#)?
+        let expected = worker_model(host,"env",r#"{"instanceId":"codex","model":"first"}"#,"approval-required")?
+        assert scalar(host,"SELECT ?1->>'instanceId'||':'||(?1->>'model')",expected,"")? == "codex:first"
+        for same in [r#"{"provider":"codex","modelId":"first"}"#,r#"{"instanceId":"codex","providerInstanceId":"codex","model":"first","options":[]}"#] {
+            assert worker_model(host,"env",same,"approval-required")? == expected
+        }
+        for refused in [r#"{"instanceId":"codex"}"#,r#"{"instanceId":"codex","model":"absent"}"#,r#"{"instanceId":" codex","model":"first"}"#,
+            r#"{"instanceId":"codex","provider":"pi","model":"first"}"#,r#"{"instanceId":"codex","model":"first","path":"/tmp"}"#,"[]","broken"] {
+            assert worker_model(host,"env",refused,"approval-required")? == ""
+        }
+        assert worker_model(host,"other",r#"{"instanceId":"codex","model":"first"}"#,"approval-required")? == ""
+        // A provider that cannot enforce the worker's access is never offered it.
+        let small = r#"{"instanceId":"pi","model":"small"}"#
+        assert worker_model(host,"env",small,"approval-required")? == ""
+        assert worker_model(host,"env",small,"full-access")? != ""
+    }
+}
+
+test "pause cancels model changes and keeps waiting messages while stop cancels both" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO tot_worker_followups(command_id,environment_id,thread_id,requested_run,delivery,selection_json,message,
+            sender,input_json,status,accepted_json,created_at) VALUES
+            ('move','env','a','r','restart','','m','','[]','pending','{"status":"restarting"}','now'),
+            ('one','env','a','r','queue','','m','','[]','pending','{"status":"queued"}','now'),
+            ('two','env','a','r','queue','','m','','[]','pending','{"status":"queued"}','now'),
+            ('other','env','b','r','queue','','m','','[]','pending','{"status":"queued"}','now')"#,[])?
+        let state = "SELECT group_concat(command_id||':'||status,' ') FROM (SELECT * FROM tot_worker_followups ORDER BY rowid)"
+        // Withdrawal needs the exact environment, thread and a waiting message.
+        assert !cancel_queued_followup(tx,"env","a","move")?
+        assert !cancel_queued_followup(tx,"env","b","one")? && !cancel_queued_followup(tx,"else","a","one")?
+        assert cancel_queued_followup(tx,"env","a","one")? && !cancel_queued_followup(tx,"env","a","one")?
+        assert cancel_followups(tx,"a",true,"Paused.")? && !cancel_followups(tx,"a",true,"Paused.")?
+        assert first(tx,state,[],"")? == "move:cancelled one:cancelled two:pending other:pending"
+        assert scalar(tx,"SELECT accepted_json->>'status'||':'||(accepted_json->>'reason') FROM tot_worker_followups WHERE command_id=?","move","")? == "cancelled:Paused."
+        assert followup_pending(tx,"a")? && cancel_followups(tx,"a",false,"Stopped.")? && !followup_pending(tx,"a")?
+        assert followup_pending(tx,"b")?
+        // One source run has at most one continuation.
+        run_sql(tx,"UPDATE tot_worker_followups SET source_run='r' WHERE command_id='one'",[])?
+        assert (try run_sql(tx,"UPDATE tot_worker_followups SET source_run='r' WHERE command_id='two'",[])).is_err()
+    }
+}

@@ -1,0 +1,43 @@
+namespace tot
+
+test "subscription windows use the provider's units and drop expired or invalid allowances" {
+    provide { SQLite } {
+        let host = Tx { db: SQLite.open(c":memory:") }
+        defer { let _ = SQLite.close(host.db) }
+        let go = subscription_windows(host,"opencode",r#"{"usage":{
+            "rolling":{"percent":13.2,"resetsAt":"2099-01-01T00:00:00Z"},
+            "weekly":{"percent":33,"resetsAt":"2000-01-01T00:00:00Z"},
+            "monthly":{"percent":"invalid","resetsAt":"2099-01-01T00:00:00Z"}}}"#)?
+        assert scalar(host,"SELECT json_array_length(?)",go,"")?=="1"
+        assert scalar(host,"SELECT ?->>'$[0].usedPercent'",go,"")?=="13.2"
+        let grok = subscription_windows(host,"grok",r#"{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2025-01-01T00:00:00Z","end":"2099-01-01T00:00:00Z"}}}"#)?
+        assert scalar(host,"SELECT ?->>'$[0].usedPercent'",grok,"")?=="0"
+        assert scalar(host,"SELECT ?->>'$[0].kind'",grok,"")?=="weekly"
+        assert subscription_windows(host,"grok","{}")?=="[]"
+        assert subscription_windows(host,"grok","malformed")?=="[]"
+        assert subscription_windows(host,"grok",r#"{"config":{"creditUsagePercent":42,"currentPeriod":{"end":"2000-01-01T00:00:00Z"}}}"#)?=="[]"
+    }
+}
+
+test "subscription billing respects local auth selection and excludes custom Grok deployments" {
+    provide { std.sys.Host } {
+        let auth = r#"GROK_AUTH={"https://accounts.x.ai/sign-in":{"key":"offline"}}"#
+        assert subscription_key("grok",[auth.clone(),"GROK_CONFIG_PATH=/custom"],"/offline")==""
+        assert subscription_key("grok",[auth,"XAI_API_KEY=custom"],"/offline")==""
+        assert subscription_key("opencode",["OPENCODE_API_KEY=other",r#"OPENCODE_AUTH_CONTENT={"opencode-go":{"type":"api","key":"offline"}}"#],"/offline")=="offline"
+    }
+}
+
+test "Antigravity quota converts remaining fractions and excludes disabled and broken buckets" {
+    provide { SQLite } {
+        let host = Tx { db: SQLite.open(c":memory:") }
+        defer { let _ = SQLite.close(host.db) }
+        let windows = subscription_windows(host,"antigravity",r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Models","buckets":[{"id":"gemini-x","name":"A","window":"5h","remaining_fraction":0.25},
+             {"id":"3p-other","name":"B","window":"weekly","remaining_fraction":0.1,"disabled":true},
+             {"id":"other","name":"C","window":"5h","remaining_fraction":2},"invalid"]}]}}}"#)?
+        assert scalar(host,"SELECT json_array_length(?)",windows,"")?=="1"
+        assert scalar(host,"SELECT ?->>'$[0].label'",windows,"")?=="Gemini · 5-hour"
+        assert scalar(host,"SELECT cast(?->>'$[0].usedPercent' AS INTEGER)",windows,"")?=="75"
+    }
+}

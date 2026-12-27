@@ -27,10 +27,6 @@ mod live_replies;
 mod stream_reveal;
 mod provider_icons;
 mod transcript;
-#[cfg(not(target_os = "ios"))]
-mod voice;
-#[cfg(not(target_os = "ios"))]
-mod echo;
 mod work_area;
 mod work_area_client;
 mod work_window;
@@ -41,6 +37,7 @@ mod work_area_simulator;
 mod work_area_view;
 pub use host::Connection;
 pub use desktop_surfaces::hosting::{start_host_update_controller, HostUpdateInstallError};
+pub use desktop_surfaces::self_update::blood_host_release;
 /// Packaged Tot desktop version (from `TOT_APP_VERSION` or root `package.json`).
 pub const APP_VERSION: &str = env!("TOT_APP_VERSION");
 
@@ -369,14 +366,8 @@ struct State {
     context_meter: work_area_context::Meter,
     browser: browser::Browser,
     window_actions: work_window::WindowActions,
-    /// The Live Voice call with the main chat and the state last drawn for it.
-    voice: Option<workspace_view::voice_strip::Call>,
-    voice_overview: Option<workspace_view::voice_strip::Overview>,
     #[cfg(not(target_os = "ios"))]
     dictation: dictation::Dictation,
-    /// Why the last voice call ended on its own, shown until dismissed or a new call starts.
-    voice_notice: Option<String>,
-    voice_overlay: workspace_view::voice_strip::OverlayPosition,
 }
 impl State {
     fn persona(&self, id: &str) -> Option<&host::Persona> {
@@ -774,13 +765,16 @@ impl State {
         }, self.wake.clone());
     }
 
-    /// Paints the last catalog and icons this host served before it answers again, so a cold
+    /// Paints the last sidebar this host served before it answers again, so a cold
     /// start shows the whole sidebar at once. `catalog_loaded` stays false until the live one.
     fn restore_startup_cache(&mut self, cache: startup_cache::StartupCache) {
         let catalog = cache.read_catalog().and_then(|text| serde_json::from_str::<Catalog>(&text).ok());
         let has_cached_catalog = catalog.is_some();
         if let Some(mut catalog) = catalog {
             catalog.activity_workers_current = Some(false);
+            if !self.embedded && let Some(env) = catalog.environment_id.as_deref() {
+                self.insights.restore_usage(&cache, env);
+            }
             self.catalog = catalog;
             self.order_projects_by_activity();
         }
@@ -2850,7 +2844,6 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             }
     }
-    changed |= workspace_view::voice_strip::poll(s, tx);
     #[cfg(not(target_os = "ios"))]
     { changed |= workspace_view::composer_dictation::poll(s, tx); }
     changed |= s.attachments.poll(&s.host);
@@ -3182,7 +3175,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         next_wake = next_wake.min(Duration::from_secs(1));
     }
     if !s.embedded && !s.rail_hidden {
-        changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces);
+        let cache = s.startup_cache.as_ref().zip(s.catalog.environment_id.as_deref());
+        changed |= s.insights.poll(&s.host, now, s.wake.clone(), &mut s.surfaces, cache);
+        if let Some(delay) = s.insights.refresh_after(now) {
+            next_wake = next_wake.min(delay);
+        }
     }
     tx.wake_after(next_wake);
     changed
@@ -3512,12 +3509,8 @@ impl State {
             context_meter: Default::default(),
             browser: browser::Browser::new(),
             window_actions: Default::default(),
-            voice: None,
             #[cfg(not(target_os = "ios"))]
             dictation: Default::default(),
-            voice_notice: None,
-            voice_overview: None,
-            voice_overlay: Default::default(),
         }
     }
 }

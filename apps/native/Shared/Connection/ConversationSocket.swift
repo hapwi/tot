@@ -359,6 +359,27 @@ final class ConversationSocket {
         if synchronized { flushThreadBatch() }
     }
 
+    // A large newest message travels over authenticated HTTP. Restore it before
+    // publishing the snapshot so neither the cursor nor a receipt advances early.
+    static func restoringNewestPage(_ data: Data, in snapshot: [String: Any], thread: String) throws -> [String: Any] {
+        guard var projection = snapshot["projection"] as? [String: Any],
+              (projection["thread"] as? [String: Any])?["id"] as? String == thread,
+              let page = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = page["items"] as? [[String: Any]], !rows.isEmpty,
+              rows.allSatisfy({ $0["sourceThreadId"] as? String == thread }),
+              let more = page["hasMoreHistory"] as? Bool,
+              !more || (page["nextCursor"] as? String)?.isEmpty == false else {
+            throw TotError.message("The latest chat message could not load.")
+        }
+        projection["visibleTurnItems"] = rows
+        var restored = snapshot
+        restored["projection"] = projection
+        restored["historyCursor"] = more ? page["nextCursor"] : nil
+        restored["hasMoreHistory"] = more
+        restored.removeValue(forKey: "loadNewestPage")
+        return restored
+    }
+
     func endThreadDelivery() {
         // A retry starts at the last published cursor, never halfway through catch-up.
         threadBatch.removeAll(keepingCapacity: true)
@@ -514,7 +535,17 @@ final class ConversationSocket {
                 case "Chunk":
                     guard let requestId else { continue }
                     if requestId == subscription {
-                        receiveThreadChunk(frame["values"] as? [Any] ?? [])
+                        var values = frame["values"] as? [Any] ?? []
+                        for index in values.indices {
+                            guard let snapshot = values[index] as? [String: Any],
+                                  snapshot["kind"] as? String == "snapshot",
+                                  snapshot["loadNewestPage"] as? Bool == true else { continue }
+                            guard let cursor = snapshot["historyCursor"] as? String, !cursor.isEmpty else { return }
+                            let page = try await readHistory(before: cursor)
+                            guard self.socket === channel, subscription == requestId else { return }
+                            values[index] = try Self.restoringNewestPage(page, in: snapshot, thread: target.threadId)
+                        }
+                        receiveThreadChunk(values)
                     }
                     // The server holds the next chunk until this one is acknowledged.
                     if self.socket === channel { send(["_tag": "Ack", "requestId": requestId], on: channel) }

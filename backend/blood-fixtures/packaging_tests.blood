@@ -1,0 +1,705 @@
+namespace packaging
+
+priv fn required(key: str) -> str needs { std.sys.Env } fails { NotFound } {
+    let .Some(value) = std.sys.Env.var(key) else { fail NotFound {} }
+    assert value.starts_with("/")
+    value
+}
+
+priv fn cmd(args: [str], dir: str) -> std.sys.Command {
+    let c = std.sys.command(args[0])
+    c.cwd = dir.clone()
+    for i in 1..args.len() { std.sys.arg(mut c,args[i]) }
+    c.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TMPDIR=$dir"])
+    c
+}
+
+priv fn run(c: std.sys.Command) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let r = std.sys.run_bytes(c,16000000)?
+    if !(r.status is .Code { code: 0 }) { std.sys.Stdio.eprintln(r.stderr.to_str()?) }
+    assert r.status is .Code { code: 0 }
+    r.stdout.to_str()?.trim().clone()
+}
+
+priv fn json(path: str) -> std.json.Value needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<std.json.Value>(std.sys.Fs.read_text(path)?)?
+}
+
+priv fn field(obj: std.json.Value, key: str) -> str fails { NotFound } { let .Some(v) = obj.get(key)?.as_str() else { fail NotFound {} }; v }
+
+priv fn receive(mut child: std.sys.IoChild) -> str fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while child.read_stdout_within(mut buf,25000000000)? != 0 {
+        if buf.to_str()?.contains("\n") { return buf.to_str()?.trim().clone() }
+    }
+    ""
+}
+
+priv fn send(mut child: std.sys.IoChild, data: str) fails { std.sys.IoError } {
+    child.write_all(std.bytes.of_str(data).view_of())?
+}
+
+priv fn lease(mut child: std.sys.IoChild, request: str, expected: str) fails { std.sys.IoError, std.Malformed } {
+    send(mut child,request)?
+    let reply = std.bytes.Bytes.new()
+    assert child.read_stdout_within(mut reply,5000000000)? == 1
+    assert reply.to_str()? == expected
+}
+
+priv fn sql(path: str, query: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound } {
+    run(cmd(["sqlite3","-readonly","-batch","-bail","-cmd",".timeout 3000",path.clone(),query.clone()],std.path.parent(path)?))?
+}
+
+priv fn api(origin: str, path: str, body: str) -> std.json.Value needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let c = cmd(["curl","--noproxy","*","--fail","--max-time","5","-sS","-H","Origin: $origin","-H","X-Tot-Request: 1","$origin/api/$path"],"/")
+    if body != "" { std.sys.arg(mut c,"--json"); std.sys.arg(mut c,body) }
+    std.json.decode<std.json.Value>(run(c)?)?
+}
+
+priv fn wait_for(path: str, query: str, expected: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, NotFound } {
+    let until = std.sys.Clock.now()+10000000000
+    while sql(path,query)? != expected {
+        assert std.sys.Clock.now()<until
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+priv fn hold(origin: str, workspace: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let _ = api(origin,"message",r#"{"id":"request-00000001","text":"model-held"}"#)?
+    let until = std.sys.Clock.now()+6000000000
+    while !std.sys.Fs.exists("$workspace/deliveries")? {
+        assert std.sys.Clock.now()<until
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+}
+
+priv fn finish_turn(data: str, workspace: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, NotFound } {
+    std.sys.write_text("$workspace/release-model-held","")?
+    wait_for("$data/tot-dev.sqlite","SELECT status FROM work WHERE id='request-00000001'","completed")?
+    assert std.sys.Fs.read_text("$workspace/deliveries")?.trim()=="model-held"
+}
+
+priv fn service(dir: str, stage: str, data: str, controlled: bool) -> std.sys.Command
+    needs { std.sys.Host } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let port = std.sys.Net.local_port(listener)?
+    // EXEC uses a full duplex socketpair on fd 0, as Rune does for quit.
+    let relay = std.sys.Env.var("TOT_TEST_SOCAT") ?? "socat"
+    let c = if controlled { cmd([relay,"STDIO","EXEC:./bin/tot-host"],stage) }
+        else { cmd(["$stage/bin/tot-host"],stage) }
+    let mode = if controlled { "1" } else { "0" }
+    c.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_HOST_RELEASE=1","TOT_APP_SERVICE_LEASE=1",
+        "TOT_DATA_DIR=$data","TOT_PORT=$port","TOT_BLOOD_CODEX=$dir/codex","TOT_NATIVE_QUIT=$mode"])
+    c
+}
+
+priv fn reject(c: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(c,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    assert child.wait_within(5000000000)? is .Some(.Code { code: 1 })
+    let buf = std.bytes.Bytes.new()
+    assert child.read_stdout_within(mut buf,1000000000)?==0
+}
+
+priv fn select_model(origin: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let _ = api(origin,"chat/selection",r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#)?
+}
+
+test "packaged service lifecycle" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-service", |dir: str| -> () {
+            let stage = required("TOT_TEST_BUNDLE")?
+            let release = json("$stage/tot-host-release.json")?
+            std.sys.Fs.symlink(required("TOT_TEST_WORKER")?,"$dir/codex")?
+            std.sys.write_text("$dir/.gitconfig","[url \"/nonexistent/\"]\n insteadOf = https://github.com/\n")?
+            let data = "$dir/state"
+            std.sys.write_text("$dir/tot-host-release.json","{}")?
+            let invalid = service(dir,stage,data,false)?
+            invalid.cwd = dir.clone()
+            reject(invalid)?
+            assert !std.sys.Fs.exists(data)?
+            std.sys.Fs.create_dir_mode("$dir/legacy",448u32)?
+            std.sys.write_text("$dir/legacy/tot.sqlite","keep")?
+            reject(service(dir,stage,"$dir/legacy",false)?)?
+            assert std.sys.Fs.list("$dir/legacy")?.len()==1 && std.sys.Fs.read_text("$dir/legacy/tot.sqlite")?=="keep"
+            let info = std.json.Value.Null
+            let installed = std.json.Value.Null
+            let saved = ""
+            let state = "$data/tot-dev.sqlite"
+            let execution = "$data/tot-dev.execution.sqlite"
+            let selection = "SELECT value FROM settings WHERE key='chat-selection'"
+            let options = std.sys.SpawnOptions.piped()
+            options.stderr = .Inherit
+            for turn in 0..4 {
+                let child = std.sys.spawn_io(service(dir,stage,data,turn==2)?,options)?
+                defer std.sys.IoChild.abort(move child)
+                let origin = receive(mut child)?
+                assert origin.starts_with("http://127.0.0.1:")
+                if turn!=2 { send(mut child,"alive\n")? }
+                let identity = api(origin,"machines?identity=1","")?
+                if turn==0 {
+                    info = identity.clone()
+                    let machines = api(origin,"machines","")?
+                    let env = api(origin,"environments","")?
+                    for key in ["version","sourceCommit"] {
+                        assert info.get("host")?.get(key)?==release.get(key)?
+                        assert machines.get("host")?.get(key)?==release.get(key)?
+                    }
+                    assert field(info,"instanceId")? != "" && field(info,"projectExecution")?=="tot"
+                    assert field(info,"chatEnvironmentId")? != "" && info.get("chatEnvironmentId")?==info.get("workerEnvironmentId")?
+                    assert machines.get("instanceId")?==info.get("instanceId")? && machines.get("devices")?.len()==0
+                    assert env.get("local")?.get("environmentId")?==info.get("workerEnvironmentId")?
+                    assert env.get("environments")?.at(0)?.get("version")?==release.get("version")?
+                    let links = api(origin,"host-links","")?
+                    assert links.get("origin")?==machines.get("host")?.get("endpoint")? && links.get("hosts")?.len()==0
+                    assert (std.sys.Fs.stat(data)?.mode & 63u16)==0
+                    reject(service(dir,stage,data,false)?)?
+                    assert api(origin,"machines?identity=1","")?==info
+                    let setup = api(origin,"chat/setup","{}")?
+                    installed = setup.get("installed")?
+                    assert installed.get("environmentId")?==info.get("chatEnvironmentId")?
+                    assert installed.get("sourceCommit")?==release.get("sourceCommit")? && setup.get("catalog")?.len()>0
+                    select_model(origin)?
+                    saved = sql(state,selection)?
+                    assert saved!=""
+                } else {
+                    assert identity==info
+                    if turn==1 {
+                        assert api(origin,"chat/setup","{}")?.get("installed")?==installed
+                        assert sql(state,selection)?==saved
+                    }
+                    if turn==3 { assert sql(execution,"SELECT count(*) FROM tot_quit_guard")?=="0" }
+                }
+                if turn==2 {
+                    let id = field(info,"instanceId")?
+                    let query = "quit $id\n"
+                    let workspace = "$data/tot-dev.execution/workspace"
+                    hold(origin,workspace)?
+                    lease(mut child,query,"N")?
+                    finish_turn(data,workspace)?
+                    let runs = "orchestration_v2_projection_runs"
+                    let env = field(info,"chatEnvironmentId")?
+                    for statement in [
+                        "INSERT INTO $runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json) VALUES('held','test',1,'codex','codex','queued','now','{\"queueHeld\":true}')",
+                        "UPDATE $runs SET status='running' WHERE run_id='held'",
+                        "UPDATE $runs SET status='completed' WHERE run_id='held'; INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status) VALUES('key','$env','test','held','req','hash','[]','Decision','now','pending')"
+                    ] {
+                        let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",execution.clone(),statement.clone()],dir))?
+                        lease(mut child,query,"N")?
+                        assert api(origin,"machines?identity=1","")?==info
+                    }
+                    let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",execution.clone(),"UPDATE tot_pending_inputs SET status='answered' WHERE key='key'"],dir))?
+                    lease(mut child,query,"Y")?
+                    lease(mut child,"X","N")?
+                    assert api(origin,"machines?identity=1","")?==info
+                    lease(mut child,query,"Y")?
+                    lease(mut child,"C","D")?
+                } else { child.close_stdin() }
+                assert child.wait_within(5000000000)? is .Some(.Code { code: 0 })
+            }
+            std.sys.Fs.rename(execution,"$data/held")?
+            reject(service(dir,stage,data,false)?)?
+            assert !std.sys.Fs.exists(execution)?
+            std.sys.write_text(execution,"")?
+            reject(service(dir,stage,data,false)?)?
+            assert std.sys.Fs.stat(execution)?.len==0
+        })?
+    }
+}
+
+priv fn hash_file(dir: str, path: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    run(cmd(["sha256sum","--",path.clone()],dir))?.split(" ")[0].clone()
+}
+
+priv fn exchange(mut owner: std.sys.IoChild, request: str, success: bool) needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    if request!="" { send(mut owner,"$request\n")? }
+    let reply = receive(mut owner)?
+    if success && reply.contains("\"Err\"") { std.sys.Stdio.eprintln(reply) }
+    let result = std.json.decode<std.json.Value>(reply)?
+    if success { assert result.get("Ok")? == .Null }
+    else { assert (try result.get("Err")).is_ok() }
+}
+
+priv fn unpack(dir: str) -> str needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let artifact = json(required("TOT_TEST_ARTIFACT")?)?
+    let manifest = json(field(artifact,"manifestPath")?)?
+    assert field(manifest,"hostProgram")?=="blood-v1" && field(manifest,"serviceMode")?=="supervised-native"
+    assert field(manifest,"platform")?=="linux" && field(manifest,"arch")?=="x64"
+    let archive = field(artifact,"archive")?
+    assert hash_file(dir,archive)?==field(manifest,"sha256")? && field(artifact,"sha256")?==field(manifest,"sha256")?
+    for row in run(cmd(["unzip","-Z","-l",archive.clone()],dir))?.lines() {
+        assert !row.starts_with("l")
+    }
+    let seen: Map<str,bool> = Map.new()
+    let prefix = "Tot-linux-x64/resources/app/host/"
+    for entry in run(cmd(["unzip","-Z1",archive.clone()],dir))?.lines() {
+        assert entry.starts_with("Tot-linux-x64/") && !entry.contains("/../") && !entry.contains("\\")
+        assert !entry.ends_with("/bin/node") && !entry.contains("/runtime/tot-chat/") && !entry.contains("/node_modules/")
+        if entry.ends_with("/") { continue }
+        assert !seen.contains(entry)
+        seen.insert(entry.clone(),true)
+        if entry.starts_with(prefix) {
+            let name = entry[prefix.len()..entry.len()]
+            let allowed: Vec<str> = ["bin/tot-host","tot-host-release.json","LICENSE","backend-LICENSE","Blood-NOTICES.txt","resources/UPGRADE.md",
+                 "resources/bin/tot-tailnet","resources/bin/Tailscale-NOTICES.txt"]
+            assert name.starts_with("resources/dist/") || name.starts_with("resources/hapstack/") || name.starts_with("resources/shadcn/") || allowed.contains(name)
+        }
+    }
+    for name in ["bin/tot-host","tot-host-release.json","LICENSE","backend-LICENSE","Blood-NOTICES.txt",
+                 "resources/UPGRADE.md","resources/hapstack/SOURCE.json","resources/shadcn/SOURCE.json",
+                 "resources/dist/tot-client-build.json","resources/dist/office.html","resources/dist/pdf-preview.html"] {
+        assert seen.contains("$prefix$name")
+    }
+    let _ = run(cmd(["unzip","-q",archive,"Tot-linux-x64/tot","Tot-linux-x64/tot-source.json","Tot-linux-x64/resources/app/host/*"],dir))?
+    let app = "$dir/Tot-linux-x64"
+    let bundle = "$app/resources/app/host"
+    let release = json("$bundle/tot-host-release.json")?
+    let commit = field(artifact,"sourceCommit")?
+    assert field(release,"sourceCommit")?==commit && field(json("$app/tot-source.json")?,"sourceCommit")?==commit
+    let viewers = json("$bundle/resources/dist/tot-client-build.json")?
+    assert field(viewers,"sourceCommit")?==commit
+    for page in ["office.html","pdf-preview.html"] {
+        assert hash_file(dir,"$bundle/resources/dist/$page")?==field(viewers.get("files")?,page)?
+    }
+    assert field(release,"sourceDigest")?==field(manifest,"hostSourceDigest")?
+    assert hash_file(dir,"$app/tot")?==field(manifest,"executableSha256")?
+    assert hash_file(dir,"$bundle/bin/tot-host")?==field(release,"binarySha256")?
+    for binary in ["$app/tot","$bundle/bin/tot-host","$bundle/resources/bin/tot-tailnet"] {
+        if std.sys.Fs.exists(binary)? {
+            let entry = std.sys.Fs.lstat(binary)?
+            assert entry.kind==.File && (entry.mode & 73u16)!=0
+        }
+    }
+    commit
+}
+
+test "packaged archive integrity" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-check-zip", |dir: str| -> () {
+            let _ = unpack(dir)?
+        })?
+    }
+}
+
+test "packaged desktop archive" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-zip", |archive_dir: str| -> () {
+            let dir = required("TOT_TEST_HOME")?
+            std.sys.Fs.create_dir_mode(dir,448u32)?
+            let interfaces = run(cmd(["ip","-o","link","show"],dir))?
+            assert interfaces.lines().len()==1 && interfaces.contains(": lo:")
+            let commit = unpack(archive_dir)?
+            let app = "$archive_dir/Tot-linux-x64"
+            let bundle = "$app/resources/app/host"
+            let tools = "$dir/.local/bin"
+            std.sys.Fs.make_dir_all(tools)?
+            std.sys.Fs.symlink(required("TOT_TEST_WORKER")?,"$tools/codex")?
+            let base = "$dir/data/tot-host"
+            let directory = "$base/supervisor"
+            let origin = "http://127.0.0.1:4317"
+            let info = std.json.Value.Null
+            let workspace = ""
+            for turn in 0..2 {
+                let c = cmd(["$app/tot","--host-supervisor",directory.clone()],app)
+                c.env = .Some(["HOME=$dir","PATH=$tools","XDG_DATA_HOME=$dir/data","XDG_CONFIG_HOME=$dir/config","TMPDIR=$dir"])
+                let owner = std.sys.spawn_io(c,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move owner)
+                exchange(mut owner,"",true)?
+                if turn==0 {
+                    exchange(mut owner,"{\"Install\":{\"bundle\":\"$bundle\",\"diagnostic\":\"$dir/log\",\"stable_return\":false}}",true)?
+                    let receipt = json("$base/installation.json")?
+                    assert field(receipt,"runtime")?=="blood" && field(receipt,"origin")?==origin
+                    let root = field(receipt,"root")?
+                    assert root.starts_with("$base/")
+                    for name in ["hapstack/SOURCE.json","shadcn/SOURCE.json","UPGRADE.md"] {
+                        assert hash_file(dir,"$root/resources/$name")?==hash_file(dir,"$bundle/resources/$name")?
+                    }
+                    info = api(origin,"machines?identity=1","")?
+                    assert field(info.get("host")?,"sourceCommit")?==commit
+                    for key in ["instanceId","chatEnvironmentId","workerEnvironmentId"] { assert info.get(key)?==receipt.get(key)? }
+                    exchange(mut owner,r#"{"PrepareQuit":{"instance":"wrong","bundle":null}}"#,false)?
+                } else {
+                    assert !std.sys.Fs.exists("$directory/tot-local.service.pid")?
+                    let socket = std.sys.spawn_io(cmd([required("TOT_TEST_SOCAT")?,"-T5","STDIO","UNIX-CONNECT:$directory/supervisor.sock"],dir),std.sys.SpawnOptions.piped())?
+                    defer std.sys.IoChild.abort(move socket)
+                    send(mut socket,"{\"action\":\"start\",\"unit\":\"tot-local.service\"}\n")?
+                    assert field(std.json.decode<std.json.Value>(receive(mut socket)?)?,"status")?=="active"
+                    let _ = run(cmd(["curl","--noproxy","*","--retry","5","--retry-connrefused","--max-time","2","-fsS","$origin/api/machines?identity=1"],dir))?
+                }
+                assert api(origin,"machines?identity=1","")?==info
+                let id = field(info,"instanceId")?
+                let quit = "{\"PrepareQuit\":{\"instance\":\"$id\",\"bundle\":null}}"
+                if turn==0 {
+                    select_model(origin)?
+                    let data = field(json("$base/installation.json")?,"dataDir")?
+                    assert data.starts_with("$base/")
+                    workspace = "$data/tot-dev.execution/workspace"
+                    hold(origin,workspace)?
+                    exchange(mut owner,quit,false)?
+                    finish_turn(data,workspace)?
+                }
+                exchange(mut owner,quit,true)?
+                owner.close_stdin()
+                assert owner.wait_within(40000000000)? is .Some(.Code { code: 0 })
+            }
+            assert std.sys.Fs.read_text("$workspace/deliveries")?.trim()=="model-held"
+        })?
+    }
+}
+
+priv fn snapshot(dir: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    // Exclude transient SQLite locks and shared memory, never the WAL contents.
+    run(cmd(["bash","-o","pipefail","-c",r#"find . -type f -size +0c ! -name '*-shm' ! -name 'server-owner*' -print0 | sort -z | xargs -0 -r sha256sum"#],dir))?
+}
+
+priv fn upgrade(host: str, source: str, target: str) -> std.sys.Command {
+    let c = cmd([host.clone()],target)
+    c.env = .Some(["HOME=$target","PATH=/usr/bin:/bin","TOT_UPGRADE_FROM=$source"])
+    c
+}
+
+priv fn refused(c: std.sys.Command, reason: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let result = std.sys.run_bytes(c,100000)?
+    assert !(result.status is .Code { code: 0 })
+    assert result.stderr.to_str()?.contains(reason)
+}
+
+priv fn wait_for_coach(origin: str, id: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let until = std.sys.Clock.now()+10000000000
+    loop {
+        let current = api(origin,"groups","{\"action\":\"read\",\"id\":\"$id\"}")?.get("messages")?
+        if (current.at(current.len()-1)?.get("author")?.get("id") ?? .Null)==.Str("coach") { return }
+        assert std.sys.Clock.now()<until
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+priv fn message(origin: str, db: str, id: str, words: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let text = std.json.encode(words)
+    let _ = api(origin,"message","{\"id\":\"$id\",\"text\":$text,\"clientBrowser\":\"none\"}")?
+    wait_for(db,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'='$id' AND status='completed'","1")?
+}
+
+priv fn turns(dir: str, native: str) -> Vec<std.json.Value> needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let records: Vec<std.json.Value> = []
+    let starts = 0u64
+    for line in std.sys.Fs.read_text("$dir/codex.jsonl")?.lines() {
+        let row = std.json.decode<std.json.Value>(line)?
+        if (row.get("thread") ?? .Null) != .Str(native.clone()) { continue }
+        let event = field(row,"event")?
+        if event.starts_with("thread/") && row.get("known")? == .Bool(false) {
+            assert event=="thread/start" && starts==0
+            starts+=1
+        }
+        if event=="turn" {
+            records.push(row.clone())
+            assert std.json.encode(row.get("count")?)==std.json.encode(records.len())
+        }
+    }
+    records
+}
+
+// Materialize only synthetic persisted data. No checkout, running installation,
+// external identity or second implementation participates in the upgrade test.
+priv fn upgrade_fixture(root: str, fixture: str) -> std.json.Value needs { std.sys.Host }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let source = "$root/source"
+    let old = "$source/tot"
+    let data = "$old/chat/backend-data/userdata"
+    for dir in ["$data/attachments","$old/chat/workspace","$old/act-as/coach","$old/photos",
+                "$root/threads","$source/home","$source/repo"] { std.sys.Fs.make_dir_all(dir)? }
+    let _ = run(cmd(["git","init","-qb","main"],"$source/repo"))?
+    let _ = run(cmd(["git","-c","user.name=T","-c","user.email=t@example.invalid","commit","-qm","init","--allow-empty"],"$source/repo"))?
+    let path = std.json.encode(root)
+    let escaped = path[1..path.len()-1].clone()
+    let expected = std.json.decode<std.json.Value>(std.sys.Fs.read_text("$fixture/expected.json")?.replace("@ROOT@",escaped))?
+    let made = expected.get("source")?
+    std.sys.write_text("$data/environment-id",field(made,"environmentId")?)?
+    std.sys.write_text("$data/server-owner.sqlite","")?
+    let .Object { keys, values } = expected.get("files")? else { fail NotFound {} }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        assert !key.starts_with("/") && !key.contains("..")
+        std.sys.write_text("$root/$key",values[i].as_str() ?? "")?
+    }
+    let photo = field(made,"photo")?
+    let _ = run(cmd(["cp","$fixture/marker.png","$old/photos/$photo.png"],root))?
+    for pair in [("store","$old/tot.sqlite"),("execution","$data/statev2.sqlite")] {
+        let input = std.sys.Fs.read_text("$fixture/${pair.0}.sql")?.replace("@ROOT@",escaped.replace("'","''"))
+        let writer = std.sys.spawn_io(cmd(["sqlite3","-bail","-batch",pair.1.clone()],root),std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move writer)
+        writer.write_all(std.bytes.of_str(input))?
+        writer.close_stdin()
+        assert writer.wait_within(10000000000)? is .Some(.Code {code:0})
+    }
+    expected
+}
+
+// The build gate also runs in containers without private network namespaces.
+// Copy, verify and back up both stores there without starting a listener.
+test "packaged service lifecycle offline migration and next update" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-copy", |dir: str| -> () {
+            let stage = required("TOT_TEST_BUNDLE")?
+            let host = "$stage/bin/tot-host"
+            let target = "$dir/state"
+            let backup = "$dir/previous"
+            let original = "$dir/source/tot"
+            let made = upgrade_fixture(dir,required("TOT_TEST_UPGRADE")?)?.get("source")?
+            let _ = run(cmd(["sqlite3","-bail","$original/tot.sqlite",r#"INSERT OR REPLACE INTO settings(key,value) VALUES
+                ('host-app-update','{"request":{"phase":"installing"}}'),
+                ('host-app-update-policy','{"approved":false}')"#],dir))?
+            std.sys.Fs.create_dir_mode(target,448u32)?
+            std.sys.Fs.create_dir_mode(backup,448u32)?
+            let report = std.json.decode<std.json.Value>(run(upgrade(host,original,target))?)?
+            let instance = field(report,"instance")?
+            let environment = field(made,"environmentId")?
+            assert field(report,"environment")?==environment && report.get("stopped")?.at(0)?==made.get("running")?
+            let prepare = cmd([host],stage)
+            prepare.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_PORT=4317","TOT_DATA_DIR=$target",
+                "TOT_NATIVE_INSTANCE=$instance","TOT_NATIVE_ENVIRONMENT=$environment","TOT_NATIVE_PREPARE=1",
+                "TOT_HOST_RELEASE=1","TOT_SUPERVISOR=$dir/supervisor","TOT_NATIVE_BACKUP=$backup"])
+            let receipt = std.json.decode<std.json.Value>(run(prepare)?)?.get("receipt")?
+            assert field(receipt,"instanceId")?==instance && field(receipt,"runtime")?=="blood"
+            assert field(receipt,"workerEnvironmentId")?==environment && field(receipt,"chatEnvironmentId")?==environment
+            let saved = "$backup/tot-dev.sqlite"
+            assert sql(saved,"SELECT count(*) FROM settings WHERE key='host-app-update'")?=="0"
+            assert sql(saved,"SELECT value FROM settings WHERE key='host-app-update-policy'")?==r#"{"approved":false}"#
+            assert sql("$original/tot.sqlite","SELECT count(*) FROM settings WHERE key='host-app-update'")?=="1"
+            let rows = "SELECT id,role,text,created_at FROM messages ORDER BY rowid"
+            assert sql(saved,rows)?==sql("$original/tot.sqlite",rows)?
+            assert sql(saved,"SELECT count(*) FROM memory_message_search WHERE memory_message_search MATCH 'ALPHA'")?=="1"
+            assert sql("$backup/tot-dev.execution.sqlite","SELECT id FROM tot_environment")?==environment
+            refused(prepare,"Cannot open")?
+            assert sql(saved,rows)?==sql("$original/tot.sqlite",rows)?
+        })?
+    }
+}
+
+test "packaged upgrade and rollback" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-upgrade", |dir: str| -> () {
+            // Only a private network namespace with no external interfaces is eligible.
+            let interfaces = run(cmd(["ip","-o","link","show"],dir))?
+            assert interfaces.lines().len()==1 && interfaces.contains(": lo:")
+            let fixture = required("TOT_TEST_UPGRADE")?
+            let stage = required("TOT_TEST_BUNDLE")?
+            let host = "$stage/bin/tot-host"
+            let peer = required("TOT_TEST_STRICT_CODEX")?
+            let source = "$dir/source"
+            let old = "$source/tot"
+            let data = "$old/chat/backend-data/userdata"
+            let target = "$dir/target"
+            let codex = "$dir/codex"
+            let live = "$dir/live"
+            for path in [source.clone(),target.clone(),live.clone(),"$dir/busy","$old/skills/brand/scripts"] {
+                std.sys.Fs.make_dir_all(path)?
+            }
+            let _ = run(cmd(["chmod","700",target.clone()],dir))?
+            let _ = run(cmd(["cp",peer,codex.clone()],dir))?
+            let expected = upgrade_fixture(dir,fixture)?
+            let made = expected.get("source")?
+            let env = field(made,"environmentId")?
+            let running = field(made,"running")?
+            std.sys.Fs.make_dir_all("$old/proof")?
+            std.sys.Fs.make_dir_all("$old/tailnet/certs")?
+            std.sys.write_text("$old/proof/shot.png","proof")?
+            std.sys.write_text("$old/tailnet/certs/node.key","node")?
+            let _ = run(cmd(["chmod","-R","go-rwx","$old/tailnet"],dir))?
+            std.sys.write_text("$old/skills/brand/SKILL.md","---\nname: brand\ndescription: Brand voice.\n---\nSpeak plainly.\n")?
+            std.sys.write_text("$old/skills/brand/scripts/check.sh","true\n")?
+            std.sys.write_text("$old/skills/brand/README.md","Example skill")?
+            std.sys.write_text("$old/skills/manifest.json",r#"{"version":1,"skills":["brand"]}"#)?
+            let before = snapshot(old)?
+            {
+                let lock = std.sys.spawn_io(cmd(["sqlite3","$data/server-owner.sqlite"],dir),std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move lock)
+                send(mut lock,"BEGIN EXCLUSIVE;\n.print locked\n")?
+                assert receive(mut lock)?=="locked"
+                refused(upgrade(host,old,live),"Quit the running")?
+                lock.close_stdin()
+                assert lock.wait_within(2000000000)? is .Some(.Code { code: 0 })
+            }
+            std.sys.write_text("$dir/busy/notes.txt","mine")?
+            refused(upgrade(host,old,"$dir/busy"),"empty folder")?
+            assert std.sys.Fs.read_text("$dir/busy/notes.txt")?=="mine"
+            refused(upgrade(host,dir,live),"data folder")?
+            let _ = run(cmd(["cp","-a",old.clone(),"changed"],dir))?
+            std.sys.write_text("$dir/changed/chat/backend-data/userdata/environment-id","another-machine")?
+            refused(upgrade(host,"$dir/changed",live),"does not own")?
+            let _ = run(cmd(["cp","-a",old.clone(),"linked"],dir))?
+            std.sys.Fs.rename("$dir/linked/skills","$dir/held-skills")?
+            std.sys.Fs.symlink("$old/skills","$dir/linked/skills")?
+            refused(upgrade(host,"$dir/linked",live),"SQLite")?
+            assert std.sys.Fs.list(live)?.len()==1 && std.sys.Fs.exists("$live/tot-dev.execution.lock")?
+            std.sys.Fs.make_dir_all("$target/upgrade.partial")?
+            std.sys.Fs.make_dir_all("$target/tot-dev.execution")?
+            refused(cmd([host.clone()],target),"interrupted")?
+            let start = std.sys.Clock.now()
+            let report = std.json.decode<std.json.Value>(run(upgrade(host,old,target))?)?
+            let elapsed = (std.sys.Clock.now()-start)/1000000
+            assert field(report,"environment")?==env && report.get("stopped")?.len()==1 && report.get("stopped")?.at(0)?==.Str(running.clone())
+            assert std.json.encode(report.get("workers")?)=="2" && std.json.encode(report.get("photos")?)=="1" && std.json.encode(report.get("skipped")?)=="0"
+            assert snapshot(old)?==before
+            refused(upgrade(host,old,target),"empty folder")?
+            let complete = snapshot(target)?
+            std.sys.Fs.make_dir_all("$target/upgrade.partial")?
+            refused(upgrade(host,old,target),"preserved")?
+            assert snapshot(target)?==complete
+            std.sys.Fs.remove_tree("$target/upgrade.partial")?
+            for name in ["skills","tailnet","act-as"] {
+                assert snapshot("$old/$name")?==snapshot("$target/$name")?
+            }
+            assert snapshot("$target/skills")?.lines().len()==4 && snapshot("$target/tailnet")?!=""
+            assert run(cmd(["find","tailnet","-perm","/077"],target))?==""
+            assert std.sys.Fs.read_text("$target/proof/shot.png")?=="proof"
+            let state = "$target/tot-dev.sqlite"
+            let db = "$target/tot-dev.execution.sqlite"
+            let original = "$old/tot.sqlite"
+            let kept = "SELECT key,value FROM settings WHERE key NOT IN ('chat-t3-runtime','connection','chat-t3-auth','worker-stream-auth','upgraded-from') AND key NOT GLOB 'group-room*' AND key NOT GLOB 'acting-for:$env:*' ORDER BY key"
+            for query in [kept,"SELECT key,value FROM worker_wakes ORDER BY key"] { assert sql(original,query)?==sql(state,query)? }
+            assert !sql(state,"SELECT value FROM settings")?.contains("accessToken")
+            for table in ["messages","work","memory_facts","memory_journal","knowledge"] {
+                let columns = sql(original,"SELECT group_concat(printf('\"%w\"',name)) FROM pragma_table_info('$table')")?
+                assert sql(original,"SELECT $columns FROM $table")?==sql(state,"SELECT $columns FROM $table")?
+            }
+            let count = sql("$data/statev2.sqlite","SELECT count(*) FROM orchestration_events")?
+            let events = "SELECT event_id,stream_id,payload_json FROM orchestration_events ORDER BY sequence LIMIT $count"
+            assert count!="0" && sql("$data/statev2.sqlite",events)?==sql(db,events)?
+            let instance = field(report,"instance")?
+            assert sql(state,"SELECT value FROM settings WHERE key='pairing:instanceId'")?==std.json.encode(instance)
+            let home = field(made,"home")?
+            let c = cmd([host.clone()],stage)
+            let vars: Vec<str> = ["PATH=/usr/bin:/bin","HOME=$home","CODEX_HOME=$home/.codex","TOT_BLOOD_CODEX=$codex","TOT_HOST_RELEASE=1",
+                "TOT_PORT=4317","TOT_DATA_DIR=$target","TOT_NATIVE_ENVIRONMENT=$env"]
+            let wrong = c.clone()
+            let bad = vars.clone()
+            bad.push("TOT_NATIVE_INSTANCE=wrong")
+            wrong.env = .Some(bad)
+            refused(wrong,"identity changed")?
+            assert snapshot(target)?==complete
+            vars.push("TOT_NATIVE_INSTANCE=$instance")
+            c.env = .Some(vars)
+            let began = std.sys.Clock.now()
+            {
+                let child = std.sys.spawn_io(c,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move child)
+                let origin = receive(mut child)?
+                assert origin=="http://127.0.0.1:4317"
+                let ready = (std.sys.Clock.now()-began)/1000000
+                std.sys.Stdio.eprintln("Upgrade $elapsed ms, start $ready ms, $count events")
+                let page = api(origin,"state?native=1&messages=50","")?
+                let messages = page.get("messages")?
+                let found = false
+                for i in 0..messages.len() {
+                    let m = messages.at(i)?
+                    if field(m,"text")?.starts_with("Remember") {
+                        assert m.get("photos")?.at(0)?.get("id")?==made.get("photo")?
+                        found = true
+                    }
+                }
+                assert found && std.json.encode(messages).contains("Remember the marker ALPHA-42.") && std.json.encode(messages).contains("What did I ask first?")
+                let chat = field(made,"chat")?
+                let worker = field(made,"worker")?
+                let live_thread = field(made,"live")?
+                let persona = field(made,"persona")?
+                let runs = "orchestration_v2_projection_runs"
+                let threads = "orchestration_v2_projection_provider_threads"
+                let original_thread = sql("$data/statev2.sqlite","SELECT payload_json->>'$.nativeThreadRef.nativeId' FROM $threads WHERE thread_id='$chat'")?
+                wait_for(db,"SELECT count(*) FROM tot_worker_results w JOIN tot_delegations d ON d.run_id=w.worker_run WHERE w.message_id IS NULL","0")?
+                wait_for(db,"SELECT count(*) FROM $runs WHERE thread_id='$chat' AND status IN ('completed','failed')","3")?
+                // Codex attaches dynamic tools at thread creation. An imported
+                // conversation needs one handoff to install the current tools.
+                let active = "SELECT p.payload_json->>'$.nativeThreadRef.nativeId' FROM $threads p
+                    JOIN orchestration_v2_projection_threads t ON t.thread_id=p.thread_id AND
+                    t.payload_json->>'activeProviderThreadId'=p.provider_thread_id
+                    JOIN tot_codex_toolsets s ON s.provider_thread_id=p.provider_thread_id
+                    AND s.native_id=p.payload_json->>'$.nativeThreadRef.nativeId' WHERE t.thread_id='$chat'"
+                let native = sql(db,active)?
+                assert native!="" && native!=original_thread && turns(dir,original_thread)?.len()==2
+                let history = turns(dir,native)?
+                assert history.len()==1
+                let carried = field(history[0],"text")?
+                assert carried.contains("Remember the marker ALPHA-42.") && carried.contains("What did I ask first?")
+                assert carried.contains("Interrupted worker") && !carried.contains("Finished worker")
+                assert sql(state,"SELECT count(*) FROM memory_message_search WHERE memory_message_search MATCH 'ALPHA'")?=="1"
+                assert sql(state,"SELECT count(*) FROM messages WHERE work_id IN ('upgrade-message-0','upgrade-message-1')")?=="4"
+                assert sql(db,"SELECT run_id,status FROM $runs WHERE thread_id='$live_thread'")?=="$running|failed"
+                message(origin,db,"after-upgrade-0001","What marker did I give you?")?
+                assert sql(db,"SELECT count(*) FROM $runs WHERE thread_id='$chat'")?=="4"
+                assert sql(db,"SELECT json_group_array(run_id) FROM (SELECT run_id FROM $runs WHERE thread_id='$chat' ORDER BY ordinal LIMIT 2)")?==std.json.encode(made.get("runs")?)
+                assert sql(db,active)?==native && turns(dir,native)?.len()==2
+                let latest = field(made,"latest")?
+                let finished = field(made,"finished")?
+                message(origin,db,"after-upgrade-0002","Ask that worker for one more check. TOOL::{\"tool\":\"tot_worker_control\",\"arguments\":{\"action\":\"follow-up\",\"threadId\":\"$worker\",\"runId\":\"$latest\",\"message\":\"One more check\",\"evidence\":\"Ask that worker for one more check\",\"clientRequestId\":\"again\"}}")?
+                let tool = false
+                for line in std.sys.Fs.read_text("$dir/codex.jsonl")?.lines() {
+                    let item = std.json.decode<std.json.Value>(line)?
+                    if field(item,"event")?=="tool" { tool = item.get("ok")? == .Bool(true) }
+                }
+                assert tool
+                wait_for(db,"SELECT count(*) FROM $runs WHERE thread_id='$worker' AND status='completed'","3")?
+                assert sql(db,"SELECT run_id FROM $runs WHERE thread_id='$worker' ORDER BY ordinal LIMIT 2")?=="$finished\n$latest"
+                let _ = api(origin,"projects","")?
+                let coach = api(origin,"act-as","")?.get("personas")?.at(0)?
+                assert field(coach,"id")?=="coach" && field(coach,"threadId")?==persona && coach.get("working")? == .Bool(false)
+                assert api(origin,"persona-chat/message",r#"{"id":"coach","messageId":"persona-upgrade-0002","text":"What marker did I give you?","clientBrowser":"none"}"#)?.get("delivered")? == .Bool(true)
+                wait_for(db,"SELECT count(*) FROM $runs WHERE thread_id='$persona' AND status='completed'","2")?
+                assert sql(db,"SELECT run_id FROM $runs WHERE thread_id='$persona' ORDER BY ordinal LIMIT 1")?==field(made,"personaRun")?
+                let own = sql(db,"SELECT payload_json->>'$.nativeThreadRef.nativeId' FROM $threads WHERE thread_id='$persona'")?
+                assert turns(dir,own)?.len()==2
+                let group = expected.get("group")?
+                let room = group.get("room")?
+                let id = field(room,"id")?
+                let prior = group.get("messages")?
+                let view = api(origin,"groups","{\"action\":\"read\",\"id\":\"$id\"}")?
+                for k in ["id","name","goal","memberIds","members","working"] { assert view.get("room")?.get(k)?==room.get(k)? }
+                let posts = view.get("messages")?
+                assert posts.len()==prior.len()+1 && field(posts.at(prior.len())?,"text")?.contains("Send it again")
+                for i in 0..prior.len() { assert posts.at(i)?==prior.at(i)? }
+                let _ = api(origin,"groups","{\"action\":\"post\",\"id\":\"$id\",\"text\":\"@Coach still there?\",\"messageId\":\"group-upgrade-0002\"}")?
+                wait_for_coach(origin,id)?
+                let want = expected.get("routines")?
+                let have = api(origin,"routines?view=summary","")?.get("routines")?
+                assert want.len()==have.len()
+                let stopped = false
+                for i in 0..want.len() {
+                    let old_row = want.at(i)?
+                    let new_row = have.at(i)?
+                    if (old_row.get("lastRunStatus") ?? .Null)==.Str("running") {
+                        stopped = true
+                        assert field(new_row,"lastRunStatus")?=="failed" && field(new_row,"lastRunErrorCode")?=="other"
+                        let .Object { keys, values } = old_row else { assert false; return }
+                        for j in 0..keys.len() {
+                            let k = keys[j]
+                            if k!="lastRunAt" && k!="lastRunStatus" && k!="lastRunErrorCode" { assert new_row.get(k)?==values[j] }
+                        }
+                    } else { assert old_row==new_row }
+                }
+                assert stopped
+            }
+            assert snapshot(old)?==before
+            // The upgrade is copy-only. Reopen the original stores directly and
+            // prove they retain the exact history, including its interrupted run.
+            assert sql(original,"PRAGMA integrity_check")?=="ok"
+            assert sql(original,"SELECT count(*) FROM memory_facts")?=="1"
+            let prior = "$data/statev2.sqlite"
+            assert sql(prior,"PRAGMA integrity_check")?=="ok"
+            let chat = field(made,"chat")?
+            assert sql(prior,"SELECT json_group_array(run_id ORDER BY ordinal) FROM orchestration_v2_projection_runs WHERE thread_id='$chat'")?==std.json.encode(made.get("runs")?)
+            assert sql(prior,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id='$running'")?=="running"
+            assert snapshot(old)?==before
+        })?
+    }
+}

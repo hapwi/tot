@@ -3,17 +3,17 @@
 use super::DesktopSurfacesState;
 use super::client::AccessScopes;
 use super::models::{
-    AppsSubTab, ProviderRow, ProvidersSnapshot, VoiceKeyStatus, provider_driver_label,
+    AppsSubTab, ProviderRow, ProvidersSnapshot, provider_driver_label,
     valid_https_url,
 };
 use super::ui::{
     BODY, LABEL, META, META_ON, SETTINGS_HEADING, badge_pill, banner, settings_group, confirm_bar,
-    external_url_button, input_field, picker_row, primary_button, secondary_button,
+    external_url_button, input_field, primary_button, secondary_button,
     segment, segment_track, toggle_pill, txt, well_box,
 };
 use crate::appearance::ThemeColors;
 use crate::browser::Capability;
-use rune::{El, col, el, row, text_input};
+use rune::{El, col, el, row};
 
 // ---------------------------------------------------------------------------
 // Providers
@@ -117,37 +117,6 @@ pub fn settings_providers_body<S: 'static>(
 
     // 1. Lead model section (main conversation model + backing provider)
     body = body.child(lead_model_section(s, write, c, mutating));
-    let voice = if s.voice_settings.is_some() || s.voice_key.is_some() {
-        let mut section = col().key("voice-key-section").w_full().gap(8.)
-            .child(txt("Live voice", SETTINGS_HEADING, c.text).role("heading").level(2));
-        if let Some(settings) = &s.voice_settings {
-            let disabled = mutating || !scopes.can_write_settings;
-            let mut choices = col().w_full().gap(2.);
-            for (id, label) in std::iter::once((None, "Use host default"))
-                .chain(settings.models.iter().map(|model| (Some(model.id.as_str()), model.label.as_str())))
-            {
-                let key = format!("voice-model-{}", id.unwrap_or("default"));
-                let selected = settings.selection.as_deref() == id;
-                let id = id.map(str::to_owned);
-                let item = picker_row(key, label.into(), label, None, super::ui::PickerState { selected, disabled, in_well: false }, c)
-                    .on_press(move |root: &mut S| write(root).save_voice_model(id.clone()));
-                choices = choices.child(item);
-            }
-            let detail = if settings.selection.is_none() {
-                format!("Host default: {}. Changes apply to the next call.", settings.effective_label)
-            } else {
-                "Changes apply to the next call on desktop or iPhone.".into()
-            };
-            section = section.child(settings_group(col().w_full().padding(12.).gap(8.)
-                .child(txt("Voice model", LABEL, c.text))
-                .child(choices)
-                .child(txt(&detail, META, c.secondary).w_full().wrap()), c, 10.));
-        }
-        if let Some(status) = &s.voice_key {
-            section = section.child(voice_key_card(s, status, mutating, write, c));
-        }
-        Some(section)
-    } else { None };
 
     let toolbar = |title: &str, count: Option<usize>, updates: usize, detail: Option<&str>| {
         let mut heading = row()
@@ -204,10 +173,10 @@ pub fn settings_providers_body<S: 'static>(
         } else {
             body = body.child(banner("Provider details haven’t loaded. Refresh to try again.", false, c));
         }
-        return body.children(voice);
+        return body;
     };
     if !snapshot.available {
-        return body.children(voice)
+        return body
             .child(toolbar("Provider instances", None, 0, None))
             .child(banner(
                 snapshot
@@ -310,92 +279,7 @@ pub fn settings_providers_body<S: 'static>(
             .child(divider(c))
             .child(provider_add_row(s, snapshot, scopes, mutating, write, c));
     }
-    body.child(settings_group(footer, c, 10.)).children(voice)
-}
-
-/// The OpenAI API key the host uses for Live Voice. It is typed here, sent once to the host and
-/// stored there; the host only ever reports whether one is set.
-fn voice_key_card<S: 'static>(
-    s: &DesktopSurfacesState,
-    status: &VoiceKeyStatus,
-    busy: bool,
-    write: fn(&mut S) -> &mut DesktopSurfacesState,
-    c: &ThemeColors,
-) -> El {
-    let from_env = status.source.as_deref() == Some("environment");
-    let (badge, detail) = match (status.configured, from_env) {
-        (true, true) => (
-            "From environment",
-            "This Tot host uses TOT_OPENAI_VOICE_API_KEY from its environment. Unset it to use a key saved here.",
-        ),
-        (true, false) => (
-            "Key saved",
-            "OpenAI Realtime uses this key for Live Voice. The key stays on this Tot host.",
-        ),
-        _ => (
-            "Not set",
-            "Add an OpenAI API key to use Realtime for Live Voice. Call audio is sent from the host, and the key stays here.",
-        ),
-    };
-    let can_save = !busy && !s.voice_key_input.text.trim().is_empty();
-    let field = well_box(
-        text_input(&s.voice_key_input, BODY)
-            .single_line()
-            .secure()
-            .key("voice-key-input")
-            .w_full()
-            .py(9.)
-            .color(c.text)
-            .label("OpenAI API key for Live Voice")
-            .placeholder(if status.configured { "Replace key (sk-…)" } else { "OpenAI API key (sk-…)" }, c.muted)
-            .on_edit(move |root: &mut S| &mut write(root).voice_key_input)
-            .on_submit(move |root: &mut S, _tx| write(root).save_voice_key()),
-        c,
-        8.,
-    )
-    .px(10.)
-    .min_h(36.)
-    .grow(1.)
-    .shrink()
-    .min_w(0.);
-    let mut actions = row().w_full().gap(8.).items_center().child(field).child(primary_button(
-        "voice-key-save",
-        "Save",
-        !can_save,
-        c,
-        move |root: &mut S| write(root).save_voice_key(),
-    ));
-    if status.configured && !from_env {
-        actions = actions.child(secondary_button(
-            "voice-key-clear".into(),
-            "Remove",
-            false,
-            busy,
-            c,
-            move |root: &mut S| write(root).clear_voice_key(),
-        ));
-    }
-    let mut card = col()
-        .w_full()
-        .padding(12.)
-        .gap(10.)
-        .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .items_center()
-                .child(txt("OpenAI API key", LABEL, c.text).grow(1.))
-                .child(badge_pill(
-                    badge,
-                    if status.configured { c.working_bg } else { c.paused_bg },
-                    if status.configured { c.working } else { c.paused },
-                )),
-        )
-        .child(txt(detail, META, c.secondary).w_full().wrap());
-    if !from_env {
-        card = card.child(actions);
-    }
-    settings_group(card, c, 10.)
+    body.child(settings_group(footer, c, 10.))
 }
 
 fn divider(c: &ThemeColors) -> El {
@@ -1054,6 +938,21 @@ fn provider_sign_in_help<S: 'static>(
     write: fn(&mut S) -> &mut DesktopSurfacesState,
     c: &ThemeColors,
 ) -> Option<El> {
+    if provider.driver == "antigravity" && provider.enabled && s.client.is_loopback()
+        && s.client.scopes().can_host_control
+        && ((!provider.installed && provider.config.as_ref().is_none_or(|cfg| cfg.binary_path.is_empty()))
+            || (provider.installed && provider.auth != "authenticated"
+                && matches!(provider.auth_type.as_deref(), None | Some("oauth-personal" | "oauth-business"))))
+    {
+        let id = provider.instance_id.clone();
+        let install = !provider.installed;
+        return Some(secondary_button(
+            format!("antigravity-setup-{id}"),
+            if install { "Install Antigravity" } else { "Sign in with Google" }, false,
+            s.providers_load.is_pending() || s.mutation.is_pending(), c,
+            move |root: &mut S| write(root).setup_antigravity(id.clone(), install),
+        ).press_on_return());
+    }
     if !provider.installed || provider.auth != "unauthenticated" {
         return None;
     }

@@ -1,0 +1,55 @@
+namespace tot
+
+priv fn provider_request(origin: str, path: str) -> std.sys.Command {
+    let cmd = std.sys.command("curl")
+    for arg in ["--max-time","30","--noproxy","*","--fail","-sS","-H","Origin: $origin",
+        "-H","X-Tot-Request: 1","-H","Content-Type: application/json","$origin/api/$path"] {
+        std.sys.arg(mut cmd,arg)
+    }
+    cmd
+}
+
+test "slow provider check leaves profile requests responsive and releases connections" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-slow", |dir: str| -> () {
+            std.sys.Fs.make_dir_all("$dir/state")?
+            std.sys.Fs.make_dir_all("$dir/home")?
+            let peer = std.sys.Fs.resolve(".blood/slow_provider")?
+            let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
+            cmd.cwd = "$dir/state"
+            cmd.env = .Some(["HOME=$dir/home","PATH=/usr/bin:/bin","TOT_BLOOD_CODEX=$peer","TOT_BLOOD_PORT=0"])
+            let host = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            assert origin.starts_with("http://127.0.0.1:")
+            let check = provider_request(origin,"providers/check")
+            for arg in ["--json","{}","-o","$dir/body","-w","%{http_code}"] { std.sys.arg(mut check,arg) }
+            let start = std.sys.Clock.now()
+            let slow = std.sys.spawn_io(check,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move slow)
+            let interval = 200_000_000u64
+            let times: Vec<u64> = []
+            while slow.wait_within(interval)?.is_none() {
+                let before = std.sys.Clock.now()
+                let quick = std.sys.run_bytes(provider_request(origin,"profile/name"),60000)?
+                assert quick.status is .Code { code: 0 }
+                times.push(std.sys.Clock.now() - before)
+                interval = 10_000_000
+            }
+            let elapsed = std.sys.Clock.now() - start
+            let status = std.bytes.Bytes.new()
+            let _ = slow.read_stdout_within(mut status,1_000_000_000)?
+            assert status.to_str()? == "200"
+            assert std.json.decode<std.json.Value>(std.sys.Fs.read_text("$dir/body")?)?.len() > 0
+            times.sort()
+            assert times.len() > 0
+            std.sys.Stdio.eprintln("check ${elapsed/1000000} ms, ${times.len()} reads, median ${times[times.len()/2]/1000000} ms, max ${times[times.len()-1]/1000000} ms")
+            if std.sys.Env.var("TOT_TEST_OLD_HOST").is_none() {
+                assert elapsed >= 1_500_000_000 && times.len() > 20 && times[times.len()-1] < 200_000_000
+                let later = std.sys.run_bytes(provider_request(origin,"providers"),60000)?
+                assert later.status is .Code { code: 0 }
+                assert std.json.decode<std.json.Value>(later.stdout.to_str()?)?.len() > 0
+            }
+        })?
+    }
+}

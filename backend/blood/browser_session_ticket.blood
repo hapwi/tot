@@ -1,0 +1,48 @@
+namespace tot
+
+// Match SessionStore's five-minute maximum. Neither cookie nor ticket is
+// persisted in plaintext. The browser credential is rechecked at upgrade.
+fn issue_browser_ticket(host: Tx, cookie_hash: str, binding: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let limit = std.text.parse_i64(scalar(host,"SELECT ?->>'expiresMs'",binding,"")?) ?? 0i64
+    if limit<=now || cookie_hash=="" { return http.Response.status(401) }
+    let expires = if limit<now+300000 { limit } else { now+300000 }
+    let ticket = secret()?
+    let hash = digest(ticket)
+    run_sql(host,"DELETE FROM settings WHERE key GLOB 'chat-ws-ticket:*' AND value->>'expiresMs'<=cast(? AS integer)",["$now"])?
+    save_setting(host,"chat-ws-ticket:$hash",first(host,"SELECT json_object('cookieHash',?,'expiresMs',cast(? AS integer))",
+        [cookie_hash.clone(),"$expires"],"")?)?
+    parity_json(first(host,"SELECT json_object('ticket',?,'expiresAt',?)",[ticket,iso_ms(expires)],"")?)?
+}
+
+// Call inside a host write transaction after validating the WebSocket upgrade.
+// Return the exact owner for the stream; an empty result must reject the upgrade.
+fn consume_browser_ticket(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.method()!=.Get || query_arg(req,"orchestrationProtocol","")!="2" { return "" }
+    let ticket = query_arg(req,"wsTicket","")
+    if !valid_token(ticket) { return "" }
+    let binding = browser_binding(host,req,browser_owner(host,tx)?,endpoint,instance,now)?
+    if binding=="" { return "" }
+    let key = "chat-ws-ticket:${digest(ticket)}"
+    run_sql(host,r#"DELETE FROM settings WHERE key=? AND value->>'cookieHash'=? AND value->>'expiresMs'>cast(? AS integer)"#,
+        [key,browser_cookie_hash(req),"$now"])?
+    if first(host,"SELECT changes()",[],"")?=="1" { binding } else { "" }
+}
+
+// Use the binding returned by consume_browser_ticket, never a peer-supplied
+// identity. Revocation and session replacement must also end existing streams.
+fn browser_stream_active(host: Tx, tx: Tx, binding: str, endpoint: str, instance: str, now: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if binding=="" { return false }
+    let session = browser_owner(host,tx)?
+    if session=="" { return false }
+    let stored = first(host,r#"SELECT 1 FROM settings WHERE key='chat-browser:'||(?1->>'cookieHash')
+        AND json_set(value,'$.cookieHash',?1->>'cookieHash')=?1 AND value->>'endpoint'=?2 AND value->>'instanceId'=?3
+        AND value->>'expiresMs'>cast(?4 AS integer) AND value->>'sessionId'=?5->>'id' AND value->>'epoch'=?5->>'epoch'
+        AND value->>'threadId'=?5->>'threadId' AND value->>'environmentId'=?5->>'environmentId'"#,
+        [binding.clone(),endpoint.clone(),instance.clone(),"$now",session],"")?
+    if stored=="" { return false }
+    let device = scalar(host,"SELECT coalesce(?->>'deviceId','')",binding,"")?
+    browser_grant_expiry(host,device,endpoint,instance,now)?>now
+}

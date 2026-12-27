@@ -1,0 +1,95 @@
+namespace tot
+
+fn ph_project(h: HandoffHost, ro: DeviceClient) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = wh_call(h,"projects/add","{\"title\":\"HandoffProj\",\"workspaceRoot\":${std.json.encode(h.repo)}}",200)?
+    let bots = wh_call(h,"act-as","",200)?.get("projectBots")?
+    assert bots.len() == 1
+    let bot = attr(bots.at(0)?,"id")
+    let project = ""
+    let native = ""
+    for (n,provider,text) in [("1",PH_CODEX,"Project turn one"),("2",PH_CLAUDE,"Project turn two on Claude"),("3",PH_CODEX,"Project turn three back on Codex")] {
+        let model = provider.replace(",\"runtimeMode\":\"approval-required\"","")
+        let selection = "{\"id\":\"$bot\",\"model\":$model}"
+        if n == "1" { let _ = device_call(ro,"/api/project-chat/model",selection,403)? }
+        let _ = wh_call(h,"project-chat/model",selection,200)?
+        let body = "{\"id\":\"$bot\",\"messageId\":\"proj-handoff-00000$n\",\"text\":\"$text\",\"clientBrowser\":\"none\"}"
+        let sent = wh_call(h,"project-chat/message",body,200)?
+        if n == "1" { project = attr(sent,"threadId") }
+        assert project != "" && attr(sent,"threadId") == project
+        let deadline = wh_deadline()
+        while scalar(h.tx,"SELECT status||ordinal FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",project,"")? != "completed$n" {
+            wh_pause(deadline)
+        }
+        if n == "1" {
+            let starts = wh_events(h,"thread/start")?
+            native = attr(starts[starts.len()-1],"threadId")
+            assert native != ""
+        } else if n == "2" {
+            let prompts = wh_events(h,"claude_prompt")?
+            let prompt = attr(prompts[prompts.len()-1],"prompt")
+            assert prompt.contains(PH_FULL) && prompt.contains("P1-TOKEN")
+        } else {
+            let turns = wh_events(h,"turn/start")?
+            let last = turns[turns.len()-1]
+            assert attr(last,"threadId") == native
+            assert attr(last,"text").contains(PH_DELTA) && attr(last,"text").contains("P2-CLAUDE")
+        }
+    }
+    bot
+}
+
+fn ph_recover(h: HandoffHost, session: std.json.Value, claude: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    std.sys.write_text("${h.root}/fail-codex-work","fail")?
+    let _ = wh_call(h,"chat/selection",PH_CODEX.replace("codex","codex-work"),200)?
+    ph_message(h,"09","Will fail on codex-work","")?
+    let deadline = wh_deadline()
+    while scalar(h.tx,"SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1",attr(session,"threadId"),"")? != "failed" {
+        wh_pause(deadline)
+    }
+    assert wh_events(h,"codex_forced_fail")?.len() == 1
+    wh_idle(h)?
+    let _ = wh_call(h,"chat/selection",PH_CLAUDE,200)?
+    ph_message(h,"10","Recovery after failure","")?
+    wh_idle(h)?
+    let prompts = wh_events(h,"claude_prompt")?
+    let recovery = prompts[prompts.len()-1]
+    assert flag(recovery,"is_resume") && attr(recovery,"session_id") == claude
+    assert attr(recovery,"prompt").contains(PH_DELTA) && attr(recovery,"prompt").contains("PI-OK-88")
+}
+
+fn ph_restart(mut h: HandoffHost, mut child: std.sys.IoChild, rw: DeviceClient, session: std.json.Value, bot: str, claude: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let epoch = session.get("epoch")?
+    let _ = device_call(rw,"/api/chat/pause",r#"{"epoch":"wrong-epoch"}"#,409)?
+    let migration = device_call(rw,"/api/chat/pause","{\"epoch\":$epoch}",200)?.get("migration")?
+    let pause = attr(migration,"pauseId")
+    assert attr(migration,"phase") == "paused" && pause != ""
+    let state = wh_call(h,"state?native=1&messages=25","",200)?
+    assert attr(state.get("coordinator")?,"backend") == "paused"
+    let messages = state.get("messages")?
+    let found = false
+    for i in 0u64..messages.len() { if attr(messages.at(i)?,"text").contains("ALPHA-42") { found = true } }
+    assert found
+    let _ = wh_call(h,"message",r#"{"id":"handoff-msg-paused1","text":"Blocked while paused","clientBrowser":"none"}"#,409)?
+    let _ = wh_call(h,"chat/selection",PH_CODEX,409)?
+    let _ = wh_call(h,"project-chat/message","{\"id\":\"$bot\",\"messageId\":\"proj-handoff-paused\",\"text\":\"Blocked project while paused\",\"clientBrowser\":\"none\"}",409)?
+    let _ = device_call(rw,"/api/chat/resume","{\"epoch\":$epoch,\"pauseId\":\"wrong-pause-id\"}",409)?
+    wh_stop(mut child)?
+    // Interrupt the transition after recording the pause and before the hold is acknowledged.
+    run_sql(h.host,"UPDATE settings SET value=json_set(value,'$.queueHolds[0].state','pending') WHERE key='chat-handoff'",[])?
+    assert first(h.host,"SELECT value->>'$.queueHolds[0].state' FROM settings WHERE key='chat-handoff'",[],"")? == "pending"
+    let next = std.sys.spawn_io(ph_command(h.root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move next)
+    h.origin = read_origin(mut next)?
+    let saved = stored_json(h.host,"chat-handoff")?
+    assert attr(saved,"phase") == "paused" && attr(saved.get("queueHolds")?.at(0)?,"state") == "held"
+    for _ in 0..2 {
+        let resumed = wh_call(h,"chat/resume","{\"epoch\":$epoch,\"pauseId\":\"$pause\"}",200)?
+        assert attr(resumed.get("migration")?,"phase") == "active"
+    }
+    let before = wh_events(h,"claude_prompt")?.len()
+    ph_message(h,"11","Post-restart resumed turn","")?
+    wh_idle(h)?
+    let after = wh_events(h,"claude_prompt")?
+    assert after.len() == before+1 && flag(after[before],"is_resume") && attr(after[before],"session_id") == claude
+    assert !attr(after[before],"prompt").contains("Context handoff (")
+}

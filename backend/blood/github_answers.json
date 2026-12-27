@@ -1,0 +1,443 @@
+{
+  "repo view": {
+    "json": {
+      "nameWithOwner": "acme/demo",
+      "viewerPermission": "WRITE",
+      "mergeCommitAllowed": false,
+      "squashMergeAllowed": true,
+      "rebaseMergeAllowed": true
+    }
+  },
+  "pr view": {
+    "json": {
+      "number": 7,
+      "title": "Fix “it” 'now' $x",
+      "url": "https://github.com/acme/demo/pull/7",
+      "state": "OPEN",
+      "isDraft": true,
+      "author": {
+        "login": "robot[bot]",
+        "is_bot": true
+      },
+      "headRefName": "fix",
+      "baseRefName": "main",
+      "createdAt": "2026-10-01T00:00:00Z",
+      "updatedAt": "2026-10-02T00:00:00Z",
+      "mergedAt": null,
+      "closedAt": null,
+      "additions": 3,
+      "deletions": 1,
+      "reviewDecision": "CHANGES_REQUESTED",
+      "statusCheckRollup": [
+        {
+          "__typename": "CheckRun",
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "FAILURE",
+          "workflowName": "CI",
+          "detailsUrl": "https://ci.example/1"
+        },
+        {
+          "__typename": "StatusContext",
+          "context": "lint",
+          "state": "SUCCESS",
+          "targetUrl": "https://ci.example/2",
+          "description": "Clean"
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "build",
+          "status": "COMPLETED",
+          "conclusion": "SUCCESS",
+          "workflowName": "CI",
+          "detailsUrl": "https://ci.example/3"
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "docs",
+          "status": "IN_PROGRESS",
+          "conclusion": ""
+        },
+        {
+          "__typename": "CheckRun",
+          "name": "old",
+          "status": "COMPLETED",
+          "conclusion": "TIMED_OUT"
+        },
+        {
+          "__typename": "StatusContext",
+          "state": "EXPECTED"
+        },
+        "noise"
+      ],
+      "labels": [
+        {
+          "name": "bug",
+          "color": "ff0000"
+        },
+        {
+          "name": ""
+        }
+      ],
+      "body": "Body\\n",
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "changedFiles": 2,
+      "files": [
+        {
+          "path": "a.txt",
+          "additions": 3,
+          "deletions": 1
+        },
+        {
+          "path": ""
+        }
+      ],
+      "commits": [
+        {
+          "oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "messageHeadline": "One",
+          "committedDate": "2026-10-01T10:00:00Z",
+          "authors": [
+            {
+              "login": "",
+              "name": "Ada L"
+            }
+          ]
+        },
+        {
+          "oid": "",
+          "messageHeadline": "none"
+        },
+        {
+          "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "messageHeadline": "Two",
+          "authoredDate": "2026-10-01T12:00:00Z"
+        }
+      ],
+      "comments": [
+        {
+          "id": "c1",
+          "author": {
+            "login": "ada",
+            "name": "Ada",
+            "__typename": "User",
+            "avatarUrl": "https://avatars.example/ada"
+          },
+          "body": "Hi",
+          "createdAt": "2026-10-01T11:00:00Z",
+          "url": "https://github.com/acme/demo/pull/7#c1"
+        }
+      ],
+      "reviews": [
+        {
+          "id": "r1",
+          "author": {
+            "login": "ada",
+            "name": "Ada",
+            "__typename": "User",
+            "avatarUrl": "https://avatars.example/ada"
+          },
+          "body": "",
+          "state": "COMMENTED",
+          "submittedAt": "2026-10-01T09:00:00Z"
+        },
+        {
+          "author": {
+            "login": "bob"
+          },
+          "body": "",
+          "state": "APPROVED",
+          "submittedAt": "2026-10-01T09:30:00Z"
+        },
+        {
+          "id": "r3",
+          "author": {
+            "login": "ada",
+            "name": "Ada",
+            "__typename": "User",
+            "avatarUrl": "https://avatars.example/ada"
+          },
+          "body": "Change",
+          "state": "CHANGES_REQUESTED",
+          "submittedAt": "2026-10-01T13:00:00Z"
+        }
+      ],
+      "latestReviews": [
+        {
+          "author": {
+            "login": "ada",
+            "name": "Ada",
+            "__typename": "User",
+            "avatarUrl": "https://avatars.example/ada"
+          },
+          "state": "CHANGES_REQUESTED"
+        },
+        {
+          "author": {
+            "login": "bob"
+          },
+          "state": "APPROVED"
+        }
+      ],
+      "reviewRequests": [
+        {
+          "login": "carol"
+        },
+        {
+          "login": "ada"
+        },
+        {
+          "name": "Core team",
+          "slug": "core"
+        }
+      ],
+      "mergeable": "CONFLICTING",
+      "mergeStateStatus": "DIRTY"
+    }
+  },
+  "pr diff": {
+    "text": "diff --git a/a.txt b/a.txt\n+“x”"
+  },
+  "api graphql": {
+    "json": {
+      "data": {
+        "repository": {
+          "nameWithOwner": "acme/demo",
+          "pullRequests": {
+            "nodes": [
+              {
+                "number": 9,
+                "title": "PR 9",
+                "url": "https://github.com/acme/demo/pull/9",
+                "state": "MERGED",
+                "isDraft": false,
+                "headRefName": "h",
+                "baseRefName": "main",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "updatedAt": "2026-10-01T00:00:00Z",
+                "mergedAt": "2026-10-03T00:00:00Z",
+                "closedAt": "2026-10-03T00:00:00Z",
+                "additions": 1,
+                "deletions": 0,
+                "reviewDecision": null,
+                "author": {
+                  "login": "ada",
+                  "name": "Ada",
+                  "__typename": "User",
+                  "avatarUrl": "https://avatars.example/ada"
+                },
+                "labels": {
+                  "nodes": [
+                    {
+                      "name": "x",
+                      "color": null
+                    }
+                  ]
+                },
+                "commits": {
+                  "nodes": [
+                    {
+                      "commit": {
+                        "statusCheckRollup": {
+                          "contexts": {
+                            "nodes": [
+                              {
+                                "__typename": "CheckRun",
+                                "name": "t",
+                                "status": "COMPLETED",
+                                "conclusion": "NEUTRAL",
+                                "checkSuite": {
+                                  "workflowRun": {
+                                    "workflow": {
+                                      "name": "W"
+                                    }
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "number": 8,
+                "title": "PR 8",
+                "url": "https://github.com/acme/demo/pull/8",
+                "state": "CLOSED",
+                "isDraft": false,
+                "headRefName": "h",
+                "baseRefName": "main",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "updatedAt": "2026-10-01T00:00:00Z",
+                "mergedAt": null,
+                "closedAt": "2026-10-03T00:00:00Z",
+                "additions": 1,
+                "deletions": 0,
+                "reviewDecision": null,
+                "author": null,
+                "labels": {
+                  "nodes": [
+                    {
+                      "name": "x",
+                      "color": null
+                    }
+                  ]
+                },
+                "commits": {
+                  "nodes": [
+                    {
+                      "commit": {
+                        "statusCheckRollup": null
+                      }
+                    }
+                  ]
+                }
+              },
+              null
+            ],
+            "pageInfo": {
+              "hasNextPage": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "search": {
+    "json": {
+      "data": {
+        "search": {
+          "nodes": [
+            {
+              "number": 5,
+              "title": "PR 5",
+              "url": "https://github.com/acme/demo/pull/5",
+              "state": "MERGED",
+              "isDraft": false,
+              "headRefName": "h",
+              "baseRefName": "main",
+              "createdAt": "2026-10-01T00:00:00Z",
+              "updatedAt": "2026-10-01T00:00:00Z",
+              "mergedAt": "2026-10-03T00:00:00Z",
+              "closedAt": "2026-10-03T00:00:00Z",
+              "additions": 1,
+              "deletions": 0,
+              "reviewDecision": null,
+              "author": {
+                "login": "ada",
+                "name": "Ada",
+                "__typename": "User",
+                "avatarUrl": "https://avatars.example/ada"
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "x",
+                    "color": null
+                  }
+                ]
+              },
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "contexts": {
+                          "nodes": [
+                            {
+                              "__typename": "CheckRun",
+                              "name": "t",
+                              "status": "COMPLETED",
+                              "conclusion": "NEUTRAL",
+                              "checkSuite": {
+                                "workflowRun": {
+                                  "workflow": {
+                                    "name": "W"
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "repository": {
+                "nameWithOwner": "Acme/Demo"
+              }
+            },
+            {
+              "number": 6,
+              "title": "PR 6",
+              "url": "https://github.com/acme/demo/pull/6",
+              "state": "MERGED",
+              "isDraft": false,
+              "headRefName": "h",
+              "baseRefName": "main",
+              "createdAt": "2026-10-01T00:00:00Z",
+              "updatedAt": "2026-10-01T00:00:00Z",
+              "mergedAt": "2026-10-03T00:00:00Z",
+              "closedAt": "2026-10-03T00:00:00Z",
+              "additions": 1,
+              "deletions": 0,
+              "reviewDecision": null,
+              "author": {
+                "login": "ada",
+                "name": "Ada",
+                "__typename": "User",
+                "avatarUrl": "https://avatars.example/ada"
+              },
+              "labels": {
+                "nodes": [
+                  {
+                    "name": "x",
+                    "color": null
+                  }
+                ]
+              },
+              "commits": {
+                "nodes": [
+                  {
+                    "commit": {
+                      "statusCheckRollup": {
+                        "contexts": {
+                          "nodes": [
+                            {
+                              "__typename": "CheckRun",
+                              "name": "t",
+                              "status": "COMPLETED",
+                              "conclusion": "NEUTRAL",
+                              "checkSuite": {
+                                "workflowRun": {
+                                  "workflow": {
+                                    "name": "W"
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "repository": {
+                "nameWithOwner": "other/x"
+              }
+            },
+            {}
+          ],
+          "pageInfo": {
+            "hasNextPage": false
+          }
+        }
+      }
+    }
+  }
+}

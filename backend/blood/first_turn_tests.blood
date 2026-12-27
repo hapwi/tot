@@ -1,0 +1,71 @@
+namespace tot
+
+test "first turn rolls back on outbox failure and recovers without resending" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("turn", |dir: str| -> () {
+            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let db = SQLite.open(path)
+            assert db != 0
+            init_execution(db)?
+            let tx = Tx { db }
+            let now = "2026-01-01T00:00:00.000Z"
+            let later = "2026-01-01T00:00:01.000Z"
+            let project = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"p","projectId":"p","workspaceRoot":"/dev","title":"Project"}"#)?
+            assert dispatch_project(db,project,"project",now)?.sequence == 1
+            let create = std.json.decode<std.json.Value>(r#"{"type":"thread.create","commandId":"create","threadId":"t/1","projectId":"p",
+                "createdBy":"user","creationSource":"web","title":"Thread","branch":null,"worktreePath":null,
+                "runtimeMode":"approval-required","interactionMode":"default","modelSelection":{"instanceId":"local","model":"example"}}"#)?
+            assert dispatch_thread(db,create,now)?.sequence == 2
+            let start = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","commandId":"send","threadId":"t/1",
+                "dispatchMode":{"type":"start_immediately"},"text":"hello 🩸","messageId":"m:1","attachments":[],
+                "createdBy":"user","creationSource":"web"}"#)?
+            let adapter = AdapterTarget { driver: "codex", instance: "local", shared_session: true }
+            run_sql(tx,"CREATE TRIGGER reject_start BEFORE INSERT ON orchestration_v2_effect_outbox BEGIN SELECT RAISE(ABORT,'test'); END",[])?
+            let failed: Option<Receipt> = try start_turn(db,start,adapter,now)
+            assert failed.is_none() && read_receipt(tx,"send")?.is_none()
+            assert read_events(tx,EventFilter { command: "send" })?.len() == 0
+            assert first(tx,"SELECT count(*) FROM orchestration_v2_turn_item_positions",[],"")? == "0"
+            run_sql(tx,"DROP TRIGGER reject_start",[])?
+            assert start_turn(db,start,adapter,now)?.sequence == 9
+            assert start_turn(db,start,adapter,later)?.sequence == 9
+            let batch = read_events(tx,EventFilter { command: "send" })?
+            assert batch.len() == 7 && batch[6].event.event_type == "turn-item.updated"
+            let run = "run:thread:t%2F1:ordinal:1"
+            assert attr(batch[0].event.payload,"providerSessionId") == "provider-session:provider-instance:local:shared"
+            assert attr(batch[1].event.payload,"status") == "starting"
+            assert attr(batch[4].event.payload,"cwd") == "/dev" && attr(batch[4].event.metadata,"runId") == run
+            assert attr(batch[6].event.payload,"id") == "turn-item:message:m%3A1"
+            assert attr(batch[6].event.payload,"text") == "hello 🩸"
+            replay_thread(db,"t/1")?
+            assert first(tx,r#"SELECT i.ordinal FROM orchestration_v2_projection_turn_items i
+                JOIN orchestration_v2_projection_checkpoint_scopes c USING(thread_id,run_id,node_id)
+                JOIN orchestration_v2_projection_nodes n USING(thread_id,run_id,node_id)
+                WHERE n.checkpoint_scope_id=c.scope_id AND i.type='user_message'"#,[],"")? == "1000001"
+            let .Some(job) = claim_effect(db,"one","provider-turn.start",now,1000,false)? else { assert false; return }
+            assert job.id == "effect:send:provider-turn.start:$run" && job.expires == later
+            assert job.attempt == 1 && attr(job.request,"runId") == run
+            enqueue_effect(tx,"next","next","t/1",r#"{"type":"provider-turn.interrupt"}"#,now,now)?
+            assert claim_effect(db,"two","provider-turn.interrupt",later,1000,false)?.is_none()
+            enqueue_effect(tx,"capture","capture","other",r#"{"type":"checkpoint.capture"}"#,now,now)?
+            assert claim_effect(db,"two","checkpoint.capture",now,1000,false)?.is_some()
+            assert SQLite.close(db) == 0
+            let reopened = SQLite.open(path)
+            assert reopened != 0
+            defer { let _ = SQLite.close(reopened) }
+            init_execution(reopened)?
+            recover_effects(reopened,later)?
+            let restored = Tx { db: reopened }
+            assert first(restored,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE status='cancelled'",[],"")? == "2"
+            assert !resolve_effect(restored,job,"succeeded",later,"",0)?
+            assert start_turn(reopened,start,adapter,later)?.sequence == 9
+            assert claim_effect(reopened,"two","provider-turn.start",later,1000,false)?.is_none()
+            let .Some(retry) = claim_effect(reopened,"two","checkpoint.capture",later,1000,false)? else { assert false; return }
+            assert retry.attempt == 2
+            assert resolve_effect(restored,retry,"pending",later,"busy",500)?
+            assert claim_effect(reopened,"two","checkpoint.capture",later,1000,false)?.is_none()
+            let .Some(final_job) = claim_effect(reopened,"two","checkpoint.capture","2026-01-01T00:00:01.500Z",1000,false)? else { assert false; return }
+            assert !resolve_effect(restored,retry,"failed",later,"stale",0)?
+            assert resolve_effect(restored,final_job,"succeeded","2026-01-01T00:00:02.000Z","",0)?
+        })?
+    }
+}

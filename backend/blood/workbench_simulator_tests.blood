@@ -1,0 +1,137 @@
+namespace tot
+
+priv const SIM_SESSION: str = r#"{"platform":"ios","deviceId":"phone","hostId":"mac","threadId":"tot-chat:s","openedAt":"now"}"#
+priv const SIM_STATE: str = r#"{"hostStatus":"ready","hosts":[{"id":"mac","platforms":[{"platform":"ios","available":true}]}],"devices":[{"platform":"ios","hostId":"mac","id":"phone","physical":false},{"platform":"ios","hostId":"mac","id":"real","physical":true},{"platform":"android","id":"other","physical":false}],"sessions":[]}"#
+
+priv layer SimulatorFixture(db: u64): SimulatorBackend needs { SQLite } {
+    fn rpc(tag: str, payload: str, seconds: u64) -> str {
+        let h = Tx { db }
+        if tag=="subscribeDeviceState" { return setting(h,"fixture-state",SIM_STATE) ?? "" }
+        let _ = save_setting(h,tag,payload) ?? ()
+        if tag=="device.open" {
+            let state = scalar(h,"SELECT json_insert(?,'$.sessions[0]',json('$SIM_SESSION'))",SIM_STATE,"") ?? ""
+            let _ = save_setting(h,"fixture-state",state) ?? ()
+            return SIM_SESSION
+        }
+        if tag=="device.testHost" { return r#"{"platforms":[{"platform":"ios","available":true}]}"# }
+        "{}"
+    }
+    fn input(session: str, command: str) -> bool { session==SIM_SESSION }
+    fn media(session: str, stream: bool) -> http.Response { http.Response.status(if session==SIM_SESSION && !stream { 200 } else { 500 }) }
+}
+
+test "simulator filters devices and binds control and media to the owner and exact session" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        init_workbench_simulator(db)?
+        let h = Tx { db }
+        pending_owner_fixture(h)?
+        let endpoint = "http://127.0.0.1:4317"
+        let headers = "Origin: $endpoint\r\n"
+        let access = SimAccess { owner:"host",hash:"",endpoint,instance:"instance",environment:"env",control:true,adapter:"local" }
+        provide { SimulatorFixture(db) } {
+            let list = parse_raw_request("GET /api/workbench/simulator HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n",351)?
+            let .Text(body) = sim_request(h,h,list,access)?.body else { assert false; return }
+            assert body.contains("phone") && !body.contains("real") && !body.contains("other")
+            let path = "/api/workbench/simulator"
+            let raw = r#"{"action":"open","deviceId":"phone","hostId":"mac"}"#
+            let bad = native_browser_req(352,path,"",raw)?
+            assert sim_request(h,h,bad,access)?.status==403
+            let open = native_browser_req(352,path,headers,raw)?
+            access.control=false
+            assert sim_request(h,h,open,access)?.status==403
+            access.control=true
+            let .Text(result) = sim_request(h,h,open,access)?.body else { assert false; return }
+            let id = scalar(h,"SELECT ?->>'sessionId'",result,"")?
+            assert id!=""
+            assert sim_request(h,h,open,access)?.status==409
+            let media = parse_raw_request("GET $path/media?kind=screenshot&sessionId=$id HTTP/1.1\r\nHost: 127.0.0.1:4317\r\n\r\n",353)?
+            assert sim_request(h,h,media,access)?.status==200
+            access.adapter="different"
+            assert sim_request(h,h,media,access)?.status==404
+            access.adapter="local"
+            let home = native_browser_req(352,path,headers,"{\"action\":\"input\",\"sessionId\":\"$id\",\"type\":\"home\"}")?
+            assert sim_request(h,h,home,access)?.status==200
+            let close = native_browser_req(352,path,headers,"{\"action\":\"close\",\"sessionId\":\"$id\"}")?
+            assert sim_request(h,h,close,access)?.status==200
+            assert setting(h,"device.close","")?.contains("openedAt")
+            assert sim_request(h,h,media,access)?.status==404
+            let .Text(borrowed) = sim_request(h,h,open,access)?.body else { assert false; return }
+            let other = scalar(h,"SELECT ?->>'sessionId'",borrowed,"")?
+            assert other!="" && other!=id
+            save_setting(h,"fixture-state",SIM_STATE)?
+            assert sim_state(h,access)?!=""
+            assert sim_viewer(h,access,other)?==""
+            let configure = native_browser_req(352,path,headers,r#"{"action":"configure","enabled":true,"unexpected":"omit"}"#)?
+            assert sim_request(h,h,configure,access)?.status==200
+            assert setting(h,"device.configure","")?==r#"{"enabled":true}"#
+            let connect = native_browser_req(352,path,headers,r#"{"action":"connect","host":"mac","user":"dev"}"#)?
+            assert sim_request(h,h,connect,access)?.status==200
+            assert setting(h,"server.updateSettings","")?.contains("dev@mac")
+            assert setting(h,"device.list","")?=="{}"
+            let install = native_browser_req(352,path,headers,r#"{"action":"install","hostId":"mac"}"#)?
+            assert sim_request(h,h,install,access)?.status==200
+            assert setting(h,"device.installIosRuntime","")?==r#"{"hostId":"mac"}"#
+        }
+    }
+}
+
+test "simulator validates controls and only accepts matching successful RPC replies" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let h = Tx { db }
+        assert sim_control(h,r#"{"type":"key","phase":"down","usage":116}"#,"portrait",true)?.0==0
+        assert sim_control(h,r#"{"type":"touch","phase":"move","x":2,"y":0}"#,"portrait",true)?.0==0
+        let point = sim_control(h,r#"{"type":"touch","phase":"begin","x":0.25,"y":0.5}"#,"landscape_left",true)?
+        assert point.0==3 && point.1==r#"{"type":"begin","x":0.5,"y":0.75}"#
+        assert sim_rpc_result(r#"{"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure"}}"#,false)?==""
+        assert sim_rpc_result(r#"{"_tag":"Chunk","requestId":"2","values":[{}]}"#,true)?==""
+        assert sim_rpc_result(r#"{"_tag":"Chunk","requestId":"1","values":[{"old":1},{}]}"#,true)?=="{}"
+    }
+}
+
+priv layer RevokeOnFrame(db: u64): SimulatorOutput needs { SQLite } {
+    fn write(move data: std.bytes.Bytes) -> bool {
+        let text = data.to_str() ?? ""
+        let h = Tx { db }
+        let _ = save_setting(h,"frame",std.json.encode(text)) ?? ()
+        let _ = save_setting(h,"pairing:devices","[]") ?? ()
+        true
+    }
+}
+
+test "simulator screenshot uses POST and the multipart relay stops on paired device revocation" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        init_workbench_simulator(db)?
+        let h = Tx { db }
+        pending_owner_fixture(h)?
+        let endpoint = "https://fixture.test"
+        parallel_apps_seed_device(h,endpoint,"instance","secret",true,1000)?
+        let access = SimAccess { owner:"device:dev-ctrl",hash:digest("secret"),endpoint,instance:"instance",environment:"env",control:true,adapter:"local" }
+        let adapter = SimAdapter { port:4321,token:"fixture",environment:"local" }
+        let .Some(shot) = sim_media_request(adapter,SIM_SESSION,false) else { assert false; return }
+        assert shot.method==.Post && shot.url.ends_with("/api/screenshot?hostId=mac&device=phone&format=png")
+        assert shot.headers.get("Authorization")==.Some("Bearer fixture")
+        run_sql(h,"INSERT INTO tot_sim_viewers VALUES('v','device:dev-ctrl','env','local','mac','phone',?,1)",[SIM_SESSION])?
+        save_setting(h,"fixture-state",scalar(h,"SELECT json_insert(?,'$.sessions[0]',json('$SIM_SESSION'))",SIM_STATE,"")?)?
+        let headers = http.ClientHeaders.new()
+        headers.append("content-type","multipart/x-mixed-replace; boundary=test")?
+        let route = http.StubRoute.ok(.Get,.Target { target:"/api/device-hub/vendor/serve-sim/helper/phone/stream.mjpeg?hostId=mac" },
+            200,move headers,std.bytes.of_str("firstlater"))
+        let config = http.ClientStubConfig { routes:[route],chunk_size:5 }
+        provide { http.Client.Stub(move config),SimulatorFixture(db),RevokeOnFrame(db) } {
+            assert sim_relay(h,access,adapter,"v",SIM_SESSION)
+        }
+        let frame = setting(h,"frame","")?
+        assert frame.contains("no-store") && frame.contains("first") && !frame.contains("later")
+        assert sim_viewer(h,access,"v")?==""
+    }
+}

@@ -1,0 +1,44 @@
+namespace tot
+
+// Share the same redacted projection across snapshots, replay and detail requests.
+fn conversation_visuals(tx: Tx, thread: str) -> str needs { SQLite } fails { DbError } {
+    native_cards(tx,thread)?
+}
+
+fn conversation_html(tx: Tx, thread: str, id: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx,"SELECT 1 FROM json_each(?) WHERE value->>'$.output.htmlRender.attachmentId'=?",
+        [conversation_visuals(tx,thread)?,id.clone()],"")?=="1"
+}
+
+fn conversation_link(tx: Tx, thread: str, path: str) -> bool needs { SQLite } fails { DbError } {
+    if path=="" || path.len()>4096 || !media_mime(path).starts_with("image/") || media_mime(path)=="image/svg+xml" { return false }
+    let rows = statement(tx,r#"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages
+        WHERE thread_id=? AND role='assistant' AND json_type(payload_json,'$.text')='text' AND instr(payload_json->>'text','](')>0"#,[thread.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if links_to(live_reply_text(column(rows,0)?),path) { return true }
+    }
+    false
+}
+
+fn conversation_file(host: Tx, tx: Tx, thread: str, kind: str, id: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let missing = http.Response.status(404)
+    if kind=="html" {
+        if !conversation_html(tx,thread,id)? { return missing }
+        let path = attachment_file(id)
+        if !path.ends_with(".html") { return missing }
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path,10485760) else { return missing }
+        return http.Response.bytes(200,std.bytes.Bytes.into_vec(move bytes)).with_content_type("text/html; charset=utf-8")
+            .with_header("X-Content-Type-Options","nosniff")
+            .with_header("Content-Security-Policy","sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'")
+    }
+    if kind!="link" || !conversation_link(tx,thread,id)? { return missing }
+    let real = std.sys.Fs.resolve(id) ?? ""
+    let roots = file_roots(host,tx)?
+    if !inside_roots(real,roots.view_of()) || media_mime(real)!=media_mime(id) { return missing }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(real,41943040) else { return missing }
+    let mime = media_mime(real)
+    if !image_type(bytes.view_of(),mime) { return missing }
+    http.Response.bytes(200,std.bytes.Bytes.into_vec(move bytes)).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+}

@@ -1,0 +1,131 @@
+namespace usage_peer
+
+struct Turn { thread: str, id: str }
+
+// Each app-server process handles one turn. Resume keeps the host-supplied thread.
+priv fn read(mut buf: std.bytes.Bytes, mut pos: u64, method: str="") -> std.json.Value
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let line = fixture_io.read_line(mut buf,mut pos)?
+    let frame = std.json.decode<std.json.Value>(line)?
+    if method!="" { assert frame.get("method")?.as_str()==.Some(method.clone()) }
+    frame
+}
+
+priv fn send(raw: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$raw\n")?
+}
+
+priv fn reply(request: std.json.Value,result: str) needs { std.sys.Stdio } fails { std.sys.IoError, NotFound } {
+    let id = request.get("id")?
+    send("{\"id\":$id,\"result\":$result}")?
+}
+
+priv fn breakdown(input: u64,cached: u64,output: u64,reason: u64=0,writes: u64=0) -> str {
+    let total = input+output
+    let extra = if writes==0 { "" } else { ",\"cacheWriteInputTokens\":$writes" }
+    "{\"totalTokens\":$total,\"inputTokens\":$input,\"cachedInputTokens\":$cached,\"outputTokens\":$output,\"reasoningOutputTokens\":$reason$extra}"
+}
+
+priv fn usage(target: Turn,total: str,delta: str="") needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let last = if delta=="" { total.clone() } else { delta.clone() }
+    send("{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"${target.thread}\",\"turnId\":\"${target.id}\",\"tokenUsage\":{\"total\":$total,\"last\":$last,\"modelContextWindow\":200000}}}")?
+}
+
+priv fn finish(target: Turn,item: str,text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    send("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"${target.thread}\",\"turnId\":\"${target.id}\",\"item\":{\"type\":\"agentMessage\",\"id\":\"$item\",\"phase\":\"final_answer\",\"text\":\"$text\"}}}")?
+    send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"${target.thread}\",\"turn\":{\"id\":\"${target.id}\",\"status\":\"completed\"}}}")?
+}
+
+priv fn launch(target: Turn,mut buf: std.bytes.Bytes,mut pos: u64)
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    send("{\"id\":1,\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"${target.thread}\",\"turnId\":\"${target.id}\",\"tool\":\"tot_projects\",\"callId\":\"c-proj\",\"arguments\":{}}}")?
+    let result = read(mut buf,mut pos)?.get("result")?
+    assert result.get("success")?==.Bool(true)
+    let text = result.get("contentItems")?.at(0)?.get("text")?.as_str() ?? ""
+    let projects = std.json.decode<std.json.Value>(text)?.get("projects")?
+    assert projects.len()==1
+    let project = projects.at(0)?.get("projectId")?
+    send("{\"id\":2,\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"${target.thread}\",\"turnId\":\"${target.id}\",\"tool\":\"tot_project_handoff\",\"callId\":\"c-launch\",\"arguments\":{\"projectId\":$project,\"brief\":\"Check usage.\"}}}")?
+    assert read(mut buf,mut pos)?.get("result")?.get("success")?==.Bool(true)
+}
+
+priv fn run() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.os.Errno } {
+    let args = std.os.args()
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    reply(read(mut buf,mut pos,"initialize")?,"{\"userAgent\":\"offline-usage/0.171.0\"}")?
+    let _ = read(mut buf,mut pos,"initialized")?
+    let req = read(mut buf,mut pos)?
+    fixture_io.check_codex_launch(args,(req.get("method")?.as_str() ?? "").starts_with("thread/"))
+    if req.get("method")?.as_str()==.Some("account/read") {
+        reply(req,"{\"account\":{\"type\":\"chatgpt\",\"email\":\"offline@example.invalid\"},\"requiresOpenaiAuth\":true}")?
+        req = read(mut buf,mut pos,"model/list")?
+    }
+    if req.get("method")?.as_str()==.Some("model/list") {
+        reply(req,"{\"data\":[{\"model\":\"offline\",\"displayName\":\"Offline\",\"isDefault\":true}],\"nextCursor\":null}")?
+        req = read(mut buf,mut pos)?
+    }
+    let method = req.get("method")?.as_str() ?? ""
+    assert method=="thread/start" || method=="thread/resume"
+    let nonce = std.enc.hex_str(std.sys.Random.bytes(16)?)
+    let thread = (req.get("params")?.get("threadId") ?? .Null).as_str() ?? "native-thread-$nonce"
+    let turn = "native-turn-$nonce"
+    reply(req,"{\"thread\":{\"id\":\"$thread\"}}")?
+    let start = read(mut buf,mut pos,"turn/start")?
+    let input = start.get("params")?.get("input")?
+    let prompt = ""
+    for i in 0..input.len() {
+        let part = input.at(i)?
+        if part.get("type")?.as_str()==.Some("text") { prompt.push(part.get("text")?.as_str() ?? "") }
+    }
+    let current = Turn { thread:thread.clone(), id:turn.clone() }
+    let lead = prompt.contains("MAIN_LAUNCH_AND_SUM") && prompt.contains("Project coordination context supplied by Tot")
+    let main_turn = !lead && prompt.contains("MAIN_LAUNCH_AND_SUM")
+    if main_turn {
+        // Establish the prior turn's baseline before acknowledging this turn.
+        usage(Turn { thread:thread.clone(), id:"native-turn-prior" },breakdown(1000,500,100))?
+    }
+    reply(start,"{\"turn\":{\"id\":\"$turn\"}}")?
+    if main_turn {
+        // Foreign telemetry and a duplicate first step must not inflate the sum.
+        usage(Turn { thread:"foreign-thread", id:turn.clone() },breakdown(88888,0,11111))?
+        for _ in 0..2 { usage(current,breakdown(1010,505,102),breakdown(10,5,2))? }
+        usage(current,breakdown(1030,515,108),breakdown(20,10,6))?
+        launch(current,mut buf,mut pos)?
+        finish(current,"m-main-1","Launched worker.")?
+    } else if lead || prompt.starts_with("A worker finished.") {
+        if lead {
+            let task = "{\"task\":\"WORKER_COMPACT_SUBAGENT\",\"title\":\"Inspect usage\",\"clientRequestId\":\"req-usage-w1\",\"isolation\":\"shared\"}"
+            send("{\"id\":3,\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"tool\":\"tot_thread_start\",\"callId\":\"c-task\",\"arguments\":$task}}")?
+            assert read(mut buf,mut pos)?.get("result")?.get("success")?==.Bool(true)
+        }
+        usage(current,breakdown(5,1,1))?
+        finish(current,"m-lead-$nonce",if lead { "Started." } else { "Reviewed." })?
+    } else if prompt.contains("WORKER_COMPACT_SUBAGENT") {
+        // Compaction resets the total, including cache writes and reasoning.
+        usage(current,breakdown(100,40,20,5,10))?
+        usage(current,breakdown(20,5,3,1,2))?
+        send("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"item\":{\"type\":\"collabAgentToolCall\",\"id\":\"sub-1\",\"tool\":\"spawnAgent\"}}}")?
+        finish(current,"m-w-1","Worker done.")?
+    } else if prompt.contains("PROJECT_PARTIAL_INTERRUPT") {
+        usage(current,breakdown(40,10,9,2))?
+        let stop = read(mut buf,mut pos,"turn/interrupt")?
+        let target = stop.get("params")?
+        assert target.len()==2 && target.get("threadId")?.as_str()==.Some(thread.clone()) && target.get("turnId")?.as_str()==.Some(turn.clone())
+        reply(stop,"{}")?
+        send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"$turn\",\"status\":\"interrupted\"}}}")?
+    } else if prompt.contains("PROJECT_UNAVAILABLE") {
+        finish(current,"m-p-2","No telemetry.")?
+    } else if prompt.contains("PROJECT_HOLD_FOR_CRASH") {
+        let _ = fixture_io.read_line(mut buf,mut pos)?
+    } else if prompt.contains("MAIN_DISCONNECT_PARTIAL") {
+        usage(current,breakdown(1045,515,112,1),breakdown(15,0,4,1))?
+    } else {
+        usage(current,breakdown(7,3,2))?
+        finish(current,"m-bg-$nonce","Worker reported.")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("Usage peer failed"); 1u8 } }
+}

@@ -1,0 +1,41 @@
+namespace tot
+
+test "read-only worker terminal list survives only its own lead checkpoint wait" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-terminal-parent", |dir: str| -> () {
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            terminal_init(tx)?
+            pending_owner_fixture(tx)?
+            let _ = pending_project_fixture(tx)?
+            let root = std.sys.Fs.resolve(dir)?
+            save_setting(tx,"discovery",scalar(tx,r#"SELECT json_object('environmentId','env','projects',
+                json_array(json_object('id','p','workspaceRoot',?)))"#,root,"")?)?
+            run_sql(tx,"UPDATE projection_projects SET workspace_root=? WHERE project_id='p'",[root.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('child-scope','worker','child',
+                'worker',NULL,'worker','root',1,1,'now',json_object('cwd',?))"#,[root.clone()])?
+            let binding = r#"{"originId":"source","environmentId":"env","projectId":"p","route":"child","threadId":"worker","runId":"child","messageId":"task","parentThreadId":"tot-project-bot:p","parentRunId":"lead","runtimeMode":"approval-required","dispatch":"delegate_task"}"#
+            run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child',?)",[binding.clone()])?
+            run_sql(tx,"INSERT INTO tot_worker_results VALUES('child','tot-chat:s','epoch',NULL)",[])?
+            save_setting(tx,"acting-for:env:worker:thread",binding)?
+            save_run_owner(tx,"env","worker","child",binding)?
+            let plan = CodexStart { thread:"worker",run:"child",message:"task",binding:"worker",cwd:root,
+                instance:"codex",mode:"approval-required",interaction:"default",native:"",model:"offline",effort:"",text:"" }
+            let list = r#"{"action":"list"}"#
+            assert scoped_terminal(tx,plan,list)?=="[]"
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='waiting' WHERE run_id='lead'",[])?
+            assert scoped_terminal(tx,plan,list)?==""
+            run_sql(tx,"INSERT INTO tot_local_captures VALUES('effect:checkpoint.capture:lead','other','lead')",[])?
+            assert scoped_terminal(tx,plan,list)?==""
+            run_sql(tx,"UPDATE tot_local_captures SET thread_id='tot-project-bot:p'",[])?
+            assert scoped_terminal(tx,plan,list)?=="[]"
+            assert scoped_terminal(tx,plan,r#"{"action":"start"}"#)?==""
+            save_setting(tx,"stopped-run:lead","true")?
+            assert scoped_terminal(tx,plan,list)?==""
+        })?
+    }
+}

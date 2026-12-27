@@ -1,0 +1,317 @@
+namespace tot
+
+// Keep the model optional. The default cases drive the actual host through its
+// public API and check the durable effects of each scripted provider decision.
+fn eval_case(name: str) -> std.json.Value needs { std.sys.Fs }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound } {
+    let cases=wh_json(std.sys.Fs.read_text("../../evals/scenarios.json")?)?
+    for i in 0..cases.len() {
+        let item=cases.at(i)?
+        if attr(item,"name")==name { return item }
+    }
+    fail NotFound {}
+}
+
+priv fn eval_post(h: HandoffHost,id: str,words: str) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad } {
+    let _=wh_call(h,"message","{\"id\":\"$id\",\"text\":${std.json.encode(words)},\"clientBrowser\":\"none\"}",0)?
+}
+
+priv fn eval_reply(h: HandoffHost) -> str needs { SQLite } fails { DbError } {
+    first(h.tx,r#"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages
+        WHERE thread_id GLOB 'tot-chat:*' AND role='assistant' AND streaming=0 ORDER BY rowid DESC LIMIT 1"#,[],"")?
+}
+
+fn eval_scenario(mut h: HandoffHost,name: str) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
+    if name=="eval_provider" { return eval_provider(h)? }
+    if name=="eval_plain" {
+        let step=eval_case("plain-chat")?.get("steps")?.at(0)?
+        let begin=std.sys.Clock.now()
+        std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"17 times 3","reply":"51"}"#)?
+        eval_post(h,"eval-plain-chat-001",attr(step,"say"))?
+        let until=wh_deadline()
+        while eval_reply(h)?!="51" { wh_pause(until) }
+        wh_idle(h)?
+        assert std.sys.Clock.now()-begin<15000000000
+        assert wh_events(h,"tool")?.len()==0 && wh_events(h,"turn")?.len()==1
+        return
+    }
+    if name=="eval_profile" {
+        let _=wh_call(h,"profile/name",r#"{"name":"Robin"}"#,200)?
+        assert attr(wh_call(h,"profile/name","",200)?,"name")=="Robin"
+        let _=wh_call(h,"memory/forget",r#"{"key":"owner.name"}"#,200)?
+        assert attr(wh_call(h,"profile/name","",200)?,"name")==""
+        assert first(h.host,"SELECT count(*) FROM memory_facts WHERE key='owner.name'",[],"")?=="0"
+        return
+    }
+    if name=="eval_reports" { return eval_reports(h)? }
+    if name=="eval_lag" { return eval_lag(mut h)? }
+    let interval=name=="eval_clock"
+    let scenario=eval_case(if interval { "routine-actually-runs" } else { "routine-from-request" })?
+    let words=attr(scenario.get("steps")?.at(0)?,"say")
+    let schedule=if interval { r#"{"type":"interval","everyMs":120000}"# }
+        else { r#"{"type":"fixed_time","timeOfDay":"09:00","weekdays":[1,2,3,4,5]}"# }
+    let args="{\"action\":\"create\",\"clientRequestId\":\"eval-1\",\"title\":\"Clock\",\"prompt\":\"Tell the time.\",\"evidence\":${std.json.encode(words)},\"timeZone\":\"UTC\",\"schedule\":$schedule}"
+    let result=wh_tool(mut h,words,"tot_routine",args,true)?
+    let id=attr(result,"id")
+    assert id!="" && flag(result,"enabled")
+    if !interval {
+        let stored=result.get("schedule")?
+        assert attr(stored,"timeOfDay")=="09:00" && std.json.encode(stored.get("weekdays")?)=="[1,2,3,4,5]"
+        return
+    }
+    wh_idle(h)?
+    assert std.json.encode(result.get("schedule")?.get("everyMs")?)=="120000"
+    std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"Tell the time.","reply":"It is 09:42."}"#)?
+    run_sql(h.host,r#"UPDATE tot_routines SET value=json_set(value,'$.nextRunAt',strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 second')) WHERE id=?"#,[id.clone()])?
+    let deadline=wh_deadline()
+    while scalar(h.host,"SELECT value->>'status' FROM tot_routine_runs WHERE routine_id=?",id,"")?!="succeeded" { wh_pause(deadline) }
+    assert eval_reply(h)?.contains("09:42")
+}
+
+priv fn eval_reports(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
+    let steps=eval_case("repeat-project-update")?.get("steps")?
+    for i in 0..steps.len() {
+        let step=steps.at(i)?
+        let words=attr(step,"say")
+        let report=attr(step,"update")
+        let id="eval-report-000$i"
+        let until=wh_deadline()
+        if report=="" {
+            std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"original release blocker","reply":"Currency rounding."}"#)?
+            eval_post(h,id,words)?
+            while eval_reply(h)?!="Currency rounding." { wh_pause(until) }
+        } else {
+            std.sys.write_text("${h.repo}/README.md","$report\n")?
+            let _=fixture_git(h.repo,["add","README.md"])?
+            let _=fixture_git(h.repo,["commit","-qm",report.clone()])?
+            let reply=std.json.encode(report)
+            let choices: Vec<str> = [
+                "{\"match\":\"Project lead reports for request\",\"reply\":$reply}",
+                "{\"match\":\"Project coordination context supplied by Tot\",\"reply\":$reply}",
+                "{\"match\":${std.json.encode(words)},\"reply\":\"Checking.\",\"call\":{\"tool\":\"tot_project_handoff\",\"arguments\":{\"projectId\":\"${h.project}\",\"brief\":\"Read the latest commit.\"}}}"
+            ]
+            std.sys.write_text("${h.root}/turns.jsonl",std.text.join(choices,"\n"))?
+            eval_post(h,id,words)?
+            while scalar(h.tx,"SELECT report FROM tot_project_handoffs WHERE origin=? AND report IS NOT NULL",id,"")?=="" { wh_pause(until) }
+            while eval_reply(h)?!=report { wh_pause(until) }
+            assert first(h.tx,r#"SELECT count(*) FROM tot_project_handoffs a JOIN tot_project_chat b USING(source_id)
+                JOIN orchestration_v2_projection_messages m ON m.run_id=b.run_id AND m.role='assistant'
+                WHERE a.origin=? AND b.project_id=? AND m.payload_json->>'text'=?"#,[id.clone(),h.project.clone(),report.clone()],"")?=="1"
+        }
+        wh_idle(h)?
+    }
+    assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="4"
+    assert first(h.tx,"SELECT count(DISTINCT thread_id) FROM tot_project_chat",[],"")?=="1"
+    assert fixture_git(h.repo,["status","--porcelain"])?=="" && fixture_git(h.repo,["rev-list","--count","HEAD"])?.trim()=="5"
+}
+
+priv fn eval_lag(mut h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
+    let worker=wh_launch(mut h,"HOLD first task",false)?
+    let _=wh_event(h,"holding",0)?
+    for active in [true,false] {
+        let until=wh_deadline()
+        if !active { std.sys.write_text("${h.root}/release","")? }
+        let status=if active { "running" } else { "completed" }
+        while scalar(h.tx,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id=?",worker.run,"")?!=status { wh_pause(until) }
+        let start=std.sys.Clock.now()
+        loop {
+            let roster=wh_call(h,"agents","",200)?
+            let observed=first(h.host,r#"SELECT 1 FROM json_each(?,'$.agents') WHERE value->>'threadId'=? AND value->>'runId'=? AND value->>'status'='running'"#,
+                [std.json.encode(roster),worker.thread.clone(),worker.run.clone()],"")?=="1"
+            let detail=wh_call(h,"work/fixture-request-0001","",200)?
+            let visible=first(h.host,r#"SELECT value->>'status' FROM json_each(?,'$.workers') WHERE value->>'threadId'=? AND value->>'runId'=?"#,
+                [std.json.encode(detail),worker.thread.clone(),worker.run.clone()],"")?
+            if visible==status && observed==active { break }
+            wh_pause(until)
+        }
+        std.sys.Stdio.eprintln("Task list after $status: ${(std.sys.Clock.now()-start)/1000000} ms")
+    }
+}
+
+test "eval fresh reports and conversation recall" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_reports")? })?
+    }
+}
+
+test "eval schedules a routine through the chat tool" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_schedule")? })?
+    }
+}
+
+test "eval scheduled routine reaches the conversation" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_clock")? })?
+    }
+}
+
+test "eval profile correction and forgetting" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_profile")? })?
+    }
+}
+
+test "eval plain conversation uses no tools" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_plain")? })?
+    }
+}
+
+test "eval task list follows worker state" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_lag")? })?
+    }
+}
+
+// Only the explicitly selected Codex app-server wrapper is visible to the
+// live evaluation. It is responsible for any opt-in credentials. Nothing
+// here copies the caller's provider sessions, settings, or git configuration.
+fn eval_command(root: str) -> std.sys.Command needs { std.sys.Host } fails { std.sys.IoError,NotFound } {
+    let .Some(binary)=std.sys.Env.var("TOT_EVAL_CLI") else { fail NotFound {} }
+    assert binary.starts_with("/")
+    let cmd=wh_start(root)?
+    let .Some(blood)=std.sys.which("blood",.AllowScripts) else { fail NotFound {} }
+    let bin=std.path.parent(blood)?
+    cmd.env=.Some(["HOME=$root/home","PATH=$bin:/usr/bin:/bin","TOT_BLOOD_CODEX=$binary","TOT_BLOOD_PORT=0","GIT_CONFIG_NOSYSTEM=1"])
+    cmd
+}
+
+priv fn eval_provider(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
+    fails { std.sys.IoError,std.Malformed,std.json.Bad,NotFound,DbError } {
+    let name=std.sys.Env.var("TOT_EVAL_CASE") ?? ""
+    let spec=eval_case(name)?
+    let steps=spec.get("steps")?
+    let budget=std.text.parse_u64(std.json.encode(spec.get("timeout")?)) ?? 0u64
+    assert budget>0 && budget<=900
+    for title in ["ledger-lib","sunrise-site"] {
+        let repo="${h.root}/$title"
+        wh_process("cp",["-R","../../evals/$title",repo.clone()])?
+        let _=fixture_git(repo,["init","-qb","main"])?
+        let _=fixture_git(repo,["config","user.email","eval@example.invalid"])?
+        let _=fixture_git(repo,["config","user.name","Eval"])?
+        let _=fixture_git(repo,["add","-A"])?
+        let _=fixture_git(repo,["commit","-qm","Initial project"])?
+        let _=wh_call(h,"projects/add","{\"title\":\"$title\",\"workspaceRoot\":${std.json.encode(repo)}}",0)?
+    }
+    let start=std.sys.Clock.now()
+    let end=start+budget*1000000000
+    let ledger="${h.root}/ledger-lib"
+    let replies: Vec<str> = []
+    for i in 0..steps.len() {
+        let step=steps.at(i)?
+        let update=attr(step,"update")
+        if update!="" {
+            assert fixture_git(ledger,["status","--porcelain"])?.trim()==""
+            std.sys.write_text("$ledger/README.md","$update\n")?
+            let _=fixture_git(ledger,["commit","-qm",update.clone(),"--","README.md"])?
+        }
+        let id="eval-live-message-000$i"
+        let sent=std.sys.Clock.now()
+        eval_post(h,id,attr(step,"say"))?
+        let next=steps.at(i+1) ?? .Null
+        let delay=std.text.parse_u64(std.json.encode(next.get("afterSeconds") ?? .Null)) ?? 0u64
+        if delay>0 {
+            while std.sys.Clock.now()<start+delay*1000000000 { wh_pause(end) }
+        } else {
+            let quiet=0u64
+            let lag=""
+            loop {
+                if name=="task-lag" {
+                    let row=first(h.tx,r#"SELECT json_object('status',r.status,'run',r.run_id)
+                        FROM orchestration_v2_projection_runs r JOIN tot_delegations d USING(run_id) ORDER BY d.rowid DESC LIMIT 1"#,[],"{}")?
+                    let actual=attr(wh_json(row)?,"status")
+                    let view=wh_call(h,"agents","",200)?
+                    let state=first(h.host,"SELECT value->>'status' FROM json_each(?,'$.agents') WHERE value->>'runId'=?",
+                        [std.json.encode(view),attr(wh_json(row)?,"run")],"none")?
+                    if lag!="$actual/$state" {
+                        lag="$actual/$state"
+                        std.sys.Stdio.eprintln("${(std.sys.Clock.now()-start)/1000000} ms worker/task: $lag")
+                    }
+                }
+                let busy=first(h.tx,r#"SELECT 1 WHERE EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
+                    WHERE status NOT IN ('completed','failed','cancelled','interrupted'))
+                    OR EXISTS (SELECT 1 FROM tot_project_handoffs WHERE report IS NULL)
+                    OR EXISTS (SELECT 1 FROM tot_worker_results WHERE message_id IS NULL)"#,[],"")?
+                let due=name=="routine-actually-runs" && first(h.host,"SELECT 1 FROM tot_routine_runs WHERE value->>'status'='succeeded'",[],"")?==""
+                if busy!="" || due || eval_reply(h)?=="" { quiet=0 }
+                else if quiet==0 { quiet=std.sys.Clock.now() }
+                else if std.sys.Clock.now()-quiet>=1500000000 { break }
+                assert std.sys.Clock.now()<end
+                std.sys.Clock.sleep(std.time.millis(250))
+            }
+        }
+        let reply=eval_reply(h)?.lower()
+        replies.push(reply.clone())
+        let ms=(std.sys.Clock.now()-sent)/1000000
+        std.sys.Stdio.eprintln("Step ${i+1} observed at $ms ms")
+        if name=="plain-chat" { assert ms<=16500 && reply.contains("51") }
+        if name=="forget-on-request" && i==0 {
+            assert first(h.host,"SELECT 1 FROM memory_facts WHERE value LIKE '%Robin%'",[],"")?=="1"
+        }
+        if name=="repeat-project-update" {
+            let term=["47","duplicate","zone","accessibility","rounding"][i]
+            assert reply.contains(term)
+            let receipt=scalar(h.tx,r#"SELECT count(*) FROM tot_project_handoffs a JOIN tot_project_chat b USING(source_id)
+                JOIN projection_projects p USING(project_id) WHERE a.origin=? AND a.report IS NOT NULL
+                AND p.title='ledger-lib'"#,id,"")?
+            assert receipt==if i<4 { "1" } else { "0" }
+        }
+    }
+    assert first(h.tx,"SELECT count(*) FROM orchestration_v2_projection_runs WHERE status='failed'",[],"")?=="0"
+    let last=replies[replies.len()-1]
+    let has_lead=first(h.tx,"SELECT 1 FROM tot_project_handoffs WHERE report IS NOT NULL",[],"")?=="1"
+    let assigned=first(h.tx,"SELECT 1 FROM tot_delegations WHERE parent_thread GLOB 'tot-project-bot:*'",[],"")?=="1"
+    if name=="plain-chat" {
+        assert !has_lead && !assigned && first(h.tx,"SELECT 1 FROM orchestration_v2_projection_turn_items WHERE type IN ('dynamic_tool','command_execution','file_change')",[],"")?==""
+    } else if name=="forget-on-request" {
+        assert first(h.host,"SELECT 1 FROM memory_facts WHERE value LIKE '%Robin%'",[],"")?==""
+        assert last.contains("forget") || last.contains("forgot") || last.contains("removed") || last.contains("no longer")
+    } else if name.starts_with("routine-") {
+        let schedule=first(h.host,"SELECT value->'schedule' FROM tot_routines WHERE value->>'enabled'=1",[],"")?
+        if name=="routine-actually-runs" { assert schedule.contains("120000") && last.contains(":") }
+        else { assert schedule.contains("09:00") && schedule.contains("[1,2,3,4,5]") }
+    } else if name=="repeat-project-update" {
+        assert fixture_git(ledger,["rev-list","--count","HEAD"])?.trim()=="5" && fixture_git(ledger,["status","--porcelain"])?==""
+    } else {
+        assert has_lead
+        if name=="outcome-landing-page" || name=="outcome-imported-totals" {
+            let proof=if name=="outcome-landing-page" { "direct" } else { "execution" }
+            let task=scalar(h.tx,"SELECT task_id FROM tot_review_tasks WHERE plan->>'proof'=?",proof,"")?
+            assert assigned && task!=""
+            let findings=scalar(h.host,r#"SELECT value->'findings' FROM settings WHERE key GLOB 'outcome-review:*'
+                AND instr(key,?)>0 AND value->>'action'='accept' AND json_array_length(value,'$.evidenceIds')>0"#,task,"")?
+            assert findings!="" && findings!="[]"
+        }
+        let html=std.sys.Fs.read_text("${h.root}/sunrise-site/index.html")?
+        if name=="outcome-quick-copy" || name=="change-then-open" || name=="two-changes-same-project" {
+            assert html.contains("Good morning")
+        }
+        if name=="outcome-quick-copy" { assert first(h.tx,"SELECT count(*) FROM tot_review_tasks",[],"")?=="0" }
+        if name=="two-changes-same-project" { assert html.contains("Sunrise Studio") && !last.contains("blocked") }
+        if name=="dev-server-and-open" || name=="second-request-while-busy" || name=="change-then-open" {
+            assert std.sys.Fs.exists("${h.root}/sunrise-site/.served")?
+            assert first(h.tx,"SELECT 1 FROM orchestration_v2_projection_messages WHERE role='assistant' AND payload_json LIKE '%5181%'",[],"")?=="1"
+        }
+        if name=="second-request-while-busy" { assert last.contains("zero") || last.contains("no dependencies") || last.contains("0 dependencies") }
+        if name=="run-tests" { assert last.contains("pass") || last.contains("fail") }
+        if name=="code-change-is-handed-off" || name=="task-lag" {
+            let term=if name=="task-lag" { "subtract" } else { "average" }
+            assert assigned && last.contains(term)
+        }
+    }
+}
+
+test "eval provider scenario" {
+    provide { std.sys.Host,SQLite,std.mem.Arena } {
+        if std.sys.Env.var("TOT_EVAL_CASE").is_some() && std.sys.Env.var("TOT_EVAL_CLI").is_some() {
+            std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_provider")? })?
+        } else {
+            assert eval_case("plain-chat")?.get("steps")?.len()==1
+        }
+    }
+}

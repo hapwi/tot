@@ -1,0 +1,88 @@
+namespace tot
+
+priv fn change_get(host: Tx, workspace: str, query: str) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("GET /api/workbench/changes?$query HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+    bench_changes(host,http.Request { head, body_span: span, rx: move rx },workspace)?
+}
+
+test "workbench changes isolate literal paths, hidden renames and branch ranges" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-changes", |dir: str| -> () {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            let root = bench_fixture(dir)?
+            let workspace = scalar(tx,"SELECT json_object('projectId','p','root',?,'threadId','t')",root,"")?
+            std.sys.write_text("$root/.env","excluded\n")?
+            std.sys.write_text("$root/*.txt","literal\n")?
+            std.sys.write_text("$root/other.txt","another\n")?
+            assert checkout_git(root,["add","--all"]).is_some()
+            assert checkout_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","files"]).is_some()
+            assert checkout_git(root,["switch","-qc","feature"]).is_some()
+            assert checkout_git(root,["mv",".env","leak"]).is_some()
+            assert checkout_git(root,["mv","file","new name"]).is_some()
+            std.sys.write_text("$root/*.txt","changed\n")?
+            std.sys.write_text("$root/other.txt","private content\n")?
+            std.sys.write_text("$root/scratch","untracked content")?
+            let list = change_get(tx,workspace,"scope=working-tree")?
+            assert list.status == 200
+            let .Text(page) = list.body else { assert false; return }
+            assert !page.contains("leak") && !page.contains(".env")
+            assert scalar(tx,r#"SELECT 1 FROM json_each(?1,'$.files') WHERE value->>'path'='new name'
+                AND value->>'previousPath'='file' AND value->>'status'='renamed' AND ?1->>'target'='thread:t'"#,page,"")? == "1"
+            assert scalar(tx,r#"SELECT 1 FROM json_each(?,'$.files') WHERE value->>'path'='*.txt'
+                AND value->>'additions'=1 AND value->>'deletions'=1"#,page,"")? == "1"
+            let .Text(patch) = change_get(tx,workspace,"path=%2A.txt")?.body else { assert false; return }
+            assert patch.contains("+changed") && !patch.contains("private content")
+            let .Text(untracked) = change_get(tx,workspace,"path=scratch")?.body else { assert false; return }
+            assert untracked.contains("Untracked file") && !untracked.contains("untracked content")
+            assert change_get(tx,workspace,"path=leak")?.status != 200
+            assert change_get(tx,workspace,"path=.env")?.status != 200
+            assert change_get(tx,workspace,"scope=branch&baseRef=main..HEAD")?.status != 200
+            assert checkout_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","renames"]).is_some()
+            let .Text(branch) = change_get(tx,workspace,"scope=branch&baseRef=main&path=new%20name")?.body else { assert false; return }
+            assert branch.contains("rename from file") && branch.contains("rename to new name")
+            assert !branch.contains(".env") && !branch.contains("leak") && !branch.contains("other.txt")
+        })?
+    }
+}
+
+test "workbench changes cap patches, report binary files and isolate inventory failures" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-changed", |dir: str| -> () {
+            let db = SQLite.open(c":memory:")
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            let root = bench_fixture(dir)?
+            let plain = std.sys.Fs.resolve(dir)?
+            run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+                VALUES ('p','App',?1,'[]','now','now'),('q','Docs',?2,'[]','now','now'),('r','Missing',?2||'/missing','[]','now','now')"#,[root.clone(),plain])?
+            let inventory = first(tx,r#"SELECT json_object('environmentId','env','projects',
+                json_group_array(json_object('id',project_id,'workspaceRoot',workspace_root))) FROM projection_projects"#,[],"")?
+            save_setting(tx,"discovery",inventory)?
+            let workspace = bench_workspace(tx,tx,"p","")?
+            std.sys.write_text("$root/file","binary\0data")?
+            let .Text(binary) = change_get(tx,workspace,"path=file")?.body else { assert false; return }
+            assert scalar(tx,"SELECT ?->>'binary'",binary,"")? == "1"
+            let large = first(tx,"SELECT hex(zeroblob(530000))",[],"")?
+            std.sys.write_text("$root/file",large)?
+            let .Text(page) = change_get(tx,workspace,"path=file")?.body else { assert false; return }
+            assert scalar(tx,"SELECT 1 WHERE ?1->>'truncated'=1 AND length(?1->>'diff')=1048576",page,"")? == "1"
+            let .Text(all) = bench_changed(tx,tx)?.body else { assert false; return }
+            assert scalar(tx,r#"SELECT 1 WHERE json_array_length(?1,'$.items')=1 AND ?1->>'$.items[0].projectId'='p'
+                AND ?1->>'$.items[0].additions'=1 AND ?1->>'$.items[0].deletions'=1
+                AND ?1->>'$.nonGit[0].projectId'='q' AND ?1->>'$.unavailable[0].projectId'='r'"#,all,"")? == "1"
+            save_setting(tx,"discovery","{}")?
+            assert bench_changed(tx,tx)?.status == 403
+        })?
+    }
+}

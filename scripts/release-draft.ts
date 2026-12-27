@@ -214,7 +214,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       m.sourceTag !== tag ||
       m.platform !== platform.split("-")[0] ||
       m.archive !== `Tot-${version}-${platform}.zip` ||
-      (stableVersion(version) && (m.hostProgram !== "javascript-v1" ||
+      (stableVersion(version) && (m.hostProgram !== "blood-v1" || m.serviceMode !== "supervised-native" ||
         (platform === "linux-x64" ? m.appImage !== `Tot-${version}-linux-x64.AppImage` :
           m.dmg !== `Tot-${version}-darwin-arm64.dmg` || !/^[a-f0-9]{64}$/.test(m.dmgSha256) ||
           m.blockmap !== m.archive + ".blockmap" || !m.signing.startsWith('Developer ID Application: ') ||

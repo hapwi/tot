@@ -1,0 +1,103 @@
+namespace tot
+
+// A private value the user gives one agent. The value goes from the card to an
+// owner-only file and is never stored in a database, message, event or log.
+// The agent gets the file's path, and its command reads it from there.
+const SECRET_TOOL: str = r#"{"type":"function","name":"tot_request_secret","description":"Ask the user for a password, token or key in a private card. Never ask for one in chat. ask returns a requestId and the file that will hold the answer; the value is never shown to you. Keep your turn open: use check until it is saved or declined, or run the returned waitCommand. Use the file only inside the command that needs it, such as tool --token \"$(cat FILE)\", and never print it or copy it into a project. Use forget when done. Tot removes the file after a day or when it quits.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"enum":["ask","check","forget"]},"label":{"type":"string","description":"Short name for the value, such as npm token."},"reason":{"type":"string","description":"What you will use it for."},"requestId":{"type":"string"}}}}"#
+
+fn worker_tools() -> str { "[$WORKER_TERMINAL_TOOL,$SKILLS_TOOL,$SECRET_TOOL]" }
+
+fn init_private(db: u64) needs { SQLite, std.sys.Fs } fails { DbError } {
+    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_private; CREATE TABLE tot_private(id TEXT PRIMARY KEY,thread TEXT,run TEXT,title TEXT,reason TEXT,status TEXT,file TEXT,at INTEGER)"))?
+    // The commands that could read them ended with the last launch.
+    let _ = try std.sys.Fs.remove_tree("private")
+}
+
+priv fn forget_private(host: Tx, id: str) needs { SQLite, std.sys.Fs } fails { DbError } {
+    let file = scalar(host,"SELECT file FROM tot_private WHERE id=?",id,"")?
+    if file!="" { let _ = try std.sys.Fs.remove(file); let _ = try std.sys.Fs.remove("$file.declined") }
+    run_sql(host,"DELETE FROM tot_private WHERE id=?",[id.clone()])?
+}
+
+fn expire_private(host: Tx, now: i64) needs { SQLite, std.sys.Fs } fails { DbError } {
+    loop {
+        let id = scalar(host,"SELECT id FROM tot_private WHERE at<CAST(? AS INTEGER) LIMIT 1","${now-86400000}","")?
+        if id=="" { return }
+        forget_private(host,id)?
+    }
+}
+
+fn secret_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let now = std.num.parse_i64(scalar(host,"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE ?=''","","0")?) ?? 0
+    let action = attr(args,"action")
+    if action=="ask" {
+        let label = std.text.trim(attr(args,"label"))
+        let reason = std.text.trim(attr(args,"reason"))
+        if label=="" || reason=="" || units(label)>120 || units(reason)>600 { return "Give a short label and say what you will use it for." }
+        if scalar(host,"SELECT 1 FROM tot_private WHERE run=? AND status='pending'",plan.run,"")?=="1" { return "Another private request is waiting. Check it first." }
+        let id = "private:${std.Uuid.v4()?}"
+        let folder = "${std.sys.Fs.resolve(".") ?? ""}/private"
+        if folder.contains("'") { return "Tot's data folder name cannot be used in a command." }
+        if !(std.sys.Fs.exists(folder) ?? false) && (try std.sys.Fs.create_dir_mode(folder,448u32)) is .Err(_) { return "Tot could not prepare a private file." }
+        let file = "$folder/${std.Uuid.v4()?}"
+        run_sql(host,"INSERT INTO tot_private VALUES(?,?,?,?,?,'pending',?,CAST(? AS INTEGER))",
+            [id.clone(),plan.thread.clone(),plan.run.clone(),label,reason,file.clone(),"$now"])?
+        return first(host,"SELECT json_object('status','pending','requestId',?1,'file',?2,'waitCommand',?3)",
+            [id,file.clone(),"while [ ! -e '$file' ] && [ ! -e '$file.declined' ]; do sleep 1; done; [ -e '$file' ] && echo saved || echo declined"],"")?
+    }
+    let id = attr(args,"requestId")
+    let status = first(host,"SELECT status FROM tot_private WHERE id=? AND thread=?",[id.clone(),plan.thread.clone()],"")?
+    if status=="" { return "This private request is no longer available. Ask again if you still need it." }
+    if action=="check" { return first(host,"SELECT json_object('status',status,'requestId',id,'file',CASE status WHEN 'saved' THEN file END) FROM tot_private WHERE id=?",[id],"")? }
+    if action=="forget" { forget_private(host,id)?; return r#"{"status":"forgotten"}"# }
+    "Choose ask, check or forget."
+}
+
+// Gives the user a moment to answer without a transaction or a busy loop.
+fn await_private(id: str) needs { SQLite, std.sys.Clock } fails { DbError } {
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db==0 { return }
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    for _ in 0u64..16 {
+        if scalar(Tx { db },"SELECT status FROM tot_private WHERE id=?",id,"")?!="pending" { return }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}
+
+priv fn asking(tx: Tx, run: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(tx,"SELECT 1 FROM tot_codex_starts WHERE run_id=?",run,"")?=="1"
+}
+
+// Open cards for whoever may answer them. A card closes with its run.
+fn private_cards(host: Tx, tx: Tx) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+    let cards: Vec<std.json.Value> = Vec.new()
+    let rows = statement(host,"""
+        SELECT run,json_object('id',id,'threadId',thread,'title',title,'reason',reason,'kind','secret','main',json(CASE WHEN thread LIKE 'tot-chat:%' THEN 'true' ELSE 'false' END))
+        FROM tot_private WHERE status='pending' ORDER BY at
+        """,[])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if asking(tx,column(rows,0)?)? { cards.push(std.json.decode<std.json.Value>(column(rows,1)?)?) }
+    }
+    desktop_private_cards(host,tx,mut cards)?
+    std.json.decode<std.json.Value>(std.json.encode(cards))?
+}
+
+fn answer_private(host: Tx, tx: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    // The reason never repeats what was sent.
+    let refused = "This private sign-in answer could not be accepted."
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(422,refused) }
+    let input = doc.root().to_value()
+    let id = attr(input,"id")
+    let action = attr(input,"action")
+    let secret = attr(input,"secret")
+    let row = first(host,"SELECT json_array(run,file) FROM tot_private WHERE id=? AND thread=? AND status='pending'",[id.clone(),attr(input,"threadId")],"")?
+    if row=="" || !asking(tx,scalar(host,"SELECT ?->>0",row,"")?)? || !(action=="decline" || action=="save" && secret!="" && units(secret)<=4096) { return denied(422,refused) }
+    let file = scalar(host,"SELECT ?->>1",row,"")?
+    let saved = action=="save"
+    if (try provider_file(if saved { file } else { "$file.declined" },std.bytes.of_str(if saved { secret } else { "" }).view_of())) is .Err(_) { return denied(422,refused) }
+    run_sql(host,"UPDATE tot_private SET status=? WHERE id=?",[if saved { "saved" } else { "declined" },id])?
+    http.Response.json(200,std.json.decode<std.json.Value>(r#"{"status":"answered"}"#)?)
+}

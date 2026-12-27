@@ -1,0 +1,55 @@
+namespace worker_claude
+
+priv fn option(args: Vec<str>, name: str) -> str {
+    for i in 0..args.len() {
+        if args[i] == name && i+1 < args.len() { return args[i+1].clone() }
+        if args[i].starts_with("$name=") { return args[i][name.len()+1..args[i].len()].clone() }
+    }
+    ""
+}
+
+priv fn run() needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.os.Errno } {
+    let args = std.os.args()
+    if args.contains("--version") { std.sys.Stdio.write_out("2.1.112 (Claude Code)\n")?; return }
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let session = option(args,"--resume")
+    let resumed = session != ""
+    if !resumed { session = option(args,"--session-id") }
+    if session == "" { session = std.Uuid.v4()?.text() }
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line == "" { break }
+        let frame = std.json.decode<std.json.Value>(line)?
+        let kind = frame.get("type")?
+        if kind == .Str("control_request") {
+            let init = (frame.get("request")?.get("subtype") ?? .Null) == .Str("initialize")
+            let body = if init { r#"{"account":{"subscriptionType":"max"},"models":[]}"# } else { "{}" }
+            std.sys.Stdio.write_out("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${frame.get("request_id")?},\"response\":$body}}\n")?
+        }
+        if kind != .Str("user") { continue }
+        let content = frame.get("message")?.get("content")?
+        let parts: Vec<str> = []
+        for i in 0..content.len() {
+            let block = content.at(i)?
+            if (block.get("type") ?? .Null) == .Str("text") { parts.push(block.get("text")?.as_str() ?? "") }
+        }
+        let prompt = std.text.join(parts,"\n")
+        let model = std.json.encode(option(args,"--model"))
+        fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"session_id\":\"$session\",\"is_resume\":$resumed,\"model\":$model,\"prompt\":${std.json.encode(prompt)}}")?
+        std.sys.Stdio.write_out("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}\n")?
+        let reply = if prompt.contains("ALPHA-42") { "Claude saw ALPHA-42 from handoff -> CLAUDE-ECHO-77." }
+            else if prompt.contains("P1-TOKEN") { "Claude project handoff saw P1-TOKEN -> P2-CLAUDE." }
+            else if prompt.contains("Recovery after failure") { "Claude recovered cleanly after failed provider." }
+            else { "Claude steady follow-up CLAUDE-TURN-2." }
+        let id = "claude-asst-${std.enc.hex_str(std.sys.Random.bytes(4)?)}"
+        let usage = r#"{"input_tokens":500,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":80}"#
+        std.sys.Stdio.write_out("{\"type\":\"assistant\",\"uuid\":\"$id\",\"message\":{\"id\":\"$id\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"$reply\"}],\"usage\":$usage}}\n")?
+        std.sys.Stdio.write_out("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"$session\",\"result\":\"$reply\",\"usage\":$usage}\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("worker Claude peer failed"); 1u8 } }
+}

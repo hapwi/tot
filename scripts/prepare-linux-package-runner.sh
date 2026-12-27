@@ -8,7 +8,7 @@ fi
 
 df -h "$GITHUB_WORKSPACE" /mnt
 # Tot's Linux x64 package uses neither Android, .NET, nor GHC. Don't clear
-# the runner cache or shared tool directories; Rust, Node and Go still need them.
+# the runner cache or shared tool directories; Rust, Bun and Go still need them.
 workspace_device=$(stat -c %d "$GITHUB_WORKSPACE")
 for sdk in /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup; do
   if [[ -d "$sdk" && ! -L "$sdk" && "$(stat -c %d "$sdk")" == "$workspace_device" ]]; then

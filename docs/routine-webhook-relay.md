@@ -2,7 +2,7 @@
 
 The routine webhook relay is optional. Use it when the sending system cannot reach the Tot host directly or the host is sometimes offline. Run the relay on another machine that stays reachable, such as a small server or an always-on computer on your tailnet. It accepts authenticated webhook posts, writes each event to its own SQLite database before it acknowledges the post, and forwards the event to one Tot webhook routine.
 
-The relay is a single script, `scripts/routine-webhook-relay.ts`. It uses only Node built-ins: `node:http`, `node:https`, `node:sqlite` and `fetch`. It needs Node 24 or later. It changes nothing on the Tot host. It does not configure a third-party account or open a public endpoint for you.
+The relay is a standalone Blood executable. Run `scripts/tot relay` in a checkout with Blood 0.0.22 or use `scripts/tot build-relay` and run `backend/blood/.blood/tot-relay` with the same arguments. It uses a separate database and makes no account or network configuration changes. To keep an existing queue, stop the previous relay first and reuse its configuration and database. Paths in the configuration are relative to its directory.
 
 ## Set up
 
@@ -10,8 +10,8 @@ The relay is a single script, `scripts/routine-webhook-relay.ts`. It uses only N
 2. On the relay machine, create two more keys:
 
    ```sh
-   node scripts/routine-webhook-relay.ts keygen   # inboundKey, for the sending system
-   node scripts/routine-webhook-relay.ts keygen   # wakeKey, for the Tot host
+   scripts/tot relay keygen   # inboundKey, for the sending system
+   scripts/tot relay keygen   # wakeKey, for the Tot host
    ```
 
 3. Write the configuration file, for example `~/.config/tot-relay/relay.json`, and make it private with `chmod 600`. The relay refuses to start if group or other users can read the file.
@@ -32,7 +32,7 @@ The relay is a single script, `scripts/routine-webhook-relay.ts`. It uses only N
 4. Start the relay:
 
    ```sh
-   node scripts/routine-webhook-relay.ts serve --config ~/.config/tot-relay/relay.json
+   scripts/tot relay serve --config ~/.config/tot-relay/relay.json
    ```
 
    You can set `TOT_ROUTINE_RELAY_CONFIG` instead of `--config`. The relay writes one JSON line for each event to standard output. It never logs keys or payloads.
@@ -47,21 +47,21 @@ The relay is a single script, `scripts/routine-webhook-relay.ts`. It uses only N
    { "id": "stable-delivery-id", "repository": "owner/repo", "data": { "message": "Build failed" } }
    ```
 
-Configuration fixes the upstream destination and key. Senders cannot choose them. The upstream URL must be exactly one Tot routine path, `/hooks/routines/<id>`, with no query, fragment or embedded credentials. It must use `https`. Plain `http` is allowed only for loopback, or when you set `upstream.allowPlainHttp` on a network that is already encrypted, such as a tailnet. The relay does not follow redirects. Use `NODE_EXTRA_CA_CERTS` to trust a private certificate authority.
+Configuration fixes the upstream destination and key. Senders cannot choose them. The upstream URL must be exactly one Tot routine path, `/hooks/routines/<id>`, with no query, fragment or embedded credentials. It must use `https`. Plain `http` is allowed only for loopback, or when you set `upstream.allowPlainHttp` on a network that is already encrypted, such as a tailnet. The relay does not follow redirects. Use `SSL_CERT_FILE` for a private CA bundle.
 
 ## Expose the relay
 
-By default the relay listens only on `127.0.0.1`. To accept posts from other machines, choose one of these options:
+The listener accepts `localhost` or an IPv4 address and defaults to `127.0.0.1`. To accept posts from other machines, choose one of these options:
 
-- Keep the loopback listener and put a TLS reverse proxy in front of it, such as `tailscale serve`, Caddy or nginx.
-- Set `listen.tls` to `{ "cert": "<path>", "key": "<path>" }` and set `listen.host`.
+- For a deployed relay, keep the loopback listener and put a TLS reverse proxy in front of it, such as `tailscale serve`, Caddy or nginx.
+- Set `listen.tls` to `{ "cert": "<path>", "key": "<path>" }` and set `listen.host` for direct TLS testing. Use a leaf-first PEM chain and an unencrypted private key. The pinned Blood TLS library is experimental.
 - On an encrypted private network only, set `listen.host` and `listen.allowPlainHttp: true`.
 
 The relay refuses a non-loopback listener without one of the last two options.
 
 ## Wake the relay from the Tot host
 
-The relay retries by itself. A wake only makes recovery faster when the host comes back. To configure wakes on the Tot host, set `TOT_WEBHOOK_RELAY_WAKE_FILE` to a private (mode `0600`) JSON file that lists your relays:
+The relay retries by itself. A wake only makes recovery faster when the host comes back. To configure wakes on the Tot host, set `TOT_WEBHOOK_RELAY_WAKE_FILE` to the absolute path of a private (mode `0600`) JSON file listing up to 32 HTTPS or loopback relay URLs.
 
 ```json
 [{ "url": "https://relay.example/wake", "token": "<the relay's wakeKey>" }]
@@ -116,16 +116,16 @@ Set these under `limits`. The defaults are listed.
 | `maxAttempts` | 20 | Item-level `5xx` attempts before an item becomes a dead letter. |
 | `minDelayMs`, `maxDelayMs` | 2 s, 15 min | Backoff range. |
 
-`upstream.timeoutMs` (default 10 s) limits each forward. The HTTP server limits headers to 8 KB and 50 entries, allows 5 s for headers and 10 s for the whole request, drops idle sockets after 15 s, and accepts at most 100 connections.
+`upstream.timeoutMs` defaults to 10 seconds. The listener accepts up to 100 connections, with a five-second read progress timeout and ten-second idle and write timeouts.
 
 Delivered events keep only an id, a digest and a time. A receipt is deleted when it is older than `retentionMs` or when more than `maxReceipts` exist. After that, a repeated id reaches Tot again, and Tot's own stable-id deduplication covers it. Each accepted post uses indexed lookups and one sum over the bounded unsettled queue, so the cost does not grow with delivered history.
 
 ## Operate the relay
 
 ```sh
-node scripts/routine-webhook-relay.ts status  --config relay.json         # counts, hold, wait and dead letters (no bodies)
-node scripts/routine-webhook-relay.ts requeue --config relay.json --all   # or list ids
-node scripts/routine-webhook-relay.ts drop    --config relay.json <id>    # delete dead letters
+scripts/tot relay status  --config relay.json         # counts, hold, wait and dead letters (no bodies)
+scripts/tot relay requeue --config relay.json --all   # or list ids
+scripts/tot relay drop    --config relay.json <id>    # delete dead letters
 ```
 
 The running relay does not watch the database. After `requeue`, send a wake or restart the relay. Run only one relay process for each database.
@@ -134,4 +134,4 @@ The running relay does not watch the database. After `requeue`, send a wake or r
 
 - One relay forwards to one routine. Run another relay, with its own configuration and database, for each additional routine.
 - The relay runs in the foreground. Use systemd, launchd or another supervisor to keep it running.
-- The relay stores payload bodies unencrypted in its database until delivery. Keep the database on a disk you trust. The relay creates the database and its directory as private to the owner.
+- The relay stores payload bodies unencrypted in its database until delivery. Keep the database on a disk you trust. Use a private directory (mode `0700`) and restrict the database and config to the owner (mode `0600`).

@@ -1,0 +1,116 @@
+namespace tot
+
+const PERSONA_TOOL: str = r#"{"type":"function","name":"tot_act_as","description":"Manage and message the user's saved Act As personas, and message project leads by their bot ID. Honor direct requests by name, @name or /command. Merely mentioning a persona, app or topic is not an assignment. Answer questions about a persona's setup as Tot. A <tot-act-as> note with invoke means the host already delivered that message, so stay silent about delivery. list and get need no evidence. send delivers one message to the recipient's own conversation; its answer appears here by itself, so never promise a later update or repeat it. save and delete need the user's instruction quoted verbatim in evidence. Suggest a persona for recurring needs and wait for the user to agree. Before saving, show the summary and the full instructions for approval. Deleting keeps routines and running work. Schedule only through tot_routine with actAs.","inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"type":"string","enum":["list","get","save","delete","send","read"]},"id":{"type":"string","description":"The persona's /command, or a project bot ID from list for send and read."},"message":{"type":"string","description":"send: the request, addressed to the recipient, with its exact scope and limits."},"clientRequestId":{"type":"string","maxLength":160,"description":"send: one ID per new message. Reuse it to retry."},"threadId":{"type":"string","description":"send or read: one of the persona's existing threads."},"evidence":{"type":"string","description":"save and delete: one contiguous quote from the user's current message."},"previousId":{"type":"string","description":"save: the earlier /command when renaming."},"name":{"type":"string"},"description":{"type":"string"},"instructions":{"type":"string"},"icon":{"type":"string"},"color":{"type":"string"},"capabilities":{"type":"array","items":{"type":"string"},"maxItems":8},"routineIds":{"type":"array","items":{"type":"string"},"maxItems":20},"apps":{"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["instanceId","profileKey","kind","id","name"],"properties":{"instanceId":{"type":"string"},"profileKey":{"type":"string"},"kind":{"enum":["app","plugin","mcp","skill"]},"id":{"type":"string"},"name":{"type":"string"}}}},"provider":{"type":["object","null"],"properties":{"instanceId":{"type":"string"},"model":{"type":"string"}},"required":["instanceId","model"]},"projectId":{"type":["string","null"],"description":"save: the registered project for this persona's new conversations. null uses Tot's workspace."},"files":{"type":"object","additionalProperties":{"type":"string"},"description":"save: notes beside the instructions, by .md, .txt or .json name. An empty string removes one."},"limit":{"type":"integer","minimum":1,"maximum":50}}}}"#
+
+// The persona's own live request: the only authority its routine changes have.
+fn persona_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if !plan.thread.starts_with("tot-persona:") || chat_access_mode(host)? != plan.mode || !project_turn_authorized(host,tx,plan.thread,plan.run)? { return "" }
+    // Text written by Tot or a schedule is not the user's instruction.
+    let input = first(tx,"SELECT source_id FROM tot_project_chat WHERE thread_id=? AND run_id=?",[plan.thread.clone(),plan.run.clone()],"")?
+    let identity = stored_json(host,"project-bot-input:$input")?.as_str() ?? "[]"
+    scalar(host,"SELECT CASE WHEN coalesce(?1->>10,'')='handoff' THEN '' ELSE coalesce(?1->>5,'') END",identity,"")?
+}
+
+fn act_as_tool(host: Tx, tx: Tx, plan: CodexStart, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let action = attr(args,"action")
+    let request = main_tool_request(host,tx,plan)?
+    if request == "" && !control_turn_active(host,tx,plan)? { return "" }
+    try {
+        let env = connected_environment(host)?
+        if action == "list" {
+            let people = persona_entries(host,tx,env)?
+            return first(host,r#"SELECT json_object('personas',json((SELECT json_group_array(json(json_remove(value,'$.instructions','$.threads','$.workers','$.imageGenerations'))) FROM json_each(?1))),
+                'projectBots',json((SELECT json_group_array(json_object('id',value->>'id','name',value->>'name','projectId',value->>'projectId','threadId',value->>'threadId')) FROM json_each(?2))))"#,
+                [std.json.encode(people),channel_entries(host,tx,env)?],"")?
+        }
+        if action == "get" { return std.json.encode(persona_detail(host,find_persona(attr(args,"id"))?)?) }
+        if action == "read" { return persona_history(host,tx,env,args)? }
+        if request == "" { return "" }
+        if action == "save" || action == "delete" {
+            let evidence = attr(args,"evidence").trim()
+            if evidence == "" || !request.contains(evidence) { return "" }
+            if action == "delete" { return std.json.encode(delete_persona(host,attr(args,"id"))?) }
+            let input = without_member(without_member(args,"action"),"evidence")
+            if attr(input,"projectId") != "" && main_project_root(host,tx,attr(input,"projectId"))? == "" { return "Choose a registered local project for this persona." }
+            return std.json.encode(persona_detail(host,save_persona(host,input)?)?)
+        }
+        if action != "send" { return "Unknown Act As action." }
+        let text = attr(args,"message").trim()
+        let token = attr(args,"clientRequestId")
+        if text == "" || units(text) > 20000 { return "The message must contain 1–20000 characters." }
+        if token == "" || units(token) > 160 { return "Give this message its own clientRequestId and reuse it to retry." }
+        let identity: Vec<str> = [plan.message.clone(),attr(args,"id"),token]
+        let source = "act-as-send-${digest(std.json.encode(identity))}"
+        let response = send_direct(host,tx,DirectSend { bot: attr(args,"id"), thread: attr(args,"threadId"), text, source, origin: plan.message.clone() })?
+        response
+    } catch { Refused { error } => error, std.sys.IoError { .. } => "Could not read the saved persona.", std.Malformed { .. } => "The saved persona is unreadable.", other => fail other }
+}
+
+struct DirectSend { bot: str, thread: str, text: str, source: str, origin: str, brief: str = "" }
+
+// Deliver a message that Tot or a schedule wrote. Its origin stays attached,
+// so stopping that request also stops this work.
+fn send_direct(host: Tx, tx: Tx, ask: DirectSend) -> str
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let env = connected_environment(host)?
+    let session = chat_owner(host,tx)?
+    if env == "" || session == "" { return "Tot Chat is not connected yet." }
+    let target = direct_target(host,tx,env,ask.bot,ask.thread)?
+    if target.error != "" { return target.error }
+    let identity = first(host,r#"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',NULL,?2,?3,NULL,json_array(),json_array(),NULL,'handoff',?4)"#,
+        [session.clone(),ask.bot.clone(),ask.text.clone(),ask.origin.clone()],"")?
+    if ask.brief!="" { identity=first(host,"SELECT json_insert(?,'$[#]',?)",[identity,digest(ask.brief)],"")? }
+    let message = "persona:${digest(first(host,"SELECT json_array(?,?)",[ask.bot.clone(),ask.source.clone()],"")?)}"
+    let send = ProjectSend { env, bot: ask.bot.clone(), project: target.project.clone(), title: target.title.clone(), root: target.root.clone(),
+        source: ask.source.clone(), message, raw: "{}", ids: "[]", device: "", text: ask.text.clone(), identity, session, after: "", reply: "",
+        target: target.thread.clone(), addressed: false, origin: ask.origin.clone(), room: "", note: ask.brief.clone() }
+    let response = accept_project_message(host,tx,send,true)?
+    let .Text(body) = response.body else { return "Delivery is unconfirmed. Retry with the same clientRequestId." }
+    if response.status != 200 { attr(std.json.decode<std.json.Value>(body)?,"error") } else { body }
+}
+
+priv fn persona_history(host: Tx, tx: Tx, env: str, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let target = direct_target(host,tx,env,attr(args,"id"),attr(args,"threadId"))?
+    if target.error != "" { return target.error }
+    if target.thread == "" { return "{\"messages\":[]}" }
+    if !project_conversation(host,tx,env,target.project,target.thread)? { return "That conversation is no longer available." }
+    let limit = std.num.min(50i64,std.num.max(1i64,member(args,"limit").as_i64() ?? 20i64))
+    first(tx,r#"SELECT json_object('threadId',?1,'messages',json((SELECT json_group_array(json(item)) FROM (SELECT item FROM (
+        SELECT json_object('role',m.role,'text',substr(m.payload_json->>'text',1,8000),'at',m.created_at,'runId',m.run_id) item,m.rowid n
+        FROM orchestration_v2_projection_messages m WHERE m.thread_id=?1 AND m.streaming=0 AND length(trim(m.payload_json->>'text'))>0
+        ORDER BY m.rowid DESC LIMIT CAST(?2 AS INTEGER)) ORDER BY n))))"#,[target.thread.clone(),"$limit"],"")?
+}
+
+// A persona's occurrence runs in its own conversation, beside main chat.
+fn start_persona_run(host: Tx, tx: Tx, run: std.json.Value, now: i64)
+    needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
+    let text = "Tot scheduled routine: ${attr(run,"title")}. Due ${attr(run,"scheduledFor")} (${attr(run,"timeZone")}). Start the work directly and report findings or a specific blocker. Carry out this saved authorized request: ${attr(run,"prompt")}\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority."
+    let result = send_direct(host,tx,DirectSend { bot: attr(run,"actAs"), thread: "", text, source: "routine:${attr(run,"id")}", origin: attr(run,"id") })?
+    save_routine_run(host,with_state(run,if result.starts_with("{") { state_of("running","") } else { state_of("failed",result) }),now)?
+}
+
+fn persona_run_state(host: Tx, tx: Tx, run: std.json.Value) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+    let raw = first(tx,r#"SELECT json_object('run',r.run_id,'status',r.status,'message',b.message_id) FROM tot_project_inputs b
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id) WHERE b.source_id=?"#,["routine:${attr(run,"id")}"],"")?
+    if raw == "" {
+        // A run accepted by the TypeScript host cannot resume here.
+        return if attr(run,"status") == "pending" { state_of("pending",attr(run,"error")) } else { state_of("failed","Tot restarted before this run finished.") }
+    }
+    let row = std.json.decode<std.json.Value>(raw)?
+    let status = attr(row,"status")
+    if status != "completed" && status != "failed" && status != "interrupted" && status != "cancelled" { return state_of("running","") }
+    if marked(host,"persona-relay:${attr(row,"message")}")? {
+        return state_of("unconfirmed","The persona finished, but its outcome has not reached Tot chat. Delivery will retry.")
+    }
+    let reply = "act-as-reply:${attr(row,"run")}"
+    let text = scalar(host,"SELECT substr(text,instr(text,']]')+4,8000) FROM messages WHERE id=?",reply,"")?
+    let state = if status == "completed" { state_of("succeeded","") } else if status == "cancelled" || status == "interrupted" { state_of("cancelled","The persona's run was stopped.") } else { state_of("failed","The persona's run ended $status.") }
+    let outcome = std.json.object()
+    outcome.push("text",json_text(text))
+    outcome.push("runId",member(row,"run"))
+    outcome.push("messageId",json_text(reply))
+    outcome.push("delivered",.Bool(true))
+    with_member(state,"outcome",std.json.ObjectBuilder.finish(move outcome))
+}

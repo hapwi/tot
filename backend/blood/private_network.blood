@@ -1,0 +1,431 @@
+namespace tot
+
+// Private access from the user's other devices. Either this computer's own
+// Tailscale forwards to Tot, or a small helper joins the network for Tot alone.
+// Both forward to the local listener, so Tot never opens a port of its own.
+priv const NETWORK_SETTING: str = "private-network"
+
+fn init_network(db: u64, managed: bool) needs { SQLite } fails { DbError } {
+    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_tailnet; DROP TABLE IF EXISTS tot_network_setup; CREATE TABLE tot_network_setup(id INTEGER PRIMARY KEY); CREATE TABLE tot_tailnet(id INTEGER PRIMARY KEY,available INTEGER,state TEXT,address TEXT,auth TEXT,error TEXT,published TEXT,probe TEXT,seen INTEGER,reachable INTEGER)"))?
+    run_sql(Tx { db },"INSERT INTO tot_tailnet(id,available,state,address,auth,error) VALUES(1,0,'disabled','','','')",[])?
+    if managed { run_sql(Tx { db },"DELETE FROM tot_tailnet",[])? }
+}
+
+// The private address other devices use now, or "" when there is none. An
+// address set when Tot started always wins and is managed outside Tot.
+fn network_origin(host: Tx, fixed: str) -> str needs { SQLite } fails { DbError } {
+    if fixed!="" { return fixed.clone() }
+    let origin = scalar(host,"SELECT CASE WHEN value->'enabled'='true' THEN coalesce(value->>'endpoint','') ELSE '' END FROM settings WHERE key=?",NETWORK_SETTING,"")?
+    if public_authority(origin)=="" { "" } else { origin }
+}
+
+// Local requests never need the private address, so they skip the lookup.
+fn request_endpoint(db: u64, req: http.Request, local: str, fixed: str) -> str needs { SQLite } {
+    let direct = transport_endpoint(req,local,"")
+    if direct!="" { return direct }
+    let host = Tx { db }
+    let remote = transport_endpoint(req,local,network_origin(host,fixed) ?? "")
+    // An unauthenticated device-access response carries no instance ID. Only
+    // a request that came back to this process can acknowledge its challenge.
+    if remote!="" && req.route_id()==6 && req.method()==.Get && req.header("X-Tot-Probe") is .Some(token) {
+        if token.len()==32 && (scalar(host,"SELECT 1 FROM tot_tailnet WHERE probe=? AND seen=0",token,"") ?? "")=="1" {
+            if (try run_sql(host,"UPDATE tot_tailnet SET seen=1 WHERE probe=?",[token.clone()])) is .Err(_) { return "" }
+        }
+    }
+    remote
+}
+
+// Invitations and links name the private address when there is one.
+fn shared_origin(host: Tx, endpoint: str, fixed: str) -> str needs { SQLite } fails { DbError } {
+    let origin = network_origin(host,fixed)?
+    if origin=="" { endpoint.clone() } else { origin }
+}
+
+priv struct NetworkBad { error: str }
+priv fn no_network(error: str) -> NetworkBad { NetworkBad { error: error.clone() } }
+
+// macOS ships Tailscale as an App Store bundle that does not place its CLI on
+// PATH. Try the bundle path as a fallback so users need not symlink it manually.
+priv const MACOS_BUNDLE_CLI: str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+priv fn tailscale_error(stderr: str) -> str {
+    let s = std.text.lower(stderr)
+    if s.contains("not logged in") || s.contains("logged out") || s.contains("needs login") {
+        return "Sign in to Tailscale on this host, then refresh."
+    }
+    if s.contains("doesn't appear to be running") || s.contains("tailscaled.service not running") ||
+       s.contains("tailscale is stopped") || s.contains("connection refused") {
+        return "Tailscale does not appear to be running. Start it, then refresh."
+    }
+    if s.contains("access denied") || s.contains("permission denied") || s.contains("must be root") || s.contains("operation not permitted") {
+        return "Permission denied. Run Tailscale as the same user as Tot, then refresh."
+    }
+    if s.contains("handler does not exist") {
+        return "Tailscale reported no existing handler; refresh to retry."
+    }
+    "Tailscale could not complete setup. Check that it is running, HTTPS is enabled for your tailnet, and this account can use Tailscale Serve."
+}
+
+priv fn run_tailscale(program: str, args: [str]) -> ToolResult needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    run_tool(program,args,"/",.None,[("NO_COLOR","1"),("TAILSCALE_BE_CLI","1")],10000000000,1048576)
+}
+
+priv fn tailscale_candidates(mac: bool, home: str) -> Vec<str> {
+    let paths: Vec<str> = Vec.new()
+    paths.push("tailscale")
+    if mac {
+        paths.push("/opt/homebrew/bin/tailscale")
+        paths.push("/usr/local/bin/tailscale")
+        paths.push(MACOS_BUNDLE_CLI.clone())
+        if home.starts_with("/") { paths.push("${home}${MACOS_BUNDLE_CLI}") }
+    }
+    move paths
+}
+
+priv fn tailscale(args: [str]) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { NetworkBad } {
+    for program in tailscale_candidates(std.os.target() is .MacOs,std.sys.Env.var("HOME") ?? "") {
+        let result = run_tailscale(program,args)
+        if !result.found { continue }
+        if result.code!=0 { fail no_network(tailscale_error(result.error)) }
+        return result.out
+    }
+    fail no_network("Install Tailscale on this host, sign in, then refresh.")
+}
+
+priv const HTTPS_DISABLED: str = "Enable HTTPS certificates at https://login.tailscale.com/admin/dns, then refresh."
+priv struct ServePort { address: str, owned: bool, taken: bool, https_disabled: bool, proxy: str }
+priv fn serve_port(host: Tx, port: u16, local: str) -> ServePort
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, NetworkBad } {
+    let status = tailscale(["status","--json"])?
+    if scalar(host,"SELECT json_valid(?)",status,"0")?!="1" { fail no_network("Tailscale returned unreadable status. Refresh to retry.") }
+    let name = first(host,"SELECT lower(rtrim(coalesce(?1->>'$.Self.DNSName',''),'.')) WHERE ?1->>'BackendState'='Running'",[status.clone()],"")?
+    if public_authority("https://$name")=="" || !name.ends_with(".ts.net") {
+        fail no_network("Sign in to Tailscale on this host and enable MagicDNS, then refresh.")
+    }
+    let blocked = scalar(host,"SELECT 1 WHERE json_type(?1,'$.Self.CapMap')='object' AND json_type(?1,'$.Self.CapMap.https') IS NULL",status,"")?=="1"
+    let serve = tailscale(["serve","status","--json"])?
+    if scalar(host,"SELECT CASE WHEN json_valid(?1) THEN json_type(?1) ELSE '' END",serve,"")?!="object" && serve.trim()!="null" {
+        fail no_network("Tailscale returned unreadable Serve status. Refresh to retry.")
+    }
+    // Only a single private root on the current machine may be replaced.
+    let found = first(host,"""
+        WITH web AS (SELECT key,value FROM json_each(?1,'$$.Web') WHERE key LIKE '%:'||?3),
+          tcp AS (SELECT value FROM json_each(?1,'$$.TCP') WHERE key=?3)
+        SELECT CASE
+          WHEN EXISTS(SELECT 1 FROM json_each(?1,'$$.AllowFunnel') WHERE key LIKE '%:'||?3 AND value)
+            OR EXISTS(SELECT 1 FROM json_tree(?1,'$$.Foreground') WHERE key=?3 OR key LIKE '%:'||?3)
+            OR EXISTS(SELECT 1 FROM tcp WHERE json_type(value,'$$.HTTPS') IS NOT 'true' OR value->>'TCPForward' IS NOT NULL) THEN 'taken'
+          WHEN NOT EXISTS(SELECT 1 FROM web) AND NOT EXISTS(SELECT 1 FROM tcp) THEN 'free'
+          WHEN (SELECT count(*) FROM web)=1 AND (SELECT count(*) FROM web,json_each(web.value,'$$.Handlers'))=1
+            THEN coalesce((SELECT 'proxy:'||(value->>'$$.Handlers."/".Proxy') FROM web WHERE key=?2||':'||?3),'taken')
+          ELSE 'taken' END
+        """,[serve,name.clone(),"$port"],"taken")?
+    let proxy = std.text.strip_prefix(found,"proxy:") ?? ""
+    let owned = proxy==local || proxy=="$local/"
+    ServePort { address: if port==443 { "https://$name" } else { "https://$name:$port" }, owned, taken: !owned && found!="free", https_disabled: blocked, proxy }
+}
+
+priv fn network_port(host: Tx, fixed: str) -> u16 needs { SQLite } fails { DbError, std.json.Bad } {
+    let saved = scalar(host,"SELECT coalesce(?->>'port','')",std.json.encode(stored_json(host,NETWORK_SETTING)?),"")?
+    if saved!="" { return std.num.parse_u16(saved) ?? 8443 }
+    if fixed=="" { return 8443 }
+    let parts = public_authority(fixed).split(":")
+    if parts.len()==2 { std.num.parse_u16(parts[1]) ?? 443 } else { 443 }
+}
+
+priv fn tailnet_name(host: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let saved = attr(stored_json(host,NETWORK_SETTING)?,"hostname")
+    if saved!="" { return saved }
+    let id = std.text.lower(std.text.replace(stored_json(host,"pairing:instanceId")?.as_str() ?? "","-",""))
+    "tot-${if id.len()>12 { id[0..12].clone() } else { id }}"
+}
+
+// What Settings shows about private access. Asking Tailscale takes a moment,
+// so this never runs on the thread that serves everyone.
+fn network_view(host: Tx, local: str, fixed: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let builtin = first(host,"""
+        SELECT json_object('mode','embedded','state',state,'hostname',?1,'authUrl',nullif(auth,''),'available',json(CASE available WHEN 1 THEN 'true' ELSE 'false' END),
+          'address',nullif(address,''),'port',443,'enabled',json(CASE state WHEN 'disabled' THEN 'false' ELSE 'true' END),
+          'error',CASE available WHEN 1 THEN nullif(error,'') ELSE 'This Tot installation does not include built-in Tailscale. Use this computer’s Tailscale instead.' END) FROM tot_tailnet
+        """,[tailnet_name(host)?],"null")?
+    let saved = stored_json(host,NETWORK_SETTING)?
+    let network = builtin.clone()
+    if attr(saved,"mode")!="embedded" {
+        let port = network_port(host,fixed)?
+        network = try {
+            let found = serve_port(host,port,local)?
+            if found.https_disabled && !found.owned { fail no_network(HTTPS_DISABLED) }
+            let previous = network_origin(host,fixed)?
+            let warning = if network_address_changed(previous,found.address,fixed) {
+                "This computer’s Tailscale address changed. Re-enable private access and pair devices again using the new address."
+            } else if found.owned && fixed=="" && previous==found.address &&
+                first(host,"SELECT 1 FROM tot_tailnet WHERE reachable=0",[],"")?=="1" {
+                "Tailscale Serve is configured, but Tot could not verify this host over HTTPS. Tot will retry."
+            } else { "" }
+            first(host,"SELECT json_object('available',json('true'),'address',?1,'port',CAST(?2 AS INTEGER),'enabled',json(?3),'error',nullif(?4,''))",[found.address,"$port","${found.owned}",warning],"null")?
+        } catch {
+            NetworkBad { error } => first(host,"SELECT json_object('available',json('false'),'address',NULL,'port',CAST(?1 AS INTEGER),'enabled',json('false'),'error',?2)",["$port",error],"null")?,
+            other => fail other
+        }
+    }
+    first(host,"SELECT json_object('builtinNetwork',json(?1),'network',json(?2),'networkManaged',json(?3))",[builtin,network,"${fixed!=""}"],"{}")?
+}
+
+priv fn device_name(name: str) -> bool {
+    if name=="" || name.len()>63 || name.starts_with("-") || name.ends_with("-") { return false }
+    for b in std.bytes.of_str(name) { if !((b>=97 && b<=122) || (b>=48 && b<=57) || b==45) { return false } }
+    true
+}
+
+fn network_http(host: Tx, req: http.Request, local: str, fixed: str) -> http.Response
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let input = std.json.encode(doc.root().to_value())
+    let asked = first(host,"""
+        SELECT json_array(?1->>'enabled',?1->>'port',coalesce(?1->>'mode','system')) WHERE json_type(?1)='object' AND json_type(?1,'$$.enabled') IN ('true','false')
+          AND json_type(?1,'$$.port')='integer' AND ?1->>'port' BETWEEN 1 AND 65535 AND coalesce(?1->>'mode','system') IN ('system','embedded')
+        """,[input.clone()],"")?
+    if asked=="" { return denied(400,"Choose whether to enable Tailscale and its HTTPS port.") }
+    let enabled = scalar(host,"SELECT ?->>0",asked,"0")?=="1"
+    let port = std.num.parse_u16(scalar(host,"SELECT ?->>1",asked,"0")?) ?? 0
+    let mode = scalar(host,"SELECT ?->>2",asked,"")?
+    if fixed!="" { return denied(409,"This host uses TOT_PUBLIC_ORIGIN. Manage its existing Tailscale listener outside Tot, or remove that override before using automatic setup.") }
+    if !lock_network(host)? { return denied(409,"Tailscale setup is already in progress.") }
+    defer { let _ = try unlock_network(host) }
+    let saved = stored_json(host,NETWORK_SETTING)?
+    let active = first(host,"SELECT 1 WHERE ?->'enabled'='true'",[std.json.encode(saved)],"")?=="1"
+    let old_mode = attr(saved,"mode")
+    if old_mode=="" { old_mode = "system" }
+    if active && (old_mode!=mode || network_port(host,"")?!=port) { return denied(409,"Turn off the current Tot listener before changing its connection mode or port.") }
+    if mode=="embedded" {
+        let name = std.text.trim(field(doc.root(),"hostname"))
+        if name=="" { name = tailnet_name(host)? }
+        if port!=443 || !device_name(name) { return denied(400,"Use port 443 and a device name with 1–63 lowercase letters, numbers or hyphens.") }
+        if active && attr(saved,"hostname")!=name { return denied(409,"Turn off private networking before changing Tot’s device name. A new address requires pairing devices again.") }
+        if enabled && scalar(host,"SELECT available FROM tot_tailnet WHERE id=?","1","0")?!="1" {
+            return denied(409,"This Tot installation does not include built-in Tailscale. Install a Tot package with private networking, or use this computer’s Tailscale.")
+        }
+        let endpoint = if old_mode==mode { attr(saved,"endpoint") } else { "" }
+        // The helper's own lane starts or stops it from this record.
+        save_setting(host,NETWORK_SETTING,first(host,"SELECT json_object('mode','embedded','hostname',?1,'port',443,'enabled',json(?2),'endpoint',?3)",[name,"$enabled",if endpoint=="" { local.clone() } else { endpoint }],"null")?)?
+        return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"ok":true}"#)?)
+    }
+    let created = false
+    let address = try {
+        let before = serve_port(host,port,local)?
+        if enabled && before.https_disabled && !before.owned { fail no_network(HTTPS_DISABLED) }
+        if before.taken { fail no_network("Another app uses this Tailscale port. Choose a different port for Tot.") }
+        if !enabled && !before.owned { fail no_network("Tot does not own this Tailscale listener.") }
+        if before.owned!=enabled {
+            let _ = if enabled { tailscale(["serve","--bg","--https=$port",local.clone()])? } else { tailscale(["serve","--https=$port","--set-path=/","off"])? }
+            let after = serve_port(host,port,local)?
+            created = enabled
+            if after.owned!=enabled || after.address!=before.address { fail no_network("Tailscale did not confirm the requested listener. Refresh before trying again.") }
+        }
+        before.address
+    } catch { NetworkBad { error } => { return denied(400,error) }, other => fail other }
+    save_setting(host,NETWORK_SETTING,first(host,"SELECT json_object('mode','system','port',CAST(?1 AS INTEGER),'enabled',json(?2),'endpoint',?3,'upstream',?4)",["$port","$enabled",address.clone(),local.clone()],"null")?)?
+    if created { remember_listener(host,address)? }
+    if enabled { probe_listener(host,address)? }
+    else { run_sql(host,"UPDATE tot_tailnet SET published=NULL,reachable=NULL",[])? }
+    http.Response.json(200,std.json.decode<std.json.Value>(r#"{"ok":true}"#)?)
+}
+
+priv fn tailnet_state(host: Tx, state: str, address: str, auth: str, error: str) needs { SQLite } fails { DbError } {
+    run_sql(host,"UPDATE tot_tailnet SET state=?,address=?,auth=?,error=? WHERE id=1",[state.clone(),address.clone(),auth.clone(),error.clone()])?
+}
+
+// Accept only the fields and addresses the helper is meant to report.
+priv fn tailnet_line(host: Tx, line: str) -> bool needs { SQLite } fails { DbError } {
+    let parsed = first(host,"""
+        SELECT json_array(?1->>'state',coalesce(?1->>'address',''),coalesce(?1->>'authUrl',''),substr(coalesce(?1->>'error',''),1,600))
+          WHERE json_valid(?1) AND ?1->>'state' IN ('starting','needs_login','needs_approval','needs_https','connecting','ready','error')
+        """,[line.clone()],"")?
+    if parsed=="" { return false }
+    let state = scalar(host,"SELECT ?->>0",parsed,"")?
+    let address = scalar(host,"SELECT ?->>1",parsed,"")?
+    while address.ends_with("/") { address = address[0..address.len()-1].clone() }
+    let auth = scalar(host,"SELECT ?->>2",parsed,"")?
+    if address!="" && (public_authority(address)=="" || address.contains(":443") || !address.ends_with(".ts.net")) { return false }
+    if auth!="" && !auth.starts_with("https://login.tailscale.com/") { return false }
+    if state=="ready" && address=="" { return false }
+    tailnet_state(host,state,address,auth,scalar(host,"SELECT ?->>3",parsed,"")?)?
+    if state=="ready" {
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.endpoint',?) WHERE key=? AND value->'enabled'='true' AND value->>'mode'='embedded'",[address,NETWORK_SETTING.clone()])?
+    }
+    true
+}
+
+priv fn tailnet_wanted(host: Tx) -> str needs { SQLite } fails { DbError } {
+    scalar(host,"SELECT value->>'hostname' FROM settings WHERE key=? AND value->'enabled'='true' AND value->>'mode'='embedded'",NETWORK_SETTING,"")?
+}
+
+// Keeps the helper running while private networking is on. Its sign-in link
+// only goes to Settings, never to a log.
+fn serve_tailnet(program: str, local: str, relay_hints: std.sync.Channel<u8>) needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let db = SQLite.open(c"tot-dev.sqlite")
+    if db==0 { return }
+    defer { let _ = SQLite.close(db) }
+    try {
+        let host = Tx { db }
+        check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+        if first(host,"SELECT 1 FROM tot_tailnet",[],"")?=="" { return }
+        defer { let _ = release_listener(host,local) ?? () }
+        if program!="" { run_sql(host,"UPDATE tot_tailnet SET available=1 WHERE id=1",[])? }
+        let next_repair = 0u64
+        let failures = 0u64
+        while !std.tasks.scope_cancelled() {
+            let name = tailnet_wanted(host)?
+            if name=="" || program=="" {
+                if name=="" && std.sys.Clock.now()>=next_repair {
+                    let _ = repair_network(host,local) ?? ()
+                    next_repair = std.sys.Clock.now()+30000000000
+                }
+                if failures>0 { tailnet_state(host,"disabled","","","")?; failures = 0 }
+                std.sys.Clock.sleep(std.time.millis(1000))
+                continue
+            }
+            if failures>3 { std.sys.Clock.sleep(std.time.millis(1000)); continue }
+            let ended = run_tailnet(host,program,name,local,relay_hints)?
+            if std.tasks.scope_cancelled() { return }
+            if !ended { tailnet_state(host,"disabled","","","")?; failures = 0; continue }
+            failures += 1
+            tailnet_state(host,"error","","","Tot’s private network stopped. ${if failures>3 { "Turn it off and on to try again." } else { "Tot is trying again." }}")?
+            for _ in 0u64..failures*20 {
+                if std.tasks.scope_cancelled() || tailnet_wanted(host)?=="" { break }
+                std.sys.Clock.sleep(std.time.millis(250))
+            }
+        }
+    } catch { _ => std.sys.Stdio.eprintln("Tot's private network helper stopped.") }
+}
+
+// Returns true when the helper ended by itself, false when Tot turned it off.
+priv fn run_tailnet(host: Tx, program: str, name: str, local: str, relay_hints: std.sync.Channel<u8>) -> bool
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError } {
+    let folder = "${std.sys.Fs.resolve(".") ?? ""}/tailnet"
+    if !(std.sys.Fs.exists(folder) ?? false) { let _ = try std.sys.Fs.create_dir_mode(folder,448u32) }
+    let cmd = std.sys.command(program)
+    for arg in ["--state-dir",folder.clone(),"--hostname",name.clone(),"--upstream",local.clone()] { std.sys.arg(mut cmd,arg) }
+    // Never pass on Tailscale keys, proxies or the user's own VPN settings.
+    let env: Vec<str> = Vec.new()
+    for key in ["PATH","HOME","TMPDIR"] { if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") } }
+    cmd.env = .Some(env)
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    options.own_group = true
+    let ready=false
+    tailnet_state(host,"starting","","","")?
+    let child = match (try std.sys.spawn_io(cmd,options)) { .Ok(child) => move child, .Err(_) => { return true } }
+    let input = std.bytes.Bytes.new()
+    let ended = true
+    try {
+        loop {
+            if std.tasks.scope_cancelled() || tailnet_wanted(host)?!=name { ended = false; break }
+            match (try child.read_stdout_within(mut input,1000000000)) {
+                .Ok(n) => if n==0 { break },
+                .Err(e) => if e.kind!=.TimedOut { break }
+            }
+            let text = input.to_str() ?? ""
+            let whole = text.rfind("\n") ?? 0
+            if whole>0 {
+                let good = true
+                for line in std.text.lines(text[0..whole].clone()) { if line.trim()!="" && !tailnet_line(host,line)? { good = false } }
+                let rest = text[whole+1..text.len()].clone()
+                input.clear()
+                input.push_str(rest)
+                if !good { break }
+                let connected=first(host,"SELECT state FROM tot_tailnet WHERE id=1",[],"")?=="ready"
+                if connected && !ready { let _=relay_hints.try_send(1u8) }
+                ready=connected
+            }
+            if input.len()>65536 { break }
+        }
+    } catch { other => { std.sys.IoChild.abort(move child); fail other } }
+    std.sys.IoChild.abort(move child)
+    ended
+}
+
+// Serialize background repair with Settings without holding a SQLite write
+// transaction while the CLI runs. init_network clears the lock on restart.
+priv fn lock_network(host: Tx) -> bool needs { SQLite } fails { DbError } {
+    first(host,"INSERT OR IGNORE INTO tot_network_setup VALUES(1) RETURNING id",[],"")?=="1"
+}
+priv fn unlock_network(host: Tx) needs { SQLite } fails { DbError } {
+    run_sql(host,"DELETE FROM tot_network_setup",[])?
+}
+
+priv fn closed_upstream(origin: str) -> bool needs { std.sys.Net } {
+    let .Ok(raw) = try std.text.strip_prefix(origin,"http://127.0.0.1:") else { return false }
+    let port = std.num.parse_u16(raw) ?? 0
+    if port==0 || "$port"!=raw { return false }
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f000001u32 }, port }
+    match (try std.sys.Net.connect(addr,.Some(std.os.Timespec { sec: 0, nsec: 250000000 }))) {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); false },
+        .Err(e) => e.kind==.Other { code: std.os.ECONNREFUSED }
+    }
+}
+
+priv fn repair_network(host: Tx, local: str)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs } fails { DbError, std.json.Bad, NetworkBad } {
+    if network_origin(host,"")? == "" { return }
+    if !lock_network(host)? { return }
+    defer { let _ = try unlock_network(host) }
+    let saved = stored_json(host,NETWORK_SETTING)?
+    if attr(saved,"mode")=="embedded" || network_origin(host,"")?=="" { return }
+    let port = network_port(host,"")?
+    let before = serve_port(host,port,local)?
+    if before.address!=attr(saved,"endpoint") || before.https_disabled { return }
+    let previous = attr(saved,"upstream")
+    if before.taken && !((before.proxy==previous || before.proxy=="$previous/") && closed_upstream(previous)) { return }
+    if !before.owned {
+        let _ = tailscale(["serve","--bg","--https=$port",local.clone()])?
+        let after = serve_port(host,port,local)?
+        if !after.owned || after.address!=before.address { return }
+        remember_listener(host,after.address)?
+    }
+    if previous!=local {
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$.upstream',?) WHERE key=?",[local.clone(),NETWORK_SETTING])?
+    }
+    if !std.tasks.scope_cancelled() { probe_listener(host,before.address)? }
+}
+
+priv fn remember_listener(host: Tx, address: str) needs { SQLite } fails { DbError } {
+    run_sql(host,"UPDATE tot_tailnet SET published=?,reachable=NULL",[address.clone()])?
+}
+
+// Preserve the user's enabled preference. A pre-existing route, a new
+// holder, or a different hostname must survive this process exiting.
+priv fn release_listener(host: Tx, local: str)
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock } fails { DbError, std.json.Bad, NetworkBad } {
+    let address = first(host,"SELECT coalesce(published,'') FROM tot_tailnet",[],"")?
+    if address=="" || !lock_network(host)? { return }
+    defer { let _ = try unlock_network(host) }
+    if network_origin(host,"")?!=address || attr(stored_json(host,NETWORK_SETTING)?,"mode")!="system" { return }
+    let port = network_port(host,"")?
+    let current = serve_port(host,port,local)?
+    if current.owned && current.address==address {
+        let _ = tailscale(["serve","--https=$port","--set-path=/","off"])?
+    }
+}
+
+// Called under the setup lock, after the forwarding origin is committed.
+// A certificate may still be provisioning, so retry on the next repair tick.
+priv fn probe_listener(host: Tx, address: str)
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let token = first(host,"UPDATE tot_tailnet SET probe=hex(randomblob(16)),seen=0 RETURNING probe",[],"")?
+    if token=="" { return }
+    let ok = false
+    if (try outbound_http(.Get,"$address/api/device-access",[("X-Tot-Probe",token.clone())],"",2500,false,4096)) is .Ok(response) {
+        if response.status==200 && scalar(host,"SELECT json_valid(?)",response.body,"")?=="1" {
+            ok = scalar(host,"SELECT 1 WHERE ?1->'requiresPairing'='true' AND ?1->'paired'='false'",response.body,"")?=="1"
+        }
+    }
+    run_sql(host,"UPDATE tot_tailnet SET reachable=(seen=1 AND ?='true'),probe=NULL WHERE probe=?",["$ok",token])?
+}
+
+
+// A fixed origin belongs to an external proxy. Only compare saved Serve addresses.
+fn network_address_changed(previous: str, current: str, fixed: str) -> bool {
+    fixed=="" && previous!="" && current!="" && previous!=current
+}

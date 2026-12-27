@@ -1,0 +1,366 @@
+namespace task_activity_fixture
+
+// Offline Codex app-server fixture for compiled Blood task-activity and
+// ordered follow-through tests. Implements the Codex JSON-RPC-over-stdio
+// protocol for a single turn.
+
+struct FixtureError { reason: str }
+
+
+priv fn send_line(json: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$json\n")?
+}
+
+priv fn esc_str(s: str) -> str {
+    let out = "\""
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push("\\\"") }
+        else if b == 92u8 { out.push("\\\\") }
+        else if b == 10u8 { out.push("\\n") }
+        else if b == 13u8 { out.push("\\r") }
+        else if b == 9u8 { out.push("\\t") }
+        else { out.push(s[i..i+1]) }
+        i += 1
+    }
+    out.push("\"")
+    out
+}
+
+priv fn doc_str(node: std.json.DocNode, key: str) -> str {
+    if node.get(key) is .Some(v) { return v.as_str() ?? "" }
+    ""
+}
+
+priv fn doc_i64(node: std.json.DocNode, key: str) -> i64 {
+    if node.get(key) is .Some(v) { return v.as_i64() ?? 0i64 }
+    0i64
+}
+
+priv fn doc_bool(node: std.json.DocNode, key: str) -> bool {
+    if node.get(key) is .Some(v) { return v.as_bool() ?? false }
+    false
+}
+
+priv fn path_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0 { return "" }
+    parts[parts.len() - 1].clone()
+}
+
+priv fn path_parent_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 2 { return "" }
+    parts[parts.len() - 2].clone()
+}
+
+
+// Sends a tool call and reads the result. Returns (success, text).
+priv fn call_tool_raw(
+    mut buf: std.bytes.Bytes, mut offset: u64,
+    number: i64, tool: str, thread_id: str, turn_id: str, arguments: str,
+) -> (bool, str) needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let call_id = "ta-call-$number"
+    let req = "{\"method\":\"item/tool/call\",\"id\":$number,\"params\":{\"threadId\":${esc_str(thread_id)},\"turnId\":${esc_str(turn_id)},\"tool\":${esc_str(tool)},\"callId\":${esc_str(call_id)},\"arguments\":$arguments}}"
+    send_line(req)?
+    let raw = fixture_io.read_line(mut buf, mut offset)?
+    if raw == "" { fail FixtureError { reason: "EOF waiting for tool result $number" } }
+    let doc = std.json.Doc.new()
+    std.json.Doc.parse_bytes_into(mut doc, std.bytes.of_str(raw))?
+    let root = doc.root()
+    let resp_id = doc_i64(root, "id")
+    if resp_id != number { fail FixtureError { reason: "wrong id: got $resp_id expected $number" } }
+    let result_node = root.get("result") ?? root
+    let success = doc_bool(result_node, "success")
+    let items = result_node.get("contentItems") ?? result_node
+    let it = items.elems()
+    let first_text = ""
+    if it.next(items) is .Some(item) {
+        first_text = (item.get("text") ?? item).as_str() ?? ""
+    }
+    (success, first_text.clone())
+}
+
+priv fn call_ok(
+    mut buf: std.bytes.Bytes, mut offset: u64,
+    number: i64, tool: str, thread_id: str, turn_id: str, arguments: str,
+) -> std.json.Doc needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let (ok, text) = call_tool_raw(mut buf, mut offset, number, tool, thread_id, turn_id, arguments)?
+    if !ok { fail FixtureError { reason: "expected success from $tool/$number, got failure: $text" } }
+    let doc = std.json.Doc.new()
+    std.json.Doc.parse_bytes_into(mut doc, std.bytes.of_str(text))?
+    doc
+}
+
+priv fn call_fail(
+    mut buf: std.bytes.Bytes, mut offset: u64,
+    number: i64, tool: str, thread_id: str, turn_id: str, arguments: str,
+) needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, FixtureError } {
+    let (ok, text) = call_tool_raw(mut buf, mut offset, number, tool, thread_id, turn_id, arguments)?
+    if ok { fail FixtureError { reason: "expected failure from $tool/$number, got success: $text" } }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        run()?
+        0u8
+    } catch {
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid delivery log"); 1u8 }
+        std.sys.IoError { .. } => { std.sys.Stdio.write_out("fixture io error\n") ?? (); 1u8 }
+        std.json.Bad { .. } => { std.sys.Stdio.write_out("fixture json error\n") ?? (); 1u8 }
+        FixtureError { reason } => { std.sys.Stdio.write_out("fixture error: $reason\n") ?? (); 1u8 }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Host } fails { std.Malformed, std.sys.IoError, std.json.Bad, FixtureError } {
+    let buf = std.bytes.Bytes.new()
+    let offset = 0u64
+
+    // initialize
+    let hello_raw = fixture_io.read_line(mut buf, mut offset)?
+    if hello_raw == "" { fail FixtureError { reason: "EOF on initialize" } }
+    let hello_doc = std.json.Doc.new()
+    std.json.Doc.parse_bytes_into(mut hello_doc, std.bytes.of_str(hello_raw))?
+    let hello = hello_doc.root()
+    let hello_id = doc_str(hello, "id")
+    send_line("{\"id\":\"$hello_id\",\"result\":{\"userAgent\":\"offline-ta/0.171.0\"}}")?
+
+    // initialized
+    let _ = fixture_io.read_line(mut buf, mut offset)?
+
+    let cwd_path = std.sys.Fs.resolve(".")?
+    let cwd_name = path_name(cwd_path)
+    let cwd_parent = path_parent_name(cwd_path)
+    let main_chat = cwd_name == "workspace" && cwd_parent == "tot-dev.execution"
+
+    // Read the next frame (might be account/read, model/list, or thread/start)
+    let start_raw = fixture_io.read_line(mut buf, mut offset)?
+    if start_raw == "" { fail FixtureError { reason: "EOF on start" } }
+    let start_doc = std.json.Doc.new()
+    std.json.Doc.parse_bytes_into(mut start_doc, std.bytes.of_str(start_raw))?
+
+    let start_method = doc_str(start_doc.root(), "method")
+    let start_id = doc_str(start_doc.root(), "id")
+
+    // Handle optional account/read
+    if main_chat && start_method == "account/read" {
+        send_line("{\"id\":\"$start_id\",\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"ta@example.invalid\"},\"requiresOpenaiAuth\":true}}")?
+        let next_raw = fixture_io.read_line(mut buf, mut offset)?
+        if next_raw == "" { fail FixtureError { reason: "EOF after account/read" } }
+        std.json.Doc.parse_bytes_into(mut start_doc, std.bytes.of_str(next_raw))?
+        start_method = doc_str(start_doc.root(), "method").clone()
+        start_id = doc_str(start_doc.root(), "id").clone()
+    }
+
+    // Handle optional model/list
+    if start_method == "model/list" {
+        send_line("{\"id\":\"$start_id\",\"result\":{\"data\":[{\"model\":\"offline\",\"displayName\":\"Offline\",\"isDefault\":true}],\"nextCursor\":null}}")?
+        let next_raw = fixture_io.read_line(mut buf, mut offset)?
+        if next_raw == "" { return 0u8 }
+        std.json.Doc.parse_bytes_into(mut start_doc, std.bytes.of_str(next_raw))?
+        start_method = doc_str(start_doc.root(), "method").clone()
+        start_id = doc_str(start_doc.root(), "id").clone()
+    }
+
+    // thread/start or thread/resume
+    let thread_id = if main_chat { "ta-main-thread" } else { "ta-worker-$cwd_name" }
+    send_line("{\"id\":\"$start_id\",\"result\":{\"thread\":{\"id\":${esc_str(thread_id)}}}}")?
+
+    // turn/start
+    let turn_raw = fixture_io.read_line(mut buf, mut offset)?
+    if turn_raw == "" { fail FixtureError { reason: "EOF on turn/start" } }
+    let turn_doc = std.json.Doc.new()
+    std.json.Doc.parse_bytes_into(mut turn_doc, std.bytes.of_str(turn_raw))?
+    let turn = turn_doc.root()
+    let turn_id_val = doc_str(turn, "id")
+
+    // Extract input text and sandbox policy
+    let params = turn.get("params") ?? turn
+    let input_arr = params.get("input") ?? params
+    let text = ""
+    let it0 = input_arr.elems()
+    if it0.next(input_arr) is .Some(item0) {
+        text = (item0.get("text") ?? item0).as_str() ?? ""
+    }
+    // Strip worker guidance suffix
+    let guidance_sep = "\n\nHow Tot workers work:\n"
+    if text.contains(guidance_sep) {
+        let sep_idx = text.find(guidance_sep) ?? text.len()
+        text = text[0..sep_idx].clone()
+    }
+    let sandbox_node = params.get("sandboxPolicy") ?? params
+    let sandbox = doc_str(sandbox_node, "type")
+
+    let count = fixture_io.delivery_count()?
+    let turn_id = "${thread_id}-turn-${count + 1u64}"
+    let thread_id_j = esc_str(thread_id)
+    let turn_id_j = esc_str(turn_id)
+
+    send_line("{\"id\":\"$turn_id_val\",\"result\":{\"turn\":{\"id\":${turn_id_j},\"status\":\"inProgress\"}}}")?
+    send_line("{\"method\":\"turn/started\",\"params\":{\"threadId\":${thread_id_j},\"turn\":{\"id\":${turn_id_j},\"status\":\"inProgress\"}}}")?
+
+    // Scenario dispatch
+    let label = text.clone()
+    let reply = "done"
+
+    if main_chat {
+        if text == "Check config then run worker" {
+            label = "user-order"
+            // 1: order — consume immediately
+            {
+                let d1 = call_ok(mut buf, mut offset, 1i64, "tot_requests", thread_id, turn_id,
+                    "{\"action\":\"order\",\"version\":0,\"evidence\":${esc_str(text)},\"items\":[{\"id\":\"step-1\",\"title\":\"Check config\",\"request\":\"Inspect config\",\"finishCriteria\":\"Checked\",\"gate\":\"continue\",\"completion\":\"outcome\"},{\"id\":\"step-2\",\"title\":\"Run worker\",\"request\":\"Inspect project\",\"finishCriteria\":\"Inspected\",\"gate\":\"continue\",\"completion\":\"outcome\"}]}")?
+                if doc_i64(d1.root(), "version") != 1i64 { fail FixtureError { reason: "order version != 1" } }
+            }
+            // 2: read task activity — consume immediately
+            {
+                let d2 = call_ok(mut buf, mut offset, 2i64, "tot_task_activity", thread_id, turn_id,
+                    "{\"taskId\":\"ordered:step-1\",\"action\":\"read\"}")?
+                if doc_i64(d2.root(), "revision") != 0i64 { fail FixtureError { reason: "revision != 0" } }
+                if doc_i64(d2.root(), "statusRevision") != 0i64 { fail FixtureError { reason: "statusRevision != 0" } }
+            }
+            // 3: stale revision fails
+            call_fail(mut buf, mut offset, 3i64, "tot_task_activity", thread_id, turn_id,
+                "{\"taskId\":\"ordered:step-1\",\"action\":\"working\",\"requestId\":\"bad-rev\",\"revision\":5,\"evidence\":${esc_str(text)},\"reason\":\"Wrong rev\"}")?
+            // 4: foreign evidence fails
+            call_fail(mut buf, mut offset, 4i64, "tot_task_activity", thread_id, turn_id,
+                "{\"taskId\":\"ordered:step-1\",\"action\":\"working\",\"requestId\":\"bad-ev\",\"revision\":0,\"evidence\":\"invented\",\"reason\":\"Wrong ev\"}")?
+            // 5: mark working — consume immediately
+            {
+                let d5 = call_ok(mut buf, mut offset, 5i64, "tot_task_activity", thread_id, turn_id,
+                    "{\"taskId\":\"ordered:step-1\",\"action\":\"working\",\"requestId\":\"work-1\",\"revision\":0,\"evidence\":${esc_str(text)},\"reason\":\"Checking config\"}")?
+                if doc_str(d5.root(), "state") != "working" { fail FixtureError { reason: "state != working" } }
+                if doc_i64(d5.root(), "revision") != 1i64 { fail FixtureError { reason: "working revision != 1" } }
+            }
+            // 6: mark done — extract state before d7 call
+            let d6_state = {
+                let d6 = call_ok(mut buf, mut offset, 6i64, "tot_task_activity", thread_id, turn_id,
+                    "{\"taskId\":\"ordered:step-1\",\"action\":\"done\",\"requestId\":\"done-1\",\"revision\":1,\"evidence\":${esc_str(text)},\"reason\":\"Config verified\"}")?
+                if doc_str(d6.root(), "state") != "done" { fail FixtureError { reason: "state != done" } }
+                if doc_i64(d6.root(), "revision") != 2i64 { fail FixtureError { reason: "done revision != 2" } }
+                doc_str(d6.root(), "state").clone()
+            }
+            // 7: retry with same requestId returns same receipt
+            {
+                let d7 = call_ok(mut buf, mut offset, 7i64, "tot_task_activity", thread_id, turn_id,
+                    "{\"taskId\":\"ordered:step-1\",\"action\":\"done\",\"requestId\":\"done-1\",\"revision\":1,\"evidence\":${esc_str(text)},\"reason\":\"Config verified\"}")?
+                if doc_str(d7.root(), "state") != d6_state { fail FixtureError { reason: "retry state mismatch" } }
+            }
+            // 8: mutated content fails
+            call_fail(mut buf, mut offset, 8i64, "tot_task_activity", thread_id, turn_id,
+                "{\"taskId\":\"ordered:step-1\",\"action\":\"done\",\"requestId\":\"done-1\",\"revision\":1,\"evidence\":${esc_str(text)},\"reason\":\"Mutated\"}")?
+            // 9: summary hides step-1 — consume doc in block
+            {
+                let d9 = call_ok(mut buf, mut offset, 9i64, "tot_requests", thread_id, turn_id,
+                    "{\"action\":\"order\"}")?
+                if doc_i64(d9.root(), "hiddenFinishedCount") != 1i64 { fail FixtureError { reason: "hiddenFinishedCount != 1" } }
+                let items9 = d9.root().get("items") ?? d9.root()
+                let n9 = 0i64
+                let it9 = items9.elems()
+                let step2_id = ""
+                while it9.next(items9) is .Some(item) {
+                    n9 += 1i64
+                    step2_id = doc_str(item, "id").clone()
+                }
+                if n9 != 1i64 { fail FixtureError { reason: "summary items != 1" } }
+                if step2_id != "step-2" { fail FixtureError { reason: "summary item not step-2" } }
+            }
+            reply = "Step 1 complete; step 2 ready."
+        } else if text.starts_with("Internal ordered work notification.") && text.contains("\"itemId\":\"step-2\"") {
+            label = "ordered-continue"
+            if sandbox != "readOnly" { fail FixtureError { reason: "sandbox not readOnly" } }
+            // 20: read order (ok) — consume in block
+            {
+                let d20 = call_ok(mut buf, mut offset, 20i64, "tot_requests", thread_id, turn_id, "{\"action\":\"order\"}")?
+                if doc_i64(d20.root(), "version") != 1i64 { fail FixtureError { reason: "order version != 1" } }
+            }
+            // 21: read task activity (ok) — consume in block
+            {
+                let d21 = call_ok(mut buf, mut offset, 21i64, "tot_task_activity", thread_id, turn_id, "{\"taskId\":\"ordered:step-2\",\"action\":\"read\"}")?
+                if doc_i64(d21.root(), "revision") != 0i64 { fail FixtureError { reason: "step-2 revision != 0" } }
+            }
+            // 22: mutate task activity (must fail in readOnly)
+            call_fail(mut buf, mut offset, 22i64, "tot_task_activity", thread_id, turn_id,
+                "{\"taskId\":\"ordered:step-2\",\"action\":\"done\",\"requestId\":\"bg-done\",\"revision\":0,\"evidence\":\"Check config\",\"reason\":\"Not allowed\"}")?
+            // 23: list projects — extract proj_id before d24
+            let proj_id = {
+                let d23 = call_ok(mut buf, mut offset, 23i64, "tot_projects", thread_id, turn_id, "{}")?
+                let projects = d23.root().get("projects") ?? d23.root()
+                let proj_count = 0i64
+                let found_id = ""
+                let it23 = projects.elems()
+                while it23.next(projects) is .Some(p) {
+                    proj_count += 1i64
+                    found_id = doc_str(p, "projectId").clone()
+                }
+                if proj_count != 1i64 { fail FixtureError { reason: "projects count != 1" } }
+                found_id
+            }
+            // 24: launch worker — consume in block
+            {
+                let d24 = call_ok(mut buf, mut offset, 24i64, "thread_launch", thread_id, turn_id,
+                    "{\"projectId\":${esc_str(proj_id)},\"task\":\"ordered-worker-task\",\"title\":\"Ordered step 2\",\"clientRequestId\":\"ordered-step-2-launch\",\"isolation\":\"worktree\"}")?
+                if doc_str(d24.root(), "status") != "accepted" { fail FixtureError { reason: "launch status != accepted" } }
+            }
+            reply = "Launched step 2 worker."
+        } else if text.starts_with("Internal project work update.") {
+            label = "worker-notification"
+            if sandbox != "readOnly" { fail FixtureError { reason: "sandbox not readOnly" } }
+            if !text.contains("ordered-worker-finished") { fail FixtureError { reason: "missing ordered-worker-finished" } }
+            reply = "Step 2 worker finished."
+        } else if text == "Ask before running third step" {
+            label = "user-check"
+            // 30: read current order — build items_json inside block, extract before d31
+            let (plan_ver, items_json) = {
+                let d30 = call_ok(mut buf, mut offset, 30i64, "tot_requests", thread_id, turn_id, "{\"action\":\"order\",\"offset\":0}")?
+                let ver = doc_i64(d30.root(), "version")
+                let items30 = d30.root().get("items") ?? d30.root()
+                let json = "["
+                let first_item = true
+                let it30 = items30.elems()
+                while it30.next(items30) is .Some(item) {
+                    if !first_item { json.push(",") }
+                    first_item = false
+                    // Keep every saved field; only step 2's gate changes.
+                    let saved = std.json.encode(item.to_value())
+                    if doc_str(item, "id") == "step-2" {
+                        saved = saved.replace("\"gate\":\"continue\"", "\"gate\":\"cancelled\"")
+                    }
+                    json.push(saved)
+                }
+                json.push(",{\"id\":\"step-3\",\"title\":\"Confirm step 3\",\"request\":\"Need user ok\",\"finishCriteria\":\"Approved\",\"gate\":\"check\",\"completion\":\"outcome\"}")
+                json.push("]")
+                (ver, json)
+            }
+            // 31: save updated order — consume in block
+            {
+                let next_ver = plan_ver + 1i64
+                let d31 = call_ok(mut buf, mut offset, 31i64, "tot_requests", thread_id, turn_id,
+                    "{\"action\":\"order\",\"version\":$plan_ver,\"evidence\":${esc_str(text)},\"items\":$items_json}")?
+                if doc_i64(d31.root(), "version") != next_ver { fail FixtureError { reason: "order version not incremented" } }
+            }
+            reply = "Queued step 3 with check gate."
+        } else if text.starts_with("Internal ordered work notification.") && text.contains("\"itemId\":\"step-3\"") {
+            label = "ordered-ask"
+            if sandbox != "readOnly" { fail FixtureError { reason: "sandbox not readOnly" } }
+            if !text.contains("\"action\":\"ask\"") { fail FixtureError { reason: "missing action:ask" } }
+            // 40: tot_projects must fail (check gate blocks it)
+            call_fail(mut buf, mut offset, 40i64, "tot_projects", thread_id, turn_id, "{}")?
+            // 41: worker launch must fail
+            call_fail(mut buf, mut offset, 41i64, "thread_launch", thread_id, turn_id,
+                "{\"projectId\":\"any\",\"task\":\"must-not-run\",\"title\":\"Blocked\",\"clientRequestId\":\"blocked-step-3\"}")?
+            reply = "Ready for step 3 when you confirm."
+        }
+    } else {
+        if text == "ordered-worker-task" {
+            reply = "ordered-worker-finished"
+        }
+    }
+
+    fixture_io.append("deliveries", label)?
+
+    send_line("{\"method\":\"item/completed\",\"params\":{\"threadId\":${thread_id_j},\"turnId\":${turn_id_j},\"item\":{\"type\":\"agentMessage\",\"id\":${turn_id_j},\"phase\":\"final_answer\",\"text\":${esc_str(reply)}}}}")?
+    send_line("{\"method\":\"turn/completed\",\"params\":{\"threadId\":${thread_id_j},\"turn\":{\"id\":${turn_id_j},\"status\":\"completed\"}}}")?
+    0u8
+}

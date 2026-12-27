@@ -1,0 +1,93 @@
+namespace tot
+
+@derive(std.Json)
+priv struct ProjectFolder { name: str, path: str, repository: bool }
+
+@derive(std.Json)
+priv struct FolderListing {
+    path: str, parent: Option<str>, home: str, repository: bool, machine: str, folders: Vec<ProjectFolder>
+}
+
+priv fn repository_marker(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(entry) = try std.sys.Fs.lstat(std.path.join(path,".git")) else { return false }
+    entry.kind == .File || entry.kind == .Dir
+}
+
+priv fn browse_machine() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/hostname")
+    cmd.env = .Some([])
+    let .Ok(out) = try std.sys.run_bytes(cmd,1024) else { return "" }
+    if out.truncated || !(out.status is .Code { code: 0 }) { return "" }
+    (out.stdout.to_str() ?? "").trim()
+}
+
+// Full-control clients may navigate the host filesystem, including absolute
+// paths outside HOME. Reject symlink aliases and omit hidden and linked entries.
+priv fn folder_listing(home: str, path: str) -> Option<FolderListing> needs { std.sys.Process, std.sys.Fs } {
+    if !home.starts_with("/") || path.contains("\0") { return .None }
+    let base = std.sys.Fs.resolve(home) ?? ""
+    if base == "" { return .None }
+    let target = std.path.normalize(std.path.join(base,path))
+    if (std.sys.Fs.resolve(target) ?? "") != target || !is_folder(target) { return .None }
+    let .Ok(entries) = try std.sys.Fs.list(target) else { return .None }
+    let folders: Vec<ProjectFolder> = Vec.new()
+    for entry in entries {
+        if entry.kind != .Dir || entry.name.starts_with(".") { continue }
+        let full = std.path.join(target,entry.name)
+        if !is_folder(full) { continue }
+        folders.push(ProjectFolder { name: entry.name.clone(), path: full.clone(), repository: repository_marker(full) })
+    }
+    folders.sort_by(|a: ProjectFolder, b: ProjectFolder| -> std.Ordering {
+        if a.repository != b.repository { return if a.repository { .Less } else { .Greater } }
+        std.text.cmp(std.text.lower(a.name),std.text.lower(b.name)).then(std.text.cmp(a.name,b.name))
+    })
+    if folders.len() > 500 { folders.truncate(500) }
+    let parent: Option<str> = try std.path.parent(target)
+    .Some(FolderListing { path: target.clone(), parent, home: base, repository: repository_marker(target),
+        machine: browse_machine(), folders })
+}
+
+fn browse_project(req: http.Request, home: str) -> http.Response needs { std.sys.Process, std.sys.Fs } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    let .Some(list) = folder_listing(home,field(doc.root(),"path")) else {
+        return denied(400,"That folder can't be opened on the Tot host.")
+    }
+    http.Response.json(200,list)
+}
+
+priv fn project_inspection(host: Tx, tx: Tx, project: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if project == "" { return denied(400,"Choose a project.") }
+    let env = connected_environment(host)?
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if env == "" || attr(runtime,"environmentId") != env || first(tx,"SELECT id FROM tot_environment",[],"")? != env {
+        return denied(400,"Tot project execution is not ready yet.")
+    }
+    let root = scalar(tx,"SELECT workspace_root FROM projection_projects WHERE project_id=? AND deleted_at IS NULL",project,"")?
+    if root == "" { return denied(404,"This project is no longer registered in Tot.") }
+    let base = attr(runtime,"baseDir")
+    if std.path.normalize(root) == std.path.normalize(attr(runtime,"workspace")) ||
+       std.path.normalize(root) == std.path.normalize("$base/scratch") {
+        return denied(403,"Tot's private workspace is not a project and cannot be changed here.")
+    }
+    let active = first(host,r#"SELECT count(*) FROM work w JOIN settings s ON s.key='workers:'||w.id,
+        json_each(s.value) worker WHERE worker.value->>'projectId'=?1
+        AND coalesce(worker.value->>'environmentId','') IN ('',?2)
+        AND worker.value->>'status' IN ('preparing','queued','starting','running','waiting')"#,[project.clone(),env],"0")?
+    let report = first(tx,r#"SELECT json_object('projectId',p.project_id,'title',p.title,'workspaceRoot',p.workspace_root,
+        'threads',count(t.thread_id) FILTER (WHERE t.archived_at IS NULL),
+        'archivedThreads',count(t.archived_at),
+        'activeWork',?2+count(t.thread_id) FILTER (WHERE EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id
+            AND r.status IN ('preparing','queued','starting','running','waiting'))))
+        FROM projection_projects p LEFT JOIN orchestration_v2_projection_threads t
+        ON t.project_id=p.project_id AND t.deleted_at IS NULL
+        WHERE p.project_id=?1 AND p.deleted_at IS NULL GROUP BY p.project_id"#,[project.clone(),active],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(report)?)
+}
+
+fn inspect_project(host: Tx, tx: Tx, req: http.Request) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    project_inspection(host,tx,field(doc.root(),"projectId"))?
+}

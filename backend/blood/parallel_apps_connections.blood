@@ -1,0 +1,2326 @@
+namespace tot
+
+// Native Blood implementation of App Connections (direct MCP servers & OAuth 2.1 PKCE).
+// Implements the exact Rune client and TS contracts from:
+//   src/app-connections.ts, src/app-connection-network.ts, src/mcp-discovery.ts,
+//   src/shared/app-connections.ts, src/chat/app-connection-gateway.ts, src/server.ts.
+//
+// Route IDs reserved: 174..=181
+//   174: GET  /api/app-connections
+//   175: POST /api/app-connections/create
+//   176: POST /api/app-connections/connect
+//   177: POST /api/app-connections/disable
+//   178: POST /api/app-connections/disconnect
+//   179: POST /api/app-connections/grant
+//   180: POST /api/app-connections/callback
+//   181: GET  /oauth/apps/callback
+
+const APP_CONNECTIONS_KEY: str = "app-connections-private-v1"
+const APP_MAX_CONNECTIONS: u64 = 32
+const APP_MAX_HTTP_BYTES: u64 = 4194304
+const APP_MAX_TOOLS: u64 = 500
+const APP_ATTEMPT_TTL_MS: i64 = 600000
+const APP_STDIO_TIMEOUT_NS: u64 = 15000000000
+
+priv struct AppUrlParts {
+    origin: str,
+    host: str,
+    path: str,
+    query: str,
+    href: str
+}
+
+priv struct DiscoveredHostMcp {
+    id: str,
+    name: str,
+    source: str,
+    url: str,
+    has_stdio: bool,
+    command: str,
+    args: Vec<str>,
+    env_json: str,
+    cwd: str,
+    inherit: Vec<str>,
+    reason: str
+}
+
+// ---------------------------------------------------------------------------
+// Network & SSRF validation (mirrors src/app-connection-network.ts)
+// ---------------------------------------------------------------------------
+
+priv fn ipv4_in_cidr(addr: u32, net: u32, prefix: u32) -> bool {
+    if prefix == 0 { return true }
+    let shift: u32 = 32u32 - prefix
+    (addr >> shift) == (net >> shift)
+}
+
+priv fn ipv6_in_cidr(hi: u64, lo: u64, net_hi: u64, net_lo: u64, prefix: u32) -> bool {
+    if prefix == 0 { return true }
+    if prefix <= 64 {
+        let shift: u64 = (64u32 - prefix).to_u64()
+        return (hi >> shift) == (net_hi >> shift)
+    }
+    if hi != net_hi { return false }
+    let shift: u64 = (128u32 - prefix).to_u64()
+    (lo >> shift) == (net_lo >> shift)
+}
+
+priv fn app_public_ipv4(addr: u32) -> bool {
+    // 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+    // 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15,
+    // 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4
+    if ipv4_in_cidr(addr, 0x00000000u32, 8u32) { return false }
+    if ipv4_in_cidr(addr, 0x0a000000u32, 8u32) { return false }
+    if ipv4_in_cidr(addr, 0x64400000u32, 10u32) { return false }
+    if ipv4_in_cidr(addr, 0x7f000000u32, 8u32) { return false }
+    if ipv4_in_cidr(addr, 0xa9fe0000u32, 16u32) { return false }
+    if ipv4_in_cidr(addr, 0xac100000u32, 12u32) { return false }
+    if ipv4_in_cidr(addr, 0xc0000000u32, 24u32) { return false }
+    if ipv4_in_cidr(addr, 0xc0000200u32, 24u32) { return false }
+    if ipv4_in_cidr(addr, 0xc0a80000u32, 16u32) { return false }
+    if ipv4_in_cidr(addr, 0xc6120000u32, 15u32) { return false }
+    if ipv4_in_cidr(addr, 0xc6336400u32, 24u32) { return false }
+    if ipv4_in_cidr(addr, 0xcb007100u32, 24u32) { return false }
+    if ipv4_in_cidr(addr, 0xe0000000u32, 4u32) { return false }
+    if ipv4_in_cidr(addr, 0xf0000000u32, 4u32) { return false }
+    true
+}
+
+priv fn app_public_ipv6(hi: u64, lo: u64) -> bool {
+    // ::/96, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64,
+    // 2001::/23, 2001:db8::/32, 2002::/16, fc00::/7, fec0::/10, fe80::/10, ff00::/8
+    if ipv6_in_cidr(hi, lo, 0x0000000000000000u64, 0x0000000000000000u64, 96u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x0000000000000000u64, 0x0000ffff00000000u64, 96u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x0064ff9b00000000u64, 0x0000000000000000u64, 96u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x0064ff9b00010000u64, 0x0000000000000000u64, 48u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x0100000000000000u64, 0x0000000000000000u64, 64u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x2001000000000000u64, 0x0000000000000000u64, 23u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x20010db800000000u64, 0x0000000000000000u64, 32u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0x2002000000000000u64, 0x0000000000000000u64, 16u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0xfc00000000000000u64, 0x0000000000000000u64, 7u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0xfec0000000000000u64, 0x0000000000000000u64, 10u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0xfe80000000000000u64, 0x0000000000000000u64, 10u32) { return false }
+    if ipv6_in_cidr(hi, lo, 0xff00000000000000u64, 0x0000000000000000u64, 8u32) { return false }
+    true
+}
+
+fn app_public_address(address: str) -> bool {
+    let clean = std.text.trim(address)
+    if clean.starts_with("[") && clean.ends_with("]") && clean.len() >= 2 {
+        clean = clean[1..clean.len() - 1].clone()
+    }
+    match (try std.sys.IpAddr.parse(clean)) {
+        .Ok(.V4(v4)) => app_public_ipv4(v4.addr),
+        .Ok(.V6(v6)) => app_public_ipv6(v6.hi, v6.lo),
+        .Err(_) => false
+    }
+}
+
+priv fn app_valid_dns_label_host(host: str) -> bool {
+    if host == "" || host.len() > 253 { return false }
+    let labels = std.text.split(host, ".")
+    for label in labels {
+        if label == "" || label.len() > 63 || label.starts_with("-") || label.ends_with("-") {
+            return false
+        }
+        for b in std.bytes.of_str(label) {
+            if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return false }
+        }
+    }
+    true
+}
+
+priv fn app_parse_https_url(raw: str) -> Result<AppUrlParts, str> {
+    let text = std.text.trim(raw)
+    if text == "" || text.len() > 2048 || text.contains("#") {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    for b in std.bytes.of_str(text) {
+        if b <= 32 || b >= 127 {
+            return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+        }
+    }
+    let .Ok(after) = try std.text.strip_prefix(text, "https://") else {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    let authority = after.clone()
+    let tail = ""
+    let slash_pos = after.find("/") ?? after.len()
+    let query_pos = after.find("?") ?? after.len()
+    let split_at = if slash_pos < query_pos { slash_pos } else { query_pos }
+    if split_at < after.len() {
+        authority = after[0..split_at].clone()
+        tail = after[split_at..after.len()].clone()
+    }
+    if authority == "" || authority.contains("@") {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    let host_raw = ""
+    let port_raw = ""
+    if authority.starts_with("[") {
+        let .Ok(close) = try authority.find("]") else {
+            return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+        }
+        host_raw = std.text.lower(authority[0..close + 1].clone())
+        let rest = authority[close + 1..authority.len()].clone()
+        if rest != "" {
+            if !rest.starts_with(":") {
+                return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+            }
+            port_raw = rest[1..rest.len()].clone()
+        }
+    } else {
+        let parts = std.text.split(authority, ":")
+        if parts.len() == 1 {
+            host_raw = std.text.lower(parts[0])
+        } else if parts.len() == 2 {
+            host_raw = std.text.lower(parts[0])
+            port_raw = parts[1].clone()
+        } else {
+            return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+        }
+    }
+    if port_raw != "" && port_raw != "443" {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    let bare_host = if host_raw.starts_with("[") && host_raw.ends_with("]") && host_raw.len() >= 2 {
+        host_raw[1..host_raw.len() - 1].clone()
+    } else {
+        host_raw.clone()
+    }
+    if bare_host == "" {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    if bare_host == "localhost" || bare_host.ends_with(".localhost") || bare_host.ends_with(".local") {
+        return .Err("Connections require a public HTTPS address.")
+    }
+    let is_ip = (try std.sys.IpAddr.parse(bare_host)).is_ok()
+    if is_ip {
+        if !app_public_address(bare_host) {
+            return .Err("Connections require a public HTTPS address.")
+        }
+    } else if !app_valid_dns_label_host(bare_host) {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    let path = "/"
+    let query = ""
+    if tail != "" {
+        if tail.starts_with("?") {
+            query = tail[1..tail.len()].clone()
+        } else if (try tail.find("?")) is .Ok(q) {
+            path = tail[0..q].clone()
+            query = tail[q + 1..tail.len()].clone()
+        } else {
+            path = tail.clone()
+        }
+    }
+    let origin = "https://$host_raw"
+    let href = if query == "" { "$origin$path" } else { "$origin$path?$query" }
+    if href.len() > 2048 {
+        return .Err("Use a public HTTPS address without credentials, a fragment or a custom port.")
+    }
+    .Ok(AppUrlParts { origin, host: bare_host, path, query, href })
+}
+
+fn app_https_url(raw: str) -> Result<str, str> {
+    match app_parse_https_url(raw) {
+        .Ok(parts) => .Ok(parts.href),
+        .Err(msg) => .Err(msg)
+    }
+}
+
+priv fn app_valid_redirect_url(raw: str) -> Result<str, str> {
+    let text = std.text.trim(raw)
+    if text == "" || text.len() > 2048 || text.contains("@") || text.contains("?") || text.contains("#") {
+        return .Err("Use the approved Tot origin for sign-in.")
+    }
+    let suffix = "/oauth/apps/callback"
+    let .Ok(origin_part) = try std.text.strip_suffix(text, suffix) else {
+        return .Err("Use the approved Tot origin for sign-in.")
+    }
+    let normalized = pairing_origin(origin_part)
+    if normalized == "" {
+        return .Err("Use the approved Tot origin for sign-in.")
+    }
+    if normalized.starts_with("http://") {
+        let host = origin_hostname(normalized)
+        if host != "127.0.0.1" && host != "localhost" {
+            return .Err("Use the approved Tot origin for sign-in.")
+        }
+    }
+    .Ok("$normalized$suffix")
+}
+
+priv layer AppTlsRoots(move ca_file: str): std.sys.TlsRoots needs { std.sys.Fs, std.sys.TlsRoots } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if ca_file != "" {
+            let raw = std.sys.Fs.read(ca_file)?
+            let bytes = std.bytes.Bytes.with_capacity(raw.len())
+            bytes.push_bytes(raw.view_of())
+            return std.sys.RootSource.Pem { bytes }
+        }
+        std.sys.TlsRoots.system_roots()?
+    }
+}
+
+priv layer AppHostLookup(move host_map: str, allow_mapped_private: bool): http.HostLookup needs { std.sys.Dns } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if allow_mapped_private && host_map != "" {
+            let lower_host = std.text.lower(host)
+            for pair in std.text.split(host_map, ",") {
+                let trimmed = std.text.trim(pair)
+                if trimmed == "" { continue }
+                let parts = std.text.splitn(trimmed, "=", 2)
+                if parts.len() == 2 && std.text.lower(std.text.trim(parts[0])) == lower_host {
+                    let ip = std.text.trim(parts[1])
+                    if ip != "" {
+                        let out: Vec<str> = Vec.new()
+                        out.push(ip)
+                        return out
+                    }
+                }
+            }
+        }
+        let addrs = provide { http.DnsLookup } { http.HostLookup.resolve(host)? }
+        if addrs.len() == 0 {
+            fail http.FetchError.NoAddress { host: host.clone() }
+        }
+        for ip in addrs {
+            if !app_public_address(ip) {
+                fail http.FetchError.PrivateAddress { host: host.clone(), addr: ip.clone() }
+            }
+        }
+        addrs
+    }
+}
+
+priv fn app_host_map_matches(host_map: str, host: str) -> bool {
+    if host_map == "" { return false }
+    let lower_host = std.text.lower(host)
+    for pair in std.text.split(host_map, ",") {
+        let trimmed = std.text.trim(pair)
+        if trimmed == "" { continue }
+        let parts = std.text.splitn(trimmed, "=", 2)
+        if parts.len() == 2 && std.text.lower(std.text.trim(parts[0])) == lower_host && std.text.trim(parts[1]) != "" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn app_sanitize_oauth_error_body(status: u16, content_type: str, body: str) -> str {
+    if status >= 200 && status < 300 { return body.clone() }
+    if !std.text.lower(content_type).contains("application/json") { return body.clone() }
+    let .Ok(val) = try std.json.decode<std.json.Value>(body) else { return body.clone() }
+    let code = attr(val, "error")
+    if code == "" { return body.clone() }
+    let known = code == "invalid_request" || code == "invalid_client" || code == "invalid_grant" ||
+        code == "unauthorized_client" || code == "unsupported_grant_type" || code == "invalid_scope" ||
+        code == "access_denied" || code == "server_error" || code == "temporarily_unavailable" ||
+        code == "invalid_token" || code == "insufficient_scope"
+    let safe_code = if known { code } else { "server_error" }
+    "{\"error\":\"$safe_code\"}"
+}
+
+// Single-hop public-HTTPS fetch for App Connections (mirrors appConnectionFetch).
+// Never follows redirects, enforces 4 MiB body limits, 30s timeout, and RFC 6890 public IP checks.
+priv fn app_outbound_http(method: http.Method, url: str, headers: [(str, str)], body: str, timeout_ms: u64) -> OutboundResponse
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { OutboundError } {
+    let parsed = match app_parse_https_url(url) {
+        .Ok(p) => p,
+        .Err(msg) => fail OutboundError { status: 0, message: msg, network: false, timeout: false }
+    }
+    if body.len() > APP_MAX_HTTP_BYTES {
+        fail OutboundError { status: 0, message: "Connection request is too large.", network: false, timeout: false }
+    }
+    let req = http.ClientRequest.new(method, parsed.href)
+    req = try { req.with_header("Accept-Encoding", "identity")? } catch {
+        _ => fail OutboundError { status: 0, message: "Invalid outbound HTTP header.", network: false, timeout: false }
+    }
+    for pair in headers {
+        if std.text.lower(pair.0) == "accept-encoding" { continue }
+        req = try { req.with_header(pair.0, pair.1)? } catch {
+            _ => fail OutboundError { status: 0, message: "Invalid outbound HTTP header.", network: false, timeout: false }
+        }
+    }
+    if body != "" && method != .Get && method != .Head {
+        req = req.with_text_body(body)
+    }
+    req = req.with_max_response_bytes(APP_MAX_HTTP_BYTES)
+    req = req.with_timeout(http.ClientTimeout {
+        connect_ms: timeout_ms,
+        headers_ms: timeout_ms,
+        total_ms: timeout_ms,
+        idle_ms: timeout_ms,
+    })
+    let release_mode = std.sys.Env.var("TOT_HOST_RELEASE") == .Some("1")
+    let ca_file = if release_mode { "" } else { std.text.trim(std.sys.Env.var("SSL_CERT_FILE") ?? "") }
+    let host_map = if release_mode { "" } else { std.text.trim(std.sys.Env.var("TOT_HOST_MAP") ?? "") }
+    let mapped_offline = !release_mode && app_host_map_matches(host_map, parsed.host)
+    let cfg = http.ClientFetchConfig { allow_http: false, allow_private_ips: mapped_offline }
+    provide { AppTlsRoots(ca_file), AppHostLookup(host_map, mapped_offline), http.ClientFetch(cfg), http.Call.FromClient } {
+        let resp = try { http.Call.execute(req)? } catch {
+            err => {
+                let is_timeout = match err {
+                    .Request { kind: .Timeout { .. }, .. } => true,
+                    _ => false
+                }
+                let is_large = match err {
+                    .Response { kind: .BodyTooLarge { .. }, .. } => true,
+                    _ => false
+                }
+                let msg = if is_large {
+                    "Connection response is too large."
+                } else if is_timeout {
+                    "Connection timed out."
+                } else {
+                    "This service does not resolve to a public address or could not be reached."
+                }
+                fail OutboundError { status: 0, message: msg, network: !is_large, timeout: is_timeout }
+            }
+        }
+        if resp.status >= 300 && resp.status < 400 {
+            fail OutboundError {
+                status: resp.status,
+                message: "Service redirects are not supported. Use its final HTTPS endpoint.",
+                network: false,
+                timeout: false
+            }
+        }
+        let text = try { std.text.from_utf8(resp.body)? } catch {
+            _ => fail OutboundError { status: resp.status, message: "Connection returned invalid UTF-8.", network: false, timeout: false }
+        }
+        let ct = resp.headers.get("Content-Type") ?? ""
+        let safe_body = app_sanitize_oauth_error_body(resp.status, ct, text)
+        OutboundResponse { status: resp.status, headers: resp.headers, body: safe_body }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host MCP Discovery (mirrors src/mcp-discovery.ts)
+// ---------------------------------------------------------------------------
+
+priv fn app_strip_jsonc(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    let in_str = false
+    let quote: u8 = 0
+    while i < n {
+        let b = bytes[i]
+        if in_str {
+            out.push_byte(b)
+            if b == 92 && i + 1 < n {
+                i += 1
+                out.push_byte(bytes[i])
+            } else if b == quote {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if b == 34 || b == 39 {
+            in_str = true
+            quote = b
+            out.push_byte(34u8)
+            i += 1
+            continue
+        }
+        if b == 47 && i + 1 < n && bytes[i + 1] == 47 {
+            i += 2
+            while i < n && bytes[i] != 10 { i += 1 }
+            continue
+        }
+        if b == 47 && i + 1 < n && bytes[i + 1] == 42 {
+            i += 2
+            while i + 1 < n && !(bytes[i] == 42 && bytes[i + 1] == 47) { i += 1 }
+            if i + 1 < n { i += 2 } else { i = n }
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    // Strip trailing commas before '}' or ']' outside strings.
+    let step1 = out.view_of()
+    let m = step1.len
+    let cleaned = std.bytes.Bytes.with_capacity(m)
+    let j: u64 = 0
+    let s_in = false
+    while j < m {
+        let c = step1[j]
+        if s_in {
+            cleaned.push_byte(c)
+            if c == 92 && j + 1 < m {
+                j += 1
+                cleaned.push_byte(step1[j])
+            } else if c == 34 {
+                s_in = false
+            }
+            j += 1
+            continue
+        }
+        if c == 34 {
+            s_in = true
+            cleaned.push_byte(c)
+            j += 1
+            continue
+        }
+        if c == 44 {
+            let k = j + 1
+            while k < m && (step1[k] == 32 || step1[k] == 9 || step1[k] == 10 || step1[k] == 13) { k += 1 }
+            if k < m && (step1[k] == 125 || step1[k] == 93) {
+                j += 1
+                continue
+            }
+        }
+        cleaned.push_byte(c)
+        j += 1
+    }
+    cleaned.to_str() ?? ""
+}
+
+priv fn toml_strip_comment(line: str) -> str {
+    let bytes = std.bytes.of_str(line)
+    let in_dq = false
+    let in_sq = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_dq {
+            if b == 92 && i + 1 < bytes.len() { i += 2; continue }
+            if b == 34 { in_dq = false }
+        } else if in_sq {
+            if b == 39 { in_sq = false }
+        } else {
+            if b == 34 { in_dq = true }
+            else if b == 39 { in_sq = true }
+            else if b == 35 { return std.text.trim(line[0..i].clone()) }
+        }
+        i += 1
+    }
+    std.text.trim(line)
+}
+
+priv fn toml_unquote(raw: str) -> Option<str> {
+    let t = std.text.trim(raw)
+    if t.len() >= 2 && t.starts_with("'") && t.ends_with("'") {
+        return .Some(t[1..t.len() - 1].clone())
+    }
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        let .Ok(decoded) = try std.json.decode<str>(t) else { return .None }
+        return .Some(decoded)
+    }
+    .None
+}
+
+priv fn toml_parse_value_json(raw: str) -> Option<str> {
+    let t = std.text.trim(raw)
+    if t == "" { return .None }
+    if t == "true" { return .Some("true") }
+    if t == "false" { return .Some("false") }
+    if toml_unquote(t) is .Some(s) { return .Some(std.json.encode(s)) }
+    if t.starts_with("[") && t.ends_with("]") {
+        let inner = std.text.trim(t[1..t.len() - 1].clone())
+        let parts: Vec<str> = Vec.new()
+        if inner == "" { return .Some("[]") }
+        let bytes = std.bytes.of_str(inner)
+        let start: u64 = 0
+        let in_dq = false
+        let in_sq = false
+        let depth: i64 = 0
+        let i: u64 = 0
+        while i <= bytes.len() {
+            let at_end = i == bytes.len()
+            let b = if at_end { 44u8 } else { bytes[i] }
+            if !at_end && in_dq {
+                if b == 92 && i + 1 < bytes.len() { i += 2; continue }
+                if b == 34 { in_dq = false }
+                i += 1
+                continue
+            }
+            if !at_end && in_sq {
+                if b == 39 { in_sq = false }
+                i += 1
+                continue
+            }
+            if !at_end && b == 34 { in_dq = true; i += 1; continue }
+            if !at_end && b == 39 { in_sq = true; i += 1; continue }
+            if !at_end && (b == 91 || b == 123) { depth += 1; i += 1; continue }
+            if !at_end && (b == 93 || b == 125) { depth -= 1; i += 1; continue }
+            if at_end || (b == 44 && depth == 0) {
+                let item = std.text.trim(inner[start..i].clone())
+                if item != "" {
+                    let .Some(v) = toml_parse_value_json(item) else { return .None }
+                    parts.push(v)
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+        return .Some("[${std.text.join(parts, ",")}]")
+    }
+    if t.starts_with("{") && t.ends_with("}") {
+        let inner = std.text.trim(t[1..t.len() - 1].clone())
+        let parts: Vec<str> = Vec.new()
+        if inner == "" { return .Some("{}") }
+        let bytes = std.bytes.of_str(inner)
+        let start: u64 = 0
+        let in_dq = false
+        let in_sq = false
+        let depth: i64 = 0
+        let i: u64 = 0
+        while i <= bytes.len() {
+            let at_end = i == bytes.len()
+            let b = if at_end { 44u8 } else { bytes[i] }
+            if !at_end && in_dq {
+                if b == 92 && i + 1 < bytes.len() { i += 2; continue }
+                if b == 34 { in_dq = false }
+                i += 1
+                continue
+            }
+            if !at_end && in_sq {
+                if b == 39 { in_sq = false }
+                i += 1
+                continue
+            }
+            if !at_end && b == 34 { in_dq = true; i += 1; continue }
+            if !at_end && b == 39 { in_sq = true; i += 1; continue }
+            if !at_end && (b == 91 || b == 123) { depth += 1; i += 1; continue }
+            if !at_end && (b == 93 || b == 125) { depth -= 1; i += 1; continue }
+            if at_end || (b == 44 && depth == 0) {
+                let pair = std.text.trim(inner[start..i].clone())
+                if pair != "" {
+                    let .Ok(kv) = try std.text.split_once(pair, "=") else { return .None }
+                    let raw_k = std.text.trim(kv.before)
+                    let k = toml_unquote(raw_k) ?? raw_k
+                    let .Some(v) = toml_parse_value_json(kv.after) else { return .None }
+                    parts.push("${std.json.encode(k)}:$v")
+                }
+                start = i + 1
+            }
+            i += 1
+        }
+        return .Some("{${std.text.join(parts, ",")}}")
+    }
+    let parsed_i64: Option<i64> = try std.num.parse_i64(t)
+    if parsed_i64 is .Some(num) {
+        return .Some("$num")
+    }
+    .None
+}
+
+// Parse Codex's TOML [mcp_servers.<name>] and [mcp_servers.<name>.<subtable>] sections
+// into a JSON object mapping server name -> config object.
+priv fn app_parse_codex_toml_mcp(host: Tx, text: str) -> str needs { SQLite } fails { DbError } {
+    let servers = "{}"
+    let cur_server = ""
+    let cur_sub = ""
+    for raw_line in std.text.lines(text) {
+        let line = toml_strip_comment(raw_line)
+        if line == "" { continue }
+        if line.starts_with("[") && line.ends_with("]") && !line.starts_with("[[") {
+            let header = std.text.trim(line[1..line.len() - 1].clone())
+            cur_server = ""
+            cur_sub = ""
+            let .Ok(rest) = try std.text.strip_prefix(header, "mcp_servers.") else { continue }
+            let server_name = ""
+            let sub = ""
+            if rest.starts_with("\"") {
+                if (try rest.find_from("\"", 1)) is .Ok(close) {
+                    server_name = toml_unquote(rest[0..close + 1].clone()) ?? ""
+                    let after = rest[close + 1..rest.len()].clone()
+                    if after.starts_with(".") { sub = after[1..after.len()].clone() }
+                }
+            } else if rest.starts_with("'") {
+                if (try rest.find_from("'", 1)) is .Ok(close) {
+                    server_name = rest[1..close].clone()
+                    let after = rest[close + 1..rest.len()].clone()
+                    if after.starts_with(".") { sub = after[1..after.len()].clone() }
+                }
+            } else if (try std.text.split_once(rest, ".")) is .Ok(parts) {
+                server_name = std.text.trim(parts.before)
+                sub = std.text.trim(parts.after)
+            } else {
+                server_name = std.text.trim(rest)
+            }
+            if server_name != "" {
+                cur_server = server_name.clone()
+                cur_sub = sub.clone()
+                let path = "$.\"$cur_server\""
+                servers = first(host, r#"SELECT CASE WHEN json_type(?1,?2)='object' THEN ?1 ELSE json_set(?1,?2,json('{}')) END"#,
+                    [servers, path], "{}")?
+                if cur_sub != "" {
+                    let sub_path = "$.\"$cur_server\".\"$cur_sub\""
+                    servers = first(host, r#"SELECT CASE WHEN json_type(?1,?2)='object' THEN ?1 ELSE json_set(?1,?2,json('{}')) END"#,
+                        [servers, sub_path], "{}")?
+                }
+            }
+            continue
+        }
+        if cur_server == "" { continue }
+        let .Ok(kv) = try std.text.split_once(line, "=") else { continue }
+        let raw_k = std.text.trim(kv.before)
+        let k = toml_unquote(raw_k) ?? raw_k
+        if k == "" { continue }
+        let .Some(val_json) = toml_parse_value_json(kv.after) else { continue }
+        let target_path = if cur_sub == "" { "$.\"$cur_server\".\"$k\"" } else { "$.\"$cur_server\".\"$cur_sub\".\"$k\"" }
+        servers = first(host, "SELECT json_set(?1,?2,json(?3))", [servers.clone(), target_path, val_json], servers.clone())?
+    }
+    servers
+}
+
+priv fn app_has_control_bytes(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if b < 32 { return true }
+    }
+    false
+}
+
+priv fn app_has_template_ref(s: str) -> bool {
+    s.contains(r"${") || s.contains("{env:") || s.contains("{file:")
+}
+
+priv fn app_json_string_array(host: Tx, arr_json: str) -> Option<Vec<str>> needs { SQLite } fails { DbError } {
+    if scalar(host, "SELECT coalesce(json_type(?),'')", arr_json, "")? != "array" { return .None }
+    let out: Vec<str> = Vec.new()
+    let rows = statement(host, "SELECT type, value FROM json_each(?)", [arr_json.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if column(rows, 0)? != "text" { return .None }
+        let val = column(rows, 1)?
+        if val.contains("\0") { return .None }
+        out.push(val)
+    }
+    .Some(out)
+}
+
+priv fn app_describe_discovered(host: Tx, source: str, name: str, config_json: str) -> DiscoveredHostMcp
+    needs { SQLite } fails { DbError } {
+    let key_payload = first(host, "SELECT json_array(?1,?2,json(?3))", [source.clone(), name.clone(), config_json.clone()], "[]")?
+    let id = "found-${digest(key_payload)}"
+    let base = DiscoveredHostMcp {
+        id: id.clone(), name: name.clone(), source: source.clone(), url: "",
+        has_stdio: false, command: "", args: Vec.new(), env_json: "{}", cwd: "",
+        inherit: Vec.new(), reason: ""
+    }
+    let has_tool_restrictions = scalar(host, r#"SELECT CASE WHEN
+        json_type(?1,'$.enabled_tools') IS NOT NULL OR json_type(?1,'$.disabled_tools') IS NOT NULL OR
+        json_type(?1,'$.allowedTools') IS NOT NULL OR json_type(?1,'$.excludedTools') IS NOT NULL
+        THEN '1' ELSE '0' END"#, config_json, "0")? == "1"
+    if has_tool_restrictions {
+        return DiscoveredHostMcp { reason: "Tool restrictions require manual setup.", ..base }
+    }
+    if scalar(host, "SELECT coalesce(json_type(?,'$.url'),'')", config_json, "")? == "text" {
+        let raw_url = scalar(host, "SELECT ?->>'$.url'", config_json, "")?
+        match app_parse_https_url(raw_url) {
+            .Err(_) => return DiscoveredHostMcp { reason: "Requires a public HTTPS endpoint.", ..base },
+            .Ok(parsed) => {
+                let extra_auth = scalar(host, r#"SELECT CASE WHEN
+                    json_type(?1,'$.headers') IS NOT NULL OR json_type(?1,'$.http_headers') IS NOT NULL OR
+                    json_type(?1,'$.env_http_headers') IS NOT NULL OR json_type(?1,'$.bearer_token_env_var') IS NOT NULL OR
+                    coalesce(?1->>'$.type','')='sse' THEN '1' ELSE '0' END"#, config_json, "0")? == "1"
+                if parsed.query != "" || extra_auth || raw_url.contains("{") {
+                    return DiscoveredHostMcp { reason: "Requires separate authentication or transport settings.", ..base }
+                }
+                return DiscoveredHostMcp { url: parsed.href, ..base }
+            }
+        }
+    }
+    let cmd_type = scalar(host, "SELECT coalesce(json_type(?,'$.command'),'')", config_json, "")?
+    let parts_opt: Option<Vec<str>> = if cmd_type == "text" {
+        let cmd_str = scalar(host, "SELECT ?->>'$.command'", config_json, "")?
+        let args_type = scalar(host, "SELECT coalesce(json_type(?,'$.args'),'null')", config_json, "null")?
+        if cmd_str.contains("\0") { .None }
+        else if args_type == "null" {
+            let v: Vec<str> = Vec.new()
+            v.push(cmd_str)
+            .Some(v)
+        } else {
+            match app_json_string_array(host, scalar(host, "SELECT ?->'$.args'", config_json, "[]")?)? {
+                .Some(arg_list) => {
+                    let v: Vec<str> = Vec.new()
+                    v.push(cmd_str)
+                    for a in arg_list { v.push(a.clone()) }
+                    .Some(v)
+                },
+                .None => .None
+            }
+        }
+    } else if cmd_type == "array" {
+        app_json_string_array(host, scalar(host, "SELECT ?->'$.command'", config_json, "[]")?)?
+    } else {
+        .None
+    }
+    let .Some(parts) = parts_opt else {
+        return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+    }
+    if parts.len() == 0 || std.text.trim(parts[0]) == "" || parts.len() > 128 {
+        return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+    }
+    let env_src = first(host, r#"SELECT CASE
+        WHEN json_type(?1,'$.environment') IS NOT NULL THEN ?1->'$.environment'
+        WHEN json_type(?1,'$.env') IS NOT NULL THEN ?1->'$.env'
+        ELSE '{}' END"#, [config_json.clone()], "{}")?
+    if scalar(host, "SELECT coalesce(json_type(?),'')", env_src, "")? != "object" {
+        return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+    }
+    let env_bad = false
+    let env_rows = statement(host, "SELECT type, value FROM json_each(?)", [env_src.clone()])?
+    defer { let _ = SQLite.finish(env_rows) }
+    while next_row(env_rows)? {
+        if column(env_rows, 0)? != "text" { env_bad = true; break }
+        let ev = column(env_rows, 1)?
+        if ev.contains("\0") || app_has_template_ref(ev) { env_bad = true; break }
+    }
+    if env_bad {
+        return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+    }
+    let inherit_raw = first(host, r#"SELECT CASE WHEN json_type(?1,'$.env_vars') IS NOT NULL THEN ?1->'$.env_vars' ELSE '[]' END"#, [config_json.clone()], "[]")?
+    let .Some(inherit_list) = app_json_string_array(host, inherit_raw)? else {
+        return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+    }
+    let cwd_type = scalar(host, "SELECT coalesce(json_type(?,'$.cwd'),'null')", config_json, "null")?
+    let cwd = ""
+    if cwd_type != "null" {
+        if cwd_type != "text" {
+            return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+        }
+        cwd = scalar(host, "SELECT ?->>'$.cwd'", config_json, "")?
+        if !cwd.starts_with("/") || cwd.contains("\0") {
+            return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+        }
+    }
+    for part in parts {
+        if app_has_template_ref(part) {
+            return DiscoveredHostMcp { reason: "Needs manual configuration.", ..base }
+        }
+    }
+    let cmd_exe = parts[0].clone()
+    let cmd_args: Vec<str> = Vec.new()
+    for i in 1u64..parts.len() { cmd_args.push(parts[i].clone()) }
+    DiscoveredHostMcp {
+        has_stdio: true, command: cmd_exe, args: cmd_args, env_json: env_src, cwd, inherit: inherit_list, ..base
+    }
+}
+
+priv fn app_discover_mcp_with_env(host: Tx, home: str, xdg_config: str, codex_home: str, opencode_dir: str) -> Vec<DiscoveredHostMcp>
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    let out: Vec<DiscoveredHostMcp> = Vec.new()
+    if !home.starts_with("/") { return out }
+    let config = if xdg_config.starts_with("/") { xdg_config.clone() } else { "$home/.config" }
+    let cx = if codex_home.starts_with("/") { codex_home.clone() } else { "$home/.codex" }
+    let oc = if opencode_dir.starts_with("/") { opencode_dir.clone() } else { "$config/opencode" }
+    let sources: Vec<(str, str, str)> = [
+        ("Codex", "$cx/config.toml", "mcp_servers"),
+        ("Claude Code", "$home/.claude.json", "mcpServers"),
+        ("Claude Desktop", "$config/Claude/claude_desktop_config.json", "mcpServers"),
+        ("Claude Desktop", "$home/Library/Application Support/Claude/claude_desktop_config.json", "mcpServers"),
+        ("Cursor", "$home/.cursor/mcp.json", "mcpServers"),
+        ("OpenCode", "$oc/opencode.json", "mcp"),
+        ("OpenCode", "$oc/opencode.jsonc", "mcp"),
+        ("VS Code", "$config/Code/User/mcp.json", "servers"),
+        ("VS Code", "$home/Library/Application Support/Code/User/mcp.json", "servers"),
+        ("Pi", "$home/.pi/agent/mcp.json", "mcpServers")
+    ]
+    let seen_keys: Vec<str> = Vec.new()
+    for src in sources {
+        let source_name = src.0
+        let path = src.1
+        let key = src.2
+        let .Ok(raw_bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, APP_MAX_HTTP_BYTES) else { continue }
+        let .Ok(raw_text) = try raw_bytes.to_str() else { continue }
+        let section_json = if path.ends_with(".toml") {
+            app_parse_codex_toml_mcp(host, raw_text)?
+        } else {
+            let cleaned = app_strip_jsonc(raw_text)
+            if (try std.json.decode<std.json.Value>(cleaned)).is_err() { continue }
+            first(host, r#"SELECT CASE WHEN json_type(?1)='object' AND json_type(?1,'$.' || ?2)='object'
+                THEN json_extract(?1,'$.' || ?2) ELSE '{}' END"#, [cleaned, key.clone()], "{}")?
+        }
+        if scalar(host, "SELECT coalesce(json_type(?),'')", section_json, "")? != "object" { continue }
+        let count: u64 = 0
+        let rows = statement(host, "SELECT key, value, type FROM json_each(?)", [section_json])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            if count >= 128 { break }
+            let name = column(rows, 0)?
+            let val = column(rows, 1)?
+            let typ = column(rows, 2)?
+            if typ != "object" || std.text.trim(name) == "" || name.len() > 80 || app_has_control_bytes(name) {
+                continue
+            }
+            let item = app_describe_discovered(host, source_name, name, val)?
+            let dedup = "$source_name\0$name"
+            let match_idx: Option<u64> = .None
+            for idx in 0u64..seen_keys.len() {
+                if seen_keys[idx] == dedup {
+                    match_idx = .Some(idx)
+                    break
+                }
+            }
+            if match_idx is .Some(idx) {
+                let _ = try out.replace(idx, move item)
+            } else {
+                seen_keys.push(dedup)
+                out.push(move item)
+            }
+            count += 1
+        }
+    }
+    out
+}
+
+priv fn app_discover_mcp(host: Tx, home: str) -> Vec<DiscoveredHostMcp>
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let cx = std.sys.Env.var("CODEX_HOME") ?? ""
+    let oc = std.sys.Env.var("OPENCODE_CONFIG_DIR") ?? ""
+    app_discover_mcp_with_env(host, home, xdg, cx, oc)?
+}
+
+priv fn app_public_discovered_json(host: Tx, item: DiscoveredHostMcp) -> str needs { SQLite } fails { DbError } {
+    let detail = if item.reason != "" {
+        item.reason.clone()
+    } else if item.has_stdio {
+        let base = std.path.file_name_in(.Posix, item.command) ?? item.command.clone()
+        "${clip(base, 80)} · Local command"
+    } else {
+        match app_parse_https_url(item.url) {
+            .Ok(p) => p.host,
+            .Err(_) => ""
+        }
+    }
+    let available = item.reason == ""
+    first(host, r#"SELECT json_object('id',?1,'name',?2,'source',?3,'local',json(?4),'detail',?5,'available',json(?6))"#,
+        [item.id.clone(), item.name.clone(), item.source.clone(),
+         std.json.encode(item.has_stdio), detail, std.json.encode(available)], "{}")?
+}
+
+// ---------------------------------------------------------------------------
+// Saved records, public views, tool naming, and session enumeration
+// ---------------------------------------------------------------------------
+
+fn app_session_key(host: Tx, env_id: str, thread_id: str, provider_instance_id: str) -> str
+    needs { SQLite } fails { DbError } {
+    first(host, "SELECT json_array(?1,?2,?3)", [env_id.clone(), thread_id.clone(), provider_instance_id.clone()], "[]")?
+}
+
+priv fn app_tool_exposed_name(conn_id: str, raw_name: str) -> str {
+    let clean_id = std.text.replace(conn_id, "-", "")
+    let sanitized = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(raw_name) {
+        if sanitized.len() >= 10 { break }
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        sanitized.push_byte(if ok { b } else { 95u8 })
+    }
+    let prefix = sanitized.to_str() ?? ""
+    let hash12 = digest(raw_name)[0..12].clone()
+    "app_${clean_id}_${prefix}_$hash12"
+}
+
+priv fn app_saved_raw(host: Tx) -> str needs { SQLite } fails { DbError } {
+    let raw = setting(host, APP_CONNECTIONS_KEY, "[]")?
+    if scalar(host, "SELECT coalesce(json_type(?),'')", raw, "")? == "array" { raw } else { "[]" }
+}
+
+priv fn app_public_record(host: Tx, record_json: str, now: i64) -> str needs { SQLite } fails { DbError } {
+    first(host, r#"WITH r AS (SELECT json(?1) AS j, CAST(?2 AS INTEGER) AS now_ms),
+    eff AS (
+        SELECT j,
+            CASE
+                WHEN json_type(j,'$.attempt')='object' AND coalesce(CAST(j->>'$.attempt.expiresAt' AS INTEGER),0) <= now_ms
+                  THEN 'needs-sign-in'
+                WHEN json_type(j,'$.expiresAt') IN ('integer','real')
+                  AND CAST(j->>'$.expiresAt' AS INTEGER) <= now_ms
+                  AND coalesce(j->>'$.tokens.refresh_token','') = ''
+                  THEN 'needs-sign-in'
+                ELSE coalesce(j->>'$.status','disconnected')
+            END AS st,
+            CASE
+                WHEN json_type(j,'$.attempt')='object' AND coalesce(CAST(j->>'$.attempt.expiresAt' AS INTEGER),0) <= now_ms
+                  THEN 'Sign-in expired. Reconnect to try again.'
+                WHEN json_type(j,'$.expiresAt') IN ('integer','real')
+                  AND CAST(j->>'$.expiresAt' AS INTEGER) <= now_ms
+                  AND coalesce(j->>'$.tokens.refresh_token','') = ''
+                  THEN 'Your sign-in expired. Reconnect to continue.'
+                ELSE coalesce(j->>'$.detail','')
+            END AS dt
+        FROM r
+    )
+    SELECT json_patch(
+        json_patch(
+            json_object(
+                'id', coalesce(j->>'$.id',''),
+                'presetId', CASE WHEN json_type(j,'$.presetId')='text' THEN j->>'$.presetId' ELSE NULL END,
+                'name', coalesce(j->>'$.name',''),
+                'url', coalesce(j->>'$.url',''),
+                'toolNames', json(CASE WHEN st='connected' AND json_type(j,'$.tools')='array' THEN
+                    coalesce((SELECT json_group_array(t.value->>'$.name') FROM json_each(j,'$.tools') t WHERE json_type(t.value,'$.name')='text'), '[]')
+                    ELSE '[]' END),
+                'status', st,
+                'detail', dt,
+                'checkedAt', CASE WHEN json_type(j,'$.checkedAt') IN ('integer','real') THEN CAST(j->>'$.checkedAt' AS INTEGER) ELSE NULL END,
+                'toolCount', CASE WHEN st='connected' AND json_type(j,'$.tools')='array' THEN json_array_length(j,'$.tools') ELSE 0 END,
+                'grants', json(CASE WHEN json_type(j,'$.grants')='array' THEN j->'$.grants' ELSE '[]' END)
+            ),
+            CASE WHEN json_type(j,'$.local')='true' THEN '{"local":true}' ELSE '{}' END
+        ),
+        CASE WHEN json_type(j,'$.source')='text' AND length(j->>'$.source')>0 THEN json_object('source', j->>'$.source') ELSE '{}' END
+    ) FROM eff"#, [record_json.clone(), "$now"], "{}")?
+}
+
+priv fn app_supports_driver(driver: str) -> bool {
+    provider_driver_supported(driver) || driver == "muse" || driver == "acpRegistry"
+}
+
+priv fn app_sessions_list(host: Tx, execution: Tx) -> Result<str, str>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env_id = connected_environment(host)?
+    if env_id == "" {
+        let local_env = first(execution, "SELECT id FROM tot_environment", [], "")?
+        if local_env == "" { return .Ok("[]") }
+        env_id = local_env
+    }
+    let current_session = stored_json(host, "chat-current-session")?.as_str() ?? ""
+    let main_thread_id = if current_session != "" { "tot-chat:$current_session" } else { "" }
+    let registry = read_provider_registry(host)?
+    let snapshots = setting(host, "provider-snapshots", "{}")?
+    let items: Vec<str> = Vec.new()
+    let rows = statement(execution, r#"SELECT thread_id, title, provider_instance_id
+        FROM orchestration_v2_projection_threads
+        WHERE archived_at IS NULL AND deleted_at IS NULL
+          AND coalesce(payload_json->>'$.lineage.relationshipToParent','') NOT IN ('project-thread','subagent')
+          AND thread_id NOT LIKE 'tot-background:%'
+        ORDER BY updated_at DESC"#, [])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let thread_id = column(rows, 0)?
+        let raw_title = column(rows, 1)?
+        let inst_id = column(rows, 2)?
+        let title = if main_thread_id != "" && thread_id == main_thread_id { "Tot conversation" } else { raw_title }
+        let inst_json = first(host, "SELECT value FROM json_each(?1,'$.providerInstances') WHERE key=?2",
+            [registry.clone(), inst_id.clone()], "")?
+        let snap_json = first(host, "SELECT CASE WHEN json_type(?1,'$.\"' || ?2 || '\"')='object' THEN json_extract(?1,'$.\"' || ?2 || '\"') ELSE 'null' END",
+            [snapshots.clone(), inst_id.clone()], "null")?
+        let driver = if inst_json != "" { scalar(host, "SELECT coalesce(?->>'driver','')", inst_json, "")? } else { "" }
+        let enabled = inst_json != "" && scalar(host, r#"SELECT CASE WHEN json_type(?1,'$.enabled')='false' OR json_type(?1,'$.config.enabled')='false' THEN '0' ELSE '1' END"#, inst_json, "1")? == "1"
+        let installed = snap_json != "null" && scalar(host, "SELECT CASE WHEN coalesce(?->>'installed',0)=1 THEN '1' ELSE '0' END", snap_json, "0")? == "1"
+        let avail_bad = snap_json != "null" && scalar(host, "SELECT CASE WHEN coalesce(?->>'status','') IN ('unavailable','disabled') THEN '1' ELSE '0' END", snap_json, "0")? == "1"
+        let supported = enabled && installed && !avail_bad && app_supports_driver(driver)
+        let reason = if supported {
+            "Access applies only to this conversation and provider. Tool loading depends on the runtime and its native permissions. A new provider session may be needed."
+        } else {
+            "This provider does not have a verified shared connection transport. Its native plugins remain separate."
+        }
+        let item = first(host, r#"SELECT json_object('environmentId',?1,'threadId',?2,'providerInstanceId',?3,'title',?4,'supported',json(?5),'reason',?6)"#,
+            [env_id.clone(), thread_id, inst_id, title, std.json.encode(supported), reason], "{}")?
+        items.push(item)
+    }
+    .Ok("[${std.text.join(items, ",")}]")
+}
+
+// ---------------------------------------------------------------------------
+// Local Stdio MCP JSON-RPC Client (no shell, stderr ignored, bounded)
+// ---------------------------------------------------------------------------
+
+priv fn app_stdio_send(mut child: std.sys.IoChild, frame: str, deadline: u64) -> Result<(), str>
+    needs { std.sys.Clock } {
+    if frame.len() > 16777216 || frame.contains("\n") { return .Err("Invalid MCP frame.") }
+    let bytes = std.bytes.of_str("$frame\n")
+    let at: u64 = 0
+    while at < bytes.len() {
+        if std.sys.Clock.now() >= deadline { return .Err("Local MCP server timed out.") }
+        let n = match (try child.write_some(bytes.view_of()[at..bytes.len()])) {
+            .Ok(wrote) => wrote,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => 0u64,
+            .Err(_) => return .Err("Local MCP server closed stdin.")
+        }
+        if n == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+        at += n
+    }
+    .Ok(())
+}
+
+priv fn app_stdio_read_line(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, mut offset: u64, deadline: u64) -> Result<str, str>
+    needs { std.sys.Clock } {
+    let line = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .Err("Local MCP server timed out.") }
+        if offset == buf.len() {
+            buf.clear()
+            offset = 0
+            let rem = deadline - now
+            let wait = if rem > 250000000u64 { 250000000u64 } else { rem }
+            match (try child.read_stdout_within(mut buf, wait)) {
+                .Ok(0) => return .Err("Local MCP server closed stdout."),
+                .Ok(_) => {},
+                .Err(std.sys.IoError { kind: .TimedOut, .. }) => continue,
+                .Err(_) => return .Err("Local MCP server read failed.")
+            }
+        }
+        let view = buf.view_of()
+        let end = offset
+        while end < view.len && view[end] != 10u8 { end += 1 }
+        if line.len() + (end - offset) > APP_MAX_HTTP_BYTES {
+            return .Err("Local MCP server response exceeded size limit.")
+        }
+        line.push_bytes(view[offset..end])
+        offset = end
+        if end < view.len {
+            offset += 1
+            let raw = match (try line.to_str()) {
+                .Ok(s) => std.text.trim(s),
+                .Err(_) => return .Err("Local MCP server returned invalid UTF-8.")
+            }
+            line.clear()
+            if raw != "" { return .Ok(raw) }
+        }
+    }
+}
+
+priv fn app_stdio_rpc(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, mut offset: u64,
+    serial: u64, method: str, params_json: str, deadline: u64) -> Result<std.json.Value, str>
+    needs { std.sys.Clock } {
+    let frame = "{\"jsonrpc\":\"2.0\",\"id\":$serial,\"method\":\"$method\",\"params\":$params_json}"
+    match app_stdio_send(mut child, frame, deadline) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e)
+    }
+    loop {
+        let line = match app_stdio_read_line(mut child, mut buf, mut offset, deadline) {
+            .Ok(l) => l,
+            .Err(e) => return .Err(e)
+        }
+        let .Ok(msg) = try std.json.decode<std.json.Value>(line) else { continue }
+        if !msg.is_object() { continue }
+        if attr(msg, "method") != "" {
+            if msg.get_view("id").is_some() {
+                let rid = std.json.encode(msg.get("id") ?? std.json.Value.Null)
+                let _ = app_stdio_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":$rid,\"error\":{\"code\":-32601,\"message\":\"Unsupported\"}}", deadline)
+            }
+            continue
+        }
+        let id_val = msg.get("id") ?? std.json.Value.Null
+        if id_val.as_i64() != .Some(serial.to_i64()) { continue }
+        if msg.get_view("error").is_some() {
+            return .Err("Local MCP server refused $method.")
+        }
+        let .Ok(res) = try msg.get("result") else {
+            return .Err("Local MCP server returned an invalid result.")
+        }
+        return .Ok(res)
+    }
+}
+
+priv fn app_build_local_command(host: Tx, record_json: str, home: str) -> Result<std.sys.Command, str>
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError } {
+    let source_id = scalar(host, "SELECT coalesce(?->>'$.sourceId','')", record_json, "")?
+    if source_id != "" {
+        let found_list = app_discover_mcp(host, home)?
+        let matched: Option<DiscoveredHostMcp> = .None
+        for item in found_list {
+            if item.id == source_id { matched = .Some(item.clone()); break }
+        }
+        let .Some(def) = matched else {
+            return .Err("Server settings changed. Refresh and enable the current definition.")
+        }
+        if def.reason != "" || !def.has_stdio {
+            return .Err("Server settings changed. Refresh and enable the current definition.")
+        }
+        let cmd = std.sys.command(def.command)
+        for a in def.args { std.sys.arg(mut cmd, a) }
+        if def.cwd != "" { cmd.cwd = def.cwd }
+        // Resolve only explicitly named host variables + explicit stdio.env.
+        let env_pairs: Vec<(str, str)> = Vec.new()
+        for name in def.inherit {
+            if std.sys.Env.var(name) is .Some(v) { env_pairs.push((name.clone(), v)) }
+        }
+        let rows = statement(host, "SELECT key, value FROM json_each(?)", [def.env_json.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let k = column(rows, 0)?
+            let v = column(rows, 1)?
+            let match_idx: Option<u64> = .None
+            for idx in 0u64..env_pairs.len() {
+                if env_pairs[idx].0 == k {
+                    match_idx = .Some(idx)
+                    break
+                }
+            }
+            if match_idx is .Some(idx) {
+                let next_pair = (k, v)
+                let _ = try env_pairs.replace(idx, move next_pair)
+            } else {
+                env_pairs.push((k, v))
+            }
+        }
+        let env_vec: Vec<str> = Vec.new()
+        for p in env_pairs { env_vec.push("${p.0}=${p.1}") }
+        cmd.env = .Some(env_vec)
+        return .Ok(cmd)
+    }
+    let cmd_arr_json = scalar(host, "SELECT coalesce(?->'$.command','null')", record_json, "null")?
+    let .Some(parts) = app_json_string_array(host, cmd_arr_json)? else {
+        return .Err("Missing local server.")
+    }
+    if parts.len() == 0 { return .Err("Missing local server.") }
+    let cmd = std.sys.command(parts[0])
+    for i in 1u64..parts.len() { std.sys.arg(mut cmd, parts[i]) }
+    .Ok(cmd)
+}
+
+priv fn app_validate_tools_list(host: Tx, conn_id: str, tools_json: str) -> Result<str, str>
+    needs { SQLite } fails { DbError } {
+    let seen = std.Set.new<str>()
+    let count: u64 = 0
+    let rows = statement(host, "SELECT coalesce(value->>'$.name','') FROM json_each(?)", [tools_json.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        count += 1
+        if count > APP_MAX_TOOLS {
+            return .Err("Service tool catalog exceeds supported limits.")
+        }
+        let tname = column(rows, 0)?
+        let exposed = app_tool_exposed_name(conn_id, tname)
+        if !seen.insert(exposed) {
+            return .Err("The service advertised conflicting tool names.")
+        }
+    }
+    .Ok(tools_json.clone())
+}
+
+priv fn app_validate_local_mcp(host: Tx, record_json: str, home: str) -> Result<str, str>
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DbError } {
+    let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", record_json, "")?
+    let cmd = match app_build_local_command(host, record_json, home)? {
+        .Ok(c) => c,
+        .Err(e) => return .Err(e)
+    }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    options.own_group = true
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else {
+        return .Err("Couldn’t start the local MCP server. Check the executable, arguments and installed dependencies.")
+    }
+    defer std.sys.IoChild.abort(move child)
+    let buf = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    let deadline = std.sys.Clock.now() + APP_STDIO_TIMEOUT_NS
+    match app_stdio_rpc(mut child, mut buf, mut offset, 1u64, "initialize",
+        r#"{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tot-connections","version":"1.0.0"}}"#, deadline) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e)
+    }
+    let _ = app_stdio_send(mut child, r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#, deadline)
+    let tools_json = "[]"
+    let cursors = std.Set.new<str>()
+    let cursor = ""
+    let serial: u64 = 2
+    loop {
+        let params = if cursor == "" { "{}" } else { first(host, "SELECT json_object('cursor',?1)", [cursor.clone()], "{}")? }
+        let page = match app_stdio_rpc(mut child, mut buf, mut offset, serial, "tools/list", params, deadline) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e)
+        }
+        serial += 1
+        let page_json = std.json.encode(page)
+        let page_tools = scalar(host, "SELECT CASE WHEN json_type(?1,'$.tools')='array' THEN ?1->'$.tools' ELSE '[]' END", page_json, "[]")?
+        tools_json = first(host, r#"SELECT coalesce((SELECT json_group_array(json(value)) FROM (
+            SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))),'[]')"#,
+            [tools_json, page_tools], "[]")?
+        let total = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", tools_json, "0")?) ?? 0
+        if total > APP_MAX_TOOLS {
+            return .Err("Service tool catalog exceeds supported limits.")
+        }
+        let next_cursor = attr(page, "nextCursor")
+        if next_cursor == "" { break }
+        if !cursors.insert(next_cursor.clone()) {
+            return .Err("Service tool catalog exceeds supported limits.")
+        }
+        cursor = next_cursor
+    }
+    app_validate_tools_list(host, conn_id, tools_json)?
+}
+
+// ---------------------------------------------------------------------------
+// Remote Streamable HTTP MCP + OAuth 2.1 PKCE
+// ---------------------------------------------------------------------------
+
+priv fn app_pkce_challenge(verifier: str) -> str {
+    std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)
+}
+
+priv fn app_extract_www_auth_param(header: str, key: str) -> str {
+    let needle = "$key=\""
+    let .Ok(start) = try header.find(needle) else { return "" }
+    let rest = header[start + needle.len()..header.len()].clone()
+    let .Ok(end) = try rest.find("\"") else { return "" }
+    rest[0..end].clone()
+}
+
+priv fn app_parse_mcp_http_body(resp: OutboundResponse) -> Result<std.json.Value, str> {
+    let text = resp.body.clone()
+    let ct = std.text.lower(resp.headers.get("Content-Type") ?? "")
+    if ct.contains("text/event-stream") {
+        let extracted = ""
+        for line in std.text.lines(text) {
+            if (try std.text.strip_prefix(line, "data:")) is .Ok(after) {
+                let candidate = std.text.trim(after)
+                if candidate != "" && candidate != "[DONE]" { extracted = candidate }
+            }
+        }
+        if extracted != "" { text = extracted }
+    }
+    match (try std.json.decode<std.json.Value>(text)) {
+        .Ok(v) if v.is_object() => .Ok(v),
+        _ => .Err("The service returned an invalid MCP response.")
+    }
+}
+
+priv fn app_oauth_discover_and_begin(host: Tx, record_json: str, www_auth: str) -> Result<(str, str), str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.os.Errno } {
+    let server_url = scalar(host, "SELECT coalesce(?->>'$.url','')", record_json, "")?
+    let parsed_srv = match app_parse_https_url(server_url) {
+        .Ok(p) => p,
+        .Err(e) => return .Err(e)
+    }
+    let prm_url = app_extract_www_auth_param(www_auth, "resource_metadata")
+    if prm_url == "" {
+        prm_url = "${parsed_srv.origin}/.well-known/oauth-protected-resource"
+    }
+    let empty_hdrs: Vec<(str, str)> = Vec.new()
+    let auth_server = ""
+    let scopes_str = ""
+    let prm_json = "null"
+    if (try app_outbound_http(.Get, prm_url, empty_hdrs.view_of(), "", 15000)) is .Ok(prm_resp) {
+        if prm_resp.status >= 200 && prm_resp.status < 300 {
+            if (try std.json.decode<std.json.Value>(prm_resp.body)) is .Ok(pv) && pv.is_object() {
+                prm_json = std.json.encode(pv)
+                let first_as = scalar(host, "SELECT coalesce(?->>'$.authorization_servers[0]','')", prm_json, "")?
+                if first_as != "" { auth_server = first_as }
+                let first_scope = scalar(host, "SELECT coalesce(?->>'$.scopes_supported[0]','')", prm_json, "")?
+                if first_scope != "" { scopes_str = first_scope }
+            }
+        }
+    }
+    let as_base = if auth_server != "" { auth_server } else { parsed_srv.origin.clone() }
+    let parsed_as = match app_parse_https_url(as_base) {
+        .Ok(p) => p,
+        .Err(e) => return .Err(e)
+    }
+    let as_meta_url = "${parsed_as.origin}/.well-known/oauth-authorization-server"
+    let as_meta_resp = match (try app_outbound_http(.Get, as_meta_url, empty_hdrs.view_of(), "", 15000)) {
+        .Ok(r) if r.status >= 200 && r.status < 300 => r,
+        _ => {
+            let oidc_url = "${parsed_as.origin}/.well-known/openid-configuration"
+            match (try app_outbound_http(.Get, oidc_url, empty_hdrs.view_of(), "", 15000)) {
+                .Ok(r2) if r2.status >= 200 && r2.status < 300 => r2,
+                _ => return .Err("Could not read OAuth server metadata.")
+            }
+        }
+    }
+    let .Ok(as_meta) = try std.json.decode<std.json.Value>(as_meta_resp.body) else {
+        return .Err("Invalid OAuth server metadata.")
+    }
+    if !as_meta.is_object() { return .Err("Invalid OAuth server metadata.") }
+    let auth_ep = attr(as_meta, "authorization_endpoint")
+    let token_ep = attr(as_meta, "token_endpoint")
+    let reg_ep = attr(as_meta, "registration_endpoint")
+    let issuer = attr(as_meta, "issuer")
+    if app_https_url(auth_ep).is_err() || app_https_url(token_ep).is_err() {
+        return .Err("OAuth server metadata endpoints must use public HTTPS.")
+    }
+    let updated = record_json.clone()
+    let discovery_json = first(host, r#"SELECT json_object('authorizationServerUrl',?1,'resourceMetadata',json(?2),'authorizationServerMetadata',json(?3))"#,
+        [parsed_as.origin.clone(), prm_json, std.json.encode(as_meta)], "{}")?
+    updated = first(host, "SELECT json_set(?1,'$.discovery',json(?2))", [updated.clone(), discovery_json], updated.clone())?
+
+    let redirect_uri = scalar(host, "SELECT coalesce(?1->>'$.attempt.redirect',?1->>'$.redirectUri','')", updated, "")?
+    let client_id = scalar(host, "SELECT coalesce(?->>'$.client.client_id','')", updated, "")?
+    if client_id == "" {
+        if reg_ep == "" || app_https_url(reg_ep).is_err() {
+            return .Err("Service requires OAuth client credentials.")
+        }
+        let reg_body = first(host, r#"SELECT json_object('client_name','Tot','redirect_uris',json_array(?1),
+            'grant_types',json_array('authorization_code','refresh_token'),
+            'response_types',json_array('code'),'token_endpoint_auth_method','none')"#, [redirect_uri.clone()], "{}")?
+        let reg_hdrs: Vec<(str, str)> = [("Content-Type", "application/json")]
+        let reg_resp = match (try app_outbound_http(.Post, reg_ep, reg_hdrs.view_of(), reg_body, 15000)) {
+            .Ok(r) if r.status >= 200 && r.status < 300 => r,
+            _ => return .Err("OAuth client registration failed.")
+        }
+        let .Ok(reg_val) = try std.json.decode<std.json.Value>(reg_resp.body) else {
+            return .Err("OAuth client registration returned invalid JSON.")
+        }
+        client_id = attr(reg_val, "client_id")
+        if client_id == "" { return .Err("OAuth client registration returned no client_id.") }
+        updated = first(host, "SELECT json_set(?1,'$.client',json(?2))", [updated.clone(), std.json.encode(reg_val)], updated.clone())?
+    }
+
+    let state = scalar(host, "SELECT coalesce(?->>'$.attempt.state','')", updated, "")?
+    if state == "" { return .Err("Sign-in required.") }
+    let verifier = secret()?
+    let challenge = app_pkce_challenge(verifier)
+    let params: Vec<(str, str)> = [
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", redirect_uri),
+        ("state", state),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        ("resource", server_url)
+    ]
+    if scopes_str != "" { params.push(("scope", scopes_str)) }
+    let sep = if auth_ep.contains("?") { "&" } else { "?" }
+    let auth_url = "$auth_ep$sep${form_encode(params.view_of())}"
+    let validated_auth_url = match app_https_url(auth_url) {
+        .Ok(u) => u,
+        .Err(e) => return .Err(e)
+    }
+    let _ = issuer
+    updated = first(host, r#"SELECT json_set(?1,'$.attempt.verifier',?2,'$.attempt.authorizationUrl',?3,
+        '$.status','needs-sign-in','$.detail','Finish signing in in your browser.')"#,
+        [updated.clone(), verifier, validated_auth_url.clone()], updated.clone())?
+    .Ok((updated, validated_auth_url))
+}
+
+priv fn app_oauth_refresh_tokens(host: Tx, record_json: str, now: i64) -> Result<str, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError } {
+    let refresh_token = scalar(host, "SELECT coalesce(?->>'$.tokens.refresh_token','')", record_json, "")?
+    let token_ep = scalar(host, "SELECT coalesce(?->>'$.discovery.authorizationServerMetadata.token_endpoint','')", record_json, "")?
+    let client_id = scalar(host, "SELECT coalesce(?->>'$.client.client_id','')", record_json, "")?
+    let client_secret = scalar(host, "SELECT coalesce(?->>'$.client.client_secret','')", record_json, "")?
+    if refresh_token == "" || token_ep == "" || client_id == "" {
+        return .Err("SIGN_IN_REQUIRED")
+    }
+    let form_pairs: Vec<(str, str)> = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("client_id", client_id)
+    ]
+    if client_secret != "" { form_pairs.push(("client_secret", client_secret)) }
+    let hdrs: Vec<(str, str)> = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+    let resp = match (try app_outbound_http(.Post, token_ep, hdrs.view_of(), form_encode(form_pairs.view_of()), 15000)) {
+        .Ok(r) => r,
+        .Err(_) => return .Err("SIGN_IN_REQUIRED")
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err("SIGN_IN_REQUIRED")
+    }
+    let .Ok(tok) = try std.json.decode<std.json.Value>(resp.body) else {
+        return .Err("SIGN_IN_REQUIRED")
+    }
+    let access_token = attr(tok, "access_token")
+    if access_token == "" { return .Err("SIGN_IN_REQUIRED") }
+    let exp_in = (tok.get("expires_in") ?? std.json.Value.Null).as_i64()
+    let updated = first(host, "SELECT json_set(?1,'$.tokens',json(?2))", [record_json.clone(), std.json.encode(tok)], record_json.clone())?
+    if exp_in is .Some(secs) {
+        let exp_at = now + secs * 1000
+        updated = first(host, "SELECT json_set(?1,'$.expiresAt',CAST(?2 AS INTEGER))", [updated.clone(), "$exp_at"], updated.clone())?
+    } else {
+        updated = first(host, "SELECT json_remove(?1,'$.expiresAt')", [updated.clone()], updated.clone())?
+    }
+    .Ok(updated)
+}
+
+priv fn app_remote_mcp_rpc(url: str, access_token: str, mut session_id: str, serial: u64,
+    method: str, params_json: str) -> Result<(std.json.Value, str), (u16, str, str)>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let hdrs: Vec<(str, str)> = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+        ("MCP-Protocol-Version", "2025-03-26")
+    ]
+    if access_token != "" { hdrs.push(("Authorization", "Bearer $access_token")) }
+    if session_id != "" { hdrs.push(("MCP-Session-Id", session_id.clone())) }
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":$serial,\"method\":\"$method\",\"params\":$params_json}"
+    let resp = match (try app_outbound_http(.Post, url, hdrs.view_of(), body, 15000)) {
+        .Ok(r) => r,
+        .Err(e) => return .Err((e.status, e.message, ""))
+    }
+    if resp.status == 401 {
+        let www = resp.headers.get("WWW-Authenticate") ?? ""
+        return .Err((401u16, "SIGN_IN_REQUIRED", www))
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err((resp.status, "Service returned HTTP ${resp.status}.", ""))
+    }
+    let next_sid = resp.headers.get("MCP-Session-Id") ?? session_id.clone()
+    let env_val = match app_parse_mcp_http_body(resp) {
+        .Ok(v) => v,
+        .Err(e) => return .Err((resp.status, e, ""))
+    }
+    if env_val.get_view("error").is_some() {
+        return .Err((resp.status, "Service refused $method.", ""))
+    }
+    let .Ok(res) = try env_val.get("result") else {
+        return .Err((resp.status, "Service returned an invalid MCP result.", ""))
+    }
+    .Ok((res, next_sid))
+}
+
+// Validates a remote MCP connection. Returns updated record JSON (including tools/status/attempt/tokens).
+priv fn app_validate_remote_mcp(host: Tx, record_json: str, interactive: bool, now: i64) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.os.Errno } {
+    let rec = record_json.clone()
+    let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", rec, "")?
+    let url = scalar(host, "SELECT coalesce(?->>'$.url','')", rec, "")?
+    let has_exp = scalar(host, "SELECT CASE WHEN json_type(?,'$.expiresAt') IN ('integer','real') THEN '1' ELSE '0' END", rec, "0")? == "1"
+    if has_exp {
+        let exp_at = std.num.parse_i64(scalar(host, "SELECT coalesce(CAST(?->>'$.expiresAt' AS INTEGER),0)", rec, "0")?) ?? 0
+        if exp_at <= now {
+            match app_oauth_refresh_tokens(host, rec, now)? {
+                .Ok(refreshed) => { rec = refreshed },
+                .Err(_) => {
+                    if interactive {
+                        match app_oauth_discover_and_begin(host, rec, "")? {
+                            .Ok(pair) => return pair.0,
+                            .Err(_) => {}
+                        }
+                    }
+                    return first(host, r#"SELECT json_set(?1,'$.status','needs-sign-in','$.detail','Sign in again to continue.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+                }
+            }
+        }
+    }
+    let token = scalar(host, "SELECT coalesce(?->>'$.tokens.access_token','')", rec, "")?
+    let sid = ""
+    let init_res = app_remote_mcp_rpc(url, token, mut sid, 1u64, "initialize",
+        r#"{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tot-connections","version":"1.0.0"}}"#)
+    let sid1 = match init_res {
+        .Ok(pair) => pair.1,
+        .Err(err) => {
+            if err.0 == 401u16 {
+                if interactive {
+                    match app_oauth_discover_and_begin(host, rec, err.2)? {
+                        .Ok(pair) => return pair.0,
+                        .Err(_) => {}
+                    }
+                }
+                return first(host, r#"SELECT json_set(?1,'$.status','needs-sign-in','$.detail','Sign in again to continue.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+            }
+            return first(host, r#"SELECT json_set(?1,'$.status','unavailable','$.detail','The service could not be validated. Check its address or OAuth app settings and reconnect.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+        }
+    }
+    let notify_hdrs: Vec<(str, str)> = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/event-stream"),
+        ("MCP-Protocol-Version", "2025-03-26")
+    ]
+    if token != "" { notify_hdrs.push(("Authorization", "Bearer $token")) }
+    if sid1 != "" { notify_hdrs.push(("MCP-Session-Id", sid1.clone())) }
+    let _ = try app_outbound_http(.Post, url, notify_hdrs.view_of(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#, 15000)
+
+    let tools_json = "[]"
+    let cursors = std.Set.new<str>()
+    let cursor = ""
+    let serial: u64 = 2
+    loop {
+        let params = if cursor == "" { "{}" } else { first(host, "SELECT json_object('cursor',?1)", [cursor.clone()], "{}")? }
+        let page_pair = match app_remote_mcp_rpc(url, token, mut sid1, serial, "tools/list", params) {
+            .Ok(pair) => pair,
+            .Err(err) => {
+                if err.0 == 401u16 {
+                    if interactive {
+                        match app_oauth_discover_and_begin(host, rec, err.2)? {
+                            .Ok(pair) => return pair.0,
+                            .Err(_) => {}
+                        }
+                    }
+                    return first(host, r#"SELECT json_set(?1,'$.status','needs-sign-in','$.detail','Sign in again to continue.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+                }
+                return first(host, r#"SELECT json_set(?1,'$.status','unavailable','$.detail','The service could not be validated. Check its address or OAuth app settings and reconnect.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+            }
+        }
+        sid1 = page_pair.1
+        serial += 1
+        let page = page_pair.0
+        let page_json = std.json.encode(page)
+        let page_tools = scalar(host, "SELECT CASE WHEN json_type(?1,'$.tools')='array' THEN ?1->'$.tools' ELSE '[]' END", page_json, "[]")?
+        tools_json = first(host, r#"SELECT coalesce((SELECT json_group_array(json(value)) FROM (
+            SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))),'[]')"#,
+            [tools_json, page_tools], "[]")?
+        let total = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", tools_json, "0")?) ?? 0
+        if total > APP_MAX_TOOLS {
+            return first(host, r#"SELECT json_set(?1,'$.status','unavailable','$.detail','The service could not be validated. Check its address or OAuth app settings and reconnect.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+        }
+        let next_cursor = attr(page, "nextCursor")
+        if next_cursor == "" { break }
+        if !cursors.insert(next_cursor.clone()) {
+            return first(host, r#"SELECT json_set(?1,'$.status','unavailable','$.detail','The service could not be validated. Check its address or OAuth app settings and reconnect.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+        }
+        cursor = next_cursor
+    }
+    match app_validate_tools_list(host, conn_id, tools_json)? {
+        .Err(_) => first(host, r#"SELECT json_set(?1,'$.status','unavailable','$.detail','The service could not be validated. Check its address or OAuth app settings and reconnect.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?,
+        .Ok(valid_tools) => {
+            let tcount = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", valid_tools, "0")?) ?? 0
+            let detail = if tcount > 0 {
+                "Validated and ready for the agent sessions you choose."
+            } else {
+                "Connected. This service did not advertise tools."
+            }
+            first(host, r#"SELECT json_remove(json_set(?1,'$.tools',json(?2),'$.status','connected','$.detail',?3,'$.checkedAt',CAST(?4 AS INTEGER)),'$.attempt')"#,
+                [rec.clone(), valid_tools, detail, "$now"], rec.clone())?
+        }
+    }
+}
+
+priv fn app_replace_if_generation(db: u64, record_json: str, change_grants: bool) -> Result<str, str>
+    needs { SQLite } fails { DbError } {
+    transaction(db, true, |mut tx: Tx| -> Result<str, str> {
+        let rows = app_saved_raw(tx)?
+        let id = scalar(tx, "SELECT coalesce(?->>'$.id','')", record_json, "")?
+        let gen = scalar(tx, "SELECT coalesce(?->>'$.generation','')", record_json, "")?
+        let cur = first(tx, "SELECT value FROM json_each(?) WHERE value->>'$.id'=?2 LIMIT 1", [rows.clone(), id.clone()], "")?
+        if cur == "" || scalar(tx, "SELECT coalesce(?->>'$.generation','')", cur, "")? != gen {
+            return .Err("This connection attempt was cancelled or replaced.")
+        }
+        let final_rec = if change_grants {
+            record_json.clone()
+        } else {
+            let cur_grants = scalar(tx, "SELECT CASE WHEN json_type(?1,'$.grants')='array' THEN ?1->'$.grants' ELSE '[]' END", cur, "[]")?
+            first(tx, "SELECT json_set(?1,'$.grants',json(?2))", [record_json.clone(), cur_grants], record_json.clone())?
+        }
+        let updated_rows = first(tx, r#"SELECT coalesce((SELECT json_group_array(
+            CASE WHEN value->>'$.id'=?2 THEN json(?3) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+            [rows, id, final_rec.clone()], "[]")?
+        save_setting(tx, APP_CONNECTIONS_KEY, updated_rows)?
+        .Ok(final_rec)
+    })?
+}
+
+// ---------------------------------------------------------------------------
+// Core Operations + Runtime Tool Exposure/Invocation
+// ---------------------------------------------------------------------------
+
+priv fn app_create_record(tx: Tx, name_raw: str, url_raw: str, preset_id: str,
+    has_command: bool, command_json: str, found_id: str, found_source: str, found_stdio: bool) -> Result<str, str>
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno } {
+    if preset_id != "" {
+        return .Err("Connection shortcuts are gone. Add a service by URL.")
+    }
+    let cmd_valid_json = ""
+    if has_command {
+        if url_raw != "" || command_json.len() > 16384 {
+            return .Err("Enter a local executable and its arguments as a JSON array.")
+        }
+        let .Some(parts) = app_json_string_array(tx, command_json)? else {
+            return .Err("Enter a local executable and its arguments as a JSON array.")
+        }
+        if parts.len() == 0 || parts.len() > 128 || std.text.trim(parts[0]) == "" {
+            return .Err("Enter a local executable and its arguments as a JSON array.")
+        }
+        for p in parts {
+            if p.len() > 4096 {
+                return .Err("Enter a local executable and its arguments as a JSON array.")
+            }
+        }
+        cmd_valid_json = first(tx, "SELECT json(?)", [command_json.clone()], "[]")?
+    }
+    let is_local = has_command || found_stdio
+    let normalized_url = if is_local {
+        ""
+    } else {
+        match app_https_url(url_raw) {
+            .Ok(u) => u,
+            .Err(msg) => return .Err(msg)
+        }
+    }
+    let name = std.text.trim(name_raw)
+    if name == "" || units(name) > 80 {
+        return .Err("Give this connection a name of 1 to 80 characters.")
+    }
+    let rows = app_saved_raw(tx)?
+    let count = std.num.parse_u64(scalar(tx, "SELECT coalesce(json_array_length(?),0)", rows, "0")?) ?? 0
+    if count >= APP_MAX_CONNECTIONS {
+        return .Err("Remove an unused connection before adding another.")
+    }
+    let dup = if has_command {
+        first(tx, "SELECT 1 FROM json_each(?1) WHERE json_type(value,'$.command')='array' AND json(value->'$.command')=json(?2) LIMIT 1",
+            [rows.clone(), cmd_valid_json.clone()], "")? == "1"
+    } else if is_local {
+        first(tx, "SELECT 1 FROM json_each(?1) WHERE value->>'$.sourceId'=?2 LIMIT 1",
+            [rows.clone(), found_id.clone()], "")? == "1"
+    } else {
+        first(tx, "SELECT 1 FROM json_each(?1) WHERE value->>'$.url'=?2 LIMIT 1",
+            [rows.clone(), normalized_url.clone()], "")? == "1"
+    }
+    if dup {
+        return .Err("This service is already listed. Reconnect it instead.")
+    }
+    let id = std.Uuid.v4()?.text()
+    let gen = std.Uuid.v4()?.text()
+    let detail = if is_local {
+        "Local server. Connect to run the command on this host."
+    } else {
+        "Ready to set up."
+    }
+    let rec = first(tx, r#"SELECT json_object(
+        'id',?1,'generation',?2,'presetId',NULL,'name',?3,'url',?4,
+        'status','disconnected','detail',?5,'checkedAt',NULL,'toolCount',0,
+        'grants',json('[]'),'tools',json('[]')
+    )"#, [id, gen, name, normalized_url, detail], "{}")?
+    if has_command {
+        rec = first(tx, "SELECT json_set(?1,'$.command',json(?2))", [rec.clone(), cmd_valid_json], rec.clone())?
+    }
+    if is_local {
+        rec = first(tx, "SELECT json_set(?1,'$.local',json('true'))", [rec.clone()], rec.clone())?
+    }
+    if found_id != "" {
+        rec = first(tx, "SELECT json_set(?1,'$.sourceId',?2,'$.source',?3)", [rec.clone(), found_id.clone(), found_source.clone()], rec.clone())?
+    }
+    let next_rows = first(tx, "SELECT json_insert(?1,'$[#]',json(?2))", [rows, rec.clone()], "[]")?
+    save_setting(tx, APP_CONNECTIONS_KEY, next_rows)?
+    .Ok(rec)
+}
+
+fn app_connection_tools_for_session(host: Tx, env_id: str, thread_id: str, provider_instance_id: str, now: i64) -> str
+    needs { SQLite } fails { DbError } {
+    let key = app_session_key(host, env_id, thread_id, provider_instance_id)?
+    let rows = app_saved_raw(host)?
+    let out: Vec<str> = Vec.new()
+    let stmt = statement(host, "SELECT value FROM json_each(?)", [rows])?
+    defer { let _ = SQLite.finish(stmt) }
+    while next_row(stmt)? {
+        let rec = column(stmt, 0)?
+        let pub_view = app_public_record(host, rec, now)?
+        if scalar(host, "SELECT coalesce(?->>'$.status','')", pub_view, "")? != "connected" { continue }
+        let granted = first(host, "SELECT 1 FROM json_each(?1,'$.grants') WHERE value=?2 LIMIT 1", [rec.clone(), key.clone()], "")? == "1"
+        if !granted { continue }
+        let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", rec, "")?
+        let conn_name = scalar(host, "SELECT coalesce(?->>'$.name','')", rec, "")?
+        let tstmt = statement(host, "SELECT value FROM json_each(?,'$.tools')", [rec])?
+        defer { let _ = SQLite.finish(tstmt) }
+        while next_row(tstmt)? {
+            let tool = column(tstmt, 0)?
+            let tname = scalar(host, "SELECT coalesce(?->>'$.name','')", tool, "")?
+            let tdesc = scalar(host, "SELECT coalesce(nullif(?1->>'$.description',''),?1->>'$.name','')", tool, tname)?
+            let exposed = app_tool_exposed_name(conn_id, tname)
+            let item = first(host, "SELECT json_set(?1,'$.name',?2,'$.description',?3)", [tool, exposed, "$conn_name. $tdesc"], "{}")?
+            out.push(item)
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn app_connection_call_tool(db: u64, env_id: str, thread_id: str, provider_instance_id: str,
+    exposed_tool_name: str, args_json: str, home: str, now: i64) -> Result<str, str>
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError } {
+    let host = Tx { db }
+    let key = app_session_key(host, env_id, thread_id, provider_instance_id)?
+    let rows = app_saved_raw(host)?
+    let matched_rec = ""
+    let matched_tool = ""
+    let stmt = statement(host, "SELECT value FROM json_each(?)", [rows])?
+    defer { let _ = SQLite.finish(stmt) }
+    while next_row(stmt)? {
+        let rec = column(stmt, 0)?
+        let granted = first(host, "SELECT 1 FROM json_each(?1,'$.grants') WHERE value=?2 LIMIT 1", [rec.clone(), key.clone()], "")? == "1"
+        if !granted { continue }
+        let conn_id = scalar(host, "SELECT coalesce(?->>'$.id','')", rec, "")?
+        let tstmt = statement(host, "SELECT coalesce(value->>'$.name','') FROM json_each(?,'$.tools')", [rec.clone()])?
+        defer { let _ = SQLite.finish(tstmt) }
+        while next_row(tstmt)? {
+            let tname = column(tstmt, 0)?
+            if app_tool_exposed_name(conn_id, tname) == exposed_tool_name {
+                matched_rec = rec.clone()
+                matched_tool = tname
+                break
+            }
+        }
+        if matched_rec != "" { break }
+    }
+    if matched_rec == "" || scalar(host, "SELECT coalesce(?->>'$.status','')", app_public_record(host, matched_rec, now)?, "")? != "connected" {
+        return .Err("This service is disconnected or is not granted to this exact agent session.")
+    }
+    let is_local = scalar(host, "SELECT CASE WHEN json_type(?,'$.local')='true' THEN '1' ELSE '0' END", matched_rec, "0")? == "1"
+    let call_params = first(host, "SELECT json_object('name',?1,'arguments',json(?2))", [matched_tool, args_json.clone()], "{}")?
+    if is_local {
+        let cmd = match app_build_local_command(host, matched_rec, home)? {
+            .Ok(c) => c,
+            .Err(_) => return .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+        }
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Null
+        options.own_group = true
+        let .Ok(child) = try std.sys.spawn_io(cmd, options) else {
+            return .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+        }
+        defer std.sys.IoChild.abort(move child)
+        let buf = std.bytes.Bytes.new()
+        let offset: u64 = 0
+        let deadline = std.sys.Clock.now() + APP_STDIO_TIMEOUT_NS
+        if app_stdio_rpc(mut child, mut buf, mut offset, 1u64, "initialize",
+            r#"{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tot-connections","version":"1.0.0"}}"#, deadline).is_err() {
+            return .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+        }
+        let _ = app_stdio_send(mut child, r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#, deadline)
+        let res = match app_stdio_rpc(mut child, mut buf, mut offset, 2u64, "tools/call", call_params, deadline) {
+            .Ok(v) => std.json.encode(v),
+            .Err(_) => return .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+        }
+        return .Ok(res)
+    }
+    let rec = matched_rec.clone()
+    let has_exp = scalar(host, "SELECT CASE WHEN json_type(?,'$.expiresAt') IN ('integer','real') THEN '1' ELSE '0' END", rec, "0")? == "1"
+    if has_exp {
+        let exp_at = std.num.parse_i64(scalar(host, "SELECT coalesce(CAST(?->>'$.expiresAt' AS INTEGER),0)", rec, "0")?) ?? 0
+        if exp_at <= now {
+            match app_oauth_refresh_tokens(host, rec, now)? {
+                .Ok(refreshed) => {
+                    let _ = app_replace_if_generation(db, refreshed.clone(), false)?
+                    rec = refreshed
+                },
+                .Err(_) => {
+                    let failed = first(host, r#"SELECT json_set(?1,'$.status','needs-sign-in','$.detail','Sign in again to continue.','$.tools',json('[]'))"#, [rec.clone()], rec.clone())?
+                    let _ = app_replace_if_generation(db, failed, false)?
+                    return .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+                }
+            }
+        }
+    }
+    let url = scalar(host, "SELECT coalesce(?->>'$.url','')", rec, "")?
+    let token = scalar(host, "SELECT coalesce(?->>'$.tokens.access_token','')", rec, "")?
+    let sid = ""
+    let sid1 = match app_remote_mcp_rpc(url, token, mut sid, 1u64, "initialize",
+        r#"{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"tot-connections","version":"1.0.0"}}"#) {
+        .Ok(p) => p.1,
+        .Err(err) => {
+            let st = if err.0 == 401u16 { "needs-sign-in" } else { "unavailable" }
+            let dt = if err.0 == 401u16 { "Sign in again to continue." } else { "The service could not be validated. Check its address or OAuth app settings and reconnect." }
+            let failed = first(host, "SELECT json_set(?1,'$.status',?2,'$.detail',?3,'$.tools',json('[]'))", [rec.clone(), st, dt], rec.clone())?
+            let _ = app_replace_if_generation(db, failed, false)?
+            return .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+        }
+    }
+    match app_remote_mcp_rpc(url, token, mut sid1, 2u64, "tools/call", call_params) {
+        .Ok(p) => .Ok(std.json.encode(p.0)),
+        .Err(err) => {
+            let st = if err.0 == 401u16 { "needs-sign-in" } else { "unavailable" }
+            let dt = if err.0 == 401u16 { "Sign in again to continue." } else { "The service could not be validated. Check its address or OAuth app settings and reconnect." }
+            let failed = first(host, "SELECT json_set(?1,'$.status',?2,'$.detail',?3,'$.tools',json('[]'))", [rec.clone(), st, dt], rec.clone())?
+            let _ = app_replace_if_generation(db, failed, false)?
+            .Err("The service call failed. Check its connection in Apps & connections before retrying.")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Route Handlers
+// ---------------------------------------------------------------------------
+
+priv fn app_require_full_control(host: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> Option<http.Response>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return .Some(rejected) }
+    if !terminal_control(host, request_hash(req))? {
+        return .Some(denied(403, "Apps & connections requires full control access on this Tot device."))
+    }
+    .None
+}
+
+priv fn app_is_host_desktop(req: http.Request, endpoint: str) -> bool {
+    endpoint.starts_with("http://127.0.0.1:") && request_hash(req) == ""
+}
+
+priv fn app_request_owner(host: Tx, req: http.Request, endpoint: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let dev = chat_device(host, req)?
+    if dev != "" { return "device:$dev" }
+    if app_is_host_desktop(req, endpoint) { return "host" }
+    "remote"
+}
+
+fn app_connections_oauth_page_http() -> http.Response
+    needs { std.sys.Random } fails { std.os.Errno } {
+    let nonce_bytes = std.sys.Random.bytes(24)?
+    if nonce_bytes.len() != 24 { fail std.os.Errno { code: std.os.EIO } }
+    let nonce = std.enc.base64_str(nonce_bytes, .UrlNoPad)
+    let html = "<!doctype html><html><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Tot connection</title><body><p id=\"status\">Finishing your connection…</p><script nonce=\"$nonce\">const input=Object.fromEntries(new URLSearchParams(location.search));history.replaceState(null,'',location.pathname);fetch('/api/app-connections/callback',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','x-tot-request':'1'},body:JSON.stringify(input)}).then(async r=>{const v=await r.json();document.getElementById('status').textContent=r.ok?(v.status==='connected'?'Connected. In the Tot app, open Settings → Apps & connections → MCP servers and choose Refresh apps to review agent access.':'Sign-in did not complete. Return to Apps & connections to reconnect.'):'Sign-in could not be completed on this device. Return to Tot and reconnect.'}).catch(()=>{document.getElementById('status').textContent='Connection unavailable. Return to Tot and reconnect.'});</script></body></html>"
+    let csp = "default-src 'none'; script-src 'nonce-$nonce'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    http.Response.text(200, html)
+        .with_header("Content-Type", "text/html; charset=utf-8")
+        .with_header("Content-Security-Policy", csp)
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Cache-Control", "no-store")
+}
+
+fn app_connections_list_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let host_controls = app_is_host_desktop(req, endpoint)
+    let callback_url = "$endpoint/oauth/apps/callback"
+    let records_raw = app_saved_raw(host)?
+    let pub_conns: Vec<str> = Vec.new()
+    let stmt = statement(host, "SELECT value FROM json_each(?)", [records_raw.clone()])?
+    defer { let _ = SQLite.finish(stmt) }
+    while next_row(stmt)? {
+        pub_conns.push(app_public_record(host, column(stmt, 0)?, now)?)
+    }
+    let sessions_json = "[]"
+    let session_error = ""
+    let sessions_opt: Option<Result<str, str>> = try { app_sessions_list(host, Tx { db: execution })? }
+    match sessions_opt {
+        .Some(.Ok(s)) => { sessions_json = s },
+        _ => { session_error = "Agent sessions could not be verified. Refresh to grant access." }
+    }
+    let has_discovered = false
+    let disc_items: Vec<str> = Vec.new()
+    if host_controls {
+        has_discovered = true
+        for item in app_discover_mcp(host, home)? {
+            let cmd_json = if item.has_stdio {
+                let all_parts: Vec<str> = Vec.new()
+                all_parts.push(item.command.clone())
+                for a in item.args { all_parts.push(a.clone()) }
+                std.json.encode(all_parts)
+            } else { "null" }
+            let already = first(host, r#"SELECT 1 FROM json_each(?1) WHERE
+                coalesce(value->>'$.sourceId','')=?2
+                OR (?3!='' AND coalesce(value->>'$.url','')=?3)
+                OR (?4!='null' AND json_type(value,'$.command')='array' AND json(value->'$.command')=json(?4))
+                LIMIT 1"#, [records_raw.clone(), item.id.clone(), item.url.clone(), cmd_json], "")? == "1"
+            if !already {
+                disc_items.push(app_public_discovered_json(host, item)?)
+            }
+        }
+    }
+    let conns_arr = "[${std.text.join(pub_conns, ",")}]"
+    let base = first(host, r#"SELECT json_object(
+        'connections', json(?1),
+        'presets', json('[]'),
+        'sessions', json(?2),
+        'sessionError', nullif(?3,''),
+        'callbackUrl', ?4
+    )"#, [conns_arr, sessions_json, session_error, callback_url], "{}")?
+    let final_json = if has_discovered {
+        let disc_arr = "[${std.text.join(disc_items, ",")}]"
+        first(host, "SELECT json_set(?1,'$.discovered',json(?2))", [base.clone(), disc_arr], base.clone())?
+    } else {
+        base
+    }
+    http.Response.json(200, std.json.decode<std.json.Value>(final_json)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+fn app_connections_create_http(db: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    if !root.is_object() { return denied(400, "Invalid JSON.") }
+    let has_command = root.get("command").is_some()
+    if has_command && !app_is_host_desktop(req, endpoint) {
+        return denied(403, "Add local commands from the host desktop.")
+    }
+    let cmd_json = if root.get("command") is .Some(c) { std.json.encode(c.to_value()) } else { "" }
+    let name = field(root, "name")
+    let url = field(root, "url")
+    let preset_id = field(root, "presetId")
+    let created = transaction(db, true, |mut tx: Tx| -> Result<str, str> {
+        app_create_record(tx, name, url, preset_id, has_command, cmd_json, "", "", false)?
+    })?
+    match created {
+        .Ok(rec) => http.Response.json(201, std.json.decode<std.json.Value>(app_public_record(host, rec, now)?)?)
+            .with_header("Cache-Control", "private, no-store"),
+        .Err(msg) => denied(400, msg)
+    }
+}
+
+fn app_connections_connect_http(db: u64, req: http.Request, endpoint: str, instance: str, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    let id = field(root, "id")
+    if id == "" { return denied(400, "id is required.") }
+    let owner = app_request_owner(host, req, endpoint)?
+    let host_controls = app_is_host_desktop(req, endpoint)
+    let client_id = field(root, "clientId")
+    let client_secret = field(root, "clientSecret")
+    if client_id.len() > 2048 || client_secret.len() > 4096 {
+        return denied(400, "OAuth app credentials are too long.")
+    }
+    if id.starts_with("found-") {
+        if owner != "host" || !host_controls {
+            return denied(403, "Enable discovered servers from the host desktop.")
+        }
+        let found_list = app_discover_mcp(host, home)?
+        let matched: Option<DiscoveredHostMcp> = .None
+        for item in found_list {
+            if item.id == id { matched = .Some(item.clone()); break }
+        }
+        let .Some(def) = matched else {
+            return denied(400, "Server settings changed. Refresh and enable the current definition.")
+        }
+        if def.reason != "" {
+            return denied(400, "Server settings changed. Refresh and enable the current definition.")
+        }
+        let def_name = def.name.clone()
+        let def_url = def.url.clone()
+        let def_id = def.id.clone()
+        let def_source = def.source.clone()
+        let def_stdio = def.has_stdio
+        let created = transaction(db, true, |mut tx: Tx| -> Result<str, str> {
+            app_create_record(tx, def_name, def_url, "", false, "", def_id, def_source, def_stdio)?
+        })?
+        match created {
+            .Ok(rec) => { id = scalar(host, "SELECT coalesce(?->>'$.id','')", rec, "")? },
+            .Err(msg) => return denied(400, msg)
+        }
+    }
+    let redirect_ok = ""
+    let redirect_err = ""
+    match app_valid_redirect_url("$endpoint/oauth/apps/callback") {
+        .Ok(r) => { redirect_ok = r },
+        .Err(e) => { redirect_err = e }
+    }
+    let prepared = transaction(db, true, |mut tx: Tx| -> Result<(str, bool), str> {
+        let rows = app_saved_raw(tx)?
+        let cur = first(tx, "SELECT value FROM json_each(?1) WHERE value->>'$.id'=?2 LIMIT 1", [rows.clone(), id.clone()], "")?
+        if cur == "" { return .Err("This connection no longer exists.") }
+        let is_local = scalar(tx, "SELECT CASE WHEN json_type(?,'$.local')='true' THEN '1' ELSE '0' END", cur, "0")? == "1"
+        if is_local && (owner != "host" || !host_controls) {
+            return .Err("Start local commands from the host desktop.")
+        }
+        let gen = std.Uuid.v4()?.text()
+        let next = first(tx, r#"SELECT json_set(?1,'$.generation',?2,'$.status','checking','$.grants',json('[]'),'$.tools',json('[]'))"#,
+            [cur, gen], "{}")?
+        if !is_local {
+            if redirect_ok == "" {
+                return .Err(redirect_err.clone())
+            }
+            let redirect = redirect_ok.clone()
+            let st = secret()?
+            let exp_at = now + APP_ATTEMPT_TTL_MS
+            let attempt = first(tx, r#"SELECT json_object('state',?1,'owner',?2,'redirect',?3,'expiresAt',CAST(?4 AS INTEGER))"#,
+                [st, owner.clone(), redirect.clone(), "$exp_at"], "{}")?
+            next = first(tx, "SELECT json_set(?1,'$.attempt',json(?2))", [next.clone(), attempt], next.clone())?
+            let prev_redir = scalar(tx, "SELECT coalesce(?->>'$.redirectUri','')", next, "")?
+            if client_id != "" {
+                let cobj = if client_secret != "" {
+                    first(tx, r#"SELECT json_object('client_id',?1,'client_secret',?2,'redirect_uris',json_array(?3))"#,
+                        [client_id.clone(), client_secret.clone(), redirect.clone()], "{}")?
+                } else {
+                    first(tx, r#"SELECT json_object('client_id',?1,'redirect_uris',json_array(?2))"#,
+                        [client_id.clone(), redirect.clone()], "{}")?
+                }
+                next = first(tx, "SELECT json_set(?1,'$.client',json(?2))", [next.clone(), cobj], next.clone())?
+            } else if prev_redir != redirect {
+                next = first(tx, "SELECT json_remove(?1,'$.client','$.discovery')", [next.clone()], next.clone())?
+            }
+            next = first(tx, "SELECT json_set(?1,'$.redirectUri',?2)", [next.clone(), redirect], next.clone())?
+        }
+        let updated_rows = first(tx, r#"SELECT coalesce((SELECT json_group_array(
+            CASE WHEN value->>'$.id'=?2 THEN json(?3) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+            [rows, id.clone(), next.clone()], "[]")?
+        save_setting(tx, APP_CONNECTIONS_KEY, updated_rows)?
+        .Ok((next, is_local))
+    })?
+    let (record, is_local) = match prepared {
+        .Ok(pair) => pair,
+        .Err(msg) => return denied(if msg == "Start local commands from the host desktop." { 403u16 } else { 400u16 }, msg)
+    }
+    let validated_rec = if is_local {
+        match app_validate_local_mcp(host, record.clone(), home)? {
+            .Ok(tools_json) => {
+                let tcount = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", tools_json, "0")?) ?? 0
+                let detail = if tcount > 0 {
+                    "Validated and ready for the agent sessions you choose."
+                } else {
+                    "Connected. This service did not advertise tools."
+                }
+                first(host, r#"SELECT json_remove(json_set(?1,'$.tools',json(?2),'$.status','connected','$.detail',?3,'$.checkedAt',CAST(?4 AS INTEGER)),'$.attempt')"#,
+                    [record.clone(), tools_json, detail, "$now"], record.clone())?
+            },
+            .Err(err_msg) => {
+                let detail = if scalar(host, "SELECT coalesce(?->>'$.sourceId','')", record, "")? != "" && err_msg.starts_with("Server settings changed") {
+                    err_msg
+                } else {
+                    "Couldn’t start the local MCP server. Check the executable, arguments and installed dependencies."
+                }
+                first(host, "SELECT json_set(?1,'$.status','unavailable','$.detail',?2,'$.tools',json('[]'))",
+                    [record.clone(), detail], record.clone())?
+            }
+        }
+    } else {
+        app_validate_remote_mcp(host, record.clone(), true, now)?
+    }
+    let saved = match app_replace_if_generation(db, validated_rec, false)? {
+        .Ok(r) => r,
+        .Err(msg) => return denied(409, msg)
+    }
+    let auth_url = scalar(host, "SELECT coalesce(?->>'$.attempt.authorizationUrl','')", saved, "")?
+    let pub_conn = app_public_record(host, saved, now)?
+    let reply_json = first(host, "SELECT json_object('connection',json(?1),'authorizationUrl',nullif(?2,''))",
+        [pub_conn, auth_url], "{}")?
+    http.Response.json(200, std.json.decode<std.json.Value>(reply_json)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+fn app_connections_disable_http(db: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let id = field(doc.root(), "id")
+    if id == "" { return denied(400, "id is required.") }
+    let updated = transaction(db, true, |mut tx: Tx| -> Result<str, str> {
+        let rows = app_saved_raw(tx)?
+        let cur = first(tx, "SELECT value FROM json_each(?1) WHERE value->>'$.id'=?2 LIMIT 1", [rows.clone(), id.clone()], "")?
+        if cur == "" { return .Err("This connection no longer exists.") }
+        let gen = std.Uuid.v4()?.text()
+        let next = first(tx, r#"SELECT json_remove(json_set(?1,
+            '$.generation',?2,'$.status','disconnected',
+            '$.detail','Off in Tot. Turn on to choose sessions again.',
+            '$.tools',json('[]'),'$.grants',json('[]'),'$.checkedAt',NULL
+        ),'$.tokens','$.attempt','$.expiresAt')"#, [cur, gen], "{}")?
+        let next_rows = first(tx, r#"SELECT coalesce((SELECT json_group_array(
+            CASE WHEN value->>'$.id'=?2 THEN json(?3) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+            [rows, id.clone(), next.clone()], "[]")?
+        save_setting(tx, APP_CONNECTIONS_KEY, next_rows)?
+        .Ok(next)
+    })?
+    match updated {
+        .Ok(rec) => http.Response.json(200, std.json.decode<std.json.Value>(app_public_record(host, rec, now)?)?)
+            .with_header("Cache-Control", "private, no-store"),
+        .Err(msg) => denied(400, msg)
+    }
+}
+
+fn app_connections_disconnect_http(db: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let id = field(doc.root(), "id")
+    if id == "" { return denied(400, "id is required.") }
+    transaction(db, true, |mut tx: Tx| -> () {
+        let rows = app_saved_raw(tx)?
+        let next_rows = first(tx, r#"SELECT coalesce((SELECT json_group_array(json(value)) FROM json_each(?1) WHERE value->>'$.id'!=?2),'[]')"#,
+            [rows, id.clone()], "[]")?
+        save_setting(tx, APP_CONNECTIONS_KEY, next_rows)?
+    })?
+    http.Response.json(200, std.json.decode<std.json.Value>(r#"{"disconnected":true}"#)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+fn app_connections_grant_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    let id = field(root, "id")
+    let env_id = field(root, "environmentId")
+    let thread_id = field(root, "threadId")
+    let provider_instance_id = field(root, "providerInstanceId")
+    if id == "" || env_id == "" || thread_id == "" || provider_instance_id == "" {
+        return denied(400, "id, environmentId, threadId and providerInstanceId are required.")
+    }
+    let allowed_opt: Option<bool> = if root.get("allowed") is .Some(v) { v.to_value().as_bool() } else { .None }
+    let .Some(allowed) = allowed_opt else {
+        return denied(400, "Choose whether to allow this agent session.")
+    }
+    let key = app_session_key(host, env_id, thread_id, provider_instance_id)?
+    if allowed {
+        let sessions_json = match app_sessions_list(host, Tx { db: execution })? {
+            .Ok(s) => s,
+            .Err(_) => return denied(400, "This exact agent session is not available.")
+        }
+        let matched = first(host, r#"SELECT value FROM json_each(?1)
+            WHERE value->>'$.environmentId'=?2 AND value->>'$.threadId'=?3 AND value->>'$.providerInstanceId'=?4 LIMIT 1"#,
+            [sessions_json, env_id, thread_id, provider_instance_id], "")?
+        if matched == "" {
+            return denied(400, "This exact agent session is not available.")
+        }
+        let supported = scalar(host, "SELECT CASE WHEN json_type(?,'$.supported')='true' THEN '1' ELSE '0' END", matched, "0")? == "1"
+        if !supported {
+            let reason = scalar(host, "SELECT coalesce(nullif(?->>'$.reason',''),'This exact agent session is not available.')", matched, "This exact agent session is not available.")?
+            return denied(400, reason)
+        }
+    }
+    let updated = transaction(db, true, |mut tx: Tx| -> Result<str, str> {
+        let rows = app_saved_raw(tx)?
+        let cur = first(tx, "SELECT value FROM json_each(?1) WHERE value->>'$.id'=?2 LIMIT 1", [rows.clone(), id.clone()], "")?
+        if cur == "" { return .Err("This connection no longer exists.") }
+        if allowed {
+            let pub_view = app_public_record(tx, cur, now)?
+            if scalar(tx, "SELECT coalesce(?->>'$.status','')", pub_view, "")? != "connected" {
+                return .Err("Connect and validate this service before granting access.")
+            }
+        }
+        let next_grants = if allowed {
+            first(tx, r#"SELECT coalesce((SELECT json_group_array(g) FROM (
+                SELECT value AS g FROM json_each(?1,'$.grants') WHERE value!=?2
+                UNION ALL SELECT ?2)),'[]')"#, [cur.clone(), key.clone()], "[]")?
+        } else {
+            first(tx, r#"SELECT coalesce((SELECT json_group_array(value) FROM json_each(?1,'$.grants') WHERE value!=?2),'[]')"#,
+                [cur.clone(), key.clone()], "[]")?
+        }
+        let next = first(tx, "SELECT json_set(?1,'$.grants',json(?2))", [cur, next_grants], "{}")?
+        let next_rows = first(tx, r#"SELECT coalesce((SELECT json_group_array(
+            CASE WHEN value->>'$.id'=?2 THEN json(?3) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+            [rows, id.clone(), next.clone()], "[]")?
+        save_setting(tx, APP_CONNECTIONS_KEY, next_rows)?
+        .Ok(next)
+    })?
+    match updated {
+        .Ok(rec) => http.Response.json(200, std.json.decode<std.json.Value>(app_public_record(host, rec, now)?)?)
+            .with_header("Cache-Control", "private, no-store"),
+        .Err(msg) => denied(400, msg)
+    }
+}
+
+fn app_connections_callback_http(db: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if app_require_full_control(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let root = doc.root()
+    let state = field(root, "state")
+    if state == "" { return denied(400, "state is required.") }
+    let code = field(root, "code")
+    let oauth_err = field(root, "error")
+    let iss = field(root, "iss")
+    let owner = app_request_owner(host, req, endpoint)?
+    let redirect = "$endpoint/oauth/apps/callback"
+    // Atomically verify & mark attempt consumed (single-use) before any network I/O.
+    let claimed = transaction(db, true, |mut tx: Tx| -> Result<str, str> {
+        let rows = app_saved_raw(tx)?
+        let cur = first(tx, "SELECT value FROM json_each(?1) WHERE value->>'$.attempt.state'=?2 LIMIT 1", [rows.clone(), state.clone()], "")?
+        if cur == "" {
+            return .Err("This sign-in expired or belongs to another Tot device. Reconnect from Settings.")
+        }
+        let consumed = scalar(tx, "SELECT CASE WHEN json_type(?,'$.attempt.consumed')='true' THEN '1' ELSE '0' END", cur, "0")? == "1"
+        let exp_at = std.num.parse_i64(scalar(tx, "SELECT coalesce(CAST(?->>'$.attempt.expiresAt' AS INTEGER),0)", cur, "0")?) ?? 0
+        let att_owner = scalar(tx, "SELECT coalesce(?->>'$.attempt.owner','')", cur, "")?
+        let att_redir = scalar(tx, "SELECT coalesce(?->>'$.attempt.redirect','')", cur, "")?
+        if consumed || exp_at <= now || att_owner != owner || att_redir != redirect {
+            return .Err("This sign-in expired or belongs to another Tot device. Reconnect from Settings.")
+        }
+        let id = scalar(tx, "SELECT coalesce(?->>'$.id','')", cur, "")?
+        let next = first(tx, "SELECT json_set(?1,'$.attempt.consumed',json('true'))", [cur], "{}")?
+        let next_rows = first(tx, r#"SELECT coalesce((SELECT json_group_array(
+            CASE WHEN value->>'$.id'=?2 THEN json(?3) ELSE json(value) END) FROM json_each(?1)),'[]')"#,
+            [rows, id, next.clone()], "[]")?
+        save_setting(tx, APP_CONNECTIONS_KEY, next_rows)?
+        .Ok(next)
+    })?
+    let rec = match claimed {
+        .Ok(r) => r,
+        .Err(msg) => return denied(400, msg)
+    }
+    if oauth_err != "" || code == "" || code.len() > 4096 {
+        let cancelled = first(host, r#"SELECT json_remove(json_set(?1,'$.status','needs-sign-in','$.detail','Sign-in was cancelled. Reconnect when ready.'),'$.attempt')"#,
+            [rec.clone()], rec.clone())?
+        let saved = match app_replace_if_generation(db, cancelled, false)? {
+            .Ok(r) => r,
+            .Err(msg) => return denied(409, msg)
+        }
+        return http.Response.json(200, std.json.decode<std.json.Value>(app_public_record(host, saved, now)?)?)
+            .with_header("Cache-Control", "private, no-store")
+    }
+    let expected_iss = scalar(host, "SELECT coalesce(?->>'$.discovery.authorizationServerMetadata.issuer','')", rec, "")?
+    if iss != "" && expected_iss != "" && iss != expected_iss {
+        let failed = first(host, r#"SELECT json_remove(json_set(?1,'$.status','needs-sign-in','$.detail','Sign-in could not be completed. Reconnect to try again.','$.tools',json('[]')),'$.attempt')"#,
+            [rec.clone()], rec.clone())?
+        let saved = match app_replace_if_generation(db, failed, false)? {
+            .Ok(r) => r,
+            .Err(msg) => return denied(409, msg)
+        }
+        return http.Response.json(200, std.json.decode<std.json.Value>(app_public_record(host, saved, now)?)?)
+            .with_header("Cache-Control", "private, no-store")
+    }
+    let token_ep = scalar(host, "SELECT coalesce(?->>'$.discovery.authorizationServerMetadata.token_endpoint','')", rec, "")?
+    let verifier = scalar(host, "SELECT coalesce(?->>'$.attempt.verifier','')", rec, "")?
+    let client_id = scalar(host, "SELECT coalesce(?->>'$.client.client_id','')", rec, "")?
+    let client_secret = scalar(host, "SELECT coalesce(?->>'$.client.client_secret','')", rec, "")?
+    let server_url = scalar(host, "SELECT coalesce(?->>'$.url','')", rec, "")?
+    if token_ep == "" || verifier == "" || client_id == "" {
+        let failed = first(host, r#"SELECT json_remove(json_set(?1,'$.status','needs-sign-in','$.detail','Sign-in could not be completed. Reconnect to try again.','$.tools',json('[]')),'$.attempt')"#,
+            [rec.clone()], rec.clone())?
+        let saved = match app_replace_if_generation(db, failed, false)? {
+            .Ok(r) => r,
+            .Err(msg) => return denied(409, msg)
+        }
+        return http.Response.json(200, std.json.decode<std.json.Value>(app_public_record(host, saved, now)?)?)
+            .with_header("Cache-Control", "private, no-store")
+    }
+    let form_pairs: Vec<(str, str)> = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", redirect),
+        ("client_id", client_id),
+        ("code_verifier", verifier),
+        ("resource", server_url)
+    ]
+    if client_secret != "" { form_pairs.push(("client_secret", client_secret)) }
+    let hdrs: Vec<(str, str)> = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+    let tok_res = try app_outbound_http(.Post, token_ep, hdrs.view_of(), form_encode(form_pairs.view_of()), 15000)
+    let with_tokens: Result<str, str> = match tok_res {
+        .Ok(resp) if resp.status >= 200 && resp.status < 300 => {
+            match (try std.json.decode<std.json.Value>(resp.body)) {
+                .Ok(tok) if tok.is_object() && attr(tok, "access_token") != "" => {
+                    let next = first(host, "SELECT json_set(?1,'$.tokens',json(?2))", [rec.clone(), std.json.encode(tok)], rec.clone())?
+                    let exp_in = (tok.get("expires_in") ?? std.json.Value.Null).as_i64()
+                    if exp_in is .Some(secs) {
+                        let exp_at = now + secs * 1000
+                        next = first(host, "SELECT json_set(?1,'$.expiresAt',CAST(?2 AS INTEGER))", [next.clone(), "$exp_at"], next.clone())?
+                    } else {
+                        next = first(host, "SELECT json_remove(?1,'$.expiresAt')", [next.clone()], next.clone())?
+                    }
+                    .Ok(next)
+                },
+                _ => .Err("invalid token")
+            }
+        },
+        _ => .Err("token exchange failed")
+    }
+    let next_rec = match with_tokens {
+        .Ok(r) => {
+            match app_replace_if_generation(db, r.clone(), false)? {
+                .Ok(saved_tok) => app_validate_remote_mcp(host, saved_tok, false, now)?,
+                .Err(msg) => return denied(409, msg)
+            }
+        },
+        .Err(_) => first(host, r#"SELECT json_remove(json_set(?1,'$.status','needs-sign-in','$.detail','Sign-in could not be completed. Reconnect to try again.','$.tools',json('[]')),'$.attempt')"#,
+            [rec.clone()], rec.clone())?
+    }
+    let final_saved = match app_replace_if_generation(db, next_rec, false)? {
+        .Ok(r) => r,
+        .Err(msg) => return denied(409, msg)
+    }
+    http.Response.json(200, std.json.decode<std.json.Value>(app_public_record(host, final_saved, now)?)?)
+        .with_header("Cache-Control", "private, no-store")
+}
+
+// Unified dispatcher for route IDs 174..=181.
+fn app_connections_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, home: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    match req.route_id() {
+        174u32 => app_connections_list_http(db, execution, req, endpoint, instance, home, now)?,
+        175u32 => app_connections_create_http(db, req, endpoint, instance, now)?,
+        176u32 => app_connections_connect_http(db, req, endpoint, instance, home, now)?,
+        177u32 => app_connections_disable_http(db, req, endpoint, instance, now)?,
+        178u32 => app_connections_disconnect_http(db, req, endpoint, instance, now)?,
+        179u32 => app_connections_grant_http(db, execution, req, endpoint, instance, now)?,
+        180u32 => app_connections_callback_http(db, req, endpoint, instance, now)?,
+        181u32 => app_connections_oauth_page_http()?,
+        _ => http.Response.status(404)
+    }
+}

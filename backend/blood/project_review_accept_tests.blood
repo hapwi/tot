@@ -1,0 +1,77 @@
+namespace tot
+
+fn review_short(h: HandoffHost, name: str, decision: std.json.Value, deadline: u64) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let count = scalar(h.tx,"SELECT count(*) FROM orchestration_events WHERE event_type='thread.settled' AND stream_id=?",attr(decision,"threadId"),"")?
+    if name == "quick" {
+        assert count == "1" && first(h.host,REVIEW_RECEIPTS,[],"none")? == "none"
+        assert first(h.tx,"SELECT count(*) FROM tot_review_tasks",[],"")? == "0"
+    } else {
+        assert count == "0" && attr(wh_json(review_receipt(h)?)?,"action") == "blocked"
+    }
+    let workspace = "${h.root}/tot-dev.execution/workspace"
+    while !std.sys.Fs.exists("$workspace/deliveries")? { wh_pause(deadline) }
+    assert std.sys.Fs.read_text("$workspace/deliveries")? == "worker-report\n"
+    assert std.sys.Fs.read_text("$workspace/reported-run")? == attr(decision,"runId")
+}
+
+fn review_accept(h: HandoffHost, decision: std.json.Value, original: str, reviewer: str, name: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let raw = review_receipt(h)?
+    assert !raw.contains("primary-only-marker")
+    let receipt = wh_json(raw)?
+    let run = attr(decision,"runId")
+    assert attr(receipt,"action") == "accept" && attr(receipt,"leadRun") == reviewer && attr(receipt,"runId") == run
+    assert receipt.get("findings")? == text_array(["The thread checkout has the expected marker."])?
+    let evidence = receipt.get("evidenceIds")?
+    assert evidence.len() == 1
+    let id = evidence.at(0)?.as_str() ?? ""
+    assert id != "" && id != "latest-read" && strings_of(receipt.get("directIds")?).contains(id)
+    let runs = strings_of(decision.get("runs")?)
+    let rows = wh_json(first(h.tx,r#"SELECT json_group_array(json_array(d.thread_id,coalesce((SELECT max(revision)
+        FROM tot_review_revisions WHERE task_id=q.task_id),q.revision))) FROM tot_review_tasks q
+        JOIN tot_delegations d ON d.run_id=q.worker_run WHERE q.task_id=? AND q.worker_run=? AND d.parent_run=?"#,
+        [attr(decision,"taskId"),runs[0].clone(),original.clone()],"")?)?
+    assert rows.len() == 1 && rows.at(0)?.at(1)? == wh_json("${runs.len()-1}")?
+    let worker = rows.at(0)?.at(0)?.as_str() ?? ""
+    let envs = strings_of(wh_json(first(h.tx,"SELECT json_group_array(id) FROM tot_environment",[],"")?)?)
+    assert envs.len() == 1
+    let target = wh_json("{\"environmentId\":\"${envs[0]}\",\"threadId\":\"$worker\",\"runId\":\"$run\"}")?
+    let control = "agent/native-control"
+    let manual = name == "manual"
+    let pin = name == "pin"
+    if manual || pin {
+        let view = wh_native(h,HandoffWorker { thread: worker.clone(), run: run.clone() },"read",200)?
+        assert view.get("canSettle")? == .Bool(manual) && flag(view,"supportsExactControl")
+    }
+    let settle = with_member(target,"action",json_text("settle"))
+    let result = with_member(target,"status",json_text("confirmed"))
+    if pin { let _ = wh_call(h,control,std.json.encode(settle),409)? }
+    if manual {
+        let stale = HandoffWorker { thread: worker.clone(), run: runs[0].clone() }
+        assert wh_native(h,stale,"read",200)?.get("canSettle")? == .Bool(false)
+        let _ = wh_native(h,stale,"settle",409)?
+        let other = with_member(target,"environmentId",json_text("elsewhere"))
+        let _ = wh_call(h,control,std.json.encode(with_member(other,"action",json_text("settle"))),403)?
+        run_sql(h.host,"INSERT OR REPLACE INTO settings VALUES('paused-agents',?)",["[$other,$target]"])?
+        assert wh_call(h,control,std.json.encode(settle),200)? == result
+        assert wh_json(first(h.host,"SELECT value FROM settings WHERE key='paused-agents'",[],"")?)? == wh_json("[$other]")?
+        let commands = strings_of(wh_json(first(h.tx,"SELECT json_group_array(command_id) FROM orchestration_events WHERE event_type='thread.settled'",[],"")?)?)
+        assert commands.len() == 1 && commands[0].starts_with("tot-worker-settle:$worker:$run:")
+    }
+    if !pin {
+        assert wh_call(h,control,std.json.encode(settle),200)? == result
+        let _ = wh_call(h,control,std.json.encode(with_member(target,"action",json_text("resume"))),403)?
+        let _ = wh_call(h,"agent/stop",std.json.encode(target),409)?
+    }
+    let events = scalar(h.tx,r#"SELECT json_group_array(json_array(e.event_type,c.command_type,c.status)) FROM orchestration_events e
+        JOIN orchestration_command_receipts c USING(command_id) WHERE e.stream_id=? AND e.event_type IN ('thread.pinned','thread.settled')"#,worker,"")?
+    let state = wh_json(scalar(h.tx,"SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id=?",worker,"")?)?
+    assert attr(state,"archivedAt") == "" && attr(state,"deletedAt") == ""
+    if pin {
+        assert events == r#"[["thread.pinned","thread.pin","accepted"]]"#
+        assert attr(state,"pinnedAt") != "" && attr(state,"settledAt") == ""
+    } else {
+        assert events == r#"[["thread.settled","thread.auto-settle","accepted"]]"#
+        assert attr(state,"settledAt") != "" && attr(state,"settledOverride") == "settled"
+    }
+    worker.clone()
+}

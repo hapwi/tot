@@ -1095,6 +1095,34 @@ fn team_running_cards_keep_neutral_surfaces_and_distinct_interaction_states() {
 }
 
 #[test]
+fn team_keeps_recent_project_threads_visible_after_they_finish() {
+    let mut s = team_inset_fixture();
+    let project = &mut s.catalog.project_bots[0];
+    project.workers.clear();
+    project.settled_workers = Some(serde_json::from_value(serde_json::json!([
+        {"threadId":"fix","title":"Repair the import","status":"completed","settled":false,"model":"Codex"},
+        {"threadId":"build","title":"Build the project","status":"failed","settled":false,"model":"Codex"},
+        {"threadId":"archive","title":"Earlier work","status":"completed","settled":true}
+    ])).unwrap());
+    let mut rt = Runtime::new(s, view, (940., 880.), Env::new(true, 1.));
+    settle(&mut rt);
+    press(&mut rt, "open-team");
+    settle(&mut rt);
+    assert!(find(&rt, "team-empty").is_none());
+    for (id, status) in [("fix","Finished"), ("build","Failed")] {
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(&format!("team-settled/{id}"))
+            && e.label.as_deref().is_some_and(|label| label.ends_with(status))));
+    }
+    assert!(find(&rt, "team-settled/archive").is_none());
+    press(&mut rt, "team-settled-toggle");
+    settle(&mut rt);
+    assert!(find(&rt, "team-settled/archive").is_some());
+    press(&mut rt, "team-settled/fix");
+    settle(&mut rt);
+    assert!(matches!(&rt.state.page, Page::Worker { thread, .. } if thread == "fix"));
+}
+
+#[test]
 fn team_settled_rows_collapse_without_affecting_the_project_or_active_workers() {
     for size in [(390., 740.), (1400., 860.)] {
         let mut s = team_inset_fixture();

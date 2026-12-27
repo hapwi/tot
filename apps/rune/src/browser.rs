@@ -299,7 +299,6 @@ pub struct Browser {
     occluder: Cell<Option<[f32; 4]>>,
     /// Window-point rect of a floating composer popover (model picker or saved prompts).
     popover_rect: Cell<Option<[f32; 4]>>,
-    voice_rect: Cell<Option<[f32; 4]>>,
     chrome_popup: Option<[f32; 4]>,
     device: device::Device,
 }
@@ -431,7 +430,6 @@ impl Browser {
             control_notice: None,
             occluder: Cell::new(None),
             popover_rect: Cell::new(None),
-            voice_rect: Cell::new(None),
             chrome_popup: None,
             device: device::Device::default(),
         }
@@ -650,9 +648,6 @@ impl Browser {
             self.present();
         }
     }
-    pub fn voice_overlay(&self, rect: Option<[f32; 4]>) {
-        self.voice_rect.set(rect.filter(|[_, _, w, h]| *w >= 1. && *h >= 1.));
-    }
     pub(crate) fn occluder(&self) -> Option<[f32; 4]> {
         self.occluder.get()
     }
@@ -855,11 +850,10 @@ impl Browser {
                         cutout(rect, self.occluder.get(), s),
                         cutout(rect, menu, s),
                         cutout(rect, self.popover_rect.get(), s),
-                        cutout(rect, self.voice_rect.get(), s),
                         cutout(rect, self.chrome_popup, s),
                     ])
                 } else {
-                    (uncovered(rect, self.occluder.get()), [None; 5])
+                    (uncovered(rect, self.occluder.get()), [None; 4])
                 };
                 let [x, y, w, h] = rect;
                 (w >= 1. && h >= 1.).then(|| {
@@ -880,7 +874,7 @@ impl Browser {
         if target == self.shown.replace(target) && !size_changed { return None; }
         Some(match target {
             Some((id, rect, cuts)) => Cmd::Show { id: Some(id), rect, cuts, viewport },
-            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 5], viewport: None },
+            None => Cmd::Show { id: None, rect: [0; 4], cuts: [None; 4], viewport: None },
         })
     }
 
@@ -1861,7 +1855,7 @@ mod tests {
         browser.new_tab(HOME);
         browser.new_tab("https://example.com");
         let web = browser.tab().unwrap().id;
-        let visible = Some((web, [2, 8, 640, 480], [None; 5]));
+        let visible = Some((web, [2, 8, 640, 480], [None; 4]));
         assert!(matches!(browser.presentation_change(visible), Some(Cmd::Show { id: Some(id), .. }) if id == web));
         browser.select(0);
         assert!(browser.active_blank());
@@ -1914,15 +1908,15 @@ mod tests {
         browser.layout([400., 80., 600., 400.], 2.);
         browser.chrome_popup(Some([120., 45., 280., 200.]));
         let target = browser.presentation_target(true).unwrap();
-        assert_eq!(target, (id, [800, 160, 1200, 800], [None; 5]));
+        assert_eq!(target, (id, [800, 160, 1200, 800], [None; 4]));
         assert!(matches!(browser.presentation_change(Some(target)), Some(Cmd::Show { id: Some(_), .. })));
         browser.layout([380., 80., 650., 420.], 2.);
         let (id, rect, cuts) = browser.presentation_target(true).unwrap();
         assert_eq!(rect, [760, 160, 1300, 840]);
-        assert_eq!(cuts[4], Some([0, 0, 40, 330]));
+        assert_eq!(cuts[3], Some([0, 0, 40, 330]));
         assert!(matches!(browser.presentation_change(Some((id, rect, cuts))), Some(Cmd::Show { id: Some(_), .. })));
         browser.chrome_popup(None);
-        assert_eq!(browser.presentation_target(true), Some((id, rect, [None; 5])));
+        assert_eq!(browser.presentation_target(true), Some((id, rect, [None; 4])));
     }
 
     #[test]

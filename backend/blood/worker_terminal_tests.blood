@@ -1,0 +1,99 @@
+namespace tot
+
+priv fn scoped_terminal(tx: Tx, plan: CodexStart, args: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let params = scalar(tx,"SELECT json_object('arguments',json(?))",args,"")?
+    worker_terminal_tool(tx,tx,plan,std.json.decode<std.json.Value>(params)?)?
+}
+
+test "worker terminal scope follows live delegation, checkout and continuation" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-worker-terminal", |dir: str| -> () {
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            terminal_init(tx)?
+            permission_owner_fixture(tx)?
+            let root = checkout_fixture(dir)?
+            let .Some(worker) = allocate_worker_checkout(root,"worker") else { assert false; return }
+            save_setting(tx,"discovery",scalar(tx,r#"SELECT json_object('environmentId','env','projects',
+                json_array(json_object('id','p','workspaceRoot',?)))"#,root,"")?)?
+            run_sql(tx,r#"UPDATE projection_projects SET workspace_root=?,
+                scripts_json='[{"id":"dev","name":"Preview","command":"hidden script"}]' WHERE project_id='p'"#,[root.clone()])?
+            run_sql(tx,"UPDATE tot_worker_checkouts SET workspace_root=?",[root.clone()])?
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.worktreePath',?) WHERE thread_id='worker'",[worker.path.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoint_scopes VALUES('scope','worker','first',
+                'w',NULL,'w','root',1,1,'now',json_object('cwd',?))"#,[worker.path.clone()])?
+            run_sql(tx,r#"INSERT INTO tot_terminals(environment,thread,terminal,name,cwd,command,status,output)
+                VALUES('env','worker','own','Build',?1,'hidden command','exited','result'),
+                ('env','other','other','Other',?1,'hidden','running','outside'),
+                ('env','worker','stale','Stale','/other','hidden','running','outside'),
+                ('other','worker','foreign','Foreign',?1,'hidden','running','outside')"#,[worker.path.clone()])?
+            let plan = CodexStart { thread: "worker", run: "first", message: "task", binding: "w", cwd: worker.path.clone(),
+                instance: "codex", mode: "auto-accept-edits", interaction: "default", native: "", model: "offline", effort: "", text: "" }
+            let list = r#"{"action":"list"}"#
+            let read = r#"{"action":"read","threadId":"worker","terminalId":"own"}"#
+            let page = scoped_terminal(tx,plan,list)?
+            assert page.contains("Build") && !page.contains("hidden")
+            assert scalar(tx,"SELECT json_array_length(?)",page,"")?=="1"
+            assert scoped_terminal(tx,plan,read)?.contains("result")
+            let scripts = scoped_terminal(tx,plan,r#"{"action":"scripts"}"#)?
+            assert scripts.contains("Preview") && !scripts.contains("hidden")
+            for request in [
+                r#"{"action":"start","command":"no"}"#,r#"{"action":"stop","terminalId":"own"}"#,
+                r#"{"action":"restart","terminalId":"own"}"#,r#"{"action":"read","terminalId":"other"}"#,
+                r#"{"action":"read","terminalId":"stale"}"#,r#"{"action":"read","terminalId":"foreign"}"#,
+                r#"{"action":"list","threadId":"other"}"#,r#"{"action":"scripts","projectId":"p"}"#,
+                r#"{"action":"list","extra":true}"#
+            ] { assert scoped_terminal(tx,plan,request)?=="" }
+            for change in [
+                "UPDATE tot_worker_checkouts SET verified=0",
+                "UPDATE tot_worker_results SET epoch='other'",
+                "UPDATE orchestration_v2_projection_runs SET status='interrupted' WHERE run_id='run'",
+                "DELETE FROM settings WHERE key='acting-for:env:worker:run:first'"
+            ] {
+                run_sql(tx,"SAVEPOINT fixture",[])?
+                run_sql(tx,change,[])?
+                assert scoped_terminal(tx,plan,list)?==""
+                run_sql(tx,"ROLLBACK TO fixture",[])?
+                run_sql(tx,"RELEASE fixture",[])?
+            }
+            run_sql(tx,"SAVEPOINT read_only",[])?
+            run_sql(tx,"DELETE FROM tot_worker_checkouts",[])?
+            run_sql(tx,"UPDATE orchestration_v2_projection_threads SET runtime_mode='approval-required',payload_json='{}' WHERE thread_id='worker'",[])?
+            run_sql(tx,"UPDATE orchestration_v2_projection_checkpoint_scopes SET payload_json=json_object('cwd',?)",[root.clone()])?
+            run_sql(tx,"UPDATE tot_delegations SET binding=json_set(binding,'$.runtimeMode','approval-required')",[])?
+            let readonly = first(tx,"SELECT binding FROM tot_delegations",[],"")?
+            save_setting(tx,"acting-for:env:worker:thread",readonly)?
+            save_setting(tx,"acting-for:env:worker:run:first",readonly)?
+            plan.mode="approval-required"
+            plan.cwd=root.clone()
+            assert scoped_terminal(tx,plan,r#"{"action":"scripts"}"#)?.contains("Preview")
+            assert scoped_terminal(tx,plan,list)?=="[]"
+            run_sql(tx,"ROLLBACK TO read_only",[])?
+            run_sql(tx,"RELEASE read_only",[])?
+            plan.mode="auto-accept-edits"
+            plan.cwd=worker.path.clone()
+            let target = WorkerTarget { env: "env", project: "p", thread: "worker", run: "first", latest: "first" }
+            let result = r#"{"threadId":"worker","runId":"next","messageId":"resume"}"#
+            run_sql(tx,"INSERT INTO tot_codex_resumes VALUES('first','env','worker','next','resume',?)",[result.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('next','worker',2,'codex','codex',
+                'w','running','now',NULL,'{"userMessageId":"resume","activeAttemptId":"w","rootNodeId":"w"}')"#,[])?
+            let resumed = resume_binding(tx,tx,target,stored_json(tx,"acting-for:env:worker:thread")?,result,"next","later")?
+            save_run_owner(tx,"env","worker","next",resumed)?
+            assert scoped_terminal(tx,plan,read)?==""
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='interrupted' WHERE run_id='first'",[])?
+            for table in ["tot_codex_starts","orchestration_v2_projection_run_attempts","orchestration_v2_projection_checkpoint_scopes"] {
+                run_sql(tx,"UPDATE $table SET run_id='next' WHERE run_id='first'",[])?
+            }
+            plan.run="next"
+            plan.message="resume"
+            assert scoped_terminal(tx,plan,read)?.contains("result")
+            assert checkout_git(worker.path,["switch","-qc","moved"]).is_some()
+            assert scoped_terminal(tx,plan,read)?==""
+        })?
+    }
+}

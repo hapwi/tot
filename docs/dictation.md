@@ -1,6 +1,6 @@
 # On-device dictation
 
-The composer microphone records a draft. **Finish dictation** transcribes it on the device and adds the words to the end of your existing draft. **Cancel dictation** discards the recording. Tot does not send the draft until you choose **Send**. Dictation does not use the Tot host, the Live Voice key, or a cloud fallback. Starting a chat session and sending a message still use your Tot connection.
+The composer microphone records a draft. **Finish dictation** transcribes it on the device and adds the words to the end of your existing draft. **Cancel dictation** discards the recording. Tot does not send the draft until you choose **Send**. Dictation does not use the Tot host or a cloud fallback. Starting a chat session and sending a message still use your Tot connection.
 
 ## Set up on macOS or Linux
 

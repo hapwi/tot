@@ -1,0 +1,99 @@
+namespace codex_protocol_peer
+
+struct Reader { buf: std.bytes.Bytes, pos: u64 = 0 }
+
+priv fn read(mut input: Reader, method: str) -> std.json.Value
+    needs { std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let line = fixture_io.read_line(mut input.buf,mut input.pos)?
+    let frame = std.json.decode<std.json.Value>(line)?
+    if method != "" { assert frame.get("method")? == .Str(method.clone()) }
+    frame
+}
+
+priv fn send(raw: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$raw\n")?
+}
+
+priv fn transport(mut input: Reader, turn: std.json.Value)
+    needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let p = turn.get("params")?
+    assert p.get("threadId")? == .Str("native/exact") && p.get("approvalPolicy")? == .Str("untrusted")
+    let policy = p.get("sandboxPolicy")?
+    assert policy.len() == 1 && policy.get("type")? == .Str("readOnly") && p.get("approvalsReviewer")? == .Str("user")
+    assert p.get("input")?.at(0)?.get("text")? == .Str("hello 🩸")
+    send(r#"{"id":42,"method":"item/commandExecution/requestApproval","params":{}}"#)?
+    let rejected = read(mut input,"")?
+    assert std.json.encode(rejected.get("id")?) == "42" && std.json.encode(rejected.get("error")?.get("code")?) == "-32601"
+
+    // Split the last UTF-8 character, then finish the CRLF frame and acknowledge the turn in one write.
+    let delta = r#"{"method":"item/agentMessage/delta","params":{"threadId":"native/exact","turnId":"turn/1","itemId":"answer","delta":"🩸"}}"#
+    let combined = "$delta\r\n{\"id\":${turn.get("id")?},\"result\":{\"turn\":{\"id\":\"turn/1\"}}}\n"
+    let bytes = std.bytes.of_str(combined)
+    let cut = delta.find("🩸")? + 3
+    std.sys.Stdio.write_out(bytes.view_of()[0..cut])?
+    std.sys.Clock.sleep(std.time.millis(10))
+    std.sys.Stdio.write_out(bytes.view_of()[cut..bytes.len()])?
+    send(r#"{"method":"turn/completed","params":{"threadId":"foreign","turn":{"id":"turn/1","status":"failed"}}}"#)?
+    send(r#"{"method":"turn/completed","params":{"threadId":"native/exact","turn":{"id":"other","status":"failed"}}}"#)?
+    send(r#"{"method":"item/agentMessage/delta","params":{"threadId":"native/exact","turnId":"turn/1","itemId":"answer","delta":" response"}}"#)?
+    send(r#"{"method":"item/completed","params":{"threadId":"native/exact","turnId":"turn/1","item":{"type":"agentMessage","id":"answer","phase":"final_answer","text":"🩸 response!"}}}"#)?
+    send(r#"{"method":"turn/completed","params":{"threadId":"native/exact","turn":{"id":"turn/1","status":"completed"}}}"#)?
+}
+
+priv fn tokens(input: u64, cached: u64, output: u64, reasoning: u64) -> str {
+    "{\"totalTokens\":${input+output},\"inputTokens\":$input,\"cachedInputTokens\":$cached,\"outputTokens\":$output,\"reasoningOutputTokens\":$reasoning}"
+}
+
+priv fn usage(thread: str, turn: str, total: str, last: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    send("{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$turn\",\"tokenUsage\":{\"total\":$total,\"last\":$last}}}")?
+}
+
+priv fn usage_stream(mode: str, id: std.json.Value) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    // Old usage precedes the acknowledgement. The next event has the right turn but a foreign thread.
+    let previous = tokens(1000,500,100,0)
+    usage("native/u1","turn/prev",previous,previous)?
+    send("{\"id\":$id,\"result\":{\"turn\":{\"id\":\"turn/1\"}}}")?
+    let foreign = tokens(90000,0,9999,0)
+    usage("native/foreign","turn/1",foreign,foreign)?
+    if mode == "complete" {
+        for _ in 0..2 { usage("native/u1","turn/1",tokens(1010,505,102,1),tokens(10,5,2,1))? }
+        usage("native/u1","turn/1",tokens(1030,515,108,3),tokens(20,10,6,2))?
+        send(r#"{"method":"item/completed","params":{"threadId":"native/u1","turnId":"turn/1","item":{"type":"collabAgentToolCall","id":"spawn-1","tool":"spawnAgent"}}}"#)?
+        send(r#"{"method":"item/completed","params":{"threadId":"native/u1","turnId":"turn/1","item":{"type":"agentMessage","id":"a1","phase":"final_answer","text":"done"}}}"#)?
+    } else if mode == "interrupted" {
+        usage("native/u1","turn/1",tokens(1020,504,105,2),tokens(20,4,5,2))?
+    } else if mode == "disconnect" {
+        usage("native/u1","turn/1",tokens(1012,503,105,1),tokens(12,3,5,1))?
+        return
+    } else { assert mode == "unavailable" }
+    let status = if mode == "interrupted" { "interrupted" } else { "completed" }
+    send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"native/u1\",\"turn\":{\"id\":\"turn/1\",\"status\":\"$status\"}}}")?
+}
+
+priv fn run(mode: str) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    let input = Reader { buf: std.bytes.Bytes.new() }
+    let init = read(mut input,"initialize")?
+    assert init.get("params")?.get("capabilities")?.get("experimentalApi")? == .Bool(true)
+    send("{\"id\":${init.get("id")?},\"result\":{\"userAgent\":\"test/0.171.0\"}}")?
+    let _ = read(mut input,"initialized")?
+    let resume = mode == "resume" || mode == "wrong"
+    let req = read(mut input,if resume { "thread/resume" } else { "thread/start" })?
+    let params = req.get("params")?
+    assert params.get("cwd")? == .Str("/dev") && params.get("model")? == .Str("example") && params.get("sandbox")? == .Str("read-only")
+    if resume { assert params.get("threadId")? == .Str("native/exact") }
+    let native = if mode == "wrong" { "native/other" } else if resume || mode == "new" { "native/exact" } else { "native/u1" }
+    send("{\"id\":${req.get("id")?},\"result\":{\"thread\":{\"id\":\"$native\"}}}")?
+    if mode == "wrong" {
+        assert fixture_io.read_line(mut input.buf,mut input.pos)? == ""
+        return
+    }
+    let turn = read(mut input,"turn/start")?
+    if native == "native/exact" { transport(mut input,turn)? }
+    else { usage_stream(mode,turn.get("id")?)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    assert args.len() == 1
+    try { run(args[0])?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("codex_protocol_peer fixture failed"); 1u8 } }
+}

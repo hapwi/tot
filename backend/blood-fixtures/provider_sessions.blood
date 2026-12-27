@@ -1,0 +1,294 @@
+namespace provider_sessions
+
+priv fn write(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+priv fn options(model: str) -> str {
+    let thought = if model=="gemini-4-neon" {
+        r#",{"configId":"thought_level","id":"thought_level","name":"Thinking level","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}"#
+    } else { "" }
+    let models = r#"[{"value":"gemini-4-neon","name":"Gemini 4 Neon"},{"value":"gemini-test-low","name":"Gemini Test Low"}]"#
+    "[{\"configId\":\"model\",\"id\":\"model\",\"category\":\"model\",\"name\":\"Model\",\"type\":\"select\",\"currentValue\":\"${model}\",\"options\":$models}$thought]"
+}
+
+pub fn acp(root: str, grok: bool, initialize: str) needs { std.sys.Host }
+    fails { std.sys.IoError, std.json.Bad, NotFound, std.os.Errno, std.Malformed } {
+    let legacy = std.sys.Process.self_path()?.ends_with("/agy_acp_server.par")
+    let name = if grok { "grok" } else { "antigravity" }
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    let mcp = std.json.Value.Null
+    let authenticated = !grok || !root.ends_with("/custom")
+    let model = "gemini-4-neon"
+    let sid = std.Uuid.v4()?.text()
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line=="" { return }
+        let msg = std.json.decode<std.json.Value>(line)?
+        let method = msg.get("method")?.as_str() ?? ""
+        let params = msg.get("params") ?? .Null
+        let id = msg.get("id") ?? .Null
+        fixture_io.append("$root/$name.log",method)?
+        if method=="initialize" && grok {
+            write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$initialize}")?
+            continue
+        }
+        let result = match method {
+            "initialize" => if legacy {
+                r#"{"protocolVersion":2,"agentInfo":{"name":"antigravity-acp","title":"Google Antigravity","version":"agy_acp_server_1.1.1"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false},"mcpCapabilities":{"http":true}},"authMethods":[{"id":"gemini-api-key","name":"Gemini API key"}]}"#
+            } else {
+                r#"{"protocolVersion":1,"agentInfo":{"name":"antigravity-acp","title":"Google Antigravity","version":"1.5.22"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"list":{},"resume":{}},"auth":{"logout":{}}},"authMethods":[{"id":"oauth-personal","name":"Log in with Google"}]}"#
+            },
+            "session/new" | "session/resume" | "session/load" => {
+                if !authenticated {
+                    write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}")?
+                    continue
+                }
+                mcp = (params.get("mcpServers") ?? .Null).at(0) ?? .Null
+                if method!="session/new" {
+                    sid = params.get("sessionId")?.as_str() ?? ""
+                    assert std.sys.Fs.exists("$root/$sid.session")?
+                    if method=="session/load" {
+                        write("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"DISCARD_REPLAY\"}}}}")?
+                    }
+                } else { std.sys.write_text("$root/$sid.session",name)? }
+                let fields = if grok { r#""models":{"currentModelId":"grok-4.6","availableModels":[{"modelId":"grok-4.6","name":"Grok 4.6","_meta":{"reasoningEffort":"high"}}]}"# }
+                    else { "\"configOptions\":${options(model)}" }
+                "{\"sessionId\":\"$sid\",$fields}"
+            },
+            "session/set_config_option" => {
+                if params.get("configId")?==.Str("model") { model = params.get("value")?.as_str() ?? "" }
+                "{\"configOptions\":${options(model)}}"
+            },
+            "session/prompt" => {
+                assert params.get("sessionId")?==.Str(sid.clone())
+                if line.contains("FORCE_PROVIDER_ERROR") {
+                    if grok {
+                        let prompt = params.get("_meta")?.get("promptId")?
+                        write("{\"jsonrpc\":\"2.0\",\"method\":\"x.ai/session/prompt_complete\",\"params\":{\"sessionId\":\"$sid\",\"promptId\":$prompt,\"stopReason\":\"rate_limit\"}}")?
+                    } else {
+                        let home = std.sys.Env.var("GEMINI_HOME") ?? ""
+                        assert home.starts_with("$root/")
+                        std.sys.write_text("$root/quota-path","$home/antigravity-acp/conversations/$sid.db")?
+                        while !std.sys.Fs.exists("$root/quota-ready")? { std.sys.Clock.sleep(std.time.millis(30)) }
+                        write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}")?
+                    }
+                    continue
+                }
+                if line.contains("HOLD_FOR_INTERRUPT") {
+                    let _ = interrupt(root,mut buf,mut pos,"session/cancel")?
+                    write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"cancelled\"}}")?
+                    return
+                }
+                if line.contains("PROJECT_LEAD_CHECK") {
+                    assert (params.get("prompt")?.at(0)?.get("text")?.as_str() ?? "").starts_with("# Tot")
+                    if grok {
+                        let argv = std.os.args()
+                        assert argv[0]=="--tools" && argv[1]=="" && argv[2]=="--permission-mode" && argv[3]=="default"
+                    }
+                    let tool = r#""toolCall":{"toolCallId":"lead","kind":"execute","title":"Run echo","rawInput":{"command":"echo","CommandLine":"echo"}},"options":[{"optionId":"allow","kind":"allow_once","name":"Allow"},{"optionId":"reject","kind":"reject_once","name":"Reject"}]"#
+                    exchange(mut buf,mut pos,"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$sid\",$tool}}","reject")?
+                }
+                if line.contains("LAUNCH_ISOLATED") {
+                    provider_mcp.launch(mut buf,mut pos,mcp,name,if grok { "grok-4.6" } else { "gemini-4-neon" })?
+                } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,name,sid)? }
+                else if line.contains("Offline turn 1") { decisions(mut buf,mut pos,sid,grok)? }
+                let usage = if grok { r#"{"inputTokens":1600,"cachedReadTokens":300,"cacheCreationTokens":100,"outputTokens":250,"reasoningTokens":60}"# } else { r#"{"inputTokens":1100,"cachedReadTokens":200,"outputTokens":400,"reasoningTokens":80}"# }
+                write("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$name offline reply\"}}}}")?
+                if !grok && line.contains("Offline turn 2") {
+                    std.sys.write_text("$root/steering","waiting")?
+                    let next = fixture_io.read_line(mut buf,mut pos)?
+                    assert next.contains("STEER_ACCEPT")
+                    let steer = std.json.decode<std.json.Value>(next)?
+                    assert steer.get("method")?==.Str("session/prompt")
+                    std.sys.write_text("$root/steered","ok")?
+                    write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}")?
+                    write("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Steering accepted\"}}}}")?
+                    write("{\"jsonrpc\":\"2.0\",\"id\":${steer.get("id")?},\"result\":{\"stopReason\":\"end_turn\",\"usage\":$usage}}")?
+                    continue
+                }
+                if grok {
+                    write("{\"jsonrpc\":\"2.0\",\"method\":\"x.ai/session_notification\",\"params\":{\"sessionId\":\"$sid\",\"update\":{\"sessionUpdate\":\"turn_completed\",\"prompt_id\":\"fixture\",\"stop_reason\":\"end_turn\",\"usage\":$usage}}}")?
+                }
+                "{\"stopReason\":\"end_turn\",\"usage\":$usage}"
+            },
+            "authenticate" => {
+                if grok {
+                    assert params.get("methodId")?==.Str("xai.api_key")
+                    authenticated = true
+                }
+                if root.ends_with("/signed-out") {
+                    assert (std.sys.Env.var("SSH_CONNECTION") ?? "")!=""
+                    write("Open the following link to authenticate the ACP server: https://accounts.example.invalid/auth?state=secretstate123")?
+                    write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}")?
+                    continue
+                }
+                "{}"
+            },
+            "session/set_model" | "session/set_mode" => "{}",
+            _ => return,
+        }
+        write("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")?
+    }
+}
+
+pub fn pi(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.os.Errno, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    let path = "$root/${std.Uuid.v4()?.text()}.jsonl"
+    let model = r#"{"provider":"openrouter","id":"deepseek/deepseek-v4-flash","contextWindow":200000}"#
+    let level = "medium"
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line=="" { return }
+        let msg = std.json.decode<std.json.Value>(line)?
+        let command = msg.get("type")?.as_str() ?? ""
+        fixture_io.append("$root/pi.log",command)?
+        let id = msg.get("id") ?? .Null
+        let data = match command {
+            "get_available_models" => r#"{"models":[{"provider":"openrouter","id":"deepseek/deepseek-v4-flash","name":"DeepSeek V4 Flash","contextWindow":200000,"reasoning":true,"thinkingLevelMap":{"minimal":null,"xhigh":"extra","max":null}},{"provider":"anthropic","id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","contextWindow":1000000,"reasoning":false}]}"#,
+            "get_state" => "{\"model\":$model,\"thinkingLevel\":\"$level\",\"sessionFile\":${std.json.encode(path)},\"isStreaming\":false,\"pendingMessageCount\":0}",
+            "set_model" => {
+                assert msg.get("provider")?==.Str("openrouter") && msg.get("modelId")?==.Str("deepseek/deepseek-v4-flash")
+                write("{\"type\":\"response\",\"id\":$id,\"command\":\"set_model\",\"success\":true,\"data\":$model}")?
+                continue
+            },
+            "set_thinking_level" => {
+                level = msg.get("level")?.as_str() ?? ""
+                "{\"level\":\"$level\"}"
+            },
+            "get_session_stats" => r#"{"contextUsage":{"tokens":1720,"contextWindow":200000},"tokens":{"input":1000,"cacheRead":400,"cacheWrite":100,"output":220}}"#,
+            "switch_session" => {
+                path = msg.get("sessionPath")?.as_str() ?? ""
+                assert path.starts_with("$root/") && std.sys.Fs.exists(path)?
+                r#"{"cancelled":false}"#
+            },
+            "prompt" => {
+                fixture_io.append(path,"turn")?
+                write("pi non-json diagnostic banner line")?
+                write(r#"{"type":"response","command":"prompt","success":true}"#)?
+                write(r#"{"type":"agent_start"}"#)?
+                write(r#"{"type":"message_start","message":{"role":"assistant"}}"#)?
+                if line.contains("HOLD_FOR_INTERRUPT") {
+                    let abort = interrupt(root,mut buf,mut pos,"abort")?
+                    write("{\"type\":\"response\",\"id\":${abort.get("id") ?? .Null},\"command\":\"abort\",\"success\":true}")?
+                    write(r#"{"type":"agent_settled","aborted":true}"#)?
+                    return
+                }
+                if line.contains("Offline turn 2") {
+                    std.sys.write_text("$root/steering","waiting")?
+                    for expected in ["STEER_ACCEPT","STEER_REJECT"] {
+                        let next = fixture_io.read_line(mut buf,mut pos)?
+                        assert next.contains(expected)
+                        let steer = std.json.decode<std.json.Value>(next)?
+                        assert steer.get("streamingBehavior")?==.Str("steer")
+                        if expected=="STEER_ACCEPT" { write(r#"{"type":"response","command":"prompt","success":true}"#)? }
+                        else { write(r#"{"type":"response","command":"prompt","success":false,"error":"steer queue full"}"#)? }
+                    }
+                    std.sys.write_text("$root/steered","ok")?
+                }
+                if line.contains("PROJECT_LEAD_CHECK") {
+                    assert (msg.get("message")?.as_str() ?? "").starts_with("# Tot")
+                    let argv = std.os.args()
+                    assert argv.contains("--no-extensions") && argv.contains("--no-tools")
+                    assert std.sys.Env.var("T3_PI_PROJECT_LEAD")==.Some("1")
+                    exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"lead-command","method":"confirm","title":"Allow bash?","message":"echo approved"}"#,"false")?
+                    exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"lead-mcp","method":"confirm","title":"Allow mcp__tot__tot_project_files?","message":"{\"path\":\"README.md\"}"}"#,"true")?
+                }
+                if line.contains("LAUNCH_ISOLATED") {
+                    provider_mcp.launch(mut buf,mut pos,.Null,"pi","openrouter/deepseek/deepseek-v4-flash")?
+                } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"pi","")? }
+                else if line.contains("Offline turn 1") {
+                    exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"ui-perm","method":"confirm","title":"Allow bash?","message":"echo approved"}"#,"true")?
+                    exchange(mut buf,mut pos,r#"{"type":"extension_ui_request","id":"ui-select","method":"select","title":"Deploy target","message":"Choose environment","options":["Staging","Prod"]}"#,"Staging")?
+                }
+                if line.contains("FORCE_PROVIDER_ERROR") {
+                    write(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Upstream Pi provider 503"}}"#)?
+                } else {
+                    write(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"pi offline reply"}}"#)?
+                    write(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"input":1000,"cacheRead":400,"cacheWrite":100,"output":220,"totalTokens":1720}}}"#)?
+                }
+                write(r#"{"type":"agent_settled","aborted":false}"#)?
+                continue
+            },
+            _ => return,
+        }
+        write("{\"type\":\"response\",\"id\":$id,\"command\":\"$command\",\"success\":true,\"data\":$data}")?
+    }
+}
+
+priv fn exchange(mut buf: std.bytes.Bytes, mut pos: u64, request: str, expected: str)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    write(request)?
+    let answer = fixture_io.read_line(mut buf,mut pos)?
+    assert answer.contains(expected)
+}
+
+priv fn decisions(mut buf: std.bytes.Bytes, mut pos: u64, sid: str, grok: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let permission = r#""toolCall":{"toolCallId":"cmd-1","title":"Run echo","kind":"execute","rawInput":{"command":"echo approved","CommandLine":"echo approved"}},"options":[{"optionId":"allow-once","name":"Allow once","kind":"allow_once"},{"optionId":"reject-once","name":"Reject","kind":"reject_once"}]"#
+    exchange(mut buf,mut pos,"{\"jsonrpc\":\"2.0\",\"id\":201,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$sid\",$permission}}","allow-once")?
+    let method = if grok { "x.ai/ask_user_question" } else { "session/request_permission" }
+    let question = if grok {
+        r#""toolCallId":"ask-1","mode":"default","questions":[{"id":"q_env","question":"Target environment?","options":[{"label":"Staging","description":"Staging cluster","preview":"stage-cluster"},{"label":"Prod","description":"Production cluster"}],"multiSelect":false}]"#
+    } else {
+        r#""toolCall":{"toolCallId":"interaction_target_1","title":"Target environment?"},"options":[{"optionId":"Staging","name":"Staging","kind":"allow_once"},{"optionId":"Prod","name":"Prod","kind":"allow_once"}]"#
+    }
+    exchange(mut buf,mut pos,"{\"jsonrpc\":\"2.0\",\"id\":202,\"method\":\"$method\",\"params\":{\"sessionId\":\"$sid\",$question}}","Staging")?
+}
+
+pub fn claude(root: str, args: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound, std.os.Errno, std.Malformed } {
+    let sid = std.Uuid.v4()?.text()
+    let resumed = args.contains("--resume")
+    for i in 0..args.len() {
+        if args[i]=="--resume" || args[i]=="--session-id" { sid = args[i+1].clone() }
+    }
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line=="" { return }
+        let frame = std.json.decode<std.json.Value>(line)?
+        let kind = frame.get("type")?
+        if kind==.Str("control_request") {
+            let body = if root.ends_with("/custom") { r#"{"account":{"tokenSource":"apiKey","apiProvider":"firstParty"},"models":[]}"# }
+                else { r#"{"account":{"email":"secret-user@example.invalid","subscriptionType":"max","tokenSource":"oauth","apiProvider":"firstParty"},"models":[]}"# }
+            write("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${frame.get("request_id")?},\"response\":$body}}")?
+        }
+        if kind!=.Str("user") { continue }
+        if resumed { assert std.sys.Fs.exists("$root/$sid.session")? }
+        std.sys.write_text("$root/$sid.session","claude")?
+        fixture_io.append("$root/claude.jsonl","{\"event\":\"claude_prompt\",\"is_resume\":$resumed}")?
+        write("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\"}")?
+        if line.contains("HOLD_FOR_INTERRUPT") {
+            let stop = interrupt(root,mut buf,mut pos,"interrupt")?
+            write("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${stop.get("request_id")?},\"response\":{}}}")?
+            return
+        }
+        if line.contains("LAUNCH_ISOLATED") {
+            provider_mcp.launch(mut buf,mut pos,.Null,"claudeAgent","claude-sonnet-4-6")?
+        } else if line.contains("EDIT_IN_WORKTREE") { provider_mcp.edit(mut buf,mut pos,root,"claudeAgent","")? }
+        else if !resumed && line.contains("Offline turn 1") {
+            exchange(mut buf,mut pos,r#"{"type":"control_request","request_id":"permission","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo approved"},"tool_use_id":"toolu_bash"}}"#,"allow")?
+            exchange(mut buf,mut pos,r#"{"type":"control_request","request_id":"question","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which target?","header":"Target","options":[{"label":"Staging","description":"First"},{"label":"Prod","description":"Second"}],"multiSelect":false}]},"tool_use_id":"toolu_question"}}"#,"Staging")?
+        }
+        let id = std.Uuid.v4()?.text()
+        let usage = r#"{"input_tokens":1600,"cache_creation_input_tokens":100,"cache_read_input_tokens":300,"output_tokens":180,"reasoning_tokens":45}"#
+        write("{\"type\":\"assistant\",\"uuid\":\"$id\",\"message\":{\"id\":\"$id\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Claude offline reply\"}],\"usage\":$usage}}")?
+        write("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"$sid\",\"result\":\"Claude offline reply\",\"usage\":$usage}")?
+    }
+}
+
+priv fn interrupt(root: str, mut buf: std.bytes.Bytes, mut pos: u64, marker: str) -> std.json.Value
+    needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,std.json.Bad } {
+    std.sys.write_text("$root/held","ready")?
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        assert line!=""
+        if line.contains(marker) {
+            std.sys.write_text("$root/cancelled",line)?
+            return std.json.decode<std.json.Value>(line)?
+        }
+    }
+}

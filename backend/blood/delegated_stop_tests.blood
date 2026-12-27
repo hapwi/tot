@@ -1,0 +1,26 @@
+namespace tot
+
+test "stop handoffs validates the full parent selection and interrupts only the named run" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let _ = pending_project_fixture(tx)?
+        let binding = r#"{"environmentId":"env","projectId":"p","threadId":"worker","runId":"child","messageId":"task",
+            "parentThreadId":"tot-project-bot:p","parentRunId":"lead","dispatch":"delegate_task"}"#
+        run_sql(tx,"INSERT INTO tot_delegations VALUES('env','tot-project-bot:p','lead','job','hash','worker','child',?)",[binding])?
+        let raw = r#"{"threadId":"tot-project-bot:p","runId":"lead","environmentId":"env","taskIds":["task","task"]}"#
+        assert stop_children(tx,tx,std.bytes.of_str(raw.replace("lead","other")))?.status==403
+        assert stop_children(tx,tx,std.bytes.of_str(raw.replace("task\",\"task","task\",\"unknown")))?.status==409
+        assert !marked(tx,"stopped-run:child")?
+        let reply = parity_body(stop_children(tx,tx,std.bytes.of_str(raw))?)
+        assert reply==r#"{"outcomes":[{"taskId":"task","status":"pending"}]}"#
+        assert marked(tx,"stopped-run:child")? && !marked(tx,"stopped-run:lead")?
+        assert parity_body(stop_children(tx,tx,std.bytes.of_str(raw))?)==reply
+        assert first(tx,"SELECT count(*) FROM orchestration_v2_effect_outbox WHERE effect_type='provider-turn.interrupt'",[],"")?=="1"
+    }
+}

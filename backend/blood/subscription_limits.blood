@@ -1,0 +1,177 @@
+namespace tot
+
+// Match provider-grok and provider-opencode usageLimits.ts (MIT, backend/LICENSE).
+// Use only the configured local account and the provider's fixed billing origin.
+priv fn limit_env(entries: [str], key: str) -> str {
+    for entry in entries {
+        if (try std.text.strip_prefix(entry,"$key=")) is .Ok(value) { return value.trim() }
+    }
+    ""
+}
+
+priv fn limit_file(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path,1048576) else { return "" }
+    bytes.to_str() ?? ""
+}
+
+fn subscription_key(driver: str, entries: [str], home: str) -> str needs { std.sys.Fs } {
+    let base = limit_env(entries,"HOME")
+    if base=="" { base=home.clone() }
+    if !base.starts_with("/") { return "" }
+    if driver=="opencode" {
+        let root = limit_env(entries,"XDG_DATA_HOME")
+        if root=="" { root="$base/.local/share" }
+        if !root.starts_with("/") { return "" }
+        let raw = limit_env(entries,"OPENCODE_AUTH_CONTENT")
+        if raw=="" && (std.sys.Fs.exists("$root/opencode/auth.json") ?? true) {
+            raw=limit_file("$root/opencode/auth.json")
+            if raw=="" { return "" }
+        }
+        if raw!="" {
+            let .Ok(doc) = try std.json.decode<std.json.Value>(raw) else { return "" }
+            let go = member(doc,"opencode-go")
+            if attr(go,"type")=="api" { return attr(go,"key").trim() }
+        }
+        return limit_env(entries,"OPENCODE_API_KEY")
+    }
+    if driver!="grok" || grok_has_api_key_in_env(entries) { return "" }
+    for key in ["GROK_OIDC_ISSUER","GROK_OIDC_CLIENT_ID","GROK_OAUTH2_ISSUER","GROK_OAUTH2_CLIENT_ID",
+        "GROK_OAUTH2_PRINCIPAL_TYPE","GROK_OAUTH2_PRINCIPAL_ID","GROK_AUTH_PROVIDER_COMMAND","GROK_LOCAL_AUTH",
+        "GROK_CLI_CHAT_PROXY_BASE_URL","GROK_MODELS_BASE_URL","GROK_CONFIG","GROK_CONFIG_PATH"] {
+        if limit_env(entries,key)!="" { return "" }
+    }
+    let dir = limit_env(entries,"GROK_HOME")
+    if dir=="" { dir="$base/.grok" }
+    if !dir.starts_with("/") { return "" }
+    for path in ["$dir/config.toml","$dir/managed_config.toml","$dir/requirements.toml",
+        "/etc/grok/managed_config.toml","/etc/grok/requirements.toml"] {
+        if !(std.sys.Fs.exists(path) ?? true) { continue }
+        let config = limit_file(path)
+        if config=="" || config.contains("auth") || config.contains("grok_com_config") || config.contains("endpoints") { return "" }
+    }
+    let raw = limit_env(entries,"GROK_AUTH")
+    if raw=="" { raw=limit_file("$dir/auth.json") }
+    let .Ok(doc) = try std.json.decode<std.json.Value>(raw) else { return "" }
+    let account = doc.get("https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828") ?? member(doc,"https://accounts.x.ai/sign-in")
+    if attr(account,"auth_mode")=="api_key" { return "" }
+    attr(account,"key").trim()
+}
+
+fn subscription_windows(host: Tx, driver: str, raw: str) -> str needs { SQLite } fails { DbError } {
+    if scalar(host,"SELECT json_valid(?)",raw,"")?!="1" { return "[]" }
+    if driver=="opencode" {
+        return scalar(host,r#"WITH slots(id,kind,label,mins) AS (VALUES('rolling','session','Go · Session',300),
+            ('weekly','weekly','Go · Weekly',10080),('monthly','monthly','Go · Monthly',NULL)),
+            data AS (SELECT *,?1->'usage'->id AS w FROM slots)
+            SELECT json_group_array(json_patch(json_object('id','go_'||id,'label',label,'kind',kind,
+                'usedPercent',min(100,max(0,w->>'percent')),'resetsAt',strftime('%Y-%m-%dT%H:%M:%fZ',w->>'resetsAt')),
+                json_object('windowDurationMins',mins))) FROM data WHERE json_type(w,'$.percent') IN ('real','integer')
+                AND unixepoch(w->>'resetsAt')>unixepoch()"#,raw,"[]")?
+    }
+    if driver=="antigravity" {
+        return scalar(host,r#"WITH buckets AS (
+            SELECT trim(b.value->>'id') id,b.value v,trim(g.value->>'name') family,
+                row_number() OVER (PARTITION BY trim(b.value->>'id') ORDER BY g.key DESC,b.key DESC) n
+            FROM json_each(?1,'$.command.data.groups') g,json_each(g.value,'$.buckets') b
+            WHERE ?1->>'status'='SUCCESS' AND ?1->>'$.command.name'='usage' AND g.type='object' AND b.type='object'
+            AND json_type(b.value,'$.id')='text' AND length(trim(b.value->>'id')) BETWEEN 1 AND 160
+            AND json_type(b.value,'$.name')='text' AND json_type(b.value,'$.window')='text'
+            AND coalesce(b.value->>'disabled',0)=0 AND json_type(b.value,'$.remaining_fraction') IN ('integer','real')
+            AND b.value->>'remaining_fraction' BETWEEN 0 AND 1
+            AND (b.value->>'reset_time' IS NULL OR unixepoch(b.value->>'reset_time')>unixepoch()))
+            SELECT json_group_array(json_patch(json_object('id',id,'label',(CASE WHEN id GLOB 'gemini-*' THEN 'Gemini'
+                WHEN id GLOB '3p-*' THEN 'Claude & GPT (shared)' ELSE family END)||' · '||
+                CASE v->>'window' WHEN 'weekly' THEN 'Weekly' WHEN '5h' THEN '5-hour' ELSE trim(v->>'name') END,
+                'kind',CASE v->>'window' WHEN 'weekly' THEN 'weekly' WHEN '5h' THEN 'session' ELSE 'other' END,
+                'usedPercent',(1-(v->>'remaining_fraction'))*100),json_object('windowDurationMins',
+                CASE v->>'window' WHEN 'weekly' THEN 10080 WHEN '5h' THEN 300 END,
+                'resetsAt',strftime('%Y-%m-%dT%H:%M:%fZ',v->>'reset_time')))) FROM buckets WHERE n=1"#,raw,"[]")?
+    }
+    if driver!="grok" { return "[]" }
+    scalar(host,r#"WITH data AS (SELECT ?1->>'$.config.creditUsagePercent' used,?1->'$.config.currentPeriod' p),
+        period AS (SELECT *,unixepoch(p->>'start') start,unixepoch(p->>'end') finish,
+            CASE replace(p->>'type','USAGE_PERIOD_TYPE_','') WHEN 'MONTHLY' THEN 'Monthly' WHEN 'WEEKLY' THEN 'Weekly' ELSE 'Subscription' END label FROM data)
+        SELECT json_group_array(json_patch(json_object('id','subscription','label',label,'kind',CASE WHEN label='Subscription' THEN 'other' ELSE lower(label) END,
+            'usedPercent',min(100,max(0,coalesce(used,0)))),json_object('resetsAt',strftime('%Y-%m-%dT%H:%M:%fZ',finish,'unixepoch'),
+            'windowDurationMins',CASE WHEN finish>start THEN cast(round((finish-start)/60.0) AS integer) END)))
+        FROM period WHERE (p->>'end' IS NULL OR finish>unixepoch()) AND (json_type(?1,'$.config.creditUsagePercent') IN ('integer','real')
+            OR (json_type(?1,'$.config.creditUsagePercent') IS NULL AND label!='Subscription' AND start<finish AND start<=unixepoch()))"#,raw,"[]")?
+}
+
+fn add_subscription_limits(host: Tx, driver: str, snapshot: str, fallbacks: ProviderFallbacks, home: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns }
+    fails { DbError } {
+    let .Some(spec) = provider_launch_spec_with_fallbacks(host,driver,fallbacks,home,std.sys.Env.var("PATH") ?? "")? else { return snapshot.clone() }
+    if !spec.enabled || spec.binary=="" || spec.driver!=driver || spec.server_url!="" || spec.api_key!="" || spec.launch_args!="" { return snapshot.clone() }
+    let windows = if driver=="antigravity" {
+        let version = scalar(host,"SELECT coalesce(?->>'$.antigravity.version','')",setting(host,"provider-snapshots","{}")?,"")?
+        if version!="" && !antigravity_version_gte(version,"1.5.22") { return snapshot.clone() }
+        let raw: Option<str> = try agy_quota(spec,home)
+        if raw.is_none() { return snapshot.clone() }
+        subscription_windows(host,driver,raw ?? "")?
+    } else {
+        let vars = std.sys.Env.vars()
+        let env: Option<Vec<str>> = if driver=="grok" { try grok_build_env(spec.home_path,spec.env_json,home,vars.view_of(),true) }
+            else { try opencode_build_env(spec.home_path,spec.env_json,home,vars.view_of(),"",false,"") }
+        let .Some(entries) = env else { return snapshot.clone() }
+        let token = subscription_key(driver,entries.view_of(),home)
+        if token=="" || token.contains("\r") || token.contains("\n") { return snapshot.clone() }
+        let url = if driver=="grok" { "https://cli-chat-proxy.grok.com/v1/billing?format=credits" } else { "https://opencode.ai/zen/go/v1/usage" }
+        let response: Option<OutboundResponse> = try outbound_http(.Get,url,[("Authorization","Bearer $token")],"",3000,false,262144)
+        if response is .Some(r) && r.status==200 { subscription_windows(host,driver,r.body)? } else { "[]" }
+    }
+    first(host,r#"SELECT CASE WHEN ?2='[]' THEN json_insert(?1,'$.notices[#]',json_object('driver',?3,'subject',?4,'message','No current limits reported.'))
+        ELSE json_insert(?1,'$.accounts[#]',json_object('id',?3,'provider',?3,'label',?4,'checkedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+            'stale',json('false'),'windows',json(?2))) END"#,[snapshot.clone(),windows,driver.clone(),spec.display_name],"")?
+}
+
+// Match antigravityUsageLimits.ts. The CLI must see only this ACP profile.
+priv fn agy_quota(spec: ProviderLaunchSpec, home: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad } {
+    let method = antigravity_effective_auth_method(spec.auth_method)
+    if !antigravity_auth_uses_browser(method) { return "" }
+    let .Some(exe) = resolve_antigravity_executable(spec.binary) else { return "" }
+    if exe.harness_path!="" { return "" }
+    let profile = antigravity_profile_dir(spec.instance_id,spec.home_path,home)
+    let path = "$profile/antigravity-acp/antigravity-oauth-token"
+    let file = std.sys.Fs.exists(path)?
+    let vars = std.sys.Env.vars()
+    let entries = antigravity_build_env(AntigravityEnvOptions {
+        instance_id: spec.instance_id.clone(),profile_dir: profile.clone(),harness_path: "",auth_method: method.clone(),
+        api_key: "",env_json: spec.env_json.clone(),isolate_keyring: file
+    },vars.view_of())?
+    if !file && (method!="oauth-personal" || spec.instance_id!="antigravity" || std.sys.Fs.exists("$profile/antigravity-acp/acp_token.json")?
+        || limit_env(entries.view_of(),"SSH_CONNECTION")!="" || limit_env(entries.view_of(),"AGY_CLI_FORCE_FILE_TOKEN_STORAGE")!=""
+        || limit_env(entries.view_of(),"AGY_ADC_AUTH")!="") { return "" }
+    let root = std.sys.Fs.resolve("tot-dev.execution")?
+    let dir = "$root/quota-${std.Uuid.v4()?.text()}"
+    std.sys.Fs.create_dir_mode(dir,448u32)?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let env: Vec<str> = Vec.new()
+    for name in ["PATH","DBUS_SESSION_BUS_ADDRESS","XDG_RUNTIME_DIR","SSL_CERT_FILE","SSL_CERT_DIR","HTTP_PROXY","HTTPS_PROXY","NO_PROXY"] {
+        let value = limit_env(entries.view_of(),name)
+        if value!="" { env.push("$name=$value") }
+    }
+    env.push("HOME=$dir")
+    env.push("USERPROFILE=$dir")
+    env.push("XDG_CONFIG_HOME=$dir")
+    env.push("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+    if file {
+        let token = limit_file(path)
+        if token=="" { return "" }
+        std.sys.Fs.create_dir_mode("$dir/.gemini",448u32)?
+        std.sys.Fs.create_dir_mode("$dir/.gemini/antigravity-cli",448u32)?
+        std.sys.write_text("$dir/.gemini/antigravity-cli/antigravity-oauth-token",token)?
+        env.push("SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0")
+        env.push("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
+        env.push("AGY_ACP_FORCE_FILE_STORAGE=1")
+    }
+    let cmd = std.sys.command(exe.executable_path)
+    std.sys.arg(mut cmd,"usage")
+    std.sys.arg(mut cmd,"--json")
+    cmd.env = .Some(env)
+    cmd.cwd = dir.clone()
+    let .Ok(result) = probe_output(cmd,std.sys.Clock.now()+4_000_000_000,false) else { return "" }
+    if result.0==0 { result.1 } else { "" }
+}

@@ -1,0 +1,98 @@
+namespace tot
+
+priv fn wh_private_cards(h: HandoffHost) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_call(h,"pending-input","",200)?.get("privateRequests")?
+}
+
+priv fn wh_ask_private(mut h: HandoffHost, steps: str) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    wh_idle(h)?
+    h.count += 1
+    let call = "{\"tool\":\"tot_request_secret\",\"arguments\":{\"action\":\"ask\",\"label\":\"npm token\",\"reason\":\"Publish the package.\"},\"then\":[$steps]}"
+    let text = std.json.encode("Sign in to the registry. TOOL::$call")
+    let _ = wh_call(h,"message","{\"id\":\"fixture-message-000${h.count}\",\"text\":$text,\"clientBrowser\":\"none\"}",0)?
+    let deadline = wh_deadline()
+    if steps=="" { return .Null }
+    loop {
+        let cards = wh_private_cards(h)?
+        if cards.len()>0 { return cards.at(0)? }
+        wh_pause(deadline)
+    }
+}
+
+priv fn wh_answer_private(h: HandoffHost, card: std.json.Value, fields: str, status: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let body = "{\"id\":${card.get("id")?},\"threadId\":${card.get("threadId")?},$fields}"
+    wh_call(h,"secret/answer",body,status)?
+}
+
+// Scan raw bytes, including SQLite files, journals and the fixture provider logs.
+priv fn assert_private_storage(dir: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind==.Dir { assert_private_storage(path,folder)? }
+        if entry.kind==.File && dir!=folder {
+            let data = std.bytes.Bytes.new()
+            std.sys.Fs.read_into(path,mut data)?
+            assert std.bytes.rfind(data.view_of(),std.bytes.of_str("battery").view_of()).is_none()
+        }
+    }
+}
+
+fn private_requests_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let secret = r#"correct horse 'battery' "staple" $HOME"#
+    let save = "\"action\":\"save\",\"secret\":${std.json.encode(secret)}"
+    let check = r#"{"shell":"waitCommand"},{"tool":"tot_request_secret","arguments":{"action":"check"}}"#
+    let forget = r#"{"tool":"tot_request_secret","arguments":{"action":"forget"}}"#
+    let folder = "${h.root}/host/private"
+    assert wh_private_cards(h)?.len()==0
+    for step in 0..3 {
+        wh_idle(h)?
+        let before = wh_events(h,"tool")?.len()
+        let shells = wh_events(h,"shell")?.len()
+        let card = wh_ask_private(mut h,if step==0 { "$check,$forget" } else { check })?
+        assert card.len()==6 && attr(card,"title")=="npm token" && attr(card,"reason")=="Publish the package."
+        assert attr(card,"kind")=="secret" && flag(card,"main") && attr(card,"id")!="" && attr(card,"threadId")!=""
+        if step==0 {
+            let large = ""
+            for _ in 0..4097 { large.push("x") }
+            for fields in ["\"action\":\"save\"","\"action\":\"save\",\"secret\":\"\"","\"action\":\"save\",\"secret\":\"$large\"","\"action\":\"other\",\"secret\":\"PLAINLY\""] {
+                assert !std.json.encode(wh_answer_private(h,card,fields,422)?).contains("PLAINLY")
+            }
+            let _ = wh_call(h,"secret/answer","{\"id\":${card.get("id")?},\"threadId\":\"thread-other\",\"action\":\"save\",\"secret\":\"x\"}",422)?
+        }
+        if step==1 { let _ = wh_answer_private(h,card,"\"action\":\"decline\"",200)? }
+        else { assert wh_answer_private(h,card,save,200)?==wh_json("{\"status\":\"answered\"}")? }
+        let asked = wh_json(attr(wh_event(h,"tool",before)?,"text"))?
+        let result = wh_json(attr(wh_event(h,"tool",before+1)?,"text"))?
+        let expected = if step==1 { "declined" } else { "saved" }
+        assert attr(wh_event(h,"shell",shells)?,"out")==expected && attr(result,"status")==expected
+        if step!=1 { assert result.get("file")?==asked.get("file")? }
+        if step==0 {
+            assert wh_json(attr(wh_event(h,"tool",before+2)?,"text"))?==wh_json("{\"status\":\"forgotten\"}")?
+            assert wh_private_cards(h)?.len()==0 && (std.sys.Fs.stat(folder)?.mode & 511u16)==448u16 && std.sys.Fs.list(folder)?.len()==0
+            let _ = wh_answer_private(h,card,"\"action\":\"save\",\"secret\":\"again\"",422)?
+        }
+        wh_idle(h)?
+        assert wh_events(h,"tool")?.len()==before+if step==0 { 3u64 } else { 2u64 }
+        if step==2 {
+            let path = attr(result,"file")
+            assert path.starts_with("$folder/") && std.sys.Fs.read_text(path)?==secret && (std.sys.Fs.stat(path)?.mode & 511u16)==384u16
+            assert_private_storage(h.root,folder)?
+        }
+    }
+    let before = wh_events(h,"tool")?.len()
+    let _ = wh_ask_private(mut h,"")?
+    let _ = wh_event(h,"tool",before)?
+    wh_idle(h)?
+    assert wh_private_cards(h)?.len()==0
+    wh_stop(mut child)?
+    let next = std.sys.spawn_io(wh_start(h.root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move next)
+    assert read_origin(mut next)?.starts_with("http://127.0.0.1:")
+    assert !std.sys.Fs.exists(folder)?
+}
+
+test "worker handoff private requests" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-private-requests", |dir: str| -> () { wh_case(dir,"private_requests")? })?
+    }
+}

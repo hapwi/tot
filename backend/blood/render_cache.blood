@@ -1,0 +1,40 @@
+namespace tot
+
+// Browser profiles also live under chat/tmp. Only remove the flat, hash-named
+// SSR cache from an otherwise empty legacy render directory.
+priv fn prune_render_entry(parent: str, cutoff: i64, hash: regex.Matcher)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cache = "$parent/ssr"
+    let before = std.sys.Fs.lstat(parent)?
+    if before.kind!=.Dir || before.modified.ns>=cutoff { return }
+    let children = std.sys.Fs.list(parent)?
+    if children.len()!=1 || children[0].name!="ssr" { return }
+    let dir = std.sys.Fs.lstat(cache)?
+    if dir.kind!=.Dir || dir.modified.ns>=cutoff { return }
+    let files = std.sys.Fs.list(cache)?
+    for file in files {
+        if file.name.len()!=40 || !regex.is_match(hash,file.name) { return }
+        let info = std.sys.Fs.lstat("$cache/${file.name}")?
+        if info.kind!=.File || info.modified.ns>=cutoff { return }
+    }
+    for path in [parent.clone(),cache.clone()] {
+        let current = std.sys.Fs.lstat(path)?
+        if current.kind!=.Dir || current.modified.ns>=cutoff { return }
+    }
+    for file in files { std.sys.Fs.remove("$cache/${file.name}")? }
+    std.sys.Fs.remove(cache)?
+    std.sys.Fs.remove(parent)?
+}
+
+fn prune_render_cache(root: str, now: i64) needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(root) else { return }
+    if info.kind!=.Dir { return }
+    let .Ok(entries) = try std.sys.Fs.list(root) else { return }
+    let .Ok(name) = try regex.Matcher.compile("^[a-zA-Z0-9_-]{21}$",.{}) else { return }
+    let .Ok(hash) = try regex.Matcher.compile("^[a-f0-9]{40}$",.{}) else { return }
+    for entry in entries {
+        if entry.name.len()==21 && regex.is_match(name,entry.name) {
+            let _ = try prune_render_entry("$root/${entry.name}",now-259200000000000,hash)
+        }
+    }
+}

@@ -1,0 +1,130 @@
+namespace tot
+
+// No network capabilities. The worker's project approval and read pairing use
+// distinct tokens and neither credential may be sent to the other interface.
+priv layer TestEnvironmentPeer(broad: bool): EnvironmentPeer {
+    fn request(origin: str, path: str, content: str, body: str, bearer: str) -> Option<std.json.Value> {
+        assert origin=="https://worker.example.test"
+        if path!="/api/auth/session" { assert bearer=="" }
+        let raw = match path {
+            "/.well-known/t3/environment" => r#"{"environmentId":"remote","orchestrationProtocolVersion":2,"serverVersion":"test","label":"Worker"}"#,
+            "/.well-known/oauth-authorization-server" => r#"{"issuer":"https://worker.example.test","registration_endpoint":"https://worker.example.test/register","authorization_endpoint":"https://worker.example.test/approve","token_endpoint":"https://worker.example.test/oauth/token"}"#,
+            "/register" => {
+                assert content=="application/json" && body.contains("/auth/environment/callback")
+                r#"{"client_id":"client"}"#
+            },
+            "/oauth/token" => {
+                assert content=="application/x-www-form-urlencoded"
+                if body.contains("grant_type=authorization_code") {
+                    assert body.contains("code_verifier=") && body.contains("code=approved") && body.contains("client_id=client")
+                    r#"{"access_token":"project-bearer","scope":"orchestration:read orchestration:write","expires_in":3600}"#
+                } else {
+                    assert body.contains("subject_token=23456789ABCD") && body.contains("scope=orchestration%3Aread")
+                    r#"{"access_token":"stream-bearer","token_type":"Bearer","scope":"orchestration:read","expires_in":300}"#
+                }
+            },
+            "/api/auth/session" => {
+                assert bearer=="stream-bearer"
+                if broad { r#"{"authenticated":true,"permissions":["orchestration:read","orchestration:write"]}"# }
+                else { r#"{"authenticated":true,"permissions":["orchestration:read"]}"# }
+            },
+            _ => return .None
+        }
+        let value: Option<std.json.Value> = try std.json.decode<std.json.Value>(raw)
+        value
+    }
+    fn catalog(_db: u64, origin: str, bearer: str) -> Option<str> fails { DbError } {
+        assert origin=="https://worker.example.test" && bearer=="project-bearer"
+        .Some(r#"{"providers":[],"projects":[{"id":"repo","workspaceRoot":"/other/computer"}],"projectsNextCursor":null}"#)
+    }
+}
+
+priv fn environment_test_req(path: str, route: u32) -> http.Request fails { http.Rejected } {
+    let method = if route==372 { "GET" } else { "POST" }
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method $path HTTP/1.1\r\nHost: 127.0.0.1:4317\r\nOrigin: http://127.0.0.1:4317\r\nX-Tot-Request: 1\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: 0 }
+    http.Request { head, route_id: route, body_span: span, rx: move rx }
+}
+
+test "remote environment approval binds slot, callback, project inventory and separate read pairing" {
+    provide { SQLite, std.sys.Host, TestEnvironmentPeer(false) } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        let endpoint = "http://127.0.0.1:4317"
+        let remote = "https://worker.example.test"
+        let now = std.sys.Clock.wall().ns/1000000
+        save_setting(host,"environment-registry",r#"{"version":1,"remotes":[{"slot":"env-a","enabled":true,"label":"Laptop","endpoint":"https://worker.example.test"}]}"#)?
+        let open = environment_test_req("/api/environments/connect",370)?
+        let result = begin_environment_auth(host,"env-a",remote,endpoint,open,endpoint,"host",now)?
+        assert result.status==200
+        let .Text(body) = result.body else { assert false; return }
+        let pending = stored_json(host,"pendingAuth:env-a")?
+        let state = attr(pending,"state")
+        assert valid_token(state) && body.contains("code_challenge_method=S256") && body.contains(state)
+        assert body.contains(pkce_challenge(attr(pending,"verifier"))) && !body.contains(attr(pending,"verifier"))
+        let callback = "/auth/environment/callback?state=$state&code=approved&iss="
+        let bad = environment_test_req("${callback}https://other.example.test",372)?
+        let stamp = std.sys.Clock.wall().ns/1000000
+        assert environment_callback(host,bad,endpoint,"host",stamp)?.status==303
+        assert !marked(host,"connection:env-a")?
+        let good = environment_test_req("$callback$remote",372)?
+        assert environment_callback(host,good,endpoint,"host",stamp)?.header("Location")==.Some("/?connected=1")
+        assert environment_callback(host,good,endpoint,"host",stamp)?.header("Location")!=.Some("/?connected=1")
+        assert !marked(host,"pendingAuth:env-a")?
+        assert attr(stored_json(host,"connection:env-a")?,"token")=="project-bearer"
+        assert !marked(host,"discovery")?
+        let view = environment_snapshot(host,"{}",stamp)?
+        assert scalar(host,"SELECT ?->>'$.environments[0].projectCount'",view,"")?=="1"
+        assert view.contains("awaiting-pairing") && !view.contains("project-bearer")
+        let pair = environment_test_req("/api/environments/stream",371)?
+        assert authorize_worker_stream(host,"env-a",remote,"invalid",pair,endpoint,"host",stamp)?.status==400
+        provide { TestEnvironmentPeer(true) } {
+            assert authorize_worker_stream(host,"env-a",remote,"23456789ABCD",pair,endpoint,"host",stamp)?.status==400
+            assert !marked(host,"worker-stream-auth:env-a")?
+        }
+        let paired = authorize_worker_stream(host,"env-a",remote,"23456789ABCD",pair,endpoint,"host",stamp)?
+        assert paired.status==200
+        let .Text(response) = paired.body else { assert false; return }
+        assert !response.contains("bearer") && !response.contains("23456789ABCD")
+        let ready = environment_snapshot(host,"{}",stamp)?
+        assert scalar(host,"SELECT ?->>'$.environments[0].stream.authenticated'",ready,"")?=="1"
+        assert !ready.contains("bearer") && !ready.contains("23456789ABCD")
+        assert attr(stored_json(host,"worker-stream-auth:env-a")?,"accessToken")=="stream-bearer"
+        assert attr(stored_json(host,"connection:env-a")?,"token")=="project-bearer"
+        assert !environment_distinct(host,"env-a",remote,"other")?
+        save_setting(host,"connection:env-b",r#"{"environmentId":"remote"}"#)?
+        assert !environment_distinct(host,"env-a",remote,"remote")?
+    }
+}
+
+test "remote environment approval never adds a remote workspace to owned discovery or changes a saved run" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let host = Tx { db }
+        save_setting(host,"connection",r#"{"environmentId":"tot","owner":"tot","label":"Tot","token":"credential"}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"tot"}"#)?
+        save_setting(host,"connection:env-a",r#"{"environmentId":"remote","endpoint":"https://worker.example.test","token":"project-bearer"}"#)?
+        save_setting(host,"discovery:env-a",r#"{"environmentId":"remote","projects":[{"id":"external","workspaceRoot":"/other/computer"}]}"#)?
+        run_sql(host,"INSERT INTO tot_environment VALUES(1,'tot')",[])?
+        run_sql(host,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('repo','Repo','/local','[]','1','1')",[])?
+        run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at) VALUES('saved','p','c','work','','running','existing','unchanged','1','1')",[])?
+        let .Text(catalog) = owned_discovery(host,host)?.body else { assert false; return }
+        assert !catalog.contains("/other/computer") && !catalog.contains("credential") && !catalog.contains("project-bearer")
+        assert scalar(host,"SELECT ?->>'$.projects[0].workspaceRoot'",catalog,"")?=="/local"
+        assert scalar(host,"SELECT ?->>'$.projects[0].location'",catalog,"")?=="local"
+        save_setting(host,"environment-registry",r#"{"version":1,"localEnabled":false,"remotes":[]}"#)?
+        let .Text(disabled) = owned_discovery(host,host)?.body else { assert false; return }
+        assert scalar(host,"SELECT json_array_length(?,'$.projects')",disabled,"")?=="0"
+        assert first(host,"SELECT 1 FROM work WHERE id='saved' AND status='running' AND thread_id='existing' AND run_id='unchanged'",[],"")?=="1"
+        assert first(host,"SELECT count(*) FROM orchestration_v2_effect_outbox",[],"")?=="0"
+    }
+}

@@ -27,6 +27,7 @@ pub enum Local {
     Installed,
     /// No host is installed, and this copy of Tot carries host program files to set one up.
     Bundled(PathBuf),
+    Upgrade { bundle: PathBuf, instance: String, receipt: String },
     /// Neither: pairing is the way forward here.
     Unavailable,
     /// The install record exists but could not be read; it is left as it is.
@@ -35,8 +36,14 @@ pub enum Local {
 impl Local {
     pub fn detect() -> Self {
         match local_host::receipt() {
-            Ok(Some(_)) if !local_host::requires_setup() => Local::Installed,
-            Ok(Some(_)) | Ok(None) => local_host::bundled_host().map_or(Local::Unavailable, Local::Bundled),
+            Ok(Some(receipt)) if receipt.is_blood => Local::Installed,
+            Ok(Some(receipt)) => match local_host::bundled_host() {
+                Some(bundle) => Local::Upgrade {
+                    bundle, instance: receipt.instance_id, receipt: receipt.digest,
+                },
+                None => Local::Unreadable("Open a copy of Tot that includes the Blood host to upgrade this computer.".into()),
+            },
+            Ok(None) => local_host::bundled_host().map_or(Local::Unavailable, Local::Bundled),
             Err(error) => Local::Unreadable(error.into()),
         }
     }
@@ -46,6 +53,7 @@ impl Local {
 enum Task {
     UseHost,
     SetUp,
+    Upgrade,
     Pair,
 }
 impl Task {
@@ -53,6 +61,7 @@ impl Task {
         match self {
             Task::UseHost => "Opening this computer’s host…",
             Task::SetUp => "Setting up Tot on this computer. This can take a few minutes…",
+            Task::Upgrade => "Copying and verifying your Tot data…",
             Task::Pair => "Pairing with the host…",
         }
     }
@@ -100,11 +109,19 @@ impl Setup {
                     return;
                 };
                 Box::new(move || {
-                    let diagnostic = connection::config_dir()?.join("host-setup.log");
-                    local_host::set_up(&bundle, &diagnostic)?;
+                    local_host::set_up(&bundle)?;
                     connection::select_local_host()
                         .map(drop)
                         .map_err(String::from)
+                })
+            }
+            Task::Upgrade => {
+                let Local::Upgrade { bundle, instance, receipt } = self.local.clone() else {
+                    return;
+                };
+                Box::new(move || {
+                    local_host::migrate(&bundle, instance, receipt)?;
+                    connection::select_local_host().map(drop).map_err(String::from)
                 })
             }
             Task::Pair => {
@@ -313,6 +330,13 @@ pub fn view(s: &Setup, cx: &mut rune::Cx<Setup>) -> El {
         Local::Installed => {
             here.push(words("Use the Tot host installed for you on this computer.", BODY, c.secondary));
             here.push(row().child(button("use-host", "Use this computer", idle, &c, Task::UseHost)));
+        }
+        Local::Upgrade { .. } => {
+            here.push(words(
+                "Finish work and quit the old host first. Tot will copy your chats, projects and settings, keep your original data for recovery and use the same workspace. Unfinished tasks won’t be resent.",
+                BODY, c.secondary,
+            ));
+            here.push(row().child(button("upgrade-host", "Upgrade this computer", idle, &c, Task::Upgrade)));
         }
         Local::Bundled(_) => {
             here.push(words(

@@ -1,0 +1,99 @@
+namespace tot
+
+test "project catalog refreshes an old Codex chat and registers folders from the same conversation" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-catalog", |dir: str| -> () { wh_case(dir,"project_catalog")? })?
+    }
+}
+
+fn project_catalog_case(mut h: HandoffHost)
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = "${h.root}/home/github/nfl-pickem"
+    std.sys.Fs.make_dir_all(repo)?
+    std.sys.write_text("$repo/keep","original")?
+    let _ = wh_call(h,"message",r#"{"id":"find-project-001","text":"Find NFL Pickem in my GitHub folder."}"#,0)?
+    wh_idle(h)?
+    let old = wh_event(h,"thread/start",0)?
+    // This conversation predates the project handoff and registration tools.
+    run_sql(h.tx,"DELETE FROM tot_codex_toolsets",[])?
+    let add = "{\"action\":\"add\",\"workspaceRoot\":\"$repo\",\"title\":\"NFL Pickem\"}"
+    let added = wh_tool(mut h,"Add it to our projects here.","tot_projects",add,true)?
+    let id = attr(added,"projectId")
+    assert id!="" && attr(added,"workspaceRoot")==repo
+    let fresh = wh_event(h,"thread/start",1)?
+    assert attr(fresh,"thread")!=attr(old,"thread") && std.json.encode(fresh.get("tools")?).contains("tot_project_handoff")
+    let carried = wh_event(h,"turn",1)?
+    assert attr(carried,"text").contains("Find NFL Pickem") && attr(carried,"text").contains("Add it to our projects")
+    let retry = wh_tool(mut h,"Add the folder again.","tot_projects",add,true)?
+    assert attr(retry,"projectId")==id && std.sys.Fs.read_text("$repo/keep")?=="original"
+    assert attr(wh_event(h,"thread/resume",0)?,"thread")==attr(fresh,"thread")
+    let list = wh_tool(mut h,"Which projects?","tot_projects","{}",true)?
+    assert list.get("projects")?.len()==2 && std.json.encode(list).contains(id)
+    assert main_project_root(h.host,h.tx,id)?==repo
+    let fail_add = "{\"action\":\"add\",\"workspaceRoot\":\"$repo/missing\"}"
+    let _ = wh_tool(mut h,"Add a missing folder.","tot_projects",fail_add,false)?
+    assert !std.sys.Fs.exists("$repo/missing")?
+    let _ = wh_tool(mut h,"Create in an existing directory.","tot_projects",
+        "{\"action\":\"create\",\"workspaceRoot\":\"${h.root}/home/github\",\"title\":\"Conflict\"}",false)?
+    let at = "${h.root}/home/github/new-app"
+    let saved = wh_tool(mut h,"Make a new project in my GitHub folder.","tot_projects",
+        "{\"action\":\"create\",\"title\":\"New App\",\"workspaceRoot\":\"$at\"}",true)?
+    assert is_folder(at) && main_project_root(h.host,h.tx,attr(saved,"projectId"))?==at
+    let created = wh_tool(mut h,"Create a new project called Books.","tot_projects",r#"{"action":"create","title":"Books"}"#,true)?
+    let managed = attr(created,"workspaceRoot")
+    assert managed.starts_with("${h.root}/host/tot-dev.execution/project-workspaces/") && is_folder(managed)
+    assert main_project_root(h.host,h.tx,attr(created,"projectId"))?==managed
+    assert wh_events(h,"thread/start")?.len()==2
+    assert first(h.tx,"SELECT count(*) FROM tot_chat_origin",[],"")?=="1"
+    assert first(h.tx,"SELECT count(*) FROM projection_projects WHERE title='NFL Pickem'",[],"")?=="1"
+    assert std.sys.Fs.read_text("$repo/keep")?=="original"
+}
+
+test "main tools expose only current local projects and keep checkout paths out of the catalog" {
+    provide { SQLite } {
+        let settings = SQLite.open(c":memory:")
+        let execution = SQLite.open(c":memory:")
+        assert settings != 0 && execution != 0
+        defer { let _ = SQLite.close(settings) }
+        defer { let _ = SQLite.close(execution) }
+        init_execution(execution)?
+        let host = Tx { db: settings }
+        let tx = Tx { db: execution }
+        run_sql(host,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'local')",[])?
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"local"}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"local","baseDir":"/tot","workspace":"/tot/chat"}"#)?
+        save_setting(host,"tot-project-tombstones",r#"["retired"]"#)?
+        let inventory = r#"{"environmentId":"local","projects":[
+            {"id":"p","workspaceRoot":"/repo","title":"Old"},
+            {"id":"stale","workspaceRoot":"/old"},
+            {"id":"deleted","workspaceRoot":"/deleted"},
+            {"id":"retired","workspaceRoot":"/retired"},
+            {"id":"other","workspaceRoot":"/other","environmentId":"foreign"},
+            {"id":"__workspace__","workspaceRoot":"/private"},
+            {"id":"tot-chat-project:local","workspaceRoot":"/internal"},
+            {"id":"chat","workspaceRoot":"/tot/chat"},
+            {"id":"scratch","workspaceRoot":"/tot/scratch"},
+            {"id":"relative","workspaceRoot":"relative"}]}"#
+        save_setting(host,"discovery",inventory)?
+        run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at,deleted_at)
+            SELECT value->>'id','Local',CASE WHEN value->>'id'='stale' THEN '/new' ELSE value->>'workspaceRoot' END,
+            '[]','now','now',CASE WHEN value->>'id'='deleted' THEN 'now' END FROM json_each(?,'$.projects')"#,[inventory.clone()])?
+        assert main_projects(host,tx)? == r#"[{"projectId":"p","title":"Local"}]"#
+        assert main_project_root(host,tx,"p")? == "/repo"
+        for id in ["","stale","deleted","retired","other","__workspace__","tot-chat-project:local","chat","scratch","relative","missing"] {
+            assert main_project_root(host,tx,id)? == ""
+        }
+        save_setting(host,"discovery",inventory.replace("stale","p"))?
+        assert main_projects(host,tx)? == "[]"
+        assert main_project_root(host,tx,"p")? == ""
+        save_setting(host,"discovery",inventory.replace("local","foreign"))?
+        assert main_projects(host,tx)? == "[]"
+        save_setting(host,"discovery",inventory)?
+        run_sql(tx,"UPDATE tot_environment SET id='foreign'",[])?
+        assert main_project_root(host,tx,"p")? == ""
+        run_sql(tx,"UPDATE tot_environment SET id='local'",[])?
+        save_setting(host,"connection",r#"{"owner":"external","environmentId":"local"}"#)?
+        assert main_projects(host,tx)? == "[]"
+    }
+}

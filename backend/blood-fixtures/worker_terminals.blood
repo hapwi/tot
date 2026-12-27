@@ -1,0 +1,93 @@
+namespace worker_fixture
+
+fn terminal(mut p: Peer, n: u64, action: str, args: std.json.Value, ok: bool) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let prefix = p.prefix.clone()
+    p.prefix = "terminal"
+    let result = call(mut p,n,"tot_terminal",put(args,"action",.Str(action.clone())),ok)?
+    p.prefix = prefix
+    result
+}
+priv fn pid(path: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, NotFound } {
+    let deadline = std.sys.Clock.now()+3000000000
+    while !exists(path)? || std.sys.Fs.read_text(path)?.trim() == "" {
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(std.sys.Fs.read_text(path)?.trim())
+    let .Some(value) = parsed else { fail NotFound {} }
+    value
+}
+fn terminals(mut p: Peer, access: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let empty = parse("{}")?
+    assert terminal(mut p,1,"list",empty,true)? == parse("[]")?
+    let _ = terminal(mut p,2,"start",parse(r#"{"name":"Invalid","command":"exit 9","threadId":"foreign"}"#)?,false)?
+    let _ = terminal(mut p,3,"start",parse(r#"{"name":"Invalid","command":"exit 9","cwd":"/tmp"}"#)?,false)?
+    if access.starts_with("project-terminal-") {
+        let target = parse(std.sys.Fs.read_text("project-terminal-target")?)?
+        let project = target.get("projectId")?
+        let thread = target.get("threadId")?
+        let select = put(empty,"projectId",project)
+        let args = put(parse(r#"{"name":"Project job","command":"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf project-running; exec sleep 30"}"#)?,"projectId",project)
+        let _ = terminal(mut p,4,"start",put(args,"threadId",thread),false)?
+        if access == "project-terminal-denied" {
+            let _ = terminal(mut p,5,"start",args,false)?
+            assert terminal(mut p,6,"list",select,true)? == parse("[]")?
+            return
+        }
+        let receipt = terminal(mut p,5,"start",args,true)?
+        assert attr(receipt,"status") == "started" && receipt.get("threadId")? == thread
+        let id = receipt.get("terminalId")?
+        let key = put(put(empty,"threadId",thread),"terminalId",id)
+        let reused = terminal(mut p,6,"start",args,true)?
+        assert reused.get("reused")? == .Bool(true) && reused.get("threadId")? == thread && reused.get("terminalId")? == id
+        let _ = terminal(mut p,7,"read",put(key,"projectId",project),false)?
+        let deadline = std.sys.Clock.now()+4000000000
+        loop {
+            let result = terminal(mut p,8,"read",key,true)?
+            assert attr(result,"status") == "running"
+            if attr(result,"output") == "project-running" { break }
+            assert std.sys.Clock.now() < deadline
+            std.sys.Clock.sleep(std.time.millis(40))
+        }
+        let list = terminal(mut p,9,"list",select,true)?
+        assert list.len() == 1
+        let item = list.at(0)?
+        assert item.get("cwd")? == target.get("cwd")? && item.get("threadId")? == thread && item.get("terminalId")? == id
+        std.sys.write_text("project-terminal-ready",std.json.encode(key))?
+        return
+    }
+    if access == "terminal-denied" {
+        let _ = terminal(mut p,4,"start",parse(r#"{"name":"Denied","command":"exit 9"}"#)?,false)?
+        return
+    }
+    assert eq(terminal(mut p,13,"scripts",empty,true)?.get("scripts")?,parse(r#"[{"id":"status","name":"Status"}]"#)?)
+    let _ = terminal(mut p,14,"start",parse(r#"{"name":"Conflict","command":"exit 9","scriptId":"status"}"#)?,false)?
+    let args = parse(r#"{"name":"Test job","scriptId":"status"}"#)?
+    let receipt = terminal(mut p,5,"start",args,true)?
+    assert attr(receipt,"status") == "started"
+    let key = put(put(empty,"threadId",receipt.get("threadId")?),"terminalId",receipt.get("terminalId")?)
+    let deadline = std.sys.Clock.now()+5000000000
+    loop {
+        let result = terminal(mut p,6,"read",key,true)?
+        if attr(result,"status") == "exited" {
+            assert result.get("exitCode")? == parse("7")? && attr(result,"output") == "ready"
+            break
+        }
+        assert std.sys.Clock.now() < deadline
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+    assert eq(terminal(mut p,5,"start",args,true)?,receipt)
+    let _ = terminal(mut p,5,"start",parse(r#"{"name":"Test job","command":"exit 2"}"#)?,false)?
+    let command = r#"test -t 0 && test -t 1 || exit 8; echo $$ > terminal-pid; printf '\033[31mstreaming\033[0m'; exec sleep 30"#
+    assert attr(terminal(mut p,7,"restart",put(key,"command",.Str(command.clone())),true)?,"status") == "restarted"
+    assert terminal(mut p,8,"start",args,true)?.get("reused")? == .Bool(true)
+    let old = pid("terminal-pid")?
+    let restart = put(key,"command",.Str("test ! -e /proc/$old || exit 10; $command"))
+    assert attr(terminal(mut p,9,"restart",restart,true)?,"status") == "restarted"
+    assert terminal(mut p,10,"list",empty,true)?.len() == 1
+    let second = terminal(mut p,11,"start",parse(r#"{"name":"Stop test","command":"echo $$ > stop-pid; exec sleep 30"}"#)?,true)?
+    let stop = pid("stop-pid")?
+    assert terminal(mut p,12,"stop",put(empty,"terminalId",second.get("terminalId")?),true)? == parse(r#"{"closed":true}"#)?
+    assert !exists("/proc/$stop")?
+    std.sys.write_text("terminal-ready",std.json.encode(key))?
+}

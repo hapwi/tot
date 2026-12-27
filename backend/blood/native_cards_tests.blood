@@ -1,0 +1,41 @@
+namespace tot
+
+test "native cards bind legacy HTML to its thread and expose image status only" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,type,status,updated_at,payload_json)",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+          ('doc','own',NULL,'dynamic_tool','completed','now','{"toolName":"T3-Code · html_render completed","output":{"content":[{"type":"text","text":"{\"htmlRender\":{\"attachmentId\":\"ok-html\",\"title\":\"Demo\",\"height\":250,\"heights\":[[320,430]],\"raw\":\"private\"}}"}]}}'),
+          ('other','foreign','r','dynamic_tool','completed','now','{"toolName":"html_render","output":{"htmlRender":{"attachmentId":"private-html","title":"Demo","height":200}}}'),
+          ('bad','own','r','dynamic_tool','completed','now','{"toolName":"html_render","output":{"structuredContent":{"isError":true,"htmlRender":{"attachmentId":"private-html","title":"x","height":200}}}}'),
+          ('path','own','r','dynamic_tool','completed','now','{"toolName":"html_render","output":{"htmlRender":{"attachmentId":"../private-html","title":"x","height":200}}}'),
+          ('img','own','r','dynamic_tool','interrupted','now','{"toolName":"image_gen.imagegen","input":"private","output":"private"}'),
+          ('fake','own','r','dynamic_tool','running','now','{"toolName":"image_search"}')"#,[])?
+        let cards = conversation_visuals(tx,"own")?
+        assert scalar(tx,"SELECT json_array_length(?)",cards,"")?=="2" && !cards.contains("private")
+        assert conversation_html(tx,"own","ok-html")? && !conversation_html(tx,"own","private-html")?
+        assert cards.contains("\"runId\":null") && cards.contains("ok-html") && cards.contains("[320,430]") && cards.contains("interrupted")
+    }
+}
+
+test "native cards require explicit show and redact saved usage and routine output" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,type,status,updated_at,payload_json)",[])?
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+          ('usage','own','r','dynamic_tool','completed','now','{"toolName":"mcp__tot__tot_usage","input":{"show":true,"x":"private"},"output":{"structuredContent":{"visual":{"kind":"usage-limits","readAt":"2026-01-01","providers":[{"driver":"codex","enabled":true,"installed":true,"instanceId":"private","auth":{"email":"private","label":"private","token":"private"},"usageLimits":{"checkedAt":"2026-01-01","credentialFingerprint":"private","windows":[{"id":"w","kind":"weekly","label":"Week","usedPercent":51,"extra":"private"}]}}],"sources":[]}}}}'),
+          ('routine','own','r','dynamic_tool','completed','now','{"toolName":"tot_routine","input":{"show":true,"action":"list"},"output":{"content":[{"text":"{\"owner\":\"tot\",\"checkedAt\":\"2026-01-01\",\"total\":4,\"routines\":[{\"id\":\"a\",\"enabled\":true,\"title\":\"Daily\",\"timeZone\":\"UTC\",\"prompt\":\"private\",\"schedule\":{\"type\":\"file_watch\",\"everyMs\":60000,\"maxRunsPerDay\":12,\"paths\":[\"private\"]}}]}"}]}}')"#,[])?
+        let cards = native_cards(tx,"own")?
+        assert !cards.contains("private") && cards.contains("Daily") && cards.contains("Week") && cards.contains("\"show\":true")
+        let replay = conversation_event(tx,"own","turn-item.updated",r#"{"id":"routine","type":"dynamic_tool","status":"completed","input":{"private":true}}"#)?
+        assert replay.contains("\"action\":\"list\"") && replay.contains("\"show\":true") && replay.contains("tot_routine")
+        assert !replay.contains("private") && !replay.contains("Daily")
+        assert conversation_event(tx,"own","turn-item.updated",r#"{"id":"routine","type":"dynamic_tool","status":"running"}"#)?==""
+        run_sql(tx,"UPDATE orchestration_v2_projection_turn_items SET payload_json=json_set(payload_json,'$.input.show',1)",[])?
+        assert native_cards(tx,"own")?=="[]"
+    }
+}

@@ -1,78 +1,38 @@
-# Tot Chat and normal T3 Code
+# Running a Tot host
 
-Source development must leave the running host and client usable. Install or activate a new artifact only on the user's explicit instruction, including development versions. Runtime preparation snapshots the browser wrapper, its local dependencies and the launcher into private content-addressed paths. Older services still pointing into a checkout or packaging output need a separately authorized installation and activation to migrate; source edits alone do not move them.
+## Installed desktop
 
-See [the current stable release](../README.md#current-release-and-product-direction) and [its changelog](../CHANGELOG.md). Installed hosts and apps require a separately authorized update.
+Choose **Host on this computer** on the machine that should keep your
+projects and conversations. Fresh setup needs a working Codex CLI. Open
+**Settings → Providers** on the host to check credentials, executables,
+models and launch options. If a provider becomes unavailable, an existing
+host can still open its saved data.
 
-Releases follow the [stable release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
+For older hosts, use [Upgrade this computer](../scripts/UPGRADE.md). Later
+updates use the [desktop supervisor](app-host-lifecycle.md). The only local
+host command in a new installation is `bin/tot-host`. There is no separate
+execution service to provision.
 
-The same selected Tot host and data serve paired native iPhone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. Either desktop platform can host locally or connect as a remote client; that role is selected explicitly. Settings → Host & devices shows the Linux host and private address, paired client access and host-only invitation/revocation controls. Native clients connect to that host through its approved private address and one-use pairing links. The address is not a standalone web app.
+A Mac connected to a Linux host uses the Linux project paths, credentials
+and provider tools. Browser windows run on the requesting desktop. See
+[private connections](private-network.md) for pairing and Tailscale.
 
-## Build and provision
+## Local development
 
-Choose a supported Linux x64 or Apple Silicon Mac as the Tot host. Installed releases offer this role in onboarding and carry clean Node/backend program files. Linux uses a per-user systemd service; Mac uses owned per-user launch agents. Source-based provisioning still requires Node 26.15.1+ and the platform service manager. Install the provider binaries required by your chosen Tot Chat driver on that chosen host. The host service's `PATH`, user home and any configured provider home must resolve those installations. Use the provider's supported private authentication flow on that host. An executable or model list alone does not prove authentication or model access.
+From a source checkout, use [the development launcher](../README.md#run-tot-dev).
+`scripts/tot desktop-dev --check` runs a disposable startup check.
+`scripts/tot chat status` reports the selected development host's chat state.
+Keep test profiles, build outputs and runtime paths separate.
 
-The regular T3 MCP connection discovers authorized projects and worker capabilities. A separate `orchestration:read` pairing permits public settings and worker events. Neither grant installs Tot Chat or exports remote provider logins. Tot owns its provider instance settings in its own backend. Regular T3 discovery does not copy or overwrite those settings. Older explicitly authorized execution-profile imports still require a loopback T3 connection whose public environment identity matches the host's environment file. A remote filesystem path, even one also present locally, is never an instruction to use that local path. Unverified connections preserve Tot Chat's existing host provider configuration. The same guard applies to importing an older Codex execution profile.
+## Existing project work
 
-Configure Tot's provider name, executable, home and launch arguments in Settings → Providers on its host. Its native `server.updateSettings` provider-instance API retains configured custom models and environment variables. Authenticate using that driver's supported flow. Remote provider execution or credential reuse through regular T3 is not supplied by the supported APIs. Settings → Host & devices explains this host prerequisite without prompting every client to install a provider. A verified same-host connection may reuse the native provider-account directory without copying secrets, while Tot's server authorization remains isolated. Apply a changed account-directory binding only through the guarded runtime update below.
+Tot owns its project registry, configuration and execution. Import project
+registrations through supported connections. Keep existing external work tied
+to its original environment, thread and run. A new local worker gets its own
+execution identity. See [project ownership](owned-projects.md) and
+[conversation recovery](conversation-recovery.md).
 
-Configure `TOT_PORT` for the host service and `TOT_PUBLIC_ORIGIN` for its exact private HTTPS address. `TOT_T3_PUBLIC_ENDPOINT` permits the chosen regular T3 HTTPS origin; it does not grant access by itself. Keep the loopback listener behind the authorized private network or HTTPS proxy. Do not expose Tot's direct interface to an arbitrary audience or add arbitrary origins. Every client connects to this Tot host, reusing its T3 grant and conversation. Remote native clients use scoped device invitations. No client needs provider executables, CLI homes or backend credentials.
-
-Files, Git changes, project favicons, local worker media and checkout-based shipment verification require regular T3's loopback connection on the Tot host. A separately hosted T3's reported paths are unavailable locally, even if the same path exists. Worker orchestration still uses the supported remote T3 API. HTTPS connections are conservatively treated as remote for filesystem access, including an HTTPS proxy back to this host.
-
-Tot owns the editable engine in `backend/`, including T3's MIT license. `backend/UPSTREAM.json` records historical source lineage. `vp run chat:build` bundles this source directly with frozen dependencies, without lifecycle scripts or provider upgrades. `out/tot-chat-artifact.json` retains its installed-reader field names: `upstreamCommit` and `archiveSha256` record historical lineage, while `patchSha256` now hashes the sorted backend source paths and contents (excluding dependencies and generated outputs). `sourceDirectory` points at `backend/`; native checks use that directory directly. Installation requires a clean matching source artifact. T3's declared CLI externals and their frozen dependency closure are copied without upgrades or lifecycle scripts, including installed native dependencies. Tot copies the package into its own content-addressed runtime directory and verifies every regular file and internal dependency link before starting; future builds do not overwrite the running runtime.
-
-On the Linux host, stop Tot at a verified idle boundary before using the offline app setup command:
-
-```sh
-vp run chat setup
-vp run chat status
-vp run chat prepare
-```
-
-Setup installs `tot-chat.service` under the user's systemd directory, binds only `127.0.0.1:4319`, and uses Tot's own `chat/backend-data` and `chat/workspace`. It creates authorization through the owned backend's supported pairing CLI and OAuth exchange. Those grants never authenticate normal T3. It preserves normal T3, its data, providers and logins, and the superseded headless foundation service. Existing custom units block replacement.
-
-The generated Tot Chat MCP gateway uses `TOT_PORT`, default `4317`. Changing that port on an installed host requires a guarded Tot Chat service update as well as updating Tot's listener and private proxy. It does not change the dedicated Tot Chat backend's loopback port.
-
-The explicitly authorized executable, user CLI home, launch arguments and custom models are configured through Tot Chat's public provider settings. No credentials, private T3 database or shadow auth overlays are copied. T3 itself merges built-in and explicitly configured custom models, supplies capability fallbacks and normalizes Standard/default separately from optional additional tiers. Catalog suggestions are not authentication or entitlement proof. Exact native provider acknowledgements/errors remain authoritative; preparing a T3 conversation does not prove a model turn was accepted.
-
-Settings → Providers and the composer read Tot Chat's own catalog. Project pickers, files, changes and project workers read normal T3's authorized environment. Shared browser tabs and native specialists use Tot's own backend; connected devices view that host browser through Tot's authenticated transport. Source identity includes the backend namespace and exact environment/thread/run. References never route by a global environment replacement.
-
-## Conversation and instructions
-
-Genuine user text is `message.dispatch.text`, unchanged by Tot. A compact, bounded developer identity is separate from it; provider base policy is preserved. Scoped tools retrieve relevant older history, preferences or project facts only when needed. No full memory/queue wrapper is fetched or pasted into every message. Worker activity enters as actual T3 background notifications rather than fake user messages.
-
-Tot retains its existing instance, conversation, goals, accepted work, queue, photos and source records. A migration imports the existing native conversation through T3's supported native-thread reference. No private provider storage is read or rewritten. Old IDs remain immutable and new references use the `tot-t3` namespace. Instructions and the validated personal **Bot name** refresh at a safe turn boundary with a matching version/hash; the default name is Tot and the identity is **Tot Bot**.
-
-Public assistant output, concise activity and task transitions stream into Tot's durable journal and SSE projection. Private reasoning, injected prompts, provider internals and credentials are excluded.
-
-## Source handoff and recovery
-
-Preparation records a new exact epoch, source manifest and target acknowledgement before cutover. A live source can acknowledge only through its source-bound tool after a real user migration request. It must then finish its current turn and children. No synthetic consent message is sent.
-
-When the user has explicitly taken Tot offline and authorized the implementation owner to migrate it, the offline app command can acknowledge that exact idle source:
-
-```sh
-vp run chat acknowledge-idle '{"epoch":"EXACT_EPOCH","ownerThreadId":"EXACT_IMPLEMENTATION_OWNER","authorization":"user-authorized-offline-source-handoff"}'
-vp run chat activate '{"epoch":"EXACT_EPOCH"}'
-```
-
-This performs a public native `thread/read`, checks its exact last accepted terminal input, pending decisions, uncertain sends, stops, and accepted children. It records an app-owned shutdown acknowledgement rather than pretending a historical model run consented. Activation revalidates the exact source cursor, guidance hash, retained normal-T3 sources/children, target selection and decision-free state. Offline activation does not dispatch queued inputs until the app is resumed. Uncertain target creation is retained for reconciliation, never retried as a new thread.
-
-Cancellation preserves the original conversation before activation. A post-activation pause requires an idle decision-free boundary and retains histories, cursors and rollback evidence; it never automatically revives an obsolete backend or stopped work.
-
-## Project events and authentication
-
-Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
-
-Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.14.0; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
-
-## Updating an installed Tot Chat backend
-
-After building an exact clean development commit, stop Tot intake at an idle boundary and run `vp run chat update`. This updates only the owned Tot Chat service. It verifies the existing environment and thread, terminal runs and native children, confirmed stops, blocking decisions and uncertain sends before changing the unit. T3's non-blocking message questions remain saved; the update does not answer them. Restart Tot and its native client after installing the matching frontend/desktop build. The normal T3 Code service and provider login are not changed.
-
-Tot's Codex coordinator uses read-only local execution with shell and native children disabled. Project work is routed through MCP to the regular T3 Code workers under their existing access grants. The model/profile selection and worker access ceiling are not silently remapped. Native acceptance of the next genuine turn remains separate from build and installation checks.
-
-## Repository location
-
-Tot remains private at `hapwi/tot`. The brief transfer to `hapwi-labs/tot` was reversed at the owner's request. Builds use GitHub-hosted Ubuntu 24.04 and macOS 15 runners; Blacksmith is not required. Local checkouts, host data, chats, credentials and installed apps remain in place. The local origin remote points to `https://github.com/hapwi/tot.git`.
+The execution schema keeps its existing migration ledger so Blood can
+validate previous installations. The upstream record and MIT license are
+retained in `backend/`. The editable host and its offline fixtures live in
+`backend/blood/` and `backend/blood-fixtures/`.

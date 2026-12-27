@@ -127,7 +127,7 @@ fn results(s: &State) -> Vec<ResultRow> {
                 };
                 if settled {
                     for w in p.settled_workers() {
-                        worker(&w.thread_id, w.task_title(), "Settled");
+                        worker(&w.thread_id, w.task_title(), w.status_label());
                     }
                 } else {
                     for w in &p.workers {

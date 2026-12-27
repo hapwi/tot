@@ -1,0 +1,87 @@
+namespace tot
+
+priv fn checkout_preferences(host: Tx, project: str) -> str needs { SQLite } fails { DbError } {
+    let prefs = map_entry_json(host,setting(host,"project-settings-overrides","{}")?,project,"{}")?
+    if scalar(host,"SELECT json_type(?)",prefs,"")?=="object" { prefs.clone() } else { "{}" }
+}
+
+priv fn refresh_worktree(host: Tx, project: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,"SELECT coalesce(json_type(?,'$.defaultAutoPull'),'')",checkout_preferences(host,project),"")? != "false"
+}
+
+// A new folder and an unborn repository have no commit to isolate. A broken
+// Git file, inaccessible repository, nested directory or alias is not an
+// invitation to fall back to editing someone's checkout.
+priv fn initial_folder(root: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !canonical(root) || !is_folder(root) || root=="/" { return false }
+    match (try std.sys.Fs.lstat("$root/.git")) {
+        .Err(e) => {
+            if e.kind!=.NotFound { return false }
+            let parent = std.path.parent(root) ?? "/"
+            while parent!="/" {
+                let .Err(missing) = try std.sys.Fs.lstat("$parent/.git") else { return false }
+                if missing.kind!=.NotFound { return false }
+                parent = std.path.parent(parent) ?? "/"
+            }
+            return !(std.sys.Fs.exists("$root/HEAD") ?? true) || !(std.sys.Fs.exists("$root/objects") ?? true)
+        },
+        .Ok(entry) => {
+            if entry.kind!=.Dir || !(std.sys.Fs.exists("$root/.git/HEAD") ?? false) { return false }
+            // Committed repositories take the fast path. No status scan
+            // of a potentially very large or dirty primary tree.
+            if checkout_git(root,["rev-parse","--verify","HEAD^{commit}"]).is_some() { return false }
+            let name = (checkout_git(root,["symbolic-ref","HEAD"]) ?? "").trim()
+            name.starts_with("refs/heads/") && checkout_repository(root).is_some() &&
+                checkout_git(root,["for-each-ref","refs/heads","refs/remotes"])==.Some("") &&
+                checkout_git(root,["remote"])==.Some("")
+        }
+    }
+}
+
+priv fn isolate_assignment(host: Tx, tx: Tx, project: str, root: str, edit: bool, args: std.json.Value) -> bool
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError } {
+    let requested = attr(args,"isolation")
+    if requested!="" { return requested=="worktree" }
+    if attr(args,"baseRef")!="" { return true }
+    let pref = scalar(host,"SELECT coalesce(?->>'defaultThreadEnvMode','')",checkout_preferences(host,project),"")?
+    if pref=="" { pref = scalar(tx,"SELECT coalesce(default_thread_env_mode,'') FROM projection_projects WHERE project_id=?",project,"")? }
+    if pref=="local" { return false }
+    if pref=="worktree" { return true }
+    edit && !initial_folder(root)
+}
+
+// Git runs outside the dispatch transaction. Persist the exact base first so
+// a retry after a crash cannot pick a newer commit or create a second branch.
+priv fn prepare_checkout(tx: Tx, root: str, thread: str, refresh: bool, requested: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { DbError } {
+    let .Some(repo) = checkout_identity(root,thread) else { return "Cannot resolve the project checkout." }
+    if scalar(tx,"SELECT verified FROM tot_worker_checkouts WHERE thread_id=?",thread,"")?=="1" {
+        if writable_checkout(root,thread,repo.path,repo.branch) { return "" }
+        return "The reserved checkout or branch changed. Preserve it and check the registration before retrying."
+    }
+    let head = scalar(tx,"SELECT commit_id FROM tot_worktree_bases WHERE thread_id=? AND retired_at IS NULL",thread,"")?
+    if head=="" {
+        let .Some(base) = select_worktree_base(root,refresh,requested) else {
+            if requested!="" { return "The requested base is unavailable. Check the local branch or full commit and retry." }
+            return "No committed base is available for this project. Check its registration and Git history. Do not switch to shared access to bypass a checkout failure."
+        }
+        run_sql(tx,r#"INSERT INTO tot_worktree_bases(thread_id,commit_id,branch,source,origin_hash)
+            VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO NOTHING"#,
+            [thread.clone(),base.head,base.branch,base.source,base.origin])?
+        head = scalar(tx,"SELECT commit_id FROM tot_worktree_bases WHERE thread_id=? AND retired_at IS NULL",thread,"")?
+    }
+    if head=="" { return "This checkout is retired. Start a new task." }
+    if create_worker_checkout(root,thread,head).is_none() &&
+       (!writable_checkout(root,thread,repo.path,repo.branch) || clean_head(repo.path)!=head) {
+        return "Git could not prepare the reserved worktree. Check the folder, branch, configured filters and disk access, then retry with the same clientRequestId. The primary checkout was left alone."
+    }
+    run_sql(tx,"UPDATE tot_worker_checkouts SET verified=1 WHERE thread_id=? AND workspace_root=?",[thread.clone(),root.clone()])?
+    ""
+}
+
+priv fn checkout_receipt(tx: Tx, thread: str, receipt: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_patch(?2,json_object('isolation',CASE WHEN t.payload_json->>'worktreePath' IS NULL THEN 'shared' ELSE 'worktree' END,
+        'branch',t.payload_json->>'branch','baseCommit',b.commit_id,'baseRef',b.branch,'baseSource',b.source))
+        FROM orchestration_v2_projection_threads t LEFT JOIN tot_worktree_bases b USING(thread_id)
+        WHERE t.thread_id=?1"#,[thread.clone(),receipt.clone()],receipt)?
+}

@@ -1,0 +1,155 @@
+namespace tot
+
+priv fn relay_authorized(req: http.Request, expected: str) -> bool {
+    if !checked_headers(req,true) { return false }
+    let presented=digest(req.header("authorization") ?? "")
+    expected!="" && std.crypto.ct_eq(std.bytes.of_str(presented),std.bytes.of_str(expected))
+}
+
+priv fn relay_handle(db: u64, config: RelayConfig, wake: std.sync.Channel<u8>, req: http.Request) -> http.Response
+    needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let now=std.sys.Clock.wall().ns/1000000
+    if req.route_id()==1 { return parity_json(r#"{"ok":true}"#)? }
+    if req.route_id()==3 {
+        if !relay_authorized(req,config.wake) { return denied(401,"Invalid wake key.") }
+        let body=relay_wake(db,now)?
+        let _=wake.try_send(1u8)
+        return http.Response.json(202,std.json.decode<std.json.Value>(body)?)
+    }
+    if req.route_id()!=2 { return denied(404,"Not found.") }
+    if !relay_authorized(req,config.inbound) { return denied(401,"Invalid relay key.") }
+    let mime=req.header("content-type") ?? ""
+    if mime.split(";")[0].trim().lower()!="application/json" { return denied(415,"Send Content-Type: application/json.") }
+    let .Ok(raw)=try std.bytes.to_str(req.body_bytes()) else { return denied(400,"Send valid UTF-8.") }
+    let .Ok(input)=try std.json.decode<std.json.Value>(raw) else { return denied(400,"Send a JSON object.") }
+    let id=attr(input,"id")
+    if id=="" || units(id)>200 || id.contains("\0") { return denied(400,"Provide a stable event id.") }
+    match relay_accept(db,id,raw,now,config.limits)? {
+        .Full => denied(503,"The relay backlog is full. Retry later.").with_header("Retry-After","60"),
+        .Conflict => denied(409,"A different body already uses this event id."),
+        .Duplicate => http.Response.json(202,std.json.decode<std.json.Value>(r#"{"accepted":true,"duplicate":true}"#)?),
+        .Accepted => {
+            let _=wake.try_send(1u8)
+            http.Response.json(202,std.json.decode<std.json.Value>(r#"{"accepted":true,"duplicate":false}"#)?)
+        }
+    }
+}
+
+priv layer RelayHttp(db: u64, move config: RelayConfig, wake: std.sync.Channel<u8>): http.App needs { SQLite,std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get,"/healthz",1u32)?
+        b.add(.Post,"/hook",2u32)?
+        if config.wake!="" { b.add(.Post,"/wake",3u32)? }
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        relay_handle(db,config,wake,req) ?? denied(500,"The relay could not store this request.")
+    }
+}
+
+priv fn relay_tls(config: RelayConfig) -> Option<tls.TlsServer> needs { std.sys.Fs } fails { RelayError, std.sys.IoError } {
+    if config.cert!="" {
+        let chain=std.sys.Fs.read(config.cert)?
+        let key=std.sys.Fs.read(config.key)?
+        let .Ok(identity)=try tls.ServerIdentity.from_pem(chain.view_of(),key.view_of(),[]) else {
+            fail RelayError {message:"Cannot load the TLS certificate and key."}
+        }
+        let .Ok(server)=try tls.TlsServer.from_config(tls.ServerConfig {identities:[move identity],fallback:.Some(0)}) else {
+            fail RelayError {message:"Invalid relay TLS configuration."}
+        }
+        return .Some(move server)
+    }
+    .None
+}
+
+priv fn relay_serve(db: u64, config: RelayConfig) needs { std.sys.Host, std.tasks.Tasks, SQLite,std.mem.Arena }
+    fails { RelayError, DbError, std.sys.IoError, std.Malformed, std.os.Errno, http.RouteConflict } {
+    let lock=std.sys.Fs.open("${config.db}.lock",.ReadWriteCreateNoFollow)?
+    defer { let _=try std.sys.Fs.close(move lock) }
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() { fail RelayError {message:"This relay is already running."} }
+    let delivery=relay_open(config.db)?
+    defer { let _=SQLite.close(delivery) }
+    let signals=std.sys.Signals.open([.Int,.Term])?
+    defer { let _=try std.sys.Signals.close(move signals) }
+    let vars=std.sys.Env.vars()
+    let env=std.sys.EnvMap.from(vars.view_of())?
+    let wake=std.sync.Channel.new<u8>(1)
+    defer std.sync.Channel.close_drain(move wake,|move _v: u8| {})
+    let endpoint=http.ServerConfig { addr:relay_address(config.listener)?,port:config.port,max_conns:100,
+        config:http.Config {max_body:std.text.parse_u64("${config.limits.body}") ?? 32000,idle_ms:10000,read_progress_ms:5000,write_ms:10000} }
+    run_sql(Tx {db},"DELETE FROM relay_state WHERE key IN ('blocked','active')",[])?
+    let tls_server=relay_tls(config)?
+    let (server,handle)=try { http.BoundServer.bind(move endpoint)? } catch {
+        err => {
+            if (move tls_server) is .Some(s) { tls.TlsServer.close(move s) }
+            fail err
+        }
+    }
+    defer http.ServerHandle.release(move handle)
+    let scheme=if config.cert=="" { "http" } else { "https" }
+    let _=try std.sys.Stdio.write_out("{\"event\":\"listening\",\"url\":\"$scheme://${config.listener}:${server.port()}\"}\n")
+    scope {
+        let delivery_task=fork {
+            provide { std.sys.Env.Fixed(env.clone()) } {
+                let ok=try { relay_pump(delivery,config,wake,handle)?; true } catch {
+                    DbError {code} => { std.sys.Stdio.eprintln("Relay delivery database error $code."); false },
+                    _ => { std.sys.Stdio.eprintln("Relay delivery output failed."); false }
+                }
+                if !ok { handle.shutdown() }
+                ok
+            }
+        }
+        let ran=try { provide { RelayHttp(db,config.clone(),wake),http.Exchange.FromApp,http.Ticker.None,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None } {
+            if (move tls_server) is .Some(s) { http.BoundServer.run_tls_on_signals(move server,move s,signals)? }
+            else { http.BoundServer.run_on_signals(move server,signals)? }
+        }; true } catch {
+            std.sys.IoError {kind,..} => { std.sys.Stdio.eprintln("Relay listener error $kind."); false },
+            _ => { std.sys.Stdio.eprintln("Relay route conflict."); false }
+        }
+        handle.shutdown()
+        let _=wake.try_send(1u8)
+        if !(std.tasks.Task.join(move delivery_task) is .Ok(true)) || !ran { fail RelayError {message:"Relay delivery stopped."} }
+    }
+}
+
+fn relay_cli() needs { std.sys.Host, std.tasks.Tasks, SQLite, std.mem.Arena, ServiceProcess }
+    fails { RelayError, DbError, std.sys.IoError, std.Malformed, std.os.Errno, std.json.Bad, http.RouteConflict, NotFound } {
+    let _=ServiceProcess.mask(63u32)
+    let args=std.os.args()
+    if args.len()==1 && args[0]=="keygen" {
+        std.sys.Stdio.write_out("${secret()?}\n")?
+        return
+    }
+    let usage=RelayError {message:"Usage: tot-relay keygen | serve|status|requeue|drop --config FILE [--all | ID...]"}
+    if args.len()==0 { fail usage }
+    let verb=args[0]
+    let path=std.sys.Env.var("TOT_ROUTINE_RELAY_CONFIG") ?? ""
+    let ids: Vec<str> = []
+    let all=false
+    let i=1u64
+    while i<args.len() {
+        if args[i]=="--config" && i+1<args.len() { i+=1; path=args[i].clone() }
+        else if args[i]=="--all" { all=true }
+        else if args[i].starts_with("--") { fail usage }
+        else { ids.push(args[i].clone()) }
+        i+=1
+    }
+    let edit=verb=="requeue" || verb=="drop"
+    if path=="" || (!edit && (verb!="serve" && verb!="status" || all || ids.len()>0)) ||
+       (edit && all==(ids.len()>0)) { fail usage }
+    let raw=relay_private(path)?
+    let config=relay_config(raw,std.path.parent(std.sys.Fs.resolve(path)?)?)?
+    std.sys.Fs.make_dir_all(std.path.parent(config.db)?)?
+    if std.sys.Fs.exists(config.db)? {
+        let meta=std.sys.Fs.lstat(config.db)?
+        if meta.kind!=.File || (meta.mode & 63u16)!=0 { fail RelayError {message:"Expected a private relay database (chmod 600)."} }
+    }
+    let db=relay_open(config.db)?
+    defer { let _=SQLite.close(db) }
+    if verb=="serve" { return relay_serve(db,config)? }
+    let now=std.sys.Clock.wall().ns/1000000
+    if verb=="status" { std.sys.Stdio.write_out("${relay_status(Tx {db},now)?}\n")? }
+    else {
+        let changed=relay_edit(db,verb=="drop",all,ids,now,config.limits.age)?
+        std.sys.Stdio.write_out("{\"changed\":$changed}\n")?
+    }
+}

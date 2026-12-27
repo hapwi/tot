@@ -36,10 +36,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - name: Find platforms that still need this main snapshot
         id: plan
         env:
@@ -48,7 +46,7 @@ jobs:
           TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
           TOT_GITHUB_LATEST_ENABLED: ${{ vars.TOT_GITHUB_LATEST_ENABLED }}
           TOT_LATEST_VERIFY_ONLY: ${{ inputs.verifySigningOnly }}
-        run: node scripts/plan-latest-snapshots.ts
+        run: bun scripts/plan-latest-snapshots.ts
 
   package:
     name: Build Latest snapshot (${{ matrix.target }})
@@ -61,7 +59,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      NODE_OPTIONS: --max-old-space-size=4096
       TARGET: ${{ matrix.target }}
       TOT_BUILD_CHANNEL: snapshot
       TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
@@ -76,41 +73,36 @@ jobs:
         if: matrix.target == 'linux-x64' && runner.environment == 'github-hosted'
         shell: bash
         run: bash scripts/prepare-linux-package-runner.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.3'
           cache-dependency-path: network/tailnet/go.sum
-      # Vite+ installs with the pinned package managers (Bun for Tot, pnpm for the backend).
-      # Keep setup-node's runtime: the host bundle ships that Node binary.
-      - uses: voidzero-dev/setup-vp@12ac3887d08942687c0a9b09c59b320aacd7bf11 # v1.22.1
-        with:
-          node-manager: false
-          run-install: false
       - name: Verify snapshot signing key
         env:
           TOT_SNAPSHOT_SIGNING_KEY: ${{ secrets.TOT_SNAPSHOT_SIGNING_KEY }}
         run: |
-          node --input-type=module <<'NODE'
+          bun - <<'BUN'
           import { signSnapshot } from './scripts/desktop-snapshot.ts';
           try {
             signSnapshot(null, process.env.TOT_SNAPSHOT_SIGNING_KEY, process.env.TOT_SNAPSHOT_PUBLIC_KEY);
           } catch {
             throw new Error('Configure TOT_SNAPSHOT_SIGNING_KEY to match TOT_SNAPSHOT_PUBLIC_KEY.');
           }
-          NODE
+          BUN
       - name: Install native browser development libraries
         if: matrix.target == 'linux-x64'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev libsqlite3-dev clang sqlite3 socat curl
+      - name: Provide the host smoke test relay
+        if: matrix.target == 'darwin-arm64'
+        run: command -v socat || brew install socat
       - name: Install locked dependencies without lifecycle scripts
-        run: vp install --frozen-lockfile --ignore-scripts
-      - name: Build the document viewers and pinned backend
-        run: |
-          vp run build
-          vp run chat:build
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Prepare the pinned Blood compiler and locked host packages
+        run: bash scripts/ci-blood.sh
+      - name: Build the document viewers
+        run: bun run build
       # Cache Cargo dependencies only. Rebuild Tot with this commit's embedded identity.
       - name: Restore Rust dependencies for the desktop client
         if: github.ref == 'refs/heads/main'
@@ -132,10 +124,10 @@ jobs:
         shell: bash
         run: bash scripts/ci-mac-signing.sh load
       - name: Package the exact snapshot commit
-        run: node scripts/desktop-build.ts "$TARGET"
+        run: bun scripts/desktop-build.ts "$TARGET"
       - name: Package the Linux AppImage
         if: matrix.target == 'linux-x64'
-        run: node scripts/release-build.ts
+        run: bun scripts/release-build.ts
       - name: Remove the signing keychain and notarization key
         if: always() && matrix.target == 'darwin-arm64'
         shell: bash
@@ -144,7 +136,7 @@ jobs:
         timeout-minutes: 8
         env:
           TOT_SNAPSHOT_SIGNING_KEY: ${{ secrets.TOT_SNAPSHOT_SIGNING_KEY }}
-        run: node scripts/desktop-snapshot.ts "$TARGET" "$RUNNER_TEMP/latest"
+        run: bun scripts/desktop-snapshot.ts "$TARGET" "$RUNNER_TEMP/latest"
       - name: Upload verified Latest snapshot
         if: inputs.verifySigningOnly != true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -175,10 +167,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '26.15.1'
-          package-manager-cache: false
+      - name: Prepare the pinned viewer and packaging tool
+        run: bash scripts/ci-bun.sh
       - name: Refresh main for first-parent verification
         run: git fetch --no-tags origin main
       - name: Download the current run's verified package
@@ -205,7 +195,7 @@ jobs:
           TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
           TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
           TOT_GITHUB_LATEST_ENABLED: ${{ vars.TOT_GITHUB_LATEST_ENABLED }}
-        run: node scripts/publish-github-latest.ts "$TARGET" "$RUNNER_TEMP/verified-latest"
+        run: bun scripts/publish-github-latest.ts "$TARGET" "$RUNNER_TEMP/verified-latest"
       - name: Renew an unchanged signed pointer before expiry
         if: matrix.mode == 'renew'
         env:
@@ -215,4 +205,4 @@ jobs:
           TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
           TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
           TOT_GITHUB_LATEST_ENABLED: ${{ vars.TOT_GITHUB_LATEST_ENABLED }}
-        run: node scripts/publish-github-latest.ts "$TARGET" --renew
+        run: bun scripts/publish-github-latest.ts "$TARGET" --renew

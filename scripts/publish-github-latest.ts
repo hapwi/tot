@@ -502,7 +502,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   try {
     const [target, location, ...rest] = process.argv.slice(2);
     if (!target || !location || rest.length || (location.startsWith("-") && location !== "--renew"))
-      throw new Error("Usage: node scripts/publish-github-latest.ts <target> <directory|--renew>");
+      throw new Error("Usage: bun scripts/publish-github-latest.ts <target> <directory|--renew>");
     if (process.env.TOT_GITHUB_LATEST_ENABLED !== "true" ||
         process.env.TOT_SNAPSHOT_BASE_URL !== "https://raw.githubusercontent.com/hapwi/tot-releases/latest-feed/")
       throw new Error("GitHub Latest publishing is not enabled for the pinned feed.");

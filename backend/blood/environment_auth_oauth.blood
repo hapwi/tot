@@ -1,0 +1,137 @@
+namespace tot
+
+priv fn environment_metadata(remote: str, metadata: std.json.Value) -> bool {
+    for key in ["issuer","registration_endpoint","authorization_endpoint","token_endpoint"] {
+        let url = attr(metadata,key)
+        if url_origin_of(url)!=remote || url.contains("#") || url.contains("\\") { return false }
+        if key!="issuer" && !url.starts_with("$remote/") { return false }
+        for b in std.bytes.of_str(url) { if b<33 || b>126 { return false } }
+    }
+    true
+}
+
+fn begin_environment_auth(host: Tx, slot: str, remote: str, callback: str, req: http.Request,
+    endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, EnvironmentPeer, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Some(desc) = environment_descriptor(remote) else { return denied(400,"Tot requires a T3 environment with Orchestrator V2.") }
+    let env = attr(desc,"environmentId")
+    if !environment_distinct(host,slot,remote,env)? { return denied(400,"Choose a different worker environment. Saved work was preserved.") }
+    let .Some(meta) = EnvironmentPeer.request(remote,"/.well-known/oauth-authorization-server","","","") else {
+        return denied(400,"The worker did not return T3 authorization metadata.")
+    }
+    if !environment_metadata(remote,meta) { return denied(400,"T3 OAuth metadata points outside the selected environment.") }
+    let redirect = "$callback/auth/environment/callback"
+    let body = scalar(host,r#"SELECT json_object('client_name','Tot worker environment','redirect_uris',json_array(?),
+        'token_endpoint_auth_method','none')"#,redirect,"")?
+    let .Some(registration) = EnvironmentPeer.request(remote,url_path_of(attr(meta,"registration_endpoint")),"application/json",body,"") else {
+        return denied(400,"T3 did not register this worker approval.")
+    }
+    let client = attr(registration,"client_id")
+    if client=="" { return denied(400,"T3 did not return an OAuth client_id.") }
+    let verifier = secret()?
+    let state = secret()?
+    let query = form_encode([("client_id",client.clone()),("response_type","code"),("redirect_uri",redirect.clone()),
+        ("code_challenge",pkce_challenge(verifier)),("code_challenge_method","S256"),("state",state.clone()),("resource","$remote/mcp")])
+    let path = url_path_of(attr(meta,"authorization_endpoint"))
+    let created = std.sys.Clock.wall().ns/1000000
+    transaction(host.db,true,|mut h: Tx| -> http.Response {
+        if guard(h,req,endpoint,instance,created)? is .Some(rejected) { return rejected }
+        if created<now || !environment_distinct(h,slot,remote,env)? { return denied(409,"The worker changed during registration.") }
+        let pending = first(h,r#"SELECT json_object('endpoint',?1,'descriptor',json(?2),'metadata',json(?3),'clientId',?4,
+            'redirectUri',?5,'verifier',?6,'state',?7,'createdAt',cast(?8 AS integer),'deviceId',?9,'instanceId',?10)"#,
+            [remote.clone(),std.json.encode(desc),std.json.encode(meta),client.clone(),redirect.clone(),verifier.clone(),
+             state.clone(),"$created",chat_device(h,req)?,instance.clone()],"")?
+        save_setting(h,"pendingAuth:$slot",pending)?
+        parity_json(scalar(h,"SELECT json_object('url',?)","$remote$path?$query","")?)?
+    })?
+}
+
+priv fn environment_redirect(message: str) -> http.Response {
+    let location = if message=="" { "/?connected=1" } else { "/?connectionError=${percent_encode(message)}" }
+    http.Response.status(303).with_header("Location",location).with_header("Referrer-Policy","no-referrer")
+}
+
+priv fn pending_environment_valid(host: Tx, p: std.json.Value, endpoint: str, instance: str, now: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let created = member(p,"createdAt").as_i64() ?? 0
+    if created<=0 || created>now || now-created>600000 || attr(p,"redirectUri")!="$endpoint/auth/environment/callback" ||
+        attr(p,"instanceId")!=instance { return false }
+    let device = attr(p,"deviceId")
+    if device=="" { return true }
+    for record in devices(host)? {
+        if record.device.device_id!=device || !active_device(record.device,endpoint,instance,now) { continue }
+        for scope in scopes(true) { if !record.device.scopes.contains(scope) { return false } }
+        return true
+    }
+    false
+}
+
+fn environment_callback(host: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, EnvironmentPeer, std.sys.Random, std.sys.Clock } fails { DbError, std.json.Bad, std.os.Errno } {
+    let state = query_arg(req,"state","")
+    let expired = "This connection request expired. Start again in Tot."
+    if !valid_token(state) { return environment_redirect(expired) }
+    let slot = scalar(host,r#"SELECT CASE WHEN count(*)=1 THEN substr(key,13) ELSE '' END FROM settings
+        WHERE key GLOB 'pendingAuth:env-*' AND value->>'state'=?"#,state,"")?
+    if slot=="" { return environment_redirect(expired) }
+    let p = stored_json(host,"pendingAuth:$slot")?
+    let meta = member(p,"metadata")
+    let remote = attr(p,"endpoint")
+    let env = attr(member(p,"descriptor"),"environmentId")
+    if !pending_environment_valid(host,p,endpoint,instance,now)? || !environment_distinct(host,slot,remote,env)? ||
+        !environment_metadata(remote,meta) || query_arg(req,"iss","")!=attr(meta,"issuer") { return environment_redirect(expired) }
+    let code = query_arg(req,"code","")
+    if code=="" || query_arg(req,"error","")!="" { return environment_redirect("T3 connection was declined. You can connect again from Tot.") }
+    let body = form_encode([("grant_type","authorization_code"),("code",code),("client_id",attr(p,"clientId")),
+        ("redirect_uri",attr(p,"redirectUri")),("code_verifier",attr(p,"verifier")),("resource","$remote/mcp")])
+    let failed = "T3 did not approve this connection. Start again in Tot."
+    let .Some(grant) = EnvironmentPeer.request(remote,url_path_of(attr(meta,"token_endpoint")),
+        "application/x-www-form-urlencoded",body,"") else { return environment_redirect(failed) }
+    let token = environment_bearer(grant)
+    let issued = std.sys.Clock.wall().ns/1000000
+    let expires = environment_expiry(grant,issued)
+    if token=="" || expires==0 || attr(grant,"scope")=="" { return environment_redirect(failed) }
+    let .Some(desc) = environment_descriptor(remote) else { return environment_redirect(failed) }
+    if attr(desc,"environmentId")!=env { return environment_redirect("The T3 environment changed during connection.") }
+    let credential = secret()?
+    let connection = first(host,r#"SELECT json_object('endpoint',?,'token',?,'expiresAt',cast(? AS integer),
+        'scope',?,'credentialId',?,'environmentId',?,'version',?,'label',?)"#,
+        [remote.clone(),token.clone(),"$expires",attr(grant,"scope"),credential.clone(),env.clone(),attr(desc,"serverVersion"),attr(desc,"label")],"")?
+    let saved = transaction(host.db,true,|mut h: Tx| -> bool {
+        if attr(stored_json(h,"pendingAuth:$slot")?,"state")!=state || !environment_distinct(h,slot,remote,env)? ||
+            !pending_environment_valid(h,p,endpoint,instance,std.sys.Clock.wall().ns/1000000)? { return false }
+        save_setting(h,"connection:$slot",connection)?
+        run_sql(h,"DELETE FROM settings WHERE key=?",["pendingAuth:$slot"])?
+        true
+    })?
+    if !saved { return environment_redirect(expired) }
+    let error = refresh_environment_catalog(host,slot,issued)?
+    environment_redirect(error)
+}
+
+// Fetch through the approved MCP credential only. Remote workspace roots stay
+// in the slot's catalog and are never registered in Tot's local project store.
+fn refresh_environment_catalog(host: Tx, slot: str, now: i64) -> str
+    needs { SQLite, EnvironmentPeer } fails { DbError, std.json.Bad } {
+    let saved = setting(host,"connection:$slot","null")?
+    let conn = std.json.decode<std.json.Value>(saved)?
+    let env = attr(conn,"environmentId")
+    let remote = attr(conn,"endpoint")
+    let token = attr(conn,"token")
+    if token=="" || (member(conn,"expiresAt").as_i64() ?? 0)<=now { return "Approval expired. Reconnect to refresh." }
+    if !environment_distinct(host,slot,remote,env)? { return "The registered worker changed." }
+    let .Some(desc) = environment_descriptor(remote) else { return "The worker did not answer." }
+    if attr(desc,"environmentId")!=env { return "Environment identity changed." }
+    let .Some(catalog) = EnvironmentPeer.catalog(host.db,remote,token)? else {
+        return "Connected, but the remote project list could not be refreshed."
+    }
+    transaction(host.db,true,|mut h: Tx| -> str {
+        if setting(h,"connection:$slot","null")?!=saved || !environment_distinct(h,slot,remote,env)? {
+            return "The registered worker changed."
+        }
+        let snapshot = first(h,"SELECT json_set(?,'$.environmentId',?,'$.checkedAt',?)",
+            [catalog.clone(),env.clone(),iso_ms(now)],"")?
+        save_setting(h,"discovery:$slot",snapshot)?
+        ""
+    })?
+}

@@ -1,0 +1,120 @@
+namespace tot
+
+// Standalone relay. Its config, queue and credentials belong to the relay
+// machine, never to the desktop installation or a Tot profile.
+struct RelayError { message: str }
+
+struct RelayLimits {
+    body: i64 = 32000
+    pending: i64 = 1000
+    bytes: i64 = 16777216
+    age: i64 = 604800000
+    retention: i64 = 604800000
+    receipts: i64 = 10000
+    attempts: i64 = 20
+    min_delay: i64 = 2000
+    max_delay: i64 = 900000
+}
+
+struct RelayConfig {
+    db: str
+    listener: str
+    port: u16
+    cert: str
+    key: str
+    inbound: str
+    wake: str
+    upstream: str
+    token: str
+    timeout: i64
+    limits: RelayLimits
+}
+
+priv fn relay_count(doc: std.json.Value, field: str, fallback: i64, low: i64, high: i64) -> i64 fails { RelayError } {
+    let .Ok(v)=try doc.get(field) else { return fallback }
+    let n=std.num.parse_i64(std.json.encode(v)) ?? -1
+    if n<low || n>high { fail RelayError {message:"Expected $field between $low and $high."} }
+    n
+}
+
+fn relay_key(text: str, low: u64, high: u64) -> bool {
+    if text.len()<low || text.len()>high { return false }
+    for b in std.bytes.of_str(text) { if b<=32 || b>=127 { return false } }
+    true
+}
+
+priv fn relay_path(root: str, path: str) -> str fails { RelayError } {
+    if path=="" || path.contains("\0") { fail RelayError {message:"Expected a file path in the relay configuration."} }
+    if path.starts_with("/") { return path.clone() }
+    "$root/$path"
+}
+
+fn relay_address(text: str) -> u32 fails { RelayError } {
+    if text=="localhost" { return 2130706433u32 }
+    let parts=text.split(".")
+    let error=RelayError { message:"Use localhost or an IPv4 address in listen.host." }
+    if parts.len()!=4 { fail error }
+    let address=0u32
+    for part in parts {
+        let octet=std.num.parse_u32(part) ?? 256u32
+        if octet>255 || "$octet"!=part { fail error }
+        address=address*256+octet
+    }
+    address
+}
+
+fn relay_config(doc: std.json.Value, root: str) -> RelayConfig fails { RelayError } {
+    let listen=doc.get("listen") ?? .Null
+    let upstream=doc.get("upstream") ?? .Null
+    let host=if listen.get_view("host").is_some() { attr(listen,"host") } else { "127.0.0.1" }
+    let port=relay_count(listen,"port",8787,0,65535)?
+    let options=listen.get("tls") ?? .Null
+    let cert=""
+    let key=""
+    if listen.get_view("tls").is_some() {
+        cert=relay_path(root,attr(options,"cert"))?
+        key=relay_path(root,attr(options,"key"))?
+    }
+    let address=relay_address(host)?
+    if address>>24!=127 && cert=="" && !flag(listen,"allowPlainHttp") {
+        fail RelayError {message:"A remote listener requires TLS or explicit private-network HTTP."}
+    }
+    let target=attr(upstream,"url")
+    if !relay_url(target,false,flag(upstream,"allowPlainHttp")) {
+        fail RelayError {message:"Expected one HTTPS routine webhook URL, or HTTP on a private connection."}
+    }
+    let inbound=attr(doc,"inboundKey")
+    let wake=attr(doc,"wakeKey")
+    let token=attr(upstream,"key")
+    if !relay_key(inbound,32,512) || !relay_key(token,16,192) ||
+        (doc.get_view("wakeKey").is_some() && !relay_key(wake,32,512)) || inbound==wake || inbound==token || wake==token {
+        fail RelayError {message:"Use separate valid inbound, wake and upstream keys."}
+    }
+    let l=doc.get("limits") ?? .Null
+    let d=RelayLimits {}
+    let limits=RelayLimits {
+        body:relay_count(l,"maxBodyBytes",d.body,256,32000)?,
+        pending:relay_count(l,"maxBacklog",d.pending,1,100000)?,
+        bytes:relay_count(l,"maxBacklogBytes",d.bytes,1024,1073741824)?,
+        age:relay_count(l,"maxAgeMs",d.age,1000,7776000000)?,
+        retention:relay_count(l,"retentionMs",d.retention,0,31536000000)?,
+        receipts:relay_count(l,"maxReceipts",d.receipts,1,1000000)?,
+        attempts:relay_count(l,"maxAttempts",d.attempts,1,1000)?,
+        min_delay:relay_count(l,"minDelayMs",d.min_delay,1,3600000)?,
+        max_delay:relay_count(l,"maxDelayMs",d.max_delay,1,86400000)?
+    }
+    if limits.min_delay>limits.max_delay { fail RelayError {message:"maxDelayMs is below minDelayMs."} }
+    let file=if doc.get_view("database").is_some() { attr(doc,"database") } else { "routine-webhook-relay.sqlite" }
+    RelayConfig { db:relay_path(root,file)?,listener:host,port:std.num.parse_u16("$port") ?? 0u16,cert,key,
+        inbound:digest("Bearer $inbound"),wake:if wake=="" { "" } else { digest("Bearer $wake") },upstream:target,
+        token,timeout:relay_count(upstream,"timeoutMs",10000,100,60000)?,limits }
+}
+
+fn relay_private(path: str) -> std.json.Value needs { std.sys.Fs }
+    fails { RelayError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let meta=std.sys.Fs.lstat(path)?
+    if meta.kind!=.File || (meta.mode & 63u16)!=0 || meta.len>1048576 {
+        fail RelayError {message:"Expected a small private relay file (chmod 600)."}
+    }
+    std.json.decode<std.json.Value>(std.sys.Fs.read_text(path)?)?
+}

@@ -8,10 +8,6 @@ import { promisify } from "node:util";
 import {
   appImageExtractDirectory,
   appImageLauncher,
-  legacyAppImageLauncher,
-  perRunAppImageLauncher,
-  refreshAppImageLauncherIcon,
-  repairAppImageLauncher,
 } from "../src/desktop-support/appimage-launcher.ts";
 const exec = promisify(execFile);
 
@@ -105,53 +101,4 @@ test("each AppImage version unpacks once, atomically, and later launches reuse i
     2,
   );
   await assert.rejects(access(join(extracted, `appimage_extracted_${digest}`)));
-});
-
-test("launcher migration repairs only the exact managed legacy image and leaves no copies", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "tot-launcher-repair-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const launcher = join(root, "launcher"),
-    image = join(root, "Tot ' image"),
-    cache = join(root, "cache");
-  assert.equal(repairAppImageLauncher(launcher, image, cache), false);
-  const legacy = legacyAppImageLauncher(image);
-  await writeFile(launcher, legacy);
-  assert.equal(repairAppImageLauncher(launcher, image + "other", cache), false);
-  assert.equal(repairAppImageLauncher(launcher, image, cache), true);
-  assert.equal(await readFile(launcher, "utf8"), appImageLauncher(image, cache));
-  assert.deepEqual(await readdir(root), ["launcher"]);
-  assert.equal(repairAppImageLauncher(launcher, image, cache), false);
-  await writeFile(launcher, perRunAppImageLauncher(image, cache));
-  assert.equal(repairAppImageLauncher(launcher, image, cache), true);
-  assert.equal(await readFile(launcher, "utf8"), appImageLauncher(image, cache));
-  await writeFile(launcher, "#!/bin/sh\n# custom launcher\n");
-  assert.equal(repairAppImageLauncher(launcher, image, cache), false);
-});
-
-test("an updated AppImage refreshes only the icon referenced by its managed desktop entry", async (t) => {
-  const data = await mkdtemp(join(tmpdir(), "tot launcher icon "));
-  t.after(() => rm(data, { recursive: true, force: true }));
-  const install = join(data, "tot-desktop/app-fixture");
-  const image = join(install, "Tot.AppImage");
-  const resources = join(install, "resources/app");
-  const icon = join(resources, "icon.png");
-  const source = join(data, "packaged-icon.png");
-  const entry = join(data, "applications/tot-desktop.desktop");
-  await mkdir(resources, { recursive: true });
-  await mkdir(join(data, "applications"));
-  await writeFile(icon, "old icon");
-  await writeFile(source, "new icon");
-  await writeFile(entry, `[Desktop Entry]\nIcon=${icon}\n`);
-  assert.equal(refreshAppImageLauncherIcon(image, source, data), false);
-  await writeFile(entry, "[Desktop Entry]\nIcon=CustomTot\nX-Tot-Managed=true\n");
-  assert.equal(refreshAppImageLauncherIcon(image, source, data), false);
-  assert.equal(await readFile(icon, "utf8"), "old icon");
-
-  const managed = `[Desktop Entry]\nIcon=${icon}\nX-Tot-Managed=true\n`;
-  await writeFile(entry, managed);
-  assert.equal(refreshAppImageLauncherIcon(image, source, data), true);
-  assert.equal(await readFile(icon, "utf8"), "new icon");
-  assert.equal(await readFile(entry, "utf8"), managed);
-  assert.equal(refreshAppImageLauncherIcon(image, source, data), false);
-  assert.deepEqual(await readdir(resources), ["icon.png"]);
 });

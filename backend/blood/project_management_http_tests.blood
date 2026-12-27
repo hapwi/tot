@@ -1,0 +1,124 @@
+namespace tot
+
+struct ManageClient { instance: str, token: str, device: str }
+
+fn manage_pair(h: HandoffHost, scope: str) -> ManageClient needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let instance = first(h.host,"SELECT value->>'$' FROM settings WHERE key='pairing:instanceId'",[],"")?
+    let inv = wh_call(h,"machines/invite","{\"origin\":\"${h.origin}\",\"access\":\"$scope\"}",200)?
+    let dev = offline_http(h,"/pairing/exchange","{\"code\":${inv.get("code")?},\"deviceLabel\":\"Rune-$scope\"}",
+        ["Origin: ${h.origin}","X-Tot-Instance: $instance"],201)?
+    assert instance!="" && attr(dev,"accessToken")!="" && attr(dev,"deviceId")!=""
+    ManageClient { instance, token: attr(dev,"accessToken"), device: attr(dev,"deviceId") }
+}
+
+priv fn manage_header(h: HandoffHost, key: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("${h.root}/headers")?.lines() {
+        if line.starts_with("$key:") { return line[key.len()+1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+priv fn manage_http(h: HandoffHost, client: ManageClient, path: str, body: str, origin: str, code: u64) -> std.json.Value
+    needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    // offline_http checks the status before decoding. Rejections may have an empty body.
+    try {
+        offline_http(h,"/api/$path",body,["Origin: $origin","Authorization: Bearer ${client.token}","X-Tot-Instance: ${client.instance}"],code)?
+    } catch {
+        std.json.Bad { .. } => { assert code>=400; std.json.Value.Null }
+        _ => ?
+    }
+}
+
+fn manage_call(h: HandoffHost, client: ManageClient, path: str, body: str, code: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let v = manage_http(h,client,path,body,h.origin,code)?
+    if code==200 { assert manage_header(h,"X-Tot-Instance")?==client.instance }
+    v
+}
+
+fn manage_icon(h: HandoffHost, client: ManageClient, query: str, tag: str, code: u64) -> std.bytes.Bytes needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let cmd = std.sys.command("curl")
+    for arg in ["-q","--max-time","8","--noproxy","*","-sS","-w","%{http_code}:%{size_download}","-D","${h.root}/headers","-o","${h.root}/icon",
+        "-H","Origin: ${h.origin}","-H","Authorization: Bearer ${client.token}","-H","X-Tot-Instance: ${client.instance}",
+        "${h.origin}/api/project-icon?projectId=$query"] { std.sys.arg(mut cmd,arg) }
+    if tag!="" { std.sys.arg(mut cmd,"-H"); std.sys.arg(mut cmd,"If-None-Match: $tag") }
+    let result = std.sys.run_bytes(cmd,4096)?
+    assert result.status is .Code { code: 0 } && result.stdout.to_str()?.starts_with("$code:")
+    if code==304 { assert result.stdout.to_str()?=="304:0" }
+    if code!=401 { assert manage_header(h,"X-Tot-Instance")?==client.instance }
+    let data = std.bytes.Bytes.new()
+    if code!=304 { std.sys.Fs.read_into("${h.root}/icon",mut data)? }
+    data
+}
+
+fn manage_icons(h: HandoffHost, reader: ManageClient, env: str, beta: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let id = h.project
+    assert manage_icon(h,reader,id,"",200)?.to_str()?==MANAGE_SVG
+    assert manage_header(h,"Content-Type")?=="image/svg+xml"
+    assert manage_header(h,"Content-Security-Policy")?=="default-src 'none'; sandbox"
+    assert manage_header(h,"Cache-Control")?=="private, no-cache"
+    assert manage_header(h,"Vary")?=="Origin, Authorization, Cookie"
+    let tag = manage_header(h,"ETag")?
+    assert tag!=""
+    let version = tag.replace("\"","")
+    assert manage_icon(h,reader,id,tag,304)?.len()==0 && manage_header(h,"ETag")?==tag
+    let _ = manage_icon(h,reader,"$id&environmentId=$env&version=$version","",200)?
+    assert manage_header(h,"Cache-Control")?=="private, max-age=31536000, immutable"
+    for query in ["$id&version=wrong","$id&environmentId=other",beta.clone()] {
+        let _ = manage_icon(h,reader,query,"",404)?
+    }
+}
+
+priv fn manage_change(h: HandoffHost, full: ManageClient, revision: str, change: str, status: u64) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    manage_call(h,full,"projects/preferences","{\"projectId\":\"${h.project}\",\"change\":{\"revision\":\"$revision\",$change}}",status)?
+}
+
+fn manage_preferences(h: HandoffHost, reader: ManageClient, full: ManageClient) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let body = "{\"projectId\":\"${h.project}\"}"
+    let _ = manage_call(h,reader,"projects/preferences",body,403)?
+    let before = first(h.host,"PRAGMA data_version",[],"")?
+    let p = manage_call(h,full,"projects/preferences",body,200)?
+    assert before!="" && first(h.host,"PRAGMA data_version",[],"")?==before
+    assert attr(p,"projectId")==h.project && attr(p,"title")=="Alpha" && p.get("icon")?==wh_json("\"\"")?
+    assert attr(p,"checkout")=="inherit" && p.get("pull")?==.Null && p.get("actions")?==wh_json("[]")?
+    let checkout = r#""kind":"checkout","value":"worktree""#
+    let _ = manage_change(h,full,"stale",checkout,400)?
+    let _ = manage_change(h,full,attr(p,"revision"),r#""kind":"identity","title":"Alpha","icon":"assets/escape.png""#,400)?
+    p = manage_change(h,full,attr(p,"revision"),r#""kind":"identity","title":"Alpha Renamed","icon":"assets/custom.png""#,200)?
+    assert attr(p,"title")=="Alpha Renamed" && attr(p,"icon")=="assets/custom.png"
+    let png = manage_icon(h,reader,h.project,"",200)?
+    assert std.enc.base64_str(png.view_of(),.Standard)==MANAGE_PNG && manage_header(h,"Content-Type")?=="image/png"
+    p = manage_change(h,full,attr(p,"revision"),checkout,200)?
+    assert attr(p,"checkout")=="worktree"
+    p = manage_change(h,full,attr(p,"revision"),r#""kind":"pull","value":true"#,200)?
+    assert flag(p,"pull")
+    p = manage_change(h,full,attr(p,"revision"),r#""kind":"addAction","name":"Test","command":"npm test""#,200)?
+    let action = p.get("actions")?.at(0)?
+    assert p.get("actions")?.len()==1 && attr(action,"name")=="Test" && attr(action,"command")=="npm test"
+    p = manage_change(h,full,attr(p,"revision"),"\"kind\":\"removeAction\",\"id\":${action.get("id")?}",200)?
+    assert p.get("actions")?==wh_json("[]")?
+    p = manage_change(h,full,attr(p,"revision"),r#""kind":"addAction","name":"Build","command":"make build""#,200)?
+    assert p.get("actions")?.len()==1
+}
+
+fn manage_brief(h: HandoffHost, reader: ManageClient) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let path = "workbench/brief?projectId=${h.project}"
+    let _ = manage_http(h,reader,path,"","https://evil.invalid",403)?
+    let _ = manage_call(h,reader,"workbench/brief?projectId=unknown-proj","",400)?
+    let before = first(h.host,"PRAGMA data_version",[],"")?
+    let brief = manage_call(h,reader,path,"",200)?
+    assert first(h.host,"PRAGMA data_version",[],"")?==before
+    assert attr(brief,"projectId")==h.project && attr(brief,"title")=="Alpha Renamed"
+    let direction = brief.get("direction")?
+    assert direction.len()==1 && attr(direction.at(0)?,"key")=="arch.db" && flag(direction.at(0)?,"fromUser")
+    let commitments = brief.get("commitments")?
+    assert commitments.len()==1 && attr(commitments.at(0)?,"key")=="commit.docs"
+    let goals = brief.get("goals")?
+    assert goals.len()==1 && attr(goals.at(0)?,"title")=="Ship Alpha API" && attr(goals.at(0)?,"stage")=="running"
+    assert brief.get("suggestions")?==wh_json(r#"["Write integration tests","Verify permissions","Check icon caching","Publish release checklist"]"#)?
+    let recent = brief.get("recent")?
+    assert recent.len()==3 && attr(recent.at(0)?,"id")=="n3" && attr(recent.at(1)?,"id")=="n2" && attr(recent.at(2)?,"id")=="n1"
+    let outputs = brief.get("outputs")?
+    assert outputs.len()==2 && attr(outputs.at(0)?,"id")=="art-2" && attr(outputs.at(1)?,"id")=="art-1"
+    assert brief.get("usage")?==wh_json(r#"{"last7Days":{"turns":1,"inputTokens":1200,"outputTokens":300},"allTime":{"turns":2,"inputTokens":1600,"outputTokens":400},"threads":1}"#)?
+    assert !std.json.encode(brief).contains("sk-1234567890") && !std.json.encode(brief).contains("Bearer")
+}

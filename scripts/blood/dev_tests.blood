@@ -1,0 +1,71 @@
+namespace tools
+
+test "desktop dev keeps Vite Plus Codex while isolating production settings" {
+    let source = file_vars("HOME=/home/dev\nexport XDG_DATA_HOME='/mnt/data' # data\nPATH=/usr/bin:/mnt/data/vite-plus/bin\nTOT_PORT=4317 # host\nCODEX_HOME=/private\nTOT_CHAT_GATEWAY_KEY=private\nTOT_PUBLIC_ORIGIN=https://example.org\nTOT_SUPERVISOR=/installed\nTOT_DATA_DIR=/installed/data")
+    assert source.get("TOT_PORT")?=="4317"
+    let env = desktop_env("/tmp/dev","40651",source)
+    assert env.get("VP_HOME")?=="/mnt/data/vite-plus"
+    assert env.get("XDG_DATA_HOME")?=="/tmp/dev/data"
+    assert env.get("TOT_DATA_DIR")?=="/tmp/dev/host" && !env.contains("TOT_SUPERVISOR")
+    assert env.get("TOT_RUNE_DEV_BROWSER_CHECK")?=="http://127.0.0.1:40651/dev/browser-check"
+    assert !env.contains("TOT_CHAT_PORT") && !env.contains("CODEX_HOME") && !env.contains("TOT_CHAT_GATEWAY_KEY") && !env.contains("TOT_PUBLIC_ORIGIN")
+    source.insert("VP_HOME","/custom/packages")
+    assert desktop_env("/tmp/dev","40651",source).get("VP_HOME")?=="/custom/packages"
+    assert !desktop_env("/tmp/dev","40651",file_vars("HOME=/tmp/user")).contains("VP_HOME")
+}
+
+test "desktop dev keeps forge logins on the host and isolates the client" {
+    let source = file_vars("HOME=/home/dev\nGH_TOKEN=private\nSRC_TOKEN=private\nGIT_CONFIG_GLOBAL=relative")
+    let client = desktop_env("/tmp/dev","40651",source)
+    let host = desktop_host_env(client,source)
+    assert host.get("XDG_CONFIG_HOME")?=="/home/dev/.config"
+    assert host.get("TOT_DATA_DIR")?=="/tmp/dev/host" && host.get("XDG_DATA_HOME")?=="/tmp/dev/data"
+    assert !host.contains("GH_TOKEN") && !host.contains("SRC_TOKEN") && !host.contains("GIT_CONFIG_GLOBAL")
+    for key in ["XDG_CONFIG_HOME","GH_CONFIG_DIR","GIT_CONFIG_GLOBAL","SSH_AUTH_SOCK"] {
+        source.insert(key.clone(),"/custom/$key")
+        assert desktop_host_env(client,source).get(key)?=="/custom/$key"
+    }
+    assert client.get("XDG_CONFIG_HOME")?=="/tmp/dev/config" && !client.contains("GH_CONFIG_DIR")
+}
+
+test "desktop dev validates SSH and pins the forwarded connection to a prepared instance" {
+    let id="9ba5ce71-2c16-43cf-83a4-6754b4b149a0"
+    let .Connect {port,instance}=desktop_options(["--connect","40651",id.clone()])? else { fail Failure {message:"Expected connection."} }
+    assert port=="40651" && instance==id
+    assert (try desktop_options(["--host-only","--mac","-F"])).is_err()
+    assert (try desktop_options(["--host-only","--mac","mac;pwd"])).is_err()
+    assert (try desktop_options(["--connect","0",id.clone()])).is_err()
+    assert (try desktop_options(["--connect","65536",id.clone()])).is_err()
+    assert (try desktop_options(["--connect","40651","wrong"])).is_err()
+    let identity=r#"{"instanceId":"ID","host":{"sourceCommit":"commit"},"chatEnvironmentId":"ready"}"#.replace("ID",id)
+    let doc=std.json.decode<std.json.Value>(identity)?
+    assert checked_identity(doc,"commit",id)?==id
+    assert (try checked_identity(doc,"other",id)).is_err()
+    assert (try checked_identity(doc,"commit","other")).is_err()
+    let missing=std.json.decode<std.json.Value>(identity.replace("ready",""))?
+    assert (try checked_identity(missing,"commit",id)).is_err()
+    let origin="http://127.0.0.1:40651"
+    let record=std.json.decode<std.json.Value>(window_record(origin,id))?
+    assert attr(record,"localInstanceId")==id && attr(record,"endpoint")==origin
+    assert (try record.get("instanceId")).is_err()
+}
+
+test "desktop dev persists a private profile per checkout" {
+    let one=dev_profile("/data","/project")
+    assert one.starts_with("/data/tot-development/") && one==dev_profile("/data","/project")
+    assert one!=dev_profile("/data","/project-fix")
+}
+
+test "desktop dev watches source inputs and ignores build outputs" {
+    provide { std.sys.Host } {
+        let root=scratch()?
+        defer { let _=try std.sys.Fs.remove_tree(root) }
+        let before=host_inputs(root)?
+        std.sys.write_text("$root/tot-host","binary")?
+        assert host_inputs(root)?==before
+        std.sys.write_text("$root/host.blood","namespace host")?
+        assert host_inputs(root)?!=before
+        let port=desktop_port()?
+        assert port!="0"
+    }
+}

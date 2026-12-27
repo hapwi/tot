@@ -1,0 +1,21 @@
+namespace tot
+
+test "Tailscale discovery prefers PATH and includes macOS GUI and Homebrew installs" {
+    let linux = tailscale_candidates(false,"/home/dev")
+    assert linux.len()==1 && linux[0]=="tailscale"
+    let mac = tailscale_candidates(true,"/Users/dev")
+    assert mac.len()==5 && mac[0]=="tailscale"
+    assert mac[1]=="/opt/homebrew/bin/tailscale" && mac[2]=="/usr/local/bin/tailscale"
+    assert mac[3]=="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    assert mac[4]=="/Users/dev/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    assert tailscale_candidates(true,"").len()==4
+}
+
+test "only a changed active system address needs a pairing warning" {
+    let old = "https://old.ts.net"
+    let next = "https://next.ts.net"
+    assert network_address_changed(old,next,"")
+    assert !network_address_changed(old,old,"")
+    assert !network_address_changed("",next,"")
+    assert !network_address_changed(old,next,old)
+}

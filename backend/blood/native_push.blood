@@ -1,0 +1,95 @@
+namespace tot
+
+fn init_push(host: Tx, config: str) needs { SQLite } fails { DbError } {
+    for sql in [
+        "CREATE TABLE IF NOT EXISTS native_push_subscriptions(device_id TEXT PRIMARY KEY,token TEXT NOT NULL,created_at INTEGER NOT NULL,focused_at INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS native_push_preferences(device_id TEXT PRIMARY KEY,categories TEXT NOT NULL)",
+        r#"CREATE TABLE IF NOT EXISTS native_push_deliveries(event_id TEXT NOT NULL,device_id TEXT NOT NULL,state TEXT NOT NULL,
+            status_code INTEGER,payload TEXT NOT NULL,attempted_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(event_id,device_id))"#,
+        r#"CREATE TABLE IF NOT EXISTS native_live_activities(activity_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,token TEXT NOT NULL,
+            project_key TEXT NOT NULL,created_at INTEGER NOT NULL,content TEXT,absent_since INTEGER NOT NULL DEFAULT 0,absent_count INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,attempted_at INTEGER NOT NULL DEFAULT 0,sent_at INTEGER NOT NULL DEFAULT 0,ended_at INTEGER NOT NULL DEFAULT 0)"#,
+        "CREATE TABLE IF NOT EXISTS push_events(id TEXT PRIMARY KEY,kind TEXT NOT NULL,environment_id TEXT NOT NULL,thread_id TEXT NOT NULL,observed_at INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS tot_push_config(id INTEGER PRIMARY KEY,config TEXT NOT NULL)",
+        "UPDATE native_push_deliveries SET state='uncertain' WHERE state='sending'"
+    ] { run_sql(host,sql,[])? }
+    // Only public routing data belongs in the database.
+    run_sql(host,"INSERT OR REPLACE INTO tot_push_config VALUES(1,?)",[config.clone()])?
+}
+
+priv const PUSH_CATEGORIES: str = r#"["replies","projects","routines","attention"]"#
+
+fn push_status(host: Tx, device: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT json_object('configured',json(CASE WHEN config='null' THEN 'false' ELSE 'true' END),
+        'environment',config->>'environment','topic',config->>'topic',
+        'categories',json(coalesce((SELECT categories FROM native_push_preferences WHERE device_id=?1),?2)),
+        'subscribed',json(CASE WHEN EXISTS(SELECT 1 FROM native_push_subscriptions WHERE device_id=?1) THEN 'true' ELSE 'false' END),
+        'lastDelivery',json((SELECT json_object('state',state,'statusCode',status_code) FROM native_push_deliveries
+          WHERE device_id=?1 ORDER BY attempted_at DESC,rowid DESC LIMIT 1))) FROM tot_push_config WHERE id=1"#,
+        [device.clone(),PUSH_CATEGORIES.clone()],"")?
+}
+
+fn push_action(host: Tx, device: str, action: str, raw: str, now: i64) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    if action=="status" { return http.Response.json(200,std.json.decode<std.json.Value>(push_status(host,device)?)?) }
+    if device=="" { return denied(403,"Pair this device before enabling native notifications.") }
+    let input = std.json.decode<std.json.Value>(raw)?
+    let enabled = first(host,"SELECT 1 FROM tot_push_config WHERE config!='null'",[],"")?=="1"
+    let focus = if member(input,"focused").as_bool() ?? false { now } else { 0i64 }
+    let token = std.text.lower(attr(input,"token"))
+    let valid = scalar(host,"SELECT 1 WHERE length(?1) BETWEEN 32 AND 512 AND ?1 NOT GLOB '*[^a-f0-9]*'",token,"")?=="1" && !token.contains("\0")
+    if action=="focus" {
+        run_sql(host,"UPDATE native_push_subscriptions SET focused_at=? WHERE device_id=?",["$focus",device.clone()])?
+        return http.Response.json(200,Done { ok: true })
+    }
+    if action=="live-activity" {
+        let id = attr(input,"activityId")
+        if id.contains("\0") || first(host,r#"SELECT 1 WHERE length(?1) BETWEEN 1 AND 128 AND ?1 NOT GLOB '*[^a-zA-Z0-9_.:-]*'
+            AND NOT EXISTS(SELECT 1 FROM native_live_activities WHERE activity_id=?1 AND device_id!=?2)"#, [id.clone(),device.clone()],"")?=="" {
+            return denied(400,"A valid Live Activity id is required.")
+        }
+        if (member(input,"ended").as_bool() ?? false) || scalar(host,"SELECT 1 FROM native_live_activities WHERE activity_id=? AND ended_at>0",id,"")?=="1" {
+            run_sql(host,"UPDATE native_live_activities SET ended_at=? WHERE activity_id=? AND ended_at=0",["$now",id])?
+            return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"tracked":false,"ended":true}"#)?)
+        }
+        if !enabled { return denied(400,"Apple push is not configured on this Tot host.") }
+        if !valid { return denied(400,"A valid Live Activity push token is required.") }
+        let key = attr(input,"projectKey")
+        if key.len()>512 || !((key.starts_with("project:") && key.split(":").len()>=3) || (key.starts_with("thread:") && key.contains("\0"))) {
+            return denied(400,"A valid project key is required.")
+        }
+        run_sql(host,r#"INSERT INTO native_live_activities(activity_id,device_id,token,project_key,created_at) VALUES(?,?,?,?,?)
+            ON CONFLICT(activity_id) DO UPDATE SET token=excluded.token,attempts=0,attempted_at=0 WHERE token!=excluded.token"#,
+            [id,device.clone(),token,key,"$now"])?
+        return http.Response.json(200,std.json.decode<std.json.Value>(r#"{"tracked":true,"ended":false}"#)?)
+    }
+    if input.get_view("categories").is_some() {
+        let choices = first(host,r#"SELECT json_group_array(value) FROM json_each(?2) WHERE value IN (SELECT value FROM json_each(?1,'$.categories'))
+            HAVING json_type(?1,'$.categories')='array' AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.categories') WHERE type!='text' OR value NOT IN (SELECT value FROM json_each(?2)))"#,
+            [raw.clone(),PUSH_CATEGORIES.clone()],"")?
+        if choices=="" { return denied(400,"Choose valid notification categories.") }
+        run_sql(host,"INSERT OR REPLACE INTO native_push_preferences VALUES(?,?)",[device.clone(),choices])?
+    } else if !(member(input,"enabled").as_bool() ?? true) {
+        run_sql(host,"DELETE FROM native_push_subscriptions WHERE device_id=?",[device.clone()])?
+        run_sql(host,"UPDATE native_push_deliveries SET state='revoked' WHERE device_id=? AND state IN ('queued','retry')",[device.clone()])?
+    } else {
+        if !enabled { return denied(400,"Apple push is not configured on this Tot host.") }
+        if !valid { return denied(400,"A valid Apple device token is required.") }
+        run_sql(host,r#"INSERT INTO native_push_subscriptions VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET
+            token=excluded.token,created_at=CASE WHEN token=excluded.token THEN created_at ELSE excluded.created_at END,focused_at=excluded.focused_at"#,
+            [device.clone(),token,"$now","$focus"])?
+    }
+    http.Response.json(200,std.json.decode<std.json.Value>(push_status(host,device)?)?)
+}
+
+fn native_push_http(host: Tx, req: http.Request, action: str) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let device = ""
+    let hash = request_hash(req)
+    let now = window_now(host)?
+    let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
+    for c in devices(host)? {
+        if hash!="" && c.hash==hash && active_device(c.device,c.device.endpoint,instance,now) { device=c.device.device_id.clone() }
+    }
+    if action=="status" { return push_action(host,device,action,"{}",now)? }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+    push_action(host,device,action,std.json.encode(doc.root().to_value()),now)?
+}

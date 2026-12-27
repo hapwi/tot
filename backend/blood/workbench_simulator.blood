@@ -1,0 +1,242 @@
+namespace tot
+
+// Transport is explicit: worker read grants and browser cookies are never
+// credentials for the local device service.
+service SimulatorBackend {
+    fn rpc(tag: str, payload: str, seconds: u64) -> str
+    fn input(session: str, command: str) -> bool
+    fn media(session: str, stream: bool) -> http.Response
+}
+
+struct SimAccess { owner: str, hash: str, endpoint: str, instance: str, environment: str, control: bool, adapter: str }
+
+fn workbench_simulator_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get,"/api/workbench/simulator",351u32)?
+    b.add(.Post,"/api/workbench/simulator",352u32)?
+    b.add(.Get,"/api/workbench/simulator/media",353u32)?
+}
+
+fn init_workbench_simulator(db: u64) needs { SQLite } fails { DbError } {
+    // Shared with the slow request lanes. A restart invalidates every viewer.
+    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_sim_streams; CREATE TABLE tot_sim_streams(id TEXT PRIMARY KEY); DROP TABLE IF EXISTS tot_sim_viewers; CREATE TABLE tot_sim_viewers(id TEXT PRIMARY KEY,owner TEXT,env TEXT,adapter TEXT,host TEXT,device TEXT,session TEXT,owned INTEGER,UNIQUE(host,device))"))?
+}
+
+fn sim_active(host: Tx, access: SimAccess) -> bool needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if connected_environment(host)?!=access.environment { return false }
+    if access.hash=="" { return access.owner=="host" && !access.endpoint.starts_with("https://") }
+    for row in devices(host)? {
+        let device = row.device
+        if row.hash==access.hash && access.owner=="device:${device.device_id}" {
+            return active_device(device,access.endpoint,access.instance,std.sys.Clock.wall().ns/1000000) &&
+                device.scopes.contains("read") && (!access.control || terminal_control(host,access.hash)?)
+        }
+    }
+    false
+}
+
+priv fn sim_identifier(id: str) -> bool {
+    if id=="" || units(id)>256 || id.trim()!=id { return false }
+    for b in std.bytes.of_str(id) { if b<32 || b==127 || b==47 || b==92 { return false } }
+    true
+}
+
+priv fn sim_target_part(part: str, user: bool) -> bool {
+    if part=="" || part.len()>(if user { 64u64 } else { 253u64 }) { return false }
+    let start = true
+    for b in std.bytes.of_str(part) {
+        if !(b>='a' && b<='z' || b>='A' && b<='Z' || b>='0' && b<='9' ||
+            (b=='_' && (user || !start)) || (!start && (b=='.' || b=='-'))) { return false }
+        start=false
+    }
+    true
+}
+
+fn sim_inventory(host: Tx, state: str, control: bool) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let result = first(host,r#"SELECT json_object('devices',json((SELECT json_group_array(json(value))
+        FROM json_each(?1,'$.devices') WHERE value->>'platform'='ios' AND value->'physical'='false')),
+        'hosts',json((SELECT json_group_array(json(h.value)) FROM json_each(?1,'$.hosts') h
+            WHERE EXISTS(SELECT 1 FROM json_each(h.value,'$.platforms') WHERE value->>'platform'='ios'))),
+        'hostStatus',?1->>'hostStatus','hostStatusDetail',?1->>'hostStatusDetail',
+        'hostStatuses',json(coalesce(?1->'hostStatuses','{}')),'iosRuntimeSetup',json(coalesce(?1->'iosRuntimeSetup','{}')),
+        'agentAccessEnabled',json(coalesce(?1->'agentAccessEnabled','false')),'canControl',json(?2))
+        WHERE json_type(?1,'$.hosts')='array' AND json_type(?1,'$.devices')='array' AND json_type(?1,'$.hostStatus')='text'"#,
+        [state.clone(),"$control"],"")?
+    if result=="" { return denied(503,"The simulator state was not available.") }
+    parity_json(result)?
+}
+
+fn sim_state(host: Tx, access: SimAccess) -> str needs { SQLite, SimulatorBackend, std.sys.Clock } fails { DbError, std.json.Bad } {
+    let state = SimulatorBackend.rpc("subscribeDeviceState","{}",10)
+    if state=="" || !sim_active(host,access)? || scalar(host,"SELECT json_type(?,'$.sessions')",state,"")?!="array" { return "" }
+    run_sql(host,r#"DELETE FROM tot_sim_viewers WHERE session!='' AND env=?1 AND adapter=?2 AND NOT EXISTS(
+        SELECT 1 FROM json_each(?3,'$.sessions') s WHERE s.value->>'platform'='ios'
+        AND s.value->>'deviceId'=device AND s.value->>'hostId'=host AND s.value->>'threadId'=session->>'threadId'
+        AND s.value->>'openedAt'=session->>'openedAt')"#,[access.environment.clone(),access.adapter.clone(),state.clone()])?
+    state
+}
+
+fn sim_viewer(host: Tx, access: SimAccess, id: str) -> str needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
+    if !sim_active(host,access)? { return "" }
+    first(host,"SELECT session FROM tot_sim_viewers WHERE id=? AND owner=? AND env=? AND adapter=? AND session!=''",
+        [id.clone(),access.owner.clone(),access.environment.clone(),access.adapter.clone()],"")?
+}
+
+fn sim_present(host: Tx, state: str, session: str) -> bool needs { SQLite } fails { DbError } {
+    state!="" && first(host,r#"SELECT 1 FROM json_each(?1,'$.sessions') WHERE value->>'platform'='ios'
+            AND value->>'hostId'=?2->>'hostId' AND value->>'deviceId'=?2->>'deviceId'
+            AND value->>'threadId'=?2->>'threadId' AND value->>'openedAt'=?2->>'openedAt'"#,[state.clone(),session.clone()],"")?=="1"
+}
+
+priv fn sim_open(host: Tx, work: Tx, access: SimAccess, state: str, value: std.json.Value) -> http.Response
+    needs { SQLite, SimulatorBackend, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let mac = attr(value,"hostId")
+    let device = attr(value,"deviceId")
+    if !sim_identifier(mac) || !sim_identifier(device) || first(host,r#"SELECT 1 FROM json_each(?,'$.devices')
+        WHERE value->>'platform'='ios' AND value->'physical'='false' AND value->>'hostId'=? AND value->>'id'=? "#,
+        [state.clone(),mac.clone(),device.clone()],"")?=="" { return denied(400,"Choose a listed iOS simulator.") }
+    let owner = chat_owner(host,work)?
+    if owner=="" { return denied(409,"Set up Tot Chat before opening a simulator.") }
+    let thread = scalar(host,"SELECT ?->>'threadId'",owner,"")?
+    let id = std.Uuid.v4()?.text()
+    let inserted = first(host,r#"INSERT OR IGNORE INTO tot_sim_viewers SELECT ?,?,?,?,?,?,'',0
+        WHERE (SELECT count(*) FROM tot_sim_viewers WHERE device!='')<32 RETURNING id"#,
+        [id.clone(),access.owner.clone(),access.environment.clone(),access.adapter.clone(),mac.clone(),device.clone()],"")?
+    if inserted=="" {
+        if first(host,"SELECT 1 FROM tot_sim_viewers WHERE host=? AND device=?",[mac,device],"")?=="1" {
+            return denied(409,"That simulator is already open or opening in another Tot viewer.")
+        }
+        return denied(429,"Close a simulator tab before opening another.")
+    }
+    defer { let _ = run_sql(host,"DELETE FROM tot_sim_viewers WHERE id=? AND session=''",[id.clone()]) ?? () }
+    let existing = first(host,r#"SELECT value FROM json_each(?,'$.sessions') WHERE value->>'platform'='ios'
+        AND value->>'hostId'=? AND value->>'deviceId'=? LIMIT 1"#,[state.clone(),mac.clone(),device.clone()],"")?
+    if !sim_active(host,access)? { return denied(403,"Reconnect to Tot to open a simulator.") }
+    let payload = first(host,"SELECT json_object('threadId',?,'hostId',?,'deviceId',?,'platform','ios','openedBy','user')",
+        [thread.clone(),mac.clone(),device.clone()],"")?
+    let session = if existing=="" { SimulatorBackend.rpc("device.open",payload,240) } else { existing.clone() }
+    let invalid = "The opened simulator session could not be confirmed. Refresh its status."
+    if session=="" || first(host,r#"SELECT 1 WHERE ?1->>'platform'='ios' AND ?1->>'deviceId'=?2 AND ?1->>'hostId'=?3
+        AND length(?1->>'openedAt')>0 AND length(?1->>'threadId')>0 AND (?4!='' OR ?1->>'threadId'=?5)"#,
+        [session.clone(),device,mac,existing.clone(),thread],"")?=="" { return denied(409,invalid) }
+    let confirmed = existing!="" && sim_present(host,state,session)?
+    for i in 0u64..21 {
+        if confirmed { break }
+        if i>0 { std.sys.Clock.sleep(std.time.millis(25)) }
+        let current = sim_state(host,access)?
+        if current=="" { break }
+        if sim_present(host,current,session)? {
+            confirmed=true
+            break
+        }
+    }
+    if !confirmed || !sim_active(host,access)? { return denied(409,invalid) }
+    run_sql(host,"UPDATE tot_sim_viewers SET session=?,owned=? WHERE id=?",[session,if existing=="" { "1" } else { "0" },id.clone()])?
+    parity_json("{\"sessionId\":\"$id\"}")?
+}
+
+priv fn sim_connect(host: Tx, access: SimAccess, value: std.json.Value) -> Option<http.Response>
+    needs { SQLite, SimulatorBackend, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let name = attr(value,"host")
+    let user = attr(value,"user")
+    let alias = flag(value,"alias")
+    if !sim_target_part(name,false) || (!alias && !sim_target_part(user,true)) {
+        return .Some(denied(400,"Use the Mac’s short username and Tailscale hostname, or an existing SSH alias."))
+    }
+    if first(host,"INSERT OR IGNORE INTO tot_sim_viewers VALUES('connecting','','','','','','',0) RETURNING id",[],"")?=="" {
+        return .Some(denied(409,"Another Mac connection is already being checked."))
+    }
+    defer { let _ = run_sql(host,"DELETE FROM tot_sim_viewers WHERE id='connecting'",[]) ?? () }
+    let target = if alias { name.clone() } else { "$user@$name" }
+    let settings = SimulatorBackend.rpc("server.getSettings","{}",15)
+    let unavailable = "The Mac settings are unavailable."
+    if settings=="" { return .Some(denied(503,unavailable)) }
+    let previous = first(host,"SELECT value FROM json_each(?,'$.deviceHosts') WHERE value->>'target'=?",[settings,target.clone()],"")?
+    let candidate = if previous!="" { previous } else {
+        first(host,"SELECT json_object('id',?,'label',?,'target',?)",["mac-${std.Uuid.v4()?.text()}",name,target.clone()],"")?
+    }
+    if !sim_active(host,access)? { return .Some(denied(403,"Reconnect to Tot to check the Mac.")) }
+    let verified = SimulatorBackend.rpc("device.testHost",candidate,50)
+    if verified=="" || scalar(host,"SELECT 1 FROM json_each(?,'$.platforms') WHERE value->>'platform'='ios' AND value->'available'='true'",verified,"")?=="" {
+        return .Some(denied(400,"Xcode is not available on this Mac."))
+    }
+    if !sim_active(host,access)? { return .Some(denied(409,"The Tot host changed while checking this Mac.")) }
+    let latest = SimulatorBackend.rpc("server.getSettings","{}",15)
+    if latest=="" { return .Some(denied(503,unavailable)) }
+    let patch = first(host,r#"SELECT json_object('patch',json_object('deviceHosts',
+        json_insert(coalesce(?1->'deviceHosts','[]'),'$[#]',json(?2))))
+        WHERE NOT EXISTS(SELECT 1 FROM json_each(?1,'$.deviceHosts') WHERE value->>'target'=?3)"#,[latest,candidate,target],"")?
+    if !sim_active(host,access)? { return .Some(denied(403,"Reconnect to Tot to register a Mac.")) }
+    if patch!="" && SimulatorBackend.rpc("server.updateSettings",patch,15)=="" { return .Some(denied(503,unavailable)) }
+    if !sim_active(host,access)? || SimulatorBackend.rpc("device.configure",r#"{"enabled":true}"#,15)=="" {
+        return .Some(denied(503,"Could not enable the simulator host."))
+    }
+    .None
+}
+
+fn sim_request(host: Tx, work: Tx, req: http.Request, access: SimAccess) -> http.Response
+    needs { SQLite, SimulatorBackend, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let post = req.method()==.Post
+    let media = req.route_id()==353
+    let forbidden = "Simulator controls require full control of this Tot host."
+    if !sim_active(host,access)? { return denied(403,"This device does not have access to Tot's simulators.") }
+    if post && (!access.control || req.header("X-Tot-Request")!=.Some("1") ||
+        (access.hash=="" && req.header("Origin")!=.Some(access.endpoint.clone()))) { return denied(403,forbidden) }
+    if post && req.body_bytes().len>8192 { return http.Response.status(413) }
+    let kind = query_arg(req,"kind","")
+    if media && kind!="stream" && kind!="screenshot" { return denied(400,"Choose a simulator screen.") }
+    let raw = if post { std.bytes.to_str(req.body_bytes()) ?? "" } else { "{}" }
+    let .Ok(value) = try std.json.decode<std.json.Value>(raw) else { return denied(400,"Choose a simulator action.") }
+    let action = attr(value,"action")
+    if action=="connect" {
+        if sim_connect(host,access,value)? is .Some(error) { return error }
+    }
+    if action=="connect" || action=="discover" {
+        if !sim_active(host,access)? { return denied(403,forbidden) }
+        if SimulatorBackend.rpc("device.list","{}",180)=="" { return denied(503,"Unable to discover simulators.") }
+    } else if action=="configure" {
+        let patch = scalar(host,r#"SELECT json_group_object(key,json(?1->key)) FROM json_each(?1)
+            WHERE key IN ('enabled','agentAccessEnabled') AND type IN ('true','false')"#,raw,"{}")?
+        if patch=="{}" { return denied(400,"Choose a simulator setting.") }
+        if SimulatorBackend.rpc("device.configure",patch,15)=="" { return denied(503,"Unable to configure simulators.") }
+    } else if post && action!="install" && action!="open" && action!="input" && action!="close" {
+        return denied(400,"Choose a supported simulator action.")
+    }
+    let state = sim_state(host,access)?
+    if state=="" { return denied(503,"The simulator state was not available.") }
+    if action=="open" { return sim_open(host,work,access,state,value)? }
+    if action=="install" {
+        let mac = attr(value,"hostId")
+        if !sim_identifier(mac) || first(host,r#"SELECT 1 FROM json_each(?,'$.hosts') h JOIN json_each(h.value,'$.platforms') p
+            WHERE h.value->>'id'=? AND p.value->>'platform'='ios'"#,[state,mac.clone()],"")?=="" {
+            return denied(400,"Choose a registered Mac.")
+        }
+        if SimulatorBackend.rpc("device.installIosRuntime",scalar(host,"SELECT json_object('hostId',?)",mac,"")?,600)=="" {
+            return denied(503,"Could not install the simulator runtime.")
+        }
+        state=sim_state(host,access)?
+        if state=="" { return denied(503,"The simulator state was not available.") }
+    }
+    if !media && action!="close" && action!="input" { return sim_inventory(host,state,access.control)? }
+    let id = if media { query_arg(req,"sessionId","") } else { attr(value,"sessionId") }
+    let session = sim_viewer(host,access,id)?
+    let missing = "That simulator session is no longer open on this device."
+    if session=="" { return denied(404,missing) }
+    if media {
+        let response = SimulatorBackend.media(session,kind=="stream")
+        if sim_state(host,access)?=="" || sim_viewer(host,access,id)?!=session { return denied(404,missing) }
+        return response.with_header("X-Content-Type-Options","nosniff").with_header("Content-Security-Policy","default-src 'none'; sandbox")
+    }
+    if action=="close" {
+        let owned = first(host,"DELETE FROM tot_sim_viewers WHERE id=? AND session=? RETURNING owned",[id,session.clone()],"")?
+        if owned=="" { return denied(404,missing) }
+        if owned=="1" {
+            let close = scalar(host,r#"SELECT json_object('hostId',?1->>'hostId','deviceId',?1->>'deviceId',
+                'threadId',?1->>'threadId','openedAt',?1->>'openedAt','shutdown',json('false'))"#,session,"")?
+            if SimulatorBackend.rpc("device.close",close,15)=="" { return denied(503,"Could not close the simulator.") }
+        }
+        return parity_json(r#"{"closed":true}"#)?
+    }
+    if sim_control(host,raw,"portrait",true)?.0==0 { return denied(400,"Choose a supported simulator input.") }
+    if !SimulatorBackend.input(session,raw) { return denied(503,"The simulator is reconnecting input.") }
+    parity_json(r#"{"accepted":true}"#)?
+}

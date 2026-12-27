@@ -1,0 +1,73 @@
+namespace tot
+
+fn bench_fixture(dir: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let root = checkout_fixture(dir)?
+    std.sys.write_text("$root/file","original\n")?
+    assert checkout_git(root,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qam","base text"]).is_some()
+    root
+}
+
+test "bench git isolates roots, resolves named bases and preserves bounded literal path previews" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-bench", |dir: str| -> () {
+            let root = bench_fixture(dir)?
+            let head = (checkout_git(root,["rev-parse","HEAD"]) ?? "").trim()
+            assert head!="" && bench_base(root,"").contains(head)
+            assert checkout_git(root,["update-ref","refs/remotes/origin/develop",head.clone()]).is_some()
+            assert checkout_git(root,["symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/develop"]).is_some()
+            assert bench_base(root,"").contains("origin/develop")
+            for invalid in ["HEAD","main..HEAD","--help","/main","main/","unknown"] { assert bench_base(root,invalid)=="" }
+            std.sys.Fs.make_dir_all("$root/sub")?
+            assert bench_git("$root/sub",["rev-parse","--show-toplevel"]).is_none()
+            std.sys.write_text("$root/line\nbreak","new")?
+            std.sys.write_text("$root/file","changed\n")?
+            let status = bench_git(root,["status","--porcelain=v1","-z","--untracked-files=all"]) ?? ""
+            assert status.contains("?? line\nbreak\0")
+            assert bench_git(root,["diff","HEAD","--","*"])==.Some("")
+            assert (bench_git(root,["diff","HEAD","--","file"]) ?? "").contains("+changed")
+            let large = "a"
+            for i in 0..21 { large.push(large.clone()) }
+            std.sys.write_text("$root/file",large)?
+            assert bench_git(root,["diff","HEAD","--","file"]).is_none()
+            assert (bench_git_patch(root,["diff","HEAD","--","file"]) ?? "").len()>1048576
+            assert checkout_git(root,["config","filter.unsafe.clean","false"]).is_some()
+            assert bench_git(root,["status","--porcelain=v1"]).is_none()
+        })?
+    }
+}
+
+test "workbench target list includes only active verified worker worktrees" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-targets", |dir: str| -> () {
+            let root = bench_fixture(dir)?
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            initialize(db)?
+            init_execution(db)?
+            let tx = Tx { db }
+            pending_owner_fixture(tx)?
+            save_setting(tx,"discovery",scalar(tx,"SELECT json_object('environmentId','env','projects',json_array(json_object('id','p','workspaceRoot',?)))",root,"")?)?
+            run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[root.clone()])?
+            let workspace = bench_workspace(tx,tx,"p","")?
+            assert workspace!=""
+            assert allocate_worker_checkout(root,"worker").is_some()
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex','approval-required','default',NULL,
+                'now','now',NULL,NULL,json_object('worktreePath',?,'branch','tot/worker'),'codex')"#,["$root-tot-worker"])?
+            run_sql(tx,"INSERT INTO orchestration_v2_projection_runs VALUES('child','worker',1,'codex','codex',NULL,'running','now',NULL,'{}')",[])?
+            let primary = bench_targets(tx,tx,workspace)?
+            assert primary.status==200
+            run_sql(tx,"INSERT INTO tot_worker_checkouts VALUES('run','tool','hash','worker',?,1)",[root.clone()])?
+            run_sql(tx,r#"INSERT INTO tot_delegations VALUES('env','tot-chat:s','run','tool','hash','worker','child',
+                '{"environmentId":"env","projectId":"p","threadId":"worker","runId":"child"}')"#,[])?
+            let both = bench_targets(tx,tx,workspace)?
+            if both.body is .Text(body) {
+                assert scalar(tx,r#"SELECT json_array_length(?1,'$.targets')=2 AND ?1->>'$.targets[0].id'='checkout'
+                    AND ?1->>'$.targets[1].branch'='tot/worker' AND ?1->>'$.targets[1].baseRef'='main'
+                    AND ?1->>'$.targets[1].threadId'='worker' AND ?1->>'truncated'=0"#,body,"")?=="1"
+            } else { assert false }
+            run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='child'",[])?
+            assert bench_targets(tx,tx,workspace)?.body==primary.body
+        })?
+    }
+}

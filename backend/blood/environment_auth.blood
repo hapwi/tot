@@ -1,0 +1,131 @@
+namespace tot
+
+fn environment_auth_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post,"/api/environments/connect",370u32)?
+    b.add(.Post,"/api/environments/stream",371u32)?
+    b.add(.Get,"/auth/environment/callback",372u32)?
+    b.add(.Post,"/api/connect",373u32)?
+    b.add(.Post,"/api/discover",374u32)?
+}
+
+// Both grants use the registered HTTPS origin. Only the separately approved
+// read bearer can be sent to /api/auth/session. Never return peer error bodies.
+service EnvironmentPeer {
+    fn request(origin: str, path: str, content: str, body: str, bearer: str) -> Option<std.json.Value>
+    fn catalog(db: u64, origin: str, bearer: str) -> Option<str> fails { DbError }
+}
+
+layer EnvironmentHTTPS: EnvironmentPeer needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll,
+    std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    fn request(origin: str, path: str, content: str, body: str, bearer: str) -> Option<std.json.Value> {
+        let headers: Vec<(str,str)> = []
+        if bearer!="" { headers.push(("Authorization","Bearer $bearer")) }
+        let method: http.Method = if body=="" { .Get } else { .Post }
+        let .Ok((value,_)) = t3_http_json(origin,path,method,content,body,headers.view_of(),15000) else { return .None }
+        .Some(value)
+    }
+    fn catalog(db: u64, origin: str, bearer: str) -> Option<str> fails { DbError } {
+        let .Ok((_,sid)) = mcp_call_t3(origin,bearer,"",1,"initialize",
+            r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tot","version":"0.1.0"}}"#) else { return .None }
+        let headers: Vec<(str,str)> = [("Authorization","Bearer $bearer"),("Content-Type","application/json"),
+            ("Accept","application/json, text/event-stream"),("MCP-Protocol-Version","2025-06-18")]
+        if sid!="" { headers.push(("MCP-Session-Id",sid.clone())) }
+        let .Ok(notify) = try outbound_http(.Post,"$origin/mcp",headers.view_of(),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,15000,false,1000000) else { return .None }
+        if notify.status<200 || notify.status>=300 { return .None }
+        let .Ok((result,_)) = mcp_call_t3(origin,bearer,sid,2,"tools/call",
+            r#"{"name":"orchestrator_capabilities","arguments":{}}"#) else { return .None }
+        let caps = member(result,"structuredContent")
+        if !(caps is .Object { .. }) {
+            let text = scalar(Tx { db },"SELECT coalesce(?->>'$.content[0].text','')",std.json.encode(result),"")?
+            let .Ok(parsed) = try std.json.decode<std.json.Value>(text) else { return .None }
+            if !(parsed is .Object { .. }) { return .None }
+            caps = parsed
+        }
+        let .Ok(projects) = fetch_t3_projects_list(db,origin,bearer)? else { return .None }
+        .Some(first(Tx { db },"SELECT json_set(?,'$.projects',json(?),'$.projectsNextCursor',NULL)",
+            [std.json.encode(caps),projects],"")?)
+    }
+}
+
+fn environment_auth_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str,
+    public_origin: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if req.route_id()!=372 {
+        if guard(host,req,endpoint,instance,now)? is .Some(rejected) { return rejected }
+        if req.route_id()==373 { return denied(400,"Projects are owned by Tot. Add or import a project in Settings → Projects.") }
+        if req.route_id()==374 { return owned_discovery(host,Tx { db: execution })? }
+    }
+    provide { EnvironmentHTTPS } {
+        if req.route_id()==372 {
+            return environment_callback(host,req,endpoint,instance,now)?
+        }
+        let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
+        let slot = field(doc.root(),"slot")
+        let remote = environment_address(host,slot)?
+        if remote=="" { return denied(400,"That worker environment is no longer registered.") }
+        if req.route_id()==371 {
+            return authorize_worker_stream(host,slot,remote,field(doc.root(),"credential"),req,endpoint,instance,now)?
+        }
+        let callback = if request_hash(req)=="" { endpoint.clone() } else { shared_origin(host,endpoint,public_origin)? }
+        begin_environment_auth(host,slot,remote,callback,req,endpoint,instance,now)?
+    }
+}
+
+fn environment_address(host: Tx, slot: str) -> str needs { SQLite } fails { DbError } {
+    if !slot.starts_with("env-") || slot.len()>100 { return "" }
+    let remote = scalar(host,r#"SELECT CASE WHEN count(*)=1 THEN r.value->>'endpoint' ELSE '' END
+        FROM settings s,json_each(s.value,'$.remotes') r WHERE s.key='environment-registry'
+        AND r.value->>'slot'=? AND coalesce(r.value->>'historical',0)=0 AND r.value->>'label' IS NOT 'Previous T3 work'"#,slot,"")?
+    if remote!="" && validate_remote_endpoint(remote)==remote { remote } else { "" }
+}
+
+fn environment_distinct(host: Tx, slot: str, remote: str, env: str) -> bool needs { SQLite } fails { DbError } {
+    if env=="" || remote=="" || environment_address(host,slot)?!=remote { return false }
+    first(host,r#"SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM settings WHERE
+        (key IN ('connection','connection:managed','managed-runtime','chat-t3-runtime') OR
+            (key GLOB 'connection:env-*' AND key!=?1)) AND value->>'environmentId'=?2)
+        AND NOT EXISTS(SELECT 1 FROM settings WHERE key=?1 AND json_type(value)='object'
+            AND (value->>'environmentId' IS NOT ?2 OR value->>'endpoint' IS NOT ?3))"#,
+        ["connection:$slot",env.clone(),remote.clone()],"")?=="1"
+}
+
+fn environment_descriptor(remote: str) -> Option<std.json.Value> needs { EnvironmentPeer } {
+    let .Some(desc) = EnvironmentPeer.request(remote,"/.well-known/t3/environment","","","") else { return .None }
+    if attr(desc,"environmentId")=="" || member(desc,"orchestrationProtocolVersion").as_i64()!=.Some(2) { return .None }
+    .Some(desc)
+}
+
+fn environment_bearer(grant: std.json.Value) -> str {
+    let token = attr(grant,"access_token")
+    if token=="" || token.len()>16384 { return "" }
+    for b in std.bytes.of_str(token) { if b<33 || b>126 { return "" } }
+    token
+}
+
+fn environment_expiry(grant: std.json.Value, now: i64) -> i64 {
+    let seconds = member(grant,"expires_in").as_i64() ?? 0
+    if seconds<=0 || seconds>(8640000000000000-now)/1000 { return 0 }
+    now+seconds*1000
+}
+
+fn owned_discovery(host: Tx, tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(host.db,true,|mut settings: Tx| -> http.Response {
+        let env = connected_environment(settings)?
+        if env=="" || first(tx,"SELECT id FROM tot_environment",[],"")?!=env {
+            return denied(409,"The Tot project environment is unavailable.")
+        }
+        refresh_projects(settings,tx,env)?
+        let enabled = local_work_enabled(settings)?
+        let data = first(settings,r#"SELECT json_set(?1,'$.projects',json((SELECT json_group_array(
+            json_set(value,'$.environmentId',?2,'$.location','local')) FROM json_each(?1,'$.projects') WHERE ?3='true')),
+            '$.projectEnvironmentId',CASE WHEN ?3='true' THEN ?2 END,
+            '$.environments',json(CASE WHEN ?3='true' THEN json_array(json_object('key','primary','kind','local',
+                'label',coalesce(?4->>'label','Tot'),'environmentId',?2)) ELSE '[]' END))"#,
+            [setting(settings,"discovery","{}")?,env,"$enabled",setting(settings,"connection","null")?],"")?
+        save_setting(settings,"connectionError","null")?
+        parity_json(data)?
+    })?
+}

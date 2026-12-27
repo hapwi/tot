@@ -1,0 +1,75 @@
+namespace provider_mcp
+
+priv fn request(mut buf: std.bytes.Bytes, mut pos: u64, endpoint: str, auth: str, n: u64, method: str, params: str) -> std.json.Value
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$params}"
+    if endpoint=="sdk" {
+        std.sys.Stdio.write_out("{\"type\":\"control_request\",\"request_id\":\"mcp-$n\",\"request\":{\"subtype\":\"mcp_message\",\"server_name\":\"tot\",\"message\":$body}}\n")?
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        return std.json.decode<std.json.Value>(line)?.get("response")?.get("response")?.get("mcp_response")?.get("result")?.clone()
+    }
+    assert endpoint.starts_with("http://127.0.0.1:") && auth.starts_with("Bearer ")
+    let cmd = std.sys.command("/usr/bin/curl")
+    for arg in ["-q","-sS","--max-time","12","--noproxy","*","-H","Authorization: $auth","--json",body.clone(),endpoint.clone()] {
+        std.sys.arg(mut cmd,arg)
+    }
+    let output = std.sys.run_bytes(cmd,2000000)?.stdout.to_str()?
+    std.json.decode<std.json.Value>(output)?.get("result")?.clone()
+}
+
+pub fn launch(mut buf: std.bytes.Bytes, mut pos: u64, config: std.json.Value, name: str, model: str)
+    needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let sdk = name=="claudeAgent"
+    let endpoint = if sdk { "sdk" } else if name=="pi" { std.sys.Env.var("T3_MCP_URL") ?? "" }
+        else { config.get("url")?.as_str() ?? "" }
+    let auth = if sdk { "" } else if name=="pi" { "Bearer ${std.sys.Env.var("T3_MCP_BEARER_TOKEN") ?? ""}" }
+        else if name=="opencode" { config.get("headers")?.get("Authorization")?.as_str() ?? "" }
+        else { config.get("headers")?.at(0)?.get("value")?.as_str() ?? "" }
+    let prefix = if sdk { "mcp__tot__" } else { "" }
+    let _ = request(mut buf,mut pos,endpoint,auth,1,"initialize",r#"{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"offline","version":"1.0"}}"#)?
+    let tools = request(mut buf,mut pos,endpoint,auth,2,"tools/list","{}")?
+    let manifest = std.json.encode(tools)
+    assert !manifest.contains("thread_launch")
+    let tool = "tot_project_handoff"
+    let args = ""
+    if manifest.contains("tot_thread_start") {
+        assert !manifest.contains("tot_project_handoff")
+        tool = "tot_thread_start"
+        args = "{\"title\":\"Offline edit\",\"task\":\"EDIT_IN_WORKTREE\",\"clientRequestId\":\"offline-$name-edit\",\"isolation\":\"worktree\",\"readOnly\":false,\"target\":{\"providerInstanceId\":\"$name\",\"model\":\"$model\"}}"
+    } else {
+        assert manifest.contains("tot_project_handoff")
+        let list = request(mut buf,mut pos,endpoint,auth,3,"tools/call","{\"name\":\"${prefix}tot_projects\",\"arguments\":{}}")?
+        let text = list.get("content")?.at(0)?.get("text")?.as_str() ?? ""
+        let id = std.json.decode<std.json.Value>(text)?.get("projects")?.at(0)?.get("projectId")?
+        args = "{\"projectId\":$id,\"brief\":\"Make the edit in an isolated checkout.\"}"
+    }
+    let reply = request(mut buf,mut pos,endpoint,auth,4,"tools/call","{\"name\":\"${prefix}$tool\",\"arguments\":$args}")?
+    assert (reply.get("isError") ?? .Null)!=.Bool(true)
+}
+
+pub fn edit(mut buf: std.bytes.Bytes, mut pos: u64, root: str, name: str, sid: str)
+    needs { std.sys.Host } fails { std.sys.IoError } {
+    for path in ["../escape.txt","created.txt"] {
+        let good = path=="created.txt"
+        let id = if good { "edit" } else { "escape" }
+        let input = std.json.encode("{\"path\":\"$path\",\"content\":\"offline edit\"}")
+        let frame = if name=="pi" {
+            "{\"type\":\"extension_ui_request\",\"id\":\"$id\",\"method\":\"confirm\",\"title\":\"Allow write?\",\"message\":$input}"
+        } else if name=="claudeAgent" {
+            "{\"type\":\"control_request\",\"request_id\":\"$id\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Write\",\"tool_use_id\":\"tool-$id\",\"input\":{\"file_path\":\"$path\"}}}"
+        } else {
+            let opts = r#"[{"optionId":"allow-once","name":"Allow","kind":"allow_once"},{"optionId":"reject-once","name":"Reject","kind":"reject_once"}]"#
+            "{\"jsonrpc\":\"2.0\",\"id\":\"$id\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$sid\",\"toolCall\":{\"toolCallId\":\"$id\",\"kind\":\"edit\",\"title\":\"Edit $path\",\"locations\":[{\"path\":\"$path\"}],\"rawInput\":{\"path\":\"$path\"}},\"options\":$opts}}"
+        }
+        std.sys.Stdio.write_out("$frame\n")?
+        let answer = fixture_io.read_line(mut buf,mut pos)?
+        let expected = if name=="pi" { if good { "true" } else { "false" } }
+            else if name=="claudeAgent" { if good { "allow" } else { "deny" } }
+            else if good { "allow-once" } else { "reject-once" }
+        assert answer.contains(expected)
+    }
+    let cwd = std.sys.Fs.resolve(".")?
+    assert cwd!="$root/project" && std.sys.Fs.exists(".git")?
+    std.sys.write_text("created.txt","offline edit\n")?
+    std.sys.write_text("$root/edited",cwd)?
+}

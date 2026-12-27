@@ -1,0 +1,80 @@
+namespace tot
+
+// Only attachments actually published in a visible message of this conversation
+// can be fetched. Recheck membership at redemption, even for a valid token.
+fn conversation_attachment(tx: Tx, thread: str, id: str, kind: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT p.meta FROM tot_photos p JOIN orchestration_v2_projection_messages m USING(thread_id,message_id)
+        JOIN json_each(m.payload_json,'$.attachments') a ON a.value->>'id'=p.id
+        WHERE p.thread_id=? AND p.id=? AND p.meta->>'type'=? AND a.value->>'type'=p.meta->>'type'
+          AND (m.role='assistant' OR (m.role='user' AND m.payload_json->>'createdBy'='user' AND m.payload_json->'notification' IS NULL))
+          AND json_type(m.payload_json,'$.text')='text'"#,[thread.clone(),id.clone(),kind.clone()],"")?
+}
+
+fn conversation_asset(host: Tx, tx: Tx, binding: str, resource: std.json.Value, now: i64) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.os.Errno, std.json.Bad } {
+    let thread = scalar(host,"SELECT ?->>'threadId'",binding,"")?
+    let id = attr(resource,"attachmentId")
+    let kind = "image"
+    if attr(resource,"_tag")=="media-file" {
+        kind="link"
+        id=media_path(attr(resource,"path"))
+        if attr(resource,"threadId")!=thread || !conversation_link(tx,thread,id)? { return "" }
+    } else {
+        if attr(resource,"_tag")!="attachment" { return "" }
+        let disposition = attr(resource,"disposition")
+        if disposition=="attachment" { kind="file" }
+        else if disposition!="inline" { return "" }
+        if kind=="image" && attr(resource,"mimeType")=="text/html" {
+            kind="html"
+            if attr(resource,"fileName")!="visual.html" || !conversation_html(tx,thread,id)? { return "" }
+        } else {
+            let meta = conversation_attachment(tx,thread,id,kind)?
+            if meta=="" { return "" }
+            let info = std.json.decode<std.json.Value>(meta)?
+            if attr(info,"mimeType")!=attr(resource,"mimeType") || attr(info,"name")!=attr(resource,"fileName") { return "" }
+        }
+    }
+    let token = secret()?
+    run_sql(host,"DELETE FROM settings WHERE key GLOB 'chat-asset:*' AND value->>'expires'<=cast(? AS integer)",["$now"])?
+    save_setting(host,"chat-asset:${digest(token)}",first(host,
+        "SELECT json_object('binding',?,'id',?,'kind',?,'expires',cast(? AS integer)+60000)",[digest(binding),id,kind,"$now"],"")?)?
+    "/api/assets/$token"
+}
+
+fn conversation_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    transaction(db,false,|mut h: Tx| -> http.Response {
+        transaction(execution,false,|mut t: Tx| -> http.Response {
+            let binding = browser_binding(h,req,browser_owner(h,t)?,endpoint,instance,now)?
+            if binding=="" || req.method()!=.Get { return http.Response.status(401) }
+            let thread = scalar(h,"SELECT ?->>'threadId'",binding,"")?
+            let part = req.param(0u64) ?? ""
+            if req.route_id()==336 {
+                let decoded = ""
+                if (try std.enc.push_percent_decode(mut decoded,part)) is .Err || decoded!=thread ||
+                   req.header("X-T3-Orchestration-Protocol")!=.Some("2") { return http.Response.status(404) }
+                let cursor = query_arg(req,"cursor","")
+                if cursor=="" { return http.Response.status(400) }
+                let page = conversation_page(t,thread,cursor)?
+                if page=="" { return http.Response.status(409) }
+                // SQLite already serialized this page. Avoid a second full
+                // parse and copy of an oversized newest item.
+                return http.Response.text(200,move page).with_content_type("application/json")
+            }
+            if req.route_id()!=337 || !valid_token(part) { return http.Response.status(404) }
+            let grant = first(h,r#"SELECT value FROM settings WHERE key=? AND value->>'binding'=? AND value->>'expires'>cast(? AS integer)"#,
+                ["chat-asset:${digest(part)}",digest(binding),"$now"],"")?
+            if grant=="" { return http.Response.status(404) }
+            let asset = std.json.decode<std.json.Value>(grant)?
+            let id = attr(asset,"id")
+            let kind = attr(asset,"kind")
+            if kind!="image" && kind!="file" { return conversation_file(h,t,thread,kind,id)? }
+            if id=="" || conversation_attachment(t,thread,id,kind)?=="" { return http.Response.status(404) }
+            let row = statement(t,r#"SELECT meta->>'mimeType',data,meta->>'type',meta->>'name',typeof(data)
+                FROM tot_photos WHERE thread_id=? AND id=?"#,[thread,id])?
+            defer { let _ = SQLite.finish(row) }
+            if !next_row(row)? { return http.Response.status(404) }
+            attachment_response(req,row)?
+        })?
+    })?
+}

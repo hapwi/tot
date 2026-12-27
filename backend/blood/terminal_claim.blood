@@ -1,0 +1,71 @@
+namespace tot
+
+// Resolve the target again at handoff. Never use a path from a tool call.
+fn terminal_directory(host: Tx, tx: Tx, env: str, main: str, thread: str) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    let project = scalar(tx,r#"SELECT project_id FROM orchestration_v2_projection_threads
+        WHERE thread_id=? AND deleted_at IS NULL AND archived_at IS NULL
+          AND runtime_mode='full-access' AND interaction_mode='default'
+          AND coalesce(payload_json->>'historyOrigin','native')='native'"#,thread,"")?
+    if project=="" { return "" }
+    if thread==main {
+        let root = attr(stored_json(host,"chat-t3-runtime")?,"workspace")
+        if project!="tot-chat-project:$env" || root=="" || root!=(std.sys.Fs.resolve("tot-dev.execution/workspace") ?? "") ||
+           !is_folder(root) { return "" }
+        return root
+    }
+    if thread.starts_with("tot-project-bot:") {
+        if !project_terminal_owner(host,tx,thread)? { return "" }
+        let workspace = bench_workspace(host,tx,project,"")?
+        if workspace=="" { return "" }
+        return scalar(host,"SELECT ?->>'root'",workspace,"")?
+    }
+    if first(tx,r#"SELECT 1 FROM tot_delegations WHERE thread_id=?1 AND environment_id=?2
+        AND binding->>'threadId'=?1 AND binding->>'environmentId'=?2 AND binding->>'projectId'=?3
+        AND binding->>'runtimeMode'='full-access'"#,[thread.clone(),env.clone(),project.clone()],"")?=="" { return "" }
+    let workspace = bench_workspace(host,tx,project,thread)?
+    if workspace=="" { return "" }
+    scalar(host,"SELECT ?->>'root'",workspace,"")?
+}
+
+priv fn terminal_grant(host: Tx, tx: Tx, env: str, thread: str, cwd: str, source: str) -> bool
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    let .Ok(data) = try std.json.decode<std.json.Value>(source) else { return false }
+    let work = attr(data,"work")
+    let run = attr(data,"run")
+    let main = attr(data,"main")
+    if main=="" || env=="" || env!=channel_environment(host,tx)? || chat_access_mode(host)?!="full-access" ||
+       marked(host,"report-only:$work")? || marked(host,"stop:$work")? { return false }
+    let session = window_authority(host,tx,work,run)?
+    if session=="" || attr(data,"turn")!=active_turn_binding(tx,main,run)? ||
+       first(host,"SELECT 1 WHERE ?1->>'threadId'=?2 AND ?1->>'epoch'=?3 AND ?1->>'environmentId'=?4",
+           [session,main.clone(),attr(data,"epoch"),env.clone()],"")?=="" { return false }
+    cwd!="" && terminal_directory(host,tx,env,main,thread)?==cwd
+}
+
+fn terminal_claim(settings: u64, db: u64, environment: str, lane: str) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    if scalar(Tx { db },"SELECT 1 FROM tot_terminals WHERE environment=? AND status='starting' AND lane IS NULL LIMIT 1",
+        environment,"")?=="" { return "" }
+    transaction(settings,true,|mut host: Tx| -> str {
+        transaction(db,true,|mut tx: Tx| -> str {
+            let raw = scalar(tx,r#"SELECT json_object('terminalId',terminal,'generation',generation,'thread',thread,
+                'cwd',cwd,'command',command,'interactiveShell',json(CASE interactive WHEN 1 THEN 'true' ELSE 'false' END),
+                'source',source) FROM tot_terminals WHERE environment=? AND status='starting' AND lane IS NULL
+                AND NOT EXISTS(SELECT 1 FROM tot_terminal_leases l WHERE l.terminal=tot_terminals.terminal)
+                ORDER BY updated,rowid LIMIT 1"#,environment,"")?
+            if raw=="" { return "" }
+            let job = std.json.decode<std.json.Value>(raw)?
+            let id = attr(job,"terminalId")
+            let generation = attr(job,"generation")
+            if !terminal_grant(host,tx,environment,attr(job,"thread"),attr(job,"cwd"),attr(job,"source"))? {
+                terminal_update(tx,id,generation,"Terminal access changed before launch.","error","")?
+                return ""
+            }
+            run_sql(tx,"INSERT INTO tot_terminal_leases(terminal,generation) VALUES(?,?)",[id.clone(),generation.clone()])?
+            run_sql(tx,"UPDATE tot_terminals SET lane=?,command='' WHERE terminal=? AND generation=?",
+                [lane.clone(),id,generation])?
+            scalar(tx,"SELECT json_remove(?,'$.source','$.thread')",raw,"")?
+        })?
+    })?
+}

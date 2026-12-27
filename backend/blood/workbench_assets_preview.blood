@@ -1,0 +1,89 @@
+namespace tot
+
+priv struct PreviewFile { name: str, mime: str, bytes: Vec<u8> }
+
+priv fn preview_row(tx: Tx, sql: str, args: [str]) -> Option<PreviewFile> needs { SQLite } fails { DbError } {
+    let row = statement(tx,sql,args)?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? || column(row,2)?!="file" { return .None }
+    .Some(PreviewFile { name: column(row,0)?, mime: column(row,1)?, bytes: file_bytes(row,3)? })
+}
+
+priv fn preview_source(host: Tx, tx: Tx, req: http.Request, device: str) -> Option<PreviewFile>
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    if req.route_id()==144 {
+        let message = query_arg(req,"messageId","")
+        let id = query_arg(req,"attachmentId","")
+        if message=="" || id=="" { return .None }
+        let response = earlier_attachment(host,message,id)?
+        if response.status!=200 { return .None }
+        let name = first(host,r#"SELECT a.value->>'name' FROM settings s,json_each(s.value,'$.attachments') a
+            WHERE s.key='message-thread-images:'||? AND a.value->>'id'=? AND a.value->>'type'='file'"#,[message,id],"")?
+        if name=="" { return .None }
+        let .Bytes(bytes) = response.body else { return .None }
+        return .Some(PreviewFile { name, mime: response.content_type, bytes: move bytes })
+    }
+    let id = query_arg(req,"id","")
+    let archived = preview_row(host,"SELECT preview->>'name',preview->>'mimeType',preview->>'type',data FROM tot_downloadable_photos WHERE id=?",[id.clone()])?
+    if archived.is_some() { return archived }
+    let session = chat_owner(host,tx)?
+    if session=="" { return .None }
+    let owner = first(tx,"SELECT json_array(?1->>'id',?1->>'epoch',?1->>'environmentId',?2)",[session,device.clone()],"")?
+    preview_row(tx,"SELECT meta->>'name',meta->>'mimeType',meta->>'type',data FROM tot_photos WHERE id=? AND (message_id IS NOT NULL OR (owner=? AND uploaded>unixepoch()-82800))",[id,owner])?
+}
+
+priv fn preview_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance: str, device: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let .Some(file) = preview_source(host,tx,req,device)? else { return denied(404,"Select a document attachment from chat.") }
+    let office = office_main(file.name)!="" && req.header("X-Tot-Office-Viewer")==.Some("1") &&
+        viewer_allowed(host,device,endpoint,instance,now,true)?
+    let issued = now
+    if office {
+        if !office_container(file.name,file.bytes.view_of()) { return denied(422,"Unsupported Office document.") }
+    } else {
+        if office_document(file.name,file.mime) {
+            // Never launch a converter on the live reactor connection.
+            if first(host,"SELECT 1 FROM sqlite_temp_master WHERE name='viewer_worker'",[],"")?!="1" {
+                return denied(503,"Document conversion is unavailable.")
+            }
+            let command = std.sys.Env.var("TOT_SOFFICE") ?? "soffice"
+            let dir = "/tmp/tot-office-${secret()?}"
+            let before = std.sys.Clock.now()
+            match (move convert_office(file,command,dir,60000000000)) {
+                .Ok(pdf) => file=move pdf,
+                .Err(message) => { return denied(422,message) }
+            }
+            issued+=((std.sys.Clock.now()-before)/1000000).to_i64()
+            if !viewer_allowed(host,device,endpoint,instance,issued,false)? { return http.Response.status(403) }
+        }
+        let pdf = file.mime=="application/pdf" || (file.mime=="application/octet-stream" && std.text.lower(file.name).ends_with(".pdf"))
+        let prefix = file.bytes.view_range(0,std.num.min(file.bytes.len(),1024u64))
+        let header = std.bytes.rfind(prefix,std.bytes.of_str("%PDF-")).is_some()
+        if !pdf || !header { return denied(422,"This attachment is not a supported PDF.") }
+    }
+    let key = secret()?
+    let stmt = prepare(host,"INSERT INTO temp.viewer_grants(key,kind,origin,device,expires,path,data) SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM temp.viewer_grants WHERE kind='pdf')<8 AND (SELECT count(*) FROM temp.viewer_grants)<384 AND (SELECT coalesce(sum(length(data)),0) FROM temp.viewer_grants)+length(?7)<=67108864 RETURNING key")?
+    defer { let _ = SQLite.finish(stmt) }
+    let fields = [digest(key),if office { "pending" } else { "pdf" },endpoint.clone(),device.clone(),"${issued+60000}",file.name.clone()]
+    for i in 0u64..fields.len() { check_db(SQLite.bind(stmt,(i+1).to_i32(),std.bytes.of_str(fields[i])))? }
+    check_db(SQLite.bind_blob(stmt,7,file.bytes.view_of()))?
+    if !next_row(stmt)? { return denied(429,"Too many documents are open. Try again shortly.") }
+    parity_json(first(host,"SELECT json_patch(json_object('token',?1,'name',?2),json_object('office',json(nullif(?3,'false'))))",[key,file.name,"$office"],"")?)?
+}
+
+priv fn preview_open(host: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    if req.body_bytes().len>512 { return http.Response.status(413) }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return http.Response.status(400) }
+    let token = field(doc.root(),"token")
+    let row = statement(host,"DELETE FROM temp.viewer_grants WHERE key=? AND kind='pdf' AND origin=? RETURNING device,path,data",[digest(token),endpoint.clone()])?
+    defer { let _ = SQLite.finish(row) }
+    if !next_row(row)? || !viewer_allowed(host,column(row,0)?,endpoint,instance,now,false)? {
+        return denied(404,"This preview has expired. Open it again from chat.")
+    }
+    let bytes = file_bytes(row,2)?
+    let name = provider_component(column(row,1)?)
+    http.Response.bytes(200,move bytes).with_content_type("application/pdf")
+        .with_header("Content-Disposition","attachment; filename*=UTF-8''$name")
+        .with_header("Content-Security-Policy","default-src 'none'; sandbox").with_header("X-Content-Type-Options","nosniff")
+}

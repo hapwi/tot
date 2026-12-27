@@ -1,0 +1,260 @@
+namespace tot
+
+// Files and pictures bots give the user in chat, and the media their replies
+// link to. A shared file is an ordinary reply that owns an exact copy of the
+// bytes, so it stays available after the original changes or is deleted.
+const ATTACH_FILE_TOOL: str = r#"{"type":"function","name":"tot_attach_file","description":"Give the user files or pictures you made or found, as cards they can open and download: images, PDF, Markdown, text, CSV, JSON, HTML, code, Word, Excel, PowerPoint, ZIP, audio or video. Make real files in their own format, never a renamed text file. Save and check the final file first, then pass 1 to 4 absolute paths from your workspace, a registered project or a worker checkout. Images and text may be up to 10 MiB and others up to 50 MiB. Confirm only files this call posted.","inputSchema":{"type":"object","additionalProperties":false,"required":["paths"],"properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":4},"caption":{"type":"string","maxLength":300},"prUrl":{"type":"string","description":"The GitHub pull request these files show working. They then appear with it in the review queue."}}}}"#
+
+priv struct FileKind { mime: str, max: u64 }
+
+priv fn file_kind(path: str) -> Option<FileKind> {
+    let ext = std.text.lower(std.path.extension(path) ?? "")
+    let small = 10485760u64
+    let large = 52428800u64
+    let (mime, max) = match ext {
+        "png" => ("image/png",small),
+        "jpg" | "jpeg" => ("image/jpeg",small),
+        "webp" => ("image/webp",small),
+        "gif" => ("image/gif",small),
+        "txt" | "log" | "diff" | "patch" | "ts" | "tsx" | "rs" | "go" | "java" | "c" | "h" | "sql" | "sh" | "toml" => ("text/plain",small),
+        "md" => ("text/markdown",small),
+        "json" | "jsonl" => ("application/json",small),
+        "csv" => ("text/csv",small),
+        "tsv" => ("text/tab-separated-values",small),
+        "html" | "htm" => ("text/html",small),
+        // An SVG is a document that can run script, so it is a file, not a picture.
+        "xml" | "svg" => ("application/xml",small),
+        "yaml" | "yml" => ("text/yaml",small),
+        "ics" => ("text/calendar",small),
+        "py" => ("text/x-python",small),
+        "js" => ("text/javascript",small),
+        "css" => ("text/css",small),
+        "pdf" => ("application/pdf",large),
+        "zip" => ("application/zip",large),
+        "docx" => ("application/vnd.openxmlformats-officedocument.wordprocessingml.document",large),
+        "xlsx" => ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",large),
+        "pptx" => ("application/vnd.openxmlformats-officedocument.presentationml.presentation",large),
+        "mp3" => ("audio/mpeg",large),
+        "wav" => ("audio/wav",large),
+        "m4a" => ("audio/mp4",large),
+        "mp4" => ("video/mp4",large),
+        "webm" => ("video/webm",large),
+        "mov" => ("video/quicktime",large),
+        _ => return .None
+    }
+    .Some(FileKind { mime, max })
+}
+
+// The chat workspace, registered projects and verified worker checkouts.
+priv fn file_roots(host: Tx, tx: Tx) -> Vec<str> needs { SQLite } fails { DbError, std.json.Bad } {
+    let roots: Vec<str> = Vec.new()
+    let runtime = stored_json(host,"chat-t3-runtime")?
+    if connected_environment(host)?=="" || first(tx,"SELECT id FROM tot_environment",[],"")? != attr(runtime,"environmentId") { return roots }
+    roots.push(attr(runtime,"workspace"))
+    let rows = statement(tx,r#"SELECT workspace_root FROM projection_projects WHERE deleted_at IS NULL
+        UNION SELECT t.payload_json->>'worktreePath' FROM tot_worker_checkouts k
+          JOIN orchestration_v2_projection_threads t USING(thread_id)
+          WHERE k.verified=1 AND t.deleted_at IS NULL AND t.payload_json->>'worktreePath' IS NOT NULL"#,[])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { roots.push(column(rows,0)?) }
+    roots
+}
+
+priv fn inside_roots(path: str, roots: [str]) -> bool {
+    for root in roots {
+        if root.starts_with("/") && root!="/" && path.starts_with("$root/") { return true }
+    }
+    false
+}
+
+fn attach_files(host: Tx, tx: Tx, plan: CodexStart, started: CodexStarted, args: std.json.Value) -> str
+    needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if marked(host,"stopped-run:${plan.run}")? { return "This request was stopped." }
+    let raw = std.json.encode(args)
+    if first(tx,r#"SELECT 1 WHERE json_type(?1,'$.paths')='array' AND json_array_length(?1,'$.paths') BETWEEN 1 AND 4
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.paths') WHERE type!='text')"#,[raw.clone()],"")?=="" {
+        return "Give between 1 and 4 absolute file paths."
+    }
+    let caption = reply_excerpt(std.text.replace(attr(args,"caption"),"\n"," ").trim(),301)
+    if units(caption)>300 { return "Keep the caption to 300 characters." }
+    let pull = attr(args,"prUrl")
+    if pull!="" {
+        pull = pull_key(pull)
+        if pull=="" { return "Give the pull request address, such as https://github.com/owner/repo/pull/12." }
+    }
+    let proof: Vec<str> = Vec.new()
+    let roots = file_roots(host,tx)?
+    let names: Vec<str> = Vec.new()
+    let seal = caption.clone()
+    let ids: Vec<str> = Vec.new()
+    for path in strings_of(member(args,"paths")) {
+        let .Some(kind) = file_kind(path) else { return "That file type cannot be shared in chat." }
+        let real = std.sys.Fs.resolve(path) ?? ""
+        if !path.starts_with("/") || !inside_roots(real,roots.view_of()) {
+            return "Choose a file in your workspace, a registered project or a worker checkout."
+        }
+        let image = kind.mime.starts_with("image/")
+        // The final name must be the checked file, not a link swapped in meanwhile.
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(real,kind.max) else {
+            return "Files must be readable and within ${kind.max/1048576} MiB."
+        }
+        if bytes.len()==0 { return "An empty file cannot be shared." }
+        if image && !image_type(bytes.view_of(),kind.mime) { return "The image does not match its file type." }
+        let name = reply_excerpt(std.path.file_name(real) ?? "file",120)
+        let hash = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+        seal.push("\n$name\n$hash")
+        let id = std.Uuid.v4()?.text()
+        let meta = first(tx,"SELECT json_object('id',?1,'type',?5,'name',?2,'mimeType',?3,'sizeBytes',CAST(?4 AS INTEGER))",
+            [id.clone(),name.clone(),kind.mime.clone(),"${bytes.len()}",if image { "image" } else { "file" }],"")?
+        let insert = prepare(tx,"INSERT INTO tot_photos(id,owner,uploaded,meta,data) VALUES(?,'published',unixepoch(),?,?)")?
+        defer { let _ = SQLite.finish(insert) }
+        check_db(SQLite.bind(insert,1,std.bytes.of_str(id)))?
+        check_db(SQLite.bind(insert,2,std.bytes.of_str(meta)))?
+        check_db(SQLite.bind_blob(insert,3,bytes.view_of()))?
+        if next_row(insert)? { fail DbError { code: 19 } }
+        proof.push(first(tx,"SELECT json_object('photoId',?1->>'id','sha256',?2,'name',?1->>'name','mimeType',?1->>'mimeType','sizeBytes',?1->'sizeBytes','type',?1->>'type')",[meta,hash],"")?)
+        names.push(name)
+        ids.push(id)
+    }
+    let claims = std.json.encode(ids)
+    if pull!="" { seal.push("\n$pull") }
+    let native = "tot-file:${plan.run}:${digest(seal)[0..32]}"
+    let message = "message:provider:${plan.driver}:native-item:${provider_component(native)}"
+    if first(tx,"SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=?",[message.clone()],"")?=="1" {
+        // The same files again in this turn: keep the ones already posted.
+        run_sql(tx,"DELETE FROM tot_photos WHERE owner='published' AND message_id IS NULL",[])?
+    } else {
+        assistant_item(tx,plan,started,native,if caption=="" { std.text.join(names,", ") } else { caption },"commentary","item/completed")?
+        claim_photos(tx,claims,plan.thread,message)?
+        if pull!="" {
+            save_setting(host,"proof-attachment:$message",first(tx,r#"SELECT json_object('taskId',nullif(?1,''),'pullRequest',?2,
+                'files',json((SELECT json_group_array(json(value) ORDER BY key) FROM json_each(?3))),'phase','posted','recordedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'))"#,
+                [plan.message.clone(),pull,std.json.encode(proof)],"")?)?
+        }
+    }
+    first(tx,"SELECT json_object('posted',json('true'),'files',json(?))",[std.json.encode(names)],"")?
+}
+
+// `[name](target)`, `![name](<target>)` and an optional title. A reply is an
+// allowlist of what it links to, never a general file reader.
+priv fn links_to(text: str, path: str) -> bool {
+    let at = 0u64
+    while (try std.text.find_from(text,"](",at)) is .Ok(found) {
+        at = found+2
+        let from = at
+        while from<text.len() && text.byte(from)==32 { from += 1 }
+        let angled = from<text.len() && text.byte(from)==60
+        if angled { from += 1 }
+        let to = from
+        while to<text.len() && (if angled { text.byte(to)!=62 } else { text.byte(to)!=41 && text.byte(to)!=32 && text.byte(to)!=10 }) { to += 1 }
+        if to>from && media_path(text[from..to])==path { return true }
+    }
+    false
+}
+
+priv fn media_path(source: str) -> str {
+    let raw = std.text.strip_prefix(source,"file://") ?? source.clone()
+    let path = ""
+    if (try std.enc.push_percent_decode(mut path,raw)) is .Err || !path.starts_with("/") || path.contains("\0") ||
+       media_mime(path)=="" { return "" }
+    path
+}
+
+priv fn media_mime(path: str) -> str {
+    match std.text.lower(std.path.extension(path) ?? "") {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "zip" => "application/zip",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => ""
+    }
+}
+
+// Replies written before the upgrade keep their files in the attachments folder.
+priv fn earlier_attachment(host: Tx, message: str, id: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError } {
+    let entry = first(host,r#"SELECT json_patch(json_object('type','image'),a.value) FROM settings s,
+          json_each(coalesce(s.value->'attachments',s.value->'images')) a
+        WHERE s.key='message-thread-images:'||?1 AND a.value->>'id'=?2
+          AND EXISTS(SELECT 1 FROM messages WHERE id=?1 AND role='assistant') LIMIT 1"#,[message.clone(),id.clone()],"")?
+    if entry=="" { return denied(400,"This attachment was not published in the selected conversation message.") }
+    let mime = scalar(host,"SELECT coalesce(?->>'mimeType','')",entry,"")?
+    let size = std.num.parse_u64(scalar(host,"SELECT coalesce(?->>'sizeBytes',0)",entry,"0")?) ?? 0u64
+    let image = scalar(host,"SELECT coalesce(?->>'type','')",entry,"")?=="image"
+    let path = attachment_file(id)
+    if path=="" || size==0 || size>52428800 || !upload_mime(mime) { return denied(404,"This attachment is no longer available.") }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path,size) else { return denied(404,"This attachment is no longer available.") }
+    if bytes.len()!=size || (image && !image_type(bytes.view_of(),mime)) { return denied(400,"The attachment has an unexpected size.") }
+    let reply = http.Response.bytes(200,std.bytes.Bytes.into_vec(move bytes)).with_header("X-Content-Type-Options","nosniff")
+        .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+    if image { return reply.with_content_type(mime) }
+    let filename = provider_component(scalar(host,"SELECT coalesce(?->>'name','file')",entry,"")?)
+    reply.with_content_type(mime).with_header("Content-Disposition","attachment; filename*=UTF-8''$filename")
+}
+
+// An attachment ID is one flat file name. Its extension comes from a suffix
+// (`…-pdf`) or from the few types the earlier store wrote.
+priv fn attachment_file(id: str) -> str needs { std.sys.Fs } {
+    if id=="" || id.len()>200 { return "" }
+    for c in std.bytes.of_str(id) {
+        if !(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' || c=='-' || c=='_') { return "" }
+    }
+    let folder = std.sys.Fs.resolve("tot-dev.execution/attachments") ?? ""
+    if folder=="" { return "" }
+    let known: Vec<str> = ["png","jpg","jpeg","gif","webp","avif","bmp","heic","heif","ico","svg","tiff","bin"]
+    if (try std.text.rsplit_once(id,"-")) is .Ok(part) { known.push(part.after.clone()) }
+    for ext in known {
+        let path = "$folder/$id.$ext"
+        if std.sys.Fs.exists(path) ?? false { return path }
+    }
+    ""
+}
+
+fn media_http(host: Tx, tx: Tx, req: http.Request, home: str) -> http.Response
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let message = query_arg(req,"messageId","")
+    let attachment = query_arg(req,"attachmentId","")
+    if message=="" { return denied(400,"Choose a message.") }
+    if attachment!="" { return earlier_attachment(host,message,attachment)? }
+    let path = media_path(query_arg(req,"src",""))
+    let text = first(host,"SELECT text FROM messages WHERE id=? AND role='assistant'",[message.clone()],"")?
+    if text=="" {
+        text = first(tx,"SELECT coalesce(payload_json->>'text','') FROM orchestration_v2_projection_messages WHERE message_id=? AND role='assistant'",[message],"")?
+    }
+    if path=="" || !links_to(text,path) { return denied(400,"This media was not published in the selected message.") }
+    let real = std.sys.Fs.resolve(path) ?? ""
+    let roots = file_roots(host,tx)?
+    for extra in ["/tmp","$home/.codex/generated_images","$home/.t3/userdata/attachments"] {
+        let folder = std.sys.Fs.resolve(extra) ?? ""
+        if folder!="" { roots.push(folder) }
+    }
+    if !inside_roots(real,roots.view_of()) { return denied(400,"This media is outside the connected local workspaces.") }
+    let mime = media_mime(real)
+    if mime=="" || mime!=media_mime(path) { return denied(400,"The linked file type changed.") }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(real,41943040) else { return denied(400,"Media must be a file up to 40 MB.") }
+    if mime.starts_with("image/") && mime!="image/svg+xml" && !image_type(bytes.view_of(),mime) { return denied(400,"The linked file is not an image.") }
+    http.Response.bytes(200,std.bytes.Bytes.into_vec(move bytes)).with_content_type(mime).with_header("X-Content-Type-Options","nosniff")
+        .with_header("Content-Security-Policy","default-src 'none'; sandbox")
+}
+
+const ARTIFACT_HEAD: str = r#"<style>:root{color-scheme:light dark}html,body{margin:0;font-family:var(--font-sans,system-ui);color:var(--foreground);background:transparent}img,video,svg{max-width:100%}</style><script>addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='tot:theme')return;for(const [k,v] of Object.entries(e.data.values??{}))if(k.startsWith('--'))document.documentElement.style.setProperty(k,v)});new ResizeObserver(()=>parent.postMessage({type:'tot:height',height:Math.ceil(document.body.getBoundingClientRect().height)},'*')).observe(document.documentElement);parent.postMessage({type:'tot:ready'},'*');</script>"#
+
+fn artifact_http(host: Tx, req: http.Request) -> http.Response needs { SQLite, std.sys.Fs } fails { DbError } {
+    let saved = setting(host,"artifact:${query_arg(req,"id","")}","{}")?
+    let html = scalar(host,"SELECT coalesce(?->>'html','')",saved,"")?
+    let file = scalar(host,"SELECT coalesce(?->>'attachmentId','')",saved,"")?
+    if html=="" && file.ends_with("-html") {
+        html = std.sys.Fs.read_text(attachment_file(file)) ?? ""
+    }
+    if html=="" { return denied(404,"This visual is no longer available.") }
+    let page = match try std.text.split_once(html,"</head>") {
+        .Ok(parts) => "${parts.before}$ARTIFACT_HEAD</head>${parts.after}",
+        .Err(_) => "$ARTIFACT_HEAD$html"
+    }
+    http.Response.text(200,page).with_content_type("text/html; charset=utf-8").with_header("Content-Security-Policy",
+        "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; connect-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; form-action 'none'; base-uri 'none'")
+}

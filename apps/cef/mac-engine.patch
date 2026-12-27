@@ -16,7 +16,7 @@
 -  <key>NSMicrophoneUsageDescription</key><string>OpenCode uses your microphone for voice calls and lets websites you allow in the browser pane use it.</string>
 +  <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to a nearby phone or tablet for passkey sign-in.</string>
 +  <key>NSCameraUsageDescription</key><string>Tot lets websites you allow in the browser pane use your camera.</string>
-+  <key>NSMicrophoneUsageDescription</key><string>Tot uses your microphone for voice calls and lets websites you allow in the browser pane use it.</string>
++  <key>NSMicrophoneUsageDescription</key><string>Tot uses your microphone for dictation and audio recording. Websites in the browser pane can use it with your permission.</string>
    <key>LSEnvironment</key><dict>
      <key>MallocNanoZone</key><string>0</string>
 @@ -267,5 +268,5 @@

@@ -1,0 +1,111 @@
+namespace private_test
+
+fn start_site(dir: str, public: str, mut child: std.sys.IoChild) -> Site needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let origin = announce(mut child)?
+    std.sys.write_text("$dir/upstream",origin.split(":")[2])?
+    let s = Site { root: dir.clone(), local: origin, public: public.clone() }
+    let r = local(s,"/api/machines","",200)?
+    let m = read_json(r.body)?
+    s.id = field(m,"instanceId")
+    assert s.id!="" && header(r,"X-Tot-Instance")==s.id
+    assert field(m.get("host")?,"endpoint")==public && m.get("host")?.get("networkManaged")?.as_bool()==.Some(true)
+    s
+}
+
+fn pair_hosts(root: str, fleet: bool) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let a = "$root/a"
+    let b = "$root/b"
+    for dir in [a.clone(),b.clone()] { std.sys.Fs.create_dir_mode(dir,448u32)?; init(dir)? }
+    let pa = port()?
+    let left = std.sys.spawn_io(proxy(a,pa)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move left)
+    for file in ["cert.pem","server.pem","key.pem"] { std.sys.Fs.symlink("$a/$file","$b/$file")? }
+    let pb = port()?
+    let right = std.sys.spawn_io(relay_command(b,pb)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move right)
+    let url_a = "https://tot-a.fixture.ts.net:$pa"
+    let url_b = "https://tot-b.fixture.ts.net:$pb"
+    let one = std.sys.spawn_io(host(a,["TOT_PUBLIC_ORIGIN=$url_a"]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move one)
+    let two = std.sys.spawn_io(host(b,["TOT_PUBLIC_ORIGIN=$url_b"]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move two)
+    let primary = start_site(a,url_a,mut one)?
+    let secondary = start_site(b,url_b,mut two)?
+    assert primary.id!=secondary.id
+    if fleet { links(primary,secondary)? } else { devices(primary,secondary)? }
+}
+
+fn insert_item(s: Site, ordinal: u64, text: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let _ = sql(s.root,".execution","INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json) VALUES('item-$ordinal','worker-a',$ordinal,'assistant_message','completed','now','{\"text\":\"$text\"}')")?
+}
+
+fn seed(s: Site) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let repo = "${s.root}/repo"
+    std.sys.Fs.create_dir_mode(repo,448u32)?
+    let _ = output(command(repo,["git","init","-q"]))?
+    std.sys.write_text("$repo/README.md","initial\n")?
+    let _ = output(command(repo,["git","add","README.md"]))?
+    let _ = output(command(repo,["git","-c","user.name=Fixture","-c","user.email=fixture@tot.invalid","commit","-qm","init"]))?
+    std.sys.write_text("$repo/README.md","changed\n")?
+    let added = local(s,"/api/projects/add","{\"workspaceRoot\":${std.json.encode(repo)},\"title\":\"Fixture Repo\"}",200)?
+    let id = field(read_json(added.body)?,"id")
+    assert id!="" && !id.contains("'")
+    let _ = sql(s.root,".execution","INSERT INTO orchestration_v2_projection_threads VALUES('worker-a','$id','Worker Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{\"modelSelection\":{\"model\":\"offline\"}}','codex')")?
+    insert_item(s,1,"initial worker reply")?
+    id
+}
+
+fn invite(s: Site, origin: str, access: str) -> std.json.Value needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let r = local(s,"/api/machines/invite","{\"origin\":\"$origin\",\"access\":\"$access\",\"label\":\"Fixture Host\"}",200)?
+    assert header(r,"X-Tot-Instance")==s.id
+    let v = read_json(r.body)?
+    assert field(v,"origin")==origin && field(v,"endpoint")==s.public && field(v,"instanceId")==s.id
+    assert field(v,"protocol")=="tot-pairing-v1" && field(v,"code").len()==43
+    v
+}
+
+fn link(v: std.json.Value) -> str {
+    let encoded = ""
+    std.url.encode_component(mut encoded,std.json.encode(v))
+    "${field(v,"origin")}/#tot-pair=$encoded"
+}
+
+fn remote(s: Site, path: str, auth: str, body: str, status: u16) -> Response needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let method = if body=="" { "GET" } else { "POST" }
+    let r = request(s,true,method,path,auth,body,status)?
+    if status<400 { assert header(r,"X-Tot-Instance")==s.id }
+    r
+}
+
+fn bearer(s: Site, record: std.json.Value) -> str {
+    "Origin: ${s.public}\nAuthorization: Bearer ${field(record,"accessToken")}\nX-Tot-Instance: ${s.id}"
+}
+
+fn revoke(s: Site, device: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let _ = local(s,"/api/machines/revoke","{\"deviceId\":\"${field(device,"deviceId")}\"}",200)?
+}
+
+priv fn release(dir: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    init(dir)?
+    let number = port()?
+    let relay = std.sys.spawn_io(proxy(dir,number)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move relay)
+    let public = "https://tot-a.fixture.ts.net:$number"
+    let arch = if output(command(dir,["uname","-m"]))?.trim()=="x86_64" { "x64" } else { "arm64" }
+    std.sys.write_text("$dir/tot-host-release.json","{\"product\":\"Tot\",\"version\":\"0.1.0\",\"sourceCommit\":\"0123456789abcdef0123456789abcdef01234567\",\"platform\":\"linux\",\"arch\":\"$arch\"}")?
+    let upstream = port()?
+    let cmd = command(dir,[binary("TOT_TEST_HOST")])
+    cmd.env = .Some(["HOME=$dir","PATH=$dir:/usr/bin:/bin","TOT_HOST_RELEASE=1","TOT_PORT=$upstream","TOT_DATA_DIR=$dir/host","TOT_BLOOD_CODEX=/usr/bin/true","TOT_PUBLIC_ORIGIN=$public"])
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let site = start_site(dir,public,mut child)?
+    assert site.local=="http://127.0.0.1:$upstream" && field(machine(site)?,"version")=="0.1.0"
+    let r = request(site,true,"GET","/api/device-access","","",200)?
+    assert header(r,"X-Tot-Instance")=="" && read_json(r.body)?==read_json(r#"{"requiresPairing":true,"paired":false}"#)?
+}
+
+test "private network packaged host with managed address" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("managed", |dir: str| -> () { release(dir)? })?
+    }
+}

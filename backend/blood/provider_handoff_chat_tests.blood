@@ -1,0 +1,119 @@
+namespace tot
+
+fn ph_codex(h: HandoffHost, session: std.json.Value) -> (str,str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    ph_message(h,"01","Remember secret ALPHA-42 for later.","")?
+    wh_idle(h)?
+    let messages = wh_call(h,"messages?limit=20","",200)?.get("messages")?
+    let reply = ""
+    for i in 0u64..messages.len() {
+        let item = messages.at(i)?
+        if attr(item,"role") == "assistant" && attr(item,"text").contains("ALPHA-42") { reply = attr(item,"id") }
+    }
+    assert reply != ""
+    let thread = attr(wh_event(h,"thread/start",0)?,"threadId")
+    assert thread != ""
+    let hold = "${h.root}/hold-codex"
+    std.sys.write_text(hold,"hold")?
+    ph_message(h,"02","HOLD_CODEX busy turn","")?
+    assert attr(wh_event(h,"turn/start",1)?,"text").contains("HOLD_CODEX")
+    let _ = wh_call(h,"chat/selection",PH_CLAUDE,409)?
+    let _ = wh_call(h,"chat/pause","{\"epoch\":${session.get("epoch")?}}",409)?
+    std.sys.Fs.remove_tree(hold)?
+    wh_idle(h)?
+    ph_message(h,"03","ASK_CODEX_QUESTION gate check","")?
+    let deadline = wh_deadline()
+    let pending = std.json.Value.Null
+    while pending == .Null {
+        let requests = wh_call(h,"pending-input","",200)?.get("requests")?
+        for i in 0u64..requests.len() {
+            if attr(requests.at(i)?,"status") == "pending" { pending = requests.at(i)?; break }
+        }
+        if pending == .Null { wh_pause(deadline) }
+    }
+    let _ = wh_call(h,"chat/selection",PH_CLAUDE,409)?
+    let _ = wh_call(h,"pending-input/answer","{\"key\":${pending.get("key")?},\"schemaHash\":${pending.get("schemaHash")?},\"answers\":{\"choice\":\"Main\"}}",200)?
+    wh_idle(h)?
+    let _ = wh_call(h,"chat/selection",PH_CODEX.replace("approval-required","auto"),200)?
+    let _ = wh_call(h,"chat/selection",PH_PI,400)?
+    let _ = wh_call(h,"chat/selection",PH_CODEX.replace("codex","codex-off"),409)?
+    let _ = wh_call(h,"chat/selection",PH_CODEX,200)?
+    (reply,thread)
+}
+
+fn ph_switch(h: HandoffHost, session: std.json.Value, reply: str, thread: str) -> str needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = wh_call(h,"chat/selection",PH_CLAUDE,200)?
+    let state = wh_call(h,"state?native=1&messages=10","",200)?
+    let current = state.get("coordinator")?.get("session")?
+    for key in ["id","epoch","threadId"] { assert current.get(key)? == session.get(key)? }
+    assert attr(state.get("selection")?,"providerId") == "claudeAgent"
+    let used = wh_call(h,"messages?view=context&meter=1","",200)?.get("used") ?? .Null
+    assert used == .Null || used == wh_json("0")?
+    let question = "What secret did I give earlier?"
+    ph_message(h,"04",question,",\"replyTo\":${std.json.encode(reply)}")?
+    wh_idle(h)?
+    let prompts = wh_events(h,"claude_prompt")?
+    assert prompts.len() == 1 && prompts[0].get("is_resume")? == .Bool(false)
+    let prompt = attr(prompts[0],"prompt")
+    for expected in [PH_FULL,"ALPHA-42","Codex stored secret ALPHA-42.","User message:\n$question"] { assert prompt.contains(expected) }
+    let sid = attr(prompts[0],"session_id")
+    assert sid != ""
+    let messages = wh_call(h,"messages?limit=20","",200)?.get("messages")?
+    let clean = false
+    let echo = false
+    for i in 0u64..messages.len() {
+        let item = messages.at(i)?
+        if attr(item,"id") == "handoff-msg-000004" { clean = attr(item,"text") == question }
+        if attr(item,"role") == "assistant" && attr(item,"text").contains("CLAUDE-ECHO-77") { echo = true }
+    }
+    assert clean && echo
+    let original = attr(session,"threadId")
+    let row = wh_json(scalar(h.tx,r#"SELECT json_array(strategy,status,payload_json->'delivery') FROM orchestration_v2_projection_context_handoffs
+        WHERE thread_id=? ORDER BY updated_at DESC LIMIT 1"#,original,"")?)?
+    assert row.at(0)? == .Str("full_thread_summary") && row.at(1)? == .Str("ready")
+    assert attr(row.at(2)?,"status") == "inline" && attr(row.at(2)?,"nativeThreadId") == sid
+    assert scalar(h.tx,"SELECT count(*) FROM orchestration_v2_projection_context_transfers WHERE target_thread_id=?",original,"")? == "1"
+    assert scalar(h.tx,"SELECT count(*) FROM orchestration_v2_projection_turn_items WHERE thread_id=? AND type='handoff'",original,"")? == "1"
+    ph_message(h,"05","Second Claude turn","")?
+    wh_idle(h)?
+    let resumed = wh_events(h,"claude_prompt")?
+    assert resumed.len() == 2 && flag(resumed[1],"is_resume") && attr(resumed[1],"session_id") == sid
+    assert !attr(resumed[1],"prompt").contains("Context handoff (")
+    let _ = wh_call(h,"chat/selection",PH_CODEX,200)?
+    let before = wh_events(h,"turn/start")?.len()
+    ph_message(h,"06","Back on Codex after Claude","")?
+    wh_idle(h)?
+    let turns = wh_events(h,"turn/start")?
+    assert turns.len() == before+1 && attr(turns[before],"threadId") == thread
+    let text = attr(turns[before],"text")
+    assert text.contains(PH_DELTA) && text.contains("CLAUDE-ECHO-77") && text.contains("CLAUDE-TURN-2")
+    assert !text.contains("Codex stored secret ALPHA-42.")
+    ph_message(h,"07","Codex turn after return","")?
+    wh_idle(h)?
+    let follow = wh_event(h,"turn/start",before+1)?
+    assert attr(follow,"threadId") == thread && !attr(follow,"text").contains("Context handoff (")
+    sid
+}
+
+fn ph_photo(h: HandoffHost) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    std.sys.Fs.write("${h.root}/input",std.enc.base64_decode_vec(std.bytes.of_str(png),.Standard)?)?
+    let curl = std.sys.command("curl")
+    for arg in ["--max-time","15","--noproxy","*","-sS","-w","%{http_code}","-H","Origin: ${h.origin}","-H","X-Tot-Request: 1",
+        "-H","Content-Type: image/png","-H","X-Tot-File-Name: handoff-pic.png","--data-binary","@${h.root}/input","${h.origin}/api/photos"] {
+        std.sys.arg(mut curl,arg)
+    }
+    let response = std.sys.run_bytes(curl,10000)?
+    assert response.status is .Code { code: 0 }
+    let raw = response.stdout.to_str()?
+    assert raw.ends_with("201")
+    let photo = wh_json(raw[0..raw.len()-3])?.get("id")?
+    let target = with_member(wh_json(PH_PI)?,"runtimeMode",json_text("approval-required"))
+    let _ = wh_call(h,"chat/selection",std.json.encode(target),200)?
+    ph_message(h,"08","Inspect uploaded photo on Pi",",\"photos\":[$photo]")?
+    wh_idle(h)?
+    let lines = std.sys.Fs.read_text("${h.root}/pi.jsonl")?.lines()
+    assert lines.len() == 1
+    let event = wh_json(lines[0])?
+    assert attr(event,"event") == "pi_prompt" && event.get("image_count")? == wh_json("1")?
+    assert attr(event,"text").contains(PH_FULL) && attr(event,"text").contains("CLAUDE-ECHO-77")
+}

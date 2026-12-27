@@ -12,7 +12,7 @@ pub enum Command {
     UseHost,
     /// Remove this window's saved connection. Host data and paired devices on the host are unchanged.
     Forget,
-    /// The legacy launcher protocol: one connection record on a private stdin pipe.
+    /// Read one connection record from the Blood development launcher.
     ConnectionStdin,
     /// Print the packaged Tot desktop version and exit.
     Version,
@@ -55,7 +55,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     }
 }
 
-/// Launchers written before the standalone entry pass their record on a pipe without an option.
+/// A supervised host session requires a private pipe from its desktop owner.
 #[cfg(unix)]
 pub(crate) fn stdin_is_launcher_pipe() -> bool {
     use std::os::fd::AsFd;
@@ -104,11 +104,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if rune::is_headless() {
         return tot_rune::run_from_reader(std::io::stdin().lock());
     }
-    let mut command = parse(args)?;
+    let command = parse(args)?;
     wait_for_relaunched_from();
-    if command == Command::Open && stdin_is_launcher_pipe() {
-        command = Command::ConnectionStdin;
-    }
     match command {
         Command::Version => {
             println!("tot-rune {}", tot_rune::APP_VERSION);
@@ -218,8 +215,8 @@ fn open(saved: Saved) -> Result<(), String> {
     match saved {
         Saved::Host { instance_id } => {
             let receipt = crate::local_host::selected_receipt(&instance_id)?;
-            if crate::local_host::requires_setup() {
-                return Err("This host still uses the old system service. Use Set up this computer to move it under Tot without changing its data or connections.".into());
+            if !receipt.is_blood {
+                return Err("This computer has a previous version of Tot. Quit the old host before upgrading.".into());
             }
             #[cfg(target_os = "linux")]
             {

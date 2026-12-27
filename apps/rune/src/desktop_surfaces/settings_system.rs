@@ -1350,13 +1350,13 @@ pub(super) fn host_update_decision<S: 'static>(
         return None;
     }
     let host = s.updates_data.as_ref()?.host_update.as_ref()?;
-    if host.request.as_ref()?.phase != "error" {
+    if !matches!(host.request.as_ref()?.phase.as_str(), "installing" | "error") {
         return None;
     }
     let decision = host.blocking_decision.clone()?;
     let kind = match decision.kind.as_str() {
-        "user_input" => "Pending question",
-        "command" | "file_change" | "approval" => "Pending approval",
+        "question" | "user_input" => "Pending question",
+        "command" | "file_change" | "approval" | "permission" => "Pending approval",
         _ => "Pending provider decision",
     };
     Some(col().w_full().gap(5.)

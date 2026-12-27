@@ -1,0 +1,188 @@
+namespace worker_handoff
+
+priv fn send(frame: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$frame\n")?
+}
+
+priv fn attr(v: std.json.Value, key: str) -> str {
+    (v.get(key) ?? .Null).as_str() ?? ""
+}
+
+priv fn steer(log: str, thread: str, turn: str, stop: std.json.Value)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, NotFound } {
+    assert attr(stop,"method")=="turn/steer"
+    let update = stop.get("params")?
+    assert attr(update,"threadId")==thread && attr(update,"expectedTurnId")==turn
+    let correction = update.get("input")?.at(0)?.get("text")?
+    fixture_io.append(log,"{\"event\":\"steer\",\"thread\":\"$thread\",\"turn\":\"$turn\",\"text\":$correction}")?
+    let ack = if correction.as_str()==.Some("unconfirmed change") { "foreign-turn" } else { turn.clone() }
+    send("{\"id\":${stop.get("id")?},\"result\":{\"turnId\":\"$ack\"}}")?
+}
+
+priv fn run() needs { std.sys.Host }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad, NotFound, std.Malformed } {
+    if std.os.args().contains("--version") { send("codex 0.116.0")?; return }
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let log = "$root/codex.jsonl"
+    let buf = std.bytes.Bytes.new()
+    let pos = 0u64
+    let thread = ""
+    loop {
+        let line = fixture_io.read_line(mut buf,mut pos)?
+        if line == "" { break }
+        let frame = std.json.decode<std.json.Value>(line)?
+        let method = attr(frame,"method")
+        let id = frame.get("id") ?? .Null
+        let params = frame.get("params") ?? .Null
+        match method {
+            "initialize" => send("{\"id\":$id,\"result\":{\"userAgent\":\"codex-offline/0.116.0\"}}")?,
+            "account/read" => send("{\"id\":$id,\"result\":{\"account\":{\"type\":\"chatgpt\"},\"requiresOpenaiAuth\":false}}")?,
+            "model/list" => {
+                let model = r#"{"model":"gpt-5.4","displayName":"GPT-5.4","isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}"#
+                send("{\"id\":$id,\"result\":{\"data\":[$model],\"nextCursor\":null}}")?
+            }
+            "thread/start" | "thread/resume" => {
+                thread = attr(params,"threadId")
+                if thread == "" { thread = "codex-${std.enc.hex_str(std.sys.Random.bytes(5)?)}" }
+                let tools: Vec<str> = []
+                let dynamic = params.get("dynamicTools") ?? .Null
+                for i in 0..dynamic.len() { tools.push(attr(dynamic.at(i)?,"name")) }
+                fixture_io.append(log,"{\"event\":\"$method\",\"thread\":\"$thread\",\"cwd\":${params.get("cwd")?},\"sandbox\":${params.get("sandbox")?},\"tools\":${std.json.encode(tools)}}")?
+                send("{\"id\":$id,\"result\":{\"thread\":{\"id\":\"$thread\"}}}")?
+            }
+            "turn/start" => {
+                let turn = "turn-${std.enc.hex_str(std.sys.Random.bytes(5)?)}"
+                let parts: Vec<str> = []
+                let input = params.get("input")?
+                for i in 0..input.len() { parts.push(attr(input.at(i)?,"text")) }
+                let text = std.text.join(parts,"\n")
+                let effort = params.get("effort") ?? .Null
+                fixture_io.append(log,"{\"event\":\"turn\",\"thread\":\"$thread\",\"turn\":\"$turn\",\"text\":${std.json.encode(text)},\"model\":${params.get("model")?},\"effort\":$effort,\"cwd\":${params.get("cwd")?}}")?
+                send("{\"id\":$id,\"result\":{\"turn\":{\"id\":\"$turn\"}}}")?
+                let base = "\"threadId\":\"$thread\",\"turnId\":\"$turn\""
+                let messages = text.split("User message:\n")
+                let ask = messages[messages.len()-1].clone()
+                let end = 0u64
+                for _ in 0..60 {
+                    if end == ask.len() { break }
+                    end += 1
+                    while !ask.is_char_boundary(end) { end += 1 }
+                }
+                let reply = std.json.encode("Codex finished: ${ask[0..end]}")
+                // Script model choices separately from the human's message.
+                // A lead receives the exact same user text as the main chat.
+                if std.sys.Fs.exists("$root/turns.jsonl")? {
+                    for entry in std.sys.Fs.read_text("$root/turns.jsonl")?.lines() {
+                        let step = std.json.decode<std.json.Value>(entry)?
+                        if !text.contains(attr(step,"match")) { continue }
+                        if step.get_view("waitForSteers").is_some() {
+                            fixture_io.append(log,"{\"event\":\"ready\",\"turn\":\"$turn\"}")?
+                            for _ in 0..2 {
+                                let change = std.json.decode<std.json.Value>(fixture_io.read_line(mut buf,mut pos)?)?
+                                steer(log,thread,turn,change)?
+                            }
+                        }
+                        reply = std.json.encode(attr(step,"reply"))
+                        ask = if step.get_view("call").is_some() { "TOOL::${step.get("call")?}" } else { "" }
+                        break
+                    }
+                }
+                if ask.contains("TOOL::") {
+                    let raw = std.bytes.of_str(ask[ask.find("TOOL::")?+6..ask.len()])
+                    let call = std.json.decode<std.json.Value>(std.text.from_utf8_slice(std.json.Cursor.new(raw).raw()?)?)?
+                    ask = ""
+                    let then = call.get("then") ?? .Null
+                    let last = Map.new<str,std.json.Value>()
+                    let steps: Vec<std.json.Value> = []
+                    steps.push(move call)
+                    for i in 0..then.len() { steps.push(then.at(i)?) }
+                    for n in 0..steps.len() {
+                        let step = steps[n]
+                        if step.get_view("onSteer").is_some() {
+                            let update = std.json.decode<std.json.Value>(fixture_io.read_line(mut buf,mut pos)?)?
+                            steer(log,thread,turn,update)?
+                            assert attr(update.get("params")?.get("input")?.at(0)?,"text").contains(attr(step,"onSteer"))
+                        }
+                        if (try step.get("shell")) is .Ok(key) {
+                            let cmd = std.sys.command("sh")
+                            std.sys.arg(mut cmd,"-c")
+                            std.sys.arg(mut cmd,last.get(key.as_str() ?? "")?.as_str() ?? "")
+                            let out = std.sys.run_bytes(cmd,1048576)?.stdout.to_str()?.trim()
+                            fixture_io.append(log,"{\"event\":\"shell\",\"turn\":\"$turn\",\"out\":${std.json.encode(out)}}")?
+                            continue
+                        }
+                        let args = step.get("arguments")?
+                        let arg = std.json.object()
+                        if args is .Object { keys, values } {
+                            for j in 0..keys.len() { arg.push(keys[j],values[j]) }
+                        }
+                        if step.get_view("toWorker").is_some() {
+                            for key in ["threadId","runId"] { arg.push(key,last.get(key)?.clone()) }
+                        }
+                        if (try last.get("requestId")) is .Ok(request_id) {
+                            if (try args.get("requestId")).is_err() {
+                                arg.push("requestId",request_id)
+                            }
+                        }
+                        let arguments = std.json.ObjectBuilder.finish(move arg)
+                        send("{\"id\":\"tool-$n\",\"method\":\"item/tool/call\",\"params\":{$base,\"tool\":${step.get("tool")?},\"arguments\":$arguments,\"callId\":\"call-$n-$turn\"}}")?
+                        loop {
+                            let answer = fixture_io.read_line(mut buf,mut pos)?
+                            if answer == "" { return }
+                            let result = std.json.decode<std.json.Value>(answer)?
+                            if attr(result,"id") != "tool-$n" { continue }
+                            let data = result.get("result")?
+                            let output = attr(data.get("contentItems")?.at(0)?,"text")
+                            fixture_io.append(log,"{\"event\":\"tool\",\"turn\":\"$turn\",\"ok\":${data.get("success")?},\"text\":${std.json.encode(output)}}")?
+                            if output.starts_with("{") {
+                                if std.json.decode<std.json.Value>(output)? is .Object { keys, values } {
+                                    for j in 0..keys.len() { last.insert(keys[j].clone(),values[j].clone()) }
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
+                if ask.contains("ASK_PERMISSION") {
+                    let question = r#"{"id":"c","header":"H","question":"Which?","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}"#
+                    send("{\"id\":\"ask-1\",\"method\":\"item/tool/requestUserInput\",\"params\":{$base,\"itemId\":\"q\",\"questions\":[$question]}}")?
+                }
+                let status = "completed"
+                if ask.contains("HOLD") {
+                    if ask.contains("WRITE") { std.sys.write_text("${attr(params,"cwd")}/progress.txt","half done\n")? }
+                    send("{\"method\":\"item/completed\",\"params\":{$base,\"item\":{\"id\":\"p-$turn\",\"type\":\"agentMessage\",\"text\":\"PROGRESS-$turn\",\"phase\":\"commentary\"}}}")?
+                    fixture_io.append(log,"{\"event\":\"holding\",\"turn\":\"$turn\"}")?
+                    let poll = std.sys.Poll.open()?
+                    defer { std.sys.Poll.close(mut poll) ?? () }
+                    std.sys.Poll.register(mut poll,0,std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))?
+                    let events: Vec<std.sys.PollEvent> = []
+                    while !std.sys.Fs.exists("$root/release")? {
+                        if pos == buf.len() && std.sys.Poll.wait(mut poll,mut events,.Some(30000000))? == 0 { continue }
+                        let signal = fixture_io.read_line(mut buf,mut pos)?
+                        if signal == "" { return }
+                        let stop = std.json.decode<std.json.Value>(signal)?
+                        if attr(stop,"method")=="turn/steer" {
+                            steer(log,thread,turn,stop)?
+                            continue
+                        }
+                        if attr(stop,"method") != "turn/interrupt" { continue }
+                        while std.sys.Fs.exists("$root/slow-stop")? { std.sys.Clock.sleep(std.time.millis(30)) }
+                        fixture_io.append(log,"{\"event\":\"interrupted\",\"turn\":\"$turn\"}")?
+                        send("{\"id\":${stop.get("id")?},\"result\":{}}")?
+                        status = "interrupted"
+                        break
+                    }
+                }
+                if status == "completed" {
+                    send("{\"method\":\"item/completed\",\"params\":{$base,\"item\":{\"id\":\"m-$turn\",\"type\":\"agentMessage\",\"text\":$reply,\"phase\":\"final_answer\"}}}")?
+                }
+                send("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"$thread\",\"turn\":{\"id\":\"$turn\",\"status\":\"$status\"}}}")?
+            }
+            _ => (),
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("worker handoff peer failed"); 1u8 } }
+}

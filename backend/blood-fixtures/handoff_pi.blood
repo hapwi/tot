@@ -1,0 +1,52 @@
+namespace handoff_peer
+
+fn pi(root: str, mut input: Input) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.os.Errno, std.json.Bad, NotFound } {
+    let session = ""
+    if !std.os.args().contains("--no-session") {
+        session = "$root/pi-sess-${std.Uuid.v4()?.text()}.jsonl"
+        std.sys.write_text(session,"")?
+    }
+    let model = r#"{"provider":"openrouter","id":"deepseek/deepseek-v4-flash","contextWindow":200000}"#
+    let thinking = "medium"
+    loop {
+        let msg = frame(mut input)?
+        if msg == .Null { return }
+        let kind = field(msg,"type")
+        let id = msg.get("id") ?? .Null
+        let data = match kind {
+            "get_state" => {
+                let extra = if session == "" { "" } else { ",\"sessionFile\":${std.json.encode(session)}" }
+                "{\"model\":$model,\"thinkingLevel\":\"$thinking\",\"isStreaming\":false,\"isCompacting\":false,\"pendingMessageCount\":0$extra}"
+            },
+            "get_available_models" => r#"{"models":[{"provider":"openrouter","id":"deepseek/deepseek-v4-flash","name":"DeepSeek V4 Flash","contextWindow":200000,"reasoning":true}]}"#,
+            "switch_session" => {
+                session = field(msg,"sessionPath")
+                r#"{"cancelled":false}"#
+            },
+            "set_model" => {
+                model = "{\"provider\":${msg.get("provider")?},\"id\":${msg.get("modelId")?},\"contextWindow\":200000}"
+                model.clone()
+            },
+            "set_thinking_level" => {
+                thinking = field(msg,"level")
+                "{\"level\":\"$thinking\"}"
+            },
+            "get_session_stats" => r#"{"contextUsage":{"tokens":600,"contextWindow":200000},"tokens":{"input":500,"cacheRead":0,"cacheWrite":0,"output":100}}"#,
+            "prompt" => {
+                let count = (msg.get("images") ?? .Null).len()
+                fixture_io.append("$root/pi.jsonl","{\"event\":\"pi_prompt\",\"sessionFile\":${std.json.encode(session)},\"text\":${msg.get("message")?},\"image_count\":$count}")?
+                emit(r#"{"type":"response","command":"prompt","success":true}"#)?
+                emit(r#"{"type":"agent_start"}"#)?
+                emit(r#"{"type":"message_start","message":{"role":"assistant"}}"#)?
+                let reply = "Pi handoff received (images=$count) PI-OK-88."
+                let message = "\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"$reply\"}],\"usage\":{\"input\":500,\"output\":100,\"totalTokens\":600}"
+                emit("{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"$reply\"},\"message\":{$message}}")?
+                emit("{\"type\":\"message_end\",\"message\":{$message,\"stopReason\":\"stop\"}}")?
+                emit(r#"{"type":"agent_settled","aborted":false}"#)?
+                continue
+            },
+            _ => continue
+        }
+        emit("{\"type\":\"response\",\"id\":$id,\"command\":\"$kind\",\"success\":true,\"data\":$data}")?
+    }
+}

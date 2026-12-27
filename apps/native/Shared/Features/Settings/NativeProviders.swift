@@ -6,7 +6,6 @@ struct NativeProviders: View {
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
     @State private var model = ProviderMaintenanceModel()
-    @State private var voiceModel = NativeVoiceModel()
 
     var body: some View {
         List {
@@ -31,7 +30,6 @@ struct NativeProviders: View {
             if let error = model.error {
                 Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card)
             }
-            NativeVoiceModelSettings(model: voiceModel)
             switch model.phase {
             case .loading:
                 Section { SettingsLoading(label: "Loading providers") }.listRowBackground(theme.card)
@@ -48,7 +46,6 @@ struct NativeProviders: View {
         .phoneListSurface()
         .navigationTitle("Providers").inlineNavigationTitle()
         .task { if let api = store.api { await model.load(api) } }
-        .task { if let api = store.api { await voiceModel.load(api) } }
         .task(id: model.polling) {
             while model.polling, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.5))
@@ -57,7 +54,6 @@ struct NativeProviders: View {
         }
         .refreshable {
             if let api = store.api {
-                await voiceModel.load(api)
                 await model.load(api)
             }
         }
@@ -134,79 +130,6 @@ struct NativeProviders: View {
         Section {
             FleetSettingsLink(title: "Manage provider accounts and paths", page: .providers)
         }.listRowBackground(theme.card)
-    }
-}
-
-private struct NativeVoiceModelSettings: View {
-    @Environment(TotStore.self) private var store
-    @Environment(\.conversationTheme) private var theme
-    let model: NativeVoiceModel
-
-    var body: some View {
-        Group {
-            if let settings = model.settings {
-                Section {
-                    Picker("Voice model", selection: Binding(
-                        get: { model.settings?.selection },
-                        set: { value in Task { if let api = store.api { await model.save(value, api: api) } } }
-                    )) {
-                        Text("Use host default").tag(nil as String?)
-                        ForEach(settings.models) { model in Text(model.label).tag(Optional(model.id)) }
-                    }
-                    .accessibilityIdentifier("tot.live-voice-model")
-                    .disabled(model.busy || store.connection?.scopes.contains("settings:write") != true)
-                    if let error = model.error { Text(error).font(.footnote).foregroundStyle(theme.destructive) }
-                } header: { Text("Live Voice") } footer: {
-                    Text((settings.selection == nil ? "Host default: \(settings.effectiveLabel). " : "")
-                         + "Changes apply to new calls on desktop and iPhone. Open or snoozed calls keep their model. The OpenAI API key stays on the host.")
-                }.listRowBackground(theme.card)
-            } else if let error = model.error {
-                Section("Live Voice") {
-                    Text(error).font(.footnote).foregroundStyle(theme.destructive)
-                    Button("Retry") { Task { if let api = store.api { await model.load(api) } } }
-                }.listRowBackground(theme.card)
-            }
-        }
-    }
-}
-
-@MainActor @Observable
-private final class NativeVoiceModel {
-    struct Snapshot: Decodable, Sendable {
-        struct Model: Decodable, Sendable, Identifiable { let id: String; let label: String }
-        let selection: String?
-        let effectiveLabel: String
-        let models: [Model]
-    }
-
-    private(set) var settings: Snapshot?
-    private(set) var error: String?
-    private(set) var busy = false
-
-    func load(_ api: BackendClient) async {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            settings = try await api.get("/api/voice/settings")
-            error = nil
-        } catch TotError.http(let code, let message)
-            where code == 404 || (code == 403 && message == "This device has not been approved for this action.") {
-            settings = nil
-            error = nil
-        } catch is CancellationError {
-        } catch let unavailable as URLError where unavailable.code == .cancelled {
-        } catch { self.error = error.localizedDescription }
-    }
-
-    func save(_ selection: String?, api: BackendClient) async {
-        guard !busy, selection != settings?.selection else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            settings = try await api.postResult("/api/voice/settings", ["model": selection.map { $0 as Any } ?? NSNull()])
-            error = nil
-        } catch { self.error = error.localizedDescription }
     }
 }
 

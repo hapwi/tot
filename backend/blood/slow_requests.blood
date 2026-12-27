@@ -1,0 +1,104 @@
+namespace tot
+
+// Requests that wait on another program run here, so one slow request never
+// holds up the rest of Tot or its live updates. The server thread keeps every
+// connection. A worker only prepares the reply and hands the bytes back.
+const SLOW_WORKERS: u64 = 4
+
+struct SlowJob { id: http.ConnId, req: http.Request, date: std.bytes.Bytes, wake: std.sys.Waker }
+struct SlowReply { id: http.ConnId, bytes: std.bytes.Bytes, flow: Option<std.sync.Shared<std.sync.Mutex<i32>>> = .None }
+
+priv fn simulator_reply(replies: std.sync.Channel<SlowReply>, move reply: SlowReply) -> bool {
+    match replies.try_send(move reply) {
+        .Ok(_) => true,
+        .Err(error) => {
+            let back = match move error { .Full {item} => move item, .Closed {item} => move item }
+            let _ = simulator_ack(move back.flow,false)
+            false
+        }
+    }
+}
+
+priv layer SimulatorWriter(id: http.ConnId, replies: std.sync.Channel<SlowReply>, wake: std.sys.Waker): SimulatorOutput needs { std.sys.Clock } {
+    fn write(move data: std.bytes.Bytes) -> bool {
+        let flag = std.sync.Shared.new_mutex(0i32)
+        defer std.sync.Shared.release_mutex(move flag)
+        let reply = SlowReply { id,bytes:move data,flow:.Some(std.sync.Shared.share<std.sync.Mutex<i32>>(flag)) }
+        if !simulator_reply(replies,move reply) { return false }
+        wake.wake()
+        simulator_wait(flag)
+    }
+}
+
+fn slow_route(id: u32) -> bool {
+    if updates_is_slow_route(id) { return true }
+    match id {
+        33u32 | 34u32 | 52u32 | 72u32 | 73u32 | 75u32 | 78u32 | 79u32 | 110u32 | 111u32 | 112u32 | 143u32 | 156u32 | 157u32 | 158u32 | 159u32 | 164u32 | 165u32 | 169u32 | 170u32 | 171u32 | 173u32 => true,
+        174u32 | 176u32 | 179u32 | 180u32 | 182u32 | 183u32 | 184u32 | 185u32 => true,
+        390u32 | 380u32 | 381u32 | 383u32 | 351u32 | 352u32 | 353u32 | 370u32 | 371u32 | 372u32 | 374u32 => true,
+        _ => (id>=114 && id<=122) || (id>=150 && id<=154)
+    }
+}
+
+fn take_request(mut req: http.Request) -> http.Request {
+    let rx = std.mem.replace<std.bytes.Bytes>(mut req.rx,std.bytes.Bytes.new())
+    http.Request { head: req.head, body_span: req.body_span, trailers: req.trailers, params: req.params,
+        param_count: req.param_count, route_id: req.route_id, match_status: req.match_status,
+        allow: req.allow.clone(), pattern: req.pattern.clone(), rx }
+}
+
+// Returns false when the queue is full or closing.
+fn queue_slow(jobs: std.sync.Channel<SlowJob>, move job: SlowJob) -> bool {
+    match jobs.try_send(move job) {
+        .Ok(_) => true,
+        .Err(error) => {
+            let back = match move error { .Full { item } => move item, .Closed { item } => move item }
+            let SlowJob { wake, .. } = move back
+            wake.release()
+            false
+        }
+    }
+}
+
+fn serve_slow(jobs: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, db: u64, instance: str, port: u16, public_origin: str)
+    needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    while (try jobs.recv()) is .Ok(job) {
+        let SlowJob { id, req, date, wake } = move job
+        let transport = request_endpoint(db,req,"http://127.0.0.1:$port",public_origin)
+        let bytes = std.bytes.Bytes.new()
+        let pending: Option<http.Response> = if req.route_id()==353 && query_arg(req,"kind","")=="stream" {
+            provide { SimulatorWriter(id,replies,wake) } {
+                simulator_stream(db,req,transport,instance) ?? .Some(http.Response.status(503))
+            }
+        } else { .Some(http.App.handle(mut req)) }
+        if pending is .Some(reply) {
+            let done = finalize_response(db,req,move reply,transport,instance,std.sys.Clock.wall().ns / 1000000)
+            http.write_response(mut bytes,move done,date.view_of(),true,.Full)
+        }
+        let _ = simulator_reply(replies,SlowReply { id, bytes })
+        wake.wake()
+        wake.release()
+    }
+}
+
+// Sends finished replies and closes each connection once it has drained.
+fn send_slow(mut reactor: http.Reactor, sockets: http.SocketTransport, replies: std.sync.Channel<SlowReply>,
+    mut sending: Vec<http.ConnId>, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    while replies.try_recv() is .Ok(reply) {
+        let SlowReply { id,bytes,flow } = move reply
+        if bytes.len()==0 {
+            sending.push(id)
+            let _ = simulator_ack(move flow,false)
+            continue
+        }
+        let sent = reactor.push_sse_raw_sockets(sockets,id,bytes.view_of(),now)
+        let accepted = sent==.Sent || sent==.Queued
+        if !simulator_ack(move flow,accepted) && accepted { sending.push(id) }
+    }
+    let open: Vec<http.ConnId> = Vec.new()
+    for id in sending {
+        let .Some(left) = reactor.stream_queued(id) else { continue }
+        if left>0 { open.push(id) } else { let _ = reactor.close_stream_sockets(sockets,id) }
+    }
+    sending = open
+}

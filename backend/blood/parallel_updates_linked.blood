@@ -1,0 +1,446 @@
+namespace tot
+
+// Native Blood V2 linked-host update status, install orchestration (with restart
+// reconciliation), staging relay, and unified route dispatcher for Routes 190-200.
+// Mirrors src/host-links.ts (hostUpdate) and src/server.ts update endpoints, reusing
+// http_client.blood (`outbound_http`, `redact_remote_error`) and host_links settings.
+
+priv struct UpdatesLinkedHost {
+    id: str,
+    label: str,
+    endpoint: str,
+    origin: str,
+    instance_id: str,
+    access_token: str,
+    available: bool,
+    control: bool,
+}
+
+priv struct UpdatesPeerError {
+    status: u16,
+    message: str,
+    transient: bool,
+}
+
+priv fn updates_linked_has_full_control(scopes_val: std.json.Value) -> bool {
+    if !scopes_val.is_array() { return false }
+    for required in scopes(true) {
+        let found = false
+        for i in 0u64..scopes_val.len() {
+            if (scopes_val.at(i) ?? std.json.Value.Null).as_str() == .Some(required.clone()) {
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn updates_read_linked_hosts(host: Tx, my_origin: str, now: i64) -> Vec<UpdatesLinkedHost>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let out: Vec<UpdatesLinkedHost> = Vec.new()
+    let raw = stored_json(host, "tot-host-links")?
+    if !raw.is_array() { return out }
+    for i in 0u64..raw.len() {
+        let item = raw.at(i) ?? std.json.Value.Null
+        if !item.is_object() { continue }
+        let id = attr(item, "id")
+        let label = attr(item, "label")
+        let ep = attr(item, "endpoint")
+        let orig = attr(item, "origin")
+        let inst = attr(item, "instanceId")
+        let tok = attr(item, "accessToken")
+        if id == "" || ep == "" || inst == "" { continue }
+        let exp_val = item.get("expiresAt") ?? std.json.Value.Null
+        let unexpired = if exp_val.is_null() {
+            true
+        } else if exp_val.as_i64() is .Some(ts) {
+            ts > now
+        } else { false }
+        let available = orig == my_origin && unexpired
+        let ctrl = updates_linked_has_full_control(item.get("scopes") ?? std.json.Value.Null)
+        out.push(UpdatesLinkedHost {
+            id, label, endpoint: ep, origin: orig, instance_id: inst,
+            access_token: tok, available, control: ctrl,
+        })
+    }
+    out
+}
+
+priv fn updates_find_linked_host(db: u64, id: str, endpoint: str, public_origin: str, now: i64) -> Option<UpdatesLinkedHost>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    transaction(db, false, |mut tx: Tx| -> Option<UpdatesLinkedHost> {
+        let my_origin = shared_origin(tx, endpoint, public_origin)?
+        for item in updates_read_linked_hosts(tx, my_origin, now)? {
+            if item.id == id { return .Some(item.clone()) }
+        }
+        .None
+    })?
+}
+
+priv fn updates_linked_host_still_current(db: u64, rec: UpdatesLinkedHost, endpoint: str, public_origin: str, now: i64) -> bool
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let .Some(cur) = updates_find_linked_host(db, rec.id, endpoint, public_origin, now)? else {
+        return false
+    }
+    cur.available && cur.instance_id == rec.instance_id && cur.endpoint == rec.endpoint &&
+        cur.origin == rec.origin && cur.access_token == rec.access_token && cur.control == rec.control
+}
+
+priv fn updates_peer_headers(rec: UpdatesLinkedHost, is_post: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    out.push(("Authorization", "Bearer ${rec.access_token}"))
+    out.push(("Origin", rec.origin.clone()))
+    out.push(("X-Tot-Instance", rec.instance_id.clone()))
+    out.push(("Accept", "application/json"))
+    if is_post {
+        out.push(("Content-Type", "application/json"))
+        out.push(("X-Tot-Request", "1"))
+    }
+    out
+}
+
+priv fn updates_peer_http_call(db: u64, rec: UpdatesLinkedHost, method: http.Method, path: str,
+    body: str, timeout_ms: u64, is_stage: bool, endpoint: str, public_origin: str) -> Result<std.json.Value, UpdatesPeerError>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    let url = "${rec.endpoint}$path"
+    let allow_http = updates_allow_loopback_http(url)
+    let hdrs = updates_peer_headers(rec, method == .Post)
+    let resp = match (try outbound_http(method, url, hdrs.view_of(), body, timeout_ms, allow_http, 1048576u64)) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: e.message.clone(),
+            transient: e.network || e.timeout,
+        })
+    }
+    if resp.status == 502 || resp.status == 503 || resp.status == 504 {
+        return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: "The linked computer is reconnecting.",
+            transient: true,
+        })
+    }
+    if resp.headers.get("x-tot-instance") != .Some(rec.instance_id.clone()) {
+        return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: "Could not verify the linked computer.",
+            transient: false,
+        })
+    }
+    if is_stage && resp.status == 404 {
+        return .Err(UpdatesPeerError {
+            status: 400u16,
+            message: "This linked computer needs a compatible Tot update before it can prepare files.",
+            transient: false,
+        })
+    }
+    if resp.body == "" {
+        return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: "The Tot host returned an empty response.",
+            transient: false,
+        })
+    }
+    let .Ok(val) = try std.json.decode<std.json.Value>(resp.body) else {
+        return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: "The Tot host returned an invalid response.",
+            transient: false,
+        })
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        if resp.status == 401 || resp.status == 403 {
+            return .Err(UpdatesPeerError {
+                status: 403u16,
+                message: "This Tot host grant expired, was revoked or lacks access. Pair the host again in Settings → Host & devices.",
+                transient: false,
+            })
+        }
+        let err_msg = attr(val, "error")
+        let msg = if err_msg != "" {
+            "Tot host: ${redact_remote_error(err_msg)}"
+        } else {
+            "Tot host: The linked Tot host could not complete that request."
+        }
+        return .Err(UpdatesPeerError { status: resp.status, message: msg, transient: false })
+    }
+    if !val.is_object() {
+        return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: "The Tot host returned an invalid response.",
+            transient: false,
+        })
+    }
+    let now2 = std.sys.Clock.wall().ns / 1000000
+    if !updates_linked_host_still_current(db, rec, endpoint, public_origin, now2)? {
+        return .Err(UpdatesPeerError {
+            status: 409u16,
+            message: "Recheck this computer and its update permissions.",
+            transient: false,
+        })
+    }
+    let backend_ver = val.get("backendVersion") ?? std.json.Value.Null
+    if attr(val, "instanceId") != rec.instance_id || !backend_ver.is_str() {
+        return .Err(UpdatesPeerError {
+            status: 502u16,
+            message: "Recheck the linked computer’s identity.",
+            transient: false,
+        })
+    }
+    .Ok(val)
+}
+
+priv fn updates_peer_request_matches_install(status_val: std.json.Value, version: str,
+    snapshot_val: Option<std.json.Value>) -> bool {
+    let req_val = status_val.get("request") ?? std.json.Value.Null
+    if !req_val.is_object() { return false }
+    if attr(req_val, "version") != version { return false }
+    match snapshot_val {
+        .Some(snap) if snap.is_object() => {
+            let want_commit = attr(snap, "sourceCommit")
+            let want_seq = (snap.get("sequence") ?? std.json.Value.Null).as_i64()
+            let got_seq = (req_val.get("snapshotSequence") ?? std.json.Value.Null).as_i64()
+            want_commit != "" && attr(req_val, "sourceCommit") == want_commit && want_seq.is_some() && got_seq == want_seq
+        },
+        _ => {
+            let has_commit = attr(req_val, "sourceCommit") != ""
+            let has_seq = !(req_val.get("snapshotSequence") ?? std.json.Value.Null).is_null()
+            !has_commit && !has_seq
+        }
+    }
+}
+
+priv fn updates_linked_host_status(db: u64, rec: UpdatesLinkedHost, endpoint: str, public_origin: str) -> Result<std.json.Value, UpdatesPeerError>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    updates_peer_http_call(db, rec, .Get, "/api/host-app-update", "", 7000u64, false, endpoint, public_origin)?
+}
+
+priv fn updates_linked_host_install(db: u64, id: str, instance_id: str, version: str,
+    action: str, req_id: str, snapshot_val: Option<std.json.Value>,
+    endpoint: str, public_origin: str, now: i64) -> Result<std.json.Value, UpdatesPeerError>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad } {
+    let .Some(rec) = updates_find_linked_host(db, id, endpoint, public_origin, now)? else {
+        return .Err(UpdatesPeerError {
+            status: 400u16,
+            message: "Recheck this computer and its update permissions.",
+            transient: false,
+        })
+    }
+    if !rec.available || !rec.control || instance_id != rec.instance_id {
+        return .Err(UpdatesPeerError {
+            status: 403u16,
+            message: "Recheck this computer and its update permissions.",
+            transient: false,
+        })
+    }
+    let payload = std.json.object()
+    payload.push("instanceId", .Str(instance_id.clone()))
+    payload.push("version", .Str(version.clone()))
+    if action != "" { payload.push("action", .Str(action.clone())) }
+    if req_id != "" { payload.push("requestId", .Str(req_id.clone())) }
+    if snapshot_val is .Some(sv) { payload.push("snapshot", sv.clone()) }
+    let body = std.json.encode(std.json.ObjectBuilder.finish(move payload))
+    let is_stage = action != ""
+    let path = if is_stage { "/api/host-app-update-stage" } else { "/api/host-app-update" }
+
+    let initial = updates_peer_http_call(db, rec, .Post, path, body, 20000u64, is_stage, endpoint, public_origin)?
+    match initial {
+        .Ok(v) => return .Ok(v.clone()),
+        .Err(err) => {
+            if is_stage || !err.transient { return .Err(err.clone()) }
+            // The peer can restart before its response reaches us. Read its persisted
+            // request from the same grant before reporting an ambiguous failure.
+            let waits: [u64; 4] = [0u64, 500u64, 1500u64, 3000u64]
+            for wait_ms in waits {
+                if wait_ms > 0 {
+                    std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
+                }
+                let check_now = std.sys.Clock.wall().ns / 1000000
+                if !updates_linked_host_still_current(db, rec, endpoint, public_origin, check_now)? {
+                    return .Err(UpdatesPeerError {
+                        status: 409u16,
+                        message: "Recheck this computer and its update permissions.",
+                        transient: false,
+                    })
+                }
+                match updates_linked_host_status(db, rec, endpoint, public_origin)? {
+                    .Ok(state) => {
+                        let after_now = std.sys.Clock.wall().ns / 1000000
+                        if !updates_linked_host_still_current(db, rec, endpoint, public_origin, after_now)? {
+                            return .Err(UpdatesPeerError {
+                                status: 409u16,
+                                message: "Recheck this computer and its update permissions.",
+                                transient: false,
+                            })
+                        }
+                        if updates_peer_request_matches_install(state, version, snapshot_val.clone()) {
+                            return .Ok(state.clone())
+                        }
+                        break
+                    },
+                    .Err(read_err) => {
+                        if read_err.transient { continue }
+                        return .Err(read_err.clone())
+                    }
+                }
+            }
+            .Err(err.clone())
+        }
+    }
+}
+
+priv fn updates_linked_list_http(db: u64, endpoint: str, public_origin: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad } {
+    let hosts = transaction(db, false, |mut tx: Tx| -> Vec<UpdatesLinkedHost> {
+        let my_origin = shared_origin(tx, endpoint, public_origin)?
+        updates_read_linked_hosts(tx, my_origin, now)?
+    })?
+    let rows: Vec<std.json.Value> = Vec.new()
+    for host in hosts {
+        let row = std.json.object()
+        row.push("id", .Str(host.id.clone()))
+        row.push("label", .Str(host.label.clone()))
+        row.push("control", .Bool(host.control))
+        if !host.available {
+            row.push("error", .Str("Pair this computer again to check for updates."))
+            rows.push(std.json.ObjectBuilder.finish(move row))
+            continue
+        }
+        match updates_linked_host_status(db, host, endpoint, public_origin)? {
+            .Err(_) => {
+                row.push("error", .Str("Couldn’t check this computer. Check its connection and try again."))
+            },
+            .Ok(status) => {
+                let ch = attr(status, "channel")
+                let ich = attr(status, "installedChannel")
+                if ch == "latest" || ich == "latest" {
+                    let offer_val = status.get("latestOffer") ?? std.json.Value.Null
+                    let offer_ver: Option<str> = if offer_val.is_object() {
+                        (offer_val.get("version") ?? std.json.Value.Null).as_str()
+                    } else { .None }
+                    row.push("status", status.clone())
+                    match offer_ver {
+                        .Some(v) => row.push("version", .Str(v.clone())),
+                        .None => row.push("version", .Null)
+                    }
+                } else {
+                    let backend_ver = attr(status, "backendVersion")
+                    let app_ver_opt = (status.get("appVersion") ?? std.json.Value.Null).as_str()
+                    let current = match app_ver_opt {
+                        .Some(av) if updates_newer_version(backend_ver, av) => av.clone(),
+                        _ => backend_ver.clone()
+                    }
+                    match updates_desktop_view_value(db, current, false, now)? {
+                        .Ok(rel_view) => {
+                            let avail = (rel_view.get("available") ?? std.json.Value.Null).as_bool() == .Some(true)
+                            let ver_opt: Option<str> = if avail { (rel_view.get("version") ?? std.json.Value.Null).as_str() } else { .None }
+                            row.push("status", status.clone())
+                            match ver_opt {
+                                .Some(v) => row.push("version", .Str(v.clone())),
+                                .None => row.push("version", .Null)
+                            }
+                        },
+                        .Err(_) => {
+                            row.push("error", .Str("Couldn’t check this computer. Check its connection and try again."))
+                        }
+                    }
+                }
+            }
+        }
+        rows.push(std.json.ObjectBuilder.finish(move row))
+    }
+    http.Response.json(200, std.json.decode<std.json.Value>(std.json.encode(rows))?)
+}
+
+priv fn updates_linked_http(db: u64, req: http.Request, endpoint: str, public_origin: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad } {
+    let allowed = transaction(db, false, |mut tx: Tx| -> bool {
+        updates_is_device_control(tx, req, endpoint)?
+    })?
+    if !allowed {
+        return denied(403, "Full control is required.")
+    }
+    if req.route_id() == 198u32 {
+        return updates_linked_list_http(db, endpoint, public_origin, now)?
+    }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else {
+        return denied(400, "Invalid JSON.")
+    }
+    let root = doc.root()
+    if !root.is_object() {
+        return denied(400, "Invalid JSON.")
+    }
+    let id_opt: Option<str> = if root.get("id") is .Some(n) { n.as_str() } else { .None }
+    let inst_opt: Option<str> = if root.get("instanceId") is .Some(n) { n.as_str() } else { .None }
+    let ver_opt: Option<str> = if root.get("version") is .Some(n) { n.as_str() } else { .None }
+    let snap_val: Option<std.json.Value> = if root.get("snapshot") is .Some(sn) { .Some(sn.to_value()) } else { .None }
+
+    if req.route_id() == 199u32 {
+        let .Some(id) = id_opt else { return denied(400, "Choose a linked computer and an exact version.") }
+        let .Some(inst) = inst_opt else { return denied(400, "Choose a linked computer and an exact version.") }
+        let .Some(ver) = ver_opt else { return denied(400, "Choose a linked computer and an exact version.") }
+        return match updates_linked_host_install(db, id, inst, ver, "", "", snap_val, endpoint, public_origin, now)? {
+            .Ok(val) => http.Response.json(200, val),
+            .Err(err) => denied(err.status, err.message)
+        }
+    } else if req.route_id() == 200u32 {
+        let action = field(root, "action")
+        let req_id_opt: Option<str> = if root.get("requestId") is .Some(n) { n.as_str() } else { .None }
+        let req_id = req_id_opt ?? ""
+        if inst_opt.is_none() || ver_opt.is_none() ||
+           (action != "prepare" && action != "commit" && action != "cancel") ||
+           (action != "prepare" && req_id == "") {
+            return denied(400, "Choose an exact computer, release and staging action.")
+        }
+        let .Some(id) = id_opt else { return denied(400, "Choose a linked computer.") }
+        return match updates_linked_host_install(db, id, inst_opt ?? "", ver_opt ?? "", action, req_id, snap_val, endpoint, public_origin, now)? {
+            .Ok(val) => http.Response.json(200, val),
+            .Err(err) => denied(err.status, err.message)
+        }
+    }
+    http.Response.status(404)
+}
+
+// Slow-route classifier for slow_requests.blood (routes that may hit GitHub or linked peers).
+fn updates_is_slow_route(route_id: u32) -> bool {
+    route_id == 190u32 || route_id == 191u32 || route_id == 192u32 ||
+    route_id == 194u32 || route_id == 195u32 ||
+    route_id == 198u32 || route_id == 199u32 || route_id == 200u32
+}
+
+// Unified entrypoint for main.blood covering Routes 190..=200.
+fn updates_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str,
+    public_origin: str, release: str, hostname: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { DbError, std.json.Bad, std.sys.IoError, std.os.Errno } {
+    let rejected = transaction(db, false, |mut tx: Tx| -> Option<http.Response> {
+        guard(tx, req, endpoint, instance, now)?
+    })?
+    if rejected is .Some(err) {
+        return err.with_header("Cache-Control", "private, no-store").with_header("X-Tot-Instance", instance)
+    }
+    let rel = updates_parse_host_release(release)
+    let route = req.route_id()
+    let resp = if route == 190u32 || route == 191u32 || route == 192u32 {
+        updates_desktop_http(db, req, rel.version, now)?
+    } else if route == 193u32 || route == 194u32 || route == 195u32 {
+        updates_host_app_http(db, execution, req, endpoint, instance, release, hostname, now)?
+    } else if route == 196u32 || route == 197u32 {
+        updates_policy_http(db, req, endpoint, instance, release, now)?
+    } else if route == 198u32 || route == 199u32 || route == 200u32 {
+        updates_linked_http(db, req, endpoint, public_origin, now)?
+    } else {
+        http.Response.status(404)
+    }
+    if resp.header("Cache-Control").is_none() {
+        resp = resp.with_header("Cache-Control", "private, no-store")
+    }
+    resp.with_header("X-Tot-Instance", instance)
+}

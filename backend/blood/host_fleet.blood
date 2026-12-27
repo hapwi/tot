@@ -1,0 +1,563 @@
+namespace tot
+
+const FLEET_OPS_JSON: str = r#"["capabilities","projects","threads","thread","questions","question","answer","organize","requests","request","respond"]"#
+const ASSIGNMENT_TTL_MS: i64 = 86400000i64
+
+priv fn fleet_changes_state(op: str) -> bool {
+    op == "answer" || op == "organize" || op == "respond" || op == "reserve_assignment"
+}
+
+priv fn valid_fleet_op(op: str) -> bool {
+    op == "capabilities" || op == "projects" || op == "threads" || op == "thread" ||
+    op == "questions" || op == "question" || op == "answer" || op == "organize" ||
+    op == "requests" || op == "request" || op == "respond" ||
+    op == "reserve_assignment" || op == "assignment_reservation" || op == "project_overview"
+}
+
+priv fn fleet_text(node: std.json.DocNode, key: str) -> str {
+    let .Some(v) = node.get(key) else { return "" }
+    let .Some(s) = v.as_str() else { return "" }
+    if std.text.trim(s) == "" || s.len() > 200 { return "" }
+    s
+}
+
+priv fn fleet_strict_id(node: std.json.DocNode, key: str) -> str {
+    let .Some(v) = node.get(key) else { return "" }
+    let .Some(s) = v.as_str() else { return "" }
+    if s == "" || std.text.trim(s) != s || s.len() > 200 || s.contains("\r") || s.contains("\n") || s.contains("\0") {
+        return ""
+    }
+    s
+}
+
+priv fn mode_rank(mode: str) -> i64 {
+    if mode == "approval-required" { return 0 }
+    if mode == "auto-accept-edits" { return 1 }
+    if mode == "auto" { return 2 }
+    if mode == "full-access" { return 3 }
+    -1
+}
+
+fn fleet_descriptor(host: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = attr(stored_json(host, "chat-t3-runtime")?, "environmentId")
+    let raw = first(host, r#"SELECT json_object('product','Tot','protocol','tot-fleet-v1',
+        'environmentId',nullif(?1,''),'operations',json(?2),
+        'assignmentProtocol','tot-assignment-reservation-v1','execution',json('false'),
+        'watchProtocol','tot-watch-v1')"#, [env, FLEET_OPS_JSON.clone()], "{}")?
+    http.Response.json(200, std.json.decode<std.json.Value>(raw)?)
+}
+
+priv fn fleet_visible_projects_json(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let runtime = stored_json(host, "chat-t3-runtime")?
+    let workspace = std.path.normalize(attr(runtime, "workspace"))
+    let base = attr(runtime, "baseDir")
+    let scratch = if base != "" { std.path.normalize("$base/scratch") } else { "" }
+    let chat_sid = setting(host, "chat-current-session", "null")?
+    let chat_pid = if chat_sid != "null" {
+        let sid = std.json.decode<str>(chat_sid) ?? ""
+        if sid != "" { attr(stored_json(host, "chat-session:$sid")?, "projectId") } else { "" }
+    } else { "" }
+    let rows = prepare(tx, r#"SELECT project_id, title, workspace_root FROM projection_projects
+        WHERE deleted_at IS NULL ORDER BY created_at, project_id"#)?
+    defer { let _ = SQLite.finish(rows) }
+    let out = "[]"
+    while next_row(rows)? {
+        let pid = column(rows, 0)?
+        let title = column(rows, 1)?
+        let root = column(rows, 2)?
+        let norm = std.path.normalize(root)
+        if norm == workspace || (scratch != "" && norm == scratch) || (chat_pid != "" && pid == chat_pid) { continue }
+        out = first(tx, "SELECT json_insert(?1,'$[#]',json_object('id',?2,'title',?3,'workspaceRoot',?4))",
+            [out, pid, title, root], "[]")?
+    }
+    out
+}
+
+priv fn fleet_is_visible_project(tx: Tx, projects_json: str, project_id: str) -> bool needs { SQLite } fails { DbError } {
+    first(tx, "SELECT 1 FROM json_each(?1) WHERE value->>'id'=?2 LIMIT 1", [projects_json.clone(), project_id.clone()], "")? == "1"
+}
+
+priv fn fleet_reserve_assignment(host: Tx, actor_id: str, env_id: str, client_req_id: str,
+    assign_node: std.json.DocNode, projects_json: str, tx: Tx, now: i64) -> Result<str, str>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if !assign_node.is_object() { return .Err("Use the supported assignment fields only.") }
+    let task_id = fleet_strict_id(assign_node, "taskId")
+    let project_id = fleet_strict_id(assign_node, "projectId")
+    let rev_val: Option<i64> = if assign_node.get("taskRevision") is .Some(v) { v.to_value().as_i64() } else { .None }
+    let .Some(task_rev) = rev_val else { return .Err("Give the exact nonnegative canonical task revision.") }
+    if task_rev < 0 { return .Err("Give the exact nonnegative canonical task revision.") }
+    if task_id == "" || project_id == "" { return .Err("Give an exact taskId and projectId of 1–200 bytes.") }
+    let scope_basis = ""
+    let has_scope = assign_node.get("scopeBasis").is_some()
+    if has_scope {
+        scope_basis = field(assign_node, "scopeBasis")
+        if scope_basis.len() != 64 { return .Err("Give the exact accepted task scope fingerprint.") }
+        for b in std.bytes.of_str(scope_basis) {
+            if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
+                return .Err("Give the exact accepted task scope fingerprint.")
+            }
+        }
+    }
+    let .Some(src_node) = assign_node.get("source") else { return .Err("Use the supported source identity fields only.") }
+    if !src_node.is_object() { return .Err("Use the supported source identity fields only.") }
+    let s_host = fleet_strict_id(src_node, "hostId")
+    let s_env = fleet_strict_id(src_node, "environmentId")
+    let s_sess = fleet_strict_id(src_node, "sessionId")
+    let s_epoch = fleet_strict_id(src_node, "epoch")
+    let s_work = fleet_strict_id(src_node, "workId")
+    let s_run = fleet_strict_id(src_node, "runId")
+    if s_host == "" || s_env == "" || s_sess == "" || s_epoch == "" || s_work == "" || s_run == "" {
+        return .Err("Give exact source identity fields of 1–200 bytes.")
+    }
+    // Check exact field counts
+    let assign_json = std.json.encode(assign_node.to_value())
+    let expected_keys = if has_scope { "5" } else { "4" }
+    if scalar(host, "SELECT count(*) FROM json_each(?)", assign_json, "0")? != expected_keys ||
+       scalar(host, "SELECT count(*) FROM json_each(?,'$.source')", assign_json, "0")? != "6" {
+        return .Err("Use the supported assignment fields only.")
+    }
+    if !fleet_is_visible_project(tx, projects_json, project_id)? {
+        return .Err("Reserve an assignment only in a registered project on this Tot host.")
+    }
+    let norm_intent = if has_scope {
+        first(host, r#"SELECT json_object('taskId',?1,'taskRevision',CAST(?2 AS INTEGER),'scopeBasis',?3,'projectId',?4,
+            'source',json_object('hostId',?5,'environmentId',?6,'sessionId',?7,'epoch',?8,'workId',?9,'runId',?10))"#,
+            [task_id.clone(), "$task_rev", scope_basis.clone(), project_id.clone(), s_host.clone(), s_env.clone(), s_sess.clone(), s_epoch.clone(), s_work.clone(), s_run.clone()], "{}")?
+    } else {
+        first(host, r#"SELECT json_object('taskId',?1,'taskRevision',CAST(?2 AS INTEGER),'projectId',?3,
+            'source',json_object('hostId',?4,'environmentId',?5,'sessionId',?6,'epoch',?7,'workId',?8,'runId',?9))"#,
+            [task_id.clone(), "$task_rev", project_id.clone(), s_host.clone(), s_env.clone(), s_sess.clone(), s_epoch.clone(), s_work.clone(), s_run.clone()], "{}")?
+    }
+    let fingerprint = digest(norm_intent)
+    let prefix_seed = first(host, "SELECT json_array(?,?)", [actor_id.clone(), env_id.clone()], "[]")?
+    let prefix = "host-assignment:${digest(prefix_seed)}:"
+    let key = "$prefix${digest(std.json.encode(client_req_id))}"
+    let prev = setting(host, key, "")?
+    if prev != "" {
+        if scalar(host, "SELECT ?->>'actorId'", prev, "")? != actor_id ||
+           scalar(host, "SELECT ?->>'$.reservation.environmentId'", prev, "")? != env_id ||
+           scalar(host, "SELECT ?->>'fingerprint'", prev, "")? != fingerprint {
+            return .Err("That assignment request ID belongs to another task, revision or source. Preserve its reservation.")
+        }
+        let exp = std.num.parse_i64(scalar(host, "SELECT coalesce(?->>'$.reservation.expiresAt','0')", prev, "0")?) ?? 0
+        if exp <= now {
+            return .Err("This unused reservation expired. Prepare a new request ID before any launch.")
+        }
+        let res_json = scalar(host, "SELECT ?->'reservation'", prev, "null")?
+        return .Ok(res_json)
+    }
+    let active_count = std.num.parse_u64(first(host,
+        "SELECT count(*) FROM settings WHERE key GLOB ?1 AND CAST(value->>'$.reservation.expiresAt' AS INTEGER) > CAST(?2 AS INTEGER)",
+        ["$prefix*", "$now"], "0")?) ?? 0
+    if active_count >= 128 {
+        return .Err("This paired host has too many unused assignment reservations. Reuse its existing receipts or let them expire.")
+    }
+    let assign_id = std.Uuid.v4()?.text()
+    let thread_id = "tot-worker:$assign_id"
+    let expires_at = now + ASSIGNMENT_TTL_MS
+    let reservation = first(host, r#"SELECT json_set(?1,'$.id',?2,'$.threadId',?3,'$.environmentId',?4,
+        '$.state','reserved','$.createdAt',CAST(?5 AS INTEGER),'$.expiresAt',CAST(?6 AS INTEGER))"#,
+        [norm_intent, assign_id.clone(), thread_id, env_id.clone(), "$now", "$expires_at"], "{}")?
+    let saved = first(host, r#"SELECT json_object('actorId',?1,'fingerprint',?2,'reservation',json(?3),
+        'nativeCommandId',?4,'nativeMessageId',?5)"#,
+        [actor_id.clone(), fingerprint, reservation.clone(), "tot-peer-create:$assign_id", "tot-peer-input:$assign_id"], "{}")?
+    save_setting(host, key, saved)?
+    .Ok(reservation)
+}
+
+priv fn fleet_read_assignment(host: Tx, actor_id: str, env_id: str, client_req_id: str, now: i64) -> Result<str, str>
+    needs { SQLite } fails { DbError } {
+    let prefix_seed = first(host, "SELECT json_array(?,?)", [actor_id.clone(), env_id.clone()], "[]")?
+    let key = "host-assignment:${digest(prefix_seed)}:${digest(std.json.encode(client_req_id))}"
+    let prev = setting(host, key, "")?
+    if prev == "" || scalar(host, "SELECT ?->>'actorId'", prev, "")? != actor_id ||
+       scalar(host, "SELECT ?->>'$.reservation.environmentId'", prev, "")? != env_id {
+        return .Err("No assignment reservation belongs to this paired host and request.")
+    }
+    let exp = std.num.parse_i64(scalar(host, "SELECT coalesce(?->>'$.reservation.expiresAt','0')", prev, "0")?) ?? 0
+    if exp <= now {
+        return .Err("This unused assignment reservation expired. No work was started by it.")
+    }
+    .Ok(scalar(host, "SELECT ?->'reservation'", prev, "null")?)
+}
+
+priv fn fleet_organize_thread(tx: Tx, thread_id: str, thread_json: str, action: str, snoozed_until: str,
+    cmd_id: str, now_iso: str, active: bool) -> Result<str, str>
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if (action == "archive" || action == "settle" || action == "snooze") && active {
+        return .Err("Keep active work and pending questions visible. Stop work through its exact task controls first.")
+    }
+    let event_type = ""
+    let next_json = ""
+    if action == "pin" {
+        event_type = "thread.pinned"
+        next_json = first(tx, "SELECT json_set(?1,'$.pinnedAt',coalesce(?1->>'pinnedAt',?2),'$.snoozedAt',NULL,'$.snoozedUntil',NULL,'$.updatedAt',?2)",
+            [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "unpin" {
+        event_type = "thread.unpinned"
+        next_json = first(tx, "SELECT json_set(?1,'$.pinnedAt',NULL,'$.updatedAt',?2)", [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "settle" {
+        event_type = "thread.settled"
+        next_json = first(tx, "SELECT json_set(?1,'$.settledAt',coalesce(?1->>'settledAt',?2),'$.settledOverride','settled','$.updatedAt',?2)",
+            [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "unsettle" {
+        event_type = "thread.unsettled"
+        next_json = first(tx, "SELECT json_set(?1,'$.settledAt',NULL,'$.settledOverride',NULL,'$.updatedAt',?2)", [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "archive" {
+        event_type = "thread.archived"
+        next_json = first(tx, "SELECT json_set(?1,'$.archivedAt',coalesce(?1->>'archivedAt',?2),'$.updatedAt',?2)", [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "unarchive" {
+        event_type = "thread.unarchived"
+        next_json = first(tx, "SELECT json_set(?1,'$.archivedAt',NULL,'$.updatedAt',?2)", [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "mark_unread" {
+        event_type = "thread.marked-unread"
+        next_json = first(tx, "SELECT json_set(?1,'$.lastVisitedAt',NULL,'$.updatedAt',?2)", [thread_json.clone(), now_iso.clone()], "")?
+    } else if action == "snooze" {
+        if snoozed_until == "" || !(snoozed_until.ends_with("Z") || snoozed_until.ends_with("z") || snoozed_until.contains("+") || snoozed_until.len() >= 20) {
+            return .Err("Choose a future snooze time with its timezone.")
+        }
+        event_type = "thread.snoozed"
+        next_json = first(tx, "SELECT json_set(?1,'$.snoozedAt',?2,'$.snoozedUntil',?3,'$.updatedAt',?2)",
+            [thread_json.clone(), now_iso.clone(), snoozed_until.clone()], "")?
+    } else if action == "unsnooze" {
+        event_type = "thread.unsnoozed"
+        next_json = first(tx, "SELECT json_set(?1,'$.snoozedAt',NULL,'$.snoozedUntil',NULL,'$.updatedAt',?2)", [thread_json.clone(), now_iso.clone()], "")?
+    } else {
+        return .Err("Choose a supported organization action. Deletion, model changes and execution are unavailable here.")
+    }
+    let inst = scalar(tx, "SELECT coalesce(?->>'providerInstanceId','codex')", next_json, "codex")?
+    let cmd = first(tx, "SELECT json_object('type',?1,'commandId',?2,'threadId',?3)", ["thread.$action", cmd_id.clone(), thread_id.clone()], "{}")?
+    let sequence = emit_thread(tx, std.json.decode<std.json.Value>(cmd)?, event_type, next_json, inst, "", now_iso)?
+    let _ = write_receipt(tx, Receipt {
+        command: cmd_id.clone(), kind: "thread", target: thread_id.clone(), command_type: "thread.$action",
+        accepted: now_iso.clone(), sequence, status: "accepted", error: .None
+    }, false)?
+    .Ok(first(tx, "SELECT json_object('sequence',CAST(? AS INTEGER))", ["$sequence"], "{}")?)
+}
+
+fn fleet_http(host: Tx, execution: u64, req: http.Request, actor_id: str, can_control: bool, now: i64) -> http.Response
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if req.method() == .Get { return fleet_descriptor(host)? }
+    if req.method() != .Post { return denied(405, "Use a supported Tot host operation.") }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let input = doc.root()
+    if !input.is_object() { return denied(400, "Choose a supported Tot host operation.") }
+    let op = field(input, "operation")
+    if !valid_fleet_op(op) { return denied(400, "Choose a supported Tot host operation.") }
+    let env_id = attr(stored_json(host, "chat-t3-runtime")?, "environmentId")
+    let conn_env = connected_environment(host)?
+    if env_id == "" || field(input, "environmentId") != env_id {
+        return denied(400, "The requested Tot environment changed. No other host was used.")
+    }
+    if conn_env != env_id {
+        return denied(409, "Tot's owned project connection is not ready. Retry after host initialization; the separate T3 app was not used.")
+    }
+    let mutation = fleet_changes_state(op)
+    if mutation && !can_control {
+        return denied(403, "This Tot host grant allows reading only. Control access is required for changes.")
+    }
+    let client_req_id = ""
+    let receipt_key = ""
+    let fingerprint = digest(std.json.encode(input.to_value()))
+    if mutation {
+        client_req_id = fleet_text(input, "clientRequestId")
+        if client_req_id == "" { return denied(400, "Give an exact clientRequestId of 1–200 characters.") }
+        let key_seed = first(host, "SELECT json_array(?,?,?)", [actor_id.clone(), env_id.clone(), client_req_id.clone()], "[]")?
+        receipt_key = "host-fleet-receipt:${digest(key_seed)}"
+        let prev = setting(host, receipt_key, "")?
+        if prev != "" {
+            if scalar(host, "SELECT ?->>'fingerprint'", prev, "")? != fingerprint {
+                return denied(409, "That clientRequestId belongs to a different operation. Preserve its receipt.")
+            }
+            if scalar(host, "SELECT ?->>'phase'", prev, "")? == "accepted" && op != "reserve_assignment" {
+                return http.Response.json(200, std.json.decode<std.json.Value>(scalar(host, "SELECT ?->'result'", prev, "{}")?)?)
+            }
+            if op == "answer" {
+                return denied(409, "The earlier answer's acceptance is uncertain. Read that exact pending question before any further action; no second answer was sent.")
+            }
+        }
+    }
+    let cursor: i64 = if input.get("cursor") is .Some(v) {
+        if v.is_null() { 0 } else { v.to_value().as_i64() ?? -1 }
+    } else { 0 }
+    if cursor < 0 { return denied(400, "Use a nonnegative page cursor.") }
+
+    if op == "capabilities" {
+        let snaps = setting(host, "provider-snapshots", "{}")?
+        let provider_filter = field(input, "providerId")
+        let providers_json = first(host, r#"SELECT coalesce(json_group_array(json_object(
+            'id',key,'driver',coalesce(value->>'driver',key),'status',coalesce(value->>'status','unknown'),
+            'models',coalesce(value->'models',json('[]')))),'[]')
+            FROM json_each(?1) WHERE (?2='' OR key=?2)"#, [snaps, provider_filter], "[]")?
+        let out = first(host, "SELECT json_object('environmentId',?1,'providers',json(?2),'nextCursor',NULL)",
+            [env_id.clone(), providers_json], "{}")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+    }
+
+    let tx = Tx { db: execution }
+    let projects_json = fleet_visible_projects_json(host, tx)?
+
+    if op == "reserve_assignment" || op == "assignment_reservation" {
+        let cid = fleet_text(input, "clientRequestId")
+        if cid == "" { return denied(400, "Give an exact clientRequestId of 1–200 characters.") }
+        let res = if op == "reserve_assignment" {
+            let .Some(assign_node) = input.get("assignment") else {
+                return denied(400, "Reserve an assignment only in a registered project on this Tot host.")
+            }
+            fleet_reserve_assignment(host, actor_id, env_id, cid, assign_node, projects_json, tx, now)?
+        } else {
+            fleet_read_assignment(host, actor_id, env_id, cid, now)?
+        }
+        match res {
+            .Err(msg) => return denied(400, msg),
+            .Ok(reservation) => {
+                let pid = scalar(host, "SELECT ?->>'projectId'", reservation, "")?
+                if !fleet_is_visible_project(tx, projects_json, pid)? {
+                    return denied(400, "The reserved project is no longer visible on this Tot host.")
+                }
+                let result = first(host, "SELECT json_object('environmentId',?1,'reservation',json(?2),'execution',json('false'))",
+                    [env_id.clone(), reservation], "{}")?
+                if op == "reserve_assignment" {
+                    let saved = first(host, "SELECT json_object('fingerprint',?1,'phase','accepted','result',json(?2))",
+                        [fingerprint, result.clone()], "{}")?
+                    save_setting(host, receipt_key, saved)?
+                }
+                return http.Response.json(200, std.json.decode<std.json.Value>(result)?)
+            }
+        }
+    }
+
+    if op == "projects" {
+        let filter_pid = field(input, "projectId")
+        if filter_pid != "" && !fleet_is_visible_project(tx, projects_json, filter_pid)? {
+            return denied(400, "Choose a registered project on this Tot host.")
+        }
+        let filtered = if filter_pid != "" {
+            first(tx, "SELECT coalesce(json_group_array(json(value)),'[]') FROM json_each(?1) WHERE value->>'id'=?2",
+                [projects_json, filter_pid], "[]")?
+        } else { projects_json }
+        let total = std.num.parse_i64(scalar(tx, "SELECT coalesce(json_array_length(?),0)", filtered, "0")?) ?? 0
+        let page = first(tx, "SELECT coalesce(json_group_array(json(value)),'[]') FROM json_each(?1) WHERE key>=CAST(?2 AS INTEGER) AND key<CAST(?3 AS INTEGER)",
+            [filtered, "$cursor", "${cursor + 30}"], "[]")?
+        let next_cur = if cursor + 30 < total { "${cursor + 30}" } else { "" }
+        let out = first(tx, "SELECT json_object('environmentId',?1,'projects',json(?2),'nextCursor',CASE WHEN ?3='' THEN NULL ELSE CAST(?3 AS INTEGER) END)",
+            [env_id.clone(), page, next_cur], "{}")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+    }
+
+    if op == "project_overview" {
+        let .Some(day_node) = input.get("reportDay") else { return denied(400, "Give an exact report date and timezone.") }
+        let date = fleet_text(day_node, "date")
+        let tz = fleet_text(day_node, "timeZone")
+        if date == "" || tz == "" { return denied(400, "Give an exact report date and timezone.") }
+        let count = first(tx, r#"SELECT count(*) FROM orchestration_v2_projection_threads t
+            WHERE t.deleted_at IS NULL AND EXISTS(SELECT 1 FROM json_each(?1) p WHERE p.value->>'id'=t.project_id)"#,
+            [projects_json.clone()], "0")?
+        let out = first(tx, r#"SELECT json_object('environmentId',?1,'reportDay',json_object('date',?2,'timeZone',?3),
+            'projectCount',coalesce(json_array_length(?4),0),'threadCount',CAST(?5 AS INTEGER),'projects',json(?4))"#,
+            [env_id.clone(), date, tz, projects_json, count], "{}")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+    }
+
+    if op == "threads" {
+        let filter_pid = field(input, "projectId")
+        if filter_pid != "" && !fleet_is_visible_project(tx, projects_json, filter_pid)? {
+            return denied(400, "Choose a registered project on this Tot host.")
+        }
+        let all = first(tx, r#"SELECT coalesce(json_group_array(json_object(
+            'threadId',t.thread_id,'projectId',t.project_id,'title',t.title,
+            'status',coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC,r.requested_at DESC,r.run_id DESC LIMIT 1),'idle'),
+            'runId',(SELECT r.run_id FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC,r.requested_at DESC,r.run_id DESC LIMIT 1),
+            'pendingRequest',json(CASE WHEN EXISTS(SELECT 1 FROM tot_pending_inputs p WHERE p.thread_id=t.thread_id AND p.status='pending') THEN 'true' ELSE 'false' END),
+            'archived',json(CASE WHEN t.archived_at IS NOT NULL THEN 'true' ELSE 'false' END))),'[]')
+            FROM orchestration_v2_projection_threads t
+            WHERE t.deleted_at IS NULL AND coalesce(t.payload_json->>'$.lineage.parentThreadId','')=''
+              AND EXISTS(SELECT 1 FROM json_each(?1) p WHERE p.value->>'id'=t.project_id)
+              AND (?2='' OR t.project_id=?2)"#,
+            [projects_json, filter_pid], "[]")?
+        let total = std.num.parse_i64(scalar(tx, "SELECT coalesce(json_array_length(?),0)", all, "0")?) ?? 0
+        let page = first(tx, "SELECT coalesce(json_group_array(json(value)),'[]') FROM json_each(?1) WHERE key>=CAST(?2 AS INTEGER) AND key<CAST(?3 AS INTEGER)",
+            [all, "$cursor", "${cursor + 30}"], "[]")?
+        let next_cur = if cursor + 30 < total { "${cursor + 30}" } else { "" }
+        let out = first(tx, "SELECT json_object('environmentId',?1,'threads',json(?2),'nextCursor',CASE WHEN ?3='' THEN NULL ELSE CAST(?3 AS INTEGER) END)",
+            [env_id.clone(), page, next_cur], "{}")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+    }
+
+    // Thread-scoped operations
+    let thread_id = fleet_text(input, "threadId")
+    if thread_id == "" { return denied(400, "Give an exact threadId of 1–200 characters.") }
+    let thread_row = first(tx, r#"SELECT json_object('payload',json(t.payload_json),'runtimeMode',t.runtime_mode,'archived',CASE WHEN t.archived_at IS NOT NULL THEN 1 ELSE 0 END)
+        FROM orchestration_v2_projection_threads t
+        WHERE t.thread_id=?1 AND t.deleted_at IS NULL
+          AND EXISTS(SELECT 1 FROM json_each(?2) p WHERE p.value->>'id'=t.project_id)"#,
+        [thread_id.clone(), projects_json], "")?
+    if thread_row == "" {
+        return denied(400, "Choose a project thread on this Tot host; private conversation threads are excluded.")
+    }
+    let thread_mode = scalar(tx, "SELECT coalesce(?->>'runtimeMode','approval-required')", thread_row, "approval-required")?
+    let caller_mode = field(input, "callerMode")
+    if mutation && caller_mode != "" {
+        let cr = mode_rank(caller_mode)
+        let tr = mode_rank(thread_mode)
+        if cr < 0 || tr > cr {
+            return denied(403, "This thread's access mode exceeds the calling Tot conversation's mode.")
+        }
+    }
+
+    if op == "thread" {
+        let items = first(tx, r#"SELECT coalesce(json_group_array(json_object(
+            'id',turn_item_id,'ordinal',ordinal,'type',type,'status',status,
+            'text',substr(coalesce(payload_json->>'text',''),1,1200))),'[]')
+            FROM (SELECT turn_item_id,ordinal,type,status,payload_json FROM orchestration_v2_projection_turn_items
+                  WHERE thread_id=?1 AND ordinal>CAST(?2 AS INTEGER) ORDER BY ordinal LIMIT 8)"#,
+            [thread_id.clone(), "$cursor"], "[]")?
+        let out = first(tx, "SELECT json_object('environmentId',?1,'threadId',?2,'items',json(?3))",
+            [env_id.clone(), thread_id.clone(), items], "{}")?
+        return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+    }
+
+    if op == "questions" || op == "question" || op == "answer" {
+        if op == "questions" {
+            let ids = first(tx, r#"SELECT coalesce(json_group_array(request_id),'[]') FROM tot_pending_inputs
+                WHERE thread_id=?1 AND status='pending' AND kind='question' ORDER BY created_at,request_id"#,
+                [thread_id.clone()], "[]")?
+            let out = first(tx, "SELECT json_object('environmentId',?1,'threadId',?2,'requestIds',json(?3))",
+                [env_id.clone(), thread_id.clone(), ids], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+        }
+        let req_id = fleet_text(input, "requestId")
+        if req_id == "" { return denied(400, "Give an exact requestId of 1–200 characters.") }
+        let q_json = first(tx, r#"SELECT payload_json FROM tot_pending_inputs
+            WHERE thread_id=?1 AND request_id=?2 AND status='pending' AND kind='question'"#,
+            [thread_id.clone(), req_id.clone()], "")?
+        if q_json == "" { return denied(400, "That question is no longer pending. No answer was sent.") }
+        let questions_arr = scalar(tx, "SELECT coalesce(?->'questions','[]')", q_json, "[]")?
+        let schema_hash = digest(questions_arr)
+        if op == "question" {
+            let out = first(tx, "SELECT json_object('environmentId',?1,'threadId',?2,'requestId',?3,'questions',json(?4),'schemaHash',?5)",
+                [env_id.clone(), thread_id.clone(), req_id.clone(), questions_arr, schema_hash], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+        }
+        if field(input, "schemaHash") != schema_hash {
+            return denied(400, "The question changed. Read its current schema before answering.")
+        }
+        let .Some(ans_node) = input.get("answers") else { return denied(400, "Use bounded text or choice answers for this exact question.") }
+        if !ans_node.is_object() { return denied(400, "Use bounded text or choice answers for this exact question.") }
+        let ans_json = std.json.encode(ans_node.to_value())
+        let updated = transaction(execution, true, |mut etx: Tx| -> bool {
+            let now_iso = worker_now(etx)?
+            run_sql(etx, "UPDATE tot_pending_inputs SET status='answered',answer_json=?,updated_at=? WHERE thread_id=? AND request_id=? AND status='pending' AND kind='question'",
+                [ans_json.clone(), now_iso, thread_id.clone(), req_id.clone()])?
+            first(etx, "SELECT changes()", [], "0")? == "1"
+        })?
+        if !updated { return denied(400, "That question is no longer pending. No answer was sent.") }
+        let result = first(host, "SELECT json_object('environmentId',?1,'threadId',?2,'requestId',?3,'ok',json('true'))",
+            [env_id.clone(), thread_id.clone(), req_id.clone()], "{}")?
+        save_setting(host, receipt_key, first(host, "SELECT json_object('fingerprint',?1,'phase','accepted','result',json(?2))", [fingerprint, result.clone()], "{}")?)?
+        return http.Response.json(200, std.json.decode<std.json.Value>(result)?)
+    }
+
+    if op == "requests" || op == "request" || op == "respond" {
+        if op == "requests" {
+            let reqs = first(tx, r#"SELECT coalesce(json_group_array(json_object(
+                'requestId',request_id,'kind',kind,'payload',json(payload_json),'schemaHash',?2)),'[]')
+                FROM tot_pending_inputs WHERE thread_id=?1 AND status='pending' AND kind!='question' ORDER BY created_at,request_id"#,
+                [thread_id.clone(), ""], "[]")?
+            let out = first(tx, "SELECT json_object('environmentId',?1,'threadId',?2,'requests',json(?3))",
+                [env_id.clone(), thread_id.clone(), reqs], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+        }
+        let req_id = fleet_text(input, "requestId")
+        if req_id == "" { return denied(400, "Give an exact requestId of 1–200 characters.") }
+        let p_json = first(tx, r#"SELECT payload_json FROM tot_pending_inputs
+            WHERE thread_id=?1 AND request_id=?2 AND status='pending' AND kind!='question'"#,
+            [thread_id.clone(), req_id.clone()], "")?
+        if p_json == "" { return denied(400, "That approval request is no longer pending.") }
+        let sh = digest(p_json)
+        if op == "request" {
+            let out = first(tx, "SELECT json_object('environmentId',?1,'threadId',?2,'requestId',?3,'payload',json(?4),'schemaHash',?5)",
+                [env_id.clone(), thread_id.clone(), req_id.clone(), p_json, sh], "{}")?
+            return http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+        }
+        let decision = field(input, "decision")
+        if decision != "accept" && decision != "decline" && decision != "cancel" {
+            return denied(400, "Choose a one-time decision. Session-wide and permanent grants are unavailable here.")
+        }
+        if decision == "accept" && caller_mode != "full-access" {
+            return denied(403, "Accepting an approval requires Full access in the calling Tot conversation.")
+        }
+        if field(input, "schemaHash") != "" && field(input, "schemaHash") != sh {
+            return denied(400, "The approval request changed. Read it again before deciding.")
+        }
+        let ok = transaction(execution, true, |mut etx: Tx| -> bool {
+            let now_iso = worker_now(etx)?
+            let ans = first(etx, "SELECT json_object('decision',?)", [decision.clone()], "{}")?
+            run_sql(etx, "UPDATE tot_pending_inputs SET status='answered',answer_json=?,updated_at=? WHERE thread_id=? AND request_id=? AND status='pending' AND kind!='question'",
+                [ans, now_iso, thread_id.clone(), req_id.clone()])?
+            first(etx, "SELECT changes()", [], "0")? == "1"
+        })?
+        if !ok { return denied(400, "That approval request is no longer pending.") }
+        let result = first(host, "SELECT json_object('environmentId',?1,'threadId',?2,'requestId',?3,'decision',?4,'ok',json('true'))",
+            [env_id.clone(), thread_id.clone(), req_id.clone(), decision], "{}")?
+        save_setting(host, receipt_key, first(host, "SELECT json_object('fingerprint',?1,'phase','accepted','result',json(?2))", [fingerprint, result.clone()], "{}")?)?
+        return http.Response.json(200, std.json.decode<std.json.Value>(result)?)
+    }
+
+    // op == "organize"
+    let action = field(input, "action")
+    let snoozed_until = field(input, "snoozedUntil")
+    let active = first(tx, r#"SELECT 1 WHERE EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
+        WHERE thread_id=?1 AND status IN ('preparing','queued','starting','running','waiting'))
+        OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE thread_id=?1 AND status='pending')"#,
+        [thread_id.clone()], "")? == "1"
+    let cmd_seed = first(host, "SELECT json_array(?,?,?)", [actor_id.clone(), env_id.clone(), client_req_id.clone()], "[]")?
+    let cmd_id = "tot-fleet:${digest(cmd_seed)}"
+    // Enrich payload with column-level thread fields so apply_thread_snapshot
+    // can verify the id match and preserve project/title on ON CONFLICT UPDATE.
+    let thread_payload = first(tx, r#"SELECT json_set(coalesce(t.payload_json,'{}'),
+        '$.id',t.thread_id,'$.projectId',t.project_id,'$.title',t.title,
+        '$.providerInstanceId',coalesce(t.provider_instance_id,'codex'),
+        '$.runtimeMode',t.runtime_mode,'$.interactionMode',coalesce(t.interaction_mode,'default'),
+        '$.createdAt',t.created_at,'$.updatedAt',t.updated_at,
+        '$.archivedAt',t.archived_at,'$.deletedAt',t.deleted_at,
+        '$.activeProviderThreadId',t.active_provider_thread_id)
+        FROM orchestration_v2_projection_threads t WHERE t.thread_id=?"#,
+        [thread_id.clone()], "{}")?
+    let org_res = transaction(execution, true, |mut etx: Tx| -> Result<str, str> {
+        let now_iso = worker_now(etx)?
+        fleet_organize_thread(etx, thread_id, thread_payload, action, snoozed_until, cmd_id, now_iso, active)?
+    })?
+    match org_res {
+        .Err(msg) => denied(400, msg),
+        .Ok(seq_json) => {
+            let result = first(host, "SELECT json_patch(json_object('environmentId',?1,'threadId',?2),json(?3))",
+                [env_id.clone(), thread_id.clone(), seq_json], "{}")?
+            save_setting(host, receipt_key, first(host, "SELECT json_object('fingerprint',?1,'phase','accepted','result',json(?2))", [fingerprint, result.clone()], "{}")?)?
+            http.Response.json(200, std.json.decode<std.json.Value>(result)?)
+        }
+    }
+}
+
+fn fleet_watch_snapshot_frames(host: Tx, tx: Tx, env_id: str) -> Vec<str>
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let out: Vec<str> = Vec.new()
+    let projects_json = fleet_visible_projects_json(host, tx)?
+    let open_threads = first(tx, r#"SELECT coalesce(json_group_array(json_object(
+        'threadId',t.thread_id,'projectId',t.project_id,'title',t.title,
+        'status',coalesce((SELECT r.status FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC,r.requested_at DESC,r.run_id DESC LIMIT 1),'idle'),
+        'latestRunId',(SELECT r.run_id FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id ORDER BY r.ordinal DESC,r.requested_at DESC,r.run_id DESC LIMIT 1),
+        'updatedAt',t.updated_at)),'[]')
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          AND EXISTS(SELECT 1 FROM json_each(?1) p WHERE p.value->>'id'=t.project_id)"#,
+        [projects_json], "[]")?
+    let seq = std.num.parse_u64(first(tx, "SELECT coalesce(max(sequence),0) FROM orchestration_events", [], "0")?) ?? 0
+    out.push(first(tx, "SELECT json_object('environmentId',?1,'sequence',CAST(?2 AS INTEGER),'kind','snapshot-start')",
+        [env_id.clone(), "$seq"], "{}")?)
+    out.push(first(tx, "SELECT json_object('environmentId',?1,'sequence',CAST(?2 AS INTEGER),'kind','snapshot-part','threads',json(?3),'archived',json('false'))",
+        [env_id.clone(), "$seq", open_threads], "{}")?)
+    out.push(first(tx, "SELECT json_object('environmentId',?1,'sequence',CAST(?2 AS INTEGER),'kind','snapshot-end')",
+        [env_id.clone(), "$seq"], "{}")?)
+    out
+}

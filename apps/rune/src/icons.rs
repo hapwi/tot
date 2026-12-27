@@ -1,5 +1,5 @@
 //! Shared native glyphs. Controls alias the pinned Hugeicons in `hugeicons`; work-state rings,
-//! delivery dots, voice signal bars and the Hapstack mark stay Tot-drawn.
+//! delivery dots and the Hapstack mark stay Tot-drawn.
 
 use crate::hugeicons;
 use rune::{Color, El, Icon};
@@ -194,17 +194,5 @@ pub const CHECK: Icon = hugeicons::CHECK;
 /// "All" in a picker's section rail.
 pub const GRID: Icon = hugeicons::LAYOUT_GRID;
 
-/// Microphone for starting Live Voice from the empty composer and unmuted call controls.
+/// Microphone for starting dictation from the composer.
 pub const MIC: Icon = hugeicons::MIC;
-
-/// Muted microphone for active Live Voice controls.
-pub const MIC_OFF: Icon = hugeicons::MIC_OFF;
-
-/// Handset for starting a Live Voice call.
-pub const PHONE: Icon = hugeicons::CALL;
-
-/// Hung-up handset for ending a Live Voice call.
-pub const PHONE_OFF: Icon = hugeicons::CALL_END;
-
-/// Six-dot drag handle for the movable Live Voice overlay.
-pub const GRIP: Icon = hugeicons::DRAG_DROP_VERTICAL;

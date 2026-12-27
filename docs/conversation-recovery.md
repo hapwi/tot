@@ -12,7 +12,7 @@ The activity popover lists every registered root and its native descendants. Pen
 
 ## Dev host reloads
 
-The active shared Dev session runs its host without Node's `--watch`: source edits must not restart a host underneath a user's turn. Vite can still refresh frontend modules. Host/backend updates happen at an explicit safe update boundary, preserving conversations, registered persona roots, holds and pending decisions. This is separate from client transport recovery; UI messaging cannot prevent a process restart.
+The Blood developer launcher builds changes while the current session stays open. It waits for active turns, pending input and terminals before selecting a new build. Use [Tot Dev](../README.md#run-tot-dev) for its isolated profile and connection commands.
 
 ## Native conversation transport
 
@@ -30,10 +30,6 @@ The supported provider transport option is described in [OpenAI's configuration 
 
 ## Focused acceptance
 
-- `node --test test/personas.test.ts test/chat-attachment-upload.test.ts test/image-preparation.test.ts test/provider-recovery-presentation.test.ts test/background-activity.test.ts test/instruction-bound.test.ts`
-- Device-routing and persona-routine regression cases in `tot-native-orchestration.test.ts` and `routines.test.ts`.
-- Backend tests for bounded detached outcome reads in SQLite and memory, context provenance/bounds, transport selection and native idle-history migration.
-- `TOT_CODEX_TEST_BINARY=/absolute/path/to/codex node scripts/verify-codex-http-continuity.mjs`: temporary home, loopback fixture, no user credentials. Verified with Codex 0.167.0: migrate across process boundaries, resume after another restart, two requested turns retained, two HTTP requests, zero WebSocket upgrades.
-- Isolated browser fixtures: Work Area toggle at identical x/y positions in open/closed states for web and simulated Mac chrome; a composer image reaches Fantasy Manager with no foreground model dispatch.
-
-These checks do not measure production latency or replace a physical Mac/device check. Source changes and merging do not install, activate or restart Tot.
+Run `scripts/tot suite milestone` for input and execution recovery. For the
+installed host, see the [packaged upgrade test](blood-parity.md). Its previous
+store and offline provider are disposable. Production sessions stay untouched.

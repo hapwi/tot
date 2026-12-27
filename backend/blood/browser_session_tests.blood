@@ -1,0 +1,123 @@
+namespace tot
+
+priv fn native_browser_req(route: u32, path: str, headers: str, body: str) -> http.Request fails { http.Rejected } {
+    let method = if route==334 { "GET" } else { "POST" }
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method $path HTTP/1.1\r\nHost: 127.0.0.1:4317\r\nX-Tot-Request: 1\r\n$headers")
+    rx.push_str("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+    rx.push_str(body)
+    http.Request { head, route_id: route, body_span: span, rx: move rx }
+}
+
+test "native browser session scopes bootstrap, ticket replay and input association to the active conversation" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let host = Tx { db }
+        init_windows(host)?
+        let endpoint = "http://127.0.0.1:4317"
+        let origin = "Origin: $endpoint\r\n"
+        let open = native_browser_req(331,"/api/chat/bootstrap",origin,"{}")?
+        let .Text(inactive) = browser_session_request(host,host,open,endpoint,"instance","{}",1000,false)?.body else { assert false; return }
+        assert inactive==r#"{"native":false}"#
+        pending_owner_fixture(host)?
+        let result = browser_session_request(host,host,open,endpoint,"instance","{}",1000,true)?
+        assert result.status==200
+        let .Text(payload) = result.body else { assert false; return }
+        assert payload.contains("/code/env/tot-chat%3As") && payload.contains("clientToken")
+        let cookie = (result.header("Set-Cookie") ?? "").split(";")[0].clone()
+        assert cookie.starts_with("tot-chat-session=")
+        assert !payload.contains(cookie)
+        let headers = "Cookie: $cookie\r\n"
+        let path = "/api/auth/websocket-ticket"
+        let ticket_req = native_browser_req(333,path,headers,"{}")?
+        assert browser_session_request(host,host,ticket_req,endpoint,"instance","{}",1100,false)?.status==503
+        let cross = native_browser_req(333,path,"${headers}Origin: https://other.example\r\n","{}")?
+        assert browser_session_request(host,host,cross,endpoint,"instance","{}",1100,true)?.status==401
+        let .Text(body) = browser_session_request(host,host,ticket_req,endpoint,"instance","{}",1100,true)?.body else { assert false; return }
+        let token = scalar(host,"SELECT ?->>'ticket'",body,"")?
+        assert valid_token(token)
+        let url = "/ws?wsTicket=$token&orchestrationProtocol=2"
+        let missing = native_browser_req(334,url,"","")?
+        assert consume_browser_ticket(host,host,missing,endpoint,"instance",1200)?==""
+        let upgrade = native_browser_req(334,url,headers,"")?
+        let grant = consume_browser_ticket(host,host,upgrade,endpoint,"instance",1200)?
+        assert grant!="" && browser_stream_active(host,host,grant,endpoint,"instance",1200)?
+        assert consume_browser_ticket(host,host,upgrade,endpoint,"instance",1200)?==""
+        let link = r#"{"id":"message-00000001","clientBrowser":"none","environmentId":"env","threadId":"tot-chat:s"}"#
+        let request = native_browser_req(332,"/api/chat/input-client",headers,link)?
+        assert browser_session_request(host,host,request,endpoint,"instance","{}",1300,true)?.status==200
+        assert attr(stored_json(host,"work-client:message-00000001")?,"clientId")=="browserless:local"
+        save_setting(host,"chat-current-session",std.json.encode("other"))?
+        assert !browser_stream_active(host,host,grant,endpoint,"instance",1400)?
+        assert browser_session_request(host,host,ticket_req,endpoint,"instance","{}",1400,true)?.status==401
+    }
+}
+
+test "native browser session requires full device control and honors revocation and the shorter paired expiry" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let host = Tx { db }
+        pending_owner_fixture(host)?
+        let endpoint = "https://tot.fixture.ts.net"
+        let token = secret()?
+        let auth = "Origin: $endpoint\r\nAuthorization: Bearer $token\r\nX-Tot-Instance: instance\r\n"
+        let open = native_browser_req(330,"/api/chat/browser-session",auth,"{}")?
+        for control in [false,true] {
+            let grants: Vec<Credential> = [Credential { device: Device {
+                device_id: "phone", invitation_id: .None, instance_id: "instance", endpoint: endpoint.clone(),
+                origin: endpoint.clone(), label: "Tot", device_label: "Phone", scopes: scopes(control),
+                created: 500, expires: .Some(11000), revoked: .None }, hash: digest(token) }]
+            save_setting(host,"pairing:devices",std.json.encode(grants))?
+            assert guard(host,open,endpoint,"instance",1000)?.is_none()==control
+        }
+        let result = browser_session_request(host,host,open,endpoint,"instance","{}",1000,true)?
+        let cookie = result.header("Set-Cookie") ?? ""
+        assert cookie.contains("HttpOnly") && cookie.contains("Secure") && cookie.contains("Max-Age=10")
+        let header = "Cookie: ${cookie.split(";")[0]}\r\n"
+        let request = native_browser_req(333,"/api/auth/websocket-ticket",header,"{}")?
+        let session = browser_owner(host,host)?
+        let grant = browser_binding(host,request,session,endpoint,"instance",1001)?
+        assert browser_stream_active(host,host,grant,endpoint,"instance",10999)?
+        assert !browser_stream_active(host,host,grant,endpoint,"instance",11000)?
+        assert browser_binding(host,request,session,endpoint,"instance",11000)?==""
+        run_sql(host,"UPDATE settings SET value=json_set(value,'$[0].revokedAt',1200) WHERE key='pairing:devices'",[])?
+        assert !browser_stream_active(host,host,grant,endpoint,"instance",1201)?
+        assert browser_session_request(host,host,request,endpoint,"instance","{}",1201,true)?.status==401
+    }
+}
+
+test "native browser session late link window refuses stale work and preserves the original sender" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let host = Tx { db }
+        pending_owner_fixture(host)?
+        init_windows(host)?
+        let session = browser_owner(host,host)?
+        let input = std.json.Doc.parse(r#"{"id":"message-00000001","clientBrowser":"none","environmentId":"env","threadId":"tot-chat:s"}"#)?
+        run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('message-00000001','p','c','test','','running','1','1')",[])?
+        save_setting(host,"provider-input:message-00000001",r#"{"nativeClient":true,"sessionId":"s","observedAt":"1970-01-01T00:00:01.000Z"}"#)?
+        let .Text(stale) = associate_browser_input(host,input.root(),session,"other",121001)?.body else { assert false; return }
+        assert stale.contains("false") && marked(host,"input-client-refused:message-00000001")?
+        assert !marked(host,"work-client:message-00000001")?
+        save_setting(host,"provider-input:message-00000001",r#"{"nativeClient":true,"sessionId":"s","observedAt":"1970-01-01T00:00:02.000Z"}"#)?
+        let .Text(linked) = associate_browser_input(host,input.root(),session,"phone",122000)?.body else { assert false; return }
+        assert linked.contains("true")
+        let .Text(other) = associate_browser_input(host,input.root(),session,"other",122000)?.body else { assert false; return }
+        assert other.contains("false")
+        assert attr(stored_json(host,"work-client:message-00000001")?,"clientId")=="browserless:phone"
+    }
+}

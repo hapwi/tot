@@ -1,0 +1,96 @@
+namespace worker_fixture
+
+fn project_tools(p: Peer) {
+    let expected: Vec<str> = ["tot_thread_start","tot_project_review","tot_terminal","tot_project_files","t3_thread_organize",
+        "tot_project_apply_worker","tot_worker_control","tot_attach_file","tot_skills"]
+    assert p.tools == expected
+}
+
+fn direct(mut p: Peer, scenario: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let launch = "tot_project_handoff"
+    let empty = parse("{}")?
+    if scenario != "direct-launch" {
+        let _ = call(mut p,8,launch,parse(std.sys.Fs.read_text("direct-receipt")?)?,false)?
+        let reported = call(mut p,9,"tot_projects",empty,true)?.get("projects")?
+        assert reported.len()==1 && attr(reported.at(0)?,"title")=="Private project"
+        let _ = call(mut p,10,"tot_requests",parse(r#"{"action":"blocked","reason":"Project evidence is still missing."}"#)?,true)?
+        return
+    }
+    let expected: Vec<str> = ["tot_projects","tot_project_handoff","tot_open","tot_open_receipt","tot_terminal","tot_requests",
+        "tot_task_activity","tot_worker_control","tot_routine","tot_act_as","tot_groups","tot_attach_file","tot_skills","tot_request_secret"]
+    assert p.main_chat && p.tools == expected
+    let listing = call(mut p,1,"tot_projects",empty,true)?.get("projects")?
+    let project = listing.at(0)?
+    assert listing.len() == 1 && attr(project,"title") == "Private project" && project.len() == 2
+    let id = project.get("projectId")?
+    let args = put(parse(r#"{"brief":"Inspect the project."}"#)?,"projectId",id)
+    let mode = std.sys.Fs.read_text("isolation")?
+    let lookup = parse(r#"{"requestId":"window-action-0001"}"#)?
+    if mode == "shared" {
+        let action = put(lookup,"target",parse(r#"{"kind":"conversation"}"#)?)
+        let receipt = call(mut p,31,"tot_open",action,true)?
+        assert attr(receipt,"status") == "pending" && !has(receipt,"fingerprint")
+        assert eq(call(mut p,32,"tot_open",action,true)?,receipt)
+        let _ = call(mut p,33,"tot_open",put(lookup,"target",parse(r#"{"kind":"project"}"#)?),false)?
+        assert eq(call(mut p,34,"tot_open_receipt",lookup,true)?,receipt)
+    }
+    let _ = call(mut p,2,launch,put(args,"projectId",.Str("foreign")),false)?
+    let _ = call(mut p,3,launch,put(args,"runtimeMode",.Str("full-access")),false)?
+    let _ = call(mut p,4,"tot_thread_start",args,false)?
+    let lead = call(mut p,5,launch,args,true)?
+    assert attr(lead,"threadId").starts_with("tot-project-bot:") && lead.get("projectId")? == id
+    assert eq(call(mut p,6,launch,args,true)?,lead)
+    let _ = call(mut p,7,launch,put(args,"brief",.Str("changed")),false)?
+    std.sys.write_text("direct-receipt",std.json.encode(args))?
+    wait("release-direct",10)?
+    if mode == "shared" { assert attr(call(mut p,35,"tot_open_receipt",lookup,true)?,"status") == "accepted" }
+}
+
+fn assign_project(mut p: Peer) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    project_tools(p)
+    let launch = "tot_thread_start"
+    let mode = isolation()?
+    let args = parse(r#"{"task":"model-next","title":"Inspect","clientRequestId":"direct"}"#)?
+    args = put(args,"isolation",.Str(if mode == "shared" { "shared" } else { "worktree" }))
+    let _ = call(mut p,10,launch,put(args,"readOnly",.Str("false")),false)?
+    let editable = put(args,"readOnly",.Bool(false))
+    let _ = call(mut p,11,launch,put(editable,"isolation",.Str("shared")),false)?
+    if mode == "edit" || failed(mode) { args = editable.clone() }
+    else { let _ = call(mut p,12,launch,put(editable,"isolation",.Str("worktree")),false)? }
+    let _ = call(mut p,2,launch,put(args,"projectId",.Str("foreign")),false)?
+    let _ = call(mut p,3,launch,put(args,"runtimeMode",.Str("full-access")),false)?
+    let _ = call(mut p,4,"tot_project_handoff",args,false)?
+    let worker = call(mut p,5,launch,args,true)?
+    assert attr(worker,"taskId")!="" && attr(worker,"status") == "accepted"
+    assert eq(call(mut p,6,launch,args,true)?,worker)
+    let _ = call(mut p,7,launch,put(args,"task",.Str("changed")),false)?
+    touch("assigned")?
+
+}
+
+fn delegate(mut p: Peer) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    project_tools(p)
+    let tool = "tot_thread_start"
+    let args = parse(r#"{"clientRequestId":"job-1","isolation":"worktree","title":"Inspect project","task":"model-next"}"#)?
+    let turn = p.turn.clone()
+    p.turn = "other"
+    let _ = call(mut p,1,tool,args,false)?
+    p.turn = turn
+    let _ = call(mut p,2,tool,put(args,"runtimeMode",.Str("full-access")),false)?
+    let _ = call(mut p,3,tool,put(args,"target",parse(r#"{"model":"hidden"}"#)?),false)?
+    let _ = rpc(mut p,.Str("commit-fault"),tool,args,.Some(false))?
+    touch("checkout-ready")?
+    wait("retry-checkout",8)?
+    let worker = call(mut p,4,tool,args,true)?
+    assert attr(worker,"status") == "accepted"
+    assert eq(rpc(mut p,.Str("retry"),tool,args,.Some(true))?,worker)
+    let _ = call(mut p,6,tool,put(args,"task",.Str("changed")),false)?
+    let shared = parse(r#"{"clientRequestId":"job-2","isolation":"shared","title":"Inspect project","task":"model-follow","target":{"model":"offline"}}"#)?
+    let other = call(mut p,7,tool,shared,true)?.get("threadId")?
+    let first = worker.get("threadId")?
+    assert first != other
+    let sibling = call(mut p,8,tool,put(args,"clientRequestId",.Str("job-3")),true)?.get("threadId")?
+    assert sibling != first && sibling != other
+    touch("accepted")?
+    wait("release-delegate",8)?
+}

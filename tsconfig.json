@@ -35,9 +35,5 @@
     "test",
     "native-viewers/src",
     "vite.config.ts"
-  ],
-  // Backend test sources, type-checked inside the backend package.
-  "exclude": [
-    "test/fixtures/backend"
   ]
 }

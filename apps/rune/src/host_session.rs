@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tot_rune::HostUpdateInstallError;
 
 pub const ARG: &str = "--host-supervisor";
-const ORDER: &[&str] = &["tot-local.service", "tot-chat.service"];
+const ORDER: &[&str] = &["tot-local.service"];
 const RELAUNCH_SOCKET: &str = "relaunch.sock";
 const RELAUNCH_RECEIPT: &str = "relaunch.json";
 // A cold Linux launcher may need to unpack the entire AppImage before adoption.
@@ -49,14 +49,19 @@ struct RelaunchOffer {
 }
 
 #[derive(Serialize, Deserialize)]
+pub enum Change {
+    Setup,
+    Migrate { instance: String, receipt: String },
+    Update { instance: String, receipt: String, stable_return: bool },
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum Operation {
     Install {
         bundle: PathBuf,
-        diagnostic: PathBuf,
-        stable_return: bool,
+        change: Change,
     },
     PrepareQuit {
-        bundle: PathBuf,
         instance: String,
     },
     PrepareRelaunch(RelaunchTarget),
@@ -329,15 +334,11 @@ pub fn run(directory: PathBuf) -> Result<(), String> {
         loop {
             for line in &requests {
                 let result = match serde_json::from_str(&line) {
-                    Ok(Operation::Install {
-                        bundle,
-                        diagnostic,
-                        stable_return,
-                    }) => {
-                        local_host::run_installer(&bundle, &directory, &diagnostic, stable_return)
+                    Ok(Operation::Install { bundle, change }) => {
+                        local_host::run_installer(&supervisor, &bundle, &directory, change)
                     }
-                    Ok(Operation::PrepareQuit { bundle, instance }) => {
-                        local_host::prepare_quit(&bundle, &directory, &instance).map_err(Into::into)
+                    Ok(Operation::PrepareQuit { instance }) => {
+                        supervisor.prepare_native_quit(&instance).map_err(Into::into)
                     }
                     Ok(Operation::PrepareRelaunch(target)) if relaunch.is_none() => {
                         Relaunch::prepare(&directory, target)

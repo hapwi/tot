@@ -36,7 +36,7 @@ The SQLite projection fixture has 18,000 synthetic turn items, 6,000 saved conve
 
 Project numbers compare separate six-run blocks before and after the join change. Indexes alone did not account for the gain. `EXPLAIN QUERY PLAN` showed SQLite putting the whole thread first and then scanning the JSON page IDs for each item. Keeping the page ID list outermost changed the plan to a primary-key seek for each chosen row. The recent projection stayed at 50 rows and 30,844 bytes. This is strong evidence for removing a scan, not a native click-to-frame or remote latency measurement. The original #1589 worker tail also remained indexed in a separate 18,000-item run. Its median was 6.65 ms against 106.89 ms with the exceptional full-index path forced.
 
-Run `node scripts/benchmark-rune-cold-host.ts` for the Main loopback baseline. From `backend/apps/server`, run `TOT_BOUNDED_HISTORY_ROWS=18000 pnpm exec vp test run src/orchestration-v2/ProjectionStore.test.ts -t 'seeks local transcript' --disableConsoleIntercept` for the synthetic projection comparison. Pre-join timing needs the original join order. No test reads production data.
+Run `scripts/tot bench-cold /path/to/staged-host` for the Main loopback baseline. From `backend/apps/server`, run `TOT_BOUNDED_HISTORY_ROWS=18000 pnpm exec vp test run src/orchestration-v2/ProjectionStore.test.ts -t 'seeks local transcript' --disableConsoleIntercept` for the synthetic projection comparison. Pre-join timing needs the original join order. No test reads production data.
 
 ## Follow-up after #1677
 

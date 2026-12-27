@@ -1,5 +1,5 @@
 import { bundledThemes } from "../../../src/shared/app-themes.ts";
-import { appHtmlRenderTheme } from "../../../src/shared/visual-theme.ts";
+import { appHtmlRenderTheme } from "./model/visual-theme.ts";
 
 // Convert the shared CSS roles to sRGB for SwiftUI. CSS Color 4 defines OKLab in linear sRGB.
 function rgb(value: string): number {

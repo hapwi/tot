@@ -1,0 +1,80 @@
+namespace tot
+
+// Match src/chat/sidebar-usage.ts. All day boundaries use the host time zone.
+// A moved rollout can leave two copies. Take the maximum occurrence count
+// per file, preserving equal events that really happened within one file.
+priv fn sidebar_json(tx: Tx, readable: bool, partial: bool) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"WITH RECURSIVE copies AS (
+        SELECT file,session,ms,model,signature,tokens,count(*) n FROM samples WHERE ?1='true'
+        GROUP BY file,session,ms,model,signature,tokens
+    ), events AS (
+        SELECT session,date(ms/1000.0,'unixepoch','localtime') day,model,
+            tokens*max(n) tokens FROM copies
+        GROUP BY session,CASE WHEN session='' THEN file END,ms,model,signature,tokens
+    ), usage AS MATERIALIZED (
+        SELECT * FROM events WHERE day BETWEEN '1970-01-01' AND date('now','localtime')
+    ), daily AS (SELECT day,sum(tokens) tokens FROM usage GROUP BY day),
+    bounds AS (SELECT date('now','localtime') today,min(day) start FROM daily),
+    calendar(day) AS (
+        SELECT min(coalesce(start,today),date(today,'-146 days')) FROM bounds
+        UNION ALL SELECT date(day,'+1 day') FROM calendar,bounds WHERE day<today
+    ), days AS MATERIALIZED (
+        SELECT day,coalesce(tokens,0) tokens,
+            sum(tokens IS NULL) OVER (ORDER BY day) gap FROM calendar LEFT JOIN daily USING(day)
+    ), streaks AS (SELECT gap,count(*) n,max(day) last FROM days WHERE tokens>0 GROUP BY gap),
+    ranges(idx,since,size) AS (
+        SELECT 1,date(today,'-6 days'),1 FROM bounds
+        UNION ALL SELECT 2,date(today,'-27 days'),1 FROM bounds
+        UNION ALL SELECT 3,coalesce(start,date(today,'-146 days')),
+            (cast(julianday(today)-julianday(coalesce(start,date(today,'-146 days'))) AS INTEGER)+28)/28 FROM bounds
+    ), trends AS (
+        SELECT idx,min(day) day,max(day) until,sum(tokens) tokens FROM ranges JOIN days ON day>=since
+        GROUP BY idx,cast(julianday(day)-julianday(since) AS INTEGER)/size
+    ), models AS (
+        SELECT idx,model,sum(tokens) tokens,min(day) first_day FROM ranges JOIN usage ON day>=since GROUP BY idx,model
+    )
+    SELECT json_patch(json_object('refreshing',json('false'),'readable',json(?1),'partial',json(?2),
+        'days',json((SELECT json_group_array(json_object('day',day,'tokens',tokens) ORDER BY day)
+            FROM days WHERE day>=date(today,'-146 days'))),
+        'sessions',(SELECT count(DISTINCT nullif(session,'')) FROM usage),
+        'active',(SELECT count(*) FROM daily),'streak',coalesce((SELECT n FROM streaks WHERE last=today),0),
+        'best',coalesce((SELECT max(n) FROM streaks),0),
+        'ranges',json((SELECT json_group_array(json_object(
+            'tokens',(SELECT sum(tokens) FROM trends t WHERE t.idx=r.idx),
+            'trend',json((SELECT json_group_array(json_object('day',day,'until',until,'tokens',tokens) ORDER BY day)
+                FROM trends t WHERE t.idx=r.idx)),
+            'models',json((SELECT json_group_array(json_object('provider','codex','model',model,'tokens',tokens))
+                FROM (SELECT model,tokens FROM models m WHERE m.idx=r.idx ORDER BY tokens DESC,first_day,model LIMIT 4)))
+        ) ORDER BY idx) FROM ranges r))),json_object('first',start)) FROM bounds"#,
+        ["$readable","$partial"],"")?
+}
+
+priv fn sidebar_open() -> u64 needs { SQLite } fails { DbError } {
+    let db = SQLite.open(c"tot-dev.usage.sqlite")
+    if db==0 { fail DbError { code: 14 } }
+    db
+}
+
+fn sidebar_init() needs { SQLite } fails { DbError } {
+    let db = sidebar_open()?
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA journal_mode=WAL"))?
+    run_sql(Tx { db },"CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,stamp TEXT)",[])?
+    run_sql(Tx { db },"CREATE TABLE IF NOT EXISTS samples(file TEXT,session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)",[])?
+    run_sql(Tx { db },"CREATE INDEX IF NOT EXISTS usage_file ON samples(file)",[])?
+    run_sql(Tx { db },"CREATE TABLE IF NOT EXISTS report(snapshot TEXT,requested INTEGER,expires INTEGER)",[])?
+    run_sql(Tx { db },"DELETE FROM report",[])?
+    let tx = Tx { db }
+    // Never publish another launch's source before checking current files.
+    run_sql(tx,"INSERT INTO report VALUES(?,0,0)",[sidebar_json(tx,false,false)?])?
+}
+
+fn sidebar_request() -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    let db = sidebar_open()?
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=500"))?
+    let tx = Tx { db }
+    run_sql(tx,"UPDATE report SET requested=1 WHERE expires<=unixepoch() AND requested=0",[])?
+    let data = first(tx,"SELECT CASE WHEN requested THEN json_set(snapshot,'$.refreshing',json('true')) ELSE snapshot END FROM report",[],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(data)?)
+}

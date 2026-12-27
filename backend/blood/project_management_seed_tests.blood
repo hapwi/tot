@@ -1,0 +1,68 @@
+namespace tot
+
+priv const MANAGE_PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg=="
+priv const MANAGE_SVG: str = "<svg xmlns='http://www.w3.org/2000/svg'/>"
+
+fn manage_files(root: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    for folder in ["host","home","repos/plain-folder","repos/repo-alpha/assets","repos/repo-alpha/public","repos/repo-beta"] {
+        std.sys.Fs.make_dir_all("$root/$folder")?
+    }
+    for (name,url) in [("Alpha","https://github.com/example/alpha.git"),("Beta","git@github.com:example/beta.git")] {
+        let dir = "$root/repos/repo-${std.text.lower(name)}"
+        let _ = fixture_git(dir,["init","-q"])?
+        std.sys.write_text("$dir/README.md","# $name\n")?
+        let _ = fixture_git(dir,["add","README.md"])?
+        let _ = fixture_git(dir,["-c","user.name=Tot Test","-c","user.email=test@tot.invalid","commit","-qm","init"])?
+        let _ = fixture_git(dir,["remote","add","origin",url.clone()])?
+    }
+    let repo = "$root/repos/repo-alpha"
+    std.sys.write_text("$repo/public/favicon.svg",MANAGE_SVG)?
+    let png = std.enc.base64_decode_vec(std.bytes.of_str(MANAGE_PNG),.Standard)?
+    std.sys.Fs.write("$repo/assets/custom.png",png)?
+    std.sys.Fs.write("$root/outside.png",png)?
+    std.sys.Fs.symlink("$root/outside.png","$repo/assets/escape.png")?
+}
+
+fn manage_seed(db: Tx, project: str, env: str) needs { SQLite } fails { DbError } {
+    run_sql(db,r#"INSERT OR REPLACE INTO settings(key,value) VALUES
+        ('tot-project-import-connection','{"endpoint":"https://t3.invalid","expiresAt":9999999999999,"accessToken":"secret-tok"}'),
+        ('tot-project-import-pending-auth','{"createdAt":100,"verifier":"secret-ver"}'),
+        ('tot-project-import-source','{"environmentId":"ext-env","projects":[{"id":"ext-proj"}]}'),
+        ('tot-project-import-completed','{"at":123456,"endpoint":"https://t3.invalid","imported":["ext-proj"],"unavailable":[]}'),
+        ('connection:env-old','{"environmentId":"ext-env","endpoint":"https://t3.invalid"}'),
+        ('discovery:env-old','{"environmentId":"ext-env","projects":[{"id":"ext-proj"}]}'),
+        ('work-environment:w-ext','"ext-env"'),('work-worker-environment:w-ext','"ext-env"'),
+        ('work-environment:w-a1',json_quote(?2)),('work-environment:w-a2',json_quote(?2)),
+        ('request-progress:w-a1',json_set('{"workId":"w-a1","title":"Ship Alpha API","stage":"running","next":["Write integration tests","Verify permissions"],"revisions":[{"workId":"w-a1","at":"2026-12-20T00:00:00Z"}]}','$.projectId',?1)),
+        ('request-progress:w-a2',json_set('{"workId":"w-a2","title":"Completed task","stage":"done","next":["Should not appear"],"revisions":[{"workId":"w-a2","at":"2026-12-19T00:00:00Z"}]}','$.projectId',?1)),
+        ('queue','[{"workId":"w-a2","status":"completed","completion":"assessed_outcome"}]'),
+        ('workers:w-a1',json_array(json_object('threadId','thr-u1','projectId',?1,'environmentId',?2,'status','completed'))),
+        ('artifacts:w-a1','[{"id":"art-1","title":"Old Report","createdAt":"2026-12-20T10:00:00Z"},{"id":"art-2","title":"New Report","createdAt":"2026-12-22T10:00:00Z"}]'),
+        ('run-usage:u1',json_object('threadId','thr-u1','inputTokens',1200,'outputTokens',300,'recordedAt',strftime('%FT%TZ','now','-1 day'))),
+        ('run-usage:u2','{"threadId":"thr-u1","inputTokens":400,"outputTokens":100,"recordedAt":"2020-01-01T00:00:00Z"}'),
+        ('run-usage:other',json_object('threadId','thr-other','inputTokens',9999,'outputTokens',9999,'recordedAt',strftime('%FT%TZ','now','-1 day')))"#,[project.clone(),env.clone()])?
+    run_sql(db,r#"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,thread_id,run_id,created_at,updated_at) VALUES
+        ('w-ext','ext-proj','c','ext req','ext prompt','running','ext-thread','ext-run','2026-12-20T00:00:00Z','2026-12-20T00:00:00Z'),
+        ('w-a1',?1,'c','ship alpha','ship alpha','running','loc-thread-1','loc-run-1','2026-12-21T00:00:00Z','2026-12-21T00:00:00Z'),
+        ('w-a2',?1,'c','done task','done task','completed','loc-thread-2','loc-run-2','2026-12-19T00:00:00Z','2026-12-19T00:00:00Z')"#,[project.clone()])?
+    run_sql(db,r#"INSERT INTO memory_facts(scope,key,category,value,status,source,corrected,created_at,updated_at) VALUES
+        (?1,'arch.db','decision','Use SQLite WAL mode','current','{"kind":"user"}',1,'2026-12-20T00:00:00Z','2026-12-21T00:00:00Z'),
+        (?1,'secret.leak','project','api_key=sk-1234567890abcdef','current','{"kind":"agent"}',0,'2026-12-20T00:00:00Z','2026-12-21T00:00:00Z'),
+        (?1,'commit.docs','commitment','Publish release checklist','open','{"kind":"correction"}',1,'2026-12-20T00:00:00Z','2026-12-22T00:00:00Z')"#,[project.clone()])?
+    run_sql(db,r#"INSERT INTO memory_journal(id,scope,kind,text,source,created_at) VALUES
+        ('n1',?1,'result','Merged initial schema','{}','2026-12-22T01:00:00Z'),
+        ('n2',?1,'unfinished','Verify permissions','{}','2026-12-22T02:00:00Z'),
+        ('n3',?1,'unfinished','Check icon caching','{}','2026-12-22T03:00:00Z'),
+        ('n4',?1,'observation','Bearer abcdefghijklmnop','{}','2026-12-22T04:00:00Z')"#,[project.clone()])?
+}
+
+fn manage_threads(db: Tx, project: str) needs { SQLite } fails { DbError } {
+    run_sql(db,r#"WITH threads(id,archived) AS (VALUES('thr-b-active',NULL),('thr-b-arch','2026-12-20T00:00:00Z'))
+        INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,
+            created_at,updated_at,archived_at,deleted_at,payload_json,provider_instance_id)
+        SELECT id,?1,id,'codex','approval-required','default','2026-12-20T00:00:00Z','2026-12-20T00:00:00Z',archived,NULL,
+            json_object('id',id,'projectId',?1,'title',id,'providerInstanceId','codex','runtimeMode','approval-required','interactionMode','default',
+            'createdAt','2026-12-20T00:00:00Z','updatedAt','2026-12-20T00:00:00Z','archivedAt',archived,'deletedAt',NULL),'codex' FROM threads"#,[project.clone()])?
+    run_sql(db,r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
+        VALUES('run-b-1','thr-b-active',1,'codex','codex','running','2026-12-20T00:00:00Z','{}')"#,[])?
+}

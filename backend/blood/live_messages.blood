@@ -1,0 +1,52 @@
+namespace tot
+
+// A reader may observe commits from other SQLite handles. Journal IDs only,
+// in the writer's transaction, then read the same public metadata as history.
+fn init_live_messages(host: Tx) needs { SQLite } fails { DbError } {
+    run_sql(host,"CREATE TABLE IF NOT EXISTS tot_live_messages(seq INTEGER PRIMARY KEY,id TEXT NOT NULL)",[])?
+    for op in ["INSERT","UPDATE"] {
+        let changed = if op=="UPDATE" { "AND (OLD.role IS NOT NEW.role OR OLD.text IS NOT NEW.text OR OLD.work_id IS NOT NEW.work_id OR OLD.id IS NOT NEW.id)" } else { "" }
+        run_sql(host,"""
+            CREATE TRIGGER IF NOT EXISTS tot_live_message_$op AFTER $op ON messages
+              WHEN NEW.role='user' $changed BEGIN
+                INSERT INTO tot_live_messages(id) VALUES(NEW.id);
+                DELETE FROM tot_live_messages WHERE seq<=(SELECT max(seq)-256 FROM tot_live_messages);
+              END
+            """,[])?
+    }
+}
+
+fn live_message_cursor(host: Tx) -> str needs { SQLite } fails { DbError } {
+    first(host,"SELECT coalesce(max(seq),0) FROM tot_live_messages",[],"0")?
+}
+
+fn live_user_messages(host: Tx, cursor: str, mut frames: std.bytes.Bytes) -> str needs { SQLite } fails { DbError } {
+    let next = live_message_cursor(host)?
+    if next==cursor { return next }
+    let rows = statement(host,r#"WITH changed AS (
+        SELECT id,max(seq) seq FROM tot_live_messages WHERE seq>?1 GROUP BY id
+      ) SELECT json_object('id',m.id,'role',m.role,'text',m.text,'project_id',m.project_id,
+        'created_at',m.created_at,'position',m.rowid,'work_id',m.work_id,
+        'reply_to_message_id',reply.value->>'messageId','reply_to',json(reply.value),
+        'streaming',json('false'),'run_id',src.value->>'runId','artifacts',json_array(),
+        'delivery',CASE WHEN input.value->>'phase'='uncertain' AND input.value->>'delivery'='steer'
+            THEN json_object('phase','unconfirmed','error','Steering delivery was not confirmed.') END,
+        'photos',json(coalesce(previews.value,
+            nullif((SELECT json_group_array(json_set(a.value,'$.url','/api/media?messageId='||
+                replace(replace(m.id,'%','%25'),':','%3A')||'&attachmentId='||(a.value->>'id')))
+                FROM settings e,json_each(e.value->'attachments') a WHERE e.key='message-thread-images:'||m.id),'[]'),
+            (SELECT json_group_array(json(preview) ORDER BY position) FROM tot_main_photos WHERE message_id=m.id),'[]')))
+      FROM changed c JOIN messages m ON m.id=c.id AND m.role='user'
+      LEFT JOIN settings reply ON reply.key='message-reply-target:'||m.id
+      LEFT JOIN settings src ON src.key='message-source:'||m.id
+      LEFT JOIN settings input ON input.key='provider-input:'||m.id
+      LEFT JOIN settings previews ON previews.key='native-photo-previews:'||m.id ORDER BY c.seq"#,[cursor.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let data = column(rows,0)?
+        // The change frame always invalidates paged history, including bursts.
+        if data.len()+frames.len()>786432 { break }
+        http.sse_event(mut frames,"user-message","",data)
+    }
+    next
+}

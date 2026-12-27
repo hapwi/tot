@@ -47,7 +47,7 @@ The patch does not change server projections. The exact open #1589 head, `0a10bf
 Run the host fixture from the repository root with the project's existing Node dependencies. Use the same compatible Cargo target directory for both Rune builds.
 
 ```sh
-node scripts/benchmark-rune-cold-host.ts
+scripts/tot bench-cold /path/to/staged-host
 cargo test --offline --locked --manifest-path apps/rune/Cargo.toml --lib cold_open_stage_timings -- --ignored --nocapture --test-threads=1
 ```
 

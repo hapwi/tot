@@ -1,0 +1,454 @@
+namespace tot
+
+priv fn url_origin_of(raw: str) -> str {
+    let trimmed = std.text.trim(raw)
+    let scheme = ""
+    let rest = ""
+    if (try std.text.strip_prefix(trimmed, "https://")) is .Ok(a) { scheme = "https"; rest = a }
+    else if (try std.text.strip_prefix(trimmed, "http://")) is .Ok(a) { scheme = "http"; rest = a }
+    else { return "" }
+    let authority = rest.clone()
+    if (try rest.find("/")) is .Ok(at) { authority = rest[0..at].clone() }
+    if (try authority.find("?")) is .Ok(at) { authority = authority[0..at].clone() }
+    if (try authority.find("#")) is .Ok(at) { authority = authority[0..at].clone() }
+    if authority == "" || authority.contains("@") { return "" }
+    let (host, port_str) = split_host_port(authority)
+    if host == "" { return "" }
+    let default_port: u16 = if scheme == "https" { 443 } else { 80 }
+    let .Some(port) = parse_canonical_port(port_str, default_port) else { return "" }
+    format_origin(scheme, host, port)
+}
+
+priv fn url_path_of(raw: str) -> str {
+    let trimmed = std.text.trim(raw)
+    let rest = if (try std.text.strip_prefix(trimmed, "https://")) is .Ok(a) { a }
+        else if (try std.text.strip_prefix(trimmed, "http://")) is .Ok(a) { a }
+        else { return "" }
+    if (try rest.find("/")) is .Ok(at) {
+        let path = rest[at..rest.len()].clone()
+        if (try path.find("?")) is .Ok(q) { path = path[0..q].clone() }
+        if (try path.find("#")) is .Ok(h) { path = path[0..h].clone() }
+        return path
+    }
+    "/"
+}
+
+priv fn t3_http_json(endpoint: str, path: str, method: http.Method, content_type: str, body: str,
+    extra_headers: [(str, str)], timeout_ms: u64) -> Result<(std.json.Value, http.ClientHeaders), str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let allow_http = endpoint.starts_with("http://")
+    let hdrs: Vec<(str, str)> = Vec.new()
+    if content_type != "" { hdrs.push(("Content-Type", content_type.clone())) }
+    for pair in extra_headers { hdrs.push((pair.0.clone(), pair.1.clone())) }
+    let resp = match (try outbound_http(method, "$endpoint$path", hdrs.view_of(), body, timeout_ms, allow_http, 1000000)) {
+        .Ok(r) => r,
+        .Err(_) => return .Err("T3 did not answer. Check that T3 Code is running and the local server address is correct.")
+    }
+    let text = resp.body
+    // Support SSE-wrapped MCP responses (extract last `data: ` JSON line).
+    let ct = std.text.lower(resp.headers.get("Content-Type") ?? "")
+    if ct.contains("text/event-stream") {
+        let extracted = ""
+        for line in std.text.lines(text) {
+            if (try std.text.strip_prefix(line, "data:")) is .Ok(after) {
+                let candidate = std.text.trim(after)
+                if candidate != "" && candidate != "[DONE]" { extracted = candidate }
+            }
+        }
+        if extracted != "" { text = extracted }
+    }
+    let val_res = try std.json.decode<std.json.Value>(text)
+    if resp.status < 200 || resp.status >= 300 {
+        if resp.status == 401 || resp.status == 403 {
+            return .Err("T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.")
+        }
+        let detail = match val_res {
+            .Ok(v) => {
+                let d = attr(v, "error_description")
+                if d == "" { d = attr(v, "message") }
+                if d == "" { d = attr(v, "error") }
+                if d == "" { "unsupported response" } else { redact_remote_error(d) }
+            },
+            .Err(_) => "unsupported response"
+        }
+        return .Err("T3 refused the request (${resp.status}): $detail")
+    }
+    match val_res {
+        .Ok(v) if v is .Object { .. } => .Ok((v, resp.headers)),
+        _ => .Err("This address did not return a T3 API response.")
+    }
+}
+
+priv fn fetch_t3_descriptor(endpoint: str) -> Result<std.json.Value, str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let empty: Vec<(str, str)> = Vec.new()
+    let (desc, _) = match t3_http_json(endpoint, "/.well-known/t3/environment", .Get, "", "", empty.view_of(), 15000) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e)
+    }
+    let env_id = attr(desc, "environmentId")
+    let proto: i64 = (desc.get("orchestrationProtocolVersion") ?? std.json.Value.Null).as_i64() ?? 0
+    if env_id == "" || proto != 2 {
+        return .Err("Tot requires a T3 environment with Orchestrator V2.")
+    }
+    .Ok(desc)
+}
+
+priv fn pkce_challenge(verifier: str) -> str {
+    let sum = std.crypto.sha256(std.bytes.of_str(verifier))
+    std.enc.base64_str(sum, .UrlNoPad)
+}
+
+fn project_import_connect(db: u64, req: http.Request, endpoint: str, instance: str, public_origin: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400, "Invalid JSON.") }
+    let raw_ep = field(doc.root(), "endpoint")
+    if raw_ep == "" { return denied(400, "endpoint is required.") }
+    let allowed_pub = std.sys.Env.var("TOT_T3_PUBLIC_ENDPOINT") ?? ""
+    let t3_ep = validate_t3_endpoint(raw_ep, true, allowed_pub)
+    if t3_ep == "" {
+        return denied(400, "Use the loopback HTTP T3 MCP address on the host, or approve your exact HTTPS T3 address from Tot on its host computer.")
+    }
+    let local_env = connected_environment(host)?
+    let desc = match fetch_t3_descriptor(t3_ep) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let src_env = attr(desc, "environmentId")
+    if local_env != "" && src_env == local_env {
+        return denied(400, "Choose your separate T3 Code instance, not this Tot host.")
+    }
+    let prev_conn = stored_json(host, "tot-project-import-connection")?
+    let prev_env = attr(prev_conn, "environmentId")
+    if prev_env != "" && prev_env != src_env {
+        return denied(400, "This connection belongs to another T3 environment. Its saved work was preserved.")
+    }
+    let empty: Vec<(str, str)> = Vec.new()
+    let (meta, _) = match t3_http_json(t3_ep, "/.well-known/oauth-authorization-server", .Get, "", "", empty.view_of(), 15000) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let issuer = attr(meta, "issuer")
+    let reg_ep = attr(meta, "registration_endpoint")
+    let auth_ep = attr(meta, "authorization_endpoint")
+    let tok_ep = attr(meta, "token_endpoint")
+    if url_origin_of(issuer) != t3_ep || url_origin_of(reg_ep) != t3_ep ||
+       url_origin_of(auth_ep) != t3_ep || url_origin_of(tok_ep) != t3_ep {
+        return denied(400, "T3 OAuth metadata points outside the selected local environment.")
+    }
+    let my_origin = shared_origin(host, endpoint, public_origin)?
+    let redirect_uri = "$my_origin/auth/projects/callback"
+    let reg_body = first(host, r#"SELECT json_object('client_name','Tot project import',
+        'redirect_uris',json_array(?1),'token_endpoint_auth_method','none')"#, [redirect_uri.clone()], "{}")?
+    let (reg_val, _) = match t3_http_json(t3_ep, url_path_of(reg_ep), .Post, "application/json", reg_body, empty.view_of(), 15000) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let client_id = attr(reg_val, "client_id")
+    if client_id == "" { return denied(400, "T3 did not return an OAuth client_id.") }
+    let verifier = secret()?
+    let state = secret()?
+    let challenge = pkce_challenge(verifier)
+    let pending = first(host, r#"SELECT json_object('endpoint',?1,'descriptor',json(?2),'metadata',json(?3),
+        'clientId',?4,'redirectUri',?5,'verifier',?6,'state',?7,'createdAt',CAST(?8 AS INTEGER))"#,
+        [t3_ep.clone(), std.json.encode(desc), std.json.encode(meta), client_id.clone(),
+         redirect_uri.clone(), verifier, state.clone(), "$now"], "{}")?
+    transaction(db, true, |mut tx: Tx| -> () {
+        save_setting(tx, "tot-project-import-pending-auth", pending)?
+    })?
+    let qs = form_encode([
+        ("client_id", client_id),
+        ("response_type", "code"),
+        ("redirect_uri", redirect_uri),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        ("state", state),
+        ("resource", "$t3_ep/mcp"),
+        ("scope", "orchestration:read")
+    ])
+    let auth_url = "$auth_ep?$qs"
+    let out = first(host, "SELECT json_object('url',?)", [auth_url], "{}")?
+    http.Response.json(200, std.json.decode<std.json.Value>(out)?)
+}
+
+priv fn mcp_call_t3(endpoint: str, token: str, session_id: str, serial: u64,
+    method: str, params_json: str) -> Result<(std.json.Value, str), str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let hdrs: Vec<(str, str)> = Vec.new()
+    hdrs.push(("Authorization", "Bearer $token"))
+    hdrs.push(("Accept", "application/json, text/event-stream"))
+    hdrs.push(("MCP-Protocol-Version", "2025-06-18"))
+    if session_id != "" { hdrs.push(("MCP-Session-Id", session_id.clone())) }
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":$serial,\"method\":\"$method\",\"params\":$params_json}"
+    let (env_val, resp_hdrs) = match t3_http_json(endpoint, "/mcp", .Post, "application/json", body, hdrs.view_of(), 20000) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e)
+    }
+    let next_sid = resp_hdrs.get("MCP-Session-Id") ?? session_id.clone()
+    let err_v = env_val.get("error") ?? std.json.Value.Null
+    if !(err_v is .Null) {
+        let msg = attr(err_v, "message")
+        return .Err(if msg != "" { redact_remote_error(msg) } else { "T3 MCP request failed." })
+    }
+    let res_opt: Option<std.json.Value> = try env_val.get("result")
+    let .Some(res_v) = res_opt else {
+        return .Err("T3 returned an invalid MCP response.")
+    }
+    if (res_v.get("isError") ?? std.json.Value.Null).as_bool() == .Some(true) {
+        return .Err("T3 returned an error listing projects.")
+    }
+    .Ok((res_v, next_sid))
+}
+
+priv fn fetch_t3_projects_list(db: u64, endpoint: str, token: str) -> Result<str, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError } {
+    let (_, sid1) = match mcp_call_t3(endpoint, token, "", 1, "initialize",
+        r#"{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tot","version":"0.1.0"}}"#) {
+        .Ok(v) => v,
+        .Err(e) => return .Err(e)
+    }
+    // Best-effort notifications/initialized
+    let notify_hdrs: Vec<(str, str)> = Vec.new()
+    notify_hdrs.push(("Authorization", "Bearer $token"))
+    notify_hdrs.push(("Content-Type", "application/json"))
+    notify_hdrs.push(("Accept", "application/json, text/event-stream"))
+    notify_hdrs.push(("MCP-Protocol-Version", "2025-06-18"))
+    if sid1 != "" { notify_hdrs.push(("MCP-Session-Id", sid1.clone())) }
+    let _ = try outbound_http(.Post, "$endpoint/mcp", notify_hdrs.view_of(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#, 15000, endpoint.starts_with("http://"), 1000000)
+
+    let host = Tx { db }
+    let discovered = "[]"
+    let seen = std.Set.new<i64>()
+    let cursor: i64 = 0
+    let serial: u64 = 2
+    loop {
+        if seen.contains(cursor) {
+            return .Err("T3 Code returned an incomplete project list. No new folders were imported.")
+        }
+        let _ = seen.insert(cursor)
+        let params = "{\"name\":\"t3_project_list\",\"arguments\":{\"limit\":100,\"cursor\":$cursor}}"
+        let (res, next_sid) = match mcp_call_t3(endpoint, token, sid1, serial, "tools/call", params) {
+            .Ok(v) => v,
+            .Err(e) => return .Err(e)
+        }
+        sid1 = next_sid
+        serial += 1
+        let sc_val = res.get("structuredContent") ?? std.json.Value.Null
+        let page_val = if sc_val is .Object { .. } {
+            sc_val
+        } else {
+            let text = scalar(host, "SELECT coalesce(?->>'$.content[0].text','')", std.json.encode(res), "")?
+            match (try std.json.decode<std.json.Value>(text)) {
+                .Ok(parsed) if parsed is .Object { .. } => parsed,
+                _ => return .Err("T3 Code returned an incomplete project list. No new folders were imported.")
+            }
+        }
+        let page_json = std.json.encode(page_val)
+        let projects_arr = scalar(host, "SELECT coalesce(?->'projects','null')", page_json, "null")?
+        if scalar(host, "SELECT json_type(?)", projects_arr, "")? != "array" {
+            return .Err("T3 Code returned an incomplete project list. No new folders were imported.")
+        }
+        discovered = first(host, r#"SELECT coalesce((SELECT json_group_array(json(value)) FROM (
+            SELECT value FROM json_each(?1) UNION ALL SELECT value FROM json_each(?2))),'[]')"#,
+            [discovered, projects_arr], "[]")?
+        let total = std.num.parse_u64(scalar(host, "SELECT coalesce(json_array_length(?),0)", discovered, "0")?) ?? 0
+        if total >= 10000 {
+            return .Err("T3 Code returned an incomplete project list. No new folders were imported.")
+        }
+        let nc = page_val.get("nextCursor") ?? std.json.Value.Null
+        let next_cursor_opt: Option<i64> = if nc is .Null { .None } else { nc.as_i64() }
+        match next_cursor_opt {
+            .Some(next_c) => { cursor = next_c },
+            .None => break
+        }
+    }
+    .Ok(discovered)
+}
+
+priv fn execute_project_import(db: u64, execution: u64, now: i64) -> Result<str, str>
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno, std.sys.IoError } {
+    let host = Tx { db }
+    let local_env = connected_environment(host)?
+    if local_env == "" { return .Err("Tot project execution is not ready yet.") }
+    let conn = stored_json(host, "tot-project-import-connection")?
+    let projects_json = ""
+    let conn_ep = ""
+    if conn is .Object { .. } {
+        let exp: i64 = (conn.get("expiresAt") ?? std.json.Value.Null).as_i64() ?? 0
+        if exp <= now {
+            return .Err("Reconnect T3 Code to refresh its project folders. Existing Tot projects are unchanged.")
+        }
+        conn_ep = attr(conn, "endpoint")
+        let token = attr(conn, "token")
+        let src_env = attr(conn, "environmentId")
+        let (_, ep_host, _) = parse_origin_with_paths(conn_ep, false)
+        if !is_loopback_host(ep_host) {
+            let local_t3 = match fetch_t3_descriptor("http://127.0.0.1:3773") {
+                .Ok(d) => attr(d, "environmentId"),
+                .Err(_) => ""
+            }
+            if local_t3 != src_env {
+                return .Err("These T3 Code folders belong to another computer. Import from T3 Code on your Tot host, or add folders on this host instead.")
+            }
+        }
+        let fetched = match fetch_t3_projects_list(db, conn_ep, token)? {
+            .Ok(list) => list,
+            .Err(msg) => return .Err(msg)
+        }
+        let still_env = attr(stored_json(host, "tot-project-import-connection")?, "environmentId")
+        if still_env != src_env {
+            return .Err("The project source changed. Retry the import.")
+        }
+        projects_json = fetched.clone()
+        transaction(db, true, |mut tx: Tx| -> () {
+            let src_obj = first(tx, "SELECT json_object('environmentId',?1,'projects',json(?2))", [src_env.clone(), fetched.clone()], "{}")?
+            save_setting(tx, "tot-project-import-source", src_obj)?
+        })?
+    } else {
+        let saved_src = setting(host, "tot-project-import-source", "null")?
+        projects_json = scalar(host, "SELECT coalesce(?->'projects','[]')", saved_src, "[]")?
+    }
+
+    let result_json = transaction(db, true, |mut htx: Tx| -> str {
+        let imported_ids = std.Set.new<str>()
+        let imported_json = "[]"
+        let unavailable_json = "[]"
+        let rows = statement(htx, r#"SELECT coalesce(value->>'id',''), coalesce(value->>'title',''),
+            coalesce(value->>'workspaceRoot',''), CASE WHEN value->>'deletedAt' IS NOT NULL THEN '1' ELSE '0' END
+            FROM json_each(?)"#, [projects_json.clone()])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let pid = column(rows, 0)?
+            let title = column(rows, 1)?
+            let ws_root = column(rows, 2)?
+            let deleted = column(rows, 3)? == "1"
+            if deleted { continue }
+            if ws_root == "" {
+                unavailable_json = first(htx, "SELECT json_insert(?1,'$[#]',json_object('title',?2,'reason','This project has no local folder on the Tot host.'))",
+                    [unavailable_json, title], "[]")?
+                continue
+            }
+            match register_project_folder(htx, execution, ws_root, title, pid)? {
+                .Ok(saved_proj) => {
+                    let saved_id = scalar(htx, "SELECT ?->>'id'", saved_proj, "")?
+                    if saved_id != "" && !imported_ids.contains(saved_id) {
+                        let _ = imported_ids.insert(saved_id.clone())
+                        imported_json = first(htx, "SELECT json_insert(?1,'$[#]',?2)", [imported_json, saved_id], "[]")?
+                    }
+                },
+                .Err(reason) => {
+                    unavailable_json = first(htx, "SELECT json_insert(?1,'$[#]',json_object('title',?2,'reason',?3))",
+                        [unavailable_json, title, reason], "[]")?
+                }
+            }
+        }
+        if imported_ids.len() > 0 {
+            refresh_projects(htx, Tx { db: execution }, local_env)?
+        }
+        let now_ms = std.sys.Clock.wall().ns / 1000000
+        let out = first(htx, r#"SELECT json_object('imported',json(?1),'unavailable',json(?2),
+            'at',CAST(?3 AS INTEGER),'endpoint',nullif(?4,''))"#,
+            [imported_json, unavailable_json, "$now_ms", conn_ep.clone()], "{}")?
+        save_setting(htx, "tot-project-import-completed", out.clone())?
+        out
+    })?
+    .Ok(result_json)
+}
+
+fn project_import_run(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno, std.sys.IoError } {
+    if guard(Tx { db }, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
+    match execute_project_import(db, execution, now)? {
+        .Ok(result) => http.Response.json(200, std.json.decode<std.json.Value>(result)?),
+        .Err(msg) => denied(400, msg)
+    }
+}
+
+fn project_import_callback(db: u64, execution: u64, req: http.Request, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno, std.sys.IoError } {
+    let host = Tx { db }
+    let pending = stored_json(host, "tot-project-import-pending-auth")?
+    if !(pending is .Object { .. }) {
+        return denied(400, "This connection request expired. Start again in Tot.")
+    }
+    let p_state = attr(pending, "state")
+    let created: i64 = (pending.get("createdAt") ?? std.json.Value.Null).as_i64() ?? 0
+    let q_state = query_arg(req, "state", "")
+    let q_iss = query_arg(req, "iss", "")
+    let q_err = query_arg(req, "error", "")
+    let q_code = query_arg(req, "code", "")
+    if q_state == "" || q_state != p_state || now - created > 600000 {
+        return denied(400, "This connection request expired. Start again in Tot.")
+    }
+    let meta = pending.get("metadata") ?? std.json.Value.Null
+    if q_iss != attr(meta, "issuer") {
+        return denied(400, "T3 authorization issuer did not match.")
+    }
+    if q_err != "" {
+        return denied(400, "T3 connection was declined. You can connect again from Tot.")
+    }
+    if q_code == "" {
+        return denied(400, "T3 did not return an authorization code.")
+    }
+    let t3_ep = attr(pending, "endpoint")
+    let tok_ep = attr(meta, "token_endpoint")
+    let body = form_encode([
+        ("grant_type", "authorization_code"),
+        ("code", q_code),
+        ("client_id", attr(pending, "clientId")),
+        ("redirect_uri", attr(pending, "redirectUri")),
+        ("code_verifier", attr(pending, "verifier")),
+        ("resource", "$t3_ep/mcp")
+    ])
+    let empty: Vec<(str, str)> = Vec.new()
+    let (tok_val, _) = match t3_http_json(t3_ep, url_path_of(tok_ep), .Post, "application/x-www-form-urlencoded", body, empty.view_of(), 15000) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let desc = match fetch_t3_descriptor(t3_ep) {
+        .Ok(v) => v,
+        .Err(msg) => return denied(400, msg)
+    }
+    let p_desc = pending.get("descriptor") ?? std.json.Value.Null
+    if attr(desc, "environmentId") != attr(p_desc, "environmentId") {
+        return denied(400, "The T3 environment changed during connection.")
+    }
+    let granted_scope = std.text.trim(attr(tok_val, "scope"))
+    if granted_scope != "orchestration:read" {
+        return denied(400, "Choose read-only access on the T3 Code approval page for project import, then retry.")
+    }
+    let access_token = attr(tok_val, "access_token")
+    let expires_in: i64 = (tok_val.get("expires_in") ?? std.json.Value.Null).as_i64() ?? 3600
+    if access_token == "" { return denied(400, "T3 did not return an access token.") }
+    let env_id = attr(desc, "environmentId")
+    let old = stored_json(host, "tot-project-import-connection")?
+    if attr(old, "environmentId") != "" && attr(old, "environmentId") != env_id {
+        return denied(400, "This Tot store is bound to another T3 environment. Use a separate TOT_DATA_DIR.")
+    }
+    let cred_id = secret()?
+    let expires_at = now + expires_in * 1000
+    transaction(db, true, |mut tx: Tx| -> () {
+        let saved = first(tx, r#"SELECT json_object('endpoint',?1,'token',?2,'expiresAt',CAST(?3 AS INTEGER),
+            'scope',?4,'credentialId',?5,'environmentId',?6,'version',?7,'label',?8)"#,
+            [t3_ep.clone(), access_token.clone(), "$expires_at", granted_scope.clone(), cred_id.clone(),
+             env_id.clone(), attr(desc, "serverVersion"), attr(desc, "label")], "{}")?
+        save_setting(tx, "tot-project-import-connection", saved)?
+        save_setting(tx, "tot-project-import-pending-auth", "null")?
+    })?
+    let imported_json = match execute_project_import(db, execution, now)? {
+        .Ok(r) => r,
+        .Err(msg) => return denied(400, msg)
+    }
+    let imp_count = scalar(host, "SELECT coalesce(json_array_length(?,'$.imported'),0)", imported_json, "0")?
+    let unavail_count = scalar(host, "SELECT coalesce(json_array_length(?,'$.unavailable'),0)", imported_json, "0")?
+    let html = "<!doctype html><title>Tot project import</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}h1{line-height:1.2}</style><h1>Project import finished</h1><p>$imp_count imported; $unavail_count unavailable. Switch back to the Tot app and choose Refresh projects in Settings → Projects. Your existing T3 Code threads stay in place.</p>"
+    http.Response.text(200, html).with_header("Content-Type", "text/html; charset=utf-8").with_header("Cache-Control", "no-store")
+}

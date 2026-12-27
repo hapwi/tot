@@ -1,0 +1,340 @@
+namespace tot
+
+// A disposable host with a disabled provider. Exercise the actual HTTP
+// router, WebSocket detach, and durable databases, including reconnects.
+priv struct PhonePeer { port: u16, cookie: str, tx: Tx }
+priv struct PhoneReply { headers: str, body: str }
+priv const PHONE_PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+
+priv fn phone_read(fd: std.os.Fd, mut input: std.bytes.Bytes, deadline: u64) -> bool
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    while std.sys.Clock.now()<deadline {
+        let count = try { std.sys.Net.recv_upto(fd,mut input,65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(3)); continue },
+            err => fail err
+        }
+        assert count>0
+        return true
+    }
+    false
+}
+
+priv fn phone_http(peer: PhonePeer, path: str, post: bool, status: u16) -> PhoneReply
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, CodexError, std.Malformed } {
+    let deadline = std.sys.Clock.now()+6000000000
+    let fd = opencode_connect_fd(std.sys.SocketAddr.localhost(peer.port),deadline)?
+    defer std.sys.Net.close_quiet(move fd)
+    let host = "127.0.0.1:${peer.port}"
+    let method = if post { "POST" } else { "GET" }
+    let body = if post { "{}" } else { "" }
+    let request = "$method $path HTTP/1.1\r\nHost: $host\r\nOrigin: http://$host\r\nX-Tot-Request: 1\r\nX-T3-Orchestration-Protocol: 2\r\nCookie: ${peer.cookie}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+    opencode_send_all(fd,std.bytes.of_str(request),deadline)?
+    let buf = std.bytes.Bytes.new()
+    while find_header_end(buf.view_of()).is_none() {
+        assert buf.len()<32768 && phone_read(fd,mut buf,deadline)?
+    }
+    let end = find_header_end(buf.view_of()) ?? 0u64
+    let headers = std.text.from_utf8_slice(buf.view_range(0,end))?
+    assert headers.starts_with("HTTP/1.1 $status ")
+    let length = -1i64
+    for line in headers.split("\r\n") {
+        if std.text.lower(line).starts_with("content-length:") { length=std.text.parse_i64(line[15..line.len()].trim()) ?? -1i64 }
+    }
+    assert length>=0 && length<3000000
+    while buf.len()<end+4+length.to_u64() { assert phone_read(fd,mut buf,deadline)? }
+    let data = buf.view_range(end+4,buf.len())
+    let text = if std.text.lower(headers).contains("content-type: image/png") {
+        std.enc.base64_str(data,.Standard)
+    } else { std.text.from_utf8_slice(data)? }
+    PhoneReply { headers, body: text }
+}
+
+priv fn phone_open(peer: PhonePeer) -> std.os.Fd
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, CodexError, std.Malformed, DbError } {
+    let ticket = scalar(peer.tx,"SELECT ?->>'ticket'",phone_http(peer,"/api/auth/websocket-ticket",true,200)?.body,"")?
+    assert valid_token(ticket)
+    let deadline = std.sys.Clock.now()+6000000000
+    let fd = opencode_connect_fd(std.sys.SocketAddr.localhost(peer.port),deadline)?
+    let request = "GET /ws?wsTicket=$ticket&orchestrationProtocol=2 HTTP/1.1\r\nHost: 127.0.0.1:${peer.port}\r\nCookie: ${peer.cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    try {
+        opencode_send_all(fd,std.bytes.of_str(request),deadline)?
+        let input = std.bytes.Bytes.new()
+        while find_header_end(input.view_of()).is_none() {
+            assert input.len()<32768 && phone_read(fd,mut input,deadline)?
+        }
+        assert input.to_str()?.starts_with("HTTP/1.1 101 ")
+    } catch { err => { std.sys.Net.close_quiet(move fd); fail err } }
+    fd
+}
+
+priv fn phone_send(fd: std.os.Fd, raw: str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, CodexError } {
+    let frame = http.ws_encode_frame(true,1,std.bytes.of_str(raw),.Some([97u8,98u8,99u8,100u8]))
+    opencode_send_all(fd,frame.view_of(),std.sys.Clock.now()+6000000000)?
+}
+
+priv fn phone_receive(peer: PhonePeer, fd: std.os.Fd, id: str) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError, std.sys.IoError, std.Malformed } {
+    let deadline = std.sys.Clock.now()+6000000000
+    let input = std.bytes.Bytes.new()
+    loop {
+        assert phone_read(fd,mut input,deadline)?
+        let decoded = http.ws_decode_frame(input.view_of(),1000000)
+        if decoded is .Incomplete { continue }
+        let .Frame { frame, consumed } = decoded else { assert false; return "" }
+        assert consumed==input.len() && !frame.masked && frame.opcode==1
+        let raw = std.text.from_utf8(frame.payload)?
+        assert scalar(peer.tx,"SELECT ?->>'requestId'",raw,"")?==id
+        raw
+    }
+}
+
+priv fn phone_rpc(peer: PhonePeer, fd: std.os.Fd, id: str, tag: str, payload: str) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError, std.sys.IoError, CodexError, std.Malformed } {
+    phone_send(fd,"{\"_tag\":\"Request\",\"id\":\"$id\",\"tag\":\"$tag\",\"payload\":$payload}")?
+    phone_receive(peer,fd,id)?
+}
+
+priv fn phone_subscribe(peer: PhonePeer, fd: std.os.Fd, after: str) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError, std.sys.IoError, CodexError, std.Malformed } {
+    let cursor = if after=="" { "" } else { ",\"afterSequence\":$after" }
+    phone_rpc(peer,fd,"1","orchestration.subscribeThread","{\"threadId\":\"tot-chat:s\",\"acceptBoundedSnapshot\":true$cursor}")?
+}
+
+priv fn phone_seed(host: Tx, peer: PhonePeer, root: str)
+    needs { SQLite, std.sys.Host } fails { DbError, std.sys.IoError, std.Malformed, CodexError } {
+    let tx = peer.tx
+    let env = scalar(tx,"SELECT ?->>'environmentId'",phone_http(peer,"/api/in-flight",false,200)?.body,"")?
+    assert env!=""
+    let project = "tot-chat-project:$env"
+    let selection = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+    save_setting(host,"chat-access-ceiling",std.json.encode("approval-required"))?
+    save_setting(host,"chat-selection",selection)?
+    save_setting(host,"chat-session:s",first(host,r#"SELECT json_object('backend','tot-t3','id','s','epoch','epoch',
+        'environmentId',?,'threadId','tot-chat:s','projectId',?,'selection',json(?))"#,[env.clone(),project.clone(),selection.clone()],"")?)?
+    save_setting(host,"chat-current-session",std.json.encode("s"))?
+    save_setting(host,"coordinator-backend",std.json.encode("tot-t3"))?
+    save_setting(host,"chat-t3-runtime",scalar(host,"SELECT json_object('environmentId',?,'workspace','/chat')",env,"")?)?
+    save_setting(host,"chat-handoff",r#"{"epoch":"epoch","phase":"active","to":{"threadId":"tot-chat:s"}}"#)?
+    save_setting(host,"discovery",first(host,"SELECT json_object('environmentId',?,'projects',json_array(json_object('id','p','workspaceRoot',?)))",
+        [env.clone(),root.clone()],"")?)?
+    run_sql(tx,"INSERT INTO tot_chat_origin VALUES(?,'s','epoch','tot-chat:s',?,'now')",[env,selection])?
+    run_sql(tx,r#"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+        VALUES(?,'Project','/chat','[]','now','now'),('p','Project',?,'[]','now','now')"#,[project.clone(),root.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('tot-chat:s',?1,'Chat','codex',
+        'approval-required','default',NULL,'now','now',NULL,NULL,json_object('id','tot-chat:s','projectId',?1,
+        'title','Chat','runtimeMode','approval-required','interactionMode','default','modelSelection',json_object(
+        'instanceId','codex','model','offline'),'createdAt','now','updatedAt','now','providerInstanceId','codex'),'codex')"#,[project])?
+    let image = r#"{"id":"photo","type":"image","name":"image.png","mimeType":"image/png"}"#
+    run_sql(tx,r#"WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<504)
+        INSERT INTO orchestration_v2_projection_messages SELECT cast(x AS text),'tot-chat:s',NULL,NULL,'assistant',0,'now','now',
+        json_object('text',CASE WHEN x=504 THEN ? ELSE cast(x AS text) END,
+            'attachments',json(CASE WHEN x=504 THEN json_array(json(?)) ELSE '[]' END)) FROM n"#,
+        ["![Image]($root/linked.png)",image.clone()])?
+    run_sql(tx,"INSERT INTO tot_photos VALUES('photo','published',0,?,?,'tot-chat:s','504',0)",[image,PHONE_PNG])?
+    let file = r#"{"id":"doc","type":"file","name":"notes.txt","mimeType":"text/plain","sizeBytes":5}"#
+    run_sql(tx,"UPDATE orchestration_v2_projection_messages SET payload_json=json_insert(payload_json,'$.attachments[#]',json(?)) WHERE message_id='504'",[file.clone()])?
+    run_sql(tx,"INSERT INTO tot_photos VALUES('doc','published',0,?,cast('notes' AS blob),'tot-chat:s','504',1)",[file])?
+    std.sys.Fs.write("$root/linked.png",std.enc.base64_decode_vec(std.bytes.of_str(PHONE_PNG),.Standard)?)?
+    let folder = "$root/tot-dev.execution/attachments"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/card-html.html","<p>Card</p>")?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+        VALUES('card','tot-chat:s',1,'dynamic_tool','completed','then',
+        '{"toolName":"html_render","output":{"htmlRender":{"attachmentId":"card-html","title":"Card","height":300},"private":"sensitive"}}')"#,[])?
+}
+
+test "native conversation loopback reconnect, bounded replay, media, oversized history and dispatch" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-socket",|root: str| -> () {
+            let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
+            cmd.cwd=root.clone()
+            cmd.env=.Some(["HOME=$root","TOT_BLOOD_CODEX=/bin/false","TOT_BLOOD_PORT=0"])
+            let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let origin = read_origin(mut child)?
+            let port = std.num.parse_u16(std.text.strip_prefix(origin,"http://127.0.0.1:")?)?
+            let host = Tx { db: SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?) }
+            let tx = Tx { db: SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?) }
+            defer { let _ = SQLite.close(host.db); let _ = SQLite.close(tx.db) }
+            check_db(SQLite.exec(host.db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(tx.db,c"PRAGMA busy_timeout=3000"))?
+            let peer = PhonePeer { port, cookie:"", tx: Tx { db: tx.db } }
+            phone_seed(host,peer,root)?
+            let bootstrap = phone_http(peer,"/api/chat/bootstrap",true,200)?
+            for line in bootstrap.headers.split("\r\n") {
+                if std.text.lower(line).starts_with("set-cookie:") { peer.cookie=line[11..line.len()].trim().split(";")[0].clone() }
+            }
+            assert peer.cookie.starts_with("tot-chat-session=")
+            let latest = phone_reconnect(peer)?
+            phone_media_dispatch(peer,root,latest)?
+        })?
+    }
+}
+
+priv const PHONE_ACK: str = r#"{"_tag":"Ack","requestId":"1"}"#
+priv const PHONE_HISTORY: str = "/api/orchestration/threads/tot-chat%3As/history?cursor="
+
+priv fn phone_append(tx: Tx, stream: str, index: u64, text: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
+        event_type,occurred_at,actor_kind,payload_json,metadata_json,application_event_version)
+        SELECT ?1,'thread',?2,coalesce(max(stream_version)+1,0),'message.updated','now','server',
+        json_object('id','answer','threadId',?2,'role','assistant','text',?3,'private','hidden','streaming',json('true')),'{}',2
+        FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=?2 RETURNING sequence"#,
+        ["$stream-$index",stream.clone(),text.clone()],"")?
+}
+
+priv fn phone_reconnect(peer: PhonePeer) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError, std.sys.IoError, CodexError, std.Malformed } {
+    let tx = Tx { db: peer.tx.db }
+    let thread = "tot-chat:s"
+    let start = phone_append(tx,thread,0,"initial")?
+    {
+        let fd = phone_open(peer)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert scalar(tx,"SELECT ?->>'$.values[0].snapshotSequence'",phone_subscribe(peer,fd,"")?,"")?==start
+    }
+    let expected: Vec<str> = []
+    for i in 1u64..38 {
+        let _ = phone_append(tx,"other",i,"unrelated")?
+        expected.push(phone_append(tx,thread,i,"delta-$i <tot-facts>secret</tot-facts>")?)
+    }
+    // A disconnect before the synchronization marker leaves the published
+    // cursor unchanged. Retry from that same anchor on a fresh connection.
+    let partial = ""
+    {
+        let fd = phone_open(peer)?
+        defer std.sys.Net.close_quiet(move fd)
+        partial=phone_subscribe(peer,fd,start)?
+        assert scalar(tx,"SELECT count(*) FROM json_each(?,'$.values') WHERE value->>'kind'='event'",partial,"")?=="32"
+    }
+    let tail = ""
+    {
+        let fd = phone_open(peer)?
+        defer std.sys.Net.close_quiet(move fd)
+        let first_batch = phone_subscribe(peer,fd,start)?
+        assert first_batch==partial
+        tail=phone_append(tx,thread,38,"live")?
+        phone_send(fd,r#"{"_tag":"Ack","requestId":"other"}"#)?
+        let pending = std.bytes.Bytes.new()
+        assert !phone_read(fd,mut pending,std.sys.Clock.now()+450000000)?
+        phone_send(fd,PHONE_ACK)?
+        let second = phone_receive(peer,fd,"1")?
+        assert scalar(tx,"SELECT ?->>'$.values[#-1].kind'",second,"")?=="synchronized"
+        let offset = 0u64
+        for raw in [first_batch,second] {
+            assert !raw.contains("hidden") && !raw.contains("secret") && !raw.contains("unrelated")
+            let rows = statement(tx,r#"SELECT value->>'sequence',value->>'$.event.payload.text' FROM json_each(?,'$.values')
+                WHERE value->>'kind'='event' ORDER BY key"#,[raw.clone()])?
+            defer { let _ = SQLite.finish(rows) }
+            while next_row(rows)? {
+                assert offset<expected.len() && column(rows,0)?==expected[offset]
+                offset+=1
+                assert column(rows,1)?=="delta-$offset"
+            }
+        }
+        assert offset==expected.len()
+        phone_send(fd,PHONE_ACK)?
+        let live = phone_receive(peer,fd,"1")?
+        assert scalar(tx,r#"SELECT ?1->>'$.values[0].sequence' WHERE json_array_length(?1,'$.values')=1
+            AND ?1->>'$.values[0].event.payload.text'='live'"#,live,"")?==tail
+    }
+    {
+        let fd = phone_open(peer)?
+        defer std.sys.Net.close_quiet(move fd)
+        assert scalar(tx,"SELECT ?->'values'",phone_subscribe(peer,fd,tail)?,"")?==r#"[{"kind":"synchronized"}]"#
+    }
+    run_sql(tx,"DELETE FROM orchestration_events WHERE sequence=?",[expected[1].clone()])?
+    let fd = phone_open(peer)?
+    defer std.sys.Net.close_quiet(move fd)
+    let reset = phone_subscribe(peer,fd,start)?
+    assert scalar(tx,r#"SELECT ?1->>'$.values[0].snapshotSequence' WHERE ?1->>'$.values[0].kind'='snapshot'
+        AND json_type(?1,'$.values[0].loadNewestPage') IS NULL"#,reset,"")?==tail
+    let huge = ""
+    for _ in 0u64..120000 { huge.push("完整🌍\"\n") }
+    assert huge.len()==1440000
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES
+        ('answer','tot-chat:s',NULL,NULL,'assistant',0,'z','z',json_object('text',?))"#,[huge.clone()])?
+    let latest = phone_append(tx,thread,39,huge)?
+    phone_send(fd,PHONE_ACK)?
+    let large = phone_receive(peer,fd,"1")?
+    let cursor = first(tx,r#"SELECT value->>'historyCursor' FROM json_each(?,'$.values') WHERE value->>'kind'='snapshot'
+        AND value->'loadNewestPage'='true' AND value->'hasMoreHistory'='true' AND value->>'snapshotSequence'=cast(? AS integer)"#,
+        [large,latest.clone()],"")?
+    assert cursor=="inclusive:answer"
+    let page = phone_http(peer,"$PHONE_HISTORY$cursor",false,200)?
+    assert scalar(tx,r#"SELECT ?1->>'$.items[0].item.text' WHERE json_array_length(?1,'$.items')=1
+        AND ?1->>'nextCursor'='m:answer' AND ?1->'hasMoreHistory'='true'"#,page.body,"")?==huge
+    run_sql(tx,"DELETE FROM orchestration_v2_projection_messages WHERE message_id='answer'",[])?
+    latest
+}
+
+priv fn phone_asset(peer: PhonePeer, fd: std.os.Fd, id: str, resource: str) -> str
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError, std.sys.IoError, CodexError, std.Malformed } {
+    let response = phone_rpc(peer,fd,id,"assets.createUrl","{\"resource\":$resource}")?
+    let url = scalar(peer.tx,"SELECT ?->>'$.exit.value.relativeUrl'",response,"")?
+    assert url.starts_with("/api/assets/")
+    url
+}
+
+priv fn phone_media_dispatch(peer: PhonePeer, root: str, latest: str)
+    needs { SQLite, std.sys.Net, std.sys.Clock } fails { DbError, std.sys.IoError, CodexError, std.Malformed } {
+    let tx = Tx { db: peer.tx.db }
+    let receipt = ""
+    {
+        let fd = phone_open(peer)?
+        defer std.sys.Net.close_quiet(move fd)
+        let snapshot = phone_subscribe(peer,fd,"")?
+        let cursor = scalar(tx,"SELECT ?1->>'$.values[0].historyCursor' WHERE ?1->'$.values[0].hasMoreHistory'='true'",snapshot,"")?
+        assert cursor!="" && snapshot.contains("outputOmitted") && !snapshot.contains("sensitive")
+        let path = "$PHONE_HISTORY$cursor"
+        let page = phone_http(peer,path,false,200)?
+        assert scalar(tx,"SELECT json_array_length(?,'$.items')",page.body,"")?=="80"
+        let asset = phone_asset(peer,fd,"2",r#"{"_tag":"attachment","attachmentId":"photo","fileName":"image.png","mimeType":"image/png","disposition":"inline"}"#)?
+        let photo = phone_http(peer,asset,false,200)?
+        assert photo.body==PHONE_PNG && std.text.lower(photo.headers).contains("cache-control: private, no-store")
+        assert snapshot.contains("notes.txt")
+        let file = phone_asset(peer,fd,"8",r#"{"_tag":"attachment","attachmentId":"doc","fileName":"notes.txt","mimeType":"text/plain","disposition":"attachment"}"#)?
+        let download = phone_http(peer,file,false,200)?
+        assert download.body=="notes" && std.text.lower(download.headers).contains("content-disposition: attachment")
+        let detail = phone_rpc(peer,fd,"5","orchestration.getTurnItem",r#"{"threadId":"tot-chat:s","itemId":"card"}"#)?
+        assert scalar(tx,"SELECT ?->>'$.exit.value.item.output.htmlRender.title'",detail,"")?=="Card" && !detail.contains("sensitive")
+        let html = phone_asset(peer,fd,"6",r#"{"_tag":"attachment","attachmentId":"card-html","fileName":"visual.html","mimeType":"text/html","disposition":"inline"}"#)?
+        let document = phone_http(peer,html,false,200)?
+        assert document.body=="<p>Card</p>" && std.text.lower(document.headers).contains("content-security-policy: sandbox")
+        let media = scalar(tx,"SELECT json_object('_tag','media-file','threadId','tot-chat:s','path',?)","$root/linked.png","")?
+        let link = phone_asset(peer,fd,"7",media)?
+        assert phone_http(peer,link,false,200)?.body==PHONE_PNG
+        let anonymous = PhonePeer { port: peer.port, cookie:"", tx: Tx { db: tx.db } }
+        for url in [asset.clone(),path] { let _ = phone_http(anonymous,url,false,401)? }
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id='card'",[])?
+        run_sql(tx,"DELETE FROM orchestration_v2_projection_messages WHERE message_id='504'",[])?
+        for url in [asset,link,html,file] { let _ = phone_http(peer,url,false,404)? }
+        let command = r#"{"type":"message.dispatch","commandId":"tot-ios:message-12345678","messageId":"message-12345678",
+            "threadId":"tot-chat:s","text":"hello","attachments":[],"createdBy":"user","creationSource":"mobile",
+            "deliveryIntent":"auto","preserveActiveModel":true,"dispatchMode":{"type":"start_immediately"}}"#
+        let tag = "orchestration.dispatchCommand"
+        let answer = scalar(tx,"SELECT ?->'exit'",phone_rpc(peer,fd,"3",tag,command)?,"")?
+        assert scalar(tx,"SELECT ?->>'_tag'",answer,"")?=="Success"
+        assert scalar(tx,"SELECT ?->'exit'",phone_rpc(peer,fd,"4",tag,command)?,"")?==answer
+        assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")?=="1"
+        receipt=scalar(tx,"SELECT ?->>'$.value.sequence'",answer,"")?
+    }
+    let fd = phone_open(peer)?
+    defer std.sys.Net.close_quiet(move fd)
+    let batch = phone_subscribe(peer,fd,latest)?
+    // Compare every sequence to the durable stream, including non-message
+    // events, through the last event published in this catch-up.
+    assert first(tx,r#"WITH events AS (
+        SELECT key,value->>'kind' kind,value->>'sequence' seq,value->'event' e FROM json_each(?1,'$.values')
+        WHERE key<json_array_length(?1,'$.values')-1)
+        SELECT 1 WHERE ?1->>'$.values[#-1].kind'='synchronized'
+          AND NOT EXISTS(SELECT 1 FROM events WHERE kind!='event')
+          AND (SELECT json_group_array(seq ORDER BY key) FROM events)=
+              (SELECT json_group_array(sequence ORDER BY sequence) FROM orchestration_events WHERE stream_id='tot-chat:s'
+                AND sequence>?2 AND sequence<=(SELECT seq FROM events ORDER BY key DESC LIMIT 1))
+          AND (SELECT count(*) FROM events WHERE e->>'type'='turn-item.updated'
+              AND e->>'$.payload.messageId'='message-12345678')=1
+          AND EXISTS(SELECT 1 FROM events WHERE e->>'type'='turn-item.updated'
+              AND e->>'$.payload.messageId'='message-12345678' AND e->>'$.payload.text'='hello')
+          AND EXISTS(SELECT 1 FROM events WHERE seq=cast(?3 AS integer))"#,[batch,latest.clone(),receipt],"")?=="1"
+}

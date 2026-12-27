@@ -412,7 +412,7 @@ mod tests {
         engine.send(Cmd::Show {
             id: Some(id),
             rect: [0, 0, 800, 600],
-            cuts: [None; 5],
+            cuts: [None; 4],
             viewport: None,
         });
         let ready = |s: &State| {

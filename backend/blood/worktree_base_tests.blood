@@ -1,0 +1,86 @@
+namespace tot
+
+priv fn worktree_fixture_remote(dir: str, root: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let remote = std.sys.Fs.resolve("$dir/public remote")?
+    let _ = fixture_git(root,["clone","--quiet","--no-local",root.clone(),remote.clone()])?
+    let _ = fixture_git(root,["remote","add","origin",remote.clone()])?
+    let _ = fixture_git(remote,["switch","-qc","trunk"])?
+    std.sys.write_text("$remote/file","remote")?
+    let _ = fixture_git(remote,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qam","new on trunk"])?
+    remote
+}
+
+test "worktree base follows the remote default, survives an outage and pins retries across a remote change" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-origin", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let local = clean_head(root)
+            let remote = worktree_fixture_remote(dir,root)?
+            let fresh = clean_head(remote)
+            assert fresh!="" && fresh!=local
+            std.sys.write_text("$root/file","draft")?
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx=Tx { db }
+            run_sql(tx,r#"INSERT INTO tot_worker_checkouts(parent_run,request_id,identity_hash,thread_id,workspace_root)
+                VALUES('parent','retry','hash','job',?)"#,[root.clone()])?
+            assert worktree_origin(root)==remote
+            assert worktree_transport(root,remote)=="file"
+            assert prepare_checkout(tx,root,"job",true,"")?==""
+            assert clean_head("$root-tot-job")==fresh
+            assert first(tx,"SELECT branch||'/'||source FROM tot_worktree_bases",[],"")?=="trunk/origin"
+            let _ = fixture_git(remote,["-c","user.name=Tot","-c","user.email=tot@localhost","commit","-qm","later","--allow-empty"])?
+            run_sql(tx,"UPDATE tot_worker_checkouts SET verified=0",[])?
+            assert prepare_checkout(tx,root,"job",true,"")?==""
+            assert clean_head("$root-tot-job")==fresh
+            assert checkout_git(root,["symbolic-ref","refs/remotes/origin/HEAD"])==.Some("refs/remotes/origin/trunk\n")
+            std.sys.Fs.rename(remote,"$dir/unavailable")?
+            let offline = select_worktree_base(root,true,"")
+            assert offline.is_some()
+            if offline is .Some(base) { assert base.head==fresh && base.source=="cached" }
+            assert select_worktree_base(root,true,"bogus").is_none()
+            if select_worktree_base(root,true,"main") is .Some(base) { assert base.head==local && base.source=="requested" }
+            else { assert false }
+            assert std.sys.Fs.read_text("$root/file")?=="draft" && integration_head(root)==local
+        })?
+    }
+}
+
+test "worktree defaults distinguish empty folders and refused checkouts and keep project preferences" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-policy", |dir: str| -> () {
+            let root = checkout_fixture(dir)?
+            let path = std.sys.Fs.resolve("$dir/empty")?
+            std.sys.Fs.make_dir_all(path)?
+            assert initial_folder(path)
+            assert checkout_git(path,["init","-q"]).is_some()
+            assert initial_folder(path)
+            assert !initial_folder(root)
+            std.sys.Fs.make_dir_all("$root/inner")?
+            assert !initial_folder("$root/inner")
+            std.sys.Fs.symlink(root,"$dir/link")?
+            assert !initial_folder("$dir/link")
+            assert same_active_folder(std.sys.Fs.stat(root)?,"$dir/link")
+            assert !same_active_folder(std.sys.Fs.stat(root)?,"$dir/missing")
+            let db = SQLite.open(c":memory:")
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            init_execution(db)?
+            let tx=Tx { db }
+            run_sql(tx,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
+            let args = std.json.decode<std.json.Value>("{}")?
+            assert isolate_assignment(tx,tx,"p",root,true,args)?
+            assert !isolate_assignment(tx,tx,"p",root,false,args)?
+            assert !isolate_assignment(tx,tx,"p",path,true,args)?
+            assert refresh_worktree(tx,"p")?
+            save_project_override(tx,"p",r#"{"defaultThreadEnvMode":"local","defaultAutoPull":false}"#)?
+            assert !isolate_assignment(tx,tx,"p",root,true,args)? && !refresh_worktree(tx,"p")?
+            assert isolate_assignment(tx,tx,"p",root,true,std.json.decode<std.json.Value>(r#"{"isolation":"worktree"}"#)?)?
+            assert isolate_assignment(tx,tx,"p",root,true,std.json.decode<std.json.Value>(r#"{"baseRef":"main"}"#)?)?
+            save_project_override(tx,"p",r#"{"defaultThreadEnvMode":"worktree"}"#)?
+            assert !isolate_assignment(tx,tx,"p",root,true,std.json.decode<std.json.Value>(r#"{"isolation":"shared"}"#)?)?
+        })?
+    }
+}

@@ -1,25 +1,25 @@
-# Local desktop releases
+# Historical desktop release process
+
+> **Archived.** These steps record how Tot was built while the repository was private. New release builds, signing and distribution run in [GitHub Actions](release-policy.md#development-and-delivery). For local testing, use [Tot Dev](development.md#run-tot-dev).
 
 For Stable, local builds can publish the same GitHub Release archives, manifests, checksums, Linux update feed and Mac blockmap used by the in-app updater. Stable packaging is manual. [Latest snapshots](desktop-update-channels.md) build only in GitHub Actions.
 
 ## Paired local build
 
-On the Linux builder, run `vp run release:pair --check` for a read-only check of both builders, signing, notarization access and GitHub permissions. The Linux checkout is `~/tot-release-src-linux`. The Apple Silicon checkout is `~/tot-release-src` on SSH host `mac` (override with `TOT_RELEASE_MAC`). Both need rsync. Keep the signing environment in `~/.private_keys/tot-signing/signing.env` on the Mac.
+On the Linux builder, run `bun run release:pair --check` for a read-only check of both builders, signing, notarization access and GitHub permissions. The Linux checkout is `~/tot-release-src-linux`. The Apple Silicon checkout is `~/tot-release-src` on SSH host `mac` (override with `TOT_RELEASE_MAC`). Both need rsync. Keep the signing environment in `~/.private_keys/tot-signing/signing.env` on the Mac.
 
-Only after release approval, run `vp run release:pair --publish VERSION FULL_MAIN_SHA` from clean, merged main on Linux. The command transfers the exact Git commit, builds on both computers in parallel, uploads verified Linux assets to the private draft while the Mac finishes, then transfers and uploads the verified Mac artifacts. Publication still requires both receipts. The public mirror uses local copies checked against the private asset sizes and SHA-256 digests, downloading any missing files. A failure can leave a partial private draft. The public download repository receives the packaged release assets. Private source stays in the original repository. An interrupted upload can reuse the matching build receipts, which are verified on upload. This command does not install either app.
+Only after release approval, run `bun run release:pair --publish VERSION FULL_MAIN_SHA` from clean, merged main on Linux. The command transfers the exact Git commit, builds on both computers in parallel, uploads verified Linux assets to the private draft while the Mac finishes, then transfers and uploads the verified Mac artifacts. Publication still requires both receipts. The public mirror uses local copies checked against the private asset sizes and SHA-256 digests, downloading any missing files. A failure can leave a partial private draft. The public download repository receives the packaged release assets. Private source stays in the original repository. An interrupted upload can reuse the matching build receipts, which are verified on upload. This command does not install either app.
 
 ## Individual steps
 
-For the **2.30.2 Latest bootstrap only**, use reviewed source commit `4717806fd5c54881e9b009ac8fa4d6ae6f3e1078`. It is based on the published 2.30.1 source and changes only the signed GitHub feed client, Mac signing and packaging, and version metadata. Keep it in main ancestry, but build the bootstrap commit itself, **not** the main tip. Use the individual local steps and the pinned `TOT_SNAPSHOT_BASE_URL` and `TOT_SNAPSHOT_PUBLIC_KEY` on both builders. The normal hosted Stable workflow still packages the main commit; it cannot substitute for this bootstrap.
+Use a dedicated clean checkout at the approved merged release commit on each builder. Linux x64 builds on Linux x64 and Apple Silicon builds on an Apple Silicon Mac. Keep outputs separate from installed runtime paths. Prepare Blood 0.0.22, Clang, Rust, Bun 1.5.0, Go 1.27.3 and Git. Only the publishing computer needs GitHub release permissions.
 
-Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 26 LTS (26.15.1 or newer), [Vite+](https://viteplus.dev) (`vp`), Go 1.27.3, and Git. Vite+ runs the pinned Bun for Tot and the pinned pnpm 11.10.0 for the backend. Only the publishing machine needs authenticated `gh`.
-
-Install locked root dependencies with `vp install --frozen-lockfile --ignore-scripts`. Add the pinned Go binary to the build's PATH. These commands do not install, activate or restart Tot.
+Install locked dependencies with `bun install --frozen-lockfile --ignore-scripts` and `scripts/tot deps`. Put the pinned Go binary on PATH. These commands leave installed apps and hosts alone.
 
 Prepare once on the publishing machine, substituting the release version and full merged source commit:
 
 ```sh
-vp run release:local prepare 2.30.2 FULL_SOURCE_SHA
+bun run release:local prepare 2.30.2 FULL_SOURCE_SHA
 ```
 
 Save the printed numeric draft ID. Preparation can reset an unpublished draft for a corrected-source rebuild; do not repeat it between platform uploads. Published releases and existing tags are immutable.
@@ -27,7 +27,7 @@ Save the printed numeric draft ID. Preparation can reset an unpublished draft fo
 On each native machine:
 
 ```sh
-vp run release:local build 2.30.2 FULL_SOURCE_SHA
+bun run release:local build 2.30.2 FULL_SOURCE_SHA
 ```
 
 The Mac Rune app retains Tot’s bundle identifier and ships with a Developer ID signature and a notarization ticket. Set these on the Mac for the build command; the build refuses a Mac release without them:
@@ -48,18 +48,18 @@ Both platforms still verify assets and start the packaged host, backend, and rea
 Copy the complete `out/install/darwin-arm64` directory from the Mac to the publishing checkout if publishing from Linux. Transfer or upload each platform as soon as its checks pass. Do not prepare the draft again between uploads. Publish only after both verified platform uploads complete:
 
 ```sh
-vp run release:local upload 2.30.2 FULL_SOURCE_SHA DRAFT_ID linux-x64
-vp run release:local upload 2.30.2 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
-vp run release:local publish 2.30.2 FULL_SOURCE_SHA DRAFT_ID
+bun run release:local upload 2.30.2 FULL_SOURCE_SHA DRAFT_ID linux-x64
+bun run release:local upload 2.30.2 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
+bun run release:local publish 2.30.2 FULL_SOURCE_SHA DRAFT_ID
 ```
 
 Publication requires both platform receipts and matching uploaded digests, then performs the existing manifest/source/tag verification before creating the final immutable tag and marking the release Latest. A failed or incomplete build cannot receive a receipt. Keep partial drafts unpublished, retain build logs, and retry at the same source. A source correction requires rebuilding both platforms.
 
-For ordinary development, `vp run check:local` runs the same milestone and focused test list as the manual harness workflow. `vp run check:local --list` lists the focused files. Update `scripts/focused-tests.json` when adding a required regression check.
+For local host and desktop checks, select the relevant [verification command](blood-rune.md#verification-and-installation).
 
 See the [release timing notes](release-flow-performance.md) for measured bottlenecks and which checks cannot be skipped.
 
-After publication, users install through the normal in-app updater. Publishing is not installation or runtime verification on their devices.
+After publication, existing Blood installations can use the in-app updater. For the first switch from the previous host, follow [the migration guide](../scripts/UPGRADE.md). Publication is separate from installation and runtime verification.
 
 ## Build output cleanup
 
@@ -84,7 +84,7 @@ publication receipts after installation.
 After updating the app, finish on **each build machine**, including the Mac when Linux published:
 
 ```sh
-vp run release:local cleanup VERSION FULL_SOURCE_SHA /path/to/publication-vVERSION.json
+bun run release:local cleanup VERSION FULL_SOURCE_SHA /path/to/publication-vVERSION.json
 ```
 
 Copy that publication receipt back from the publishing machine along with the normal release

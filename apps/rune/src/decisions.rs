@@ -39,6 +39,7 @@ pub fn can_answer_from_scopes(scopes: Option<&[String]>, has_access_token: bool)
 pub enum DecisionOwner {
     /// Project/worker question from `GET /api/pending-input` -> `POST /api/pending-input/answer`.
     WorkerQuestion,
+    WorkerPermission,
     /// Primary agent / coordinator approval or question from
     /// `GET /api/coordinator/status` -> `POST /api/coordinator/answer`.
     Coordinator,
@@ -74,6 +75,7 @@ impl DecisionId {
     pub fn stable_key(&self) -> String {
         let prefix = match self.owner {
             DecisionOwner::WorkerQuestion => "worker",
+            DecisionOwner::WorkerPermission => "worker-permission",
             DecisionOwner::Coordinator => "coordinator",
         };
         format!("{prefix}:{}", self.key)
@@ -141,13 +143,30 @@ pub struct DecisionCard {
     pub questions: Vec<DecisionQuestion>,
     pub schema_hash: Option<String>,
     pub blocking: bool,
+    pub allowed_decisions: Vec<ApprovalChoice>,
     pub host_status: String,
     pub host_error: Option<String>,
     pub availability: DecisionAvailability,
     pub schema_changed: bool,
 }
 
+const APPROVAL_CHOICES: [ApprovalChoice; 3] = [
+    ApprovalChoice::Cancel,
+    ApprovalChoice::Decline,
+    ApprovalChoice::AcceptOnce,
+];
+
+fn offered_choices(values: &[String]) -> Vec<ApprovalChoice> {
+    APPROVAL_CHOICES.into_iter()
+        .filter(|choice| values.iter().any(|value| value == choice.wire_value()))
+        .collect()
+}
+
 impl DecisionCard {
+    fn needs_attention(&self) -> bool {
+        self.blocking && self.availability.is_live_pending()
+    }
+
     pub fn badge_label(&self) -> &'static str {
         match self.kind {
             DecisionKind::Approval => "Approval needed",
@@ -392,6 +411,14 @@ impl DecisionState {
             Ok(status) => {
                 self.loaded_coordinator = true;
                 self.coordinator_error = None;
+                for req in status.worker_permissions {
+                    let id = DecisionId { owner: DecisionOwner::WorkerPermission, key: req.key.clone() };
+                    if seen_ids.insert(id.clone()) && !self.confirmed.contains(&id)
+                        && let Some(card) = self.worker_permission_card(id, req)
+                    {
+                        next_items.push(card);
+                    }
+                }
                 let session = status.session.as_ref();
                 for req in status.pending {
                     let id = DecisionId::coordinator(req.key.clone());
@@ -408,7 +435,7 @@ impl DecisionState {
             Err(error) => {
                 self.coordinator_error = Some(error);
                 for existing in &self.items {
-                    if existing.id.owner == DecisionOwner::Coordinator
+                    if existing.id.owner != DecisionOwner::WorkerQuestion
                         && !self.confirmed.contains(&existing.id)
                         && !matches!(existing.availability, DecisionAvailability::NotActionable(_))
                         && seen_ids.insert(existing.id.clone())
@@ -531,12 +558,67 @@ impl DecisionState {
             summary: None,
             questions: req.questions,
             schema_hash,
-            blocking: true,
+            allowed_decisions: vec![],
+            blocking: req.blocking.unwrap_or(true),
             host_status: req.status,
             host_error: req.error.filter(|s| !s.trim().is_empty()),
             availability,
             schema_changed,
         }
+    }
+
+    // Worker permission targets come only from the request. The current chat
+    // session and catalog can refer to a different run of the same thread.
+    fn worker_permission_card(
+        &mut self,
+        id: DecisionId,
+        req: crate::host::WorkerPermission,
+    ) -> Option<DecisionCard> {
+        let allowed_decisions = offered_choices(&req.allowed_decisions);
+        if allowed_decisions.is_empty() || req.kind != "permission" || !req.live || !req.blocking
+            || !matches!(req.status.as_str(), "pending" | "responding")
+            || [&req.key, &req.environment_id, &req.project_id, &req.thread_id, &req.run_id, &req.summary]
+                .iter().any(|part| part.trim().is_empty())
+        {
+            return None;
+        }
+        if self.reconcile_requested.remove(&id) && req.status == "pending" {
+            self.uncertain.remove(&id);
+            self.submit_errors.remove(&id);
+        }
+        let availability = if req.status == "responding" || self.submissions.contains_key(&id) {
+            DecisionAvailability::Responding
+        } else if let Some(error) = self.uncertain.get(&id) {
+            DecisionAvailability::Uncertain(error.clone())
+        } else if self.can_answer {
+            DecisionAvailability::Actionable
+        } else {
+            DecisionAvailability::MissingScope
+        };
+        let project = non_empty(Some(&req.project_title)).unwrap_or_else(|| req.project_id.clone());
+        let worker = non_empty(Some(&req.title)).unwrap_or_else(|| req.thread_id.clone());
+        Some(DecisionCard {
+            id,
+            kind: DecisionKind::Approval,
+            target: DecisionTarget {
+                environment_id: Some(req.environment_id),
+                project_id: Some(req.project_id),
+                project_title: Some(project),
+                thread_id: Some(req.thread_id),
+                run_id: Some(req.run_id),
+                request_id: req.key,
+            },
+            title: worker,
+            summary: Some(req.summary),
+            questions: vec![],
+            schema_hash: None,
+            allowed_decisions,
+            blocking: true,
+            host_status: req.status,
+            host_error: None,
+            availability,
+            schema_changed: false,
+        })
     }
 
     fn build_coordinator_card(
@@ -552,6 +634,11 @@ impl DecisionState {
             DecisionKind::Question
         };
         let schema_hash = non_empty(req.schema_hash.as_deref());
+        let allowed_decisions = match (kind, req.allowed_decisions.as_deref()) {
+            (DecisionKind::Approval, None) => APPROVAL_CHOICES.to_vec(),
+            (DecisionKind::Approval, Some(values)) => offered_choices(values),
+            (DecisionKind::Question, _) => vec![],
+        };
         let schema_changed = if kind == DecisionKind::Question {
             self.sync_draft(&id, schema_hash.as_deref(), &req.questions)
         } else {
@@ -616,6 +703,8 @@ impl DecisionState {
             DecisionAvailability::NotActionable(
                 "Primary agent thread identity is unavailable.".into(),
             )
+        } else if kind == DecisionKind::Approval && allowed_decisions.is_empty() {
+            DecisionAvailability::NotActionable("No supported decisions were offered.".into())
         } else if kind == DecisionKind::Question && req.questions.is_empty() {
             DecisionAvailability::NotActionable(
                 "No answerable questions were returned for this decision.".into(),
@@ -656,6 +745,7 @@ impl DecisionState {
             summary,
             questions: req.questions,
             schema_hash,
+            allowed_decisions,
             blocking: req.blocking.unwrap_or(true),
             host_status: req.status,
             host_error: None,
@@ -708,12 +798,12 @@ impl DecisionState {
         draft.schema_changed
     }
 
-    /// Count of verified live pending decisions (for urgent In flight badges).
+    /// Count of verified blocking decisions (for urgent In flight badges).
     pub fn live_decision_count(&self) -> usize {
         self.items
             .iter()
             .filter(|item| {
-                !self.confirmed.contains(&item.id) && item.availability.is_live_pending()
+                !self.confirmed.contains(&item.id) && item.needs_attention()
             })
             .count()
     }
@@ -738,7 +828,7 @@ impl DecisionState {
     pub(crate) fn pending_for_thread(&self, thread_id: &str) -> Option<&DecisionCard> {
         self.items.iter().filter(|item| {
             item.target.thread_id.as_deref() == Some(thread_id)
-                && !self.confirmed.contains(&item.id) && item.availability.is_live_pending()
+                && !self.confirmed.contains(&item.id) && item.needs_attention()
         }).min_by_key(|item| item.kind != DecisionKind::Approval)
     }
 
@@ -937,7 +1027,8 @@ impl DecisionState {
         if matches!(scope, DrawerScope::MainChat) {
             matched.sort_by_key(|card| match card.id.owner {
                 DecisionOwner::Coordinator => 0u8,
-                DecisionOwner::WorkerQuestion => 1u8,
+                DecisionOwner::WorkerPermission => 1u8,
+                DecisionOwner::WorkerQuestion => 2u8,
             });
         }
         matched
@@ -1011,6 +1102,7 @@ impl DecisionState {
         let key = card.id.key.clone();
         let schema_hash = card.schema_hash.clone();
         match card.id.owner {
+            DecisionOwner::WorkerPermission => return,
             DecisionOwner::WorkerQuestion => {
                 let Some(hash) = schema_hash.filter(|h| !h.trim().is_empty()) else {
                     self.submit_errors.insert(
@@ -1043,7 +1135,7 @@ impl DecisionState {
             return;
         };
         if card.kind != DecisionKind::Approval
-            || card.id.owner != DecisionOwner::Coordinator
+            || !card.allowed_decisions.contains(&choice)
             || !card.availability.is_actionable()
             || self.submissions.contains_key(id)
             || self.uncertain.contains_key(id)
@@ -1064,7 +1156,18 @@ impl DecisionState {
         let key = card.id.key.clone();
         job.request((), move |_| SubmissionResult::Coordinator {
             is_approval: true,
-            result: host.answer_coordinator_approval(&key, choice),
+            result: if card.id.owner == DecisionOwner::WorkerPermission {
+                let target = &card.target;
+                host.answer_worker_permission(
+                    &key, choice,
+                    target.environment_id.as_deref().unwrap_or_default(),
+                    target.project_id.as_deref().unwrap_or_default(),
+                    target.thread_id.as_deref().unwrap_or_default(),
+                    target.run_id.as_deref().unwrap_or_default(),
+                )
+            } else {
+                host.answer_coordinator_approval(&key, choice)
+            },
         });
         self.submissions.insert(id.clone(), job);
     }
@@ -1189,6 +1292,7 @@ impl DecisionState {
                 return None;
             }
             match card.id.owner {
+                DecisionOwner::WorkerPermission => return None,
                 DecisionOwner::WorkerQuestion => {
                     if let Some(ans) = resolved {
                         let value = match ans {
@@ -1339,7 +1443,9 @@ fn push_deduped_card(items: &mut Vec<DecisionCard>, card: DecisionCard) {
     if let Some(tid) = card.target.thread_id.as_deref()
         && !card.target.request_id.is_empty()
         && let Some(existing) = items.iter_mut().find(|existing| {
-            existing.target.thread_id.as_deref() == Some(tid)
+            existing.id.owner != DecisionOwner::WorkerPermission
+                && card.id.owner != DecisionOwner::WorkerPermission
+                && existing.target.thread_id.as_deref() == Some(tid)
                 && existing.target.environment_id == card.target.environment_id
                 && existing.target.request_id == card.target.request_id
         })
@@ -1912,7 +2018,7 @@ where
         } else {
             let source_offline = match card.id.owner {
                 DecisionOwner::WorkerQuestion => state.pending_input_error.is_some(),
-                DecisionOwner::Coordinator => state.coordinator_error.is_some(),
+                DecisionOwner::Coordinator | DecisionOwner::WorkerPermission => state.coordinator_error.is_some(),
             };
             if source_offline {
                 suppressed_offline_count += 1;
@@ -2124,7 +2230,7 @@ where
 
     if state.drawer_collapsed {
         let preview = current.questions.first().map_or(current.title.as_str(), |q| &q.question);
-        let icon_color = if current.availability.is_live_pending() {
+        let icon_color = if current.needs_attention() {
             c.waiting
         } else if matches!(current.availability, DecisionAvailability::Uncertain(_)) {
             c.paused
@@ -2315,7 +2421,7 @@ where
         })
     };
     let mut header = row().w_full().gap(7.).items_center().child(if is_question {
-        glyph(&icons::STATUS_WAITING, 13., if live_pending { c.waiting } else { c.muted })
+        glyph(&icons::STATUS_WAITING, 13., if card.needs_attention() { c.waiting } else { c.muted })
     } else {
         status
     });
@@ -2350,12 +2456,22 @@ where
     if !is_question || card.questions.is_empty() {
         prompts = prompts.child(lbl(&card.title, TITLE, c.text).w_full().wrap());
     }
+    if card.id.owner == DecisionOwner::WorkerPermission {
+        let target = &card.target;
+        let context = format!("{} · {} · {} · {}",
+            target.environment_id.as_deref().unwrap_or_default(),
+            target.project_id.as_deref().unwrap_or_default(),
+            target.thread_id.as_deref().unwrap_or_default(),
+            target.run_id.as_deref().unwrap_or_default(),
+        );
+        prompts = prompts.child(lbl(&context, META, c.secondary).w_full().wrap_anywhere().selectable(true));
+    }
     if let Some(summary) = &card.summary
-        && summary.trim() != card.title.trim()
+        && (card.id.owner == DecisionOwner::WorkerPermission || summary.trim() != card.title.trim())
         && !(is_question && (is_boilerplate_summary(summary)
             || card.questions.iter().any(|q| q.question.trim() == summary.trim())))
     {
-        prompts = prompts.child(lbl(summary, BODY, c.prose).w_full().wrap().selectable(true));
+        prompts = prompts.child(lbl(summary, BODY, c.prose).w_full().wrap_anywhere().selectable(true));
     }
 
     if card.schema_changed {
@@ -2391,15 +2507,15 @@ where
                 state, &card.id, question, actionable, c, narrow, access,
             ));
         }
-        if compact {
-            prompts = col()
-                .key(format!("decision-body/{}", card.id.stable_key()))
-                .w_full()
-                .max_h(if narrow { 200. } else { 260. })
-                .min_h(0.)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(prompts);
-        }
+    }
+    if compact && (is_question || card.id.owner == DecisionOwner::WorkerPermission) {
+        prompts = col()
+            .key(format!("decision-body/{}", card.id.stable_key()))
+            .w_full()
+            .max_h(if narrow { 200. } else { 260. })
+            .min_h(0.)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(prompts);
     }
     body = body.child(prompts);
 
@@ -2521,11 +2637,7 @@ where
             move |s: &mut S| access(s).check_status(&id),
         ));
     } else if card.kind == DecisionKind::Approval {
-        for choice in [
-            ApprovalChoice::Cancel,
-            ApprovalChoice::Decline,
-            ApprovalChoice::AcceptOnce,
-        ] {
+        for &choice in &card.allowed_decisions {
             let primary = choice == ApprovalChoice::AcceptOnce;
             let id = card.id.clone();
             let mut btn = row()
@@ -2544,9 +2656,17 @@ where
                 .focusable(true)
                 .disabled(!actionable);
             if actionable {
-                btn = btn
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut S| access(s).submit_approval(&id, choice));
+                let worker = (card.id.owner == DecisionOwner::WorkerPermission)
+                    .then(|| (card.target.clone(), card.summary.clone()));
+                btn = btn.cursor(Cursor::Pointer).on_press(move |s: &mut S| {
+                    let state = access(s);
+                    if let Some((target, summary)) = &worker
+                        && !state.items.iter().any(|item| item.id == id && &item.target == target && &item.summary == summary)
+                    {
+                        return;
+                    }
+                    state.submit_approval(&id, choice);
+                });
             }
             if primary && actionable {
                 btn = btn

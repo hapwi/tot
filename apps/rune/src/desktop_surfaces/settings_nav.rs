@@ -117,7 +117,7 @@ fn summary(tab: SettingsTab) -> &'static str {
         SettingsTab::Personas => "Custom agents",
         SettingsTab::Routines => "Scheduled tasks",
         SettingsTab::Hapstack => "Workflow tools",
-        SettingsTab::Providers => "Models & live voice",
+        SettingsTab::Providers => "Models & providers",
         SettingsTab::Apps => "Plugins & MCP servers",
         SettingsTab::Browser => "Sign-in & tab privacy",
         SettingsTab::HostDevices => "Pairing & workers",
@@ -134,7 +134,7 @@ fn page_description(tab: SettingsTab) -> &'static str {
         SettingsTab::Personas => "Set up specialist agents you can call into a conversation.",
         SettingsTab::Routines => "Automate work on a schedule or when an event happens.",
         SettingsTab::Hapstack => "Configure the reusable tools and workflows available to Tot.",
-        SettingsTab::Providers => "Connect providers and choose models for Tot, workers and live voice.",
+        SettingsTab::Providers => "Connect providers and choose models for Tot and workers.",
         SettingsTab::Apps => "Manage provider plugins and connect MCP servers.",
         SettingsTab::Browser => "See which browser features are available on this computer.",
         SettingsTab::HostDevices => "Manage your Tot host, paired devices and worker computers.",
@@ -342,7 +342,7 @@ fn directory<S: 'static>(
         let tabs = results(&query);
         list = list.child(match tabs.len() {
             0 => super::ui::settings_section("No settings found", None,
-                txt("Try “font” or “voice”.", META, c.secondary).wrap(), c)
+                txt("Try “font” or “dictation”.", META, c.secondary).wrap(), c)
                 .key("settings-empty").role("status").px(10.).py(8.),
             1 => section("1 result", &tabs, true),
             n => section(&format!("{n} results"), &tabs, true),

@@ -1,63 +1,30 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, writeFile } from "node:fs/promises";
-import { join, relative, sep } from "node:path";
-import { chatRuntimeArtifact, runtimeManifest } from "../src/shared/runtime-artifact.ts";
-
-function digest(bytes: Buffer | string) {
-  return createHash("sha256").update(bytes).digest("hex");
-}
+import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 export async function signMacHostBinaries(
   hostDirectory: string,
   binaries: readonly string[],
   sign: (path: string) => void,
 ) {
-  const distribution = await realpath(join(hostDirectory, "runtime/tot-chat"));
-  const manifestPath = join(hostDirectory, "out/tot-chat-artifact.json");
-  const artifact = chatRuntimeArtifact(await readFile(manifestPath, "utf8"));
-  if (
-    artifact.distribution !== "runtime/tot-chat" ||
-    digest(JSON.stringify(runtimeManifest(artifact))) !== artifact.distributionSha256
-  )
-    throw new Error("Cannot sign an invalid Tot Chat runtime manifest.");
-  const relativeRuntime = (file: string) => relative(distribution, file).split(sep).join("/");
-  const insideRuntime = (name: string) => name !== "" && name !== ".." && !name.startsWith("../");
-  const pinned = new Map<string, string[]>();
+  const manifest = join(hostDirectory, "tot-host-release.json");
+  const release = JSON.parse(await readFile(manifest, "utf8"));
+  const root = await realpath(hostDirectory);
+  const host = join(root, "bin/tot-host");
+  const allowed = new Set([host, join(root, "resources/bin/tot-tailnet")]);
   for (const file of binaries) {
-    const canonical = await realpath(file);
-    const name = relativeRuntime(canonical);
-    if (insideRuntime(name)) pinned.set(canonical, []);
+    const path = await realpath(file);
+    if (!(await lstat(file)).isFile() || !allowed.delete(path))
+      throw new Error("Unexpected native host binary.");
   }
-  if (pinned.size) {
-    // Node's recursive manifest walk includes file paths through directory symlinks.
-    // Codesign acts on the physical file, so all recorded paths to it must agree.
-    for (const name of Object.keys(artifact.files)) {
-      if (name.split("/").some((part) => part === "" || part === "." || part === ".."))
-        throw new Error("Cannot sign an invalid Tot Chat runtime path.");
-      const canonical = await realpath(join(distribution, name));
-      if (!insideRuntime(relativeRuntime(canonical)))
-        throw new Error(`Tot Chat runtime path escaped its distribution: ${name}`);
-      pinned.get(canonical)?.push(name);
-    }
-    for (const [canonical, names] of pinned) {
-      const before = digest(await readFile(canonical));
-      if (!names.length || names.some((name) =>
-        name === artifact.entryRelative || artifact.files[name] !== before))
-        throw new Error(`Cannot sign an unexpected Tot Chat runtime file: ${relativeRuntime(canonical)}`);
-    }
-  }
+  const digest = async () => createHash("sha256").update(await readFile(host)).digest("hex");
+  if (allowed.has(host) ||
+      release.binarySha256 !== await digest())
+    throw new Error("Cannot sign a missing or mismatched Blood host.");
 
-  for (const file of binaries) {
-    const canonical = await realpath(file);
-    sign(file);
-    const aliases = pinned.get(canonical);
-    if (aliases?.length) {
-      const after = digest(await readFile(canonical));
-      for (const name of aliases) artifact.files[name] = after;
-    }
-  }
-  if (pinned.size) {
-    artifact.distributionSha256 = digest(JSON.stringify(runtimeManifest(artifact)));
-    await writeFile(manifestPath, JSON.stringify(artifact, null, 2) + "\n");
-  }
+  for (const file of binaries) sign(file);
+  // Rune verifies the installed bytes. Codesigning changes the executable
+  // after staging, before the outer app seals this manifest.
+  release.binarySha256 = await digest();
+  await writeFile(manifest, JSON.stringify(release, null, 2) + "\n");
 }

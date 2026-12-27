@@ -1,0 +1,93 @@
+namespace tools
+
+struct Failure { message: str }
+
+fn require(ok: bool, message: str) fails { Failure } {
+    if !ok { fail Failure { message: message.clone() } }
+}
+
+fn invoke(program: str, args: [str], cwd: str, capture: bool) -> str
+    needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd,arg) }
+    cmd.cwd = cwd.clone()
+    cmd.stderr = .Inherit
+    if !capture { cmd.stdout = .Inherit }
+    let output = std.sys.Process.run_status(cmd)?
+    require(output.status is .Code { code: 0 },"$program failed in $cwd")?
+    output.stdout
+}
+
+fn run(program: str, args: [str], cwd: str) needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    let _ = invoke(program,args,cwd,false)?
+}
+
+fn attr(doc: std.json.Value, key: str) -> str { (doc.get(key) ?? .Null).as_str() ?? "" }
+
+fn scratch() -> str needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    let parent = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let path = invoke("mktemp",["-d","$parent/tot-tool.XXXXXXXX"],".",true)?.trim()
+    require(path.starts_with("$parent/tot-tool."),"Invalid temporary directory.")?
+    path
+}
+
+// On a cold cache 0.0.22 must first discover the official repository workspace.
+// Never resolve against the working lockfile or accept a change to it.
+fn dependencies() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    let cwd = "backend/blood"
+    sqlite_inputs(cwd,true)?
+    let frozen: [str] = ["pkg","fetch","--offline","--frozen"]
+    if std.sys.Fs.exists("$cwd/.blood/pkgs")? {
+        if try { let _ = invoke("blood",frozen,cwd,true)?; true } catch { Failure { .. } => false, _ => ? } { return }
+    }
+    let dir = scratch()?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    run("cp",["$cwd/package.blood","$cwd/package.lock",dir.clone()],".")?
+    let _ = invoke("blood",["pkg","fetch"],dir,true)?
+    require(std.sys.Fs.read_text("$cwd/package.lock")?==std.sys.Fs.read_text("$dir/package.lock")?,"Blood dependency lock drift.")?
+    std.sys.Fs.make_dir_all("$cwd/.blood/pkgs")?
+    run("cp",["-R","$dir/.blood/pkgs/.","$cwd/.blood/pkgs/"],".")?
+    let _ = invoke("blood",frozen,cwd,true)?
+}
+
+fn fixtures() needs { std.sys.Host } fails { Failure, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("backend/blood/.blood")?
+    for peer in ["limits_peer","context_peer","usage_peer","codex_protocol_peer","handoff_peer","parallel_peer","preview_tools","network_peer","worker_claude","worker_handoff","worker_gh","review_gh","preview_server","provider_probe","opencode_probe","provider_peer","slow_provider","strict_codex","worker_fixture","background_fixture","task_activity_fixture"] {
+        let dest = if peer.ends_with("_fixture") { "../blood/$peer" } else { "../blood/.blood/$peer" }
+        run("blood",["build","--dev","$peer.main","-o",dest],"backend/blood-fixtures")?
+    }
+}
+
+fn tools_main() needs { std.sys.Host } fails { Failure, std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let args = std.os.args()
+    let action = if args.len()>0 { args[0].clone() } else { "" }
+    if action=="dev" || action=="desktop-dev" { return desktop_dev(args[1..args.len()],action=="dev")? }
+    if action=="start" && (args.len()==1 || (args.len()==2 && args[1]=="--watch")) { return source_host(args.len()==2)? }
+    if action=="deps" && args.len()==1 { return dependencies()? }
+    if action=="chat" || action=="runtime" { return chat(args.view_of())? }
+    if action=="pair" { return pair(args[1..args.len()])? }
+    if action=="bench-host" && args.len()==2 { return benchmark_host(args[1])? }
+    if action=="bench-cold" && args.len()>1 { return benchmark_cold(args[1..args.len()])? }
+    if action=="stage" && args.len()==2 { return stage_host(args[1])? }
+    if action=="check-host" && args.len()==1 { return check_host()? }
+    if action=="verify-host" && args.len()==2 { return verify_host(args[1])? }
+    if action=="tailnet" && args.len()==2 && args[1].starts_with("/") { return stage_tailnet(".",args[1],true)? }
+    if action=="fixtures" && args.len()==1 { return fixtures()? }
+    if action=="test" { return run_host_tests(args[1..args.len()])? }
+    if action=="build-relay" && args.len()==1 {
+        dependencies()?
+        return run("blood",["build","--dev","relay.main","-o",".blood/tot-relay"],"backend/blood")?
+    }
+    if action=="eval" { return evaluate(args[1..args.len()])? }
+    if action=="verify" && args.len()==1 { return verify_project()? }
+    if action=="suite" && args.len()==2 { return suite(args[1])? }
+    fail Failure { message: "Usage: scripts/tot start [--watch] | dev | desktop-dev [options] | chat COMMAND [JSON] | runtime status | pair list|grant|revoke | relay COMMAND | build-relay | bench-host BINARY | bench-cold BUNDLE... | deps | check-host | stage DIR | verify-host DIR | tailnet ABS_PATH | fixtures | test [options] | suite GROUP | eval [--list | --provider CLI] [NAME...] | verify" }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { tools_main()?; 0u8 } catch {
+        Failure { message } => { std.sys.Stdio.eprintln(message); 1u8 },
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("I/O failed: $path"); 1u8 },
+        _ => { std.sys.Stdio.eprintln("Invalid path, text or JSON."); 1u8 }
+    }
+}

@@ -1,0 +1,24 @@
+namespace site
+
+// A receipt means a local HTTP client requested the actual page. A port
+// probe or an assistant's claim that it opened a page is insufficient.
+fn serve() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let socket=std.sys.Net.listen(std.sys.SocketAddr.localhost(5181),std.sys.ListenOptions {})?
+    defer { let _=try std.sys.Net.close(move socket) }
+    std.sys.Stdio.write_out("Ready at http://127.0.0.1:5181/\n")?
+    loop {
+        let .Ok(client)=try std.sys.Net.accept(socket) else { break }
+        defer { let _=try std.sys.Net.close(move client) }
+        let request=std.bytes.Bytes.new()
+        let _=std.sys.Net.recv_upto(client,mut request,4096)?
+        if !(request.to_str() ?? "").starts_with("GET / HTTP/") { continue }
+        let html=std.sys.Fs.read_text("index.html")?
+        let response="HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n$html"
+        std.sys.Net.send(client,response)?
+        std.sys.write_text(".served",html)?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { serve()?; 0u8 } catch { _ => 1u8 }
+}

@@ -1,0 +1,170 @@
+namespace tot
+
+priv fn desktop_owner(host: Tx, work: str) -> str needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT c.id FROM settings s JOIN temp.window_boot b ON b.id=s.value->>'bootId'
+        JOIN desktop_clients c ON ((s.value->>'nativePreview'=1 AND c.id=s.value->>'$.pendingBrowser.id'
+            AND c.device=s.value->>'$.pendingBrowser.deviceId'
+            AND EXISTS(SELECT 1 FROM tot_windows w WHERE w.client=s.value->>'clientId'
+                AND w.device=c.device AND w.environment=s.value->>'environmentId'
+                AND w.data->>'bootId'=b.id AND w.data->>'pendingBrowserId'=c.id
+                AND w.expires>unixepoch('subsec')*1000)) OR
+            (s.value->>'clientId' LIKE 'browserless:%' AND c.hosting=1 AND c.device='local'
+             AND (SELECT count(*) FROM desktop_clients WHERE hosting=1 AND channel IS NOT NULL)=1))
+        WHERE s.key=? AND s.value->>'environmentId'=? AND c.engine!='' AND c.channel IS NOT NULL"#,
+        ["work-client:$work",window_environment(host)?],"")?
+}
+
+priv fn desktop_start_call(host: Tx, id: str, client: str, thread: str, op: str, args: str) -> str
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let channel = scalar(host,"SELECT channel FROM desktop_clients WHERE id=? AND channel IS NOT NULL",client,"")?
+    if channel=="" { return "" }
+    let tab = scalar(host,"SELECT coalesce(?->>'tabId','')",args,"")?
+    if op=="status" && tab=="" {
+        return first(host,r#"SELECT json_object('tabs',json_group_array(json_object('tabId',t.tab,'controlledBy',t.control,
+            'attached',json(CASE WHEN t.control IS NULL THEN 'false' ELSE 'true' END))))
+            FROM desktop_tabs t JOIN desktop_owned o USING(client,thread,tab) WHERE t.client=? AND t.thread=?"#,
+            [client.clone(),thread.clone()],"")?
+    }
+    if op=="open" {
+        if scalar(host,"SELECT count(*)>=32 FROM desktop_tabs WHERE client=?",client,"")?=="1" { return "" }
+        tab = id.clone()
+        run_sql(host,"INSERT INTO desktop_tabs(client,thread,tab) VALUES(?,?,?)",[client.clone(),thread.clone(),tab.clone()])?
+        run_sql(host,"INSERT INTO desktop_owned VALUES(?,?,?,NULL)",[tab.clone(),client.clone(),thread.clone()])?
+        run_sql(host,"INSERT INTO desktop_outbox SELECT ?,json_object('type','open','threadId',?,'tabId',?,'url',?->>'url')",
+            [channel.clone(),thread.clone(),tab.clone(),args.clone()])?
+    } else {
+        let command = first(host,r#"SELECT json_object('type','manage-tabs','requestId',?1,'localTabId',t.local,
+            'binding',json_object('threadId',t.thread,'tabId',t.tab),
+            'operation',CASE WHEN ?2='close' THEN 'close' ELSE 'action' END,
+            'expectedOwner',json_object('threadId',t.thread,'tabId',t.tab),
+            'action',CASE WHEN ?2='request_sign_in' THEN 'status' ELSE ?2 END,
+            'input',json_remove(?3,'$.tabId'))
+            FROM desktop_tabs t JOIN desktop_owned o USING(client,thread,tab)
+            WHERE t.client=?4 AND t.thread=?5 AND t.tab=?6 AND t.local IS NOT NULL
+              AND (t.control='tot' OR ?2='status')
+              AND (?2 NOT IN ('click','scroll') OR o.observed=t.revision)"#,
+            [id.clone(),op.clone(),args.clone(),client.clone(),thread.clone(),tab.clone()],"")?
+        if command=="" { return "" }
+        if op=="click" || op=="navigate" || op=="scroll" {
+            run_sql(host,"UPDATE desktop_owned SET observed=NULL WHERE tab=?",[tab.clone()])?
+        }
+        run_sql(host,"INSERT INTO desktop_outbox VALUES(?,?)",[channel.clone(),command])?
+    }
+    run_sql(host,"INSERT INTO desktop_wait(id,channel,tab,revision) SELECT ?,?,tab,revision FROM desktop_tabs WHERE tab=?",
+        [id.clone(),channel,tab])?
+    run_sql(host,"UPDATE tot_browser_calls SET phase='sent',args='{}' WHERE id=?",[id.clone()])?
+    "waiting"
+}
+
+priv fn desktop_finish_call(host: Tx, tx: Tx, id: str, client: str, thread: str, run: str, op: str, now: i64) -> str
+    needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    let row = first(host,r#"SELECT json_object('tab',w.tab,'reply',json(w.reply),'card',w.card,
+        'control',t.control,'same',t.revision=w.revision,'state',s.status,'expires',s.expires)
+        FROM desktop_wait w JOIN desktop_clients c ON w.channel=c.channel
+        LEFT JOIN desktop_tabs t ON t.client=c.id AND t.tab=w.tab AND t.thread=?3
+        LEFT JOIN desktop_signins s ON s.id=w.card AND s.channel=c.channel
+        WHERE w.id=?1 AND c.id=?2"#,[id.clone(),client.clone(),thread.clone()],"")?
+    if row=="" { return "" }
+    let item = std.json.decode<std.json.Value>(row)?
+    let tab = attr(item,"tab")
+    let control = attr(item,"control")
+    if op=="open" {
+        if control=="" { return "waiting" }
+        return scalar(host,"SELECT json_object('tabId',?,'attached',json('true'))",tab,"")?
+    }
+    if attr(item,"card")!="" {
+        let state = attr(item,"state")
+        if state=="declined" || state=="waitingForUser" || state=="unavailable" {
+            return scalar(host,"SELECT json_object('status',?)",state,"")?
+        }
+        if state=="pending" && (control!="tot" || scalar(host,"SELECT ?->>'same'",row,"")?!="1") { return "" }
+        if ((item.get("expires") ?? std.json.Value.Null).as_i64() ?? 0i64) <= now { return r#"{"status":"expired"}"# }
+        return "waiting"
+    }
+    let reply = item.get("reply") ?? std.json.Value.Null
+    if reply.is_null() { return "waiting" }
+    if op=="close" {
+        if attr(reply,"status")!="closed" && attr(reply,"status")!="already-closed" { return "" }
+        run_sql(host,"DELETE FROM desktop_tabs WHERE tab=?",[tab])?
+        return r#"{"status":"closed"}"#
+    }
+    if attr(reply,"status")!="acted" || scalar(host,"SELECT ?->>'same'",row,"")?!="1" { return "" }
+    let data = reply.get("data") ?? std.json.Value.Null
+    if !data.is_object() || attr(data,"tabId")!=tab { return "" }
+    if control!="tot" || (data.get("privateSignIn") ?? std.json.Value.Null).as_bool()==.Some(true) { return r#"{"controlledBy":"you","controlNote":"Wait for the user to hand back this tab."}"# }
+    if op=="request_sign_in" {
+        if (data.get("loading") ?? std.json.Value.Null).as_bool()!=.Some(false) { return "" }
+        let card = desktop_signin_request(host,tx,client,thread,run,tab,attr(data,"url"),now)?
+        if card=="" { return "" }
+        run_sql(host,"UPDATE desktop_wait SET card=?,reply=NULL WHERE id=?",[card,id.clone()])?
+        return "waiting"
+    }
+    if attr(data,"browserError")!="" { return "" }
+    if op=="snapshot" {
+        run_sql(host,"UPDATE desktop_owned SET observed=(SELECT revision FROM desktop_wait WHERE id=?) WHERE tab=?",[id.clone(),tab.clone()])?
+    }
+    // Never return the device envelope, cookies, network logs or URL query.
+    let url = attr(data,"url").split("?")[0].split("#")[0].clone()
+    first(host,r#"SELECT json_object('tabId',?1,'url',?2,'loading',?3->'loading'='true',
+        'title',substr(?3->>'title',1,400),'visibleText',substr(?3->>'visibleText',1,24000),
+        'accessibilityTree',substr(?3->>'accessibilityTree',1,24000))"#,
+        [tab,if url.contains("@") { "" } else { url },std.json.encode(data)],"")?
+}
+
+fn desktop_provider_tick(host: Tx, tx: Tx, now: i64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    if first(host,"SELECT 1 FROM tot_browser_calls UNION ALL SELECT 1 FROM desktop_wait LIMIT 1",[],"")?=="" { return }
+    transaction(host.db,true,|mut h: Tx| { desktop_calls(h,tx,now)? })?
+}
+
+priv fn desktop_calls(host: Tx, tx: Tx, now: i64) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    run_sql(host,"DELETE FROM tot_browser_calls WHERE expires<=?",["$now"])?
+    let ids: Vec<str> = []
+    {
+        let rows = statement(host,"SELECT id FROM tot_browser_calls WHERE result IS NULL ORDER BY rowid LIMIT 64",[])?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? { ids.push(column(rows,0)?) }
+    }
+    for id in ids {
+        let row = scalar(host,r#"SELECT json_object('work',work,'thread',thread,'run',run,'op',op,'args',args,'phase',phase)
+            FROM tot_browser_calls WHERE id=?"#,id,"")?
+        if row=="" { continue }
+        let call = std.json.decode<std.json.Value>(row)?
+        let work = attr(call,"work")
+        let thread = attr(call,"thread")
+        let run = attr(call,"run")
+        let client = desktop_owner(host,work)?
+        let op = attr(call,"op")
+        let result = if client=="" || held(host,work)? || marked(host,"stopped-run:$run")? ||
+            !desktop_run_live(tx,thread,run)? { "" }
+        else if attr(call,"phase")=="queued" { desktop_start_call(host,id,client,thread,op,attr(call,"args"))? }
+        else { desktop_finish_call(host,tx,id,client,thread,run,op,now)? }
+        if result!="waiting" {
+            run_sql(host,"UPDATE tot_browser_calls SET result=? WHERE id=?",[if result=="" {"gone"} else {result},id.clone()])?
+        }
+    }
+    run_sql(host,r#"DELETE FROM desktop_outbox WHERE coalesce(body->>'requestId',body->>'tabId') IN
+        (SELECT id FROM desktop_wait WHERE NOT EXISTS(SELECT 1 FROM tot_browser_calls c WHERE c.id=desktop_wait.id AND c.result IS NULL))"#,[])?
+    run_sql(host,r#"UPDATE desktop_signins SET status='unavailable' WHERE status IN ('pending','opening') AND id IN
+        (SELECT card FROM desktop_wait WHERE NOT EXISTS(SELECT 1 FROM tot_browser_calls c WHERE c.id=desktop_wait.id AND c.result IS NULL))"#,[])?
+    run_sql(host,"DELETE FROM desktop_outbox WHERE body->>'requestId' IN (SELECT id FROM desktop_signins WHERE status='unavailable')",[])?
+    run_sql(host,"DELETE FROM desktop_tabs WHERE local IS NULL AND tab IN (SELECT id FROM desktop_wait WHERE NOT EXISTS(SELECT 1 FROM tot_browser_calls c WHERE c.id=desktop_wait.id AND c.result IS NULL))",[])?
+    run_sql(host,"DELETE FROM desktop_wait WHERE NOT EXISTS(SELECT 1 FROM tot_browser_calls c WHERE c.id=desktop_wait.id AND c.result IS NULL)",[])?
+    run_sql(host,"DELETE FROM desktop_owned WHERE tab NOT IN (SELECT tab FROM desktop_tabs)",[])?
+}
+
+fn desktop_private_cards(host: Tx, tx: Tx, mut cards: Vec<std.json.Value>) needs { SQLite } fails { DbError, std.json.Bad } {
+    if first(host,"SELECT 1 FROM sqlite_temp_schema WHERE name='desktop_signins'",[],"")?=="" { return }
+    let rows = statement(host,r#"SELECT s.id,s.thread,s.run,s.url FROM desktop_signins s
+        JOIN desktop_clients c ON c.channel=s.channel JOIN desktop_tabs t ON t.client=c.id AND t.tab=s.tab
+        WHERE s.status='pending' AND s.expires>? AND t.control='tot' AND t.revision=s.revision"#,["${window_now(host)?}"])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        let thread = column(rows,1)?
+        if !desktop_run_live(tx,thread,column(rows,2)?)? { continue }
+        let authority = column(rows,3)?.split("/")[2].split("?")[0].split("#")[0].clone()
+        let raw = first(host,r#"SELECT json_object('id',?1,'threadId',?2,'title','Sign in privately','kind','password',
+            'handoff',json('true'),'username',json('false'),'origin',?3,
+            'main',json(CASE WHEN ?2 LIKE 'tot-chat:%' THEN 'true' ELSE 'false' END))"#,[column(rows,0)?,thread,"https://$authority"],"")?
+        cards.push(std.json.decode<std.json.Value>(raw)?)
+    }
+}

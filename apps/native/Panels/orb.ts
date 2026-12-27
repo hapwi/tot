@@ -1,5 +1,5 @@
-import { drawMarble, type MarbleMotion } from "../../../native-viewers/src/lib/astral-marble";
-import type { CompanionMood } from "../../../native-viewers/src/lib/companion-mood";
+import { drawMarble, type MarbleMotion } from "./lib/astral-marble";
+import type { CompanionMood } from "./lib/companion-mood";
 
 // Match the full-size native posters from astral-marble's 80px first frame.
 const phase: { current: MarbleMotion | null } = {

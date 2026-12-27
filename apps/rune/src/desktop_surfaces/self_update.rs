@@ -1503,6 +1503,8 @@ pub struct ReleaseManifest {
     pub schema_version: u64,
     #[serde(default)]
     pub shell: Option<String>,
+    pub host_program: Option<String>,
+    pub service_mode: Option<String>,
     #[serde(default)]
     pub electron: Option<serde_json::Value>,
     pub product: String,
@@ -1596,6 +1598,11 @@ pub(super) fn verify_package_manifest(
 
     if manifest.electron.is_some() || manifest.shell.as_deref() != Some("rune-native") {
         return Err("The update manifest is not a native Rune Tot package.".into());
+    }
+    if manifest.host_program.as_deref() != Some("blood-v1")
+        || manifest.service_mode.as_deref() != Some("supervised-native")
+    {
+        return Err("Choose an update that includes Tot’s supervised Blood host.".into());
     }
     if manifest.schema_version != 1
         || manifest.product != "Tot"
@@ -1867,17 +1874,51 @@ pub(super) fn verify_stable_return_payload(
     Ok(())
 }
 
-fn verify_snapshot_payload(
+/// Only for new package candidates. Old installations can still supply migration data.
+pub fn blood_host_release(root: &Path) -> Result<serde_json::Value, String> {
+    let invalid = "The package does not contain a compatible Blood host.";
+    let dir = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
+    let file = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_file());
+    let metadata = root.join("tot-host-release.json");
+    if !root.is_absolute()
+        || !dir(root)
+        || !dir(&root.join("bin"))
+        || !file(&root.join("bin/tot-host"))
+        || !file(&metadata)
+    {
+        return Err(invalid.into());
+    }
+    for old in ["bin/node", "runtime", "scripts/host-install.js", "scripts/host-install.ts"] {
+        let entry = root.join(old).symlink_metadata();
+        if !matches!(entry, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Err(invalid.into());
+        }
+    }
+    let bytes = fs::read(metadata).map_err(|_| invalid)?;
+    let release: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
+    if release["product"] != "Tot" || release["hostProgram"] != "blood-v1" {
+        return Err(invalid.into());
+    }
+    Ok(release)
+}
+
+pub(super) fn verify_packaged_identity(
     resources: &Path,
     host: &Path,
-    snapshot: &Snapshot,
+    manifest: &ReleaseManifest,
+    snapshot: Option<&Snapshot>,
 ) -> Result<(), String> {
-    let read = |path: &Path| -> Result<serde_json::Value, String> {
-        let bytes = fs::read(path).map_err(|_| "Snapshot build metadata is missing.")?;
-        serde_json::from_slice(&bytes).map_err(|_| "Snapshot build metadata is invalid.".into())
-    };
-    let app = read(&resources.join("tot-release.json"))?;
-    let host = read(&host.join("tot-host-release.json"))?;
+    let host = blood_host_release(host)?;
+    if host["version"] != manifest.version
+        || host["sourceCommit"].as_str() != manifest.source_commit.as_deref()
+    {
+        return Err("The Blood host does not match the selected desktop release.".into());
+    }
+    let Some(snapshot) = snapshot else { return Ok(()) };
+    let bytes = fs::read(resources.join("tot-release.json"))
+        .map_err(|_| "Snapshot build metadata is missing.")?;
+    let app: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "Snapshot build metadata is invalid.")?;
     if app["channel"] != "snapshot" || app["sequence"].as_u64() != Some(snapshot.sequence)
         || [app, host].iter().any(|m| {
             m["version"].as_str() != Some(snapshot.version.as_str())
@@ -1949,7 +1990,51 @@ fn run_cmd_capture(program: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn verify_mac_bundle(
+pub(super) fn unpack_update(
+    archive_path: &Path,
+    stage_dir: &Path,
+    platform: TargetPlatform,
+    progress: &DownloadProgressTracker,
+) -> Result<(), String> {
+    let archive_str = archive_path.to_string_lossy().into_owned();
+    let entry_list = run_cmd_capture("unzip", &["-Z1", &archive_str])
+        .map_err(|_| "Could not inspect the downloaded update archive.".to_owned())?;
+    let entries: Vec<String> = entry_list
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    verify_archive_entries(&entries, platform)?;
+
+    let totals = run_cmd_capture("unzip", &["-Zt", &archive_str])
+        .map_err(|_| "Could not inspect the update archive uncompressed size.".to_owned())?;
+    let unpacked_bytes = parse_unzip_totals_bytes(&totals)?;
+    if unpacked_bytes > MAX_UNPACKED_BYTES {
+        return Err("The update archive unpacks larger than Tot allows.".into());
+    }
+
+    progress.set(100, DownloadStage::Unpacking);
+    create_private_dir(stage_dir)?;
+    let stage_str = stage_dir.to_string_lossy().into_owned();
+
+    match platform {
+        TargetPlatform::DarwinArm64 => {
+            run_cmd_capture("/usr/bin/ditto", &["-x", "-k", &archive_str, &stage_str])
+                .map_err(|_| "Could not unpack the Mac update archive.".to_owned())?;
+        }
+        TargetPlatform::LinuxX64 => {
+            run_cmd_capture("unzip", &["-q", &archive_str, "-d", &stage_str])
+                .map_err(|_| "Could not unpack the Linux update archive.".to_owned())?;
+        }
+        TargetPlatform::Unsupported(msg) => return Err(msg.to_owned()),
+    }
+
+    progress.set(100, DownloadStage::Preparing);
+    verify_extracted_tree(stage_dir)?;
+    Ok(())
+}
+
+pub(super) fn verify_mac_bundle(
     stage_dir: &Path,
     expected_version: &str,
     expected_executable_sha256: &str,
@@ -2332,41 +2417,7 @@ pub(super) fn stage_desktop_update(
             return Err("The downloaded update archive size does not match its manifest.".into());
         }
 
-        let archive_str = archive_path.to_string_lossy().into_owned();
-        let entry_list = run_cmd_capture("unzip", &["-Z1", &archive_str])
-            .map_err(|_| "Could not inspect the downloaded update archive.".to_owned())?;
-        let entries: Vec<String> = entry_list
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect();
-        verify_archive_entries(&entries, env.platform)?;
-
-        let totals = run_cmd_capture("unzip", &["-Zt", &archive_str])
-            .map_err(|_| "Could not inspect the update archive uncompressed size.".to_owned())?;
-        let unpacked_bytes = parse_unzip_totals_bytes(&totals)?;
-        if unpacked_bytes > MAX_UNPACKED_BYTES {
-            return Err("The update archive unpacks larger than Tot allows.".into());
-        }
-
-        progress.set(100, DownloadStage::Unpacking);
-        create_private_dir(&stage_dir)?;
-        let stage_str = stage_dir.to_string_lossy().into_owned();
-
-        match env.platform {
-            TargetPlatform::DarwinArm64 => {
-                run_cmd_capture("/usr/bin/ditto", &["-x", "-k", &archive_str, &stage_str])
-                    .map_err(|_| "Could not unpack the Mac update archive.".to_owned())?;
-            }
-            TargetPlatform::LinuxX64 => {
-                run_cmd_capture("unzip", &["-q", &archive_str, "-d", &stage_str])
-                    .map_err(|_| "Could not unpack the Linux update archive.".to_owned())?;
-            }
-            TargetPlatform::Unsupported(msg) => return Err(msg.to_owned()),
-        }
-
-        progress.set(100, DownloadStage::Preparing);
-        verify_extracted_tree(&stage_dir)?;
+        unpack_update(&archive_path, &stage_dir, env.platform, progress)?;
 
         let expected_exe_sha = manifest
             .executable_sha256
@@ -2381,10 +2432,8 @@ pub(super) fn stage_desktop_update(
                     expected_exe_sha,
                     installed_mac_identity.as_ref(),
                 )?;
-                if let Some(snapshot) = snapshot {
-                    let resources = staged_app.join("Contents/Resources");
-                    verify_snapshot_payload(&resources, &resources.join("app/host"), snapshot)?;
-                }
+                let resources = staged_app.join("Contents/Resources");
+                verify_packaged_identity(&resources, &resources.join("app/host"), &manifest, snapshot)?;
                 if let Some(target) = &stable_return {
                     verify_stable_return_payload(&staged_app.join("Contents/Resources"), &manifest, target)?;
                 }
@@ -2410,18 +2459,11 @@ pub(super) fn stage_desktop_update(
                         "The update's Linux executable failed its SHA-256 integrity check.".into(),
                     );
                 }
-                if payload_is_dir {
-                    verify_release_metadata_if_present(
-                        &staged_payload.join("resources"),
-                        version,
-                    )?;
-                }
-                if let Some(snapshot) = snapshot {
-                    let root = stage_dir.join("Tot-linux-x64");
-                    verify_snapshot_payload(&root, &root.join("resources/app/host"), snapshot)?;
-                }
+                let root = staged_exe.parent().ok_or("Missing Linux package directory.")?;
+                verify_release_metadata_if_present(root, version)?;
+                verify_packaged_identity(root, &root.join("resources/app/host"), &manifest, snapshot)?;
                 if let Some(target) = &stable_return {
-                    verify_stable_return_payload(&stage_dir.join("Tot-linux-x64"), &manifest, target)?;
+                    verify_stable_return_payload(root, &manifest, target)?;
                 }
                 verify_linux_executable_version(&staged_exe, version)?;
                 Ok(StagedUpdate {
@@ -2542,10 +2584,8 @@ fn stage_appimage(
     if sha256_file(&exe)? != expected_exe_sha {
         return Err("The AppImage's Tot executable failed its SHA-256 integrity check.".into());
     }
-    verify_release_metadata_if_present(&root.join("resources"), version)?;
-    if let Some(snapshot) = snapshot {
-        verify_snapshot_payload(&root, &root.join("resources/app/host"), snapshot)?;
-    }
+    verify_release_metadata_if_present(&root, version)?;
+    verify_packaged_identity(&root, &root.join("resources/app/host"), manifest, snapshot)?;
     if let Some(target) = &stable_return {
         verify_stable_return_payload(&root, manifest, target)?;
     }
@@ -2642,8 +2682,11 @@ if [ "$mode" = "appimage" ]; then
       root="$stagedir/squashfs-root"
       if [ -n "${TMPDIR:-}" ] && [ -x "$root/AppRun" ] && [ ! -L "$root" ]; then
         digest=$(md5sum "$target" 2>/dev/null | cut -d' ' -f1)
-        if [ -n "$digest" ]; then
-          touch "$root" && mv --no-copy -Tn "$root" "$TMPDIR/appimage_extracted_$digest" 2>/dev/null || :
+        # Bookworm's mv has no --no-copy. Only rename within the same
+        # device and mount, otherwise leave extraction to the launcher.
+        if [ -n "$digest" ] && mount=$(stat -c '%d:%m' -- "$root") &&
+            [ "$mount" = "$(stat -c '%d:%m' -- "$TMPDIR")" ]; then
+          touch "$root" && mv -Tn -- "$root" "$TMPDIR/appimage_extracted_$digest" 2>/dev/null || :
         fi
       fi ;;
   esac

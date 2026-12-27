@@ -91,7 +91,7 @@ impl SettingsTab {
             Self::Personas => "new create personas profiles bots slash commands act as",
             Self::Routines => "schedule scheduled scheduler automations recurring reminders repeat once one time",
             Self::Hapstack => "workflows engineering bundle skills playbooks principles",
-            Self::Providers => "models lead main conversation worker reasoning codex claude gemini update sign in live voice openai api key",
+            Self::Providers => "models lead main conversation worker reasoning codex claude gemini update sign in",
             Self::Apps => "apps & connections plugins tools skills mcp servers integrations connectors oauth",
             Self::Browser => "sign-ins sign in cookies sessions webkit chromium engine tab privacy passkeys passwords security keys",
             Self::HostDevices => "devices pairing pair qr codes tailscale https private connection host phone worker computers environments local remote linked tot hosts",
@@ -760,28 +760,6 @@ pub struct RoutineEntry {
 // ---------------------------------------------------------------------------
 // Providers (/api/providers, /api/state, /api/chat/catalog, /api/chat/selection)
 // ---------------------------------------------------------------------------
-
-/// Whether the host has an OpenAI API key for Live Voice. The key itself never leaves the host.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-pub struct VoiceKeyStatus {
-    pub configured: bool,
-    /// `"environment"` or `"settings"`.
-    pub source: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceSettings {
-    pub selection: Option<String>,
-    pub effective_label: String,
-    pub models: Vec<VoiceModel>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct VoiceModel {
-    pub id: String,
-    pub label: String,
-}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]

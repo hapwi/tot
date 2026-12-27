@@ -1,0 +1,82 @@
+namespace tot
+
+// One outstanding write per viewer. The reactor acknowledges queue admission
+// and stops the upstream reader if the original connection has gone away.
+service SimulatorOutput {
+    fn write(move data: std.bytes.Bytes) -> bool
+}
+
+fn simulator_ack(move flow: Option<std.sync.Shared<std.sync.Mutex<i32>>>, accepted: bool) -> bool {
+    let .Some(value) = move flow else { return false }
+    std.sync.Shared.with_mutex(value,|mut result: i32| { result=if accepted { 1 } else { -1 } })
+    std.sync.Shared.release_mutex(move value)
+    true
+}
+
+fn simulator_wait(flow: std.sync.Shared<std.sync.Mutex<i32>>) -> bool needs { std.sys.Clock } {
+    let end = std.sys.Clock.now()+5000000000
+    while std.sys.Clock.now()<end && !std.tasks.scope_cancelled() {
+        let result = std.sync.Shared.with_mutex(flow,|mut state: i32| { state })
+        if result!=0 { return result==1 }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    false
+}
+
+priv fn sim_relay(host: Tx, access: SimAccess, adapter: SimAdapter, id: str, session: str) -> bool
+    needs { SQLite, SimulatorBackend, SimulatorOutput, std.sys.Clock, http.Client } {
+    let .Some(req) = sim_media_request(adapter,session,true) else { return false }
+    let .Ok(response) = try http.Client.open(req) else { return false }
+    let (status,headers,body) = http.OpenedResponse.into_parts(move response)
+    defer http.Client.close_body_quiet(move body)
+    let mime = headers.get("content-type") ?? ""
+    if status!=200 || !mime.starts_with("multipart/x-mixed-replace;") || !mime.contains("boundary=") ||
+       mime.contains("\r") || mime.contains("\n") { return false }
+    let next = 0u64
+    let started = false
+    while !std.tasks.scope_cancelled() {
+        let .Ok(chunk) = try http.Client.read_body(mut body,65536) else { break }
+        if std.sys.Clock.now()>=next {
+            if (sim_state(host,access) ?? "")=="" { break }
+            next=std.sys.Clock.now()+1000000000
+        }
+        if (sim_viewer(host,access,id) ?? "")!=session { break }
+        let bytes = std.bytes.Bytes.new()
+        if !started {
+            bytes.push_str("HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nCache-Control: private, no-store, no-transform\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff\r\nX-Tot-Instance: ${access.instance}\r\nConnection: close\r\n\r\n")
+            started=true
+        }
+        bytes.push_bytes(chunk.data.view_of())
+        if bytes.len()>0 && !SimulatorOutput.write(move bytes) { break }
+        if chunk.done { break }
+    }
+    started
+}
+
+// None means that headers have already gone to the socket. The slow worker
+// then sends only its normal end-of-stream notification.
+fn simulator_stream(db: u64, req: http.Request, endpoint: str, instance: str) -> Option<http.Response>
+    needs { SQLite, SimulatorOutput, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots,
+        std.sys.Dns, std.sys.Fs, std.sys.Env } fails { DbError, std.json.Bad } {
+    let host = Tx { db }
+    if endpoint=="" { return .Some(http.Response.status(403)) }
+    if guard(host,req,endpoint,instance,std.sys.Clock.wall().ns/1000000)? is .Some(error) { return .Some(error) }
+    let .Some(adapter) = sim_adapter() else { return .Some(denied(503,"Connect a local simulator service first.")) }
+    let access = sim_access(host,req,endpoint,instance,adapter)?
+    let id = query_arg(req,"sessionId","")
+    provide { LocalSimulator(db,access.clone(),adapter.clone()) } {
+        let session = sim_viewer(host,access,id)?
+        if session=="" || sim_state(host,access)?=="" || sim_viewer(host,access,id)?!=session {
+            return .Some(denied(404,"That simulator session is no longer open on this device."))
+        }
+        // Keep slow lanes available to deliver input and close the viewer.
+        if first(host,"INSERT OR IGNORE INTO tot_sim_streams SELECT ? WHERE (SELECT count(*) FROM tot_sim_streams)<2 RETURNING id",[id.clone()],"")?=="" {
+            return .Some(denied(429,"Close another simulator screen first."))
+        }
+        defer { let _ = run_sql(host,"DELETE FROM tot_sim_streams WHERE id=?",[id.clone()]) ?? () }
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true,allow_private_ips:true }) } {
+            if sim_relay(host,access,adapter,id,session) { return .None }
+        }
+    }
+    .Some(denied(502,"The Mac could not supply the simulator screen."))
+}

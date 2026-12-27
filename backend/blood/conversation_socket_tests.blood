@@ -1,0 +1,232 @@
+namespace tot
+
+priv fn masked_client(text: str) -> std.bytes.Bytes {
+    http.ws_encode_frame(true,1,std.bytes.of_str(text),.Some([1u8,2u8,3u8,4u8]))
+}
+
+priv fn socket_text(data: std.bytes.Bytes) -> str {
+    let .Frame { frame, .. } = http.ws_decode_frame(data.view_of(),1000000) else { return "" }
+    if frame.masked || frame.opcode!=1 { return "" }
+    std.text.from_utf8(frame.payload) ?? ""
+}
+
+test "conversation upgrade validates a one-use grant, masks, ack pacing and revocation" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let h = Tx { db }
+        init_windows(h)?
+        pending_owner_fixture(h)?
+        run_sql(h,r#"INSERT INTO orchestration_v2_projection_messages VALUES('reply','tot-chat:s','run','root','assistant',
+            0,'then','then','{"text":"visible <tot-facts>private</tot-facts>","attachments":[{"type":"image","id":"image","path":"hidden"}]}')"#,[])?
+        let endpoint = "http://127.0.0.1:4317"
+        let open = native_browser_req(331,"/api/chat/bootstrap","Origin: $endpoint\r\n","{}")?
+        let result = browser_session_request(h,h,open,endpoint,"instance","{}",1000,true)?
+        let cookie = (result.header("Set-Cookie") ?? "").split(";")[0].clone()
+        let headers = "Cookie: $cookie\r\n"
+        let ticket = native_browser_req(333,"/api/auth/websocket-ticket",headers,"{}")?
+        let .Text(body) = browser_session_request(h,h,ticket,endpoint,"instance","{}",1100,true)?.body else { assert false; return }
+        let token = scalar(h,"SELECT ?->>'ticket'",body,"")?
+        let url = "/ws?wsTicket=$token&orchestrationProtocol=2"
+        let handshake = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        let req = native_browser_req(334,url,"$headers$handshake","")?
+        assert conversation_key(req)=="dGhlIHNhbXBsZSBub25jZQ=="
+        let bad = native_browser_req(334,url,headers,"")?
+        assert conversation_key(bad)==""
+        let binding = consume_browser_ticket(h,h,req,endpoint,"instance",1200)?
+        assert binding!="" && consume_browser_ticket(h,h,req,endpoint,"instance",1200)?==""
+        let c = new_conversation(http.ConnId { slot: 0,gen: 1 },endpoint,binding,0)
+        c.input = masked_client(r#"{"_tag":"Request","id":"1","tag":"orchestration.subscribeThread","payload":{"threadId":"tot-chat:s","afterSequence":3}}"#)
+        assert conversation_frames(h,h,mut c,"instance",1200,false)?
+        conversation_refresh(h,h,mut c)?
+        let chunk = socket_text(c.output)
+        assert chunk.contains("synchronized") && chunk.contains("visibleTurnItems") && chunk.contains("request")
+        assert chunk.contains("\"visible\"") && !chunk.contains("private") && !chunk.contains("hidden")
+        assert scalar(h,"SELECT ?->>'$.values[0].projection.visibleTurnItems[0].item.messageId'",chunk,"")?=="msg"
+        c.output.clear()
+        c.revision=""
+        conversation_refresh(h,h,mut c)?
+        assert c.output.len()==0
+        c.input=masked_client(r#"{"_tag":"Ack","requestId":"1"}"#)
+        assert conversation_frames(h,h,mut c,"instance",1200,false)?
+        conversation_refresh(h,h,mut c)?
+        assert c.output.len()>0
+        c.output.clear()
+        c.input=masked_client(r#"{"_tag":"Request","id":"3","tag":"orchestration.dispatchCommand","payload":{"threadId":"other"}}"#)
+        assert conversation_frames(h,h,mut c,"instance",1200,false)?
+        assert socket_text(c.output).contains("Failure")
+        c.input=http.ws_encode_frame(true,1,std.bytes.of_str("{}"),.None)
+        assert !conversation_frames(h,h,mut c,"instance",1200,false)?
+        run_sql(h,"DELETE FROM settings WHERE key GLOB 'chat-browser:*'",[])?
+        assert !browser_stream_active(h,h,binding,endpoint,"instance",1300)?
+    }
+}
+
+test "conversation limits use only current scoped readings" {
+    provide { SQLite } {
+        let h = Tx { db: SQLite.open(c":memory:") }
+        defer { let _ = SQLite.close(h.db) }
+        run_sql(h,"CREATE TABLE tot_limits(env TEXT,snapshot TEXT,expires INTEGER,binding TEXT)",[])?
+        run_sql(h,r#"INSERT INTO tot_limits VALUES('env','{"accounts":[{"label":"Codex","provider":"codex","checkedAt":"now","windows":[{"usedPercent":37}]}]}',unixepoch()+30,'private')"#,[])?
+        let limits = conversation_limits(h,"env")?
+        assert limits.contains("usageLimitSourcesUpdated") && limits.contains("37") && !limits.contains("private")
+        assert conversation_limits(h,"other")?==""
+        let c = new_conversation(http.ConnId { slot: 0,gen: 1 },"",r#"{"environmentId":"env"}"#,0)
+        c.limits_id=std.json.encode("limits")
+        conversation_refresh(h,h,mut c)?
+        assert socket_text(c.output).contains("37")
+        c.output.clear()
+        run_sql(h,"UPDATE tot_limits SET snapshot=replace(snapshot,'37','52')",[])?
+        conversation_refresh(h,h,mut c)?
+        assert c.output.len()==0
+        c.limits_wait=false
+        conversation_refresh(h,h,mut c)?
+        assert socket_text(c.output).contains("52")
+        run_sql(h,"CREATE TABLE tot_limit_lock(id INTEGER PRIMARY KEY)",[])?
+        run_sql(h,"INSERT INTO tot_limit_lock VALUES(1)",[])?
+        run_sql(h,"UPDATE tot_limits SET expires=0",[])?
+        c.limits_wait=false
+        c.output.clear()
+        conversation_refresh(h,h,mut c)?
+        assert c.output.len()==0 && c.limits_id!=""
+        run_sql(h,"DELETE FROM tot_limit_lock",[])?
+        conversation_refresh(h,h,mut c)?
+        assert socket_text(c.output).contains("Failure")
+        assert conversation_limits(h,"env")?==""
+    }
+}
+
+test "native socket dispatch commits once and uses a durable receipt for retries" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        let execution = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
+        initialize(db)?
+        init_execution(execution)?
+        let host = Tx { db }
+        let tx = Tx { db: execution }
+        init_windows(host)?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+        let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready","models":[{"slug":"first","name":"First"}]}]}"#
+        save_setting(host,"chat-catalog",catalog)?
+        let base = r#"{"providerId":"codex","modelId":"first","runtimeMode":"approval-required"}"#
+        assert select_chat(host,execution,base,catalog,"/chat","env")?.status==200
+        let thread = "tot-chat:${stored_json(host,"chat-current-session")?.as_str() ?? ""}"
+        let endpoint = "http://127.0.0.1:4317"
+        let open = native_browser_req(331,"/api/chat/bootstrap","Origin: $endpoint\r\n","{}")?
+        let result = browser_session_request(host,tx,open,endpoint,"instance","{}",1000,true)?
+        let cookie = (result.header("Set-Cookie") ?? "").split(";")[0].clone()
+        let headers = "Cookie: $cookie\r\n"
+        let ticket = native_browser_req(333,"/api/auth/websocket-ticket",headers,"{}")?
+        let .Text(body) = browser_session_request(host,tx,ticket,endpoint,"instance","{}",1100,true)?.body else { assert false; return }
+        let token = scalar(host,"SELECT ?->>'ticket'",body,"")?
+        let handshake = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        let req = native_browser_req(334,"/ws?wsTicket=$token&orchestrationProtocol=2","$headers$handshake","")?
+        let out = std.bytes.Bytes.new()
+        let binding = conversation_upgrade(db,execution,req,endpoint,"instance",1150,true,"",mut out)
+        assert binding!="" && out.to_str()?.starts_with("HTTP/1.1 101") && out.to_str()?.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        out.clear()
+        assert conversation_upgrade(db,execution,req,endpoint,"instance",1160,true,"",mut out)==""
+        assert out.to_str()?.starts_with("HTTP/1.1 401")
+        let c = new_conversation(http.ConnId { slot: 0,gen: 1 },endpoint,binding,0)
+        let photo = "12345678-1234-1234-1234-123456789012"
+        let session = chat_owner(host,tx)?
+        let meta = r#"{"id":"PHOTO","type":"image","name":"shot.png","mimeType":"image/png","sizeBytes":8}"#.replace("PHOTO",photo)
+        run_sql(tx,r#"INSERT INTO tot_photos VALUES(?1,json_array(?2->>'id',?2->>'epoch','env',''),unixepoch(),?3,'iVBORw0KGgo=',NULL,NULL,0)"#,
+            [photo.clone(),session,meta.clone()])?
+        let draft = r#"{"threadId":"THREAD","environmentId":"env","id":"PHOTO"}"#.replace("THREAD",thread).replace("PHOTO",photo)
+        let adopt = native_browser_req(382,"/api/photo/adopt",headers,draft)?
+        let wrong = native_browser_req(382,"/api/photo/adopt",headers,draft.replace(thread,"other"))?
+        assert browser_session_request(host,tx,wrong,endpoint,"instance","{}",1160,true)?.status==409
+        assert browser_session_request(host,tx,adopt,endpoint,"instance","{}",1160,true)?.status==200
+        let frame = r#"{"_tag":"Request","id":"2","tag":"orchestration.dispatchCommand","payload":{"threadId":"THREAD",
+            "messageId":"message-12345678","commandId":"tot-ios:message-12345678","type":"message.dispatch","text":"hello",
+            "attachments":[PHOTO],"createdBy":"user","creationSource":"mobile","deliveryIntent":"auto","preserveActiveModel":true,
+            "dispatchMode":{"type":"start_immediately"}}}"#.replace("THREAD",thread).replace("PHOTO",meta)
+        for _ in 0u64..2 {
+            c.input=masked_client(frame)
+            c.output.clear()
+            assert conversation_frames(host,tx,mut c,"instance",1200,true)?
+            let receipt = socket_text(c.output)
+            assert receipt.contains("Success") && receipt.contains("sequence")
+        }
+        assert browser_session_request(host,tx,adopt,endpoint,"instance","{}",1220,true)?.status==409
+        assert scalar(tx,"SELECT message_id FROM tot_photos WHERE id=?",photo,"")?=="message-12345678"
+        c.input=masked_client(frame.replace("hello","changed"))
+        c.output.clear()
+        assert conversation_frames(host,tx,mut c,"instance",1200,true)?
+        assert socket_text(c.output).contains("Failure")
+        assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")?=="1"
+        assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_runs",[],"")?=="1"
+        assert conversation_snapshot(tx,thread)?.contains("message-12345678")
+        run_sql(host,"DELETE FROM settings WHERE key GLOB 'chat-browser:*'",[])?
+        c.input=masked_client(frame.replace("12345678","22345678"))
+        c.output.clear()
+        assert conversation_frames(host,tx,mut c,"instance",1300,true)?
+        assert socket_text(c.output).contains("Failure")
+        assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")?=="1"
+    }
+}
+
+test "native history pages a large thread with tied timestamps and child activity" {
+    provide { SQLite } {
+        let t = Tx { db: SQLite.open(c":memory:") }
+        defer { let _ = SQLite.close(t.db) }
+        initialize(t.db)?
+        init_execution(t.db)?
+        pending_owner_fixture(t)?
+        run_sql(t,r#"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<505)
+            INSERT INTO orchestration_v2_projection_messages
+            SELECT 'reply:'||x,'tot-chat:s','run','root','assistant',0,'then','then',json_object('text',printf('%06000d',x)) FROM n"#,[])?
+        run_sql(t,r#"INSERT INTO orchestration_v2_projection_threads VALUES('child','tot-chat-project:env','Child','codex',
+            'approval-required','default',NULL,'now','now',NULL,NULL,'{"lineage":{"relationshipToParent":"subagent","parentThreadId":"tot-chat:s"}}','codex')"#,[])?
+        run_sql(t,r#"INSERT INTO orchestration_v2_projection_runs VALUES('child-run','child',1,'codex','codex',
+            NULL,'running','now',NULL,'{}')"#,[])?
+        let snapshot = conversation_snapshot(t,"tot-chat:s")?
+        assert snapshot.len()<1000000 && snapshot.contains("child-run")==false && snapshot.contains("Child")
+        let cursor = scalar(t,"SELECT ?->>'historyCursor'",snapshot,"")?
+        let count = std.text.parse_i64(scalar(t,"SELECT json_array_length(?,'$.projection.visibleTurnItems')",snapshot,"")?) ?? 0i64
+        assert count>0 && count<80
+        assert conversation_page(t,"child",cursor)?==""
+        for _ in 0u64..15 {
+            if cursor=="" { break }
+            let page = conversation_page(t,"tot-chat:s",cursor)?
+            assert page!="" && page.len()<1000000
+            count += std.text.parse_i64(scalar(t,"SELECT json_array_length(?,'$.items')",page,"")?) ?? 0i64
+            cursor=scalar(t,"SELECT coalesce(?->>'nextCursor','')",page,"")?
+        }
+        assert count==506 && cursor==""
+    }
+}
+
+test "queued promotion requires exact eligible runs and replays the saved receipt" {
+    provide { SQLite, std.sys.Host } {
+        let db = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        pending_owner_fixture(tx)?
+        let thread = "tot-chat:s"
+        let model = r#"{"instanceId":"codex","model":"offline"}"#
+        run_sql(tx,"UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+        run_sql(tx,"UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.modelSelection',json(?))",[model.clone()])?
+        run_sql(tx,"INSERT INTO orchestration_v2_turn_item_positions VALUES('tot-chat:s','original',1000000)",[])?
+        let cmd = std.json.decode<std.json.Value>(r#"{"type":"message.dispatch","threadId":"tot-chat:s","messageId":"follow","commandId":"tot-chat:follow",
+            "text":"follow up","createdBy":"user","creationSource":"web","attachments":[],"dispatchMode":{"type":"queue_after_active"}}"#)?
+        let _ = queue_message_tx(tx,cmd,QueueTarget { run:"run",provider_thread:"binding",held:false },"2026-01-01T00:00:00.000Z")?
+        let queued = first(tx,"SELECT run_id FROM tot_codex_queue WHERE message_id='follow'",[],"")?
+        let promote = std.json.decode<std.json.Value>(r#"{"type":"queued-message.promote-to-steer","threadId":"tot-chat:s","queuedRunId":"ID","targetRunId":"run","commandId":"tot-ios:steer:ID:run"}"#.replace("ID",queued))?
+        assert conversation_promote(tx,"env",thread,promote)?==""
+        run_sql(tx,"INSERT INTO tot_chat_delivery VALUES('follow','tot-chat:s',?,'hash','')",[queued])?
+        let seq = conversation_promote(tx,"env",thread,promote)?
+        assert seq!="" && conversation_promote(tx,"env",thread,promote)?==seq
+        assert first(tx,"SELECT count(*) FROM tot_codex_queue",[],"")?=="0"
+        assert first(tx,"SELECT run_id FROM tot_chat_inputs WHERE message_id='follow'",[],"")?=="run"
+        assert scalar(tx,"SELECT ?->>'$.projection.providerTurns[0].status'",conversation_snapshot(tx,thread)?,"")?=="running"
+    }
+}

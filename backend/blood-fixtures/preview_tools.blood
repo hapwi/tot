@@ -1,0 +1,16 @@
+namespace preview_tools
+
+priv fn run() needs { std.sys.Host } fails { std.sys.IoError, NotFound, std.Malformed } {
+    let root = std.path.parent(std.sys.Process.self_path()?)?
+    let answer = match std.os.args()[0] {
+        "status" => r#"{"BackendState":"Running","Self":{"DNSName":"desk.example.ts.net."}}"#,
+        "serve" => std.sys.Fs.read_text("$root/serve.json")?,
+        "-nP" => std.sys.Fs.read_text("$root/listeners")?,
+        _ => return
+    }
+    std.sys.Stdio.write_out("$answer\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { run()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("preview_tools fixture failed"); 1u8 } }
+}

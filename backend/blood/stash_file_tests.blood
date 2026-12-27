@@ -1,0 +1,93 @@
+namespace tot
+
+priv fn stash_post(origin: str, route: str, body: str, status: str) -> std.json.Value
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let response = post_fixture(origin,route,body,"","")?
+    assert response.ends_with(status)
+    if status == "409" { return .Null }
+    std.json.decode<std.json.Value>(response[0..response.len()-3])?
+}
+
+priv fn stash_entry(origin: str, file: std.json.Value)
+    needs { std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let body = "{\"put\":[{\"id\":\"prompt\",\"prompt\":\"inspect\",\"files\":[$file],\"createdAt\":\"2026-01-01T00:00:00Z\",\"attachments\":[],\"droppedImageNames\":[]}]}"
+    let _ = stash_post(origin,"prompt-stash",body,"200")?
+}
+
+test "compiled host keeps saved files independent across retry, restart and restore" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-stash-file", |dir: str| -> () {
+            let route = "prompt-stash/file"
+            let payload: Vec<u8> = []
+            for i in 0u64..8192 { payload.push((i % 256).to_u8()) }
+            std.sys.Fs.write("$dir/input",payload)?
+            let saved = std.json.Value.Null
+            let restore = ""
+            let id = ""
+            {
+                let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move host)
+                let origin = read_origin(mut host)?
+                assert origin.starts_with("http://127.0.0.1:")
+                let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
+                let _ = stash_post(origin,"chat/selection",select,"200")?
+                let curl = std.sys.command("curl")
+                for arg in ["--max-time","5","--noproxy","*","-w","%{http_code}","-H","Origin: $origin",
+                    "-H","X-Tot-Request: 1","-H","Content-Type: application/octet-stream",
+                    "-H","X-Tot-File-Name: notes.dat","--data-binary","@$dir/input","$origin/api/photos"] {
+                    std.sys.arg(mut curl,arg)
+                }
+                let upload = std.sys.run_bytes(curl,10000)?.stdout.to_str()?
+                assert upload.ends_with("201")
+                id = attr(std.json.decode<std.json.Value>(upload[0..upload.len()-3])?,"id")
+                assert id != ""
+                let save = "{\"action\":\"save\",\"photoId\":\"$id\"}"
+                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                assert db != 0
+                defer { let _ = SQLite.close(db) }
+                let tx = Tx { db }
+                let original = scalar(tx,"SELECT owner FROM tot_photos WHERE id=?",id,"")?
+                assert original != ""
+                run_sql(tx,r#"UPDATE tot_photos SET owner=json_set(owner,'$[3]','foreign-device') WHERE id=?"#,[id.clone()])?
+                let _ = stash_post(origin,route,save,"409")?
+                run_sql(tx,"UPDATE tot_photos SET owner=? WHERE id=?",[original.clone(),id.clone()])?
+                saved = stash_post(origin,route,save,"200")?
+                assert saved == stash_post(origin,route,save,"200")?
+                assert std.json.encode(saved.get("sizeBytes")?) == "8192" && attr(saved,"name") == "notes.dat"
+                assert attr(saved,"id") == id && saved.get("attachmentId")? != json_text(id)
+                restore = "{\"action\":\"restore\",\"promptId\":\"prompt\",\"fileId\":\"$id\"}"
+                let _ = stash_post(origin,route,restore,"409")?
+                stash_entry(origin,saved)?
+                let _ = stash_post(origin,"photo/discard","{\"id\":\"$id\"}","200")?
+                let _ = stash_post(origin,route,save,"409")?
+            }
+            let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move host)
+            let origin = read_origin(mut host)?
+            assert origin.starts_with("http://127.0.0.1:")
+            let _ = stash_post(origin,route,restore.replace("\"prompt\"","\"another\""),"409")?
+            stash_entry(origin,with_member(saved,"sizeBytes",std.json.decode<std.json.Value>("1")?))?
+            let _ = stash_post(origin,route,restore,"409")?
+            stash_entry(origin,saved)?
+            let one = stash_post(origin,route,restore,"200")?
+            let a = attr(one,"id")
+            let b = attr(stash_post(origin,route,restore,"200")?,"id")
+            assert a != "" && b != "" && a != b && a != id && b != id
+            assert attr(one,"type") == "file" && attr(one,"name") == "notes.dat"
+            let _ = stash_post(origin,"photo/discard","{\"id\":\"$a\"}","200")?
+            let curl = std.sys.command("curl")
+            for arg in ["--max-time","5","--noproxy","*","-H","Origin: $origin","-H","X-Tot-Request: 1",
+                "-o","$dir/download","-w","%{http_code}","$origin/api/photo?id=$b"] { std.sys.arg(mut curl,arg) }
+            assert std.sys.run_bytes(curl,10000)?.stdout.to_str()? == "200"
+            assert std.sys.Fs.read("$dir/download")? == payload
+            stash_entry(origin,with_member(saved,"environmentId",json_text("foreign")))?
+            let _ = stash_post(origin,route,restore,"409")?
+            let _ = stash_post(origin,"prompt-stash",r#"{"remove":["prompt"]}"#,"200")?
+            let _ = stash_post(origin,route,restore,"409")?
+            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            assert db != 0
+            defer { let _ = SQLite.close(db) }
+            assert first(Tx { db },"SELECT count(*) FROM tot_stash_files",[],"")? == "0"
+        })?
+    }
+}

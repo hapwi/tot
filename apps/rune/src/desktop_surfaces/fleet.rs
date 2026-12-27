@@ -3480,7 +3480,9 @@ impl DesktopClient {
     }
     pub(super) fn update_status(&self) -> Result<HostUpdateView, String> {
         let status: HostUpdateView = self.get_json("/api/host-app-update")?;
-        if self.scopes().can_manage_limits && status.request.as_ref().is_some_and(|r| r.phase == "error") {
+        if self.scopes().can_manage_limits
+            && status.request.as_ref().is_some_and(|r| matches!(r.phase.as_str(), "installing" | "error"))
+        {
             return Ok(self.get_json("/api/host-app-update?reviewDecision=1").unwrap_or(status));
         }
         Ok(status)

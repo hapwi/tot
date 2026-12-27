@@ -1,0 +1,161 @@
+namespace tot
+
+test "direct project access follows the exact accepted input, registration and active grant" {
+    provide { SQLite, std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-project-access", |dir: str| -> () {
+            let cwd = std.sys.Fs.resolve(dir)?
+            for mode in ["approval-required","auto-accept-edits","auto","full-access"] {
+                let db = SQLite.open(c":memory:")
+                let execution = SQLite.open(c":memory:")
+                assert db!=0 && execution!=0
+                defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
+                initialize(db)?
+                init_execution(execution)?
+                let host = Tx { db }
+                let tx = Tx { db: execution }
+                run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+                save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+                save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+                let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready",
+                    "models":[{"slug":"first","name":"First"}]}]}"#
+                save_setting(host,"chat-catalog",catalog)?
+                let selection = scalar(host,"SELECT json_object('providerId','codex','modelId','first','runtimeMode',?)",mode,"")?
+                assert select_chat(host,execution,selection,catalog,"/chat","env")?.status==200
+                run_sql(tx,"INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES('p','App',?,'[]','now','now')",[cwd.clone()])?
+                save_setting(host,"discovery",scalar(host,r#"SELECT json_object('environmentId','env','projects',
+                    json_array(json_object('id','p','title','App','workspaceRoot',?)))"#,cwd,"")?)?
+                let bot = bot_id(host,"env","p")?
+                let body = scalar(host,"SELECT json_object('id',?,'messageId','request-00000001','text','check project')",bot,"")?
+                let rx = std.bytes.Bytes.new()
+                rx.push_str("POST /api/project-chat/message HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len()}\r\n\r\n")
+                let head = http.parse_head(rx.view_of(),rx.len())?
+                let span = std.bytes.Span { off: rx.len().to_u32(), len: body.len().to_u32() }
+                rx.push_str(body)
+                assert project_message(host,execution,http.Request { head, body_span: span, rx: move rx },true)?.status==200
+                let .Some(job) = claim_effect(execution,"worker","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+                let plan = load_codex_start(tx,job)?
+                assert plan.mode==mode
+                assert project_launch_mode(host,tx,plan)?==mode
+                assert project_terminal_owner(host,tx,plan.thread)?==(mode=="full-access")
+                for change in [
+                    "UPDATE settings SET value=json_quote(CASE WHEN value->>'$'='auto' THEN 'approval-required' ELSE 'auto' END) WHERE key='chat-access-ceiling'",
+                    "DELETE FROM settings WHERE key='project-bot-input:request-00000001'",
+                    "DELETE FROM settings WHERE key LIKE 'acting-for:%'",
+                    "DELETE FROM settings WHERE key='discovery'",
+                    "INSERT INTO settings(key,value) VALUES('stop:request-00000001','true')"
+                ] {
+                    run_sql(host,"SAVEPOINT fixture",[])?
+                    run_sql(host,change,[])?
+                    assert project_launch_mode(host,tx,plan)?==""
+                    assert !project_terminal_owner(host,tx,plan.thread)?
+                    run_sql(host,"ROLLBACK TO fixture",[])?
+                    run_sql(host,"RELEASE fixture",[])?
+                }
+                for change in [
+                    "UPDATE tot_project_grants SET epoch='other'",
+                    "UPDATE tot_project_grants SET mode=CASE WHEN mode='auto' THEN 'approval-required' ELSE 'auto' END",
+                    "UPDATE orchestration_v2_projection_checkpoint_scopes SET payload_json='{}'",
+                    "UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text','changed')",
+                    "UPDATE orchestration_v2_projection_runs SET status='completed'"
+                ] {
+                    run_sql(tx,"SAVEPOINT fixture",[])?
+                    run_sql(tx,change,[])?
+                    assert !project_turn_authorized(host,tx,plan.thread,plan.run)?
+                    run_sql(tx,"ROLLBACK TO fixture",[])?
+                    run_sql(tx,"RELEASE fixture",[])?
+                }
+                for status in ["completed","failed","interrupted","queued"] {
+                    run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=?",[status.clone()])?
+                    assert !project_turn_authorized(host,tx,plan.thread,plan.run)?
+                    assert project_terminal_owner(host,tx,plan.thread)?==(status=="completed" && mode=="full-access")
+                }
+                for status in ["running","waiting"] {
+                    run_sql(tx,"UPDATE orchestration_v2_projection_runs SET status=?",[status.clone()])?
+                    assert project_turn_authorized(host,tx,plan.thread,plan.run)?
+                    assert project_launch_mode(host,tx,plan)?==""
+                }
+                run_sql(tx,"SAVEPOINT missing_grant",[])?
+                run_sql(tx,"DELETE FROM tot_project_grants",[])?
+                assert !project_terminal_owner(host,tx,plan.thread)?
+                assert project_turn_authorized(host,tx,plan.thread,plan.run)?==(mode=="approval-required")
+                run_sql(tx,"ROLLBACK TO missing_grant",[])?
+                run_sql(tx,"RELEASE missing_grant",[])?
+                check_review_policy(host,tx,plan)?
+            }
+        })?
+    }
+}
+
+// Resume an editable or restricted lead for a server-reserved review. The
+// reservation determines the provider sandbox but cannot stand in for the
+// worker receipt or revive an expired human grant.
+priv fn check_review_policy(host: Tx, tx: Tx, lead: CodexStart)
+    needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno, CodexError } {
+    let now = worker_now(tx)?
+    run_sql(tx,"UPDATE orchestration_v2_effect_outbox SET status='succeeded'",[])?
+    run_sql(tx,"DELETE FROM tot_codex_starts",[])?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_provider_threads SET status='idle',
+        payload_json=json_set(payload_json,'$.status','idle','$.nativeThreadRef',
+          json_object('driver','codex','strength','strong','nativeId','native'))"#,[])?
+    // A review can resume this session only with the original tool catalog.
+    run_sql(tx,"INSERT INTO tot_codex_toolsets(provider_thread_id,native_id,catalog) VALUES(?,'native',?)",
+        [lead.binding.clone(),codex_catalog(tx,lead.thread,"codex")?])?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_run_attempts SET status='completed',
+        payload_json=json_set(payload_json,'$.nativeThreadId','native','$.status','completed')"#,[])?
+    run_sql(tx,r#"UPDATE orchestration_v2_projection_runs SET status='completed',completed_at='now',
+        payload_json=json_set(payload_json,'$.status','completed','$.checkpointId','checkpoint')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_checkpoints SELECT 'checkpoint',thread_id,scope_id,
+        run_id,node_id,NULL,1,1,'captured','now','{}' FROM orchestration_v2_projection_checkpoint_scopes"#,[])?
+    // The lead has finished before the child delivers its report.
+    let owner = first(tx,r#"SELECT json_object('originId',source_id,'environmentId','env','projectId','p',
+        'route','child','threadId','worker','runId','child','messageId','task','parentThreadId',thread_id,
+        'parentRunId',run_id,'dispatch','delegate_task','runtimeMode','approval-required')
+        FROM tot_project_chat WHERE run_id=?"#,[lead.run.clone()],"")?
+    run_sql(tx,"INSERT INTO tot_delegations VALUES('env',?,?,'job','hash','worker','child',?)",[lead.thread.clone(),lead.run.clone(),owner.clone()])?
+    run_sql(tx,"INSERT INTO tot_review_tasks VALUES('task','child','{}',0,'prompt')",[])?
+    run_sql(tx,"INSERT INTO tot_worker_results SELECT 'child',thread_id,epoch,NULL FROM tot_chat_origin",[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES('worker','p','Task','codex',
+        'approval-required','default','worker','now','now',NULL,NULL,
+        json_object('lineage',json_object('parentThreadId',?,'relationshipToParent','subagent')),'codex')"#,[lead.thread.clone()])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES('child','worker',1,'codex','codex','worker',
+        'completed','now','later','{"activeAttemptId":"worker","userMessageId":"task"}')"#,[])?
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages VALUES('task','worker','child','worker','user',0,'now','now',
+        json_object('createdBy','agent','creationSource','mcp','senderThreadId',?,'text','work'))"#,[lead.thread.clone()])?
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_run_attempts VALUES('worker','worker','child',1,'worker','codex','codex','worker','worker','completed','{}')",[])?
+    run_sql(tx,"INSERT INTO orchestration_v2_projection_provider_turns VALUES('worker','worker','worker','worker','worker',1,'completed','now','later','{}')",[])?
+    start_review_wake(tx,lead.thread,lead.run,"task","child",now)?
+    let .Some(job) = claim_effect(tx.db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
+    let wake = load_codex_start(tx,job)?
+    assert wake.native=="native" && wake.binding==lead.binding
+    if lead.mode=="full-access" {
+        assert wake.mode=="full-access"
+        assert codex_policy(wake.mode)?.contains("dangerFullAccess")
+    } else {
+        assert wake.mode=="approval-required"
+        assert codex_policy(wake.mode)?.contains("readOnly")
+    }
+    assert chat_access_mode(host)?==lead.mode
+    assert review_wake_origin(host,tx,wake,"task")?!=""
+    assert !review_wake_authorized(host,tx,wake)?
+    save_setting(host,"acting-for:env:worker:thread",owner)?
+    save_run_owner(host,"env","worker","child",owner)?
+    assert review_wake_authorized(host,tx,wake)?
+    assert checked_codex_mode(host,tx.db,job,wake)?==wake.mode
+    run_sql(tx,"UPDATE tot_review_wakes SET source_run=parent_run",[])?
+    assert !review_wake_authorized(host,tx,wake)?
+    run_sql(tx,"UPDATE tot_review_wakes SET source_run='child'",[])?
+    let changed = wake.clone()
+    changed.mode = if lead.mode=="full-access" { "approval-required" } else { "full-access" }
+    assert review_wake_origin(host,tx,changed,"task")?==""
+    if lead.mode=="full-access" {
+        run_sql(tx,"SAVEPOINT revoked",[])?
+        run_sql(tx,"DELETE FROM tot_project_grants",[])?
+        assert !review_wake_authorized(host,tx,wake)?
+        run_sql(tx,"ROLLBACK TO revoked",[])?
+        run_sql(tx,"RELEASE revoked",[])?
+    }
+    run_sql(tx,"UPDATE tot_project_grants SET epoch='wrong-session'",[])?
+    assert review_wake_origin(host,tx,wake,"task")?==""
+    let revoked: Option<str> = try checked_codex_mode(host,tx.db,job,wake)
+    assert revoked.is_none()
+}

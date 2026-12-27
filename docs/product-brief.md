@@ -2,7 +2,7 @@
 
 ## Role
 
-Each Tot-owned project has a persistent bot with its own conversation in the project. Tot coordinates across projects. Selecting a project with `/` sends to its bot, with the option to attach personas. The bot retains the request, delegates independent assignments to native threads in the project, integrates their results, and replies directly. Project bots follow Tot’s model unless the user chooses an override in Providers settings.
+Each Tot-owned project has a persistent bot with its own conversation in the project. Tot coordinates across projects. Selecting a project with `/` sends to its bot, with the option to attach personas. The bot retains the request, assigns implementation and verification to persistent project threads, integrates their results, and replies directly. Project bots follow Tot’s model unless the user chooses an override in Providers settings.
 
 Tot is an employee who reports to the user: their main project lead and head developer. The user delegates outcomes to Tot. Tot handles planning, assigning work, tracking progress, and following through. It brings the user decisions that actually require their judgment.
 
@@ -22,9 +22,9 @@ Judge reliability by developer outcomes: accepted work remains accounted for whe
 
 Tot's competitive focus is a local-first project lead: the user's own host, local tools and project context, model choice, durable follow-through and evidence of completion. A vendor-hosted virtual computer is not a prerequisite. Tot should understand its own application and use supported app controls to open requested pages in the desktop's in-app Browser, navigate existing tabs and show relevant work while keeping the composer available. Distinguish general web pages from project previews; neither an unrelated project nor another application's browser should be required to open a page. Confirm the actual visible client/tab and report unavailable capabilities accurately. Desktop browsers execute on the requesting device with native user input and local logins. Tot routes automation through its authenticated host connection to that device; a disconnected desktop never silently falls back to the host browser. Tailscale HTTPS is the default recommendation between devices.
 
-Tot Chat uses Tot's backend, currently built from pinned T3 open-source server code with Tot's changes. Tot renders the conversation, composer and work area in its native clients. The embedded browser and document viewer remain features of native Tot, not standalone chat clients. The regular T3 Code application remains separate. Its previous execution references are retained as history and for existing authorized work. Ordinary conversation and local attachments work independently of that connection. Keep the centered companion with localized blur and Tot's coordinated charcoal/light palette.
+Tot's Blood host serves the persistent conversation and project work. Native clients render the composer, work area, embedded browser and document viewers. External execution references retain the exact environment, thread and run for history or previously authorized work. Local chats and attachments work independently. Keep the centered companion with localized blur and Tot's coordinated charcoal/light palette.
 
-Tot's chat is the coordinator. Tot's client submits messages, steers active turns and renders replies through Tot's backend, using T3's proven protocol and interaction behavior. Tot observes accepted inputs for its durable harness without a second intake or dispatch. Native provider tools follow the selected runtime/approval policy. Project implementation runs in Tot-owned project threads through its bundled engine and native permissions. Tot's memory, goal ownership and verified PR/shipment cards supplement those tools. Stops, blocking decisions and uncertain deliveries retain their exact identities and gates.
+The main chat accepts requests and steering once. Tot coordinates with the project lead, who assigns work to project threads and checks results. Native provider tools follow the selected access policy. The host preserves ownership, reply targets, stops, pending decisions and unresolved deliveries across restarts.
 
 Tot owns provider configuration in its own backend. Settings → Providers edits Tot's provider instances, executable paths, CLI homes and launch options independently. Existing installed CLIs and supported sign-ins may be reused on the host; regular T3 Code settings never remain a live source that overwrites Tot's choices. T3 is a code and UX reference, not the owner of Tot's settings.
 
@@ -76,7 +76,7 @@ Across paired devices, the same user can follow progress, steer workers and appr
 
 ## Onboarding
 
-- Detect the user's T3 installation/connection and available Codex, Claude, Grok, and Cursor integrations through supported discovery. Prefer T3's configured provider catalog; use non-destructive local installation detection where needed.
+- Discover supported provider CLIs on the selected host. Check sign-in through supported provider interfaces and let the user choose the model and runtime policy.
 - Distinguish installed, configured, authenticated/ready, unavailable, and unknown states. Finding an executable does not establish a usable account or model.
 - Ask which available provider and model should act as Tot's main orchestrator. Show choices from actual discovery rather than a hardcoded model list. Retain the choice and allow changing it later.
 - Keep a Tot-owned project registry. Import existing connected local T3 repository folders and report unavailable paths individually. Add future projects directly in Tot. Infer relevant project context from the conversation.
@@ -101,9 +101,9 @@ Persist conversation history, project knowledge, decisions, work references, and
 
 Tot does not collect product usage analytics, create analytics identifiers, or send diagnostic logs, metrics, or traces to a collector. Keep troubleshooting diagnostics on the Tot host when adapting upstream code.
 
-- The hosting Tot desktop app owns its bundled backend lifetime and persistent knowledge, goals, assignments and recovery state. The in-app updater coordinates replacement and recovery as one product.
-- Tot Chat's backend owns the ongoing conversation, native provider session and event streaming independently of normal T3 Code. Its current implementation reuses T3's server code; that source lineage does not make it the user's normal T3 instance. A connected T3 supplies supported project and worker operations.
-- Tot's bundled Orchestrator V2 runs coding agents and owns project threads, workspaces and execution. A separate T3 Code installation is not required; its open-source code is a read-only engineering reference.
+- The hosting desktop owns the lifetime of the Blood process and verifies replacement before activating updates.
+- Blood owns chat, native provider sessions, event streaming, project execution and recovery. The execution store preserves its versioned migration history. The upstream license and provenance remain in `backend/`.
+- A separate T3 Code installation is optional. Existing external references never become local work by changing a setting.
 - Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and its own desktop browser. Browsing opens directly and is independent of projects; project-page discovery is optional. Keep Tot's own visual design while matching T3's familiar address/search, navigation, tabs and native input behavior. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.
 
@@ -131,7 +131,7 @@ Use this complete loop to guide framework and storage choices. No application st
 
 ## First local implementation additions
 
-- Tot ships with the MIT Hapstack 0.6.0 workflow bundle, pinned to its source revision. It is a workflow library, not another agent runtime. Users and workers do not need a separate installation or special skill commands. Tot reads only relevant guidance and translates it into compact outcome/scope/constraint/method/evidence briefs. Reuse compatible existing provider discovery; otherwise use explicit app-managed file context. Native plugin discovery is provider-dependent. No global installations, personal-settings rewrites, upgrades or dormant automation activation.
+- Tot installs the bundled MIT Hapstack skills in its own data directory on the execution host. It checks for updates every six hours, stages each revision separately and keeps the last compatible copy available offline. Tot, project leads and workers use the managed skills through `tot_skills` in preference to global copies. Users need no separate installation or special skill commands. Tot leaves global installations, personal settings and dormant automations alone.
 - Hapstack is on by default and can be disabled in secondary settings for future requests. Preserve project-over-global configuration, existing role/model preferences, repository policy and action-specific gates. Shipping playbooks do not authorize shipping, and delegation remains subject to user/repository permissions.
 - Stable app-owned coordinator instructions establish Tot's role, T3 tool use, authority, knowledge scope, recovery and choice between direct work and permitted worker delegation. The current external launch API has no independent system-message field; these instructions bootstrap a compatible coordinator conversation, alongside T3's own provider-session instructions. Ordinary follow-ups send new requests and changed context; changing role/preferences refreshes the brief without creating another thread.
 - A small animated Tot companion replaces the letter icon. Pebble, Loop and Drop appearances, twelve colors, a nickname and a motion toggle personalize it. Reduced-motion preferences are respected. The app icon and favicon are always the default Pebble, whichever companion is chosen.
@@ -152,10 +152,6 @@ Recurring routines belong to Tot's own backend, database and scheduler. The user
 Personal preferences remain optional and small: detailed replies, progress updates and additional guidance; Tot's role stays built in. Chat supports actual photos and published visual artifacts. Running-agent inspection is a separate read-only view using T3's compact thread/work-log patterns, with a clear return to the ongoing conversation. Tot speaks as a warm, confident project lead, acts on authorized requests, and checks current sources before competitor comparisons.
 
 
-## Historical coordinator approach
-
-An earlier approach proposed hosting the provider session directly in Tot's Node service with a reduced transport implementation. The current Tot Chat backend instead builds on T3's orchestration-v2 server code. The client migration preserves that working backend; it does not revive the earlier provider-runtime replacement. Preserve provider base policy, bounded developer identity separate from genuine user messages, scoped history/memory/work retrieval and distinct normal-T3 worker routes and identities.
-
 Each instance has one user-editable personal Bot name, default Tot, stored through the existing nickname preference. This names the assistant as a Tot Bot, distinct from the user, projects and application brand. Treat the bounded single-line value as data. Apply saved names at a safe instruction-refresh boundary with a matching instruction hash, without interrupting work or replaying history. Existing messages and source IDs remain unchanged.
 
 Source completion does not establish authenticated model readiness, acknowledged cutover or application acceptance. Installation/restart and migration activation retain their applicable approval gates. Keep unfinished outcomes and their approval evidence open until their own finish criteria are met.
@@ -166,7 +162,7 @@ Tot's generated instructions say who it is: the user's Tot Bot, head developer a
 
 ## Tot runtime and project workers
 
-Tot runs its own bundled, modified T3-derived orchestration engine. That instance owns Tot's provider settings, authentication probes, model inventory, native research subagents and conversation. Its local service boundary is part of Tot; it is separate from the regular T3 application. The persistent Tot harness adds memory, request ownership, coordination and result delivery around that engine.
+Blood owns Tot's provider settings, authentication probes, model inventory, conversation and agent execution. Changing models keeps the same Tot conversation. A provider session can be refreshed when the tools or instructions change.
 
 Project implementation runs in Tot-owned project threads, with native execution tools and permissions. Tot keeps its own project registry; previously connected local T3 repositories are imported by folder without copying code or moving threads. Settings → Projects adds new host folders. Regular T3 remains independent and is not required for new work. Existing external task references retain their exact original environment, thread and run, and are never silently reinterpreted as Tot threads. See [execution ownership](owned-projects.md).
 

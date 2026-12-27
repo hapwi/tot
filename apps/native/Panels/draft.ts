@@ -2,17 +2,17 @@ export {
   addressesTot,
   personaInvocation,
   retainedPersonaSelection,
-} from "../../../native-viewers/src/lib/persona-routing";
-export { replyRecord } from "../../../native-viewers/src/lib/chat/reply-context";
-import { withReplyLink } from "../../../native-viewers/src/lib/chat/reply-context";
-import { withAppMentionLinks } from "../../../native-viewers/src/lib/chat/app-mentions";
-import { withRoutineLinks } from "../../../native-viewers/src/lib/chat/routine-references";
-import { withChatRecipients, type ChatProject } from "../../../src/shared/chat-recipients";
+} from "./lib/persona-routing";
+export { replyRecord } from "./lib/chat/reply-context";
+import { withReplyLink } from "./lib/chat/reply-context";
+import { withAppMentionLinks } from "./lib/chat/app-mentions";
+import { withRoutineLinks } from "./lib/chat/routine-references";
+import { withChatRecipients, type ChatProject } from "./model/chat-recipients";
 import {
   addressesTot,
   customizeRequest,
   personaInvocation,
-} from "../../../native-viewers/src/lib/persona-routing";
+} from "./lib/persona-routing";
 
 export function messageText(text: string, records: unknown[]) {
   return withReplyLink(withAppMentionLinks(withRoutineLinks(text, records), records), records);

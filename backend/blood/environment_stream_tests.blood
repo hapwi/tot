@@ -1,0 +1,142 @@
+namespace tot
+
+priv layer FakeRemoteRead(revoked: bool): RemoteRead {
+    fn get(origin: str, path: str, token: str) -> (u16,str) {
+        assert origin=="https://worker.example.test"
+        if path=="/.well-known/t3/environment" {
+            assert token==""
+            return (200u16,r#"{"environmentId":"remote","orchestrationProtocolVersion":2}"#)
+        }
+        assert token=="read-only"
+        if revoked { return (401u16,"") }
+        if path=="/api/auth/session" { return (200u16,r#"{"authenticated":true,"permissions":["orchestration:read"]}"#) }
+        assert path=="/api/auth/websocket-ticket"
+        (200u16,r#"{"ticket":"abc"}"#)
+    }
+}
+
+test "remote environment stream resumes exact runs, rolls back bad chunks and respects revocation" {
+    provide { SQLite, FakeRemoteRead(false) } {
+        let db = SQLite.open(c":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let host = Tx { db }
+        save_setting(host,"environment-registry",r#"{"version":1,"remotes":[{"slot":"env-a","enabled":true,"label":"Laptop","endpoint":"https://worker.example.test"}]}"#)?
+        save_setting(host,"connection:env-a",r#"{"environmentId":"remote","endpoint":"https://worker.example.test","token":"project-bearer"}"#)?
+        save_setting(host,"worker-stream-auth:env-a",r#"{"environmentId":"remote","endpoint":"https://worker.example.test","accessToken":"read-only","expiresAt":100000,"grantId":"g"}"#)?
+        run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('w','p','c','read','','running','1','1')",[])?
+        save_setting(host,"work-worker-environment:w",std.json.encode("remote"))?
+        save_setting(host,"workers:w",r#"[{"environmentId":"remote","projectId":"p","threadId":"t","runId":"r","status":"running"}]"#)?
+        assert remote_slots(host,1000)?==r#"["env-a"]"#
+        let .Some(feed) = remote_feed(host,"env-a",1000)? else { assert false; return }
+        assert remote_verify(host,feed,true,1000)?=="wss://worker.example.test/ws?wsTicket=abc&orchestrationProtocol=2"
+        assert remote_subscribe(host,feed,0)?.contains(r#""afterSequence":0"#)
+        let snapshot = r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"snapshot","snapshotSequence":10,"projection":{"thread":{"id":"t","projectId":"p"},"runs":[{"threadId":"t","id":"r","status":"waiting"}]}},{"kind":"synchronized"}]}"#
+        assert remote_frame(host,feed,snapshot,1001)?==r#"{"_tag":"Ack","requestId":"1"}"#
+        assert setting(host,"workers:w","")?.contains("waiting")
+        let bad = r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"event","sequence":11,"event":{"type":"run.updated","payload":{"run":{"id":"r","threadId":"t","status":"completed"}}}},{"kind":"snapshot","snapshotSequence":12,"projection":{"thread":{"id":"other","projectId":"p"},"runs":[]}}]}"#
+        let rejected = remote_frame(host,feed,bad,1002) ?? "rejected"
+        assert rejected=="rejected"
+        let .Some(resumed) = remote_feed(host,"env-a",1003)? else { assert false; return }
+        assert remote_subscribe(host,resumed,0)?.contains(r#""afterSequence":10"#)
+        let unrelated = r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"event","sequence":11,"event":{"type":"run.updated","payload":{"run":{"id":"another","threadId":"t","status":"completed"}}}}]}"#
+        assert remote_frame(host,resumed,unrelated,1004)?!=""
+        assert setting(host,"workers:w","")?.contains("waiting")
+        assert first(host,"SELECT count(*) FROM worker_wakes",[],"")?=="1"
+        let changed = r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"changed","sequence":12}]}"#
+        assert remote_frame(host,resumed,changed,1004)?!=""
+        assert remote_frame(host,resumed,snapshot,1004)?!=""
+        assert remote_subscribe(host,resumed,0)?.contains(r#""afterSequence":12"#)
+        assert first(host,"SELECT count(*) FROM worker_wakes",[],"")?=="1"
+        save_setting(host,"stop:w","true")?
+        assert remote_frame(host,resumed,unrelated,1005)?==""
+        save_setting(host,"stop:w","false")?
+        assert remote_frame(host,resumed,unrelated,100000)?==""
+        provide { FakeRemoteRead(true) } {
+            assert remote_verify(host,resumed,false,1006)?=="revoked"
+        }
+        save_setting(host,"worker-stream-auth:env-a","{}")?
+        remote_revoke(host,resumed,1007)?
+        assert setting(host,"worker-stream-auth:env-a","")?=="{}"
+        save_setting(host,"worker-stream-auth:env-a",resumed.grant)?
+        remote_revoke(host,resumed,1008)?
+        assert setting(host,"worker-stream-auth:env-a","")?==""
+        assert setting(host,"connection:env-a","")?==resumed.connection
+        save_setting(host,"worker-stream-auth:env-a",resumed.grant)?
+        expire_remote_grants(host,99999)?
+        assert remote_slots(host,99999)?==r#"["env-a"]"#
+        expire_remote_grants(host,100000)?
+        assert setting(host,"worker-stream-auth:env-a","")?==""
+        assert setting(host,"worker-stream-state:env-a","")?.contains("expired")
+    }
+}
+
+test "remote environment stream delivers only a fresh verified result after the current reply" {
+    provide { SQLite, std.sys.Host, FakeRemoteRead(false) } {
+        let db = SQLite.open(c":memory:")
+        let execution = SQLite.open(c":memory:")
+        defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
+        initialize(db)?
+        init_execution(execution)?
+        let host = Tx { db }
+        let tx = Tx { db: execution }
+        init_windows(host)?
+        run_sql(tx,"INSERT INTO tot_environment VALUES(1,'env')",[])?
+        save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
+        save_setting(host,"chat-t3-runtime",r#"{"environmentId":"env","workspace":"/chat"}"#)?
+        let catalog = r#"{"environmentId":"env","providers":[{"instanceId":"codex","status":"ready","models":[{"slug":"first","name":"First"}]}]}"#
+        save_setting(host,"chat-catalog",catalog)?
+        let base = r#"{"providerId":"codex","modelId":"first","runtimeMode":"approval-required"}"#
+        assert select_chat(host,execution,base,catalog,"/chat","env")?.status==200
+        let sid = stored_json(host,"chat-current-session")?.as_str() ?? ""
+        let session = stored_json(host,"chat-session:$sid")?
+        let now = window_now(host)?
+        let stamp = worker_now(tx)?
+        save_setting(host,"environment-registry",r#"{"version":1,"remotes":[{"slot":"env-a","enabled":true,"label":"Laptop","endpoint":"https://worker.example.test"}]}"#)?
+        save_setting(host,"connection:env-a",r#"{"environmentId":"remote","endpoint":"https://worker.example.test","token":"project-bearer"}"#)?
+        let grant = r#"{"environmentId":"remote","endpoint":"https://worker.example.test","accessToken":"read-only","expiresAt":9000000000000,"grantId":"g"}"#
+        save_setting(host,"worker-stream-auth:env-a",grant)?
+        run_sql(host,"INSERT INTO work(id,project_id,coordinator_id,request,prompt,status,created_at,updated_at) VALUES('w','p','c','read','','running','1','1')",[])?
+        save_setting(host,"work-source:w",scalar(host,r#"SELECT json_object('sessionId',?1->>'id','epoch',?1->>'epoch','environmentId','env','threadId',?1->>'threadId')"#,std.json.encode(session),"")?)?
+        save_setting(host,"work-worker-environment:w",std.json.encode("remote"))?
+        save_setting(host,"workers:w",r#"[{"environmentId":"remote","projectId":"p","threadId":"t","runId":"r","status":"running"}]"#)?
+        let external = r#"{"environmentId":"remote","threadId":"t","runId":"r","workId":"w","status":"completed","phase":"pending"}"#
+        save_setting(host,"worker-wake:external",external)?
+        let .Some(feed) = remote_feed(host,"env-a",now)? else { assert false; return }
+        let frame = r#"{"_tag":"Chunk","requestId":"1","values":[{"kind":"event","sequence":1,"event":{"type":"message.updated","payload":{"role":"assistant","threadId":"t","runId":"r","streaming":false,"text":"Verified remote result"}}},{"kind":"event","sequence":2,"event":{"type":"run.updated","payload":{"run":{"threadId":"t","id":"r","status":"completed"}}}}]}"#
+        assert remote_frame(host,feed,frame,now)?!=""
+        assert remote_notification(host,session,now)?==""
+        let .Some(done) = remote_feed(host,"env-a",now)? else { assert false; return }
+        assert done.targets=="[]"
+        confirm_remote_results(host,done,now)?
+        let ready = remote_notification(host,session,now)?
+        assert ready.contains("Verified remote result")
+        assert remote_notification(host,session,now+31000)?==""
+        save_setting(host,"worker-stream-auth:env-a","null")?
+        assert !deliver_durable_notifications(host,tx,session,stamp)?
+        save_setting(host,"worker-stream-auth:env-a",grant)?
+        save_setting(host,"stop:w","true")?
+        assert !deliver_durable_notifications(host,tx,session,stamp)?
+        save_setting(host,"stop:w","false")?
+        let workers = setting(host,"workers:w","")?
+        save_setting(host,"workers:w","[]")?
+        assert !deliver_durable_notifications(host,tx,session,stamp)?
+        save_setting(host,"workers:w",workers)?
+        let busy = std.json.decode<std.json.Value>(scalar(host,"SELECT json_set(?,'$.activeRunId','active')",std.json.encode(session),"")?)?
+        assert !deliver_durable_notifications(host,tx,busy,stamp)?
+        assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")?=="0"
+        assert background_work_pending(host,tx)?
+        save_setting(host,"chat-automation:$sid",r#"{"paused":true}"#)?
+        assert !deliver_background_work(host,tx)?
+        save_setting(host,"chat-automation:$sid",r#"{"paused":false}"#)?
+        assert deliver_background_work(host,tx)?
+        assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")?=="1"
+        let text = first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE message_id GLOB 'worker:*'",[],"")?
+        assert text.contains("Verified remote result") && !text.contains("read-only") && !text.contains("streamGrant")
+        assert setting(host,"worker-wake:external","")?==external
+        assert remote_notification(host,session,now)?==""
+        assert remote_frame(host,feed,frame,now)?==""
+        assert !deliver_durable_notifications(host,tx,session,stamp)?
+    }
+}

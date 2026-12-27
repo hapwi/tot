@@ -12,11 +12,10 @@ struct CompanionView: View {
     @State private var rendered = false
     var working = false
     var waiting = false
-    var motionPaused = false
 
     var body: some View {
         let mood = waiting || sharedMood == "waiting" ? "waiting" : working ? "working" : sharedMood
-        OrbCanvas(mood: mood, moving: moving && !motionPaused, onRendered: { rendered = $0 })
+        OrbCanvas(mood: mood, moving: moving, onRendered: { rendered = $0 })
             .background {
                 Image("TotOrb-" + mood)
                     .resizable().scaledToFit().opacity(rendered ? 0 : 1)

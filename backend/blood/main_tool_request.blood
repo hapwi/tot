@@ -1,0 +1,78 @@
+namespace tot
+
+// Background reports also have deliveries and user-role messages. Only the
+// initial web input for this run can own a delegated worker, never a steer.
+fn main_human_input(tx: Tx, thread: str, run: str) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT d.message_id FROM tot_chat_delivery d
+        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
+        WHERE d.thread_id=?1 AND d.run_id=?2 AND r.payload_json->>'userMessageId'=d.message_id
+          AND m.role='user' AND m.streaming=0 AND m.payload_json->>'createdBy'='user'
+          AND m.payload_json->>'creationSource'='web' AND m.payload_json->>'notification' IS NULL
+          AND ctx_ok.ok AND m.payload_json->>'senderThreadId' IS NULL
+          AND m.payload_json->>'scheduledTaskId' IS NULL AND m.payload_json->>'delegatedCompletion' IS NULL
+          AND NOT EXISTS(SELECT 1 FROM tot_worker_results WHERE message_id=d.message_id)
+          AND NOT EXISTS(SELECT 1 FROM tot_background_deliveries WHERE message_id=d.message_id)"#,
+        [thread.clone(),run.clone()],"")?
+}
+
+// The caller also checks the live provider turn in this same transaction.
+// Read the original text, not the provider prompt with quotations and guidance.
+fn main_tool_request(host: Tx, tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if plan.message=="" || plan.run=="" || plan.cwd=="" || !provider_slug(plan.instance) ||
+       plan.mode=="" || plan.interaction!="default" || !plan.thread.starts_with("tot-chat:") {
+        return ""
+    }
+    let session = chat_owner(host,tx)?
+    if session=="" || chat_access_mode(host)?!=plan.mode ||
+       marked(host,"stopped-run:${plan.run}")? || held(host,plan.message)? ||
+       main_human_input(tx,plan.thread,plan.run)?!=plan.message { return "" }
+    let request = first(tx,r#"SELECT m.payload_json->>'text' FROM orchestration_v2_projection_runs r
+        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN projection_projects p USING(project_id)
+        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id=r.thread_id
+          AND s.run_id=r.run_id AND s.node_id=r.payload_json->>'rootNodeId'
+        WHERE r.thread_id=?1 AND r.run_id=?2 AND m.message_id=?3 AND r.status='running'
+          AND r.provider_thread_id=?4 AND t.active_provider_thread_id=?4 AND r.provider_instance_id=t.provider_instance_id
+          AND p.workspace_root=?5 AND s.payload_json->>'cwd'=?5
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1
+            AND run_id=?2 AND type='run_interrupt_request')"#,
+        [plan.thread.clone(),plan.run.clone(),plan.message.clone(),plan.binding.clone(),plan.cwd.clone()],"")?
+    if request.trim()=="" { return "" }
+    bound_main_request(host,session,plan.thread,plan.run,plan.message,request)?
+}
+
+fn window_authority(host: Tx, tx: Tx, work: str, run: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    let session = chat_owner(host,tx)?
+    if session=="" || work=="" || run=="" || held(host,work)? || marked(host,"stopped-run:$run")? { return "" }
+    let thread = attr(std.json.decode<std.json.Value>(session)?,"threadId")
+    if main_human_input(tx,thread,run)?!=work || active_turn_binding(tx,thread,run)?=="" { return "" }
+    let request = first(tx,r#"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages
+        WHERE thread_id=?1 AND run_id=?2 AND message_id=?3 AND NOT EXISTS(
+        SELECT 1 FROM orchestration_v2_projection_turn_items WHERE thread_id=?1 AND run_id=?2
+          AND type='run_interrupt_request')"#,[thread.clone(),run.clone(),work.clone()],"")?
+    if request.trim()=="" || bound_main_request(host,session,thread,run,work,request)?=="" { return "" }
+    session
+}
+
+priv fn bound_main_request(host: Tx, session: str, thread: str, run: str, work: str, request: str) -> str
+    needs { SQLite } fails { DbError } {
+    first(host,r#"SELECT w.request FROM work w JOIN messages m ON m.id=w.id AND m.work_id=w.id
+        JOIN settings s ON s.key='work-source:'||w.id
+        JOIN settings i ON i.key='provider-input:'||w.id
+        WHERE ?1->>'backend'='tot-t3' AND ?1->>'state'='running' AND ?1->>'threadId'=?2
+          AND ?1->>'activeRunId'=?3 AND ?1->>'activeInputId'=?4
+          AND w.thread_id=?2 AND w.run_id=?3 AND w.id=?4 AND w.message_id=w.id
+          AND w.coordinator_id='tot-t3:'||(?1->>'id') AND w.project_id='__workspace__'
+          AND w.status IN ('sending','running') AND m.project_id=w.project_id AND m.role='user'
+          AND w.request=?5 AND m.text=w.request
+          AND s.value->>'backend'='tot-t3' AND s.value->>'sessionId'=?1->>'id' AND s.value->>'epoch'=?1->>'epoch'
+          AND s.value->>'environmentId'=?1->>'environmentId' AND s.value->>'threadId'=?2
+          AND i.value->>'backend'='tot-t3' AND i.value->>'sessionId'=?1->>'id' AND i.value->>'runId'=?3
+          AND i.value->>'id'=?4 AND i.value->>'workId'=?4 AND i.value->>'messageId'=?4
+          AND i.value->>'commandId'='tot-chat:'||?4 AND i.value->>'kind'='user'
+          AND i.value->>'phase'='accepted' AND i.value->>'delivery'='start'"#,
+        [session.clone(),thread.clone(),run.clone(),work.clone(),request.clone()],"")?
+}

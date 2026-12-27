@@ -1,0 +1,118 @@
+namespace private_test
+
+const ENABLE: str = r#"{"enabled":true,"port":8443}"#
+const DISABLE: str = r#"{"enabled":false,"port":8443}"#
+
+priv fn caps(dir: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/status.json","{\"BackendState\":\"Running\",\"Self\":{\"DNSName\":\"desk.example.ts.net.\",\"CapMap\":$value}}")?
+}
+
+fn target(dir: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let serve = read_json(std.sys.Fs.read_text("$dir/serve.json")?)?
+    field(serve.get("Web")?.get("desk.example.ts.net:8443")?.get("Handlers")?.get("/")?,"Proxy")
+}
+
+priv fn conflict_checks(dir: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let child = std.sys.spawn_io(host(dir,[]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let site = Site { root: dir.clone(), local: announce(mut child)? }
+    assert configure(site,ENABLE,400)?.contains("admin/dns")
+    assert field(machine(site)?.get("network")?,"error").contains("admin/dns")
+    assert !std.sys.Fs.exists("$dir/changes")?
+    caps(dir,"{\"https\":null}")?
+    std.sys.write_text("$dir/serve.json","invalid")?
+    assert configure(site,ENABLE,400)?.contains("unreadable")
+    for data in [
+        r#"{"AllowFunnel":{"desk.example.ts.net:8443":true}}"#,
+        r#"{"TCP":{"8443":{"TCPForward":"127.0.0.1:9"}}}"#,
+        r#"{"Foreground":{"job":{"Web":{"desk.example.ts.net:8443":{}}}}}"#,
+        r#"{"Web":{"old.example.ts.net:8443":{}}}"#
+    ] {
+        std.sys.write_text("$dir/serve.json",data)?
+        assert configure(site,ENABLE,400)?.contains("Another app")
+    }
+    assert !std.sys.Fs.exists("$dir/changes")?
+    std.sys.write_text("$dir/serve.json","null")?
+    let _ = configure(site,ENABLE,200)?
+    assert target(dir)?==site.local
+    site.local.clone()
+}
+
+priv fn occupied(dir: str, old: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound, std.json.Bad } {
+    let number = std.num.parse_u16(old.split(":")[2]) ?? 0
+    assert number!=0
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(number),std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move listener) }
+    let child = std.sys.spawn_io(host(dir,[]),std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let _ = announce(mut child)?
+    let until = std.sys.Clock.now()+5000000000
+    loop {
+        if (try std.sys.Net.accept_nonblocking(listener)) is .Ok(fd) { std.sys.Net.close_quiet(move fd); break }
+        pause_until(until)
+    }
+    assert target(dir)?==old && std.sys.Fs.read_text("$dir/changes")?.lines().len()==1
+}
+
+test "private network Serve conflicts and route repair" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("serve", |dir: str| -> () {
+            init(dir)?
+            caps(dir,"{}")?
+            let old = conflict_checks(dir)?
+            occupied(dir,old)?
+            let child = std.sys.spawn_io(host(dir,[]),std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move child)
+            let site = Site { root: dir.clone(), local: announce(mut child)? }
+            for i in 0..2 {
+                if i==1 { std.sys.write_text("$dir/serve.json","{}")? }
+                let until = std.sys.Clock.now()+40000000000
+                while (target(dir) ?? "")!=site.local || sql(dir,"","SELECT count(*) FROM tot_network_setup")?!="0" { pause_until(until) }
+            }
+            caps(dir,"{}")?
+            let _ = configure(site,DISABLE,200)?
+            assert std.sys.Fs.read_text("$dir/changes")?.ends_with("[\"serve\",\"--https=8443\",\"--set-path=/\",\"off\"]\n")
+            assert std.sys.Fs.read_text("$dir/serve.json")?=="{}"
+        })?
+    }
+}
+
+test "private network Serve HTTPS verification and lifecycle" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("serve-tls", |dir: str| -> () {
+            init(dir)?
+            caps(dir,"{\"https\":[]}")?
+            let number = port()?
+            let relay = std.sys.spawn_io(proxy(dir,number)?,std.sys.SpawnOptions.piped())?
+            defer std.sys.IoChild.abort(move relay)
+            let path = "$dir/serve.json"
+            for i in 0..3 {
+                if i==2 { std.sys.write_text(path,"{}")?; std.sys.write_text("$dir/upstream","other")? }
+                let upstream = port()?
+                if i!=2 { std.sys.write_text("$dir/upstream","$upstream")? }
+                let child = std.sys.spawn_io(host(dir,["TOT_APP_SERVICE_LEASE=1","TOT_BLOOD_PORT=$upstream"]),std.sys.SpawnOptions.piped())?
+                defer std.sys.IoChild.abort(move child)
+                let site = Site { root: dir.clone(), local: announce(mut child)? }
+                assert site.local=="http://127.0.0.1:$upstream"
+                if i==0 { let _ = configure(site,"{\"enabled\":true,\"port\":$number}",200)? }
+                let until = std.sys.Clock.now()+10000000000
+                let expected = if i==2 { "0" } else { "1" }
+                while sql(dir,"","SELECT reachable FROM tot_tailnet")?!=expected { pause_until(until) }
+                let view = machine(site)?.get("network")?
+                assert view.get("enabled")? == .Bool { value: true }
+                if i==2 {
+                    assert std.sys.Fs.exists("$dir/answered")? && field(view,"error").contains("HTTPS")
+                } else { assert field(view,"error")=="" }
+                let changed = "{\"Web\":{\"desk.example.ts.net:$number\":{\"Handlers\":{\"/\":{\"Proxy\":\"${site.local}\"},\"/other\":{\"Proxy\":\"http://127.0.0.1:9\"}}}}}"
+                if i==1 { std.sys.write_text(path,changed)? }
+                child.close_stdin()
+                assert child.wait_within(6000000000)? is .Some(.Code { code: 0 })
+                if i==0 {
+                    assert std.sys.Fs.read_text(path)?=="{}"
+                    assert std.sys.Fs.read_text("$dir/changes")?.ends_with("[\"serve\",\"--https=$number\",\"--set-path=/\",\"off\"]\n")
+                }
+                if i==1 { assert std.sys.Fs.read_text(path)?==changed }
+            }
+        })?
+    }
+}

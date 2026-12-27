@@ -1,0 +1,241 @@
+namespace opencode_probe
+
+priv fn request(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len()<2000000 {
+        if std.sys.Net.recv_upto(fd,mut buf,16384)?==0 { break }
+        let text = buf.to_str() ?? ""
+        let pieces = text.split("\r\n\r\n")
+        if pieces.len()<2 { continue }
+        let size = 0u64
+        for line in pieces[0].lines() {
+            if line.starts_with("Content-Length: ") || line.starts_with("content-length: ") {
+                size = std.num.parse_u64(line[16..line.len()].trim()) ?? 0
+            }
+        }
+        if text.len()>=pieces[0].len()+4+size { return text }
+    }
+    ""
+}
+
+priv fn answer(client: std.os.Fd, path: str, ok: bool, v1: bool) needs { std.sys.Net } fails { std.sys.IoError } {
+    let status = if !ok { "401 Unauthorized" } else if path.ends_with("/prompt_async") || path.ends_with("/prompt") { "204 No Content" } else { "200 OK" }
+    let body = if !ok { r#"{"_tag":"UnauthorizedError"}"# } else if status.starts_with("204") { "" } else if v1 {
+        match path {
+            "/global/health" => r#"{"healthy":true,"version":"1.18.32"}"#,
+            "/provider" => r#"{"connected":["anthropic","openai"],"all":[{"id":"anthropic","name":"Anthropic","models":{"claude-sonnet-4-6":{"id":"claude-sonnet-4-6","name":"Claude Sonnet 4.6","limit":{"context":200000},"variants":{"low":{},"medium":{},"high":{}}}}},{"id":"openai","name":"OpenAI","models":{"gpt-5.4-oc":{"id":"gpt-5.4-oc","name":"GPT-5.4 OpenCode","limit":{"context":256000},"variants":{"medium":{},"high":{}}}}}]}"#,
+            "/agent" => r#"[{"name":"build","mode":"primary","hidden":false},{"name":"plan","mode":"all","hidden":false}]"#,
+            "/session" | "/session/oc1-sess-1" => r#"{"id":"oc1-sess-1","permission":[],"time":{"created":1,"updated":1}}"#,
+            "/session/status" => "{}",
+            "/permission/permit/reply" | "/question/target/reply" => r#"{"ok":true}"#,
+            "/mcp" => r#"{"status":"connected"}"#,
+            _ => "<!doctype html>"
+        }
+    } else { match path {
+        "/api/info" => r#"{"version":"2.0.18","pid":4242}"#,
+        "/api/model" => r#"{"data":[{"providerID":"zen","id":"step-5","name":"Step 5","limit":{"context":128000},"variants":[{"id":"high"}]}]}"#,
+        "/api/provider" => r#"{"data":[{"id":"zen","name":"OpenCode Zen"}]}"#,
+        "/api/session" | "/api/session/oc2-sess-1" => r#"{"data":{"id":"oc2-sess-1","agent":"build","permissions":[]}}"#,
+        "/api/experimental/session/oc2-sess-1/instructions/entries/t3-code" |
+        "/api/session/oc2-sess-1/agent" | "/api/session/oc2-sess-1/model" => r#"{"ok":true}"#,
+        _ => "<!doctype html>"
+    } }
+    let mime = if body.starts_with("<") { "text/html" } else { "application/json" }
+    std.sys.Net.send(client,"HTTP/1.0 $status\r\nContent-Type: $mime\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+}
+
+priv fn control(server: std.os.Fd, token: str, target: str, status: str, body: str) -> str
+    needs { std.sys.Host } fails { std.sys.IoError } {
+    loop {
+        let client = std.sys.Net.accept(server)?
+        defer { std.sys.Net.close_quiet(move client) }
+        let raw = request(client)?
+        if raw=="" { continue }
+        assert token=="" || raw.contains("uthorization: Basic $token\r\n")
+        if raw.starts_with("GET /session/status") {
+            let busy = r#"{"oc1-sess-1":{"type":"busy"}}"#
+            std.sys.Net.send(client,"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${busy.len()}\r\n\r\n$busy")?
+            continue
+        }
+        assert raw.starts_with(target)
+        std.sys.Net.send(client,"HTTP/1.0 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body")?
+        return raw.split("\r\n\r\n")[1].clone()
+    }
+}
+
+priv fn stream(server: std.os.Fd, fd: std.os.Fd, token: str, v1: bool, mcp: std.json.Value)
+    needs { std.sys.Host } fails { std.sys.IoError, std.json.Bad, std.os.Errno, std.Malformed, NotFound } {
+    let prompt = ""
+    let instructed = false
+    while prompt=="" {
+        let client = std.sys.Net.accept(server)?
+        defer { std.sys.Net.close_quiet(move client) }
+        let raw = request(client)?
+        if raw=="" { continue }
+        let path = raw.split(" ")[1].split("?")[0].clone()
+        let ok = v1 || raw.contains("uthorization: Basic $token\r\n")
+        if ok && path.ends_with("/instructions/entries/t3-code") {
+            assert raw.starts_with("PUT ")
+            let body = std.json.decode<std.json.Value>(raw.split("\r\n\r\n")[1])?
+            assert (body.get("value")?.as_str() ?? "").starts_with("# Tot")
+            instructed = true
+        }
+        answer(client,path,ok,v1)?
+        if ok && (path.ends_with("/prompt_async") || path.ends_with("/prompt")) {
+            prompt = raw.split("\r\n\r\n")[1].clone()
+        }
+    }
+    let msg = std.json.decode<std.json.Value>(prompt)?
+    let mid = std.Uuid.v4()?.text()
+    let parent = std.json.encode(msg.get("messageID") ?? .Str("user"))
+    let usage = r#"{"input":1500,"output":120,"reasoning":30,"cache":{"read":300,"write":50}}"#
+    if prompt.contains("LAUNCH_ISOLATED") {
+        let buf = std.bytes.Bytes.new()
+        let pos = 0u64
+        provider_mcp.launch(mut buf,mut pos,mcp,"opencode","openai/gpt-5.4-oc")?
+    } else if prompt.contains("EDIT_IN_WORKTREE") {
+        for file in ["../escape.txt","created.txt"] {
+            let good = file=="created.txt"
+            let event = "{\"type\":\"permission.asked\",\"properties\":{\"id\":\"permit\",\"sessionID\":\"oc1-sess-1\",\"permission\":\"edit\",\"patterns\":[\"$file\"],\"metadata\":{\"filepath\":\"$file\"}}}"
+            std.sys.Net.send(fd,"data: $event\n\n")?
+            let client = std.sys.Net.accept(server)?
+            defer { std.sys.Net.close_quiet(move client) }
+            let raw = request(client)?
+            assert raw.contains(if good { "once" } else { "reject" })
+            answer(client,"/permission/permit/reply",true,true)?
+        }
+        let root = std.path.parent(std.sys.Process.self_path()?)?
+        let cwd = std.sys.Fs.resolve(".")?
+        assert cwd!="$root/project" && std.sys.Fs.exists(".git")?
+        std.sys.write_text("created.txt","offline edit\n")?
+        std.sys.write_text("$root/edited",cwd)?
+    } else if v1 && prompt.contains("ASK_OPENCODE_v1") {
+        for step in ["permission","question"] {
+            let event = if step=="permission" {
+                r#"{"type":"permission.asked","properties":{"id":"permit","sessionID":"oc1-sess-1","permission":"bash","patterns":["echo approved"],"metadata":{"command":"echo approved"}}}"#
+            } else {
+                r#"{"type":"question.asked","properties":{"id":"target","sessionID":"oc1-sess-1","questions":[{"header":"Target","question":"Which target?","options":[{"label":"Staging","description":"First"},{"label":"Prod","description":"Second"}],"multiple":false,"custom":true}]}}"#
+            }
+            std.sys.Net.send(fd,"data: $event\n\n")?
+            let client = std.sys.Net.accept(server)?
+            defer { std.sys.Net.close_quiet(move client) }
+            let raw = request(client)?
+            let path = raw.split(" ")[1].split("?")[0].clone()
+            assert raw.contains(if step=="permission" { "once" } else { "Staging" })
+            answer(client,path,true,true)?
+        }
+    }
+    let reply = if v1 { "OpenCode v1 offline reply" } else { "OpenCode v2 offline reply" }
+    if v1 && (prompt.contains("HOLD_FOR_V1_STEER") || prompt.contains("HOLD_AND_INTERRUPT")) {
+        let sid = r#""sessionID":"oc1-sess-1""#
+        std.sys.Net.send(fd,"data: {\"type\":\"session.status\",\"properties\":{$sid,\"status\":{\"type\":\"busy\"}}}\n\n")?
+        std.sys.Net.send(fd,"data: {\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":\"base-$mid\",$sid,\"role\":\"assistant\",\"parentID\":$parent,\"time\":{\"created\":1}}}}\n\n")?
+        let marker = if prompt.contains("HOLD_AND_INTERRUPT") { "Working on hold" } else { "Steer base ready" }
+        std.sys.Net.send(fd,"data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"base-part-$mid\",$sid,\"messageID\":\"base-$mid\",\"type\":\"text\",\"text\":\"$marker\"}}}\n\n")?
+        if prompt.contains("HOLD_AND_INTERRUPT") {
+            let _ = control(server,"","POST /session/oc1-sess-1/abort","200 OK","true")?
+            std.sys.Net.send(fd,"data: {\"type\":\"session.error\",\"properties\":{$sid,\"error\":{\"name\":\"MessageAbortedError\"}}}\n\n")?
+            return
+        }
+        let target = "POST /session/oc1-sess-1/prompt_async"
+        let accepted = control(server,"",target,"204 No Content","")?
+        assert accepted.contains("Steer v1 adjust")
+        parent = std.json.encode(std.json.decode<std.json.Value>(accepted)?.get("messageID")?)
+        std.sys.Net.send(fd,"data: {\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":$parent,$sid,\"role\":\"user\",\"time\":{\"created\":1}}}}\n\n")?
+        let rejected = control(server,"",target,"409 Conflict",r#"{"error":"steer rejected"}"#)?
+        assert rejected.contains("REJECT_V1_STEER")
+        reply = "Steered v1 reply"
+    } else if !v1 && prompt.contains("V2_ASK_FORM") {
+        assert instructed
+        let event = r#"{"type":"form.created","data":{"sessionID":"oc2-sess-1","form":{"id":"form-v2-1","fields":[{"key":"scope","type":"string","title":"Scope","description":"Select scope","options":[{"value":"local","label":"Local"},{"value":"branch","label":"Branch"}],"custom":true}]}}}"#
+        std.sys.Net.send(fd,"data: $event\n\n")?
+        let raw = control(server,token,"POST /api/session/oc2-sess-1/form/form-v2-1/reply","200 OK","{}")?
+        let scope = std.json.decode<std.json.Value>(raw)?.get("answers")?.get("scope")?.as_str() ?? ""
+        assert scope=="local"
+        std.sys.Net.send(fd,"data: {\"type\":\"form.replied\",\"data\":{\"id\":\"form-v2-1\",\"sessionID\":\"oc2-sess-1\"}}\n\n")?
+        reply = "Form answered $scope"
+    } else if !v1 && prompt.contains("V2_HOLD") {
+        let stop = prompt.contains("V2_HOLD_STEER_INTERRUPT")
+        let sid = r#""sessionID":"oc2-sess-1""#
+        std.sys.Net.send(fd,"data: {\"type\":\"session.execution.started\",\"data\":{$sid}}\n\n")?
+        std.sys.Net.send(fd,"data: {\"type\":\"session.text.delta\",\"data\":{$sid,\"assistantMessageID\":\"base-$mid\",\"ordinal\":0,\"delta\":\"Waiting for steer $stop\"}}\n\n")?
+        let raw = control(server,token,"POST /api/session/oc2-sess-1/prompt","204 No Content","")?
+        let steer = std.json.decode<std.json.Value>(raw)?
+        let inbox = steer.get("id")?.as_str() ?? ""
+        assert inbox.starts_with("msg_t3_steer_") && (steer.get("delivery")?.as_str() ?? "")=="steer"
+        let text = (steer.get("text")?.as_str() ?? "").split("\n")[0].clone()
+        assert text==(if stop { "V2 steer before stop" } else { "V2 steer adjust" })
+        std.sys.Net.send(fd,"data: {\"type\":\"session.execution.succeeded\",\"data\":{$sid}}\n\n")?
+        if stop {
+            std.sys.write_text("inbox-pending",inbox)?
+            let _ = control(server,token,"POST /api/session/oc2-sess-1/interrupt","200 OK",r#"{"interrupted":false}"#)?
+            let encoded = std.text.replace(inbox,":","%3A")
+            let _ = control(server,token,"DELETE /api/session/oc2-sess-1/inbox/$encoded ","204 No Content","")?
+            std.sys.write_text("inbox-cancelled",inbox)?
+            std.sys.Net.send(fd,"data: {\"type\":\"session.inbox.cancelled\",\"data\":{$sid,\"inboxID\":\"$inbox\"}}\n\n")?
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(150))
+        std.sys.Net.send(fd,"data: {\"type\":\"session.inbox.delivered\",\"data\":{$sid,\"inboxID\":\"$inbox\"}}\n\ndata: {\"type\":\"session.execution.started\",\"data\":{$sid}}\n\n")?
+        reply = "V2 steered reply: $text"
+    }
+    let frames: Vec<str> = []
+    if v1 {
+        let sid = r#""sessionID":"oc1-sess-1""#
+        if !prompt.contains("HOLD_FOR_V1_STEER") {
+            frames.push("{\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":$parent,$sid,\"role\":\"user\",\"time\":{\"created\":1}}}}")
+        }
+        frames.push("{\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":\"$mid\",$sid,\"role\":\"assistant\",\"parentID\":$parent,\"time\":{\"created\":1}}}}")
+        frames.push("{\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"part-$mid\",$sid,\"messageID\":\"$mid\",\"type\":\"text\",\"text\":\"$reply\"}}}")
+        frames.push("{\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"step-$mid\",$sid,\"messageID\":\"$mid\",\"type\":\"step-finish\",\"tokens\":$usage}}}")
+        frames.push("{\"type\":\"message.updated\",\"properties\":{$sid,\"info\":{\"id\":\"$mid\",$sid,\"role\":\"assistant\",\"parentID\":$parent,\"time\":{\"created\":1,\"completed\":2}}}}")
+        frames.push("{\"type\":\"session.idle\",\"properties\":{$sid}}")
+    } else {
+        let sid = r#""sessionID":"oc2-sess-1""#
+        frames.push("{\"type\":\"session.text.delta\",\"data\":{$sid,\"assistantMessageID\":\"$mid\",\"ordinal\":0,\"delta\":\"$reply\"}}")
+        frames.push("{\"type\":\"session.text.ended\",\"data\":{$sid,\"assistantMessageID\":\"$mid\",\"ordinal\":0,\"text\":\"$reply\"}}")
+        frames.push("{\"type\":\"session.step.ended\",\"data\":{$sid,\"id\":\"step-$mid\",\"tokens\":$usage}}")
+        frames.push("{\"type\":\"session.execution.succeeded\",\"data\":{$sid}}")
+    }
+    for frame in frames { std.sys.Net.send(fd,"data: $frame\n\n")? }
+}
+
+priv fn serve() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, std.os.Errno, NotFound } {
+    let args = std.os.args()
+    if args.contains("--version") {
+        let path = std.sys.Process.self_path()?
+        std.sys.Stdio.write_out(if path.ends_with("-old") { "1.14.18\n" } else { "1.18.32\n" })?
+        return
+    }
+    let v1 = args.contains("serve")
+    let token = std.enc.base64_str(std.bytes.of_str("opencode:${args[0]}").view_of(),.Standard)
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer { std.sys.Net.close_quiet(move server) }
+    let mcp = std.json.Value.Null
+    let prefix = if v1 { "opencode server listening on " } else { "" }
+    std.sys.Stdio.write_out("${prefix}http://127.0.0.1:${std.sys.Net.local_port(server)?}\n")?
+    loop {
+        let .Ok(client) = try std.sys.Net.accept(server) else { break }
+        defer { std.sys.Net.close_quiet(move client) }
+        let raw = request(client)?
+        if raw=="" { continue }
+        let path = raw.split(" ")[1].split("?")[0].clone()
+        let ok = v1 || raw.contains("uthorization: Basic $token\r\n")
+        if ok && path=="/mcp" && raw.starts_with("POST ") {
+            mcp = std.json.decode<std.json.Value>(raw.split("\r\n\r\n")[1])?.get("config")?.clone()
+        }
+        if ok && (path=="/event" || path=="/api/event") {
+            std.sys.Net.send(client,"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\ndata: {\"type\":\"server.connected\",\"properties\":{}}\n\n")?
+            // Spawned v1 servers retain a shared SSE connection for later turns.
+            stream(server,client,token,v1,mcp)?
+            if v1 {
+                while !std.tasks.scope_cancelled() { stream(server,client,token,v1,mcp)? }
+            }
+        }
+        else { answer(client,path,ok,v1)? }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { serve()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("OpenCode probe failed"); 1u8 } }
+}

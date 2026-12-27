@@ -1,6 +1,5 @@
-//! What the window paints before the host answers: the last project catalog and the project
-//! and persona icons, kept per host so a cold start shows the sidebar whole at once. The live
-//! catalog and icons replace them as soon as they arrive. Nothing here is authoritative.
+//! The last catalog, icons and compact usage chart, kept per host so a cold start
+//! shows the whole sidebar. Live responses replace them as soon as they arrive.
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -64,6 +63,23 @@ impl StartupCache {
     pub(crate) fn write_catalog(&self, text: &str) {
         if self.read_catalog().as_deref() != Some(text) {
             let _ = write_atomic(&self.dir, CATALOG, text.as_bytes());
+        }
+    }
+
+    pub(crate) fn read_usage(&self, environment: &str) -> Option<Vec<u8>> {
+        let path = self.dir.join(format!("usage-{}.json", digest(environment)));
+        let age = path.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+        (age.as_secs() < 24 * 60 * 60).then(|| fs::read(path).ok())?
+    }
+
+    pub(crate) fn write_usage(&self, environment: &str, chart: Option<&[u8]>) {
+        let name = format!("usage-{}.json", digest(environment));
+        if let Some(bytes) = chart {
+            if self.read_usage(environment).as_deref() != Some(bytes) {
+                let _ = write_atomic(&self.dir, &name, bytes);
+            }
+        } else {
+            let _ = fs::remove_file(self.dir.join(name));
         }
     }
 

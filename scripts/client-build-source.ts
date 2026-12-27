@@ -20,8 +20,7 @@ export function documentViewerAsset(name: string) {
 const shellInputs = [
   "native-viewers",
   "public/assets",
-  "src",
-  ":(exclude)src/theme-init.js",
+  "src/shared",
   ":(exclude)public/assets/pwa",
   "scripts/client-build-source.ts",
   "vite.config.ts",

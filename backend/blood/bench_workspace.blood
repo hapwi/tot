@@ -1,0 +1,66 @@
+namespace tot
+
+priv fn bench_local(endpoint: str) -> bool {
+    if !endpoint.starts_with("http://") { return false }
+    let .Ok(url) = try http.parse_url(endpoint) else { return false }
+    url.host=="127.0.0.1" || url.host=="localhost" || url.host=="[::1]" || url.host=="::1"
+}
+
+// A disabled import may retain the same local registration for history.
+// Any other matching remote ID makes the requested checkout ambiguous.
+fn bench_unique(host: Tx, project: str, root: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+    let endpoint = attr(stored_json(host,"connection")?,"endpoint")
+    if endpoint!="" && !bench_local(endpoint) { return false }
+    let rows = statement(host,r#"SELECT coalesce(r.value->>'enabled',1),p.value->>'workspaceRoot',
+        coalesce(c.value->>'endpoint','') FROM settings s,json_each(s.value,'$.remotes') r
+        JOIN settings d ON d.key='discovery:'||(r.value->>'slot')
+        LEFT JOIN settings c ON c.key='connection:'||(r.value->>'slot')
+        JOIN json_each(d.value,'$.projects') p WHERE s.key='environment-registry' AND p.value->>'id'=?"#,[project.clone()])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? {
+        if column(rows,0)?!="0" || column(rows,1)?!=root || !bench_local(column(rows,2)?) { return false }
+    }
+    true
+}
+
+fn bench_workspace(host: Tx, tx: Tx, project: str, thread: str) -> str
+    needs { SQLite, std.sys.Process, std.sys.Fs } fails { DbError, std.json.Bad } {
+    let primary = main_project_root(host,tx,project)?
+    if primary=="" || primary=="/" || !bench_unique(host,project,primary)? ||
+       (std.sys.Fs.resolve(primary) ?? "")!=primary { return "" }
+    let .Ok(info) = try std.sys.Fs.lstat(primary) else { return "" }
+    if info.kind!=.Dir { return "" }
+    let root = primary.clone()
+    if thread!="" {
+        root = window_thread_root(host,tx,connected_environment(host)?,project,thread,primary)?
+        if root=="" { return "" }
+        if root!=primary {
+            let .Some(repo) = checkout_identity(primary,thread) else { return "" }
+            if !verify_worker_checkout(primary,thread,root,repo.branch) { return "" }
+        }
+    }
+    first(host,r#"SELECT json_patch(json_object('projectId',?1,'root',?2,'scope',?3,'observedAt',?4),
+        json_object('threadId',nullif(?5,'')))"#,[project.clone(),root.clone(),
+        if root==primary { "project-root" } else { "thread-worktree" },worker_now(host)?,thread.clone()],"")?
+}
+
+fn bench_thread(target: str, thread: str) -> Option<str> {
+    if target=="" { return .Some(thread.clone()) }
+    if target=="checkout" && thread=="" { return .Some("") }
+    let .Ok(id) = try std.text.strip_prefix(target,"thread:") else { return .None }
+    if !valid_id(id) || (thread!="" && id!=thread) { return .None }
+    .Some(id)
+}
+
+fn bench_capabilities(host: Tx, tx: Tx, instance: str) -> http.Response
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let env = channel_environment(host,tx)?
+    let ids = bench_project_ids(host,tx)?
+    let result = first(host,r#"SELECT json_object('instanceId',?1,'environmentId',nullif(?2,''),
+        'authorizedProjectIds',json(?3),'files','local-read-only','changes','local-read-only',
+        'pullRequests',json('false'),'terminal','unavailable','preview','desktop-only',
+        'previewAutomation','not-exposed-by-external-t3',
+        'limits','Only registered local projects and verified worker checkouts are available. Text and diffs are limited to 1 MiB.')"#,
+        [instance.clone(),env,std.json.encode(ids)],"")?
+    http.Response.json(200,std.json.decode<std.json.Value>(result)?)
+}

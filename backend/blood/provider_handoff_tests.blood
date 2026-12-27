@@ -1,0 +1,99 @@
+namespace tot
+
+const PH_CODEX: str = r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required"}"#
+const PH_CLAUDE: str = r#"{"providerId":"claudeAgent","modelId":"claude-opus-4-6","runtimeMode":"approval-required"}"#
+const PH_PI: str = r#"{"providerId":"pi","modelId":"openrouter/deepseek/deepseek-v4-flash"}"#
+const PH_FULL: str = "Context handoff (full_thread_summary):"
+const PH_DELTA: str = "Context handoff (delta_since_target_last_seen):"
+
+fn ph_command(root: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = wh_start(root)?
+    cmd.env = .Some(["HOME=$root/home","PATH=/usr/bin:/bin","TOT_BLOOD_PORT=0","TOT_BLOOD_CODEX=$root/fake-codex",
+        "TOT_BLOOD_CLAUDE=$root/fake-claude","TOT_BLOOD_PI=$root/fake-pi"])
+    cmd
+}
+
+fn ph_pair(h: HandoffHost, access: str, label: str) -> DeviceClient needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let invite = wh_call(h,"machines/invite","{\"origin\":\"${h.origin}\",\"label\":\"$label\",\"access\":\"$access\"}",200)?
+    let client = DeviceClient { origin: h.origin.clone(), instance: attr(invite,"instanceId") }
+    let grant = device_call(client,"/pairing/exchange","{\"code\":${invite.get("code")?},\"deviceLabel\":\"$label Device\"}",201)?
+    client.token = attr(grant,"accessToken")
+    assert client.token != "" && client.instance != ""
+    client
+}
+
+fn ph_message(h: HandoffHost, suffix: str, text: str, extra: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let _ = wh_call(h,"message","{\"id\":\"handoff-msg-0000$suffix\",\"text\":${std.json.encode(text)},\"clientBrowser\":\"none\"$extra}",202)?
+}
+
+
+fn ph_begin(h: HandoffHost, ro: DeviceClient, rw: DeviceClient) -> std.json.Value needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    for (path,body) in [("selection",PH_CODEX),("prepare","{}"),("pause",r#"{"epoch":"any"}"#),("resume",r#"{"epoch":"any"}"#)] {
+        let _ = device_call(ro,"/api/chat/$path",body,403)?
+    }
+    let _ = wh_call(h,"providers/create",r#"{"instanceId":"codex-work","driver":"codex","displayName":"Codex Work"}"#,200)?
+    let _ = wh_call(h,"providers/settings","{\"instanceId\":\"codex-work\",\"binaryPath\":\"${h.root}/fake-codex-work\",\"homePath\":\"${h.root}/codex-work-home\"}",200)?
+    let _ = wh_call(h,"providers/create",r#"{"instanceId":"codex-off","driver":"codex","displayName":"Codex Off"}"#,200)?
+    let _ = wh_call(h,"providers/settings",r#"{"instanceId":"codex-off","enabled":false}"#,200)?
+    let _ = device_call(rw,"/api/chat/selection",PH_CODEX,200)?
+    let coordinator = wh_call(h,"state?native=1&messages=5","",200)?.get("coordinator")?
+    assert attr(coordinator,"backend") == "tot-t3"
+    let providers = coordinator.get("composerCatalog")?.get("providers")?
+    let pi = false
+    let codex = false
+    for i in 0u64..providers.len() {
+        let provider = providers.at(i)?
+        let id = attr(provider,"providerInstanceId")
+        if id == "pi" { pi = !strings_of(provider.get("runtimeModes")?).contains("auto") }
+        if id == "codex" { codex = strings_of(provider.get("runtimeModes")?).contains("auto") }
+    }
+    assert pi && codex
+    coordinator.get("session")?
+}
+
+fn ph_case(root: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound, DbError } {
+    let repo = "$root/project-repo"
+    for dir in ["host","home","project-repo"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    let _ = fixture_git(repo,["init","-qb","main"])?
+    let _ = fixture_git(repo,["config","user.email","test@example.invalid"])?
+    let _ = fixture_git(repo,["config","user.name","Test"])?
+    std.sys.write_text("$repo/README.md","# Handoff Fixture Repo\n")?
+    let _ = fixture_git(repo,["add","."])?
+    let _ = fixture_git(repo,["commit","-qm","init"])?
+    for name in ["codex","codex-work","claude","pi"] { wh_process("cp",[".blood/handoff_peer","$root/fake-$name"])? }
+    let child = std.sys.spawn_io(ph_command(root)?,std.sys.SpawnOptions.piped())?
+    defer std.sys.IoChild.abort(move child)
+    let origin = read_origin(mut child)?
+    assert origin.starts_with("http://127.0.0.1:")
+    let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+    defer { let _ = SQLite.close(db) }
+    let settings = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+    defer { let _ = SQLite.close(settings) }
+    assert db != 0 && settings != 0
+    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    let h = HandoffHost { root: root.clone(), repo, origin, host: Tx { db: settings }, tx: Tx { db } }
+    let foreign = [
+        ("acting-for:ext-env-99:ext-thread-99:run:ext-run-99",r#"{"originId": "ext-origin-1", "environmentId": "ext-env-99", "projectId": "ext-proj-99", "threadId": "ext-thread-99", "runId": "ext-run-99"}"#),
+        ("workers:ext-origin-1",r#"[{"environmentId": "ext-env-99", "threadId": "ext-thread-99", "runId": "ext-run-99", "projectId": "ext-proj-99", "status": "running"}]"#)]
+    let wake = r#"{"key": "worker-wake:ext-99", "environmentId": "ext-env-99", "threadId": "ext-thread-99", "runId": "ext-run-99", "workId": "ext-origin-1", "phase": "pending", "observedAt": "2026-12-23T00:00:00.000Z"}"#
+    for (k,v) in foreign { run_sql(h.host,"INSERT INTO settings(key,value) VALUES(?,?)",[k.clone(),v.clone()])? }
+    run_sql(h.host,"INSERT INTO worker_wakes(key,value) VALUES('worker-wake:ext-99',?)",[wake.clone()])?
+    let ro = ph_pair(h,"read","RO")?
+    let rw = ph_pair(h,"control","RW")?
+    let session = ph_begin(h,ro,rw)?
+    let (reply,thread) = ph_codex(h,session)?
+    let claude = ph_switch(h,session,reply,thread)?
+    ph_photo(h)?
+    let bot = ph_project(h,ro)?
+    ph_recover(h,session,claude)?
+    ph_restart(mut h,mut child,rw,session,bot,claude)?
+    for (k,v) in foreign { assert scalar(h.host,"SELECT value FROM settings WHERE key=?",k,"")? == v }
+    assert first(h.host,"SELECT value FROM worker_wakes WHERE key='worker-wake:ext-99'",[],"")? == wake
+}
+
+test "cross-provider conversation handoff survives failure and restart" {
+    provide { std.sys.Host, SQLite, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-blood-handoff",|dir: str| -> () { ph_case(dir)? })?
+    }
+}

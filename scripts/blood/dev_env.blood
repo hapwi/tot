@@ -1,0 +1,98 @@
+namespace tools
+
+fn inherited_vars() -> Map<str,str> needs { std.sys.Env } {
+    let vars: Map<str,str> = Map.new()
+    for (key,value) in std.sys.Env.vars() { vars.insert(key.clone(),value.clone()) }
+    vars
+}
+
+// Only start, watch and chat commands read .env.local. Never execute its contents.
+fn file_vars(text: str) -> Map<str,str> {
+    let vars: Map<str,str> = Map.new()
+    for line in text.lines() {
+        let entry = line.trim()
+        if entry.starts_with("export ") { entry = entry[7..entry.len()].trim() }
+        let .Ok(eq) = try entry.find("=") else { continue }
+        let key = entry[0..eq].trim()
+        if key=="" || key.starts_with("#") { continue }
+        let valid = true
+        for b in std.bytes.of_str(key) {
+            if !(b==95 || (b>=65 && b<=90) || (b>=97 && b<=122) || (b>=48 && b<=57)) { valid = false }
+        }
+        if !valid { continue }
+        let value = entry[eq+1..entry.len()].trim()
+        if value.starts_with("\"") || value.starts_with("'") || value.starts_with("`") {
+            let quote = value[0..1].clone()
+            let tail = value[1..value.len()].clone()
+            let .Ok(end) = try tail.find(quote) else { continue }
+            value = tail[0..end].clone()
+            if quote=="\"" { value = value.replace("\\n","\n").replace("\\r","\r") }
+        } else if (try value.find("#")) is .Ok(end) {
+            value = value[0..end].trim()
+        }
+        vars.insert(key.clone(),value.clone())
+    }
+    vars
+}
+
+fn source_vars() -> Map<str,str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    let vars = inherited_vars()
+    if std.sys.Fs.exists(".env.local")? {
+        for (key,value) in file_vars(std.sys.Fs.read_text(".env.local")?).entries() {
+            if !vars.contains(key) { vars.insert(key.clone(),value.clone()) }
+        }
+    }
+    vars
+}
+
+fn process_env(vars: Map<str,str>) -> Vec<str> {
+    let values: Vec<str> = Vec.new()
+    for (key,value) in vars.entries() { values.push("$key=$value") }
+    values
+}
+
+fn desktop_env(root: str, port: str, source: Map<str,str>) -> Map<str,str> {
+    let env: Map<str,str> = Map.new()
+    for key in ["HOME","PATH","LANG","LC_ALL","DISPLAY","WAYLAND_DISPLAY","XAUTHORITY",
+        "XDG_RUNTIME_DIR","XDG_CURRENT_DESKTOP","XDG_SESSION_TYPE","DBUS_SESSION_BUS_ADDRESS",
+        "SSL_CERT_FILE","SSL_CERT_DIR","CARGO_HOME","RUSTUP_HOME"] {
+        if (try source.get(key)) is .Ok(value) { env.insert(key.clone(),value.clone()) }
+    }
+    // Keep the registry for installed shims (including Codex), while isolating app data.
+    let home = source.get("HOME") ?? ""
+    let data = source.get("XDG_DATA_HOME") ?? "$home/.local/share"
+    let bins = (source.get("PATH") ?? "").split(":")
+    let vp = source.get("VP_HOME") ?? ""
+    if vp=="" {
+        for path in ["$data/vite-plus","$home/.vite-plus"] {
+            if bins.contains("$path/bin") { vp=path.clone(); break }
+        }
+    }
+    if vp!="" { env.insert("VP_HOME",vp) }
+    env.insert("TOT_PORT",port.clone())
+    env.insert("TOT_DATA_DIR","$root/host")
+    env.insert("TOT_DEV_HOST","1")
+    env.insert("TOT_RUNE_DEV_BROWSER_CHECK","http://127.0.0.1:$port/dev/browser-check")
+    env.insert("TOT_RUNE_DEV_DIR","$root/client")
+    env.insert("TOT_RUNE_BROWSER_DATA","$root/browser")
+    env.insert("TMPDIR","$root/tmp")
+    env.insert("XDG_CONFIG_HOME","$root/config")
+    env.insert("XDG_DATA_HOME","$root/data")
+    env.insert("XDG_CACHE_HOME","$root/cache")
+    env.insert("XDG_STATE_HOME","$root/state")
+    env
+}
+
+// Rune stores its preferences under XDG_CONFIG_HOME. The host has its own
+// TOT_DATA_DIR, but git, gh and src need the user's normal configuration.
+fn desktop_host_env(client: Map<str,str>, source: Map<str,str>) -> Map<str,str> {
+    let env = client.clone()
+    let home = source.get("HOME") ?? ""
+    let config = source.get("XDG_CONFIG_HOME") ?? ""
+    if config.starts_with("/") { env.insert("XDG_CONFIG_HOME",config.clone()) }
+    else if home.starts_with("/") { env.insert("XDG_CONFIG_HOME","$home/.config") }
+    for key in ["GH_CONFIG_DIR","GIT_CONFIG_GLOBAL","SSH_AUTH_SOCK"] {
+        if (try source.get(key)) is .Ok(value) && value.starts_with("/") { env.insert(key.clone(),value.clone()) }
+    }
+    env
+}

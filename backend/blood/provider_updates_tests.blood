@@ -1,0 +1,20 @@
+namespace tot
+
+test "provider installers use a stable version and fixed release origin" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = r#"{"version":"1.6.4","sha512":"HASH","url":"https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz"}"#.replace("HASH",sha)
+    assert agy_manifest_valid(std.json.decode<std.json.Value>(raw)?)
+    for bad in [raw.replace(sha,"abc"),raw.replace("googleapis.com","googleapis.com.invalid"),raw.replace("1.6.4-","1.5.1-"),raw.replace("https:","http:"),raw.replace("1.6.4","../outside")] {
+        assert !agy_manifest_valid(std.json.decode<std.json.Value>(bad)?)
+    }
+    assert provider_package("opencode","2.0.2")=="@opencode/cli"
+    assert provider_package("opencode","1.18.6")=="opencode-ai"
+    assert provider_package("other","1.2.3")==""
+}
+
+test "Antigravity browser prompt must belong to Google" {
+    assert agy_google_url("https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture")
+    for url in ["https://accounts.google.com.invalid/path","https://accounts.google.com@other.invalid/","http://accounts.google.com/","file:///tmp","https://accounts.google.com/\ncommand"] {
+        assert !agy_google_url(url)
+    }
+}

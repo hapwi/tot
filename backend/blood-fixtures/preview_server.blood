@@ -1,0 +1,38 @@
+namespace preview_server
+
+// Each disposable listener runs in the directory whose project should own it.
+priv fn serve() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let kind = args[0]
+    let address = if args[1] == "::1" { "[::1]:0" } else { "${args[1]}:0" }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.parse(address)?,std.sys.ListenOptions {})?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Stdio.write_out("${std.sys.Net.local_port(listener)?}\n")?
+    if kind == "hang" { std.sys.Clock.sleep(std.time.seconds(60)) }
+    let body = "<html><head><title>\n  Café &amp; Co </title></head>"
+    let count = if kind == "big" { 200000u64 } else { 5u64 }
+    for _ in 0..count { body.push("x") }
+    let response = match kind {
+        "redirect" => "HTTP/1.0 302 Found\r\nLocation: /x\r\n\r\n",
+        "api" => "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{}",
+        _ => "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n$body",
+    }
+    loop {
+        let .Ok(client) = try std.sys.Net.accept(listener) else { break }
+        defer { std.sys.Net.close(move client) ?? () }
+        let request = std.bytes.Bytes.new()
+        while request.len() < 16384 {
+            let .Ok(n) = try std.sys.Net.recv_upto(client,mut request,4096) else { break }
+            if n == 0 { break }
+            if (request.to_str() ?? "").contains("\r\n\r\n") {
+                // A title probe may close early on the oversized response.
+                if (try std.sys.Net.send(client,response)).is_err() && kind != "big" { std.sys.Stdio.eprintln("preview client closed") }
+                break
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try { serve()?; 0u8 } catch { _ => { std.sys.Stdio.eprintln("preview server failed"); 1u8 } }
+}

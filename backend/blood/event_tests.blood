@@ -1,0 +1,47 @@
+namespace tot
+
+test "event store preserves stream versions, receipt idempotency and rollback" {
+    provide { SQLite } {
+        let db = SQLite.open(c":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        init_events(db)?
+        let tx = Tx { db }
+        let event = Event {
+            id: "event-a", kind: "thread", stream: "same", event_type: "subagent.updated",
+            occurred: "2026-01-01T00:00:00Z", actor: "server", command: .Some("cmd"),
+            payload: std.json.decode<std.json.Value>(r#"{"prompt":"original"}"#)?,
+            metadata: std.json.decode<std.json.Value>("{}")?
+        }
+        let receipt = Receipt { command: "cmd", kind: "thread", target: "same", command_type: "message.dispatch",
+            accepted: "2026-01-01T00:00:00Z", sequence: 1, status: "accepted", error: .None }
+        transaction(db, true, |mut t: Tx| -> () {
+            assert append_event(t, event)? == 1
+            assert write_receipt(t, receipt, false)?
+        })?
+        assert !write_receipt(tx, receipt, false)?
+        let .Some(stored) = read_receipt(tx, "cmd")? else { assert false; return }
+        assert stored.sequence == 1 && stored.kind == "thread"
+        event.id = "event-b"
+        event.kind = "project"
+        event.command = .None
+        assert append_event(tx, event)? == 2
+        event.id = "event-c"
+        event.kind = "thread"
+        event.payload = std.json.decode<std.json.Value>(r#"{"prompt":"","promptSequence":1}"#)?
+        assert append_event(tx, event)? == 3
+        let all = read_events(tx, EventFilter {})?
+        assert all.len() == 3 && all[0].version == 0 && all[1].version == 0 && all[2].version == 1
+        assert attr(all[2].event.payload, "prompt") == "original"
+        let selected = read_events(tx, EventFilter { command: "cmd", stream: "same", through: 2 })?
+        assert selected.len() == 1 && selected[0].sequence == 1
+        assert read_events(tx, EventFilter { after: 1, threads_only: true })?.len() == 1
+        receipt.command = "rollback"
+        let attempt = try transaction(db, true, |mut t: Tx| -> () {
+            assert write_receipt(t, receipt, false)?
+            let _ = append_event(t, event)?
+        })
+        assert attempt is .Err { .. }
+        assert read_receipt(tx, "rollback")?.is_none()
+    }
+}

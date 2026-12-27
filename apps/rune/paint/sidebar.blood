@@ -1,0 +1,266 @@
+namespace paint
+
+const FIRST_DRIP: f32 = 3.24
+const CORNER_DRIP: f32 = 4.72
+const RELEASE: f32 = 5.65
+const GRAVITY: f32 = 1390.0
+
+// The edge runs from (8,14) to (width-8,14), with 8pt rounded corners.
+// Clip the liquid to the outside after shading to keep its curved profile.
+fn outside(f: Frame, px: f32, py: f32) -> f32 {
+    let side = std.f32.min(px,f.width.to_f32()/f.scale-px)
+    let radius = std.f32.sqrt(sq(std.f32.max(0.0,16.0-side))+sq(std.f32.max(0.0,py-6.0)))
+    unit(0.5+(radius-8.0)*f.scale)
+}
+
+// A shallow lens can spread a long way along the seam without growing
+// equally tall. Width, hanging depth and height off the glass are distinct.
+priv fn pool(f: Frame, mut depth: [f32], x: f32, y: f32, rx: f32, ry: f32, rz: f32) {
+    if rz<0.12 || ry<0.2 { return }
+    for row in bound((y-ry)*f.scale-2.0,f.height)..bound((y+ry)*f.scale+3.0,f.height) {
+        let v = ((row.to_f32()+0.5)/f.scale-y)/ry
+        slice(f,mut depth,row,x,sq(rx)*(1.0-sq(v)),0.84*sq(rz),sq(rz/rx))
+    }
+}
+
+// Seep from separate, uneven pockets behind the button. The reservoir
+// feeds the main drop and contracts as the weight pulls away.
+priv fn seam(f: Frame, mut depth: [f32]) {
+    let w = f.width.to_f32()/f.scale
+    let t = f.time
+    let fill = smooth(t/1.18)
+    let spread = smooth((t-0.27)/1.6)
+    let drain = smooth((t-1.15)/1.28) + 0.58*smooth((t-3.1)/2.8)
+    let r = fill*(8.1-2.65*drain)
+    pool(f,mut depth,25.0,11.9,7.0+9.1*fill,r+1.1,0.85*r)
+    pool(f,mut depth,42.0,11.8,6.0+16.0*spread,1.9+spread*(5.3-1.45*drain),3.5*spread)
+    let far = smooth((t-0.65)/2.16)
+    let draw = smooth((t-CORNER_DRIP+0.9)/1.15)
+    pool(f,mut depth,w-32.0,11.95,6.0+(14.0-3.0*draw)*far,(6.6-1.55*draw)*far,4.25*far)
+}
+
+// A tapered arc between two wet surfaces. Sample densely enough that the
+// joins stay smooth even as a fast-moving jet thins to a hairline.
+priv fn arc(f: Frame, mut depth: [f32], a: (f32,f32), b: (f32,f32), c: (f32,f32),
+            size: f32, progress: f32) {
+    if size<0.16 || progress<=0.0 { return }
+    let steps = (32.0f32*progress).to_u64()+1
+    for i in 0u64..steps+1 {
+        let v = i.to_f32()/steps.to_f32()
+        let t = v*progress
+        let x = sq(1.0-t)*a.0+2.0*t*(1.0-t)*b.0+sq(t)*c.0
+        let y = sq(1.0-t)*a.1+2.0*t*(1.0-t)*b.1+sq(t)*c.1
+        bead(f,mut depth,x,y,size*(1.0-0.63*v),1.0)
+    }
+}
+
+priv fn shoulder(distance: f32, reach: f32) -> f32 {
+    smooth(1.0-std.f32.abs(distance)/reach)
+}
+
+fn release_y(f: Frame) -> f32 { std.f32.min(162.0,f.floor-31.0) }
+
+priv fn release_x(y: f32) -> f32 {
+    10.7+1.06*std.f32.sin(0.092*y)+0.67*std.f32.sin(0.174*y)
+}
+
+// The head slides down the rail, grazing the raised rims of the two
+// upper icons. Past the folder the stream hangs free under its own weight.
+priv fn path(f: Frame, y: f32) -> f32 {
+    let channel = 11.5 + 0.83*std.f32.sin(y*0.076)
+    let wall = f.icon-12.65
+    let bend = shoulder(y-f.chats+6.0,32.0)+0.87*shoulder(y-f.personas+5.0,31.0)
+    let route = std.f32.lerp(channel,wall,bend)+1.45*shoulder(y-f.projects+7.0,21.0)
+    let start = release_y(f)
+    std.f32.lerp(release_x(start),route,smooth((start-y-11.0)/26.0))
+}
+
+fn trail(f: Frame, mut depth: [f32]) {
+    seam(f,mut depth)
+    let t = f.time
+    let wet = smooth((t-0.32)/0.95)
+    if wet<=0.0 { return }
+    let speed = 0.064*smooth((t-0.32)/1.17) + 0.766*smooth((t-0.9)/4.03)
+        + 0.17*smooth((t-3.85)/(RELEASE-3.85))
+    let tip = 11.5+(release_y(f)-11.5)*speed
+    let pull = smooth((t-4.7)/0.95)
+    let pinch = smooth((t-5.39)/(RELEASE-5.39))
+    let recoil = smooth((t-RELEASE)/0.26)
+    let end = if t<RELEASE { tip } else { tip-5.8-10.2*recoil }
+    let pulse = std.f32.min(t,RELEASE)
+    // Heavy near the advancing front, shallow in its wake. Each section
+    // thins in place as paint drains into the pendant bead below it.
+    for row in bound(9.0*f.scale,f.height)..bound((end+6.0)*f.scale,f.height) {
+        let y = (row.to_f32()+0.5)/f.scale
+        let behind = tip-y
+        let feed = 1.53+0.26*std.f32.sin(y*0.11-pulse*1.5)+0.17*std.f32.cos(y*0.21)
+        let mouth = 3.95*smooth((38.0-y)/27.0)*(1.0-0.58*speed)
+        let crest = 1.56*smooth((26.0-behind)/22.0)*(1.0-recoil)
+        let neck = (0.61*pull+0.39*pinch)*(1.0-recoil)*smooth((19.0-behind)/11.0)
+        let radius = wet*std.f32.lerp(feed+mouth+crest,0.36,neck)
+        if radius>0.06 {
+            let relief = 0.65+0.35*smooth((47.0-behind)/27.0)
+            slice(f,mut depth,row,path(f,y),sq(radius)-sq(std.f32.max(0.0,y-end)),1.12*sq(radius),relief)
+        }
+    }
+    smaller_drops(f,mut depth,tip)
+    if t<RELEASE {
+        let size = wet*(5.67-0.99*speed-1.16*pull)
+        let stretch = 1.12+0.15*speed+0.49*pull
+        bead(f,mut depth,path(f,tip),tip,size,stretch)
+    } else {
+        bead(f,mut depth,path(f,end),end,2.4*recoil,1.38)
+    }
+}
+
+@derive(Copy)
+priv struct Drip {
+    x: f32, lip: f32, radius: f32, reach: f32, release: f32,
+}
+
+// Both the hanging bead and its flight use the same release point. The
+// corner strip shares its right edge with the full-width button texture.
+priv fn smaller_drops(f: Frame, mut depth: [f32], tip: f32) {
+    if f.layer!=2 {
+        drip(f,mut depth,Drip { x:f.width.to_f32()/f.scale-21.5,lip:15.2,
+            radius:2.98,reach:21.0,release:CORNER_DRIP },smooth((f.time-1.56)/2.1))
+        if f.layer==3 { return }
+    }
+    drip(f,mut depth,Drip { x:39.5,lip:15.2,radius:2.35,reach:15.6,release:FIRST_DRIP },
+        smooth((f.time-1.06)/1.38))
+    // Only spill paint from glyphs that the main stream actually reached.
+    if f.chats>26.0 && f.chats<release_y(f) {
+        spill(f,mut depth,Drip { x:f.icon-9.25,lip:f.chats-1.3,radius:1.46,reach:10.5,release:7.05 },tip)
+    }
+    if f.personas>27.0 && f.personas<release_y(f) {
+        spill(f,mut depth,Drip { x:f.icon-10.0,lip:f.personas-4.1,radius:1.24,reach:8.4,release:8.26 },tip)
+    }
+}
+
+// The paint caught on a rim starts inside the stream. It leans out as it
+// stretches, pinches at the tip and drains back into the same wet edge.
+priv fn spill(f: Frame, mut depth: [f32], d: Drip, tip: f32) {
+    if f.layer==2 { flight(f,mut depth,d,0.27); return }
+    let t = f.time-d.release
+    let fill = smooth((tip-d.lip+4.0)/16.0)
+    if fill<=0.0 || t>=0.42 { return }
+    let pull = smooth(1.0+t/1.53)
+    let pinch = smooth(1.0+t/0.33)
+    let recoil = smooth(t/0.42)
+    let root = d.lip-1.28*d.reach
+    let end = if t<0.0 { d.lip+d.reach*(sq(pull)-0.18*(1.0-pull)) }
+        else { d.lip+d.reach*(1.0-recoil)-1.45*d.radius }
+    let r = d.radius*fill
+    let lean = (0.47+0.53*pull)*(1.0-recoil)
+    for row in bound(root*f.scale,f.height)..bound((end+r+1.0)*f.scale,f.height) {
+        let y = (row.to_f32()+0.5)/f.scale
+        let u = smooth((y-root)/(end-root))
+        let x = std.f32.lerp(path(f,y),d.x,lean*u)
+        let feed = smooth((y-root)/(0.63*d.reach))
+        let radius = r*feed*(1.0-recoil)*std.f32.lerp(1.09,0.79-0.54*pinch,smooth((y-d.lip+4.0)/d.reach))
+        if radius>0.1 {
+            slice(f,mut depth,row,x,sq(radius)-sq(std.f32.max(0.0,y-end)),1.7*sq(radius),0.84)
+        }
+    }
+    if t<0.0 {
+        bead(f,mut depth,std.f32.lerp(path(f,end),d.x,lean),end,r*pull,1.85-0.21*pinch)
+    }
+}
+
+priv fn drip(f: Frame, mut depth: [f32], d: Drip, fill: f32) {
+    if fill<=0.0 { return }
+    if f.layer!=1 { flight(f,mut depth,d,0.61); return }
+    let t = f.time-d.release
+    let r = d.radius*fill
+    let start = d.lip+d.reach
+    // The neck draws out of the same pool, pinches above the bead,
+    // then springs back and leaves a small rounded trace on the lip.
+    let pull = smooth(1.0+t/(0.54+0.23*d.radius))
+    let pinch = smooth(1.0+t/0.29)
+    let recoil = smooth(t/0.22)
+    let base = r*(1.46-0.62*pull-0.28*recoil)
+    bead(f,mut depth,d.x,d.lip,base,1.36)
+    let tip = std.f32.lerp(d.lip+0.82*r,start,sq(pull))
+    let end = if t<0.0 { tip } else { std.f32.lerp(start-1.48*r,d.lip,recoil) }
+    let waist = std.f32.lerp(0.79*r,0.34,pinch)
+    if end>d.lip {
+        for row in bound(d.lip*f.scale,f.height)..bound((end+base+1.0)*f.scale,f.height) {
+            let y = (row.to_f32()+0.5)/f.scale
+            let size = std.f32.lerp(base,waist,smooth((y-d.lip)/(0.72*d.reach)))
+            slice(f,mut depth,row,d.x,sq(size)-sq(std.f32.max(0.0,y-end)),sq(size))
+        }
+    }
+    if t<0.0 { bead(f,mut depth,d.x,tip,r*(1.28-0.28*pull),1.22+0.42*pinch) }
+}
+
+priv fn flight(f: Frame, mut depth: [f32], d: Drip, relax: f32) {
+    let t = f.time-d.release
+    if t<0.0 { return }
+    let start = d.lip+d.reach
+    let r = d.radius
+    let duration = std.f32.sqrt(2.0*(f.floor-start-r)/GRAVITY)
+    if t<duration {
+        let p = t/duration
+        bead(f,mut depth,d.x,start+0.5*GRAVITY*sq(t),r*(1.0+0.12*smooth(p*5.0)),
+            1.64-relax*smooth(p*5.0)+0.31*sq(p))
+        return
+    }
+    // Smaller impacts fit the available space on either side of the rail.
+    let elapsed = t-duration
+    let spread = 1.0-std.f32.exp(-13.0*elapsed)
+    pool(f,mut depth,d.x,f.floor-0.4,r*(1.0+3.5*spread),r*(1.0-0.55*spread),r*0.8)
+    for i in 0u64..5 {
+        let bounce = 0.085+0.041*r+0.092*grain(17*i+3)
+        let p = unit(elapsed/bounce)
+        let reach = r*(i.to_f32()-2.1)*(2.2+0.9*grain(7*i+1))
+        let lift = 0.5*GRAVITY*sq(bounce)*p*(1.0-p)
+        bead(f,mut depth,d.x+reach*p,f.floor-0.5-lift,
+            (0.38+0.25*r)*(1.0-0.3*p),1.0+0.34*(1.0-p))
+    }
+}
+
+priv fn splash(f: Frame, mut depth: [f32], x: f32, elapsed: f32) {
+    let spread = 1.0-std.f32.exp(-6.0*elapsed)
+    // A travelling crown flattens into an asymmetric pool on the sill.
+    for i in 0u64..33 {
+        let u = i.to_f32()/32.0
+        let r = (4.6-2.1*spread)*(1.0-0.48*u)*(1.0+0.21*std.f32.sin(26.0*u))
+        bead(f,mut depth,x+spread*(43.0*u-5.5),f.floor-0.85,r,1.08-0.35*spread)
+    }
+    for i in 0u64..12 {
+        let k = i.to_f32()
+        let reach = if i==0 { -6.0f32 } else { 1.0+5.6*k+5.0*grain(i*47) }
+        let duration = 0.17 + 0.29*grain(i*53+11)
+        let p = unit(elapsed/duration)
+        let lift = 0.5*GRAVITY*sq(duration)*p*(1.0-p)
+        let r = (0.74+1.19*grain(i*17+37))*(1.0-0.39*p)
+        let dx = reach*p
+        if p<0.46 && i%3==0 {
+            let jet = 1.0-smooth((p-0.16)/0.3)
+            arc(f,mut depth,(x+dx*0.17,f.floor),(x+dx*0.41,f.floor-lift*0.69),
+                (x+dx,f.floor-lift),1.79*jet,1.0)
+        }
+        bead(f,mut depth,x+dx,f.floor-r-lift,r,1.0+0.48*(1.0-p))
+    }
+}
+
+fn falling(f: Frame, mut depth: [f32]) {
+    smaller_drops(f,mut depth,release_y(f))
+    if f.layer==3 || f.time<RELEASE { return }
+    let t = f.time-RELEASE
+    let start = release_y(f)
+    let x = release_x(start)
+    let distance = f.floor-start-3.5
+    let duration = std.f32.sqrt(2.0*distance/GRAVITY)
+    if t<duration {
+        let p = t/duration
+        bead(f,mut depth,x,start+0.5*GRAVITY*sq(t),3.52+0.46*smooth(p*4.0),
+            1.76-0.7*smooth(p*4.0)+0.41*sq(p))
+    } else {
+        splash(f,mut depth,x,t-duration)
+    }
+    let tail = t-0.115
+    if tail>0.0 && tail<duration {
+        bead(f,mut depth,x+1.3,start-7.0+0.5*GRAVITY*sq(tail),1.18,1.65)
+    }
+}

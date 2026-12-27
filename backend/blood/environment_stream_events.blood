@@ -1,0 +1,199 @@
+namespace tot
+
+struct RemoteFeed {
+    slot: str
+    environment: str
+    endpoint: str
+    grant: str
+    connection: str
+    targets: str
+}
+
+// Use the same environment + thread cursor as the TypeScript reader. The
+// subscription is per thread, but each update still needs an accepted run.
+fn remote_targets(host: Tx, env: str) -> str needs { SQLite } fails { DbError } {
+    scalar(host,r#"WITH accepted AS (
+        SELECT w.id work,a.value->>'threadId' thread,a.value->>'projectId' project,a.value->>'runId' run
+        FROM work w JOIN settings e ON e.key='work-worker-environment:'||w.id AND e.value->>'$'=?1
+        JOIN settings s ON s.key='workers:'||w.id JOIN json_each(s.value) a
+        WHERE a.value->>'environmentId'=?1 AND w.status NOT IN ('completed','cancelled','interrupted','rolled_back')
+          AND a.value->>'status' NOT IN ('completed','failed','cancelled','interrupted','rolled_back')
+          AND a.value->>'threadId'!='' AND a.value->>'projectId'!='' AND a.value->>'runId'!=''
+          AND NOT EXISTS(SELECT 1 FROM settings stop WHERE stop.key IN ('stop:'||w.id,'stopped-run:'||(a.value->>'runId'),
+            'closed-worker:'||?1||':'||(a.value->>'threadId'),'dismissed-worker:'||?1||':'||(a.value->>'threadId'))
+            AND stop.value NOT IN ('false','null','0','""'))
+    ), grouped AS (
+        SELECT thread,min(project) project,json_group_array(json_object('work',work,'run',run) ORDER BY work,run) owners
+        FROM accepted GROUP BY thread HAVING count(DISTINCT project)=1
+    ) SELECT json_group_array(json_object('threadId',thread,'projectId',project,'owners',json(owners)) ORDER BY thread)
+        FROM grouped"#,env,"[]")?
+}
+
+fn remote_current(host: Tx, feed: RemoteFeed, now: i64) -> bool needs { SQLite } fails { DbError } {
+    let slot = feed.slot
+    setting(host,"worker-stream-auth:$slot","")?==feed.grant &&
+        setting(host,"connection:$slot","")?==feed.connection &&
+        first(host,"SELECT 1 WHERE ?1->>'expiresAt'>cast(?2 AS integer)",[feed.grant.clone(),"$now"],"")?=="1"
+}
+
+fn remote_bound(host: Tx, feed: RemoteFeed, now: i64) -> bool needs { SQLite } fails { DbError } {
+    remote_current(host,feed,now)? && environment_distinct(host,feed.slot,feed.endpoint,feed.environment)? &&
+        remote_targets(host,feed.environment)?==feed.targets
+}
+
+fn remote_feed(host: Tx, slot: str, now: i64) -> Option<RemoteFeed> needs { SQLite } fails { DbError, std.json.Bad } {
+    let grant = setting(host,"worker-stream-auth:$slot","null")?
+    let auth = std.json.decode<std.json.Value>(grant)?
+    let endpoint = attr(auth,"endpoint")
+    let environment = attr(auth,"environmentId")
+    let connection = setting(host,"connection:$slot","null")?
+    let saved = std.json.decode<std.json.Value>(connection)?
+    if attr(auth,"grantId")=="" || attr(auth,"accessToken")=="" || (member(auth,"expiresAt").as_i64() ?? 0)<=now ||
+        attr(saved,"environmentId")!=environment || attr(saved,"endpoint")!=endpoint ||
+        !environment_distinct(host,slot,endpoint,environment)? { return .None }
+    .Some(RemoteFeed { slot: slot.clone(), targets: remote_targets(host,environment)?, environment, endpoint, grant, connection })
+}
+
+priv fn remote_cursor(env: str, thread: str) -> str {
+    let pair: Vec<str> = [env.clone(),thread.clone()]
+    "worker-stream-cursor:${digest(std.json.encode(pair))}"
+}
+
+fn remote_subscribe(host: Tx, feed: RemoteFeed, index: u64) -> str needs { SQLite } fails { DbError } {
+    let thread = scalar(host,"SELECT ?->>'$[$index].threadId'",feed.targets,"")?
+    if thread=="" { return "" }
+    let cursor = setting(host,remote_cursor(feed.environment,thread),"0")?
+    first(host,r#"SELECT json_object('_tag','Request','id',?1,'tag','orchestration.subscribeThread','headers',json_array(),
+        'payload',json_object('threadId',?2,'afterSequence',cast(?3 AS integer),'requestCompletionMarker',json('true'),
+        'acceptBoundedSnapshot',json('true'),'acceptCompactTurnItems',json('true')))"#,["${index+1}",thread,cursor],"")?
+}
+
+fn remote_state(host: Tx, feed: RemoteFeed, phase: str, reason: str, now: i64) needs { SQLite } fails { DbError } {
+    let slot = feed.slot
+    if setting(host,"worker-stream-auth:$slot","")?!=feed.grant || setting(host,"connection:$slot","")?!=feed.connection { return }
+    let previous = setting(host,"worker-stream-state:$slot","null")?
+    if first(host,"SELECT 1 WHERE ?1->>'phase'=?2 AND coalesce(?1->>'reason','')=?3",[previous,phase.clone(),reason.clone()],"")?=="1" { return }
+    // A grant can rotate between the comparison and this write on another connection.
+    run_sql(host,r#"INSERT OR REPLACE INTO settings(key,value)
+        SELECT 'worker-stream-state:'||?1,json_object('phase',?2,'reason',nullif(?3,''),'observedAt',?4)
+        WHERE EXISTS(SELECT 1 FROM settings WHERE key='worker-stream-auth:'||?1 AND value=?5)
+          AND EXISTS(SELECT 1 FROM settings WHERE key='connection:'||?1 AND value=?6)"#,
+        [slot.clone(),phase.clone(),reason.clone(),iso_ms(now),feed.grant.clone(),feed.connection.clone()])?
+}
+
+priv fn remote_change(host: Tx, feed: RemoteFeed, target: str, entry: std.json.Value, seq: i64, now: i64)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let work = attr(entry,"work")
+    let run = attr(entry,"run")
+    let change = std.json.encode(member(entry,"change"))
+    let env = feed.environment
+    let thread = scalar(host,"SELECT ?->>'threadId'",target,"")?
+    let status = scalar(host,"SELECT ?->>'status'",change,"")?
+    let workers = setting(host,"workers:$work","[]")?
+    let old = first(host,r#"SELECT value->>'status' FROM json_each(?1) WHERE value->>'environmentId'=?2
+        AND value->>'threadId'=?3 AND value->>'runId'=?4 AND value->>'projectId'=?5->>'projectId'
+        AND value->>'status' NOT IN ('completed','failed','cancelled','interrupted','rolled_back')"#,
+        [workers.clone(),env.clone(),thread.clone(),run.clone(),target.clone()],"")?
+    if old=="" { return }
+    if status!="activity" {
+        let updated = first(host,r#"SELECT json_group_array(json(CASE WHEN value->>'environmentId'=?2
+            AND value->>'threadId'=?3 AND value->>'runId'=?4 AND value->>'projectId'=?5->>'projectId'
+            AND value->>'status'=?6 THEN json_patch(value,json_patch('{}',json_object('status',?7->>'status',
+            'requestedAt',?7->>'requestedAt','startedAt',?7->>'startedAt','completedAt',?7->>'completedAt')))
+            ELSE value END) ORDER BY key) FROM json_each(?1)"#,
+            [workers,env.clone(),thread.clone(),run.clone(),target.clone(),old.clone(),change.clone()],"")?
+        save_setting(host,"workers:$work",updated)?
+        if old==status { return }
+    }
+    let identity = first(host,"SELECT json_array(?,?,?,?,cast(? AS integer))",
+        [owner_id(host,work)?,env.clone(),thread.clone(),run.clone(),"$seq"],"")?
+    let key = "worker-wake:${digest(identity)}"
+    let source = stored_json(host,"work-source:$work")?
+    let proof = first(host,r#"SELECT json_object('streamSlot',?1,'streamGrant',?2,'streamConnection',?3,
+        'streamOwner',?4,'streamSource',?5,'projectId',?6->>'projectId','observedMs',cast(?7 AS integer))"#,
+        [feed.slot.clone(),digest(feed.grant),digest(feed.connection),owner_id(host,work)?,digest(std.json.encode(source)),target.clone(),"$now"],"")?
+    run_sql(host,r#"WITH result AS (SELECT coalesce(nullif(?10->>'resultText',''),
+        (SELECT value->>'resultText' FROM worker_wakes WHERE environment_id=?3 AND work_id=?2
+        AND run_id=?5 AND value->>'threadId'=?4 AND value->>'streamGrant'=?9->>'streamGrant'
+        AND value->>'streamSource'=?9->>'streamSource' AND value->>'status'='activity'
+        AND value->>'resultText'!='' ORDER BY rowid DESC LIMIT 1),'') body)
+        INSERT OR IGNORE INTO worker_wakes(key,value) SELECT ?1,json_patch(?9,json_object('key',?1,'workId',?2,
+        'environmentId',?3,'threadId',?4,'runId',?5,'sequence',cast(?6 AS integer),'status',?7,
+        'phase',CASE WHEN ?7 IN ('completed','failed','waiting') THEN 'pending' ELSE 'observed' END,
+        'observedAt',?8,'resultText',substr(body,1,4001),'truncated',length(body)>4000)) FROM result"#,
+        [key,work.clone(),env.clone(),thread,run.clone(),"$seq",status,iso_ms(now),proof,change.clone()])?
+}
+
+priv fn remote_item(host: Tx, feed: RemoteFeed, target: str, item: str, now: i64)
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let kind = scalar(host,"SELECT coalesce(?->>'kind','')",item,"")?
+    if kind=="synchronized" { remote_state(host,feed,"streaming","",now)?; return }
+    if kind!="snapshot" && kind!="event" && kind!="changed" { fail DbError { code: 20 } }
+    let thread = scalar(host,"SELECT ?->>'threadId'",target,"")?
+    if kind=="snapshot" && first(host,r#"SELECT 1 WHERE ?1->>'$.projection.thread.id'=?2->>'threadId'
+        AND ?1->>'$.projection.thread.projectId'=?2->>'projectId' AND json_type(?1,'$.projection.runs')='array'"#,
+        [item.clone(),target.clone()],"")?!="1" { fail DbError { code: 20 } }
+    let name = if kind=="snapshot" { "snapshotSequence" } else { "sequence" }
+    let seq = std.text.parse_i64(scalar(host,"SELECT ?1->>'$.$name' WHERE json_type(?1,'$.$name')='integer'",item,"")?) ?? -1i64
+    if seq<0 || seq>9007199254740991 { fail DbError { code: 20 } }
+    let cursor = remote_cursor(feed.environment,thread)
+    let previous = std.text.parse_i64(setting(host,cursor,"0")?) ?? 0i64
+    if seq<previous || (seq==previous && kind!="snapshot") { return }
+    if kind=="changed" { save_setting(host,cursor,"$seq")?; return }
+    if kind=="event" && scalar(host,"SELECT 1 WHERE json_type(?1,'$.event.type')='text'",item,"")?!="1" {
+        fail DbError { code: 20 }
+    }
+    let changes = first(host,r#"WITH event AS (SELECT ?1->>'$.event.type' kind,?1->'$.event.payload' p),
+        changes AS (SELECT CASE WHEN ?1->>'kind'='snapshot' THEN ?1->'$.projection.runs'
+          WHEN kind IN ('run.updated','run.created') THEN json_array(json_remove(coalesce(p->'run',p),'$.resultText'))
+          WHEN kind='runtime-request.updated' OR (kind IN ('message.updated','turn-item.updated')
+            AND ((kind='message.updated' AND p->>'role'='assistant' AND json_type(p,'$.streaming')='false')
+              OR (kind='turn-item.updated' AND p->>'type'='assistant_message' AND p->>'status'='completed'
+                AND coalesce(p->>'phase','final_answer')='final_answer')))
+            THEN json_array(json_object('id',p->>'runId','threadId',coalesce(p->>'threadId',?2->>'threadId'),
+              'projectId',p->>'projectId','environmentId',p->>'environmentId','status','activity',
+              'resultText',CASE WHEN kind!='runtime-request.updated' AND p->>'threadId'=?2->>'threadId' AND json_type(p,'$.text')='text' THEN p->>'text' END))
+          ELSE '[]' END data FROM event)
+        SELECT json_group_array(json_object('work',o.value->>'work','run',o.value->>'run','change',
+          CASE WHEN ?1->>'kind'='snapshot' THEN json_set(c.value,'$.resultText',
+            coalesce((SELECT m.value->>'text' FROM json_each(?1,'$.projection.turnItems') m
+             WHERE m.value->>'threadId'=?2->>'threadId' AND m.value->>'runId'=c.value->>'id'
+             AND m.value->>'type'='assistant_message' AND m.value->>'status'='completed'
+             AND coalesce(m.value->>'phase','final_answer')='final_answer'
+             AND json_type(m.value,'$.text')='text' ORDER BY m.key DESC LIMIT 1),
+            (SELECT m.value->>'text' FROM json_each(?1,'$.projection.messages') m
+             WHERE m.value->>'threadId'=?2->>'threadId' AND m.value->>'runId'=c.value->>'id'
+             AND m.value->>'role'='assistant' AND json_type(m.value,'$.streaming')='false'
+             AND json_type(m.value,'$.text')='text' ORDER BY m.key DESC LIMIT 1)))
+          ELSE json(c.value) END))
+        FROM changes,json_each(data) c JOIN json_each(?2,'$.owners') o ON o.value->>'run'=c.value->>'id'
+        WHERE c.value->>'threadId'=?2->>'threadId' AND c.value->>'status' IN
+        ('preparing','queued','starting','running','waiting','completed','failed','interrupted','cancelled','rolled_back','activity')
+        AND coalesce(c.value->>'environmentId',?3)=?3 AND coalesce(c.value->>'projectId',?2->>'projectId')=?2->>'projectId'"#,
+        [item.clone(),target.clone(),feed.environment.clone()],"[]")?
+    for entry in std.json.decode<Vec<std.json.Value>>(changes)? {
+        remote_change(host,feed,target,entry,seq,now)?
+    }
+    save_setting(host,cursor,"$seq")?
+}
+
+// Acknowledge only after the host commits both the cursor and all exact-run
+// observations. Bad frames roll back the whole batch.
+fn remote_frame(host: Tx, feed: RemoteFeed, raw: str, now: i64) -> str needs { SQLite } fails { DbError, std.json.Bad } {
+    if raw.len()>4194304 { return "" }
+    let frame = std.json.decode<std.json.Value>(raw)?
+    let tag = attr(frame,"_tag")
+    if tag=="Ping" { return r#"{"_tag":"Pong"}"# }
+    if tag!="Chunk" { return "" }
+    let id = attr(frame,"requestId")
+    let index = std.num.parse_u64(id) ?? 0
+    if index==0 || index>1000000 || "$index"!=id { return "" }
+    let target = scalar(host,"SELECT ?->'$[${index-1}]'",feed.targets,"")?
+    if target=="" { return "" }
+    let items = std.json.decode<Vec<std.json.Value>>(std.json.encode(member(frame,"values")))?
+    transaction(host.db,true,|mut h: Tx| -> str {
+        if !remote_bound(h,feed,now)? { return "" }
+        for item in items { remote_item(h,feed,target,std.json.encode(item),now)? }
+        scalar(h,"SELECT json_object('_tag','Ack','requestId',?)",id,"")?
+    })?
+}

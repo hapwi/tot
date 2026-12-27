@@ -1,0 +1,206 @@
+namespace tot
+
+struct SimAdapter { port: u16, token: str, environment: str }
+
+fn sim_control(host: Tx, raw: str, orientation: str, portrait: bool) -> (u8,str) needs { SQLite } fails { DbError } {
+    let kind = scalar(host,"SELECT ?->>'type'",raw,"")?
+    if kind=="home" { return (4u8,r#"{"button":"home"}"#) }
+    if kind=="rotate" {
+        let next = match orientation {
+            "portrait" => "landscape_left", "landscape_left" => "portrait_upside_down",
+            "portrait_upside_down" => "landscape_right", _ => "portrait"
+        }
+        return (7u8,"{\"orientation\":\"$next\"}")
+    }
+    if kind=="key" {
+        let key = scalar(host,r#"SELECT json_object('type',?1->>'phase','usage',cast(?1->>'usage' AS integer))
+            WHERE ?1->>'phase' IN ('up','down') AND json_type(?1,'$.usage') IN ('integer','real')
+            AND ?1->>'usage'=cast(?1->>'usage' AS integer)
+            AND (?1->>'usage' BETWEEN 4 AND 115 OR ?1->>'usage' BETWEEN 224 AND 231)"#,raw,"")?
+        if key!="" { return (6u8,key) }
+    }
+    if kind=="touch" {
+        let point = first(host,r#"WITH p AS (SELECT ?1->>'x' x,?1->>'y' y)
+            SELECT json_object('type',?1->>'phase',
+                'x',CASE ?2 WHEN 'landscape_left' THEN y WHEN 'landscape_right' THEN 1-y WHEN 'portrait_upside_down' THEN 1-x ELSE x END,
+                'y',CASE ?2 WHEN 'landscape_left' THEN 1-x WHEN 'landscape_right' THEN x WHEN 'portrait_upside_down' THEN 1-y ELSE y END)
+            FROM p WHERE ?1->>'phase' IN ('begin','move','end') AND json_type(?1,'$.x') IN ('real','integer')
+              AND json_type(?1,'$.y') IN ('real','integer') AND x BETWEEN 0 AND 1 AND y BETWEEN 0 AND 1"#,
+            [raw.clone(),if portrait { orientation.clone() } else { "" }],"")?
+        if point!="" { return (3u8,point) }
+    }
+    (0u8,"")
+}
+
+priv fn sim_adapter() -> Option<SimAdapter> needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("TOT_SIMULATOR_CONFIG") ?? ""
+    if !path.starts_with("/") { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path,32768) else { return .None }
+    let .Ok(raw) = try bytes.to_str() else { return .None }
+    let .Ok(value) = try std.json.decode<std.json.Value>(raw) else { return .None }
+    let port = member(value,"port").as_i64() ?? 0i64
+    let token = attr(value,"accessToken")
+    let environment = attr(value,"environmentId")
+    if port<1 || port>65535 || token=="" || environment=="" { return .None }
+    for b in std.bytes.of_str(token) { if b<33 || b>126 { return .None } }
+    .Some(SimAdapter { port: port.to_u16(), token, environment })
+}
+
+priv fn sim_ticket(adapter: SimAdapter) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    let origin = "http://127.0.0.1:${adapter.port}"
+    let .Ok(desc) = try outbound_http(.Get,"$origin/.well-known/t3/environment",[],"",5000,true,65536) else { return "" }
+    let .Ok(data) = try std.json.decode<std.json.Value>(desc.body) else { return "" }
+    if desc.status!=200 || attr(data,"environmentId")!=adapter.environment || member(data,"orchestrationProtocolVersion").as_i64()!=.Some(2) { return "" }
+    let .Ok(response) = try outbound_http(.Post,"$origin/api/auth/websocket-ticket",
+        [("Authorization","Bearer ${adapter.token}")],"",8000,true,65536) else { return "" }
+    if response.status!=200 { return "" }
+    let .Ok(grant) = try std.json.decode<std.json.Value>(response.body) else { return "" }
+    percent_encode(attr(grant,"ticket"))
+}
+
+fn sim_rpc_result(raw: str, state: bool) -> str fails { std.json.Bad } {
+    let value = std.json.decode<std.json.Value>(raw)?
+    if attr(value,"requestId")!="1" { return "" }
+    if state && attr(value,"_tag")=="Chunk" {
+        let items = member(value,"values")
+        if items.len()>0 { return std.json.encode(items.at(items.len()-1) ?? std.json.Value.Null) }
+    }
+    let exit = member(value,"exit")
+    if !state && attr(value,"_tag")=="Exit" && attr(exit,"_tag")=="Success" { return std.json.encode(member(exit,"value")) }
+    ""
+}
+
+priv fn sim_rpc(adapter: SimAdapter, tag: str, payload: str, seconds: u64) -> str
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { http.WsConnError, std.json.Bad } {
+    let ticket = sim_ticket(adapter)
+    if ticket=="" { return "" }
+    let url = "ws://127.0.0.1:${adapter.port}/ws?wsTicket=$ticket&orchestrationProtocol=2"
+    provide { http.DnsLookup } {
+        let socket = http.WsConn.connect(url,[],.None,http.WsDialConfig { allow_private_ips:true,allow_insecure:true })?
+        defer http.WsConn.abort(move socket)
+        let deadline = std.sys.Clock.now()+seconds*1000000000
+        socket.send_text("{\"_tag\":\"Request\",\"id\":\"1\",\"tag\":\"$tag\",\"payload\":$payload,\"headers\":[]}",deadline)?
+        while std.sys.Clock.now()<deadline && !std.tasks.scope_cancelled() {
+            let event = remote_read_frame(mut socket)?
+            if event is .End { return "" }
+            if event is .Text(raw) {
+                let v = std.json.decode<std.json.Value>(raw)?
+                if attr(v,"_tag")=="Ping" { socket.send_text(r#"{"_tag":"Pong"}"#,deadline)?; continue }
+                if attr(v,"requestId")=="1" { return sim_rpc_result(raw,tag=="subscribeDeviceState")? }
+            }
+        }
+        ""
+    }
+}
+
+priv fn sim_input(host: Tx, access: SimAccess, adapter: SimAdapter, session: str, raw: str) -> bool
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, http.WsConnError } {
+    let ticket = sim_ticket(adapter)
+    if ticket=="" { return false }
+    let item = std.json.decode<std.json.Value>(session)?
+    let mac = percent_encode(attr(item,"hostId"))
+    let device = percent_encode(attr(item,"deviceId"))
+    let id = scalar(host,"SELECT ?->>'sessionId'",raw,"")?
+    let url = "ws://127.0.0.1:${adapter.port}/api/device-hub/vendor/serve-sim/helper/ws?hostId=$mac&device=$device&wsTicket=$ticket"
+    provide { http.DnsLookup } {
+        let socket = http.WsConn.connect(url,[],.None,http.WsDialConfig { allow_private_ips:true,allow_insecure:true })?
+        defer http.WsConn.abort(move socket)
+        let deadline = std.sys.Clock.now()+8000000000
+        let orientation = "portrait"
+        let portrait = true
+        while std.sys.Clock.now()<deadline {
+            let .Some(frame) = socket.next_event(deadline)? else { return false }
+            if frame is .Closed(_) { return false }
+            let .Message(.Binary(bytes)) = frame else { continue }
+            if bytes.len()==0 { continue }
+            if bytes[0]==130 {
+                let config = std.text.from_utf8_slice(bytes.view_of()[1..bytes.len()]) ?? continue
+                let .Ok(v) = try std.json.decode<std.json.Value>(config) else { continue }
+                if flag(v,"inputUnavailable") { return false }
+                orientation=attr(v,"orientation")
+                portrait=scalar(host,"SELECT coalesce(?1->>'width'<=?1->>'height',1)",config,"1")?=="1"
+            }
+            if bytes[0]==131 {
+                let (tag,payload) = sim_control(host,raw,orientation,portrait)?
+                if tag==0 { return false }
+                // Admission may have taken several seconds. Confirm the Mac is
+                // still serving the same session before delivering input.
+                let state = sim_rpc(adapter,"subscribeDeviceState","{}",10)?
+                if !sim_present(host,state,session)? || sim_viewer(host,access,id)?!=session { return false }
+                let packet = std.bytes.Bytes.new()
+                packet.push_bytes([tag])
+                packet.push_str(payload)
+                socket.send_binary(packet.view_of(),deadline)?
+                return true
+            }
+        }
+        false
+    }
+}
+
+priv fn sim_media_url(adapter: SimAdapter, session: str, stream: bool) -> str fails { std.json.Bad } {
+    let item = std.json.decode<std.json.Value>(session)?
+    let mac = percent_encode(attr(item,"hostId"))
+    let device = percent_encode(attr(item,"deviceId"))
+    let base = "http://127.0.0.1:${adapter.port}/api/device-hub/vendor/serve-sim"
+    if stream { "$base/helper/$device/stream.mjpeg?hostId=$mac" }
+    else { "$base/api/screenshot?hostId=$mac&device=$device&format=png" }
+}
+
+priv fn sim_media_request(adapter: SimAdapter, session: str, stream: bool) -> Option<http.ClientRequest> {
+    let url = sim_media_url(adapter,session,stream) ?? return .None
+    let req = http.ClientRequest.new(if stream { .Get } else { .Post },url)
+    let .Ok(auth) = try req.with_header("Authorization","Bearer ${adapter.token}") else { return .None }
+    .Some(auth.with_max_response_bytes(if stream { 1073741824u64 } else { 16777216u64 }).with_timeout(http.ClientTimeout {
+        connect_ms:5000,headers_ms:if stream { 8000 } else { 15000 },idle_ms:8000,total_ms:if stream { 600000 } else { 15000 } }))
+}
+
+priv layer LocalSimulator(db: u64, move access: SimAccess, move adapter: SimAdapter): SimulatorBackend
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
+    fn rpc(tag: str, payload: str, seconds: u64) -> str {
+        sim_rpc(adapter,tag,payload,seconds) ?? ""
+    }
+    fn input(session: str, command: str) -> bool {
+        sim_input(Tx { db },access,adapter,session,command) ?? false
+    }
+    fn media(session: str, stream: bool) -> http.Response {
+        let error = "The Mac could not supply the simulator screen."
+        if stream { return denied(503,"Reconnect to Tot for the simulator stream.") }
+        let .Some(req) = sim_media_request(adapter,session,false) else { return denied(502,error) }
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http:true,allow_private_ips:true }),http.Call.FromClient } {
+            let .Ok(response) = try http.Call.execute(req) else { return denied(502,error) }
+            if response.status!=200 || response.headers.get("content-type")!=.Some("image/png") ||
+                !image_type(response.body.view_of(),"image/png") { return denied(502,error) }
+            http.Response.bytes(200,move response.body).with_content_type("image/png")
+        }
+    }
+}
+
+fn sim_access(host: Tx, req: http.Request, endpoint: str, instance: str, adapter: SimAdapter) -> SimAccess
+    needs { SQLite } fails { DbError, std.json.Bad } {
+    let hash = request_hash(req)
+    let device = chat_device(host,req)?
+    let owner = if device=="" { "host" } else { "device:$device" }
+    SimAccess { owner, control:terminal_control(host,hash)?, hash, endpoint:endpoint.clone(), instance:instance.clone(),
+        environment:connected_environment(host)?, adapter:digest("${adapter.port}:${adapter.environment}:${adapter.token}") }
+}
+
+fn workbench_simulator_http(db: u64, execution: u64, req: http.Request, endpoint: str, instance: str, now: i64) -> http.Response
+    needs { SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    let host = Tx { db }
+    if guard(host,req,endpoint,instance,now)? is .Some(error) { return error }
+    if req.method()==.Post && req.header("X-Tot-Request")!=.Some("1") { return http.Response.status(403) }
+    let .Some(adapter) = sim_adapter() else {
+        if req.route_id()!=351 { return denied(503,"Connect a local simulator service first.") }
+        return sim_inventory(host,r#"{"devices":[],"hosts":[],"hostStatus":"disabled","hostStatusDetail":"No local simulator service is configured."}"#,
+            terminal_control(host,request_hash(req))?)?
+    }
+    let access = sim_access(host,req,endpoint,instance,adapter)?
+    provide { LocalSimulator(db,access.clone(),adapter) } {
+        sim_request(host,Tx { db: execution },req,access)?
+    }
+}

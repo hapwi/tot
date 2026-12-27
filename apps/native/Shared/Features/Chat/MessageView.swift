@@ -264,7 +264,7 @@ struct ResponseView: View {
                 case .text(let message):
                     let text = message.visibleText
                     ProjectExchanges(message: message)
-                    if heads.contains(message.id), message.personaSetup == nil, !message.isVoiceOverview { SpeakerHeader(speaker: message.speaker) }
+                    if heads.contains(message.id), message.personaSetup == nil { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)
@@ -312,7 +312,7 @@ struct ResponseView: View {
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(messages.first?.isVoiceOverview == true ? "Voice call overview" : speakerName(messages.first?.speaker ?? .tot))
+        .accessibilityLabel(speakerName(messages.first?.speaker ?? .tot))
         .accessibilityIdentifier("tot.message.\(messages.first?.id ?? workId ?? "response")")
         .onPreferenceChange(PendingReplyReveal.self) { [reveals = $pendingReveals] in reveals.wrappedValue = $0 }
     }
@@ -329,7 +329,6 @@ struct ResponseView: View {
         var previous = continues
         for part in parts {
             guard case .text(let message) = part, WorkerResult(message) == nil, message.hasContent else { continue }
-            if message.isVoiceOverview { previous = nil; continue }
             if message.speaker != previous { heads.insert(message.id) }
             previous = message.speaker
         }
