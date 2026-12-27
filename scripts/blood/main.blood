@@ -54,9 +54,20 @@ fn dependencies() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Mal
 
 fn fixtures() needs { std.sys.Host } fails { Failure, std.sys.IoError } {
     std.sys.Fs.make_dir_all("backend/blood/.blood")?
-    for peer in ["limits_peer","context_peer","usage_peer","codex_protocol_peer","handoff_peer","parallel_peer","preview_tools","network_peer","worker_claude","worker_handoff","worker_gh","review_gh","preview_server","provider_probe","opencode_probe","provider_peer","slow_provider","strict_codex","worker_fixture","background_fixture","task_activity_fixture"] {
-        let dest = if peer.ends_with("_fixture") { "../blood/$peer" } else { "../blood/.blood/$peer" }
-        run("blood",["build","--dev","$peer.main","-o",dest],"backend/blood-fixtures")?
+    let cache = std.sys.Env.var("TOT_CI_FIXTURE_DIR") ?? ""
+    let peers: Vec<str> = ["limits_peer","context_peer","usage_peer","codex_protocol_peer","handoff_peer","parallel_peer","preview_tools","network_peer","worker_claude","worker_handoff","worker_gh","review_gh","preview_server","provider_probe","opencode_probe","provider_peer","slow_provider","strict_codex","worker_fixture","background_fixture","task_activity_fixture"]
+    if cache!="" {
+        let args: Vec<str> = ["scripts/ci-fixtures.sh"]
+        for peer in peers { args.push(peer.clone()) }
+        run("bash",args.view_of(),".")?
+    }
+    for peer in peers {
+        let file = if peer.ends_with("_fixture") { peer.clone() } else { ".blood/$peer" }
+        if cache!="" {
+            let _ = std.sys.Fs.copy_file_with("$cache/$peer","backend/blood/$file",std.sys.CopyOptions { mode:.Preserve })?
+        } else {
+            run("blood",["build","--dev","$peer.main","-o","../blood/$file"],"backend/blood-fixtures")?
+        }
     }
 }
 

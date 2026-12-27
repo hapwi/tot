@@ -1,4 +1,4 @@
-import { defineWorkflow, manual, pullRequest, push } from '@tanstack-source/ci'
+import { cache, defineWorkflow, manual, pullRequest, push } from '@tanstack-source/ci'
 
 // Checks only. Packaging, signing and releases stay in .github/workflows.
 const image = 'buildpack-deps:bookworm'
@@ -69,8 +69,26 @@ export default defineWorkflow('ci', {
     egress: ['deb.debian.org', 'github.com', 'release-assets.githubusercontent.com', 'codeload.github.com', ...registry],
     inputs: ['**', ...docs, ...nativeApps],
     timeoutMinutes: 30,
+    env: { TOT_CI_FIXTURE_DIR: 'backend/blood-fixtures/.blood/ci-peers' },
     steps: [
       prepare('Prepare the native toolchain', 'clang-19 lld-19 binutils sqlite3 socat libdigest-sha-perl lsof iproute2 procps'),
+      {
+        name: 'Restore integration test helpers',
+        if: (ctx) => ctx.matrix.task !== 'package',
+        do: async (ctx) => {
+          // Standalone fixture package, build driver, compiler pin and runner settings.
+          // Only an exact match may supply executables for the integration suite.
+          const inputs = [
+            'backend/blood-fixtures', 'scripts/blood', 'scripts/tot',
+            'scripts/ci-blood.sh', 'scripts/ci-fixtures.sh', '.source/workflows/ci.ts',
+          ]
+          const { stdout } = await ctx.sh`runuser -u totci -- git rev-parse ${inputs.map((path) => 'HEAD:' + path)}`
+          const dir = ctx.env.TOT_CI_FIXTURE_DIR
+          await cache({ key: `peers-${stdout.trim().split('\n').join('-')}`, paths: [dir] }).do(ctx)
+          // Blood also writes its compiler store beside ci-peers on a miss.
+          await ctx.sh`mkdir -p ${dir} && chown -R totci: backend/blood-fixtures/.blood`
+        },
+      },
       { name: 'Build the document viewers', run: `${asUser} ${client('bun run build')}` },
       {
         name: 'Package the Blood host and run delivery, recovery and integration tests',
