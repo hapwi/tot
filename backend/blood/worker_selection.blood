@@ -107,11 +107,11 @@ priv fn requested_worker(host: Tx, text: str, asked_codex: bool, asked_claude: b
     let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),coalesce(m.value->>'isDefault',0),
         p.value->>'instanceId',coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END),
         coalesce(m.value->'aliases','[]')
-        FROM json_each(?1,'$.providers') p, json_each(p.value,'$.models') m
+        FROM json_each((SELECT value FROM settings WHERE key='chat-catalog'),'$.providers') p, json_each(p.value,'$.models') m
         WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','grok','pi','antigravity')
-          AND (?2='' OR coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END)=?2)
+          AND (?1='' OR coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE 'codex' END)=?1)
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='grok') DESC, (p.value->>'instanceId'='pi') DESC, (p.value->>'instanceId'='antigravity') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?,driver_filter])?
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='grok') DESC, (p.value->>'instanceId'='pi') DESC, (p.value->>'instanceId'='antigravity') DESC, p.key ASC, m.key ASC"#,[driver_filter])?
     defer { let _ = SQLite.finish(rows) }
     let direct = ""
     let direct_inst = ""
@@ -174,10 +174,10 @@ priv fn memory_model(host: Tx, value: str) -> (str, str) needs { SQLite } fails 
     let words = model_words(value)
     let choice = std.text.strip_prefix(words,"use the ") ?? std.text.strip_prefix(words,"use ") ?? words
     let rows = statement(host,r#"SELECT m.value->>'slug',coalesce(m.value->>'name',''),p.value->>'instanceId'
-        FROM json_each(?,'$.providers') p, json_each(p.value,'$.models') m
+        FROM json_each((SELECT value FROM settings WHERE key='chat-catalog'),'$.providers') p, json_each(p.value,'$.models') m
         WHERE coalesce(p.value->>'driver',CASE WHEN p.value->>'instanceId'='codex' THEN 'codex' WHEN p.value->>'instanceId'='claudeAgent' THEN 'claudeAgent' WHEN p.value->>'instanceId'='opencode' THEN 'opencode' WHEN p.value->>'instanceId'='grok' THEN 'grok' WHEN p.value->>'instanceId'='pi' THEN 'pi' WHEN p.value->>'instanceId'='antigravity' THEN 'antigravity' ELSE '' END) IN ('codex','claudeAgent','opencode','grok','pi','antigravity')
           AND coalesce(p.value->>'enabled',1)=1 AND p.value->>'status'='ready'
-        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='grok') DESC, (p.value->>'instanceId'='pi') DESC, (p.value->>'instanceId'='antigravity') DESC, p.key ASC, m.key ASC"#,[setting(host,"chat-catalog","{}")?])?
+        ORDER BY (p.value->>'instanceId'='codex') DESC, (p.value->>'instanceId'='claudeAgent') DESC, (p.value->>'instanceId'='opencode') DESC, (p.value->>'instanceId'='grok') DESC, (p.value->>'instanceId'='pi') DESC, (p.value->>'instanceId'='antigravity') DESC, p.key ASC, m.key ASC"#,[])?
     defer { let _ = SQLite.finish(rows) }
     let best = ""
     let best_inst = ""
