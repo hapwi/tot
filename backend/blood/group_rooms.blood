@@ -190,7 +190,7 @@ fn room_people(people: Vec<RoomMember>, room: GroupRoom) -> Vec<RoomMember> {
     out
 }
 
-priv fn room_view(host: Tx, people: Vec<RoomMember>, room: GroupRoom, turns: Vec<GroupTurn>) -> std.json.Value needs { SQLite } fails { DbError, std.json.Bad } {
+priv fn room_view(people: Vec<RoomMember>, room: GroupRoom, turns: Vec<GroupTurn>, posts: Vec<GroupPost>) -> std.json.Value fails { std.json.Bad } {
     let here = room_people(people,room)
     let members: Vec<std.json.Value> = Vec.new()
     for id in room.members {
@@ -212,7 +212,6 @@ priv fn room_view(host: Tx, people: Vec<RoomMember>, room: GroupRoom, turns: Vec
         project = std.json.ObjectBuilder.finish(move p)
     }
     out = with_member(out,"project",project)
-    let posts = group_posts(host,room.id)?
     let reply = ""
     for post in posts { if post.kind == "bot" { reply = post.id.clone() } }
     if reply != "" { out = with_member(out,"latestReplyId",json_text(reply)) }
@@ -234,7 +233,10 @@ fn group_list(host: Tx, tx: Tx) -> std.json.Value needs { SQLite, std.sys.Fs } f
     if rooms.is_empty() { return list_json(out)? }
     let people = group_people(host,tx)?
     let turns = group_turns(host)?
-    for room in rooms { out.push(room_view(host,people,room,turns)?) }
+    for room in rooms {
+        let posts = group_posts(host,room.id)?
+        out.push(room_view(people,room,turns,posts)?)
+    }
     list_json(out)?
 }
 
@@ -246,7 +248,7 @@ fn read_room(host: Tx, tx: Tx, id: str, limit: u64) -> std.json.Value needs { SQ
     let from = if posts.len() > limit { posts.len() - limit } else { 0u64 }
     for i in from..posts.len() { shown.push(post_json(posts[i])?) }
     let out = std.json.object()
-    out.push("room",room_view(host,group_people(host,tx)?,room,group_turns(host)?)?)
+    out.push("room",room_view(group_people(host,tx)?,room,group_turns(host)?,posts)?)
     out.push("messages",list_json(shown)?)
     std.json.ObjectBuilder.finish(move out)
 }
