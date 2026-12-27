@@ -42,7 +42,7 @@ priv fn next_act(host: Tx, tx: Tx) -> Option<RoomAct> needs { SQLite } fails { D
             if now - (parse_iso(turn.at) ?? now) > TOT_REPLY_MS { return .Some(RoomAct { turn: turn.clone(), kind: "late" }) }
             if turn.queued {
                 let session = std.json.decode<std.json.Value>(raw)?
-                let paused = scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:${attr(session,"id")}","{}")?,"")? != "0"
+                let paused = chat_automation_paused(host,attr(session,"id"))?
                 if !paused && !marked(host,"chat-pending-selection:${attr(session,"id")}")? && main_chat_idle(host,tx,session)? { return .Some(RoomAct { turn: turn.clone(), kind: "tot" }) }
             } else if tot_turn(tx,turn)?.len() > 0 { return .Some(RoomAct { turn: turn.clone(), kind: "answer" }) }
             continue

@@ -114,7 +114,7 @@ priv fn project_run_state(tx: Tx, run: std.json.Value, ended: bool) -> std.json.
 
 priv fn automation_paused(host: Tx, sid: str) -> bool needs { SQLite } fails { DbError } {
     marked(host,"chat-pending-selection:$sid")? ||
-        scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:$sid","{}")?,"0")? != "0"
+        chat_automation_paused(host,sid)?
 }
 priv fn project_available(host: Tx, tx: Tx, run: std.json.Value) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     if attr(run,"projectId") == "" { return true }

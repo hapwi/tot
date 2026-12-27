@@ -249,7 +249,7 @@ fn ordered_candidate(host: Tx, tx: Tx, session: std.json.Value) -> str
     let thread = attr(session,"threadId")
     let epoch = attr(session,"epoch")
     if marked(host,"chat-pending-selection:$sid")? ||
-       scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:$sid","{}")?,"")?!="0" { return "" }
+       chat_automation_paused(host,sid)? { return "" }
     let source = first(host,r#"SELECT w.id FROM work w JOIN settings s ON s.key='work-source:'||w.id
         WHERE w.id=?1->>'$.source.workId' AND w.status='completed' AND w.thread_id=?2
           AND length(trim(?1->>'$.source.evidence'))>0 AND instr(w.request,?1->>'$.source.evidence')>0

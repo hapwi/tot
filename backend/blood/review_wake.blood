@@ -70,7 +70,7 @@ fn review_wake_origin(host: Tx, tx: Tx, plan: CodexStart, task: str) -> str
     let source = scalar(tx,"SELECT source_id FROM tot_project_chat WHERE run_id=(?->>'parent')",record,"")?
     let sid = stored_json(host,"chat-current-session")?.as_str() ?? ""
     if source=="" || marked(host,"report-only:$source")? || marked(host,"chat-pending-selection:$sid")? ||
-       scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:$sid","{}")?,"")?!="0" { return "" }
+       chat_automation_paused(host,sid)? { return "" }
     record
 }
 

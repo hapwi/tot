@@ -32,7 +32,7 @@ fn deliver_background_work(host: Tx, tx: Tx) -> bool
     settle_finished_task_requests(host,now)?
     recover_stranded_requests(host,tx,session)?
     if marked(host,"chat-pending-selection:$sid")? ||
-       scalar(host,"SELECT coalesce(?->>'paused',0)",setting(host,"chat-automation:$sid","{}")?,"")? != "0" {
+       chat_automation_paused(host,sid)? {
         return false
     }
     let pending = schedule_review(host,tx,session)?
@@ -140,6 +140,10 @@ fn worker_events(host: Tx, tx: Tx, session: std.json.Value, pending: str) -> str
         count += 1
     }
     batch
+}
+
+fn chat_automation_paused(host: Tx, sid: str) -> bool needs { SQLite } fails { DbError } {
+    scalar(host,"SELECT coalesce(value->>'paused',0) FROM settings WHERE key=?","chat-automation:$sid","0")? != "0"
 }
 
 // Replay order can differ from event order. A stop wins a tie and only a
