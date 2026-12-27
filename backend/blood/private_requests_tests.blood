@@ -92,7 +92,7 @@ fn private_requests_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) nee
 }
 
 test "worker handoff private requests" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-private-requests", |dir: str| -> () { wh_case(dir,"private_requests")? })?
     }
 }

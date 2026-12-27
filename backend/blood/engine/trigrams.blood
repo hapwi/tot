@@ -1,0 +1,19 @@
+namespace bsqlite
+
+// Migration 72 stores one posting per row and term, with tombstones for
+// contentless deletes. SQLite's default trigram tokenizer folds case but
+// retains spaces, punctuation and combining marks.
+priv fn next_trigram(bytes: [u8],mut i: u64,mut cur: Vec<u8>,mut retained: u64) -> bool fails { Error } {
+    cur.clear()
+    cur.push(FTS_TERM_PREFIX)
+    let at = i
+    for n in 0..3 {
+        if at>=bytes.len { return false }
+        let (cp,next) = fts_decode_utf8(bytes,at)
+        if n==0 { i=next }
+        fts_push_utf8_trunc(mut cur,fts_fold_cp_mode(cp,0u8))
+        at=next
+    }
+    charge(mut retained,32+cur.len())?
+    true
+}

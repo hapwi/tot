@@ -39,8 +39,8 @@ test "claude version parsing, semver comparison, subscription labels and auth me
 }
 
 test "claude model catalog version filtering and option compilation" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -95,8 +95,8 @@ test "claude model catalog version filtering and option compilation" {
 }
 
 test "claude environment isolation and launch command security" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -174,8 +174,8 @@ test "claude environment isolation and launch command security" {
 }
 
 test "claude live and terminal token usage normalization" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -216,8 +216,8 @@ test "claude live and terminal token usage normalization" {
 }
 
 test "claude worker selection works when catalog ready and refuses unsupported drivers" {
-    provide { SQLite, std.mem.Arena } {
-        let host_db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?
@@ -274,8 +274,8 @@ test "claude worker selection works when catalog ready and refuses unsupported d
 }
 
 test "claude offline probe via --version and stream-json initialize without prompts" {
-    provide { SQLite, std.sys.Host } {
-        let host_db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?

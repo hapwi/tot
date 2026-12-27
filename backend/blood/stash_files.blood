@@ -4,12 +4,10 @@ namespace tot
 // for the draft lifetime, then retain only files referenced by a saved entry.
 fn reconcile_stash_files(host: Tx) needs { SQLite } fails { DbError } {
     run_sql(host,"DELETE FROM tot_stash_files WHERE pinned=0 AND saved<=unixepoch()-82800",[])?
-    run_sql(host,r#"DELETE FROM tot_stash_files AS f WHERE pinned=1 AND NOT EXISTS(
-        SELECT 1 FROM tot_stash_references r WHERE r.attachment_id=f.attachment_id
-          AND r.photo_id=f.photo_id AND r.environment_id=f.environment_id)"#,[])?
-    run_sql(host,r#"UPDATE tot_stash_files AS f SET pinned=1 WHERE pinned=0 AND EXISTS(
-        SELECT 1 FROM tot_stash_references r WHERE r.attachment_id=f.attachment_id
-          AND r.photo_id=f.photo_id AND r.environment_id=f.environment_id)"#,[])?
+    let referenced = r#"SELECT f.attachment_id FROM tot_stash_files f JOIN tot_stash_references r
+        ON r.attachment_id=f.attachment_id AND r.photo_id=f.photo_id AND r.environment_id=f.environment_id"#
+    run_sql(host,"DELETE FROM tot_stash_files WHERE pinned=1 AND attachment_id NOT IN ($referenced)",[])?
+    run_sql(host,"UPDATE tot_stash_files SET pinned=1 WHERE pinned=0 AND attachment_id IN ($referenced)",[])?
 }
 
 fn stash_file(host: Tx, execution: u64, req: http.Request) -> http.Response

@@ -11,8 +11,8 @@ priv fn dismiss_call(tx: Tx, body: str) -> http.Response
 }
 
 test "worker dismissal commits one V2 event and retires only the matching local attention" {
-    provide { std.sys.Host, SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -75,8 +75,8 @@ test "worker dismissal commits one V2 event and retires only the matching local 
 }
 
 test "shared session migration restores live bindings once without reviving deleted workers" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

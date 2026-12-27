@@ -1,9 +1,9 @@
 namespace tot
 
 test "work windows renew per device and retain the first sender across provider connections" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-windows", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/host")?
+            let path = "$dir/host"
             let db = SQLite.open(path)
             assert db!=0
             defer { let _ = SQLite.close(db) }
@@ -55,8 +55,8 @@ test "work windows renew per device and retain the first sender across provider 
 }
 
 test "window registration rejects conflicting identities, enforces capacity and keeps browserless bindings" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

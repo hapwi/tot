@@ -84,8 +84,8 @@ test "opencode version parsing, url validation, basic auth and slug helpers" {
 }
 
 test "opencode v1 and v2 model catalog flattening" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -207,8 +207,8 @@ test "opencode env isolation, launch flag sanitization and permission rules" {
 }
 
 test "opencode token accounting and worker selection" {
-    provide { SQLite } {
-        let host_db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?
@@ -289,8 +289,8 @@ test "opencode token accounting and worker selection" {
 }
 
 test "opencode offline probe against local v1 and v2 fixture servers" {
-    provide { SQLite, std.sys.Host } {
-        let host_db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?
@@ -337,8 +337,8 @@ test "opencode offline probe against local v1 and v2 fixture servers" {
 }
 
 test "opencode refuses plaintext non-loopback requests and startup URLs offline before sending" {
-    provide { SQLite, std.sys.Host } {
-        let host_db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?
@@ -448,8 +448,8 @@ test "opencode refuses plaintext non-loopback requests and startup URLs offline 
 }
 
 test "opencode V2 active steering eligibility, pending decision deferral, claims and recovery" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

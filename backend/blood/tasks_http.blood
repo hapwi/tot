@@ -66,7 +66,7 @@ fn task_page(host: Tx, tasks: str, requested: str, offset: str, clear: Option<i6
     parity_json(first(host,r#"WITH page AS (SELECT max(0,cast(?2 AS integer)) start)
         SELECT json_object('items',json_group_array(json(value)),'next',
         CASE WHEN (SELECT start FROM page)+50<json_array_length(?1) THEN (SELECT start FROM page)+50 END)
-        FROM (SELECT value FROM json_each(?1) LIMIT 50 OFFSET (SELECT start FROM page))"#,[std.json.encode(items),offset.clone()],"")?)?
+        FROM (SELECT value FROM json_each(?1) LIMIT 50 OFFSET max(0,cast(?2 AS integer)))"#,[std.json.encode(items),offset.clone()],"")?)?
 }
 
 fn tasks_http(host: Tx, tx: Tx, req: http.Request, now: i64) -> http.Response

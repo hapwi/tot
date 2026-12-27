@@ -23,9 +23,10 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
           WHERE s.key='task-pr-links' AND lower(l.value->>'prId')=p.key
         UNION ALL SELECT h.key,substr(s.key,9),'' FROM helpers h,settings s,json_each(s.value) w
           WHERE s.key GLOB 'workers:*' AND w.value->>'threadId'=h.thread),
-    proofs AS (SELECT p.key,s.value AS record FROM settings s JOIN tot_review_pulls p
-        ON lower(s.value->>'pullRequest')=p.key OR (coalesce(s.value->>'pullRequest','')='' AND s.value->>'taskId' IN (SELECT task FROM tasks WHERE tasks.key=p.key))
-        WHERE s.key GLOB 'proof-attachment:*'),
+    proofs AS (SELECT p.key,s.value AS record FROM settings s JOIN tot_review_pulls p ON lower(s.value->>'pullRequest')=p.key
+        WHERE s.key GLOB 'proof-attachment:*'
+        UNION ALL SELECT t.key,s.value FROM settings s JOIN tasks t ON t.task=s.value->>'taskId'
+        WHERE s.key GLOB 'proof-attachment:*' AND coalesce(s.value->>'pullRequest','')=''),
     files AS (SELECT key,id,max(at) AS at,file FROM (SELECT p.key,(f.value->>'sha256')||'.'||lower(replace(f.value->>'name',rtrim(f.value->>'name',replace(f.value->>'name','.','')),'')) AS id,
           p.record->>'recordedAt' AS at,f.value AS file FROM proofs p,json_each(p.record,'$.files') f) GROUP BY key,id),
     judged AS (SELECT p.*,d.d,CASE WHEN p.data->>'state'!='open' THEN p.data->>'state'
@@ -42,7 +43,7 @@ priv const REVIEW_ITEMS: str = r#"decisions AS (SELECT key,value AS d FROM json_
             UNION ALL SELECT 'checks-pending',(j.data->>'$.checks.pending')||CASE j.data->>'$.checks.pending' WHEN 1 THEN ' check running' ELSE ' checks running' END,'false' WHERE j.data->>'$.checks.pending'>0
             UNION ALL SELECT 'draft','Draft','false' WHERE j.data->'isDraft'='true'
             UNION ALL SELECT 'behind','Behind '||(j.data->>'baseBranch'),'false' WHERE j.data->'behind'='true'))),
-        '$.task',json((SELECT json_object('id',t.task,'title',(SELECT nullif(substr(trim(w.request),1,120),'') FROM work w WHERE w.id=t.task)) FROM tasks t WHERE t.key=j.key ORDER BY t.at DESC LIMIT 1)),
+        '$.task',json((SELECT json_object('id',t.task,'title',nullif(substr(trim(w.request),1,120),'')) FROM tasks t LEFT JOIN work w ON w.id=t.task WHERE t.key=j.key ORDER BY t.at DESC LIMIT 1)),
         '$.byTot',json(CASE WHEN EXISTS(SELECT 1 FROM tasks t WHERE t.key=j.key) OR EXISTS(SELECT 1 FROM helpers h WHERE h.key=j.key) THEN 'true' ELSE 'false' END),
         '$.proofCount',(SELECT count(*) FROM files f WHERE f.key=j.key)) AS item
       FROM judged j WHERE ?2='' OR j.key=?2)"#

@@ -1,0 +1,62 @@
+namespace bsqlite
+
+pub fn active_transaction(db: u64) -> bool {
+    let .Ok(held) = claim_db(db) else { return false }
+    defer put_db(move held)
+    held.data[0].db.is_in_transaction()
+}
+
+// Use the engine's admitted catalog. Hidden FTS tables belong to the virtual
+// table and generated columns must be computed by the destination.
+pub struct TransferTable { pub name: str, pub sql: str, pub columns: Vec<str> }
+
+pub fn transfer_tables(source: u64) -> Option<Vec<TransferTable>> {
+    let .Ok(held) = claim_db(source) else { return .None }
+    defer put_db(move held)
+    let .Some(cat) = held.data[0].db.session.catalog else { return .None }
+    let out: Vec<TransferTable> = []
+    for t in cat.schema.tables {
+        if t.name=="sqlite_sequence" || fts_is_shadow(cat.schema,t.name) { continue }
+        let cols: Vec<str> = []
+        if !t.without_rowid && t.rowid_alias is .None {
+            let alias = for name in ["_rowid_","rowid","oid"] {
+                if t.col_index(name) is .None { break name.clone() }
+            } else { return .None }
+            cols.push(alias)
+        }
+        for i in 0..t.cols.len() {
+            if for g in t.generated { if g.col.to_u64()==i { break true } } else { false } { continue }
+            cols.push(t.cols[i].name.clone())
+        }
+        out.push(TransferTable { name:t.name.clone(), sql:t.sql.clone(), columns:cols })
+    }
+    // External content is read from its backing table even if the old
+    // installation has an empty index. Re-inserting it rebuilds that index.
+    for ft in cat.schema.fts {
+        if ft.content is .Contentless | .ContentlessDelete { return .None }
+        let cols: Vec<str> = ["rowid"]
+        for col in ft.cols { cols.push(col.clone()) }
+        out.push(TransferTable { name:ft.name.clone(), sql:ft.sql.clone(), columns:cols })
+    }
+    .Some(out)
+}
+
+// Bind one row directly, retaining NULL, integer precision, REALs and binary
+// data. Never serialize the installed store into SQL text or a JSON document.
+pub fn transfer_row(source: u64, target: u64) -> i32 needs { std.sys.Fs } {
+    let rc = c_bs_reset(target)
+    if rc!=ABI_OK { return rc }
+    let src = match claim_child(source) { .Err(code) => return code, .Ok(h) => move h }
+    defer put_child(move src)
+    let dst = match claim_child(target) { .Err(code) => return code, .Ok(h) => move h }
+    defer put_child(move dst)
+    let count = src.data[0].stmt.column_count()
+    if count!=dst.data[0].stmt.parameter_count() { return ABI_RANGE }
+    try {
+        for i in 0..count.to_u64() {
+            let cell = src.data[0].stmt.column(i.to_u32())?
+            dst.data[0].stmt.bind((i+1).to_u32(),cell)?
+        }
+        ABI_OK
+    } catch { e => abi_code(e) }
+}

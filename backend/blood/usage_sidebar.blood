@@ -1,20 +1,57 @@
 namespace tot
 
-// Match src/chat/sidebar-usage.ts. All day boundaries use the host time zone.
+priv fn local_day(at: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    std.time.format_date(std.time.at_offset(at,std.sys.Clock.zone_offset(at) ?? 0i64).date)
+}
+
+// bsqlite provides one fixed zone offset. A report can span several offsets.
+// Find the transitions in the sampled interval once, keeping the persisted
+// milliseconds in UTC. Only integer clock readings enter the SQL expression.
+priv fn usage_offset(tx: Tx, now: std.time.Timestamp) -> str
+    needs { SQLite, std.sys.Clock } fails { DbError } {
+    let start = first(tx,"SELECT min(ms) FROM tot_usage_samples WHERE ms>=0",[],"")?
+    let ms = std.text.parse_i64(start) ?? -1i64
+    if ms<0 { return "0" }
+    let end = now.ns/1000000000 + 86400
+    let at = std.num.min(ms/1000,end)
+    let offset = std.sys.Clock.zone_offset(std.time.Timestamp { ns: at*1000000000 }) ?? 0i64
+    let sql = ""
+    while at<end {
+        let next = std.num.min(at+86400,end)
+        let after = std.sys.Clock.zone_offset(std.time.Timestamp { ns: next*1000000000 }) ?? offset
+        if after!=offset {
+            let lo = at
+            let hi = next
+            while hi-lo>1 {
+                let mid = lo+(hi-lo)/2
+                let value = std.sys.Clock.zone_offset(std.time.Timestamp { ns: mid*1000000000 }) ?? offset
+                if value==offset { lo=mid } else { hi=mid }
+            }
+            sql.push(" WHEN ms<${hi*1000} THEN $offset")
+            offset=after
+        }
+        at=next
+    }
+    if sql=="" { "$offset" } else { "CASE$sql ELSE $offset END" }
+}
+
+// All day boundaries use the host time zone.
 // A moved rollout can leave two copies. Take the maximum occurrence count
 // per file, preserving equal events that really happened within one file.
-priv fn sidebar_json(tx: Tx, readable: bool, partial: bool) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"WITH RECURSIVE copies AS (
-        SELECT file,session,ms,model,signature,tokens,count(*) n FROM samples WHERE ?1='true'
+priv fn sidebar_json(tx: Tx, readable: bool, partial: bool) -> str needs { SQLite, std.sys.Clock } fails { DbError } {
+    let now = std.sys.Clock.wall()
+    let offset = if readable { usage_offset(tx,now)? } else { "0" }
+    let query = r#"WITH RECURSIVE copies AS (
+        SELECT file,session,ms,model,signature,tokens,count(*) n FROM tot_usage_samples WHERE ?1='true'
         GROUP BY file,session,ms,model,signature,tokens
     ), events AS (
-        SELECT session,date(ms/1000.0,'unixepoch','localtime') day,model,
+        SELECT session,date(ms/1000.0+(OFFSET_SECONDS),'unixepoch') day,model,
             tokens*max(n) tokens FROM copies
         GROUP BY session,CASE WHEN session='' THEN file END,ms,model,signature,tokens
     ), usage AS MATERIALIZED (
-        SELECT * FROM events WHERE day BETWEEN '1970-01-01' AND date('now','localtime')
+        SELECT * FROM events WHERE day>='1970-01-01' AND day<=?3
     ), daily AS (SELECT day,sum(tokens) tokens FROM usage GROUP BY day),
-    bounds AS (SELECT date('now','localtime') today,min(day) start FROM daily),
+    bounds AS (SELECT ?3 today,min(day) start FROM daily),
     calendar(day) AS (
         SELECT min(coalesce(start,today),date(today,'-146 days')) FROM bounds
         UNION ALL SELECT date(day,'+1 day') FROM calendar,bounds WHERE day<today
@@ -45,36 +82,22 @@ priv fn sidebar_json(tx: Tx, readable: bool, partial: bool) -> str needs { SQLit
                 FROM trends t WHERE t.idx=r.idx)),
             'models',json((SELECT json_group_array(json_object('provider','codex','model',model,'tokens',tokens))
                 FROM (SELECT model,tokens FROM models m WHERE m.idx=r.idx ORDER BY tokens DESC,first_day,model LIMIT 4)))
-        ) ORDER BY idx) FROM ranges r))),json_object('first',start)) FROM bounds"#,
-        ["$readable","$partial"],"")?
+        ) ORDER BY idx) FROM ranges r))),json_object('first',start)) FROM bounds"#
+    first(tx,query.replace("OFFSET_SECONDS",offset),["$readable","$partial",local_day(now)],"")?
 }
 
-priv fn sidebar_open() -> u64 needs { SQLite } fails { DbError } {
-    let db = SQLite.open(c"tot-dev.usage.sqlite")
-    if db==0 { fail DbError { code: 14 } }
-    db
-}
-
-fn sidebar_init() needs { SQLite } fails { DbError } {
-    let db = sidebar_open()?
-    defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA journal_mode=WAL"))?
-    run_sql(Tx { db },"CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,stamp TEXT)",[])?
-    run_sql(Tx { db },"CREATE TABLE IF NOT EXISTS samples(file TEXT,session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)",[])?
-    run_sql(Tx { db },"CREATE INDEX IF NOT EXISTS usage_file ON samples(file)",[])?
-    run_sql(Tx { db },"CREATE TABLE IF NOT EXISTS report(snapshot TEXT,requested INTEGER,expires INTEGER)",[])?
-    run_sql(Tx { db },"DELETE FROM report",[])?
-    let tx = Tx { db }
+fn sidebar_init(tx: Tx) needs { SQLite, std.sys.Clock } fails { DbError } {
+    run_sql(tx,"CREATE TABLE IF NOT EXISTS tot_usage_files(file TEXT PRIMARY KEY,stamp TEXT)",[])?
+    run_sql(tx,"CREATE TABLE IF NOT EXISTS tot_usage_samples(file TEXT,session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)",[])?
+    run_sql(tx,"CREATE INDEX IF NOT EXISTS tot_usage_file ON tot_usage_samples(file)",[])?
+    run_sql(tx,"CREATE TABLE IF NOT EXISTS tot_usage_report(snapshot TEXT,requested INTEGER,expires INTEGER)",[])?
+    run_sql(tx,"DELETE FROM tot_usage_report",[])?
     // Never publish another launch's source before checking current files.
-    run_sql(tx,"INSERT INTO report VALUES(?,0,0)",[sidebar_json(tx,false,false)?])?
+    run_sql(tx,"INSERT INTO tot_usage_report VALUES(?,0,0)",[sidebar_json(tx,false,false)?])?
 }
 
-fn sidebar_request() -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
-    let db = sidebar_open()?
-    defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=500"))?
-    let tx = Tx { db }
-    run_sql(tx,"UPDATE report SET requested=1 WHERE expires<=unixepoch() AND requested=0",[])?
-    let data = first(tx,"SELECT CASE WHEN requested THEN json_set(snapshot,'$.refreshing',json('true')) ELSE snapshot END FROM report",[],"")?
+fn sidebar_request(tx: Tx) -> http.Response needs { SQLite } fails { DbError, std.json.Bad } {
+    run_sql(tx,"UPDATE tot_usage_report SET requested=1 WHERE expires<=unixepoch() AND requested=0",[])?
+    let data = first(tx,"SELECT CASE WHEN requested THEN json_set(snapshot,'$.refreshing',json('true')) ELSE snapshot END FROM tot_usage_report",[],"")?
     http.Response.json(200,std.json.decode<std.json.Value>(data)?)
 }

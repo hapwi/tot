@@ -47,9 +47,7 @@ priv fn execute_provider(db: u64, claim: EffectClaim, fallbacks: ProviderFallbac
     else if !verify_delegation(tx,plan)? { fail CodexError { reason: "Project worker ownership changed." } }
     if !is_folder(plan.cwd) { fail CodexError { reason: "Project checkout is unavailable." } }
     let cmd = {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        let .Some(spec) = provider_launch_spec_with_fallbacks(Tx { db: settings },plan.instance,fallbacks,host_home,path_env)? else {
+        let .Some(spec) = provider_launch_spec_with_fallbacks(Tx { db },plan.instance,fallbacks,host_home,path_env)? else {
             fail CodexError { reason: "Provider instance is not configured." }
         }
         if !spec.enabled { fail CodexError { reason: "Provider instance is disabled." } }
@@ -178,6 +176,19 @@ fn recover_local_starts(db: u64) needs { SQLite, std.sys.Random } fails { DbErro
 // conversations coordinate, so they never wait for a checkout or hold one.
 fn claim_provider_job(db: u64, owner: str, lane: str, kind: str) -> Option<EffectClaim>
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
+    // An idle lane can lose the write lock to a concurrent host operation.
+    // Only retry the claim on the next poll, before starting any provider.
+    try { claim_pending_job(db,owner,lane,kind)? } catch {
+        DbError { code } => {
+            if !storage_contention(code) { fail DbError { code } }
+            .None
+        },
+        other => fail other
+    }
+}
+
+priv fn claim_pending_job(db: u64, owner: str, lane: str, kind: str) -> Option<EffectClaim>
+    needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     if first(Tx { db },"SELECT 1 FROM tot_provider_jobs WHERE lane=? AND effect_type=? AND status='pending' LIMIT 1",
         [lane.clone(),kind.clone()],"")? == "" { return .None }
     transaction(db,true,|mut tx: Tx| -> Option<EffectClaim> {
@@ -205,12 +216,13 @@ priv fn checkout_available(tx: Tx, cwd: str) -> bool needs { SQLite, std.sys.Fs 
     true
 }
 
-fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
+fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
+    polls: std.sync.Channel<u8>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     try {
         let env_map = std.sys.EnvMap.from(base_env)?
         provide { std.sys.Env.Fixed(env_map) } {
-            worker_loop(fallbacks,environment,lane,host_home,path_env,base_env)?
+            worker_loop(fallbacks,environment,lane,host_home,path_env,base_env,polls)?
         }
     } catch {
         _ => std.sys.Stdio.eprintln("Tot $lane worker stopped after a storage or runtime failure.")
@@ -218,9 +230,19 @@ fn serve_provider_jobs(fallbacks: ProviderFallbacks, environment: str, lane: str
 }
 
 priv fn sync_turn_after_work(db: u64, thread: str)
-    needs { SQLite, std.sys.Stdio, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if thread.starts_with("tot-chat:") {
-        sync_main_turn(db,thread)?
+        // The provider has already run. Retry only the transaction that
+        // reflects its result if another writer still holds the database.
+        loop {
+            try { sync_main_turn(db,thread)?; return } catch {
+                DbError { code } => {
+                    if !storage_contention(code) || std.tasks.scope_cancelled() { fail DbError { code } }
+                    std.sys.Clock.sleep(std.time.millis(100))
+                },
+                other => fail other
+            }
+        }
     } else {
         try { sync_thread_usage(db,thread)? } catch {
             DbError { code } => std.sys.Stdio.eprintln("Tot could not synchronize run usage (SQLite $code)."),
@@ -229,17 +251,15 @@ priv fn sync_turn_after_work(db: u64, thread: str)
     }
 }
 
-fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)])
-    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
-    let db = SQLite.open(c"tot-dev.execution.sqlite")
-    if db == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+// A writer refreshes its view of the entire file when another connection
+// commits. Only one idle worker needs to do that for the shared queue.
+// Return the token before running a job so other jobs can start immediately.
+priv fn next_provider_job(db: u64, owner: str, lane: str, polls: std.sync.Channel<u8>, mut check_results: u64)
+    -> Option<EffectClaim> needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs }
+    fails { DbError, std.json.Bad, std.os.Errno } {
+    if lane!="chat" && (try polls.recv()).is_err() { return .None }
+    defer { if lane!="chat" { let _ = polls.try_send(1u8) } }
     let tx = Tx { db }
-    if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
-    let owner = std.Uuid.v4()?.text()
-    let check_results = 0u64
-    let restore_report = ""
     let seen = ""
     let full_check = 0u64
     while !std.tasks.scope_cancelled() {
@@ -253,21 +273,7 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
         }
         if first(tx,"SELECT 1 FROM tot_local_captures LIMIT 1",[],"")? != "" {
             if claim_provider_job(db,owner,lane,"checkpoint.capture")? is .Some(capture) {
-                full_check = 0
-                capture_checkpoint(db,capture)?
-                sync_turn_after_work(db,capture.thread)?
-                continue
-            }
-        }
-        // A failed host commit can leave an accepted execution notification
-        // without its host receipt. Repair that mirror before claiming it.
-        if restore_report!="" {
-            try {
-                sync_main_turn(db,restore_report)?
-                restore_report = ""
-            } catch {
-                DbError { .. } => { std.sys.Clock.sleep(std.time.millis(200)); continue },
-                other => fail other
+                return .Some(capture)
             }
         }
         let advanced = try { start_pending_followups(db)? } catch {
@@ -283,12 +289,7 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
                 let sent = try { deliver_worker_results(db)? } catch {
                     DbError { code } => {
                         std.sys.Stdio.eprintln("Tot could not synchronize worker results (SQLite $code).")
-                        restore_report = first(tx,r#"SELECT j.thread_id FROM tot_provider_jobs j
-                            JOIN tot_chat_delivery d USING(thread_id,run_id)
-                            WHERE j.lane='chat' AND j.status='pending' AND j.effect_type='provider-turn.start'
-                              AND (EXISTS(SELECT 1 FROM tot_worker_results w WHERE w.message_id=d.message_id AND w.chat_thread=d.thread_id)
-                                OR EXISTS(SELECT 1 FROM tot_background_deliveries bg WHERE bg.message_id=d.message_id AND bg.chat_thread=d.thread_id))
-                            LIMIT 1"#,[],"")?
+                        // The report and its receipts roll back together. Retry the whole delivery.
                         check_results = std.sys.Clock.now() + 5_000_000_000
                         false
                     },
@@ -299,7 +300,29 @@ fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_h
             std.sys.Clock.sleep(std.time.millis(if lane=="chat" { 200 } else { 100 }))
             continue
         }
-        full_check = 0
+        return .Some(job)
+    }
+    .None
+}
+
+fn worker_loop(fallbacks: ProviderFallbacks, environment: str, lane: str, host_home: str, path_env: str, base_env: [(str, str)],
+    polls: std.sync.Channel<u8>)
+    needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } fails { DbError, std.json.Bad, std.os.Errno } {
+    let db = SQLite.open(PRIMARY_STORE)
+    if db == 0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
+    let tx = Tx { db }
+    if first(tx,"SELECT id FROM tot_environment",[],"")? != environment { fail DbError { code: 19 } }
+    let owner = std.Uuid.v4()?.text()
+    let check_results = 0u64
+    while !std.tasks.scope_cancelled() {
+        let .Some(job) = next_provider_job(db,owner,lane,polls,mut check_results)? else { return }
+        if attr(job.request,"type")=="checkpoint.capture" {
+            capture_checkpoint(db,job)?
+            sync_turn_after_work(db,job.thread)?
+            continue
+        }
         let usage = make_codex_turn_token_usage_state()
         let error = try {
             execute_provider(db,job,fallbacks,host_home,path_env,base_env,mut usage)?

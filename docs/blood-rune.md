@@ -15,8 +15,12 @@ without it. The [iOS app](../apps/native) has its own build.
 ## Develop locally
 
 Use Blood 0.0.22, Clang, Rust and the locked Bun dependencies. The first
-`scripts/tot deps` fetch prepares the Blood packages and SQLite. Linux bundles
-its pinned SQLite so the host can run independently of the system version.
+`scripts/tot deps` fetch prepares the Blood packages, including the
+[bsqlite engine](../backend/blood/engine). On Mac and Linux, Blood reads and writes one
+SQLite-format database, `tot.db`. Chat, settings, the execution log, projections
+and usage cache share it. Independent workers use separate connections.
+[Upgrades](../scripts/UPGRADE.md) preserve the source files. Packaging tests
+use the independent `sqlite3` command to check the stored data.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -41,11 +45,11 @@ state. Use a free port and its own `TOT_BLOOD_DEV_DIR`.
    and workspace, sends work to the corresponding project lead and tracks
    the worker thread and run. The same lead is available from Projects.
 3. Blood records provider events, pending decisions, handoffs and worker
-   results in SQLite. It sends results to the owning conversation and uses
+   results in `tot.db`. It sends results to the owning conversation and uses
    stored identities to reconcile interruptions. Historical external work
    retains its environment, thread and run identifiers.
 4. The desktop reads live events and bounded history. The latest authorized
-   state can be reused until either database changes. Document viewers run
+   state can be reused until the database changes. Document viewers run
    in the native client. Pairing and device access are described in
    [private connections](private-network.md).
 

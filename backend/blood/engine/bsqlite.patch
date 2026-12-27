@@ -1,0 +1,895 @@
+--- a/ffi/registry.blood
++++ b/ffi/registry.blood
+@@ -10,5 +10,5 @@
+ priv struct AbiErrMeta { priv primary: i32 = 0, priv ext: i32 = 0, priv offset: i32 = -1 }
+ @repr(C)
+-priv struct AbiConnection { priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv gate_val: u64 = GATE_BUSY, priv db: Database }
++priv struct AbiConnection { priv temporary: u64 = 0, priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv gate_val: u64 = GATE_BUSY, priv db: Database }
+ @repr(C)
+ priv struct AbiPrepared { priv parent: u64, priv last: AbiDiagnostic, priv meta: AbiErrMeta = AbiErrMeta {}, priv stmt: Statement }
+@@ -173,5 +173,6 @@
+     abi_invariant(slot.len_linear() == 1)
+     for c in move slot {
+-        let AbiConnection { db, .. } = move c
++        let AbiConnection { db, temporary, .. } = move c
++        if temporary!=0 { let _ = c_bs_close(temporary) }
+         close_database_with(move db, mode)
+     }
+--- a/fts5/dml_match.blood
++++ b/fts5/dml_match.blood
+@@ -57,5 +57,5 @@
+     for ci in 0..ncols {
+         let start = occs.len()
+-        if ci < vals.len {
++        if ci < vals.len && (ci>=64 || (tok_cfg.unindexed & (1u64 << ci))==0) {
+             match vals[ci] {
+                 .Text(raw) | .Blob(raw) => fts_index_column(tok_cfg, raw.view_of(), ci.to_u32(), mut terms, mut occs, mut retained, mut bytes)?,
+@@ -531,9 +531,10 @@
+     phrase: FtsPhrase,
+     col_filter: Option<u32>,
++    ranked: bool,
+     mut d: Decode,
+-) -> Vec<i64> needs { std.sys.Fs } fails { Error } {
++) -> Vec<FtsTokenHit> needs { std.sys.Fs } fails { Error } {
+     let m = phrase.tokens.len()
+     if m == 0 { return [] }
+-    let want_pos = m > 1
++    let want_pos = ranked || m > 1
+     let cur = fts_lookup_token(mut p, sh, segs, phrase.tokens[0].view_of(), m == 1 && phrase.prefix, col_filter, want_pos, mut d)?
+     let ti: u64 = 1
+@@ -572,7 +573,5 @@
+         ti += 1
+     }
+-    let out: Vec<i64> = Vec.with_capacity(cur.len())
+-    for h in cur { out.push(h.rowid) }
+-    out
++    cur
+ }
+
+@@ -596,4 +595,6 @@
+     queries: [Vec<u8>],
+     base_retained: u64,
++    ranked: bool,
++    mut ranks: std.SecureMap<i64,(f64,f64)>,
+ ) -> Vec<i64> needs { std.sys.Fs } fails { Error } {
+     let sh = fts_open_shadows_read(p, s, ft)?
+@@ -611,5 +612,5 @@
+             .Some(idx) => idx,
+             .None => {
+-                let (phrases, is_empty) = fts_parse_match(ft.tokenizer, queries[con.query_idx].view_of(), mut retained)?
++                let (phrases, is_empty) = match_groups(ft.tokenizer, queries[con.query_idx].view_of(), mut retained)?
+                 let idx = parsed_pool.len()
+                 parsed_pool.push((move phrases, is_empty))
+@@ -638,12 +639,11 @@
+     for con in constraints {
+         let .Some(slot) = parsed_map[con.query_idx] else { fail Error.Corrupt }
+-        for phrase in parsed_pool[slot].0 {
+-            let ids = fts_eval_phrase(mut p, sh, segs.view_of(), phrase, con.col_filter, mut d)?
+-            acc = match move acc {
+-                .None => .Some(move ids),
+-                .Some(prev) => .Some(fts_intersect_ids(prev.view_of(), ids.view_of())),
+-            }
+-            if acc is .Some(v) && v.len() == 0 { return [] }
+-        }
++        let ids = match_ids(mut p, sh, segs.view_of(), ft.cols.len(), parsed_pool[slot].0.view_of(),
++            con.col_filter, ranked, mut ranks, mut d, mut retained)?
++        acc = match move acc {
++            .None => .Some(move ids),
++            .Some(prev) => .Some(fts_intersect_ids(prev.view_of(), ids.view_of())),
++        }
++        if acc is .Some(v) && v.len() == 0 { return [] }
+     }
+     acc ?? []
+--- a/fts5/fts5.blood
++++ b/fts5/fts5.blood
+@@ -83,4 +83,5 @@
+     query_retained: u64 = 0,
+     need_cols: Vec<bool>,
++    need_rank: bool = false,
+     rowid_preds: Vec<FtsRowidPred> = [],
+     /// Pushed single-source `(offset, limit, desc)` slice in `rowid` order;
+@@ -90,4 +91,5 @@
+
+ priv struct FtsShadows {
++    docids_only: bool,
+     data: TreeSpec,
+     idx: TreeSpec,
+@@ -140,4 +142,5 @@
+
+ priv struct FtsPhrase {
++    starts_or: bool = false,
+     tokens: Vec<Vec<u8>>,
+     prefix: bool,
+@@ -502,4 +505,5 @@
+ // The indexer reuses one buffer across tokens; query tokens keep their own.
+ priv fn fts_next_token(cfg: FtsTokenizer, bytes: [u8], mut i: u64, mut cur: Vec<u8>, mut retained: u64) -> bool fails { Error } {
++    if cfg.trigram { return next_trigram(bytes,mut i,mut cur,mut retained)? }
+     let strip_marks = cfg.remove_diacritics != 0u8
+     cur.clear()
+@@ -658,4 +662,6 @@
+     let has_tok = false
+     let tokenizer = FtsTokenizer {}
++    let unindexed = 0u64
++    let docids_only = false
+     let has_cd = false
+     let contentless_delete = false
+@@ -698,15 +704,18 @@
+             } else if name_eq(key, "tokenize") {
+                 if has_tok { fail Error.Sql { at: t0.off } }
+-                tokenizer = fts_parse_tokenizer(val, vt.off)?
++                tokenizer = if name_eq(val,"trigram") { FtsTokenizer { trigram:true } } else { fts_parse_tokenizer(val, vt.off)? }
+                 has_tok = true
+             } else if name_eq(key, "columnsize") {
+                 if val != "1" { fail Error.Unsupported }
+             } else if name_eq(key, "detail") {
+-                if !name_eq(val, "full") { fail Error.Unsupported }
++                if name_eq(val,"none") { docids_only=true } else if !name_eq(val, "full") { fail Error.Unsupported }
+             } else {
+                 fail Error.Unsupported
+             }
+         } else {
+-            if t1.kind != TK_END && t1.off < item.1 { fail Error.Unsupported }
++            if t1.kind != TK_END && t1.off < item.1 {
++                if cols.len()>=64 || !id.accept("UNINDEXED") || id.peek().off < item.1 { fail Error.Unsupported }
++                unindexed |= 1u64 << cols.len()
++            }
+             let col = span_text(b, t0)
+             if col.len == 0 || name_eq(col, name) || name_eq(col, "rank") ||
+@@ -739,4 +748,6 @@
+     let canonical = ddl_canonical("CREATE VIRTUAL TABLE ", raw_text(b, q.name), b[tok_after(q.name)..(close + 1)])?
+     let shape = fts_build_shape(name, cols.view_of())
++    if docids_only!=tokenizer.trigram || (docids_only && (!(mode is .ContentlessDelete) || cols.len()!=1 || unindexed!=0)) { fail Error.Unsupported }
++    tokenizer.unindexed = unindexed
+     (FtsTable { name, cols, content: move mode, content_rowid, tokenizer, sql: canonical, shape }, optional)
+ }
+@@ -897,4 +908,5 @@
+     }
+     FtsShadows {
++        docids_only: ft.tokenizer.trigram,
+         data: cat.trees[cat.tables[di].primary.raw].clone(),
+         idx: cat.trees[cat.tables[ii].primary.raw].clone(),
+@@ -925,4 +937,5 @@
+     }
+     FtsShadows {
++        docids_only: ft.tokenizer.trigram,
+         data: d_spec, idx: i_spec, docsize: s_spec, config: c_spec, content,
+         data_ti: di, idx_ti: ii, docsize_ti: si, config_ti: ci, content_ti,
+--- a/fts5/porter.blood
++++ b/fts5/porter.blood
+@@ -9,4 +9,6 @@
+ priv struct FtsTokenizer {
+     porter: bool = false,
++    unindexed: u64 = 0,
++    trigram: bool = false,
+     /// `0` = keep diacritics, `1` = remove simple (default), `2` = remove all.
+     remove_diacritics: u8 = 1u8,
+--- a/fts5/query.blood
++++ b/fts5/query.blood
+@@ -59,4 +59,11 @@
+         let src = q.sources[src_i]
+         let ft = s.fts[fi]
++        for node in q.exprs {
++            if node.kind is .Name(span) && name_eq(span_str(q.lits.view_of(), span), "rank") {
++                if node.qualifier is .None || (node.qualifier is .Some(qs) && qualifier_matches(src, span_str(q.lits.view_of(), qs))) {
++                    plans[pi].need_rank = true
++                }
++            }
++        }
+         let all_needed = q.subqueries.len() > 0
+         for col in q.cols {
+@@ -233,8 +240,14 @@
+         i += 1
+     }
++    let rank = result_column("rank", .None, .Binary, ft.cols.len()+1)
++    rank.visibility = .Hidden
++    rel.cols.push(move rank)
++    rel.set_coll.push(.None)
++    rel.in_coll.push(.Binary)
+     rel
+ }
+
+ priv fn fts_push_rel_row(mut rel: Relation, move vals: Vec<OwnedVal>) fails { Error } {
++    if vals.len() < rel.cols.len() { vals.push(.Null) }
+     let bytes: u64 = 64
+     for v in vals { charge(mut bytes, 32 + binding_bytes(v))? }
+@@ -869,5 +882,6 @@
+     // env.retained already includes env.fts_plans[0].query_retained for this query's lifetime.
+     let qpool = env.fts_plans[0].queries.view_of()
+-    let ids = fts_eval_constraints(mut p, s, ft, fp.constraints.view_of(), qpool, env.retained)?
++    let ranks = std.SecureMap.with_key<i64,(f64,f64)>(p.hash_key)
++    let ids = fts_eval_constraints(mut p, s, ft, fp.constraints.view_of(), qpool, env.retained, fp.need_rank, mut ranks)?
+     if ids.len() == 0 { return rel }
+     if !any_col || (ft.content is .Contentless | .ContentlessDelete) {
+@@ -880,4 +894,5 @@
+             let ci: u64 = 0
+             while ci < ncols { vals.push(.Null); ci += 1 }
++            if ranks.get_cloned(rid) is .Some(score) { vals.push(.Real(score.1)) }
+             fts_push_rel_row(mut rel, move vals)?
+         }
+@@ -907,4 +922,5 @@
+                 fail Error.Corrupt
+             }
++            if ranks.get_cloned(rid) is .Some(score) { vals.push(.Real(score.1)) }
+             fts_push_rel_row(mut rel, move vals)?
+         }
+@@ -945,4 +961,5 @@
+                 while ci < ncols { vals.push(.Null); ci += 1 }
+             }
++            if ranks.get_cloned(rid) is .Some(score) { vals.push(.Real(score.1)) }
+             fts_push_rel_row(mut rel, move vals)?
+         }
+@@ -994,4 +1011,5 @@
+                 while ci < ncols { vals.push(.Null); ci += 1 }
+             }
++            if ranks.get_cloned(rid) is .Some(score) { vals.push(.Real(score.1)) }
+             fts_push_rel_row(mut rel, move vals)?
+         }
+--- a/fts5/segment.blood
++++ b/fts5/segment.blood
+@@ -436,5 +436,5 @@
+             prev_rowid = rowid
+             first_row = false
+-            let sz_del = fts_dr_varint(mut p, sh, mut dr, mut d)?
++            let sz_del = if sh.docids_only { 2u64 } else { fts_dr_varint(mut p, sh, mut dr, mut d)? }
+             let is_del = (sz_del & 1u64) != 0u64
+             let pos_len = sz_del >> 1u64
+@@ -450,5 +450,5 @@
+                 if add_bytes > MAX_RETAINED || retained > MAX_RETAINED - add_bytes { fail Error.ResourceLimit }
+             }
+-            fts_dr_bytes(mut p, sh, mut dr, pos_len, keep_here, mut poslist, mut d)?
++            if !sh.docids_only { fts_dr_bytes(mut p, sh, mut dr, pos_len, keep_here, mut poslist, mut d)? }
+             if dead { continue }
+             charge(mut retained, poslist.len())?
+@@ -645,4 +645,8 @@
+     }
+     put_varint(mut pb.buf, rv)
++    if sh.docids_only {
++        if is_del { fail Error.Unsupported }
++        return
++    }
+     put_varint(mut pb.buf, sz_del)
+
+@@ -739,5 +743,5 @@
+                 sc.prev_rowid = rowid
+                 sc.first_row = false
+-                let sz_del = fts_dr_varint(mut p, sh, mut sc.dr, mut d)?
++                let sz_del = if sh.docids_only { 2u64 } else { fts_dr_varint(mut p, sh, mut sc.dr, mut d)? }
+                 let is_del = (sz_del & 1u64) != 0u64
+                 let pos_len = sz_del >> 1u64
+@@ -761,5 +765,5 @@
+                     }
+                 }
+-                fts_dr_bytes(mut p, sh, mut sc.dr, pos_len, !dead && has_pos, mut sc.poslist, mut d)?
++                if !sh.docids_only { fts_dr_bytes(mut p, sh, mut sc.dr, pos_len, !dead && has_pos, mut sc.poslist, mut d)? }
+                 if dead { continue }
+                 sc.rowid = rowid
+--- a/query/aggregate/finish.blood
++++ b/query/aggregate/finish.blood
+@@ -171,4 +171,12 @@
+         let v: Val = if spec.arg is .Some(e) { eval_expr(q, row, e, mut tmp)? } else { Val.Int(1) }
+         let coll: Collation = if spec.arg is .Some(e) { expr_coll(q, e) } else { .Binary }
++        if spec.terms != 0 {
++            if grouped {
++                buffer_ordered(q,row,spec,v,sep,coll,mut tmp,mut buckets.aggs[base+i],mut buckets.aux,mut buckets.retained)?
++            } else {
++                buffer_ordered(q,row,spec,v,sep,coll,mut tmp,mut buckets.groups[0].aggs[i],mut buckets.aux,mut buckets.retained)?
++            }
++            continue
++        }
+         let won: bool = if grouped {
+             add_agg(spec, v, sep, row.buf(q, tmp), coll, mut buckets.aggs[base + i], mut buckets.aux, mut buckets.retained)?
+--- a/query/aggregate.blood
++++ b/query/aggregate.blood
+@@ -45,4 +45,5 @@
+     priv correction: f64 = 0.0,
+     priv text_id: u32 = 0,
++    priv ordered_id: u32 = 0,
+     priv seen_id: u32 = 0,
+     priv best_id: u32 = 0,
+@@ -55,4 +56,5 @@
+ priv struct AggAux {
+     priv texts: Vec<std.bytes.Bytes> = [],
++    priv ordered: Vec<Vec<OrderedItem>> = [],
+     priv seen: Vec<std.SecureMap<Vec<u8>, u8>> = [],
+     priv bests: Vec<OwnedVal> = [],
+@@ -400,5 +402,10 @@
+         else { charge(mut retained, 1)?; aux.texts[ti].push_byte(',') }
+     }
+-    concat_value(v, buf, mut aux.texts[ti], mut retained)?
++    if spec.func is .GroupObject {
++        let data = val_bytes(v,buf)
++        if data.len < 2 { fail Error.Corrupt }
++        charge(mut retained,data.len - 2)?
++        aux.texts[ti].push_bytes(data[1..data.len-1])
++    } else { concat_value(v, buf, mut aux.texts[ti], mut retained)? }
+ }
+
+@@ -409,5 +416,5 @@
+     match spec.func {
+         .Count => (),
+-        .Concat => add_concat(spec, v, separator, buf, state.count, mut state, mut aux, mut retained)?,
++        .Concat | .GroupArray | .GroupObject => add_concat(spec, v, separator, buf, state.count, mut state, mut aux, mut retained)?,
+         .Sum | .Avg | .Total => add_number(mut state, v, buf),
+         .Min | .Max => {
+@@ -448,4 +455,7 @@
+         if a.best_tag == BEST_REAL { return Val.Real(a.sum) }
+         return lend_owned(aux.bests[a.best_id.to_u64() - 1], .Computed, mut tmp)?
++    }
++    if a.ordered_id != 0 || func is .GroupArray | .GroupObject {
++        return collect_group(a,func,aux,mut tmp)?
+     }
+     if func is .Concat {
+--- a/query/ctes.blood
++++ b/query/ctes.blood
+@@ -5,5 +5,5 @@
+ @derive(Copy)
+ priv struct CteId { priv raw: u64 }
+-priv struct CteBody { priv head: CteId, priv sql: str, priv base: Option<u64>, priv columns: Vec<str> }
++priv struct CteBody { priv recursive: bool, priv head: CteId, priv sql: str, priv base: Option<u64>, priv columns: Vec<str> }
+ priv enum CteState { Pending(CteBody), Described(CteBody), Resolving, Ready, ReadyOuter(CteBody) }
+ priv struct CteBinding { priv name: str, priv next: Option<CteId>, priv table: u64, priv state: CteState, priv used_outer: bool = false, priv min_non_trig_depth: u32 = std.u32.MAX, priv min_outer_depth: u32 = std.u32.MAX }
+@@ -113,5 +113,5 @@
+ }
+
+-priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, body: CteBody, depth: u64) -> (Result<Relation, Error>, CteOuterMeta) needs { std.sys.Fs } {
++priv fn eval_cte_body(mut p: Pager, s: Schema, mut env: Scope, id: CteId, body: CteBody, depth: u64) -> (Result<Relation, Error>, CteOuterMeta) needs { std.sys.Fs } {
+     let caller = env.visible
+     let saved_used: bool = env.used_outer
+@@ -124,5 +124,7 @@
+     let res = try {
+         let child = child_query(mut env, body.sql, body.base)?
+-        let rel = eval_derived_with_outer(mut p, s, mut env, move child, depth)?
++        let rel = if body.recursive && child.arms.len()>=2 {
++            recursive_table(mut p,s,mut env,id,body,move child,depth)?
++        } else { eval_derived_with_outer(mut p, s, mut env, move child, depth)? }
+         name_relation(mut rel, body.columns.view_of(), env.hash_key)?
+         rel
+@@ -145,5 +147,5 @@
+     let head = CteId { raw: env.bindings.len() + q.ctes.len() - 1 }
+     while (try q.ctes.pop()).ok() is .Some(cte) {
+-        let CommonTable { name, columns, sql, base, .. } = move cte
++        let CommonTable { name, columns, sql, base, recursive, .. } = move cte
+         // Reserve in the declaring query. A child's scratch tables go
+         // away when it returns, but a CTE first used there must survive.
+@@ -152,5 +154,5 @@
+         let next = env.visible
+         env.visible = .Some(CteId { raw: env.bindings.len() })
+-        let body = CteBody { head, sql, base, columns }
++        let body = CteBody { recursive, head, sql, base, columns }
+         env.bindings.push(CteBinding { name, next, table, state: .Pending(move body) })
+     }
+@@ -191,5 +193,5 @@
+     let saved_nondet: bool = env.used_nondet
+     env.used_nondet = false
+-    let (res, meta) = eval_cte_body(mut p, s, mut env, body, depth)
++    let (res, meta) = eval_cte_body(mut p, s, mut env, id, body, depth)
+     let cte_nondet: bool = env.used_nondet
+     // An uncorrelated CTE cached as .Ready freezes its rows across reuses, so
+@@ -246,5 +248,5 @@
+     }
+     let body = enter_cte(mut env.bindings[id.raw])?
+-    let (res, meta) = eval_cte_body(mut p, s, mut env, body, depth)
++    let (res, meta) = eval_cte_body(mut p, s, mut env, id, body, depth)
+     match move res {
+         .Ok(rel) => {
+--- a/query/fast_scan/agg.blood
++++ b/query/fast_scan/agg.blood
+@@ -182,5 +182,5 @@
+             .Count => if spec.arg is .None { .CountStar } else { .CountCol },
+             .Sum => .Sum, .Total => .Total, .Avg => .Avg, .Min => .Min, .Max => .Max,
+-            .Concat => return .None,
++            .Concat | .GroupArray | .GroupObject => return .None,
+         }
+         if op is .Min | .Max { has_minmax = true }
+--- a/query/index/access.blood
++++ b/query/index/access.blood
+@@ -237,4 +237,8 @@
+         if !name_eq(ix.table, src.name) { continue }
+         if src.hint is .Force(name) && !name_eq(ix.name, name) { continue }
++        if ix.expressions.len() != 0 {
++            if forced { fail Error.Unsupported }
++            continue
++        }
+         let is_partial: bool = ix.predicate.len > 0
+         if is_partial && (!forced || !partial_index_implied(s, ix, q, t)) {
+--- a/query/relation.blood
++++ b/query/relation.blood
+@@ -424,7 +424,8 @@
+         // Compute before decorrelate because decorrelate clears child.bad_limit on ScalarValue/Exists.
+         // Single-row subqueries (ScalarValue/Exists) clamp non-zero bad_limit via clamp_single_row.
++        let row_input = sub_in_row(q,target)
+         let can_per_row_base: bool = !in_empty_in && is_plain_sub &&
+             q.arms.len() == 0 && q.sources.len() >= 1 && !q.subqueries[i].per_row &&
+-            q.group_by.len() == 0 && q.having is .None && q.agg_args.len() == 0 && !has_win_syntax(q) &&
++            (row_input || (q.group_by.len() == 0 && q.having is .None && q.agg_args.len() == 0)) && !has_win_syntax(q) &&
+             !q.defer_key_err &&
+             !(kind is .Membership && child.distinct) &&
+@@ -434,5 +435,5 @@
+         let saved_probe_d: ExprNode = q.exprs[probe.raw]
+         let saved_child_d: Option<Query> = if !in_empty_in && references_outer(q, child) { .Some(child.clone()) } else { .None }
+-        let lifted: Option<Correlation> = if in_empty_in { .None } else { decorrelate(mut p, mut q, probe, kind, s, mut env, depth, mut child) }
++        let lifted: Option<Correlation> = if in_empty_in || env.outer is .Some { .None } else { decorrelate(mut p, mut q, probe, kind, s, mut env, depth, mut child) }
+         let per_row_proj_ok: bool = false
+         let checked_proj: bool = lifted is .Some(c) && child.exprs[c.inner.raw].qualifier is .None && can_per_row_base
+@@ -454,5 +455,5 @@
+         if lifted is .Some && env.outer is .Some { fail Error.Unsupported }
+         let can_per_row_shape: bool = lifted is .None && can_per_row_base &&
+-            (per_row_proj_ok || sub_only_in_projection(mut p, q, target, false, s, mut env, depth))
++            (row_input || per_row_proj_ok || sub_only_in_projection(mut p, q, target, false, s, mut env, depth))
+         let child_has_tvf: bool = for cs in child.sources { if !(cs.tvf_kind is .None) { break true } } else { false }
+         let skip_tvf_lift: bool = can_per_row_shape && child.sources.len() == 1 && !(child.sources[0].tvf_kind is .None)
+--- a/query/subquery.blood
++++ b/query/subquery.blood
+@@ -745,4 +745,5 @@
+         let fallback: Val = match child.agg_args[0].func {
+             .Count => Val.Int(0), .Total => Val.Real(0.0), .Avg | .Min | .Max | .Sum | .Concat => Val.Null,
++            .GroupArray | .GroupObject => return .None,
+         }
+         grouped_agg = true
+@@ -2520,4 +2521,18 @@
+     }
+     let in_proj: SubNeed = .Skip
++    if q.filter is .Some(fe) {
++        let rc = sub_needed_in_expr(mut q,row,fe,cur,done,mut tmp,mut pinned,0)?
++        if !(rc is .Skip) { return rc }
++    }
++    for ai in 0..q.agg_args.len() {
++        if q.agg_args[ai].arg is .Some(arg) {
++            let rc = sub_needed_in_expr(mut q,row,arg,cur,done,mut tmp,mut pinned,0)?
++            if !(rc is .Skip) { return rc }
++        }
++        if q.agg_args[ai].filter is .Some(fe) {
++            let rc = sub_needed_in_expr(mut q,row,fe,cur,done,mut tmp,mut pinned,0)?
++            if !(rc is .Skip) { return rc }
++        }
++    }
+     for ci in 0..q.cols.len() {
+         let rc = sub_needed_in_expr(mut q, row, q.cols[ci].expr, cur, done, mut tmp, mut pinned, 0)?
+@@ -2564,4 +2579,7 @@
+     // Compute while q.order is still unpinned so pinning absorbed constants cannot mask subtype stripping.
+     let order_strips: bool = order_strips_tvf_subtype(q, t)
++    let filter_per_row = for sub in q.subqueries {
++        if sub.per_row && sub_in_filter(q,sub.target) { break true }
++    } else { false }
+     let scan_out: Outcome = {
+         let q_saved_o = std.mem.replace(mut q.outer, .None)
+@@ -2595,5 +2613,6 @@
+             if hit { break true }
+         } else { false }
+-        if !q.distinct && !order_uses_per_row {
++        if filter_per_row { q_scan.filter = .None }
++        if !q.has_agg && !filter_per_row && !q.distinct && !order_uses_per_row {
+             q_scan.limit = q.limit
+             q_scan.offset = q.offset
+@@ -2647,5 +2666,5 @@
+     defer { env.retained -= mat_charge }
+
+-    q.filter = .None
++    if !filter_per_row { q.filter = .None }
+     q.defer_filter = .None
+     q.stream = false
+--- a/schema/ddl.blood
++++ b/schema/ddl.blood
+@@ -886,5 +886,5 @@
+
+ /// Parses and validates CREATE [UNIQUE] INDEX [IF NOT EXISTS] [main.]name ON table (...) [WHERE predicate].
+-/// Expression index keys are refused (only table columns with optional COLLATE and ASC/DESC are accepted).
++/// Also maintain partial, nonunique JSON path indexes on rowid tables.
+ /// Partial-index `WHERE` predicates are accepted when non-empty and validated by `bind_partial_expr`
+ /// (a single scalar expression over `table`; qualified columns and `rowid` are permitted, while
+@@ -924,8 +924,39 @@
+     if items.len() == 0 || items.len() > 2_000 { fail Error.Unsupported }
+     let keys: Vec<IndexKey> = []
++    let expressions: Vec<(u64,str)> = []
+     for item in items {
+         let kd: Ddl = Ddl { b, at: item.0 }
+         let t: Token = kd.peek()
++        if kd.punct('(') && !unique && !table.without_rowid {
++            kd.take()
++            let col = kd.take_name()?
++            let .Some(ci) = table.col_index(span_text(b,col)) else { fail Error.Unsupported }
++            if !kd.accept("IS") || !kd.accept("NULL") || !kd.punct(')') { fail Error.Unsupported }
++            let end = tok_after(kd.take())
++            let desc = kd.accept("DESC")
++            if kd.peek().off<item.1 { fail Error.Unsupported }
++            let text = sql[t.off..end].clone()
++            expressions.push((keys.len(),text))
++            keys.push(IndexKey { column: ci.to_u32(), coll: .Binary, desc })
++            continue
++        }
+         if !index_column_token(b, t) || tok_after(t) > item.1 { fail Error.Unsupported }
++        if tok_is(b,t,"json_extract") && tok_punct(b,lex_at(b,tok_after(t)),'(') {
++            if unique || table.without_rowid { fail Error.Unsupported }
++            kd.take()
++            kd.take()
++            let col = kd.take_name()?
++            let .Some(ci) = table.col_index(span_text(b,col)) else { fail Error.Unsupported }
++            if !kd.punct(',') { fail Error.Unsupported }
++            kd.take()
++            if kd.take().kind != TK_STR || !kd.punct(')') { fail Error.Unsupported }
++            kd.take()
++            if kd.peek().off < item.1 { fail Error.Unsupported }
++            let text = sql[item.0..item.1].trim().clone()
++            let _ = bind_partial_expr(table,text)?
++            expressions.push((keys.len(),text))
++            keys.push(IndexKey { column: ci.to_u32(), coll: .Binary, desc: false })
++            continue
++        }
+         let .Some(ci) = table.col_index(span_text(b, t)) else {
+             // This may be a function or a literal, not a broken column reference.
+@@ -972,9 +1003,10 @@
+         let _ = bind_partial_expr(table, predicate)?
+     }
++    if expressions.len()!=0 && predicate.len==0 { fail Error.Unsupported }
+     let prefix: str = if unique { "CREATE UNIQUE INDEX " } else { "CREATE INDEX " }
+     let canonical: str = ddl_canonical(prefix, raw_text(b, q.name), b[after_name..rest_end])?
+     DbIndex {
+         name, table: table.name.clone(), root: 0, unique,
+-        layout: IndexLayout { arity: keys.len(), keys }, sql: canonical, predicate,
++        layout: IndexLayout { arity: keys.len(), keys }, sql: canonical, predicate, expressions,
+     }
+ }
+--- a/schema.blood
++++ b/schema.blood
+@@ -690,4 +690,5 @@
+     /// Partial index WHERE expression text, empty for a full index.
+     priv predicate: str = "",
++    priv expressions: Vec<(u64,str)> = [],
+ }
+
+--- a/session/control.blood
++++ b/session/control.blood
+@@ -203,4 +203,5 @@
+
+ priv fn refresh_session_state(mut s: Session, access: Access, changed: bool) needs { std.sys.Fs } fails { Error } {
++    if changed { s.pager.data_version+=1 }
+     let is_writer = writer_access(access)
+     let need_admit = s.pager.proof is .Needed &&
+@@ -336,5 +337,5 @@
+         .ForeignKeyList | .CacheSize | .TableInfo | .TableXInfo |
+         .IndexList | .IndexInfo | .IndexXInfo | .DatabaseList |
+-        .BusyTimeout | .IntegrityCheck | .LockingMode | .Fullfsync |
++        .DataVersion | .BusyTimeout | .IntegrityCheck | .LockingMode | .Fullfsync |
+         .TempStore | .MmapSize | .Threads | .TrustedSchema | .BsqliteFastPaths
+ }
+--- a/session/pragma.blood
++++ b/session/pragma.blood
+@@ -13,5 +13,5 @@
+     PageCount,
+     FreelistCount,
+-    SchemaVersion,
++    SchemaVersion, DataVersion,
+     UserVersion,
+     SetUserVersion(u32),
+@@ -79,4 +79,5 @@
+         if name_eq(name, "page_count") { return .PageCount }
+         if name_eq(name, "freelist_count") { return .FreelistCount }
++        if name_eq(name, "data_version") { return .DataVersion }
+         if name_eq(name, "schema_version") { return .SchemaVersion }
+         if name_eq(name, "user_version") { return .UserVersion }
+@@ -283,4 +284,5 @@
+         .FreelistCount => ["freelist_count"],
+         .SchemaVersion => ["schema_version"],
++        .DataVersion => ["data_version"],
+         .UserVersion => ["user_version"],
+         .ApplicationId => ["application_id"],
+--- a/session/statement.blood
++++ b/session/statement.blood
+@@ -719,5 +719,5 @@
+         prepare_triggers(mut s.pager, cat, mut s.rules, prog)?
+         uses_clock = program_uses_clock(cat, prog, fragments.view_of())
+-        if s.pager.fast_paths { fast = fast_dml_plan(cat, prog, s.rules.cache.units.view_of()) }
++        if s.pager.fast_paths && !s.pager.watching { fast = fast_dml_plan(cat, prog, s.rules.cache.units.view_of()) }
+         .Data(Box.new(move prog))
+     } else if tok_is(sql, first, "CREATE") || tok_is(sql, first, "DROP") || tok_is(sql, first, "ALTER") {
+--- a/session/writer.blood
++++ b/session/writer.blood
+@@ -301,4 +301,5 @@
+         }
+         .CacheSize | .SetCacheSize(_) => cache_pragma(mut s.pager, op, labels, mut out)?,
++        .DataVersion => pragma_output(op,[.Int(s.pager.data_version)],labels,mut out)?,
+         .BusyTimeout => pragma_output(op, [.Int(s.pager.busy_timeout_ms)], labels, mut out)?,
+         .SetBusyTimeout(ms) => {
+@@ -691,5 +692,5 @@
+         compute_virtual_row(t, mut row, mut gbuf, live_sql(p))?
+         if partial_match(spec, t, row, mut pbuf)? {
+-            put_record(row.vals.view_of(), rowid, spec.slots.view_of(), mut work.key_buf.bytes)?
++            encode_index_row(t,row,spec,mut work.key_buf)?
+             sort_add(mut p.work, mut rows, cat, tree, .Add, seq, work.key_buf.bytes.view_of())?
+             seq += 1
+--- a/sql/clauses.blood
++++ b/sql/clauses.blood
+@@ -566,5 +566,5 @@
+
+ priv fn parse_ctes(mut p: Parser, mut q: Query) fails { Error } {
+-    if p.word("RECURSIVE") { fail Error.Unsupported }
++    let recursive = p.consume("RECURSIVE")
+     loop {
+         let name: str = p.ident()?
+@@ -578,5 +578,5 @@
+         let base = fragment_base(p, p.peek().off)
+         let sql: str = p.nested()?
+-        q.ctes.push(CommonTable { name, columns, sql, base })
++        q.ctes.push(CommonTable { name, columns, sql, base, recursive })
+         if !p.punct(',') { break }
+         p.pos += 1
+@@ -630,5 +630,5 @@
+     let cross: bool = false
+     loop {
+-        if q.sources.len() >= 16 { fail Error.Unsupported }
++        if q.sources.len() >= 32 { fail Error.Unsupported }
+         let name: str = ""
+         let sql: str = ""
+--- a/sql/expr.blood
++++ b/sql/expr.blood
+@@ -146,7 +146,5 @@
+     if name_eq(name, "json_group_array") || name_eq(name, "json_group_object") {
+         let two: bool = name_eq(name, "json_group_object")
+-        let id: ExprId = parse_aggregate(mut p, mut q, if two { .Concat } else { .Sum }, two)?
+-        q.has_ordered_agg = true
+-        return id
++        return parse_aggregate(mut p, mut q, if two { .GroupObject } else { .GroupArray }, two)?
+     }
+     if aggregate_of(name) is .Some(func) { return parse_aggregate(mut p, mut q, func, false)? }
+--- a/sql.blood
++++ b/sql.blood
+@@ -140,5 +140,5 @@
+
+ @derive(Copy, Eq, Show)
+-priv enum Aggregate { Count, Sum, Min, Max, Avg, Total, Concat }
++priv enum Aggregate { Count, Sum, Min, Max, Avg, Total, Concat, GroupArray, GroupObject }
+
+ @derive(Copy, Eq, Show)
+@@ -149,4 +149,6 @@
+     pub filter: Option<ExprId>,
+     pub distinct: bool,
++    priv ordering: u32 = 0,
++    priv terms: u32 = 0,
+ }
+
+@@ -224,4 +226,5 @@
+
+ pub struct CommonTable {
++    priv recursive: bool = false,
+     pub name: str, pub columns: Vec<str>, pub sql: str, pub base: Option<u64> = .None,
+     pub definition: str = "",
+@@ -377,4 +380,5 @@
+     pub needs_sample: bool = false,
+     pub agg_args: Vec<AggArg>,
++    priv agg_order: Vec<OrderKey> = [],
+     priv windows: Vec<WinExpr> = [],
+     priv window_defs: Vec<WinDef> = [],
+@@ -753,14 +757,36 @@
+     }
+     let separator: Option<ExprId> = .None
+-    if func is .Concat && !distinct && p.punct(',') {
++    if (func is .Concat | .GroupObject) && !distinct && p.punct(',') {
+         p.pos += 1
+         separator = .Some(parse_expr(mut p, mut q, 0)?)
+     }
+     if require_sep && separator is .None { fail Error.Sql { at: p.peek().off } }
++    // Render while the expression's JSON subtype is still available. This
++    // distinguishes nested JSON from text, including SQL NULL vs JSON null.
++    if func is .GroupArray | .GroupObject {
++        let .Some(value) = arg else { fail Error.Sql { at: p.peek().off } }
++        if func is .GroupObject {
++            let .Some(item) = separator else { fail Error.Sql { at: p.peek().off } }
++            let key = scalar_call(mut q,.Cast(.Text),[value])
++            arg = .Some(scalar_call(mut q,.Json(.JsonObject),[key,item]))
++            separator = .None
++        } else {
++            arg = .Some(scalar_call(mut q,.Json(.JsonQuote),[value]))
++        }
++    }
+     let has_order: bool = false
++    let ordering = q.agg_order.len().to_u32()
+     if !has_star && p.word("ORDER") && p.word_at(1, "BY") {
+         let order_limit: Option<u64> = if arg is .Some(_) { .Some(MAX_CALL_ORDER_TERMS) } else { .None }
+-        parse_agg_order_by(mut p, mut q, order_limit)?
+-        has_order = true
++        if func is .Concat | .GroupArray | .GroupObject {
++            p.pos += 2
++            let start = q.order.len()
++            parse_order(mut p,mut q)?
++            for k in start..q.order.len() { q.agg_order.push(q.order[k]) }
++            q.order.truncate(start)
++        } else {
++            parse_agg_order_by(mut p, mut q, order_limit)?
++            has_order = true
++        }
+     }
+     p.expect_punct(')')?
+@@ -777,5 +803,7 @@
+         q.has_ordered_agg = true
+     }
+-    let spec: AggArg = AggArg { func, arg, distinct, separator, filter }
++    let terms = q.agg_order.len().to_u32() - ordering
++    if over_here && (terms != 0 || func is .GroupArray | .GroupObject) { fail Error.Unsupported }
++    let spec: AggArg = AggArg { func, arg, distinct, separator, filter, ordering, terms }
+     if over_here {
+         let over_at: u64 = p.peek().off
+--- a/storage/admit/index.blood
++++ b/storage/admit/index.blood
+@@ -162,4 +162,7 @@
+     let pred: Option<Query> = if ix.predicate.len > 0 { .Some(bind_partial_expr(def.table, ix.predicate)?) } else { .None }
+     trees.push(secondary_spec(def.table, layout.keys, unique, IndexId { raw: ii.to_u32() }, id, catalog_root(p, ix.root)?, pred))
++    for expr in ix.expressions {
++        trees[id.raw].expressions.push((expr.0, bind_partial_expr(def.table,expr.1)?))
++    }
+     indexes[ii].layout = move layout
+     secondaries.push(id)
+--- a/storage/admit.blood
++++ b/storage/admit.blood
+@@ -15,4 +15,5 @@
+     priv slots: Vec<Field>, priv order: Vec<SortTerm>, priv unique: UniquePrefix,
+     priv partial: Option<Query> = .None,
++    priv expressions: Vec<(u64,Query)> = [],
+ }
+ priv struct Rules {
+--- a/storage/pager.blood
++++ b/storage/pager.blood
+@@ -249,4 +249,7 @@
+
+ pub struct Pager {
++    priv counts: ChangeCounts = ChangeCounts {},
++    priv watching: bool = false,
++    priv data_version: i64 = 1,
+     // Only a stepped execution must cap every fully owned record. The
+     // legacy streaming interfaces can still visit larger payloads.
+--- a/storage/versions/seal.blood
++++ b/storage/versions/seal.blood
+@@ -200,4 +200,5 @@
+     if m >= n { fail Error.Transaction }
+     errdefer { p.phase = .Poisoned }
++    p.counts = p.edits.levels[m].counts
+     let saved_start = p.edits.levels[m].start
+     let schema_changed = p.schema_epoch != p.edits.levels[m].schema
+@@ -356,4 +357,5 @@
+         release_tx_locks(mut p)
+     }
++    p.counts = p.edits.levels[0].counts
+     clear_private(mut p)?
+     release_tx_locks(mut p)
+--- a/storage/versions.blood
++++ b/storage/versions.blood
+@@ -23,4 +23,5 @@
+ priv enum LevelName { Root, Named(str), Statement }
+ priv struct Level {
++    priv counts: ChangeCounts,
+     priv name: LevelName, priv first: Option<VersionId>, priv start: Head, priv schema: Epoch,
+     priv prev_named: u32 = 0, priv name_bucket: u32 = 0,
+@@ -527,5 +528,5 @@
+     if !writer_access(p.lease.access) {
+         if kind is .Auto { p.err_primary = ABI_READONLY; fail Error.Transaction }
+-        p.edits.levels.push(Level { name: .Root, first: .None, start, schema: p.schema_epoch })
++        p.edits.levels.push(Level { counts: p.counts, name: .Root, first: .None, start, schema: p.schema_epoch })
+         p.edits.tx = kind
+         return
+@@ -535,5 +536,5 @@
+         p.proof = .Closed(p.lease.id, p.snap.id)
+     }
+-    p.edits.levels.push(Level { name: .Root, first: .None, start, schema: p.schema_epoch })
++    p.edits.levels.push(Level { counts: p.counts, name: .Root, first: .None, start, schema: p.schema_epoch })
+     p.edits.live = .Some(start)
+     p.edits.tx = kind
+@@ -574,5 +575,5 @@
+         }
+     }
+-    p.edits.levels.push(Level { name, first: .None, start, schema: p.schema_epoch, prev_named, name_bucket })
++    p.edits.levels.push(Level { counts: p.counts, name, first: .None, start, schema: p.schema_epoch, prev_named, name_bucket })
+     if is_named { p.edits.named_marks += 1 }
+     LevelId { raw: idx.to_u32() }
+--- a/write/fast_dml.blood
++++ b/write/fast_dml.blood
+@@ -326,5 +326,5 @@
+ /// cells or oversized record stay pinned on the session afterwards.
+ priv fn fast_dml(mut s: Session, fast: FastDml, prog: Program, values: [OwnedVal]) -> bool needs { std.sys.Fs } fails { Error } {
+-    if !s.pager.fast_paths { return false }
++    if s.pager.watching || !s.pager.fast_paths { return false }
+     let ran = try fd_route(mut s, fast, prog, values)
+     if s.insert.row.vals.len() != 0 { s.insert.row.vals.clear() }
+--- a/write/mutation/apply.blood
++++ b/write/mutation/apply.blood
+@@ -306,5 +306,5 @@
+         }
+         if partial_match(ix, t, row, mut pbuf)? {
+-            encode_record_into(row, ix.slots.view_of(), mut tmp.out)?
++            encode_index_row(t,row,ix,mut tmp.out)?
+             mu_require_at(mut p, t, ix, mut idx, tmp.out.bytes.view_of(), mut tmp.decode)?
+             count += 1
+@@ -332,5 +332,5 @@
+         let row = mu_at(mut p, primary, t, defaults.view_of(), src, pos, mut tmp.decode)?
+         if partial_match(ix, t, row, mut pbuf)? {
+-            encode_record_into(row, ix.slots.view_of(), mut tmp.out)?
++            encode_index_row(t,row,ix,mut tmp.out)?
+             sort_add(mut p.work, mut rows, cat, ix.id, .Add, seq, tmp.out.bytes.view_of())?
+             seq += 1
+@@ -648,7 +648,7 @@
+ }
+
+-priv fn mu_add_tree(mut p: Pager, spec: TreeSpec, row: WriteRow,
++priv fn mu_add_tree(mut p: Pager, t: Table, spec: TreeSpec, row: WriteRow,
+                mut work: StatementWork, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+-    encode_record_into(row, spec.slots.view_of(), mut work.val_buf)?
++    encode_index_row(t,row,spec,mut work.val_buf)?
+     let after = work.val_buf.bytes.view_of()
+     let terms = spec.order.len().to_u32()
+@@ -657,7 +657,7 @@
+ }
+
+-priv fn mu_add_tree_at(mut p: Pager, spec: TreeSpec, row: WriteRow, h: ChangeHint,
++priv fn mu_add_tree_at(mut p: Pager, t: Table, spec: TreeSpec, row: WriteRow, h: ChangeHint,
+                   val_ready: bool, mut work: StatementWork, mut tmp: TreeWork) needs { std.sys.Fs } fails { Error } {
+-    if !val_ready { encode_record_into(row, spec.slots.view_of(), mut work.val_buf)? }
++    if !val_ready { encode_index_row(t,row,spec,mut work.val_buf)? }
+     let after = work.val_buf.bytes.view_of()
+     let terms = spec.order.len().to_u32()
+@@ -675,5 +675,5 @@
+     let primary_first = h.tree == pspec.id
+     if primary_first {
+-        mu_add_tree_at(mut p, pspec, row, h, primary_ready, mut work, mut tmp)?
++        mu_add_tree_at(mut p, t, pspec, row, h, primary_ready, mut work, mut tmp)?
+     }
+     for tree in rules.secondaries {
+@@ -681,11 +681,11 @@
+         if !partial_match(spec, t, row, mut pbuf)? { continue }
+         if !primary_first && h.tree == spec.id {
+-            mu_add_tree_at(mut p, spec, row, h, false, mut work, mut tmp)?
++            mu_add_tree_at(mut p, t, spec, row, h, false, mut work, mut tmp)?
+         } else {
+-            mu_add_tree(mut p, spec, row, mut work, mut tmp)?
++            mu_add_tree(mut p, t, spec, row, mut work, mut tmp)?
+         }
+     }
+     if !primary_first {
+-        mu_add_tree(mut p, pspec, row, mut work, mut tmp)?
++        mu_add_tree(mut p, t, pspec, row, mut work, mut tmp)?
+     }
+     mu_account(mut facts, table, row, true)
+@@ -724,8 +724,8 @@
+     let next_active = next is .Some && (!secondary || active.next)
+     if !(spec.kind is .Rowids) && old_active {
+-        if old is .Some(a) { encode_record_into(a, spec.slots.view_of(), mut work.key_buf)? }
++        if old is .Some(a) { encode_index_row(t,a,spec,mut work.key_buf)? }
+     }
+     if next_active {
+-        if next is .Some(b) { encode_record_into(b, spec.slots.view_of(), mut work.val_buf)? }
++        if next is .Some(b) { encode_index_row(t,b,spec,mut work.val_buf)? }
+     }
+     let before = work.key_buf.bytes.view_of()
+@@ -777,4 +777,5 @@
+     let pspec = cat.trees[rules.primary.raw]
+     mu_edit(mut p, t, pspec, old, next, TreeActive { old: true, next: true }, mut work, mut tmp)?
++    mark_change(mut p,t,old,next)
+     if old is .Some(a) { mu_account(mut facts, table, a, false) }
+     if next is .Some(b) { mu_account(mut facts, table, b, true) }
+@@ -826,4 +827,5 @@
+                 let revision = p.mutation
+                 mu_write_insert_hinted(mut p, cat, table, mut facts, row, h, primary_ready, mut work, mut tmp)?
++                mark_change(mut p,cat.schema.tables[table.raw],.None,.Some(row))
+                 mu_advance(mut facts, cat.epoch, revision, p.mutation)
+                 work.affected += 1
+@@ -837,4 +839,5 @@
+                 let revision = p.mutation
+                 mu_write_update_primary_hinted(mut p, cat, table, mut facts, a, b, h, mut work, mut tmp)?
++                mark_change(mut p,cat.schema.tables[table.raw],.Some(a),.Some(b))
+                 mu_advance(mut facts, cat.epoch, revision, p.mutation)
+                 work.affected += 1
+--- a/write/trigger/parse.blood
++++ b/write/trigger/parse.blood
+@@ -121,6 +121,13 @@
+         if extent.end == sql.len || extent.returning is .Some { fail Error.Sql { at: extent.end } }
+         let command = ddl_slice(sql, start, extent.end)?
+-        check_trigger_command(command)?
+-        body.push(move command)
++        // Existing Tot stores contain this UPSERT. Keep the original DDL for
++        // older readers and compile its increment as two transactional steps.
++        if timeline_increment(command) {
++            body.push("INSERT OR IGNORE INTO tot_timeline_counts VALUES (new.thread_id, new.ordinal >> 10, 0)")
++            body.push("UPDATE tot_timeline_counts SET items=items+1 WHERE thread_id=new.thread_id AND bucket=new.ordinal >> 10")
++        } else {
++            check_trigger_command(command)?
++            body.push(move command)
++        }
+         d.at = extent.end + 1
+         if d.accept("END") { break }

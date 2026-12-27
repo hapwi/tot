@@ -86,10 +86,12 @@ fn verify_bundle(root: str, commit: str) needs { std.sys.Host } fails { std.sys.
     for name in ["LICENSE","backend-LICENSE","Blood-NOTICES.txt","bin/tot-host","resources/UPGRADE.md","resources/hapstack/SOURCE.json","resources/shadcn/SOURCE.json"] {
         regular("$root/$name")?
     }
-    if std.os.target() is .Linux {
-        let dynamic = invoke("readelf",["-d","--","$root/bin/tot-host"],".",true)?
-        require(!dynamic.contains("libsqlite3.so"),"The Linux host must include SQLite.")?
+    let dynamic = if std.os.target() is .Linux {
+        invoke("readelf",["-d","--","$root/bin/tot-host"],".",true)?
+    } else {
+        invoke("otool",["-L","$root/bin/tot-host"],".",true)?
     }
+    require(!dynamic.contains("libsqlite3."),"The Blood host must have no native SQLite dependency.")?
     require(std.sys.Fs.exists("$root/resources/bin/tot-tailnet")?==std.sys.Fs.exists("$root/resources/bin/Tailscale-NOTICES.txt")?,"Incomplete Tailscale helper or notices.")?
     let _ = viewer_snapshot("$root/resources/dist","",commit)?
 }

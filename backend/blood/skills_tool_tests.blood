@@ -118,7 +118,9 @@ fn skills_tools(mut h: HandoffHost, second: str, copy: str) needs { std.sys.Host
     for i in 0u64..disabled.len() { assert !attr(disabled.at(i)?,"id").starts_with("hapstack:") }
     let unavailable = wh_tool(mut h,"Use managed catch-up.","tot_skills",r#"{"action":"invoke","id":"hapstack:catch-up"}"#,false)?
     assert (unavailable.as_str() ?? "").contains("not available")
-    let _ = wh_launch(mut h,"Look again",false)?
+    let next = wh_launch(mut h,"Look again",false)?
     let off = skill_worker_turn(h,"Look again")?
     assert off.contains("Hapstack is off") && !off.contains(second)
+    // Wait for the second worker's report before the scenario restarts the host.
+    wh_reported(h,next.thread)?
 }

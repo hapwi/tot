@@ -35,14 +35,16 @@ fn scratch() -> str needs { std.sys.Host } fails { Failure, std.sys.IoError } {
 // Never resolve against the working lockfile or accept a change to it.
 fn dependencies() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
     let cwd = "backend/blood"
-    sqlite_inputs(cwd,true)?
+    engine_inputs(cwd,true)?
     let frozen: [str] = ["pkg","fetch","--offline","--frozen"]
     if std.sys.Fs.exists("$cwd/.blood/pkgs")? {
         if try { let _ = invoke("blood",frozen,cwd,true)?; true } catch { Failure { .. } => false, _ => ? } { return }
     }
     let dir = scratch()?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
-    run("cp",["$cwd/package.blood","$cwd/package.lock",dir.clone()],".")?
+    run("cp",["$cwd/package.blood","$cwd/package.lock","$cwd/workspace.blood",dir.clone()],".")?
+    std.sys.Fs.make_dir_all("$dir/engine")?
+    run("cp",["$cwd/engine/package.blood","$dir/engine"],".")?
     let _ = invoke("blood",["pkg","fetch"],dir,true)?
     require(std.sys.Fs.read_text("$cwd/package.lock")?==std.sys.Fs.read_text("$dir/package.lock")?,"Blood dependency lock drift.")?
     std.sys.Fs.make_dir_all("$cwd/.blood/pkgs")?

@@ -1,8 +1,8 @@
 namespace tot
 
 test "native cards omit duplicate teams and verify the exact accepted result before showing it" {
-    provide { SQLite } {
-        let host = Tx { db: SQLite.open(c":memory:") }
+    provide { std.sys.Host, SQLite.Blood } {
+        let host = Tx { db: SQLite.open(":memory:") }
         assert host.db!=0
         defer { let _ = SQLite.close(host.db) }
         initialize(host.db)?

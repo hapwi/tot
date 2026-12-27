@@ -60,7 +60,8 @@ fn cancel_queued_followup(tx: Tx, env: str, thread: str, command: str) -> bool n
 fn worker_model(host: Tx, env: str, raw: str, mode: str) -> str needs { SQLite } fails { DbError } {
     let choice = first(host,r#"SELECT json_object('providerId',coalesce(?1->>'instanceId',?1->>'providerInstanceId',?1->>'provider'),
         'modelId',coalesce(?1->>'model',?1->>'modelId'),'options',json(CASE json_type(?1,'$.options')
-          WHEN 'array' THEN (SELECT json_group_object(value->>'id',json(value->'value')) FROM json_each(?1,'$.options'))
+          WHEN 'array' THEN (SELECT json_group_object(value->>'id',json(value->'value'))
+            FROM json_each(CASE WHEN json_type(?1,'$.options')='array' THEN ?1->'options' ELSE '[]' END))
           ELSE coalesce(?1->'options','{}') END))
         WHERE json_valid(?1) AND json_type(?1)='object'
           AND NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE key NOT IN
@@ -270,10 +271,6 @@ fn start_pending_followups(db: u64) -> bool
     if first(Tx { db },"SELECT 1 FROM tot_worker_followups WHERE status='pending' LIMIT 1",[],"")? == "" { return false }
     let ready = next_followup(Tx { db })?
     if ready == "[]" { return false }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
     let commands: Vec<str> = Vec.new()
     {
         let rows = statement(Tx { db },"SELECT value FROM json_each(?)",[ready])?
@@ -281,12 +278,12 @@ fn start_pending_followups(db: u64) -> bool
         while next_row(rows)? { commands.push(column(rows,0)?) }
     }
     for command in commands {
-        let blocked = transaction(settings,false,|mut host: Tx| -> str {
-            transaction(db,false,|mut tx: Tx| -> str { followup_blocker(host,tx,command)? })?
+        let blocked = transaction(db,false,|mut host: Tx| -> str {
+            followup_blocker(host,host,command)?
         })?
         if blocked == "wait" { continue }
-        return transaction(settings,true,|mut host: Tx| -> bool {
-            transaction(db,true,|mut tx: Tx| -> bool { advance_followup(host,tx,command)? })?
+        return transaction(db,true,|mut host: Tx| -> bool {
+            advance_followup(host,host,command)?
         })?
     }
     false

@@ -77,8 +77,8 @@ test "private proxy authority, forwarded headers and CORS preflight isolate orig
 }
 
 test "remote guard and response finalization enforce scopes, instance headers and revocation" {
-    provide { SQLite, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

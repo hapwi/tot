@@ -32,8 +32,8 @@ fn pending_owner_fixture(tx: Tx) needs { SQLite } fails { DbError } {
 }
 
 test "pending question ownership follows a live local turn and exact parent" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

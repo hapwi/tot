@@ -11,7 +11,7 @@ priv fn worktree_fixture_remote(dir: str, root: str) -> str needs { std.sys.Proc
 }
 
 test "worktree base follows the remote default, survives an outage and pins retries across a remote change" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-origin", |dir: str| -> () {
             let root = checkout_fixture(dir)?
             let local = clean_head(root)
@@ -19,7 +19,7 @@ test "worktree base follows the remote default, survives an outage and pins retr
             let fresh = clean_head(remote)
             assert fresh!="" && fresh!=local
             std.sys.write_text("$root/file","draft")?
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             init_execution(db)?
@@ -49,7 +49,7 @@ test "worktree base follows the remote default, survives an outage and pins retr
 }
 
 test "worktree defaults distinguish empty folders and refused checkouts and keep project preferences" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-policy", |dir: str| -> () {
             let root = checkout_fixture(dir)?
             let path = std.sys.Fs.resolve("$dir/empty")?
@@ -64,7 +64,7 @@ test "worktree defaults distinguish empty folders and refused checkouts and keep
             assert !initial_folder("$dir/link")
             assert same_active_folder(std.sys.Fs.stat(root)?,"$dir/link")
             assert !same_active_folder(std.sys.Fs.stat(root)?,"$dir/missing")
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             init_execution(db)?

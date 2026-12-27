@@ -107,8 +107,8 @@ fn pending_photos(tx: Tx, ids: str, session: str, device: str) -> str needs { SQ
 
 fn claim_photos(tx: Tx, ids: str, thread: str, message: str) needs { SQLite } fails { DbError } {
     if ids == "[]" { return }
-    run_sql(tx,r#"UPDATE tot_photos SET thread_id=?2,message_id=?3,position=i.key FROM json_each(?1) i
-        WHERE tot_photos.id=i.value AND message_id IS NULL"#,[ids.clone(),thread.clone(),message.clone()])?
+    run_sql(tx,r#"UPDATE tot_photos SET thread_id=?2,message_id=?3,position=(SELECT i.key FROM json_each(?1) i WHERE i.value=tot_photos.id)
+        WHERE id IN (SELECT value FROM json_each(?1)) AND message_id IS NULL"#,[ids.clone(),thread.clone(),message.clone()])?
     if scalar(tx,"SELECT changes()=json_array_length(?)",ids,"")? != "1" { fail DbError { code: 19 } }
 }
 

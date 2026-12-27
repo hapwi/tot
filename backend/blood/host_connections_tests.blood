@@ -51,7 +51,7 @@ priv fn same_fields(actual: std.json.Value, expected: std.json.Value) fails { No
 }
 
 test "compiled host preserves historical work and enforces paired device access" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-devices", |dir: str| -> () {
             let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
             cmd.cwd = dir.clone()
@@ -60,7 +60,7 @@ test "compiled host preserves historical work and enforces paired device access"
             defer std.sys.IoChild.abort(move child)
             let origin = read_origin(mut child)?
             assert origin.starts_with("http://127.0.0.1:")
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }

@@ -24,8 +24,8 @@ priv fn wait_fixture(tx: Tx) -> CodexStart needs { SQLite, std.sys.Host } fails 
 }
 
 test "explicit all groups only this lead's workers and releases on terminal outcomes" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -53,8 +53,8 @@ test "explicit all groups only this lead's workers and releases on terminal outc
 }
 
 test "main wait tracks undelivered handoffs on the current human request" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -79,8 +79,8 @@ test "main wait tracks undelivered handoffs on the current human request" {
 }
 
 test "default and explicit any release the first worker while its sibling continues" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -98,8 +98,8 @@ test "default and explicit any release the first worker while its sibling contin
 }
 
 test "selected worker can finish independently of its sibling" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -116,8 +116,8 @@ test "selected worker can finish independently of its sibling" {
 }
 
 test "a checkpoint in flight holds completed workers" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -132,8 +132,8 @@ test "a checkpoint in flight holds completed workers" {
 }
 
 test "a finite command can outlive its worker turn" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -150,8 +150,8 @@ test "a finite command can outlive its worker turn" {
 }
 
 test "wait receipt identifies the current continuation after a restart" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }

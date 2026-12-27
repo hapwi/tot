@@ -88,9 +88,9 @@ test "provider binary resolution and launch command environment" {
 }
 
 test "provider maintenance view preserves unknown drivers, redacts secrets and checks in-use state" {
-    provide { SQLite } {
-        let host_db = SQLite.open(c":memory:")
-        let exec_db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let host_db = SQLite.open(":memory:")
+        let exec_db = SQLite.open(":memory:")
         assert host_db != 0 && exec_db != 0
         defer { let _ = SQLite.close(host_db) }
         defer { let _ = SQLite.close(exec_db) }
@@ -207,9 +207,9 @@ test "provider maintenance view preserves unknown drivers, redacts secrets and c
 }
 
 test "provider cold probe save and view path" {
-    provide { SQLite, std.sys.Host } {
-        let host_db = SQLite.open(c":memory:")
-        let exec_db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let host_db = SQLite.open(":memory:")
+        let exec_db = SQLite.open(":memory:")
         assert host_db != 0 && exec_db != 0
         defer { let _ = SQLite.close(host_db) }
         defer { let _ = SQLite.close(exec_db) }

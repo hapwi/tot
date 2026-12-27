@@ -3,10 +3,10 @@ namespace tot
 // Preserve existing queued deliveries. A successful response to the sender
 // always follows a FULL-synchronous commit, including when Tot is offline.
 fn relay_open(path: str) -> u64 needs { SQLite, std.mem.Arena } fails { DbError, std.Malformed } {
-    let db=SQLite.open(std.ffi.CStr.from_str(path)?)
+    let db=SQLite.open(path)
     if db==0 { fail DbError { code:14 } }
     errdefer { let _=SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"))?
     let tx=Tx {db}
     run_sql(tx,r#"CREATE TABLE IF NOT EXISTS relay_queue (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,body TEXT NOT NULL,

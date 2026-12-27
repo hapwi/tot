@@ -112,12 +112,12 @@ priv fn remote_change(host: Tx, feed: RemoteFeed, target: str, entry: std.json.V
     let proof = first(host,r#"SELECT json_object('streamSlot',?1,'streamGrant',?2,'streamConnection',?3,
         'streamOwner',?4,'streamSource',?5,'projectId',?6->>'projectId','observedMs',cast(?7 AS integer))"#,
         [feed.slot.clone(),digest(feed.grant),digest(feed.connection),owner_id(host,work)?,digest(std.json.encode(source)),target.clone(),"$now"],"")?
-    run_sql(host,r#"WITH result AS (SELECT coalesce(nullif(?10->>'resultText',''),
+    run_sql(host,r#"INSERT OR IGNORE INTO worker_wakes(key,value) WITH result AS (SELECT coalesce(nullif(?10->>'resultText',''),
         (SELECT value->>'resultText' FROM worker_wakes WHERE environment_id=?3 AND work_id=?2
         AND run_id=?5 AND value->>'threadId'=?4 AND value->>'streamGrant'=?9->>'streamGrant'
         AND value->>'streamSource'=?9->>'streamSource' AND value->>'status'='activity'
         AND value->>'resultText'!='' ORDER BY rowid DESC LIMIT 1),'') body)
-        INSERT OR IGNORE INTO worker_wakes(key,value) SELECT ?1,json_patch(?9,json_object('key',?1,'workId',?2,
+        SELECT ?1,json_patch(?9,json_object('key',?1,'workId',?2,
         'environmentId',?3,'threadId',?4,'runId',?5,'sequence',cast(?6 AS integer),'status',?7,
         'phase',CASE WHEN ?7 IN ('completed','failed','waiting') THEN 'pending' ELSE 'observed' END,
         'observedAt',?8,'resultText',substr(body,1,4001),'truncated',length(body)>4000)) FROM result"#,

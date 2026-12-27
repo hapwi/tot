@@ -61,8 +61,6 @@ priv fn terminal_tail(text: str) -> str {
 
 priv struct TerminalEnv { home: str, path: str, shell: str }
 
-priv fn storage_contention(code: i32) -> bool { (code & 255)==5 || (code & 255)==6 }
-
 // Retry only generation-fenced database operations. Never replay a command.
 priv fn with_terminal_storage<T>(tx: Tx, op: |Tx| -> Result<T,DbError> from { op }) -> T
     needs { SQLite, std.sys.Clock } fails { DbError } {
@@ -159,20 +157,13 @@ priv fn run_terminal_claim(tx: Tx, job: std.json.Value, env: TerminalEnv)
     })?
 }
 
-priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv)
-    needs { SQLite, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc }
-    fails { DbError, std.json.Bad } {
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings==0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    let db = SQLite.open(c"tot-dev.execution.sqlite")
-    if db==0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-    let tx = Tx { db }
+// As with provider jobs, one idle terminal lane polls on behalf of the pool.
+priv fn next_terminal(db: u64, environment: str, lane: str, polls: std.sync.Channel<u8>)
+    -> str needs { SQLite, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad } {
+    if (try polls.recv()).is_err() { return "" }
+    defer { let _ = polls.try_send(1u8) }
     while !std.tasks.scope_cancelled() {
-        let raw = try { terminal_claim(settings,db,environment,lane)? } catch {
+        let raw = try { terminal_claim(db,db,environment,lane)? } catch {
             DbError { code } => {
                 if !storage_contention(code) { fail DbError { code } }
                 ""
@@ -180,14 +171,30 @@ priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv)
             other => fail other
         }
         if raw=="" { std.sys.Clock.sleep(std.time.millis(150)); continue }
+        return raw
+    }
+    ""
+}
+
+priv fn terminal_loop(environment: str, lane: str, env: TerminalEnv, polls: std.sync.Channel<u8>)
+    needs { SQLite, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc }
+    fails { DbError, std.json.Bad } {
+    let db = SQLite.open(PRIMARY_STORE)
+    if db==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+    let tx = Tx { db }
+    while !std.tasks.scope_cancelled() {
+        let raw = next_terminal(db,environment,lane,polls)?
+        if raw=="" { return }
         let job = std.json.decode<std.json.Value>(raw)?
         run_terminal_claim(tx,job,env)?
     }
 }
 
-fn serve_terminals(environment: str, lane: str, home: str, path: str, shell: str)
+fn serve_terminals(environment: str, lane: str, home: str, path: str, shell: str, polls: std.sync.Channel<u8>)
     needs { SQLite, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Process, pty.PtySys, std.os.Libc } {
-    try { terminal_loop(environment,lane,TerminalEnv { home: home.clone(), path: path.clone(), shell: shell.clone() })? }
+    try { terminal_loop(environment,lane,TerminalEnv { home: home.clone(), path: path.clone(), shell: shell.clone() },polls)? }
     catch {
         DbError { code } => std.sys.Stdio.eprintln("Tot terminal worker stopped after a storage failure (SQLite $code)."),
         std.json.Bad { .. } => std.sys.Stdio.eprintln("Tot terminal worker stopped after an invalid claim.")

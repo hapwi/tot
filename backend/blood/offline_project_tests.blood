@@ -21,13 +21,13 @@ fn offline_project(root: str, pages: bool) needs { std.sys.Host, SQLite, std.mem
     defer std.sys.IoChild.abort(move child)
     let origin = read_origin(mut child)?
     assert origin.starts_with("http://127.0.0.1:")
-    let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+    let db = SQLite.open("$root/host/tot.db")
     defer { let _ = SQLite.close(db) }
-    let settings = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+    let settings = SQLite.open("$root/host/tot.db")
     defer { let _ = SQLite.close(settings) }
     assert db!=0 && settings!=0
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,"PRAGMA busy_timeout=5000"))?
     let h = HandoffHost { root: root.clone(), repo: repo.clone(), origin, host: Tx { db: settings }, tx: Tx { db } }
     let _ = wh_call(h,"chat/selection",r#"{"providerId":"codex","modelId":"gpt-5.4","runtimeMode":"approval-required"}"#,0)?
     let _ = wh_call(h,"projects/add","{\"title\":\"Demo\",\"workspaceRoot\":\"$repo\"}",0)?

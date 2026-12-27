@@ -1,14 +1,12 @@
 namespace tot
 
 test "Codex launch checks the current grant, exact human receipt and read-only reports" {
-    provide { SQLite, std.sys.Host } {
+    provide { SQLite.Blood, std.sys.Host } {
         for scenario in ["approval-required","auto-accept-edits","auto","full-access","report"] {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
-            let execution = SQLite.open(c":memory:")
-            assert execution!=0
-            defer { let _ = SQLite.close(execution) }
+            let execution = db
             initialize(db)?
             init_execution(execution)?
             let host = Tx { db }
@@ -36,6 +34,7 @@ test "Codex launch checks the current grant, exact human receipt and read-only r
                 AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
             run_sql(tx,"INSERT INTO tot_chat_delivery SELECT 'msg',thread_id,run_id,'hash','' FROM orchestration_v2_projection_runs",[])?
             if scenario=="report" {
+                run_sql(tx,"INSERT INTO tot_delegations VALUES('env',?,'parent','job','hash','worker','child','{}')",[thread.clone()])?
                 run_sql(tx,"INSERT INTO tot_worker_results SELECT 'child',thread_id,epoch,'msg' FROM tot_chat_origin",[])?
             }
             sync_chat(host,tx,session)?
@@ -55,7 +54,7 @@ test "Codex launch checks the current grant, exact human receipt and read-only r
             if scenario=="auto" { assert policy.contains("auto_review") && policy.contains("workspaceWrite") }
             if scenario=="auto-accept-edits" { assert policy.contains("on-request") && policy.contains("workspaceWrite") }
             if scenario!="full-access" {
-                commit_direct_codex(db,execution,job,plan,actual,"native")?
+                commit_direct_codex(db,job,plan,actual,"native")?
                 assert first(tx,"SELECT status FROM orchestration_v2_projection_runs",[],"")?=="running"
                 continue
             }
@@ -93,7 +92,7 @@ test "Codex launch checks the current grant, exact human receipt and read-only r
             assert select_chat(host,execution,next,catalog,"/chat","env")?.status==200
             assert checked_codex_mode(host,execution,job,plan)?=="full-access"
             save_setting(host,"stop:msg","true")?
-            let stale: Option<()> = try commit_direct_codex(db,execution,job,plan,actual,"native")
+            let stale: Option<()> = try commit_direct_codex(db,job,plan,actual,"native")
             assert stale.is_none()
             assert first(tx,"SELECT status FROM orchestration_v2_projection_runs",[],"")?=="starting"
         }

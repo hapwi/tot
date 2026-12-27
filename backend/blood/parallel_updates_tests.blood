@@ -110,9 +110,9 @@ test "updates download URL allowlist, feed YAML validation and desktop release v
 }
 
 test "updates host controller liveness, remote request lifecycle, verified completion after a restart" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-updates", |dir: str| -> () {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             updates_test_setup_db(db, "same-host")?
@@ -170,8 +170,8 @@ test "updates host controller liveness, remote request lifecycle, verified compl
 }
 
 test "a waiting update identifies the current mandatory decision without its contents" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -193,8 +193,8 @@ test "a waiting update identifies the current mandatory decision without its con
 }
 
 test "updates host staging lifecycle, cancellation, controller disappearance and Latest snapshots" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         updates_test_setup_db(db, "stage-host")?
@@ -263,9 +263,9 @@ test "updates host staging lifecycle, cancellation, controller disappearance and
 }
 
 test "updates local return-to-stable enforces migration preflight gate" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
-        let exec_db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        let exec_db = SQLite.open(":memory:")
         assert db != 0 && exec_db != 0
         defer { let _ = SQLite.close(db); let _ = SQLite.close(exec_db) }
         updates_test_setup_db(db, "stable-return-host")?
@@ -292,8 +292,8 @@ test "updates local return-to-stable enforces migration preflight gate" {
 }
 
 test "updates host policy enforces full control, active-update lock, availability and paused project count" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         updates_test_setup_db(db, "policy-host")?
@@ -336,8 +336,8 @@ test "updates host policy enforces full control, active-update lock, availabilit
 }
 
 test "updates authorization gates separate local host control from paired full-control and read-only devices" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         updates_test_setup_db(db, "auth-host")?

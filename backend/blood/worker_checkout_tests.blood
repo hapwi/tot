@@ -10,6 +10,11 @@ priv fn checkout_fixture(dir: str) -> str needs { std.sys.Process, std.sys.Fs } 
     root
 }
 
+priv fn allocate_worker_checkout(root: str, thread: str) -> Option<WorkerCheckout>
+    needs { std.sys.Process, std.sys.Fs } {
+    create_worker_checkout(root,thread,integration_head(root))
+}
+
 test "worker checkout pins HEAD and verifies the linked branch on retry" {
     provide { std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-checkout", |dir: str| -> () {

@@ -3,7 +3,7 @@ namespace tools
 // The initial untimed launch creates the same stores as a fresh installation.
 // Keep every run on its own private home, with no real provider or skill fetch.
 priv fn seed_history(dir: str) needs { std.sys.Host } fails { Failure, std.sys.IoError } {
-    run("sqlite3",["-batch","-bail","data/tot-dev.sqlite",r#"
+    run("sqlite3",["-batch","-bail","data/tot.db",r#"
         WITH RECURSIVE series(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM series WHERE i<4999)
         INSERT INTO messages(id,project_id,role,text,created_at)
         SELECT 'reply-'||i,'synthetic',CASE WHEN i%2 THEN 'assistant' ELSE 'user' END,

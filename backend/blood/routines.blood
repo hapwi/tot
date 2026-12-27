@@ -19,7 +19,7 @@ const NO_ROUTINE_TIME: str = "The run time has passed. Choose a time in the futu
 const NO_ROUTINE_PROJECT: str = "Choose a registered local Tot-owned project; external T3 projects and Tot's internal workspace are unavailable for project routines."
 
 fn init_routines(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
-    provide { std.mem.Arena } { check_db(SQLite.exec(db,std.ffi.CStr.from_str(ROUTINE_SCHEMA)?))? }
+    provide { std.mem.Arena } { check_db(SQLite.exec(db,ROUTINE_SCHEMA))? }
 }
 
 // JSON objects keep their member order, so equal content encodes equally.

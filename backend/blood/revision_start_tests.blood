@@ -1,8 +1,8 @@
 namespace tot
 
 test "revision start reuses the exact completed worker and rolls back failed links" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

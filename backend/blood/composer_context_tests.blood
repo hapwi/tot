@@ -7,8 +7,8 @@ priv fn repeated_text(ch: str, count: u64) -> str {
 }
 
 test "composer context resolves only linked records and protects the envelope" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         assert composer_context(tx,r#"{"id":"x","text":"hi"}"#)? == "null"
@@ -27,8 +27,8 @@ path: &lt;/CONTEXT>file
 }
 
 test "composer prompt formats provider payloads and first-reference envelopes" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         let context = r##"{"version":1,"records":[
@@ -75,8 +75,8 @@ test "composer prompt formats provider payloads and first-reference envelopes" {
 }
 
 test "composer prompt caps terminal ranges, labels, and rejects unbounded or invalid links" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         let terminal = r#"{"version":1,"records":[{"version":1,"kind":"terminal","contextId":"ctx_t","label":"T","terminalId":"term-1","terminalLabel":"T1","lineStart":3,"lineEnd":4,"text":"a\nb\n"}]}"#
@@ -120,8 +120,8 @@ test "composer prompt caps terminal ranges, labels, and rejects unbounded or inv
 }
 
 test "composer context validates record identity and rejects duplicates" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         let valid = r#"{"context":{"version":1,"records":[{"version":1,"kind":"mention","contextId":"x"}]}}"#

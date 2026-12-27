@@ -1,0 +1,58 @@
+namespace bsqlite
+
+// Tot walks thread and review graphs with UNION, and builds calendars with
+// UNION ALL. Each iteration exposes only the new rows to the recursive arm.
+priv fn recursive_table(mut p: Pager, s: Schema, mut env: Scope, id: CteId,
+    body: CteBody, move query: Query, depth: u64) -> Relation needs { std.sys.Fs } fails { Error } {
+    let last = query.arms.len()-1
+    let step = child_query(mut env,query.arms[last].sql,query.arms[last].base)?
+    let refs = 0u64
+    for src in step.sources {
+        if !src.in_main && name_eq(src.name,env.bindings[id.raw].name) { refs+=1 }
+    }
+    if refs==0 { return eval_derived_with_outer(mut p,s,mut env,move query,depth)? }
+    let op = query.arms[last].op
+    if refs!=1 || !(op is .Union | .UnionAll) || query.order.len()!=0 || query.limit.is_some() ||
+        step.agg_args.len()!=0 || has_win_syntax(step) { fail Error.Unsupported }
+    query.arms.truncate(last)
+    let seed = if last==1 { child_query(mut env,query.arms[0].sql,query.arms[0].base)? } else { move query }
+    let result = eval_derived_with_outer(mut p,s,mut env,move seed,depth)?
+    name_relation(mut result,body.columns.view_of(),env.hash_key)?
+    let slot = env.bindings[id.raw].table
+    let current = relation()
+    current.cols=result.cols.clone()
+    current.set_coll=result.set_coll.clone()
+    current.in_coll=result.in_coll.clone()
+    let saved = std.mem.replace(mut env.tables[slot],move current)
+    env.bindings[id.raw].state=.Ready
+    defer {
+        env.bindings[id.raw].state=.Resolving
+        env.tables[slot]=move saved
+    }
+    let initial = std.mem.replace(mut result.rows,[])
+    result.retained=0
+    let statements=env.statements
+    let rounds=0u64
+    loop {
+        env.tables[slot].rows.clear()
+        for row in move initial {
+            if op is .Union {
+                let seen = for prior in result.rows {
+                    if set_compare(result.set_coll.view_of(),prior,row) is .Equal { break true }
+                } else { false }
+                if seen { continue }
+            }
+            charge(mut result.retained,row.bytes)?
+            env.tables[slot].rows.push(row.clone())
+            result.rows.push(move row)
+        }
+        if rounds!=0 && env.tables[slot].rows.len()==0 { break }
+        if rounds>=65536 { fail Error.ResourceLimit }
+        rounds+=1
+        env.statements=statements
+        let next = eval_derived_with_outer(mut p,s,mut env,step.clone(),depth)?
+        if next.cols.len()!=result.cols.len() { fail Error.Sql { at: 0 } }
+        initial=move next.rows
+    }
+    move result
+}

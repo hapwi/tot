@@ -11,9 +11,9 @@ priv fn state_read(tx: Tx, query: str) -> str needs { SQLite } fails { DbError, 
 }
 
 test "state reuse respects message limits, cursor validation, rollback and both database writers" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-state", |dir: str| -> () {
-            let file = std.ffi.CStr.from_str("$dir/host")?
+            let file = "$dir/host"
             let db = SQLite.open(file)
             defer { let _ = SQLite.close(db) }
             initialize(db)?

@@ -489,67 +489,61 @@ priv fn grok_receive_permission(
 
     // Queue live decision in tot_pending_inputs.
     let item_id = if valid_id(tool_call_id) { tool_call_id.clone() } else { "grok-perm-${digest(rpc_id_json)[0..16]}" }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
 
-    let queued = transaction(settings, false, |mut host: Tx| -> bool {
-        transaction(db, true, |mut tx: Tx| -> bool {
-            if !decision_authorized(host, tx, plan)? { return false }
-            if delegated_permission(plan, true) &&
-               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
-                return false
-            }
-            let _ = active_provider_run(tx, plan, started)?
-            if is_cmd || is_file {
-                grok_record_tool_start(tx, plan, started, item_id, kind, tool_call)?
-            }
-            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
-                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
-            let title = if is_cmd {
-                let cmd_text = grok_extract_command_text(tool_call)
-                if cmd_text == "" { return false }
-                "Run once in ${plan.cwd}\n$cmd_text"
-            } else if is_file {
-                let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
-                if fpath == "" { return false }
-                let op = if kind == "delete" { "delete" } else { "update" }
-                let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
-                "Allow a file change in ${plan.cwd}\n$changes"
-            } else {
-                let label = if title_raw != "" { title_raw.clone() } else { kind.clone() }
-                if label == "" { "Allow tool action in ${plan.cwd}" } else { "Allow $label in ${plan.cwd}" }
-            }
-            if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
-            let hash = digest("[]")
-            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
-            if existing != "" {
-                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
-                    AND status IN ('pending','answering','sent')"#,
-                    [key.clone(), item_id.clone(), hash, title], "")? == "1"
-            }
-            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
-                schema_hash,questions,title,created_at,status,native_thread,native_turn)
-                SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
-                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
-                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
-                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
-                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
-            if inserted {
-                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), r#"["accept","decline","cancel"]"#])?
-                pending.insert(key, GrokPendingDecision {
-                    rpc_id_json: rpc_id_json.clone(),
-                    is_question: false,
-                    is_file,
-                    file_paths: file_paths.clone(),
-                    allow_option_id: allow_id.clone(),
-                    reject_option_id: reject_id.clone(),
-                    question_meta: "[]"
-                })
-            }
-            inserted
-        })?
+    let queued = transaction(db, true, |mut tx: Tx| -> bool {
+        if !decision_authorized(tx, tx, plan)? { return false }
+        if delegated_permission(plan, true) &&
+           (plan.mode != "auto-accept-edits" || !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)?) {
+            return false
+        }
+        let _ = active_provider_run(tx, plan, started)?
+        if is_cmd || is_file {
+            grok_record_tool_start(tx, plan, started, item_id, kind, tool_call)?
+        }
+        let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+            [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+        let title = if is_cmd {
+            let cmd_text = grok_extract_command_text(tool_call)
+            if cmd_text == "" { return false }
+            "Run once in ${plan.cwd}\n$cmd_text"
+        } else if is_file {
+            let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
+            if fpath == "" { return false }
+            let op = if kind == "delete" { "delete" } else { "update" }
+            let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
+            "Allow a file change in ${plan.cwd}\n$changes"
+        } else {
+            let label = if title_raw != "" { title_raw.clone() } else { kind.clone() }
+            if label == "" { "Allow tool action in ${plan.cwd}" } else { "Allow $label in ${plan.cwd}" }
+        }
+        if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+        let hash = digest("[]")
+        let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+        if existing != "" {
+            return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
+                AND status IN ('pending','answering','sent')"#,
+                [key.clone(), item_id.clone(), hash, title], "")? == "1"
+        }
+        let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+            schema_hash,questions,title,created_at,status,native_thread,native_turn)
+            SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
+            WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+              AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+            [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
+             worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+        if inserted {
+            run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), r#"["accept","decline","cancel"]"#])?
+            pending.insert(key, GrokPendingDecision {
+                rpc_id_json: rpc_id_json.clone(),
+                is_question: false,
+                is_file,
+                file_paths: file_paths.clone(),
+                allow_option_id: allow_id.clone(),
+                reject_option_id: reject_id.clone(),
+                question_meta: "[]"
+            })
+        }
+        inserted
     })?
 
     if queued { .None } else { .Some(grok_permission_selected_json(reject_id)) }
@@ -578,79 +572,73 @@ priv fn grok_receive_ask_question(
     let tool_call_id = attr(unwrapped, "toolCallId")
     let item_id = if valid_id(tool_call_id) { tool_call_id } else { "grok-ask-${digest(rpc_id_json)[0..16]}" }
 
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
 
-    transaction(settings, false, |mut host: Tx| -> bool {
-        transaction(db, true, |mut tx: Tx| -> bool {
-            if !decision_authorized(host, tx, plan)? { return false }
-            let _ = active_provider_run(tx, plan, started)?
-            if scalar(tx, r#"SELECT 1 WHERE json_type(?1,'$.questions')='array'
-                AND json_array_length(?1,'$.questions') BETWEEN 1 AND 50
-                AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.questions') q WHERE CASE WHEN q.type!='object' THEN 1 ELSE
-                    json_type(q.value,'$.question')!='text' OR length(trim(q.value->>'question'))=0
-                    OR coalesce(json_type(q.value,'$.options'),'null')!='array'
-                    OR EXISTS(SELECT 1 FROM json_each(q.value,'$.options') o WHERE CASE WHEN o.type!='object' THEN 1 ELSE
-                        json_type(o.value,'$.label')!='text' OR length(trim(o.value->>'label'))=0 END)
-                END)"#, raw, "")? == "" {
-                return false
-            }
-            let questions = first(tx, r#"SELECT json_group_array(json_object(
-                'id', coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'),
-                'header', 'Question',
-                'question', q.value->>'question',
-                'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
-                'options', json(CASE WHEN json_array_length(q.value,'$.options')>0 THEN (
-                    SELECT json_group_array(json_object(
-                        'label', o.value->>'label',
-                        'description', coalesce(nullif(trim(o.value->>'description'),''), o.value->>'label')
-                    )) FROM json_each(q.value,'$.options') o
-                ) ELSE '[{"label":"OK","description":"Continue"}]' END),
-                'allowCustomAnswer', json('true')
-            )) FROM json_each(?1,'$.questions') q
-            HAVING count(DISTINCT coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'))=count(*)"#,
-            [raw.clone()], "")?
-            if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
-            let meta = first(tx, r#"SELECT json_group_array(json_object(
-                'id', coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'),
-                'question', q.value->>'question',
-                'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
-                'options', json((SELECT coalesce(json_group_array(json_object(
+    transaction(db, true, |mut tx: Tx| -> bool {
+        if !decision_authorized(tx, tx, plan)? { return false }
+        let _ = active_provider_run(tx, plan, started)?
+        if scalar(tx, r#"SELECT 1 WHERE json_type(?1,'$.questions')='array'
+            AND json_array_length(?1,'$.questions') BETWEEN 1 AND 50
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1,'$.questions') q WHERE CASE WHEN q.type!='object' THEN 1 ELSE
+                json_type(q.value,'$.question')!='text' OR length(trim(q.value->>'question'))=0
+                OR coalesce(json_type(q.value,'$.options'),'null')!='array'
+                OR EXISTS(SELECT 1 FROM json_each(q.value,'$.options') o WHERE CASE WHEN o.type!='object' THEN 1 ELSE
+                    json_type(o.value,'$.label')!='text' OR length(trim(o.value->>'label'))=0 END)
+            END)"#, raw, "")? == "" {
+            return false
+        }
+        let questions = first(tx, r#"SELECT json_group_array(json_object(
+            'id', coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'),
+            'header', 'Question',
+            'question', q.value->>'question',
+            'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
+            'options', json(CASE WHEN json_array_length(q.value,'$.options')>0 THEN (
+                SELECT json_group_array(json_object(
                     'label', o.value->>'label',
-                    'preview', nullif(trim(coalesce(o.value->>'preview','')),'')
-                )), '[]') FROM json_each(q.value,'$.options') o))
-            )) FROM json_each(?1,'$.questions') q"#, [raw.clone()], "[]")?
-            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
-                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
-            let hash = digest(questions)
-            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
-            if existing != "" {
-                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
-                    AND status IN ('pending','answering','sent')"#,
-                    [key.clone(), item_id.clone(), hash], "")? == "1"
-            }
-            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
-                schema_hash,questions,title,created_at,status,native_thread,native_turn)
-                SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
-                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
-                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
-                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
-                 questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
-            if inserted {
-                pending.insert(key, GrokPendingDecision {
-                    rpc_id_json: rpc_id_json.clone(),
-                    is_question: true,
-                    is_file: false,
-                    file_paths: Vec.new(),
-                    allow_option_id: "",
-                    reject_option_id: "",
-                    question_meta: meta
-                })
-            }
-            inserted
-        })?
+                    'description', coalesce(nullif(trim(o.value->>'description'),''), o.value->>'label')
+                )) FROM json_each(q.value,'$.options') o
+            ) ELSE '[{"label":"OK","description":"Continue"}]' END),
+            'allowCustomAnswer', json('true')
+        )) FROM json_each(?1,'$.questions') q
+        HAVING count(DISTINCT coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'))=count(*)"#,
+        [raw.clone()], "")?
+        if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
+        let meta = first(tx, r#"SELECT json_group_array(json_object(
+            'id', coalesce(nullif(trim(q.value->>'id'),''), q.value->>'question'),
+            'question', q.value->>'question',
+            'multiSelect', json(CASE WHEN q.value->>'multiSelect'=1 THEN 'true' ELSE 'false' END),
+            'options', json((SELECT coalesce(json_group_array(json_object(
+                'label', o.value->>'label',
+                'preview', nullif(trim(coalesce(o.value->>'preview','')),'')
+            )), '[]') FROM json_each(q.value,'$.options') o))
+        )) FROM json_each(?1,'$.questions') q"#, [raw.clone()], "[]")?
+        let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+            [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+        let hash = digest(questions)
+        let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+        if existing != "" {
+            return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
+                AND status IN ('pending','answering','sent')"#,
+                [key.clone(), item_id.clone(), hash], "")? == "1"
+        }
+        let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+            schema_hash,questions,title,created_at,status,native_thread,native_turn)
+            SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
+            WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+              AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+            [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
+             questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+        if inserted {
+            pending.insert(key, GrokPendingDecision {
+                rpc_id_json: rpc_id_json.clone(),
+                is_question: true,
+                is_file: false,
+                file_paths: Vec.new(),
+                allow_option_id: "",
+                reject_option_id: "",
+                question_meta: meta
+            })
+        }
+        inserted
     })?
 }
 
@@ -763,46 +751,40 @@ priv fn take_grok_decision(
         fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
     }
     let .Some(meta) = pending.lookup(key) else { return .None }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
-        transaction(db, true, |mut tx: Tx| -> Option<str> {
-            let _ = active_provider_run(tx, plan, started)?
-            if !decision_authorized(host, tx, plan)? { return .None }
-            if delegated_permission(plan, permission) &&
-               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
-                fail DbError { code: 19 }
-            }
-            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
-                [key.clone(), if permission { "permission" } else { "question" }], "")?
-            if response == "" { return .None }
-            let wire_result = if permission {
-                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
-                if choice == "accept" {
-                    if !plan.thread.starts_with("tot-chat:") && meta.is_file {
-                        if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
-                        for p in meta.file_paths {
-                            if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
-                        }
+    let payload_opt: Option<str> = transaction(db, true, |mut tx: Tx| -> Option<str> {
+        let _ = active_provider_run(tx, plan, started)?
+        if !decision_authorized(tx, tx, plan)? { return .None }
+        if delegated_permission(plan, permission) &&
+           !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)? {
+            fail DbError { code: 19 }
+        }
+        let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+            [key.clone(), if permission { "permission" } else { "question" }], "")?
+        if response == "" { return .None }
+        let wire_result = if permission {
+            let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+            if choice == "accept" {
+                if !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                    if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
+                    for p in meta.file_paths {
+                        if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
                     }
-                    grok_permission_selected_json(meta.allow_option_id)
-                } else if choice == "cancel" {
-                    grok_permission_cancelled_json()
-                } else {
-                    grok_permission_selected_json(meta.reject_option_id)
                 }
+                grok_permission_selected_json(meta.allow_option_id)
+            } else if choice == "cancel" {
+                grok_permission_cancelled_json()
             } else {
-                build_grok_ask_question_response(meta.question_meta, response)?
+                grok_permission_selected_json(meta.reject_option_id)
             }
-            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
-                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
-                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
-                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
-            if updated != key { return .None }
-            .Some(wire_result)
-        })?
+        } else {
+            build_grok_ask_question_response(meta.question_meta, response)?
+        }
+        let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+            WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+              AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+            [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+        if updated != key { return .None }
+        .Some(wire_result)
     })?
     let .Some(result_json) = payload_opt else { return .None }
     let _ = pending.remove(key)
@@ -1154,10 +1136,10 @@ priv fn grok_stream(
 
 priv fn grok_catalog_model_context_window(instance_id: str, model_slug: str) -> Option<i64>
     needs { SQLite } {
-    let settings = SQLite.open(c"tot-dev.sqlite")
+    let settings = SQLite.open(PRIMARY_STORE)
     if settings == 0 { return .None }
     defer { let _ = SQLite.close(settings) }
-    let _ = SQLite.exec(settings, c"PRAGMA busy_timeout=3000")
+    let _ = SQLite.exec(settings, "PRAGMA busy_timeout=3000")
     let raw = first(Tx { db: settings }, r#"SELECT coalesce(m.value->>'contextWindowTokens','')
         FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
         WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
@@ -1248,9 +1230,7 @@ fn execute_grok(
     }
 
     let spec = {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db }, plan.instance, fallbacks, host_home, path_env)? else {
             fail CodexError { reason: "Provider instance is not configured." }
         }
         if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
@@ -1434,9 +1414,7 @@ fn execute_grok(
 
     // Delivery boundary commit before sending `session/prompt`.
     if direct {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        commit_direct_codex(settings, db, claim, plan, plan.mode, session_id)?
+        commit_direct_codex(db, claim, plan, plan.mode, session_id)?
     } else {
         if !verify_delegation(tx, plan)? {
             fail CodexError { reason: "Worker access changed before turn start." }

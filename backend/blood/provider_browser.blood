@@ -3,7 +3,8 @@ namespace tot
 // Provider workers use separate SQLite connections. Only the reactor resolves
 // the device, reads socket replies and holds the exact sign-in URL.
 fn provider_browser_init(host: Tx) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(host.db,c"DROP TABLE IF EXISTS tot_browser_calls; CREATE TABLE tot_browser_calls(id TEXT PRIMARY KEY,work TEXT,thread TEXT,run TEXT,op TEXT,args TEXT,expires INTEGER,phase TEXT,result TEXT); CREATE TEMP TABLE desktop_owned(tab TEXT PRIMARY KEY,client TEXT,thread TEXT,observed INTEGER); CREATE TEMP TABLE desktop_wait(id TEXT PRIMARY KEY,channel TEXT,tab TEXT,revision INTEGER,reply TEXT,card TEXT)"))?
+    check_db(SQLite.exec(host.db,"DROP TABLE IF EXISTS tot_browser_calls; CREATE TABLE tot_browser_calls(id TEXT PRIMARY KEY,work TEXT,thread TEXT,run TEXT,op TEXT,args TEXT,expires INTEGER,phase TEXT,result TEXT)"))?
+    check_db(SQLite.exec(session_store(host)?.db,"CREATE TABLE desktop_owned(tab TEXT PRIMARY KEY,client TEXT,thread TEXT,observed INTEGER); CREATE TABLE desktop_wait(id TEXT PRIMARY KEY,channel TEXT,tab TEXT,revision INTEGER,reply TEXT,card TEXT)"))?
 }
 
 priv fn browser_source(tx: Tx, plan: CodexStart) -> str needs { SQLite } fails { DbError } {
@@ -66,13 +67,11 @@ fn provider_browser_call(db: u64, plan: CodexStart, started: CodexStarted, param
     let tx = Tx { db }
     if !browser_arguments(tx,op,args)? { return "" }
     if !plan.thread.starts_with("tot-chat:") && !direct_bot_thread(plan.thread) && !verify_delegation(tx,plan)? { return "" }
-    let settings = launch_settings()?
-    defer { let _ = SQLite.close(settings) }
-    let host = Tx { db: settings }
+    let host = Tx { db }
     let id = std.Uuid.v4()?.text()
     let timeout = if op=="request_sign_in" { 195000i64 } else { 15000i64 }
     let expires = window_now(host)? + timeout
-    let accepted = transaction(settings,true,|mut h: Tx| -> bool {
+    let accepted = transaction(db,true,|mut h: Tx| -> bool {
         transaction(db,false,|mut t: Tx| -> bool {
             let _ = active_provider_run(t,plan,started)?
             if plan.thread.starts_with("tot-chat:") && main_tool_request(h,t,plan)?=="" { return false }

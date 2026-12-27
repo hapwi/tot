@@ -3,11 +3,11 @@ namespace tot
 // Only managed project work created with a recorded origin opts a project in.
 // Retained external threads, shared work and pre-upgrade checkouts are never
 // candidates. The registration, access mode and remote must still match.
-priv fn managed_project(host: Tx, tx: Tx, env: str, project: str, root: str) -> bool
+priv fn managed_project(tx: Tx, env: str, project: str, root: str) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
-    if env=="" || !local_work_enabled(host)? || chat_access_mode(host)?!="full-access" ||
-       !refresh_worktree(host,project)? || channel_environment(host,tx)?!=env ||
-       main_project_root(host,tx,project)?!=root || first(tx,"SELECT 1 FROM tot_quit_guard",[],"")?=="1" { return false }
+    if env=="" || !local_work_enabled(tx)? || chat_access_mode(tx)?!="full-access" ||
+       !refresh_worktree(tx,project)? || channel_environment(tx,tx)?!=env ||
+       main_project_root(tx,tx,project)?!=root || first(tx,"SELECT 1 FROM tot_quit_guard",[],"")?=="1" { return false }
     first(tx,r#"SELECT 1 FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
         JOIN tot_delegations d USING(thread_id) JOIN orchestration_v2_projection_threads t USING(thread_id)
         WHERE t.project_id=? AND k.workspace_root=? AND d.environment_id=? AND k.verified=1
@@ -63,7 +63,7 @@ priv fn integrated_checkout(row: StorageRow, base: WorktreeBase, initial: str, g
     head
 }
 
-priv fn accepted_checkout(host: Tx, tx: Tx, env: str, project: str, row: StorageRow, base: WorktreeBase) -> str
+priv fn accepted_checkout(tx: Tx, env: str, project: str, row: StorageRow, base: WorktreeBase) -> str
     needs { SQLite } fails { DbError, std.json.Bad } {
     if storage_block(tx,row)?!="" { return "" }
     let raw = first(tx,r#"SELECT json_object('owner',json(coalesce(c.binding,d.binding)),'task',q.task_id,
@@ -91,42 +91,40 @@ priv fn accepted_checkout(host: Tx, tx: Tx, env: str, project: str, row: Storage
     let lead = attr(owner,"parentThreadId")
     let origin = attr(owner,"originId")
     let thread = row.thread
-    if lead=="" || origin=="" || !worker_continuation_allowed(host,owner)? || held(host,origin)? ||
-       ordered_item_stopped(host,origin)? || !assert_ordered_continuation(host,origin)? ||
-       scalar(host,"SELECT 1 FROM work WHERE id=? AND status!='completed'",origin,"")?=="1" ||
-       scalar(host,r#"SELECT 1 FROM settings s,json_each(s.value,'$.target.threadIds') id
+    if lead=="" || origin=="" || !worker_continuation_allowed(tx,owner)? || held(tx,origin)? ||
+       ordered_item_stopped(tx,origin)? || !assert_ordered_continuation(tx,origin)? ||
+       scalar(tx,"SELECT 1 FROM work WHERE id=? AND status!='completed'",origin,"")?=="1" ||
+       scalar(tx,r#"SELECT 1 FROM settings s,json_each(s.value,'$.target.threadIds') id
           WHERE s.key GLOB 'project-worktree-cleanup:*' AND s.value->>'status' IN ('kept','pending')
           AND id.value=? LIMIT 1"#,thread,"")?=="1" ||
-       first(host,r#"SELECT 1 FROM tot_review_pulls WHERE project_id=? AND data->>'headBranch'=?
+       first(tx,r#"SELECT 1 FROM tot_review_pulls WHERE project_id=? AND data->>'headBranch'=?
           AND data->>'state'='open' LIMIT 1"#,[project.clone(),row.branch.clone()],"")?=="1" ||
-       marked(host,"report-only:$origin")? || marked(host,"stopped-run:$run")? ||
-       marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
-       setting(host,"acting-for:$env:$thread:run:$run","")?!=std.json.encode(owner) ||
+       marked(tx,"report-only:$origin")? || marked(tx,"stopped-run:$run")? ||
+       marked(tx,"closed-worker:$env:$thread")? || marked(tx,"dismissed-worker:$env:$thread")? ||
+       setting(tx,"acting-for:$env:$thread:run:$run","")?!=std.json.encode(owner) ||
        worker_turn_block(tx,lead)?!="" { return "" }
-    let key = revision_key(host,env,lead,thread,attr(data,"task"))?
-    if first(host,"SELECT 1 FROM settings WHERE key=? AND value->>'runId'=? AND value->>'action'='accept'",
+    let key = revision_key(tx,env,lead,thread,attr(data,"task"))?
+    if first(tx,"SELECT 1 FROM settings WHERE key=? AND value->>'runId'=? AND value->>'action'='accept'",
         [key,run],"")?!="1" { return "" }
     raw
 }
 
 // Do the slow work outside SQLite. Fence new starts with settlement and the
 // existing checkout claim. Recheck identity and content before removal.
-priv fn finish_merged_worktree(host: Tx, tx: Tx, env: str, project: str, row: StorageRow, base: WorktreeBase)
+priv fn finish_merged_worktree(tx: Tx, env: str, project: str, row: StorageRow, base: WorktreeBase)
     needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let receipt = accepted_checkout(host,tx,env,project,row,base)?
+    let receipt = accepted_checkout(tx,env,project,row,base)?
     if receipt=="" { return }
     let data = std.json.decode<std.json.Value>(receipt)?
     let initial = attr(data,"initial")
     let generated = attr(data,"generated")
     let head = integrated_checkout(row,base,initial,generated)
     if head=="" { return }
-    let claimed = transaction(host.db,true,|mut h: Tx| -> bool {
-        transaction(tx.db,true,|mut t: Tx| -> bool {
-            if !managed_project(h,t,env,project,row.root)? ||
-               accepted_checkout(h,t,env,project,row,base)?!=receipt ||
-               !auto_settle_worker(t,row.thread,attr(data,"snapshot"),worker_now(t)?)? { return false }
-            storage_claim(t,row)?==""
-        })?
+    let claimed = transaction(tx.db,true,|mut t: Tx| -> bool {
+        if !managed_project(t,env,project,row.root)? ||
+           accepted_checkout(t,env,project,row,base)?!=receipt ||
+           !auto_settle_worker(t,row.thread,attr(data,"snapshot"),worker_now(t)?)? { return false }
+        storage_claim(t,row)?==""
     })?
     if !claimed { return }
     if integrated_checkout(row,base,initial,generated)==head && drop_verified_checkout(row,head)=="" {
@@ -136,31 +134,29 @@ priv fn finish_merged_worktree(host: Tx, tx: Tx, env: str, project: str, row: St
     }
 }
 
-priv fn maintain_worktrees(host: Tx, tx: Tx, env: str)
+priv fn maintain_worktrees(tx: Tx, env: str)
     needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if first(tx,"SELECT 1 FROM tot_worktree_bases WHERE origin_hash!='' AND retired_at IS NULL LIMIT 1",[],"")?=="" { return }
-    for item in local_projects(host,tx,"")? {
+    for item in local_projects(tx,tx,"")? {
         let project = item.entry.id
         let root = item.root
-        if !managed_project(host,tx,env,project,root)? || !primary_idle(tx,project,root)? ||
+        if !managed_project(tx,env,project,root)? || !primary_idle(tx,project,root)? ||
            checkout_repository(root)!=.Some("$root/.git") { continue }
         let url = worktree_origin(root)
         if url=="" || first(tx,r#"SELECT 1 FROM tot_worktree_bases b JOIN tot_worker_checkouts k USING(thread_id)
             WHERE k.workspace_root=? AND b.origin_hash=? AND b.retired_at IS NULL AND k.verified=1 LIMIT 1"#,
             [root.clone(),digest(url)],"")?=="" { continue }
         let .Some(base) = fresh_worktree_base(root,url) else { continue }
-        // Fetch outside the lock. If the branch actually needs to move, use
-        // the same lock order as worker starts and manual integration.
+        // Fetch outside the lock. Recheck ownership and active work under
+        // the same write lock as worker starts before moving the branch.
         let synced = if integration_head(root)==base.head {
-            managed_project(host,tx,env,project,root)? && primary_idle(tx,project,root)? && sync_primary(root,base,false)
+            managed_project(tx,env,project,root)? && primary_idle(tx,project,root)? && sync_primary(root,base,false)
         } else {
-            transaction(host.db,true,|mut h: Tx| -> bool {
-                transaction(tx.db,true,|mut t: Tx| -> bool {
-                    managed_project(h,t,env,project,root)? && primary_idle(t,project,root)? && sync_primary(root,base,true)
-                })?
+            transaction(tx.db,true,|mut t: Tx| -> bool {
+                managed_project(t,env,project,root)? && primary_idle(t,project,root)? && sync_primary(root,base,true)
             })?
         }
         if !synced { continue }
-        for row in storage_rows(tx,project)? { finish_merged_worktree(host,tx,env,project,row,base)? }
+        for row in storage_rows(tx,project)? { finish_merged_worktree(tx,env,project,row,base)? }
     }
 }

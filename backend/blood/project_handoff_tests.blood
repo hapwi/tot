@@ -1,13 +1,13 @@
 namespace tot
 
 test "a partial project report continues the original request in one project thread" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-return", |dir: str| -> () { wh_case(dir,"project_return")? })?
     }
 }
 
 test "the unfinished-request check can focus the same partial project report" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-recheck", |dir: str| -> () { wh_case(dir,"project_recheck")? })?
     }
 }
@@ -113,7 +113,7 @@ fn project_return_case(mut h: HandoffHost, recheck: bool)
 }
 
 test "main chat hands project work to its persistent lead and receives one reviewed report" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-handoff", |dir: str| -> () { wh_case(dir,"project_handoff")? })?
     }
 }
@@ -209,13 +209,13 @@ fn project_handoff_case(mut h: HandoffHost)
 }
 
 test "project follow-ups steer the same active worker in order and report once" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-lead-steer", |dir: str| -> () { wh_case(dir,"project_steers")? })?
     }
 }
 
 test "project follow-ups queue in order and review only the last result" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-lead-queue", |dir: str| -> () { wh_case(dir,"project_queues")? })?
     }
 }
@@ -358,7 +358,7 @@ fn project_followup_case(mut h: HandoffHost, live: bool)
 }
 
 test "chat queues follow-ups exactly once while saving a worker report" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-saving-report", |dir: str| -> () { wh_case(dir,"saving_report")? })?
     }
 }
@@ -400,7 +400,7 @@ fn saving_report_case(mut h: HandoffHost)
 }
 
 test "project follow-ups before the handoff travel with the original request" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-early-steers", |dir: str| -> () { wh_case(dir,"early_steers")? })?
     }
 }
@@ -462,7 +462,7 @@ priv fn reversed_inputs(h: HandoffHost, route: str, first: str, second: str, sta
 // The initial replies cannot finish until each correction has traversed all
 // three live provider turns. A queued fallback anywhere would deadlock here.
 test "project follow-ups steer Tot the lead and the worker before any of them finishes" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-chain-steers", |dir: str| -> () { wh_case(dir,"chain_steers")? })?
     }
 }
@@ -520,7 +520,7 @@ fn chain_steers_case(mut h: HandoffHost)
 }
 
 test "project follow-ups never report an unconfirmed worker steer as delivered" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-unconfirmed", |dir: str| -> () { wh_case(dir,"unconfirmed_steer")? })?
     }
 }
@@ -563,30 +563,30 @@ priv fn verify_worktree_closeout(h: HandoffHost, thread: str, path: str)
     let _ = fixture_git(path,["commit","-qm","repair"])?
     let delivered = clean_head(path)
     assert delivered!="" && original!=delivered
-    assert managed_project(h.host,h.tx,env,h.project,root)?
+    assert managed_project(h.tx,env,h.project,root)?
     assert primary_idle(h.tx,h.project,root)?
-    maintain_worktrees(h.host,h.tx,env)?
+    maintain_worktrees(h.tx,env)?
     assert integration_head(root)==original && std.sys.Fs.exists(path)?
     let _ = fixture_git(path,["push","-q","origin","HEAD:refs/heads/main"])?
-    maintain_worktrees(h.host,h.tx,env)?
+    maintain_worktrees(h.tx,env)?
     assert integration_head(root)==original && std.sys.Fs.read_text("$root/unrelated")?=="user edit"
     std.sys.Fs.remove("$root/unrelated")?
     std.sys.write_text("$path/.env.local","API=custom\n")?
-    maintain_worktrees(h.host,h.tx,env)?
+    maintain_worktrees(h.tx,env)?
     assert integration_head(root)==delivered && std.sys.Fs.exists(path)?
     assert std.sys.Fs.read_text("$path/.env.local")?=="API=custom\n"
     std.sys.write_text("$path/.env.local","API=dev\n")?
     let decision = "project-worktree-cleanup:fixture"
     save_setting(h.host,decision,scalar(h.host,"SELECT json_object('status','kept','target',json_object('threadIds',json_array(?)))",thread,"")?)?
-    maintain_worktrees(h.host,h.tx,env)?
+    maintain_worktrees(h.tx,env)?
     assert std.sys.Fs.exists(path)?
     run_sql(h.host,"DELETE FROM settings WHERE key=?",[decision])?
-    maintain_worktrees(h.host,h.tx,env)?
+    maintain_worktrees(h.tx,env)?
     assert !std.sys.Fs.exists(path)?
     assert std.sys.Fs.read_text("$root/.env.local")?=="API=private\n"
     assert worktree_ref(root,"refs/heads/tot/$thread")==""
     assert scalar(h.tx,r#"SELECT 1 FROM tot_worktree_bases b JOIN orchestration_v2_projection_threads t USING(thread_id)
         WHERE thread_id=? AND retired_at IS NOT NULL AND t.payload_json->>'settledAt' IS NOT NULL"#,thread,"")?=="1"
-    maintain_worktrees(h.host,h.tx,env)?
+    maintain_worktrees(h.tx,env)?
     assert integration_head(root)==delivered
 }

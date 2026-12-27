@@ -4,7 +4,7 @@ namespace tot
 // projects and returns everything the queue shows, so listing never needs a
 // second read for each pull request. The table is a disposable copy.
 fn init_reviews(db: u64) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_review_pulls; DROP TABLE IF EXISTS tot_review_projects; CREATE TABLE tot_review_pulls(key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL); CREATE TABLE tot_review_projects(project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL)"))?
+    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_review_pulls; DROP TABLE IF EXISTS tot_review_projects; CREATE TABLE tot_review_pulls(key TEXT PRIMARY KEY,project_id TEXT NOT NULL,data TEXT NOT NULL,checks TEXT NOT NULL,body TEXT NOT NULL,observed INTEGER NOT NULL); CREATE TABLE tot_review_projects(project_id TEXT PRIMARY KEY,error TEXT NOT NULL,at INTEGER NOT NULL)"))?
 }
 
 priv const REVIEW_PULL: str = r#"fragment Review on PullRequest {
@@ -76,7 +76,7 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
     needs { SQLite } fails { DbError } {
     if !single {
         run_sql(host,"DELETE FROM tot_review_pulls WHERE project_id=?",[item.entry.id.clone()])?
-        run_sql(host,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,'',CAST(unixepoch('subsec')*1000 AS INTEGER))",[item.entry.id.clone()])?
+        run_sql(host,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,'',CAST(unixepoch('now','subsec')*1000 AS INTEGER))",[item.entry.id.clone()])?
     }
     run_sql(host,"""
         INSERT OR REPLACE INTO tot_review_pulls(key,project_id,data,checks,body,observed)
@@ -95,7 +95,7 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
           (SELECT json_group_array(json_object('name',name,'status',status,'description',description,'url',url,
               'required',json(CASE WHEN required THEN 'true' ELSE 'false' END)) ORDER BY first)
             FROM (SELECT runs.*,EXISTS(SELECT 1 FROM named n WHERE n.at=runs.at AND n.name=runs.name AND n.c->'isRequired'='true') AS required FROM runs) r WHERE r.at=shown.at),
-          coalesce(v->>'body',''),CAST(unixepoch('subsec')*1000 AS INTEGER)
+          coalesce(v->>'body',''),CAST(unixepoch('now','subsec')*1000 AS INTEGER)
         FROM shown
         """,[rows.clone(),repository.clone(),item.entry.id.clone(),item.entry.title.clone(),forge.clone()])?
 }
@@ -105,16 +105,17 @@ priv fn save_pulls(host: Tx, item: LocalProject, repository: str, rows: str, sin
 priv fn save_pull_events(host: Tx, env: str, project: str) needs { SQLite } fails { DbError } {
     let key = "pull-events:${first(host,"SELECT json_array(?,?)",[env.clone(),project.clone()],"")?}"
     let saved = setting(host,key,"")?
-    let next = first(host,r#"WITH clock AS (SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) AS ms,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS iso),
+    let next = first(host,r#"WITH clock AS (SELECT CAST(unixepoch('now','subsec')*1000 AS INTEGER) AS ms,strftime('%Y-%m-%dT%H:%M:%fZ','now') AS iso),
         old AS (SELECT key AS at,value->>'key' AS key,value AS e FROM json_each(coalesce(nullif(?1,'')->'events','[]'))),
         fresh AS (SELECT p.rowid AS at,p.key,p.data->>'title' AS title,p.data AS d,p.data->>'updatedAt' AS updated,
             CASE WHEN p.data->'isDraft'='true' THEN 'draft' ELSE p.data->>'state' END AS state,
             p.data->>'state'='open' AND p.data->>'$.checks.failed'>0 AS failing FROM tot_review_pulls p WHERE p.project_id=?2),
+        all_keys AS (SELECT key FROM old UNION SELECT key FROM fresh),
         joined AS (SELECT coalesce(old.at,1000000+fresh.at) AS at,coalesce(old.key,fresh.key) AS key,old.e,fresh.d,fresh.title,fresh.updated,fresh.state,fresh.failing,
             old.e IS NOT NULL AND (old.e->>'state'!=fresh.state OR (fresh.failing AND coalesce(old.e->>'checksFailing',0)=0)) AS moved,
             fresh.d IS NOT NULL AND NOT (old.e IS NOT NULL AND (old.e->>'state'='merged' OR julianday(old.e->>'updatedAt')>julianday(fresh.updated)))
               AND NOT (old.e IS NULL AND fresh.d->>'state'!='open' AND unixepoch(fresh.d->>'createdAt')*1000<coalesce(nullif(?1,'')->>'since',(SELECT ms FROM clock))) AS taken
-          FROM fresh FULL JOIN old USING(key)),
+          FROM all_keys k LEFT JOIN fresh ON fresh.key=k.key LEFT JOIN old ON old.key=k.key),
         events AS (SELECT at,CASE WHEN taken THEN json_object('key',key,'url',d->>'url','ref',json(d->'ref'),'projectTitle',d->>'$.project.title','title',title,
               'createdAt',coalesce(e->>'createdAt',d->>'createdAt'),'updatedAt',updated,'state',state,
               'activityAt',CASE WHEN moved THEN (SELECT iso FROM clock) ELSE coalesce(e->>'activityAt',CASE WHEN d->>'state'!='open' THEN updated ELSE d->>'createdAt' END) END,
@@ -131,7 +132,7 @@ fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
     let due: Vec<LocalProject> = Vec.new()
     let slugs: Vec<str> = Vec.new()
     for item in projects {
-        if first(host,"SELECT 1 FROM tot_review_projects WHERE project_id=? AND at>CAST(unixepoch('subsec')*1000 AS INTEGER)-CAST(? AS INTEGER)",
+        if first(host,"SELECT 1 FROM tot_review_projects WHERE project_id=? AND at>CAST(unixepoch('now','subsec')*1000 AS INTEGER)-CAST(? AS INTEGER)",
             [item.entry.id.clone(),"$age_ms"],"")?=="1" { continue }
         // A Source origin owns its own PR numbers even when a GitHub mirror
         // has exactly the same owner, repository and branch names.
@@ -141,7 +142,7 @@ fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
             if pull_origin(item.root)!=origin { continue }
             transaction(host.db,true,|mut t: Tx| -> () {
                 if rows=="" {
-                    run_sql(t,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+                    run_sql(t,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,?,CAST(unixepoch('now','subsec')*1000 AS INTEGER))",
                         [item.entry.id.clone(),"Could not read Source pull requests for ${origin.1}."])?
                 } else {
                     let repo = scalar(t,"SELECT json_object('nameWithOwner',?)",origin.1,"")?
@@ -180,7 +181,7 @@ fn refresh_reviews(host: Tx, projects: Vec<LocalProject>, age_ms: i64)
             transaction(host.db,true,|mut t: Tx| -> () {
                 if repository=="null" {
                     // Keep the last good copy. A failed read says nothing new.
-                    run_sql(t,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))",
+                    run_sql(t,"INSERT OR REPLACE INTO tot_review_projects VALUES(?,?,CAST(unixepoch('now','subsec')*1000 AS INTEGER))",
                         [due[i].entry.id.clone(),if error=="" { "GitHub can’t find ${slugs[i]} with this sign-in." } else { error.clone() }])?
                 } else {
                     save_pulls(t,due[i],repository,rows,false)?

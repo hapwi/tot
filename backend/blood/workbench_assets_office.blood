@@ -78,7 +78,7 @@ priv fn office_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, device:
     let root = office_root(host,tx,project,thread)?
     if office_file(root,path).is_none() { return denied(422,"Choose a regular DOCX, XLSX or PPTX file inside this workspace.") }
     let key = secret()?
-    if first(host,"INSERT INTO temp.viewer_grants(key,kind,origin,device,expires,path,project,thread,root) SELECT ?,'pending',?,?,?,?,?,?,? WHERE (SELECT count(*) FROM temp.viewer_grants WHERE kind IN ('pending','session'))<256 RETURNING key",
+    if first(session_store(host)?,"INSERT INTO viewer_grants(key,kind,origin,device,expires,path,project,thread,root) SELECT ?,'pending',?,?,?,?,?,?,? WHERE (SELECT count(*) FROM viewer_grants WHERE kind IN ('pending','session'))<256 RETURNING key",
         [digest(key),endpoint.clone(),device.clone(),"${now+60000}",path,project,thread,root],"")?=="" { return denied(429,"Too many open documents.") }
     parity_json(scalar(host,"SELECT json_object('token',?,'office',json('true'))",key,"")?)?
 }
@@ -88,7 +88,7 @@ priv fn office_view(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance
     let action = req.route_id()
     let token = req.header("X-Tot-Office") ?? ""
     let key = digest(token)
-    let row = statement(host,"SELECT device,path,coalesce(project,''),coalesce(thread,''),coalesce(root,''),coalesce(revision,''),data,coalesce(stamp,'') FROM temp.viewer_grants WHERE key=? AND origin=? AND kind=?",
+    let row = statement(session_store(host)?,"SELECT device,path,coalesce(project,''),coalesce(thread,''),coalesce(root,''),coalesce(revision,''),data,coalesce(stamp,'') FROM viewer_grants WHERE key=? AND origin=? AND kind=?",
         [key.clone(),endpoint.clone(),if action==342 { "pending" } else { "session" }])?
     defer { let _ = SQLite.finish(row) }
     if !next_row(row)? || !viewer_allowed(host,column(row,0)?,endpoint,instance,now,true)? { return denied(403,"Open the document again from Tot.") }
@@ -100,7 +100,7 @@ priv fn office_view(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance
     let stamp = if attachment { "attachment" } else { office_stamp(root,path) }
     let changed = stamp!=column(row,7)?
     let session = if action==342 { secret()? } else { token.clone() }
-    run_sql(host,"UPDATE temp.viewer_grants SET key=?,kind='session',expires=? WHERE key=?",[digest(session),"${now+43200000}",key.clone()])?
+    run_sql(session_store(host)?,"UPDATE viewer_grants SET key=?,kind='session',expires=? WHERE key=?",[digest(session),"${now+43200000}",key.clone()])?
     if action==344 {
         return parity_json(first(host,"SELECT json_object('working',json('false'),'changed',json(?),'missing',json(?))",["$changed","${stamp==""}"],"")?)?
     }
@@ -114,7 +114,7 @@ priv fn office_view(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance
         if anchor=="" || units(anchor)>512 || units(quote)>3000 { return denied(400,"Choose a smaller selection.") }
         let text = first(host,"SELECT 'Document selection '||json_patch(json_object('path',?,'revision',?,'anchor',?),json_object('quote',nullif(?,''),'attachment',json(nullif(?,'false'))))",[path,prior,anchor,quote,"$attachment"],"")?
         let id = secret()?
-        if first(host,"INSERT INTO temp.viewer_grants(key,kind,origin,device,expires,selection) SELECT ?,'selection',?,?,?,? WHERE (SELECT count(*) FROM temp.viewer_grants WHERE kind='selection')<128 RETURNING key",
+        if first(session_store(host)?,"INSERT INTO viewer_grants(key,kind,origin,device,expires,selection) SELECT ?,'selection',?,?,?,? WHERE (SELECT count(*) FROM viewer_grants WHERE kind='selection')<128 RETURNING key",
             [digest(id),endpoint.clone(),column(row,0)?,"${now+30000}",text.clone()],"")?=="" { return http.Response.status(429) }
         return parity_json(first(host,"SELECT json_object('id',?,'text',?)",[id,text],"")?)?
     }
@@ -124,7 +124,7 @@ priv fn office_view(host: Tx, tx: Tx, req: http.Request, endpoint: str, instance
         move data
     }
     let revision = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
-    run_sql(host,"UPDATE temp.viewer_grants SET revision=?,stamp=? WHERE key=?",[revision.clone(),stamp,digest(session)])?
+    run_sql(session_store(host)?,"UPDATE viewer_grants SET revision=?,stamp=? WHERE key=?",[revision.clone(),stamp,digest(session)])?
     http.Response.bytes(200,move bytes).with_content_type("application/octet-stream")
         .with_header("X-Tot-Office",session).with_header("X-Tot-Path",provider_component(path)).with_header("X-Tot-Revision",revision)
 }

@@ -787,7 +787,7 @@ priv fn snapshot_response(snap: ContextSnapshot, meter_only: bool) -> http.Respo
 // Compute context usage from V2 thread projections, matching src/chat/context-usage.ts.
 // Meter-only requests read only provider threads and provider turns.
 fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnapshot
-    needs { SQLite } fails { DbError, std.json.Bad } {
+    needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {
     let pt_count = 0i64
     let active_id = ""
     let thread_provider = ""
@@ -1030,7 +1030,9 @@ fn build_context_snapshot(tx: Tx, thread: str, meter_only: bool) -> ContextSnaps
                 let nid = attr(nref, "nativeId")
                 if parse_uuid_v7_ms(nid) is .Some(ms) {
                     let dates: Vec<str> = Vec.new()
-                    let d_local = scalar(tx, "SELECT date(?/1000.0,'unixepoch','localtime')", "$ms", "")?
+                    let d_local = if ms>=0 && ms<=9223372036854 {
+                        local_day(std.time.Timestamp { ns: ms*1000000 })
+                    } else { "" }
                     let d_utc = scalar(tx, "SELECT date(?/1000.0,'unixepoch')", "$ms", "")?
                     if d_local != "" { dates.push(d_local.clone()) }
                     if d_utc != "" && d_utc != d_local { dates.push(d_utc) }

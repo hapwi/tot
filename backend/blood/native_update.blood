@@ -61,15 +61,9 @@ priv fn copy_host_resources(source: str, target: str, depth: u64)
 // Called with the exclusive execution lock and both identities checked.
 // Keep complete snapshots, including committed WAL pages, beside the old
 // receipt. Never copy a live sqlite file as a sequence of ordinary files.
-fn save_update_stores(host: u64, execution: u64, previous: str)
+fn save_update_store(db: u64, name: str, previous: str)
     needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed } {
     let info = std.sys.Fs.lstat(previous)?
     if !previous.starts_with("/") || info.kind!=.Dir || (info.mode & 63u16)!=0 { fail DbError { code: 14 } }
-    for pair in [(host,"tot-dev.sqlite"),(execution,"tot-dev.execution.sqlite")] {
-        let path = "$previous/${pair.1}"
-        if std.sys.Fs.exists(path)? { fail DbError { code: 14 } }
-        provide { std.mem.Arena } {
-            copy_store(pair.0,std.ffi.CStr.from_str(path)?)?
-        }
-    }
+    provide { std.mem.Arena } { copy_store(db,"$previous/$name")? }
 }

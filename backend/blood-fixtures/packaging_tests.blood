@@ -80,7 +80,7 @@ priv fn hold(origin: str, workspace: str) needs { std.sys.Host }
 priv fn finish_turn(data: str, workspace: str) needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, NotFound } {
     std.sys.write_text("$workspace/release-model-held","")?
-    wait_for("$data/tot-dev.sqlite","SELECT status FROM work WHERE id='request-00000001'","completed")?
+    wait_for("$data/tot.db","SELECT status FROM work WHERE id='request-00000001'","completed")?
     assert std.sys.Fs.read_text("$workspace/deliveries")?.trim()=="model-held"
 }
 
@@ -131,8 +131,7 @@ test "packaged service lifecycle" {
             let info = std.json.Value.Null
             let installed = std.json.Value.Null
             let saved = ""
-            let state = "$data/tot-dev.sqlite"
-            let execution = "$data/tot-dev.execution.sqlite"
+            let state = "$data/tot.db"
             let selection = "SELECT value FROM settings WHERE key='chat-selection'"
             let options = std.sys.SpawnOptions.piped()
             options.stderr = .Inherit
@@ -174,7 +173,7 @@ test "packaged service lifecycle" {
                         assert api(origin,"chat/setup","{}")?.get("installed")?==installed
                         assert sql(state,selection)?==saved
                     }
-                    if turn==3 { assert sql(execution,"SELECT count(*) FROM tot_quit_guard")?=="0" }
+                    if turn==3 { assert sql(state,"SELECT count(*) FROM tot_quit_guard")?=="0" }
                 }
                 if turn==2 {
                     let id = field(info,"instanceId")?
@@ -190,11 +189,11 @@ test "packaged service lifecycle" {
                         "UPDATE $runs SET status='running' WHERE run_id='held'",
                         "UPDATE $runs SET status='completed' WHERE run_id='held'; INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status) VALUES('key','$env','test','held','req','hash','[]','Decision','now','pending')"
                     ] {
-                        let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",execution.clone(),statement.clone()],dir))?
+                        let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",state.clone(),statement.clone()],dir))?
                         lease(mut child,query,"N")?
                         assert api(origin,"machines?identity=1","")?==info
                     }
-                    let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",execution.clone(),"UPDATE tot_pending_inputs SET status='answered' WHERE key='key'"],dir))?
+                    let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",state.clone(),"UPDATE tot_pending_inputs SET status='answered' WHERE key='key'"],dir))?
                     lease(mut child,query,"Y")?
                     lease(mut child,"X","N")?
                     assert api(origin,"machines?identity=1","")?==info
@@ -203,12 +202,16 @@ test "packaged service lifecycle" {
                 } else { child.close_stdin() }
                 assert child.wait_within(5000000000)? is .Some(.Code { code: 0 })
             }
-            std.sys.Fs.rename(execution,"$data/held")?
+            for name in ["tot-dev.sqlite","tot-dev.execution.sqlite","tot-dev.usage.sqlite"] {
+                assert !std.sys.Fs.exists("$data/$name")?
+            }
+            assert sql(state,"PRAGMA integrity_check")?=="ok"
+            std.sys.Fs.rename(state,"$data/held")?
             reject(service(dir,stage,data,false)?)?
-            assert !std.sys.Fs.exists(execution)?
-            std.sys.write_text(execution,"")?
+            assert !std.sys.Fs.exists(state)?
+            std.sys.write_text(state,"")?
             reject(service(dir,stage,data,false)?)?
-            assert std.sys.Fs.stat(execution)?.len==0
+            assert std.sys.Fs.stat(state)?.len==0
         })?
     }
 }
@@ -447,7 +450,7 @@ priv fn upgrade_fixture(root: str, fixture: str) -> std.json.Value needs { std.s
 }
 
 // The build gate also runs in containers without private network namespaces.
-// Copy, verify and back up both stores there without starting a listener.
+// Copy, verify and back up the database there without starting a listener.
 test "packaged service lifecycle offline migration and next update" {
     provide { std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-copy", |dir: str| -> () {
@@ -473,14 +476,15 @@ test "packaged service lifecycle offline migration and next update" {
             let receipt = std.json.decode<std.json.Value>(run(prepare)?)?.get("receipt")?
             assert field(receipt,"instanceId")?==instance && field(receipt,"runtime")?=="blood"
             assert field(receipt,"workerEnvironmentId")?==environment && field(receipt,"chatEnvironmentId")?==environment
-            let saved = "$backup/tot-dev.sqlite"
+            let saved = "$backup/tot.db"
+            assert std.sys.Fs.list(backup)?.len()==1 && field(receipt,"database")?=="tot.db"
             assert sql(saved,"SELECT count(*) FROM settings WHERE key='host-app-update'")?=="0"
             assert sql(saved,"SELECT value FROM settings WHERE key='host-app-update-policy'")?==r#"{"approved":false}"#
             assert sql("$original/tot.sqlite","SELECT count(*) FROM settings WHERE key='host-app-update'")?=="1"
             let rows = "SELECT id,role,text,created_at FROM messages ORDER BY rowid"
             assert sql(saved,rows)?==sql("$original/tot.sqlite",rows)?
             assert sql(saved,"SELECT count(*) FROM memory_message_search WHERE memory_message_search MATCH 'ALPHA'")?=="1"
-            assert sql("$backup/tot-dev.execution.sqlite","SELECT id FROM tot_environment")?==environment
+            assert sql(saved,"SELECT id FROM tot_environment")?==environment
             refused(prepare,"Cannot open")?
             assert sql(saved,rows)?==sql("$original/tot.sqlite",rows)?
         })?
@@ -564,8 +568,8 @@ test "packaged upgrade and rollback" {
             assert snapshot("$target/skills")?.lines().len()==4 && snapshot("$target/tailnet")?!=""
             assert run(cmd(["find","tailnet","-perm","/077"],target))?==""
             assert std.sys.Fs.read_text("$target/proof/shot.png")?=="proof"
-            let state = "$target/tot-dev.sqlite"
-            let db = "$target/tot-dev.execution.sqlite"
+            let state = "$target/tot.db"
+            let db = state.clone()
             let original = "$old/tot.sqlite"
             let kept = "SELECT key,value FROM settings WHERE key NOT IN ('chat-t3-runtime','connection','chat-t3-auth','worker-stream-auth','upgraded-from') AND key NOT GLOB 'group-room*' AND key NOT GLOB 'acting-for:$env:*' ORDER BY key"
             for query in [kept,"SELECT key,value FROM worker_wakes ORDER BY key"] { assert sql(original,query)?==sql(state,query)? }
@@ -697,9 +701,90 @@ test "packaged upgrade and rollback" {
             let prior = "$data/statev2.sqlite"
             assert sql(prior,"PRAGMA integrity_check")?=="ok"
             let chat = field(made,"chat")?
-            assert sql(prior,"SELECT json_group_array(run_id ORDER BY ordinal) FROM orchestration_v2_projection_runs WHERE thread_id='$chat'")?==std.json.encode(made.get("runs")?)
+            assert sql(prior,"SELECT json_group_array(run_id) FROM (SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id='$chat' ORDER BY ordinal)")?==std.json.encode(made.get("runs")?)
             assert sql(prior,"SELECT status FROM orchestration_v2_projection_runs WHERE run_id='$running'")?=="running"
             assert snapshot(old)?==before
+        })?
+    }
+}
+
+test "packaged service lifecycle consolidates a split installation only once" {
+    provide { std.sys.Host, std.mem.Arena } {
+        std.r#test.with_temp_dir("tot-split", |dir: str| -> () {
+            let stage = required("TOT_TEST_BUNDLE")?
+            let made = upgrade_fixture(dir,required("TOT_TEST_UPGRADE")?)?.get("source")?
+            let data = "$dir/state"
+            let backup = "$dir/previous"
+            let settings = "$data/tot-dev.sqlite"
+            let execution = "$data/tot-dev.execution.sqlite"
+            let primary = "$data/tot.db"
+            std.sys.Fs.create_dir_mode(data,448u32)?
+            std.sys.Fs.make_dir_all("$data/tot-dev.execution/workspace")?
+            std.sys.Fs.create_dir_mode(backup,448u32)?
+            std.sys.Fs.rename("$dir/source/tot/tot.sqlite",settings)?
+            let instance = sql(settings,"SELECT value->>'$' FROM settings WHERE key='pairing:instanceId'")?
+            let env = field(made,"environmentId")?
+            let prepare = cmd(["$stage/bin/tot-host"],stage)
+            prepare.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_PORT=4317","TOT_DATA_DIR=$data",
+                "TOT_NATIVE_INSTANCE=$instance","TOT_NATIVE_ENVIRONMENT=$env","TOT_NATIVE_PREPARE=1",
+                "TOT_HOST_RELEASE=1","TOT_SUPERVISOR=$dir/supervisor","TOT_NATIVE_BACKUP=$backup"])
+            reject(prepare)?
+            assert !std.sys.Fs.exists(execution)? && !std.sys.Fs.exists(primary)?
+            std.sys.Fs.rename("$dir/source/tot/chat/backend-data/userdata/statev2.sqlite",execution)?
+            let _ = run(cmd(["sqlite3","-bail",execution.clone(),
+                "CREATE TABLE tot_environment(singleton INTEGER PRIMARY KEY,id TEXT NOT NULL); INSERT INTO tot_environment VALUES(1,'wrong')"],dir))?
+            reject(prepare)?
+            assert !std.sys.Fs.exists(primary)? && std.sys.Fs.list(backup)?.len()==0
+            let _ = run(cmd(["sqlite3","-bail",execution.clone(),"UPDATE tot_environment SET id='$env'"],dir))?
+            let _ = run(cmd(["sqlite3","-bail",settings.clone(),
+                "CREATE TABLE tot_host_schema(singleton INTEGER PRIMARY KEY,schema_version INTEGER,min_reader_version INTEGER); INSERT INTO tot_host_schema VALUES(1,99,99)"],dir))?
+            reject(prepare)?
+            assert !std.sys.Fs.exists(primary)? && std.sys.Fs.list(backup)?.len()==0
+            let _ = run(cmd(["sqlite3","-bail",settings.clone(),"UPDATE tot_host_schema SET schema_version=1,min_reader_version=1"],dir))?
+            // A well-formed file with a broken reference must not be published.
+            let _ = run(cmd(["sqlite3","-bail",settings.clone(),
+                "PRAGMA foreign_keys=OFF; CREATE TABLE orphan(k TEXT REFERENCES settings(key)); INSERT INTO orphan VALUES('missing')"],dir))?
+            let broken = (hash_file(dir,settings)?,hash_file(dir,execution)?)
+            reject(prepare)?
+            assert !std.sys.Fs.exists(primary)? && (hash_file(dir,settings)?,hash_file(dir,execution)?)==broken
+            let _ = run(cmd(["sqlite3","-bail",settings.clone(),"DROP TABLE orphan"],dir))?
+            std.sys.Fs.rename(backup,"$dir/rejected-backup")?
+            std.sys.Fs.create_dir_mode(backup,448u32)?
+            let before = (hash_file(dir,settings)?,hash_file(dir,execution)?)
+            let partial = "$data/tot.db.partial"
+            std.sys.Fs.rename(partial,"$dir/rejected-copy")?
+            std.sys.Fs.symlink(backup,partial)?
+            reject(prepare)?
+            assert !std.sys.Fs.exists(primary)? && std.sys.Fs.list(backup)?.len()==2
+            std.sys.Fs.remove(partial)?
+            std.sys.Fs.create_dir_mode(partial,448u32)?
+            std.sys.write_text("$partial/tot.db","interrupted")?
+            std.sys.Fs.rename(backup,"$dir/first-backup")?
+            std.sys.Fs.create_dir_mode(backup,448u32)?
+            let receipt = std.json.decode<std.json.Value>(run(prepare)?)?.get("receipt")?
+            assert field(receipt,"instanceId")?==instance && field(receipt,"chatEnvironmentId")?==env
+            assert (hash_file(dir,settings)?,hash_file(dir,execution)?)==before
+            let chats = "SELECT rowid,id,text FROM messages ORDER BY rowid"
+            let events = "SELECT count(*) FROM orchestration_events"
+            assert sql(primary,"PRAGMA integrity_check")?=="ok"
+            assert sql(primary,chats)?==sql(settings,chats)? && sql(primary,events)?==sql(execution,events)?
+            assert sql("$backup/tot-dev.sqlite",chats)?==sql(settings,chats)?
+            assert sql("$backup/tot-dev.execution.sqlite",events)?==sql(execution,events)?
+            let _ = run(cmd(["sqlite3","-bail",primary.clone(),"INSERT INTO settings VALUES('new-write','true')"],dir))?
+            std.sys.Fs.rename(backup,"$dir/second-backup")?
+            std.sys.Fs.create_dir_mode(backup,448u32)?
+            let _ = run(prepare)?
+            assert std.sys.Fs.list(backup)?.len()==1
+            assert sql("$backup/tot.db","SELECT value FROM settings WHERE key='new-write'")?=="true"
+            assert sql("$backup/tot.db",events)?==sql(execution,events)?
+            // Once selected, missing state cannot fall back to the rollback copies.
+            std.sys.Fs.rename(primary,"$dir/held")?
+            let selected = cmd(["$stage/bin/tot-host"],stage)
+            selected.env = .Some(["PATH=/usr/bin:/bin","HOME=$dir","TOT_PORT=4317","TOT_DATA_DIR=$data",
+                "TOT_NATIVE_INSTANCE=$instance","TOT_NATIVE_ENVIRONMENT=$env","TOT_NATIVE_PREPARE=1",
+                "TOT_HOST_RELEASE=1","TOT_SUPERVISOR=$dir/supervisor","TOT_NATIVE_DATABASE=tot.db"])
+            reject(selected)?
+            assert !std.sys.Fs.exists(primary)? && sql("$dir/held","SELECT value FROM settings WHERE key='new-write'")?=="true"
         })?
     }
 }

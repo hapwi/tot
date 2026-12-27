@@ -1,0 +1,70 @@
+namespace tools
+
+// Only dependency preparation can fetch. Staging uses the list and digests
+// from the Git archive, never the working tree's choice of sources.
+fn engine_inputs(cwd: str, fetch: bool) needs { std.sys.Host }
+    fails { Failure, std.sys.IoError, std.Malformed } {
+    let cache = "backend/blood/engine/src"
+    let manifest = std.sys.Fs.read_text("$cwd/engine/sources.sha256")?
+    let missing = false
+    let files: Vec<str> = []
+    for line in manifest.lines() {
+        if line=="" { continue }
+        let pair = line.split("  ")
+        require(pair.len()==2 && pair[0].len()==64,"Invalid bsqlite source digest.")?
+        let name = pair[1]
+        require(name.ends_with(".blood") && !name.starts_with("/") && !name.contains("..") && !name.contains("\\"),"Invalid bsqlite source path.")?
+        files.push(name.clone())
+        let path = "$cache/$name"
+        if std.sys.Fs.exists(path)? {
+            regular(path)?
+            let bytes = std.sys.Fs.read(path)?
+            if sha(bytes.view_of())==pair[0] {
+                if !fetch {
+                    let dest = "$cwd/engine/src/$name"
+                    std.sys.Fs.make_dir_all(std.path.parent(dest) ?? ".")?
+                    std.sys.Fs.write(dest,bytes)?
+                }
+                continue
+            }
+        }
+        require(fetch,"Missing or changed bsqlite input $name. Run scripts/tot deps.")?
+        missing = true
+    }
+    require(files.len()>0,"Missing bsqlite sources.")?
+    if !missing { return }
+
+    // Resolve the upstream package separately to keep its name available for
+    // the local workspace package. Only the listed Blood modules are used.
+    let dir = scratch()?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let lock = std.sys.Fs.read_text("$cwd/engine/upstream.lock")?
+    std.sys.write_text("$dir/package.blood",r#"Package {
+    name: "sources"
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock,.Fs,.Stdio] }]
+}"#)?
+    std.sys.write_text("$dir/package.lock",lock)?
+    let _ = invoke("blood",["pkg","fetch"],dir,true)?
+    require(std.sys.Fs.read_text("$dir/package.lock")?==lock,"bsqlite dependency lock drift.")?
+    let packages = std.sys.Fs.list("$dir/.blood/pkgs")?
+    require(packages.len()==1,"Unexpected bsqlite dependencies.")?
+    let input = "$dir/.blood/pkgs/${packages[0].name}"
+    let work = "$dir/src"
+    for name in files {
+        regular("$input/$name")?
+        std.sys.Fs.make_dir_all(std.path.parent("$work/$name") ?? ".")?
+        std.sys.Fs.write("$work/$name",std.sys.Fs.read("$input/$name")?)?
+    }
+    run("git",["apply","--no-index",std.sys.Fs.resolve("$cwd/engine/bsqlite.patch")?],work)?
+    for line in manifest.lines() {
+        if line=="" { continue }
+        let pair = line.split("  ")
+        require(sha(std.sys.Fs.read("$work/${pair[1]}")?.view_of())==pair[0],"bsqlite checksum mismatch for ${pair[1]}.")?
+    }
+    std.sys.Fs.make_dir_all(cache)?
+    for name in files {
+        let dest = "$cache/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(dest) ?? ".")?
+        std.sys.Fs.write(dest,std.sys.Fs.read("$work/$name")?)?
+    }
+}

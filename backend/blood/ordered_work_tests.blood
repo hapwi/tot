@@ -1,9 +1,9 @@
 namespace tot
 
 test "ordered requests retain owners, stops, resumption evidence and retries after reopen" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-order", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/host.sqlite")?
+            let path = "$dir/host.sqlite"
             let initial = std.json.decode<std.json.Value>(r#"{"action":"order","version":0,"evidence":"defer","items":[
                 {"id":"a","workId":"w","title":"Check","request":"Review","finishCriteria":"Tested","gate":"deferred","completion":"outcome"}]}"#)?
             let change = std.json.decode<std.json.Value>(r#"{"action":"order","version":1,"workId":"w","gate":"continue","evidence":"Go ahead"}"#)?
@@ -44,10 +44,10 @@ test "ordered requests retain owners, stops, resumption evidence and retries aft
 }
 
 test "ordered dependencies release independent branches and join only after both succeed" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?
@@ -95,10 +95,10 @@ test "ordered dependencies release independent branches and join only after both
 }
 
 test "ordered cancellation holds dependent execution but releases independent work" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?

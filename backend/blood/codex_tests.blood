@@ -8,9 +8,9 @@ priv fn protocol_child(scenario: str) -> std.sys.Command {
 }
 
 test "Codex transport matches native identities and preserves interleaved notifications" {
-    provide { std.sys.Host, SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         for scenario in ["new","resume","wrong"] {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             init_execution(db)?
@@ -84,8 +84,8 @@ test "Codex transport matches native identities and preserves interleaved notifi
 }
 
 test "local start recovery preserves unclaimed starts and blocks claimed, gated or external entries" {
-    provide { std.sys.Host, SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

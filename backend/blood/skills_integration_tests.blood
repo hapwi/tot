@@ -1,7 +1,7 @@
 namespace tot
 
 test "skills local updates and worker usage" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-skills", |dir: str| -> () { wh_case(dir,"skills")? })?
     }
 }

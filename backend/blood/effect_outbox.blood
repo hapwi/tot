@@ -10,14 +10,11 @@ CREATE INDEX IF NOT EXISTS tot_pending_photos ON tot_photos(uploaded) WHERE mess
 -- reject the entire database if a view uses ORDER BY inside an aggregate.
 DROP VIEW IF EXISTS tot_photo_sets;
 CREATE VIEW tot_photo_sets AS
-    SELECT thread_id,message_id,attachments,previews FROM (
-        SELECT thread_id,message_id,row_number() OVER photos AS seq,
-            json_group_array(json(meta)) OVER photos AS attachments,
-            json_group_array(json_set(meta,'$.url','/api/photo?id='||id)) OVER photos AS previews
-        FROM tot_photos WHERE message_id IS NOT NULL
-        WINDOW photos AS (PARTITION BY thread_id,message_id ORDER BY position
-            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
-    ) WHERE seq=1;
+    SELECT thread_id,message_id,json_group_array(json(meta)) AS attachments,
+        json_group_array(json_set(meta,'$.url','/api/photo?id='||id)) AS previews
+    FROM (SELECT thread_id,message_id,id,meta FROM tot_photos
+        WHERE message_id IS NOT NULL ORDER BY thread_id,message_id,position)
+    GROUP BY thread_id,message_id;
 CREATE TABLE IF NOT EXISTS tot_chat_origin (
     environment_id TEXT PRIMARY KEY, session_id TEXT UNIQUE NOT NULL, epoch TEXT UNIQUE NOT NULL,
     thread_id TEXT UNIQUE NOT NULL, selection_json TEXT NOT NULL, created_at TEXT NOT NULL
@@ -352,12 +349,11 @@ fn claim_effect_tx(tx: Tx, worker: str, kind: str, now: str, lease_ms: i64, skip
           WHERE c.status='pending' AND c.available_at<=?2 AND c.effect_type=?4
             AND (?4!='provider-turn.start' OR (c.attempt_count=0 AND c.lease_owner IS NULL
               AND c.lease_expires_at IS NULL AND c.completed_at IS NULL AND c.last_error IS NULL))
-            AND (?7='' OR c.effect_id IN (SELECT value FROM json_each(?7)))
-            AND (?6='false' OR EXISTS (SELECT 1 FROM (
-                SELECT effect_id,thread_id,run_id FROM tot_codex_starts WHERE ?4='provider-turn.start'
-                UNION ALL SELECT effect_id,thread_id,run_id FROM tot_local_captures WHERE ?4='checkpoint.capture'
-              ) s WHERE s.effect_id=c.effect_id
-                AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId'))
+            AND (?7='' OR c.effect_id IN (SELECT value FROM json_each(nullif(?7,''))))
+            AND (?6='false' OR (?4='provider-turn.start' AND EXISTS(
+                SELECT 1 FROM tot_codex_starts s WHERE s.effect_id=c.effect_id AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId'))
+                OR (?4='checkpoint.capture' AND EXISTS(
+                SELECT 1 FROM tot_local_captures s WHERE s.effect_id=c.effect_id AND s.thread_id=c.thread_id AND s.run_id=c.payload_json->>'runId')))
             AND (?5='false' OR c.effect_type!='provider-runtime.continue')
             AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox a WHERE a.thread_id=c.thread_id
               AND (a.effect_type='thread-title.generate')=(c.effect_type='thread-title.generate')

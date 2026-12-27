@@ -1,8 +1,8 @@
 namespace tot
 
 test "runtime mode dispatch binds exact receipts, retains supported sessions and replays idle transitions" {
-    provide { std.sys.Host, SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

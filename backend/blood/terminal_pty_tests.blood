@@ -19,11 +19,11 @@ test "terminal transcript strips split VT controls and preserves UTF-8 at the UT
 }
 
 test "managed PTY runs a foreground command in a disposable directory and respects generation replacement" {
-    provide { std.sys.Host, SQLite, pty.PtySys, std.os.Libc, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, pty.PtySys, std.os.Libc, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-pty", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let env = TerminalEnv { home: root.clone(), path: "/usr/bin:/bin", shell: "/bin/sh" }
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
@@ -53,11 +53,11 @@ priv fn test_process_gone(pid: i32) -> bool needs { std.sys.ProcSys } {
 }
 
 test "terminal scope cancellation closes the session including a separate child process group before releasing the lease" {
-    provide { std.sys.Host, SQLite, pty.PtySys, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, SQLite.Blood, pty.PtySys, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
         std.r#test.with_temp_dir("tot-pty-cancel", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             let env = TerminalEnv { home: root.clone(), path: "/usr/bin:/bin", shell: "/bin/sh" }
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
@@ -101,10 +101,18 @@ test "terminal scope cancellation closes the session including a separate child 
     }
 }
 
+// Release the writer only when terminal_progress backs off after a busy write.
+priv layer ReleaseTerminalLock(blocker: u64): std.sys.Clock needs { SQLite } {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { assert SQLite.exec(blocker,"COMMIT")==0 }
+}
+
 test "terminal retries a locked result without reviving a replaced generation" {
-    provide { std.sys.Host, SQLite, std.tasks.PoolTasks, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("terminal-busy", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let path = "$dir/execution.sqlite"
             let db = SQLite.open(path)
             defer { let _ = SQLite.close(db) }
             let blocker = SQLite.open(path)
@@ -113,17 +121,12 @@ test "terminal retries a locked result without reviving a replaced generation" {
             let tx = Tx { db }
             terminal_init(tx)?
             run_sql(tx,"INSERT INTO tot_terminals(terminal,generation,status,lane) VALUES('id','gen','running','1')",[])?
-            check_db(SQLite.exec(blocker,c"BEGIN IMMEDIATE"))?
-            assert storage_contention(SQLite.exec(db,c"BEGIN IMMEDIATE"))
-            scope {
-                let release = fork {
-                    std.sys.Clock.sleep(std.time.millis(150))
-                    SQLite.exec(blocker,c"COMMIT")==0
-                }
-                let saved = try terminal_progress(tx,"id","gen","done","exited","0")
-                assert std.tasks.Task.join(move release) is .Ok(true)
-                assert saved is .Ok(_)
+            check_db(SQLite.exec(blocker,"BEGIN IMMEDIATE"))?
+            assert storage_contention(SQLite.exec(db,"BEGIN IMMEDIATE"))
+            provide { ReleaseTerminalLock(blocker) } {
+                terminal_progress(tx,"id","gen","done","exited","0")?
             }
+            assert !SQLite.in_transaction(blocker)
             assert first(tx,"SELECT status='exited' AND output='done' AND exit_code=0 AND lane IS NULL FROM tot_terminals",[],"")?=="1"
             run_sql(tx,"UPDATE tot_terminals SET generation='new',status='running',output='new'",[])?
             terminal_progress(tx,"id","gen","old","error","")?

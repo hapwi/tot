@@ -180,13 +180,13 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
     defer std.sys.IoChild.abort(move child)
     let origin = read_origin(mut child)?
     assert origin.starts_with("http://127.0.0.1:")
-    let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+    let db = SQLite.open("$root/host/tot.db")
     defer { let _ = SQLite.close(db) }
-    let settings = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+    let settings = SQLite.open("$root/host/tot.db")
     defer { let _ = SQLite.close(settings) }
     assert db != 0 && settings != 0
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,"PRAGMA busy_timeout=5000"))?
     let h = HandoffHost { root: root.clone(), repo: repo.clone(), origin, host: Tx { db: settings }, tx: Tx { db } }
     let foreign = [
         ("acting-for:other:worker-x:run:run-x",r#"{"environmentId": "other", "threadId":"worker-x","runId":"run-x"}"#),
@@ -219,73 +219,73 @@ fn wh_case(root: str, name: str) needs { std.sys.Host, SQLite, std.mem.Arena } f
 }
 
 test "worker handoff mid_turn" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"mid_turn")? })?
     }
 }
 
 test "worker handoff queued" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"queued")? })?
     }
 }
 
 test "worker handoff effort" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"effort")? })?
     }
 }
 
 test "worker handoff pause" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"pause")? })?
     }
 }
 
 test "worker handoff stop" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"stop")? })?
     }
 }
 
 test "worker handoff restart" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"restart")? })?
     }
 }
 
 test "worker handoff decision" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"decision")? })?
     }
 }
 
 test "worker handoff waiting" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"waiting")? })?
     }
 }
 
 test "worker handoff lead" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"lead")? })?
     }
 }
 
 test "worker handoff whole_request" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"whole_request")? })?
     }
 }
 
 test "worker handoff storage" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"storage")? })?
     }
 }
 
 test "worker handoff files" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-handoff", |dir: str| -> () { wh_case(dir,"files")? })?
     }
 }

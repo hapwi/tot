@@ -88,7 +88,7 @@ fn approved_origin(tx: Tx, origin: str, endpoint: str, now: i64) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
     if origin == "" { return false }
     if origin == endpoint { return true }
-    if first(tx, "SELECT 1 FROM invitations WHERE expires>CAST(?1 AS INTEGER) AND grant_json->>'origin'=?2 LIMIT 1",
+    if first(session_store(tx)?, "SELECT 1 FROM invitations WHERE expires>CAST(?1 AS INTEGER) AND grant_json->>'origin'=?2 LIMIT 1",
         ["$now", origin.clone()], "")? == "1" { return true }
     for record in devices(tx)? {
         if record.device.origin == origin { return true }
@@ -105,8 +105,8 @@ fn invite(tx: Tx, input: std.json.DocNode, endpoint: str, instance: str, now: i6
     if (access != "control" && access != "read") || std.text.trim(label) == "" || units(label) > 64 {
         return denied(400, "Choose read or control access and a machine name up to 64 characters.")
     }
-    run_sql(tx, "DELETE FROM invitations WHERE expires<=CAST(? AS INTEGER)", ["$now"])?
-    if first(tx, "SELECT 1 FROM invitations LIMIT 1 OFFSET 19", [], "")? == "1" {
+    run_sql(session_store(tx)?, "DELETE FROM invitations WHERE expires<=CAST(? AS INTEGER)", ["$now"])?
+    if first(session_store(tx)?, "SELECT 1 FROM invitations LIMIT 1 OFFSET 19", [], "")? == "1" {
         return denied(400, "Too many pending invitations. Wait for their expiry.")
     }
     let code = secret()?
@@ -117,7 +117,7 @@ fn invite(tx: Tx, input: std.json.DocNode, endpoint: str, instance: str, now: i6
     let grant = Grant {
         id: id.clone(), origin: origin.clone(), label: name.clone(), access, expires
     }
-    run_sql(tx, "INSERT INTO invitations VALUES(?,?,?)", [hash, "$expires", std.json.encode(grant)])?
+    run_sql(session_store(tx)?, "INSERT INTO invitations VALUES(?,?,?)", [hash, "$expires", std.json.encode(grant)])?
     http.Response.json(200, Invitation {
         protocol: "tot-pairing-v1", invitation_id: id, instance_id: instance.clone(),
         endpoint: endpoint.clone(), origin, label: name, code, expires
@@ -132,7 +132,7 @@ fn exchange(tx: Tx, req_origin: str, input: std.json.DocNode, endpoint: str, ins
         return denied(400, "Invalid invitation or device name.")
     }
     let hash = digest(code)
-    let raw = scalar(tx, "SELECT grant_json FROM invitations WHERE hash=?", hash, "")?
+    let raw = scalar(session_store(tx)?, "SELECT grant_json FROM invitations WHERE hash=?", hash, "")?
     if raw == "" {
         return denied(401, "Invitation expired or already used.")
     }
@@ -152,7 +152,7 @@ fn exchange(tx: Tx, req_origin: str, input: std.json.DocNode, endpoint: str, ins
     let response = http.Response.json(201, Exchange { device, token: token.clone() })
     list.push(Credential { device: stored, hash: digest(token) })
     save_setting(tx, "pairing:devices", std.json.encode(list))?
-    run_sql(tx, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
+    run_sql(session_store(tx)?, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
     if endpoint.starts_with("https://") && same_origin {
         return response.with_header("Set-Cookie",device_cookie(token,.None,now))
     }
@@ -184,7 +184,7 @@ fn manage(tx: Tx, req: http.Request, endpoint: str, instance: str, now: i64) -> 
             if code == "" { return revoke(tx, field(input, "deviceId"), now)? }
             if !valid_token(code) { return denied(400, "Invalid pairing link.") }
             let hash = digest(code)
-            run_sql(tx, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
+            run_sql(session_store(tx)?, "DELETE FROM invitations WHERE hash=?", [hash.clone()])?
             http.Response.json(200, Done { ok: true })
         },
         9 => exchange(tx, req.header("Origin") ?? "", input, endpoint, instance, now)?,

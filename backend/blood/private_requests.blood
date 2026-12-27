@@ -8,7 +8,7 @@ const SECRET_TOOL: str = r#"{"type":"function","name":"tot_request_secret","desc
 fn worker_tools() -> str { "[$WORKER_TERMINAL_TOOL,$SKILLS_TOOL,$SECRET_TOOL]" }
 
 fn init_private(db: u64) needs { SQLite, std.sys.Fs } fails { DbError } {
-    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_private; CREATE TABLE tot_private(id TEXT PRIMARY KEY,thread TEXT,run TEXT,title TEXT,reason TEXT,status TEXT,file TEXT,at INTEGER)"))?
+    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_private; CREATE TABLE tot_private(id TEXT PRIMARY KEY,thread TEXT,run TEXT,title TEXT,reason TEXT,status TEXT,file TEXT,at INTEGER)"))?
     // The commands that could read them ended with the last launch.
     let _ = try std.sys.Fs.remove_tree("private")
 }
@@ -29,7 +29,7 @@ fn expire_private(host: Tx, now: i64) needs { SQLite, std.sys.Fs } fails { DbErr
 
 fn secret_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
     needs { SQLite, std.sys.Fs, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
-    let now = std.num.parse_i64(scalar(host,"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE ?=''","","0")?) ?? 0
+    let now = std.num.parse_i64(scalar(host,"SELECT CAST(unixepoch('now','subsec')*1000 AS INTEGER) WHERE ?=''","","0")?) ?? 0
     let action = attr(args,"action")
     if action=="ask" {
         let label = std.text.trim(attr(args,"label"))
@@ -56,10 +56,10 @@ fn secret_tool(host: Tx, plan: CodexStart, args: std.json.Value) -> str
 
 // Gives the user a moment to answer without a transaction or a busy loop.
 fn await_private(id: str) needs { SQLite, std.sys.Clock } fails { DbError } {
-    let db = SQLite.open(c"tot-dev.sqlite")
+    let db = SQLite.open(PRIMARY_STORE)
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
     for _ in 0u64..16 {
         if scalar(Tx { db },"SELECT status FROM tot_private WHERE id=?",id,"")?!="pending" { return }
         std.sys.Clock.sleep(std.time.millis(250))

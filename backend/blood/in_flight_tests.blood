@@ -3,8 +3,8 @@ namespace tot
 // TypeScript test/work-summary.test.ts "In flight dismisses exact idle
 // attention" fixture, reduced to the blocked task and the unrelated hold.
 test "in flight matches saved TypeScript revisions and never dispatches a retry" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -45,8 +45,8 @@ test "in flight matches saved TypeScript revisions and never dispatches a retry"
 }
 
 test "in flight receipts bind child assignments and plan revisions but exclude control rows" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

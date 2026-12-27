@@ -1,8 +1,8 @@
 namespace tot
 
 test "quick review binds one inspected item while detailed review still requires explicit proof" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -31,8 +31,8 @@ test "quick review binds one inspected item while detailed review still requires
 }
 
 test "third correction requires progress and fresh evidence and rejects repeated work" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?
@@ -55,8 +55,8 @@ test "third correction requires progress and fresh evidence and rejects repeated
 }
 
 test "revision upgrade preserves the two previous decisions and accepts another correction" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

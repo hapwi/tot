@@ -1,9 +1,9 @@
 namespace tot
 
 test "first turn rolls back on outbox failure and recovers without resending" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("turn", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let path = "$dir/execution.sqlite"
             let db = SQLite.open(path)
             assert db != 0
             init_execution(db)?

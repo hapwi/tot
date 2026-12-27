@@ -70,8 +70,8 @@ test "grok launch flag sanitization and environment isolation" {
 }
 
 test "grok CLI models parsing and ACP modelState reasoning effort normalization" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -166,8 +166,8 @@ test "grok spawn args, ask_user_question response mapping and inclusive token ac
     let live_compact = parse_grok_live_token_usage(compact_usage, .None, "2026-12-23T00:00:00.000Z") ?? ""
     assert live_compact != ""
 
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -224,8 +224,8 @@ test "grok spawn args, ask_user_question response mapping and inclusive token ac
 }
 
 test "grok worker selection resolves ready grok provider and rejects unsupported providers" {
-    provide { SQLite } {
-        let host_db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?
@@ -279,8 +279,8 @@ test "grok worker selection resolves ready grok provider and rejects unsupported
 }
 
 test "grok offline probe handles ready, unauthenticated, ACP fallback, and zero-prompt checks" {
-    provide { SQLite, std.sys.Host } {
-        let host_db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?

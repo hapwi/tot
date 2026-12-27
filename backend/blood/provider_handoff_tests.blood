@@ -65,13 +65,13 @@ fn ph_case(root: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.
     defer std.sys.IoChild.abort(move child)
     let origin = read_origin(mut child)?
     assert origin.starts_with("http://127.0.0.1:")
-    let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+    let db = SQLite.open("$root/host/tot.db")
     defer { let _ = SQLite.close(db) }
-    let settings = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+    let settings = SQLite.open("$root/host/tot.db")
     defer { let _ = SQLite.close(settings) }
     assert db != 0 && settings != 0
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=5000"))?
+    check_db(SQLite.exec(settings,"PRAGMA busy_timeout=5000"))?
     let h = HandoffHost { root: root.clone(), repo, origin, host: Tx { db: settings }, tx: Tx { db } }
     let foreign = [
         ("acting-for:ext-env-99:ext-thread-99:run:ext-run-99",r#"{"originId": "ext-origin-1", "environmentId": "ext-env-99", "projectId": "ext-proj-99", "threadId": "ext-thread-99", "runId": "ext-run-99"}"#),
@@ -93,7 +93,7 @@ fn ph_case(root: str) needs { std.sys.Host, SQLite, std.mem.Arena } fails { std.
 }
 
 test "cross-provider conversation handoff survives failure and restart" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-blood-handoff",|dir: str| -> () { ph_case(dir)? })?
     }
 }

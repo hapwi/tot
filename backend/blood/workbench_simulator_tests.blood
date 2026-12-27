@@ -21,8 +21,8 @@ priv layer SimulatorFixture(db: u64): SimulatorBackend needs { SQLite } {
 }
 
 test "simulator filters devices and binds control and media to the owner and exact session" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         init_execution(db)?
@@ -80,8 +80,8 @@ test "simulator filters devices and binds control and media to the owner and exa
 }
 
 test "simulator validates controls and only accepts matching successful RPC replies" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let h = Tx { db }
         assert sim_control(h,r#"{"type":"key","phase":"down","usage":116}"#,"portrait",true)?.0==0
@@ -105,8 +105,8 @@ priv layer RevokeOnFrame(db: u64): SimulatorOutput needs { SQLite } {
 }
 
 test "simulator screenshot uses POST and the multipart relay stops on paired device revocation" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         init_execution(db)?

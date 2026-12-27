@@ -8,7 +8,7 @@ priv struct PageFolder { project: str, title: str, thread: str, root: str }
 priv struct PageProbe { kind: str, title: str }
 
 fn init_pages(db: u64) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_pages; CREATE TABLE tot_pages(id INTEGER PRIMARY KEY,at INTEGER,data TEXT)"))?
+    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_pages; CREATE TABLE tot_pages(id INTEGER PRIMARY KEY,at INTEGER,data TEXT)"))?
 }
 
 // Linux lists listeners with ss and macOS with lsof. None means neither ran.

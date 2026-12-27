@@ -90,7 +90,7 @@ priv fn provider_wait_complete(tx: Tx, key: str) needs { SQLite,std.sys.Clock } 
 }
 
 test "provider management compiled host protects credentials, busy edits and restart" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-providers",|dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             provider_test_peers(root)?
@@ -100,7 +100,7 @@ test "provider management compiled host protects credentials, busy edits and res
                 defer std.sys.IoChild.abort(move host)
                 let origin = provider_test_origin(mut host)?
                 let site = ProviderSite { origin: origin.clone() }
-                let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+                let db = SQLite.open("$root/tot.db")
                 assert db!=0
                 defer { let _ = SQLite.close(db) }
                 let tx = Tx { db }
@@ -227,11 +227,11 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
             let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_$variable=$root/$binary"])?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let site = ProviderSite { origin: provider_test_origin(mut host)? }
-            let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+            let db = SQLite.open("$root/tot.db")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             if turn==1 {
                 save_setting(tx,"run-usage:external",external)?
                 let view = provider_site_call(site,"api/providers","",200)?
@@ -293,11 +293,11 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
                 let stopped = std.sys.Fs.read_text("$root/cancelled")?
                 assert stopped!=""
                 if name=="grok" { assert stopped.contains("ctrl_c") }
-                let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+                let execution = SQLite.open("$root/tot.db")
                 defer { let _ = SQLite.close(execution) }
                 let run = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
                 let exec = Tx { db: execution }
-                check_db(SQLite.exec(execution,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(execution,"PRAGMA busy_timeout=3000"))?
                 for _ in 0..150 {
                     if scalar(exec,run,"provider-interrupt-00001","")?=="interrupted" { break }
                     std.sys.Clock.sleep(std.time.millis(50))
@@ -320,7 +320,7 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
                         let path = std.sys.Fs.read_text("$root/quota-path")?
                         assert path.starts_with("$root/") && !path.contains("/../")
                         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
-                        let conv = SQLite.open(std.ffi.CStr.from_str(path)?)
+                        let conv = SQLite.open(path)
                         defer { let _ = SQLite.close(conv) }
                         run_sql(Tx { db: conv },"CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_payload BLOB)",[])?
                         run_sql(Tx { db: conv },"INSERT INTO steps VALUES(1,17,cast('RESOURCE_EXHAUSTED (code 429): reason: QUOTA_EXHAUSTED' AS blob))",[])?
@@ -347,28 +347,28 @@ priv fn exercise_provider_turns(name: str, binary: str, variable: str, model: st
 }
 
 test "provider host Grok ACP resumes without replay" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         exercise_provider_turns("grok","grok","GROK","grok-4.6",r#"{"reasoningEffort":"xhigh"}"#,"grok offline reply")?
     }
 }
 test "provider host Antigravity resumes ACP with model configuration" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         exercise_provider_turns("antigravity","agy","ANTIGRAVITY","gemini-4-neon",r#"{"thought_level":"high"}"#,"antigravity offline reply")?
     }
 }
 test "provider host Pi resumes RPC session with thinking options" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         exercise_provider_turns("pi","pi","PI","openrouter/deepseek/deepseek-v4-flash",r#"{"thinking":"xhigh"}"#,"pi offline reply")?
     }
 }
 test "provider host Claude resumes with effort and extended context" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         exercise_provider_turns("claudeAgent","claude","CLAUDE","claude-opus-4-6",r#"{"effort":"high","contextWindow":"1m","fastMode":true}"#,"Claude offline reply")?
     }
 }
 
 test "provider host OpenCode v1 and authenticated v2 deliver SSE and reject unsafe settings" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-oc",|dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             provider_test_peers(root)?
@@ -383,11 +383,11 @@ test "provider host OpenCode v1 and authenticated v2 deliver SSE and reject unsa
             let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_OPENCODE=$peer"])?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let site = ProviderSite { origin: provider_test_origin(mut host)? }
-            let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+            let db = SQLite.open("$root/tot.db")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let view = provider_site_call(site,"api/providers","",200)?
             assert provider_row(tx,view,"opencode")?.contains("1.18.32")
             for id in ["opencode-old","opencode-v2"] {
@@ -407,9 +407,9 @@ test "provider host OpenCode v1 and authenticated v2 deliver SSE and reject unsa
                 let status = scalar(tx,"SELECT ?->>'status'",provider_row(tx,checked,"opencode-v2")?,"")?
                 assert status==(if password=="wrong-secret" { "error" } else { "ready" })
             }
-            let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+            let execution = SQLite.open("$root/tot.db")
             defer { let _ = SQLite.close(execution) }
-            check_db(SQLite.exec(execution,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(execution,"PRAGMA busy_timeout=3000"))?
             let exec = Tx { db: execution }
             for version in ["v1","v2"] {
                 let selection = if version=="v1" {
@@ -573,9 +573,9 @@ priv fn provider_custom_lead(site: ProviderSite, root: str, name: str, binary: s
     needs { SQLite,std.sys.Host,std.mem.Arena } fails { DbError,std.sys.IoError,std.Malformed } {
     let dir = "$root/custom"
     std.sys.Fs.make_dir_all("$dir/config")?
-    let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+    let db = SQLite.open("$root/tot.db")
     defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
     let tx = Tx { db }
     let id = "$binary-work"
     let _ = provider_site_call(site,"api/providers/create","{\"instanceId\":\"$id\",\"driver\":\"$name\"}",200)?
@@ -632,11 +632,11 @@ priv fn provider_worker(name: str, binary: str, variable: str, model: str)
         let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_$variable=$root/$binary"])?,std.sys.SpawnOptions.piped())?
         defer std.sys.IoChild.abort(move host)
         let site = ProviderSite { origin: provider_test_origin(mut host)? }
-        let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+        let db = SQLite.open("$root/tot.db")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
-        check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+        check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
         let _ = provider_site_call(site,"api/projects/add",scalar(tx,"SELECT json_object('title','Provider project','workspaceRoot',?)",repo,"")?,200)?
         let selection = first(tx,"SELECT json_object('providerId',?1,'modelId',?2,'runtimeMode',?3)",[name.clone(),model.clone(),if name=="grok" { "auto" } else { "auto-accept-edits" }],"")?
         let _ = provider_site_call(site,"api/chat/selection",selection,200)?
@@ -684,19 +684,19 @@ priv fn provider_worker(name: str, binary: str, variable: str, model: str)
 }
 
 test "provider isolated Grok worker" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("grok","grok","GROK","grok-4.6")? }
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } { provider_worker("grok","grok","GROK","grok-4.6")? }
 }
 test "provider isolated Pi worker" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("pi","pi","PI","openrouter/deepseek/deepseek-v4-flash")? }
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } { provider_worker("pi","pi","PI","openrouter/deepseek/deepseek-v4-flash")? }
 }
 test "provider isolated Claude worker" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("claudeAgent","claude","CLAUDE","claude-opus-4-6")? }
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } { provider_worker("claudeAgent","claude","CLAUDE","claude-opus-4-6")? }
 }
 test "provider isolated Antigravity worker" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("antigravity","agy","ANTIGRAVITY","gemini-4-neon")? }
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } { provider_worker("antigravity","agy","ANTIGRAVITY","gemini-4-neon")? }
 }
 test "provider isolated OpenCode worker" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } { provider_worker("opencode","opencode","OPENCODE","anthropic/claude-sonnet-4-6")? }
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } { provider_worker("opencode","opencode","OPENCODE","anthropic/claude-sonnet-4-6")? }
 }
 
 priv fn provider_uploads(tx: Tx, site: ProviderSite, root: str, audio: bool) -> str
@@ -726,7 +726,7 @@ priv fn provider_uploads(tx: Tx, site: ProviderSite, root: str, audio: bool) -> 
 }
 
 test "provider host Antigravity legacy harness, auth redaction and setup status" {
-    provide { SQLite,std.sys.Host,std.mem.Arena } {
+    provide { SQLite.Blood,std.sys.Host,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-legacy",|dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
             provider_test_peers(root)?
@@ -737,7 +737,7 @@ test "provider host Antigravity legacy harness, auth redaction and setup status"
             let host = std.sys.spawn_io(provider_test_host(root,["TOT_BLOOD_ANTIGRAVITY=$root/agy"])?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let site = ProviderSite { origin: provider_test_origin(mut host)? }
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
             let _ = provider_site_call(site,"api/providers","",200)?

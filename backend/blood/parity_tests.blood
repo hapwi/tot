@@ -5,8 +5,8 @@ priv fn parity_body(response: http.Response) -> str {
 }
 
 test "HTTP parity resolves saved work links, scopes dismissal and stores owner event policies" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -35,8 +35,8 @@ test "HTTP parity resolves saved work links, scopes dismissal and stores owner e
 }
 
 test "runtime status redacts credentials and instructions match the active provider prompt" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -59,8 +59,8 @@ test "runtime status redacts credentials and instructions match the active provi
 }
 
 test "HTTP parity registers remote computers once and rejects local endpoints" {
-    provide { std.sys.Host, SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

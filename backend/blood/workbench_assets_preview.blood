@@ -43,7 +43,7 @@ priv fn preview_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, instan
     } else {
         if office_document(file.name,file.mime) {
             // Never launch a converter on the live reactor connection.
-            if first(host,"SELECT 1 FROM sqlite_temp_master WHERE name='viewer_worker'",[],"")?!="1" {
+            if first(session_store(host)?,"SELECT 1 FROM sqlite_schema WHERE name='viewer_worker'",[],"")?!="1" {
                 return denied(503,"Document conversion is unavailable.")
             }
             let command = std.sys.Env.var("TOT_SOFFICE") ?? "soffice"
@@ -62,7 +62,7 @@ priv fn preview_issue(host: Tx, tx: Tx, req: http.Request, endpoint: str, instan
         if !pdf || !header { return denied(422,"This attachment is not a supported PDF.") }
     }
     let key = secret()?
-    let stmt = prepare(host,"INSERT INTO temp.viewer_grants(key,kind,origin,device,expires,path,data) SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM temp.viewer_grants WHERE kind='pdf')<8 AND (SELECT count(*) FROM temp.viewer_grants)<384 AND (SELECT coalesce(sum(length(data)),0) FROM temp.viewer_grants)+length(?7)<=67108864 RETURNING key")?
+    let stmt = prepare(session_store(host)?,"INSERT INTO viewer_grants(key,kind,origin,device,expires,path,data) SELECT ?,?,?,?,?,?,? WHERE (SELECT count(*) FROM viewer_grants WHERE kind='pdf')<8 AND (SELECT count(*) FROM viewer_grants)<384 AND (SELECT coalesce(sum(length(data)),0) FROM viewer_grants)+length(?7)<=67108864 RETURNING key")?
     defer { let _ = SQLite.finish(stmt) }
     let fields = [digest(key),if office { "pending" } else { "pdf" },endpoint.clone(),device.clone(),"${issued+60000}",file.name.clone()]
     for i in 0u64..fields.len() { check_db(SQLite.bind(stmt,(i+1).to_i32(),std.bytes.of_str(fields[i])))? }
@@ -76,7 +76,7 @@ priv fn preview_open(host: Tx, req: http.Request, endpoint: str, instance: str, 
     if req.body_bytes().len>512 { return http.Response.status(413) }
     let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return http.Response.status(400) }
     let token = field(doc.root(),"token")
-    let row = statement(host,"DELETE FROM temp.viewer_grants WHERE key=? AND kind='pdf' AND origin=? RETURNING device,path,data",[digest(token),endpoint.clone()])?
+    let row = statement(session_store(host)?,"DELETE FROM viewer_grants WHERE key=? AND kind='pdf' AND origin=? RETURNING device,path,data",[digest(token),endpoint.clone()])?
     defer { let _ = SQLite.finish(row) }
     if !next_row(row)? || !viewer_allowed(host,column(row,0)?,endpoint,instance,now,false)? {
         return denied(404,"This preview has expired. Open it again from chat.")

@@ -28,10 +28,10 @@ priv fn ta_setup(host: Tx, tx: Tx) -> std.json.Value needs { SQLite, std.sys.Ran
 }
 
 test "task activity enforces revision evidence, idempotency, direct completion and stale/stop invalidation" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?
@@ -119,10 +119,10 @@ test "task activity enforces revision evidence, idempotency, direct completion a
 }
 
 test "task activity supports resume, bounded amend, worker actors, steering acceptance and host acceptance" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?
@@ -223,10 +223,10 @@ test "task activity supports resume, bounded amend, worker actors, steering acce
 }
 
 test "ordered continuation checks stale plan, stop_ordered_work, user cursor and binds launched work" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?
@@ -285,7 +285,7 @@ priv fn ta_host(dir: str) -> std.sys.Command needs { std.sys.Fs, std.sys.Env } f
 }
 
 test "compiled host connects tot_task_activity direct completion to ordered follow-through continuation and stop gates" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-ta-compiled", |dir: str| -> () {
             let root = "$dir/project"
             std.sys.Fs.create_dir_mode(root, 448u32)?
@@ -296,14 +296,14 @@ test "compiled host connects tot_task_activity direct completion to ordered foll
             let host = std.sys.spawn_io(ta_host(dir)?, std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            let settings = SQLite.open("$dir/tot.db")
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000"))?
-            check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db, "PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(settings, "PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let registration = scalar(tx, "SELECT json_object('title','Order Project','workspaceRoot',?)", root, "")?

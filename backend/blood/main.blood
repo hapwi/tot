@@ -5,7 +5,7 @@ const WORK_LANES: u64 = 16
 @derive(std.Json)
 struct Failure { error: str }
 
-layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move grok_executable: str, move pi_executable: str, move antigravity_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+layer Host(db: u64, usage_ready: bool, port: u16, move executable: str, move claude_executable: str, move opencode_executable: str, move grok_executable: str, move pi_executable: str, move antigravity_executable: str, move instance: str, move gateway_key: str, move home: str, move codex_home: str, move release: str, move hostname: str, move public_origin: str): http.App needs { SQLite, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/prompt-stash", 1u32)?
         b.add(.Post, "/api/prompt-stash", 2u32)?
@@ -208,6 +208,7 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
     }
 
     fn handle(mut req: http.Request) -> http.Response {
+        let execution = db
         if http.unmatched_response(req) is .Some(res) { return res }
         let endpoint = request_endpoint(db,req,"http://127.0.0.1:$port",public_origin)
         if endpoint=="" { return http.Response.status(403) }
@@ -305,7 +306,7 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                     if executable == "" { return denied(409,"No local Codex provider is configured.") }
                     let _ = worker_environment(host,Tx { db: execution })?
                     if !usage_ready { return denied(503,"Usage history cache is unavailable.") }
-                    sidebar_request()?
+                    sidebar_request(host)?
                 } else { usage_limits(host,Tx { db: execution },req,fallbacks,home)? }
                 return result.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
@@ -682,11 +683,14 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
                 })?
                 return history.with_header("Cache-Control","private, no-store").with_header("X-Tot-Instance",instance)
             }
-            if (req.route_id() >= 136 && req.route_id() <= 139) || req.route_id() == 41 || req.route_id() == 32 || req.route_id() == 28 || req.route_id() == 29 || req.route_id() == 30 {
+            if req.route_id()==29 || req.route_id()==30 {
+                let answer = worker_stop(db,req,endpoint,instance,now)?
+                return answer.with_header("Cache-Control","no-store")
+            }
+            if (req.route_id() >= 136 && req.route_id() <= 139) || req.route_id() == 41 || req.route_id() == 32 || req.route_id() == 28 {
                 let control = transaction(db, true, |mut host: Tx| -> http.Response {
                     if guard(host, req, endpoint, instance, now)? is .Some(rejected) { return rejected }
                     if req.route_id() == 41 || req.route_id() == 32 || req.route_id() >= 136 { return project_message(host,execution,req,enabled)? }
-                    if req.route_id() != 28 { return worker_stop(host, execution, req)? }
                     worker_control(host, execution, req, enabled)?
                 })?
                 return control.with_header("Cache-Control", "no-store")
@@ -737,12 +741,12 @@ layer Host(db: u64, execution: u64, usage_ready: bool, port: u16, move executabl
     }
 }
 
-priv fn close_pairs(pairs: Vec<(u64, u64)>) needs { SQLite } {
-    for pair in pairs { let _ = SQLite.close(pair.0); let _ = SQLite.close(pair.1) }
+priv fn close_handles(handles: Vec<u64>) needs { SQLite } {
+    for handle in handles { let _ = SQLite.close(handle) }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, SQLite, ServiceProcess, std.os.Libc } {
+    provide { std.sys.Host, SQLite.Blood, ServiceProcess, std.os.Libc } {
         try {
             let .Some(release) = host_release() else {
                 std.sys.Stdio.eprintln("Invalid Tot host release metadata.")
@@ -751,10 +755,6 @@ pub fn main() -> u8 {
             if std.sys.Env.var("TOT_NATIVE_STAGE") is .Some(target) {
                 if release==DEV_HOST { return 1u8 }
                 return stage_native_host(target,release)?
-            }
-            if !host_sqlite_supported() {
-                std.sys.Stdio.eprintln("Tot requires SQLite 3.45 or newer with ordered JSON aggregates and FTS5.")
-                return 1u8
             }
             let public_origin = std.sys.Env.var("TOT_PUBLIC_ORIGIN") ?? ""
             if public_origin!="" && public_authority(public_origin)=="" {
@@ -808,24 +808,40 @@ pub fn main() -> u8 {
                 return 1u8
             }
             let archive = std.sys.Env.var("TOT_BLOOD_IMPORT_PHOTOS") ?? ""
-            if archive != "" && (archive != "1" || std.sys.Fs.lstat("tot-dev.sqlite")?.kind != .File) { return 1u8 }
-            let db = SQLite.open(c"tot-dev.sqlite")
+            if archive!="" && archive!="1" { return 1u8 }
+            let split = split_installation()?
+            let backup: Option<str> = if preparing && bound { std.sys.Env.var("TOT_NATIVE_BACKUP") } else { .None }
+            if split {
+                if std.sys.Env.var("TOT_NATIVE_DATABASE").is_some() {
+                    std.sys.Stdio.eprintln("The installed Tot database is missing.")
+                    return 1u8
+                }
+                try { consolidate_split(pinned,expected,backup)? } catch {
+                    DbError { code } => {
+                        std.sys.Stdio.eprintln("Tot could not combine the installed databases (code $code). The originals were preserved.")
+                        return 1u8
+                    },
+                    other => fail other
+                }
+                if !bound { retire_split()? }
+            }
+            if archive=="1" && !std.sys.Fs.exists(PRIMARY_STORE)? { return 1u8 }
+            let db = SQLite.open(PRIMARY_STORE)
             if db == 0 { return 1u8 }
             defer { let _ = SQLite.close(db) }
             {
                 if archive == "1" { return import_photos(db)? }
-                let execution = SQLite.open(c"tot-dev.execution.sqlite")
-                if execution == 0 { return 1u8 }
-                defer { let _ = SQLite.close(execution) }
+                let execution = db
                 if bound && !bound_host(Tx { db },Tx { db: execution },pinned ?? "",expected ?? "")? {
                     std.sys.Stdio.eprintln("The installed Tot host identity changed.")
                     return 1u8
                 }
-                require_v2_store(Tx { db: execution })?
+                require_v2_store(Tx { db })?
+                check_host_reader(Tx { db })?
                 if preparing && bound {
-                    check_host_reader(Tx { db })?
-                    if std.sys.Env.var("TOT_NATIVE_BACKUP") is .Some(previous) {
-                        save_update_stores(db,execution,previous)?
+                    let _ = check_blood_execution_version(Tx { db })?
+                    if !split && backup is .Some(previous) {
+                        save_update_store(db,PRIMARY_STORE,previous)?
                     }
                     // An installed host already has selection, provider and
                     // workspace state. Avoid a second initialization on update.
@@ -833,8 +849,9 @@ pub fn main() -> u8 {
                     std.sys.Stdio.write_out("$output\n")?
                     return 0u8
                 }
+                init_execution(db)?
                 initialize(db)?
-                check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_limits; DROP TABLE IF EXISTS tot_limit_lock; CREATE TABLE tot_limits(env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT); CREATE TABLE tot_limit_lock(id INTEGER PRIMARY KEY); DROP TABLE IF EXISTS tot_github_repositories; CREATE TABLE tot_github_repositories(root TEXT PRIMARY KEY,data TEXT,at INTEGER)"))?
+                check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_limits; DROP TABLE IF EXISTS tot_limit_lock; CREATE TABLE tot_limits(env TEXT PRIMARY KEY,snapshot TEXT,expires INTEGER,binding TEXT); CREATE TABLE tot_limit_lock(id INTEGER PRIMARY KEY); DROP TABLE IF EXISTS tot_github_repositories; CREATE TABLE tot_github_repositories(root TEXT PRIMARY KEY,data TEXT,at INTEGER)"))?
                 init_reviews(db)?
                 init_network(db,public_origin!="")?
                 init_workbench_assets(db,resources)?
@@ -848,7 +865,6 @@ pub fn main() -> u8 {
                 let kits = if !packaged && resources!="" && !std.sys.Fs.exists("$resources/hapstack/SOURCE.json")? &&
                     std.sys.Fs.exists("$resources/vendor/hapstack/SOURCE.json")? { "$resources/vendor" } else { resources.clone() }
                 transaction(db,true,|mut host: Tx| -> () { activate_hapstack(host,kits)? })?
-                init_execution(execution)?
                 transaction(execution,true,|mut tx: Tx| -> () { terminal_init(tx)? })?
                 transaction(db, true, |mut tx: Tx| -> () { local_execution(tx, execution)? })?
                 let instance = transaction(db, true, |mut tx: Tx| -> str {
@@ -894,12 +910,12 @@ pub fn main() -> u8 {
                 transaction(db,true,|mut host: Tx| {
                     init_windows(host)?
                     desktop_browser_init(host)?
-                    check_db(SQLite.exec(db,c"CREATE TABLE IF NOT EXISTS tot_window_runtime(endpoint TEXT); DELETE FROM tot_window_runtime"))?
+                    check_db(SQLite.exec(db,"CREATE TABLE IF NOT EXISTS tot_window_runtime(endpoint TEXT); DELETE FROM tot_window_runtime"))?
                     run_sql(host,"INSERT INTO tot_window_runtime VALUES(?)",["http://127.0.0.1:$port"])?
                 })?
                 std.sys.Stdio.write_out("http://127.0.0.1:$port\n")?
                 let gateway_key = std.text.trim(std.sys.Fs.read_text("tot-dev.gateway.key") ?? "")
-                let usage_ready = executable!="" && (try sidebar_init()) is .Ok
+                let usage_ready = executable!="" && (try sidebar_init(Tx { db })) is .Ok
                 let home = std.sys.Env.var("HOME") ?? ""
                 let codex_home = match std.sys.Env.var("CODEX_HOME") {
                     .Some(v) if v != "" => if v.starts_with("/") { v } else { "" },
@@ -921,16 +937,21 @@ pub fn main() -> u8 {
                 let sessions_root = if codex_home != "" { "$codex_home/sessions" } else { "" }
                 let fallbacks = ProviderFallbacks { codex: executable.clone(), claude: claude_executable.clone(), opencode: opencode_executable.clone(), grok: grok_executable.clone(), pi: pi_executable.clone(), antigravity: antigravity_executable.clone() }
                 let variables = std.sys.EnvMap.from(base_env.view_of())?
-                let slow_db: Vec<(u64, u64)> = Vec.new()
-                defer close_pairs(slow_db)
+                let slow_db: Vec<u64> = Vec.new()
+                defer close_handles(slow_db)
                 for _ in 0u64..(SLOW_WORKERS+1) {
-                    let pair = (SQLite.open(c"tot-dev.sqlite"),SQLite.open(c"tot-dev.execution.sqlite"))
-                    slow_db.push(pair)
-                    if pair.0==0 || pair.1==0 { fail DbError { code: 14 } }
-                    check_db(SQLite.exec(pair.0,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
-                    check_db(SQLite.exec(pair.1,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
+                    let handle = SQLite.open(PRIMARY_STORE)
+                    if handle==0 { fail DbError { code: 14 } }
+                    slow_db.push(handle)
+                    check_db(SQLite.exec(handle,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
                 }
-                init_viewer_worker(slow_db[SLOW_WORKERS].0)?
+                init_viewer_worker(slow_db[SLOW_WORKERS])?
+                let work_polls = std.sync.Channel.new<u8>(1)
+                let term_polls = std.sync.Channel.new<u8>(1)
+                defer std.sync.Channel.close_drain(move work_polls,|move _v: u8| {})
+                defer std.sync.Channel.close_drain(move term_polls,|move _v: u8| {})
+                let _ = work_polls.try_send(1u8)
+                let _ = term_polls.try_send(1u8)
                 let relay_hints=std.sync.Channel.new<u8>(1)
                 defer std.sync.Channel.close_drain(move relay_hints,|move _v: u8| {})
                 let viewers = std.sync.Channel.new<SlowJob>(8)
@@ -955,36 +976,38 @@ pub fn main() -> u8 {
                         defer std.tasks.Task.cancel(move relays)
                         let tailnet = fork { provide { std.sys.Env.Fixed(variables.clone()) } { serve_tailnet(if public_origin=="" { helper.clone() } else { "" },"http://127.0.0.1:$port",relay_hints) } }
                         defer std.tasks.Task.cancel(move tailnet)
-                        let term0 = fork { if any_provider { serve_terminals(environment,"term0",home,path,shell) } }
+                        let term0 = fork { if any_provider { serve_terminals(environment,"term0",home,path,shell,term_polls) } }
                         defer std.tasks.Task.cancel(move term0)
-                        let term1 = fork { if any_provider { serve_terminals(environment,"term1",home,path,shell) } }
+                        let term1 = fork { if any_provider { serve_terminals(environment,"term1",home,path,shell,term_polls) } }
                         defer std.tasks.Task.cancel(move term1)
-                        let term2 = fork { if any_provider { serve_terminals(environment,"term2",home,path,shell) } }
+                        let term2 = fork { if any_provider { serve_terminals(environment,"term2",home,path,shell,term_polls) } }
                         defer std.tasks.Task.cancel(move term2)
-                        let term3 = fork { if any_provider { serve_terminals(environment,"term3",home,path,shell) } }
+                        let term3 = fork { if any_provider { serve_terminals(environment,"term3",home,path,shell,term_polls) } }
                         defer std.tasks.Task.cancel(move term3)
-                        let chat = fork { if any_provider { serve_provider_jobs(fallbacks,environment,"chat",home,path,base_env.view_of()) } }
+                        defer term_polls.close()
+                        let chat = fork { if any_provider { serve_provider_jobs(fallbacks,environment,"chat",home,path,base_env.view_of(),work_polls) } }
                         defer std.tasks.Task.cancel(move chat)
                         // Leads, personas and workers share these lanes. Each lane runs one turn.
                         let work = fork {
-                            let _ = std.tasks.run_workers(if any_provider { WORK_LANES } else { 1 },|_| -> () { if any_provider { serve_provider_jobs(fallbacks,environment,"work",home,path,base_env.view_of()) } })
+                            let _ = std.tasks.run_workers(if any_provider { WORK_LANES } else { 1 },|_| -> () { if any_provider { serve_provider_jobs(fallbacks,environment,"work",home,path,base_env.view_of(),work_polls) } })
                         }
                         defer std.tasks.Task.cancel(move work)
+                        defer work_polls.close()
                         // Each slow lane has its own connections: a SQLite transaction belongs to one.
-                        let slow0 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[0].0, slow_db[0].1, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[0].0,instance,port,public_origin) } }
+                        let slow0 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[0], usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[0],instance,port,public_origin) } }
                         defer std.tasks.Task.cancel(move slow0)
-                        let slow1 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[1].0, slow_db[1].1, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[1].0,instance,port,public_origin) } }
+                        let slow1 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[1], usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[1],instance,port,public_origin) } }
                         defer std.tasks.Task.cancel(move slow1)
-                        let slow2 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[2].0, slow_db[2].1, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[2].0,instance,port,public_origin) } }
+                        let slow2 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[2], usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[2],instance,port,public_origin) } }
                         defer std.tasks.Task.cancel(move slow2)
-                        let slow3 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[3].0, slow_db[3].1, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[3].0,instance,port,public_origin) } }
+                        let slow3 = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[3], usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(jobs,replies,slow_db[3],instance,port,public_origin) } }
                         defer std.tasks.Task.cancel(move slow3)
-                        let viewer = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[SLOW_WORKERS].0, slow_db[SLOW_WORKERS].1, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(viewers,replies,slow_db[SLOW_WORKERS].0,instance,port,public_origin) } }
+                        let viewer = fork { provide { std.sys.Env.Fixed(variables.clone()), Host(slow_db[SLOW_WORKERS], usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } { serve_slow(viewers,replies,slow_db[SLOW_WORKERS],instance,port,public_origin) } }
                         defer std.tasks.Task.cancel(move viewer)
                         defer viewers.close()
                         defer jobs.close()
-                        provide { Host(db, execution, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
-                            serve_live(listener,options,db,execution,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider)?
+                        provide { Host(db, usage_ready, port, executable.clone(), claude_executable.clone(), opencode_executable.clone(), grok_executable.clone(), pi_executable.clone(), antigravity_executable.clone(), instance.clone(), gateway_key.clone(), home.clone(), codex_home.clone(), release.clone(), hostname.clone(), public_origin.clone()) } {
+                            serve_live(listener,options,db,port,instance,release,hostname,leased,control,public_origin,jobs,viewers,replies,any_provider)?
                         }
                     }
                 }

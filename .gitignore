@@ -4,6 +4,9 @@
 node_modules/
 .tot/
 *.sqlite
+tot.db
+tot.db-*
+tot.db.partial/
 *.sqlite-wal
 *.sqlite-shm
 dist/

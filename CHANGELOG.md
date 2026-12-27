@@ -17,7 +17,8 @@
 - Project leads can verify a thread after a tool update, read files from its actual checkout and distinguish failed checks from successful reruns, including checks that write to a log.
 - The sidebar opens with the last 28-day token count and chart for this host while fresh usage loads in the background.
 - Moving an existing host to Blood now keeps the original installation and copies conversations, projects, settings and attachments. After the one-time desktop install, choose **Upgrade this computer** on the host.
-- Host updates prepare files while Tot is running, wait for active work and back up both databases before switching. If a question or approval is holding up the update, **Review decision** opens the matching thread.
+- Tot now keeps conversations, settings and project work in one database. Upgrades verify the combined copy and keep the original files for recovery.
+- Host updates prepare files while Tot is running, wait for active work and back up your data before switching. If a question or approval is holding up the update, **Review decision** opens the matching thread.
 - Ask Tot to add a folder or create a project from chat. Follow-up questions and tasks go to the project lead without asking you to repeat the path. Existing chats pick up updated tools while keeping their history.
 - Tot installs and updates its own copy of Hapstack on the host. Chat, project leads and workers can use local skills by name, including “catchup”, and keep using the managed copy offline.
 - Tot Dev uses the host’s GitHub and TanStack Source sign-ins. Tot can load your Source skill and use the appropriate CLI for each project.
@@ -29,7 +30,7 @@
 - Follow-ups can steer Tot, the project lead and the worker while they’re still working. Rapid messages keep their order even when they arrive out of order. Tot reports the latest reviewed result.
 - Tot Dev keeps a separate workspace per checkout. It builds local edits in the background, waits for active work to finish and keeps the previous session open if compilation fails. A Mac window can connect to a Linux development host.
 - Tot now runs project work and the optional webhook relay in Blood. The desktop no longer installs or starts a Node server. The relay keeps queued events across restarts.
-- The Linux AppImage now includes SQLite inside Tot’s host, so an older system SQLite no longer prevents startup.
+- Tot on Mac and Linux now opens your existing chats and projects with a database engine written in Blood, so startup no longer depends on the system SQLite version.
 - Tot Dev now recognizes signed-in Codex installations managed by Vite Plus while keeping development data separate.
 - Tot gives shorter answers about its capabilities and checks for named folders on the host even when no projects are registered.
 - The development chat and runtime commands now use the Blood host directly. Developers can benchmark state refreshes with a temporary local database.

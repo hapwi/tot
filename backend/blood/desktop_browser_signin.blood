@@ -7,8 +7,8 @@ fn desktop_signin_request(host: Tx, tx: Tx, client: str, thread: str, run: str, 
     if !url.starts_with("https://") || url.len()>8192 || url.contains("@") || url.contains("\\") ||
        url.contains("\n") || url.contains("\r") || url.contains(" ") || url.len()<=8 || url.byte(8)==47 || url.byte(8)==63 || url.byte(8)==35 ||
        !desktop_run_live(tx,thread,run)? { return "" }
-    run_sql(host,"DELETE FROM desktop_signins WHERE expires<=?",["$now"])?
-    first(host,r#"INSERT INTO desktop_signins(id,channel,thread,run,tab,revision,url,expires,status)
+    run_sql(session_store(host)?,"DELETE FROM desktop_signins WHERE expires<=?",["$now"])?
+    first(session_store(host)?,r#"INSERT INTO desktop_signins(id,channel,thread,run,tab,revision,url,expires,status)
         SELECT ?1,c.channel,t.thread,?2,t.tab,t.revision,?3,?4,'pending'
         FROM desktop_tabs t JOIN desktop_clients c ON c.id=t.client
         WHERE c.id=?5 AND t.thread=?6 AND t.tab=?7 AND c.channel IS NOT NULL AND c.engine!=''
@@ -28,7 +28,7 @@ priv fn desktop_answer(host: Tx, tx: Tx, input: std.json.Value, now: i64) -> str
     let id = attr(input,"id")
     let action = attr(input,"action")
     if id=="" || (action!="decline" && action!="open") || input.get_view("secret").is_some() || input.get_view("username").is_some() { return "" }
-    let row = first(host,r#"SELECT json_object('run',s.run,'thread',s.thread,'channel',s.channel,'command',
+    let row = first(session_store(host)?,r#"SELECT json_object('run',s.run,'thread',s.thread,'channel',s.channel,'command',
         json_object('type','manage-tabs','operation','sign-in','requestId',s.id,'localTabId',t.local,
         'binding',json_object('threadId',t.thread,'tabId',t.tab),'revision',s.revision,'expectedUrl',s.url))
         FROM desktop_signins s JOIN desktop_tabs t ON s.tab=t.tab AND s.thread=t.thread AND s.revision=t.revision
@@ -37,18 +37,18 @@ priv fn desktop_answer(host: Tx, tx: Tx, input: std.json.Value, now: i64) -> str
         [id.clone(),"$now",attr(input,"threadId")],"")?
     if row=="" || !desktop_run_live(tx,scalar(host,"SELECT ?->>'thread'",row,"")?,scalar(host,"SELECT ?->>'run'",row,"")?)? { return "" }
     // A provider can be interrupted while the card is visible.
-    let call = scalar(host,"SELECT id FROM desktop_wait WHERE card=?",id,"")?
+    let call = scalar(session_store(host)?,"SELECT id FROM desktop_wait WHERE card=?",id,"")?
     if call!="" {
         let work = first(host,"SELECT work FROM tot_browser_calls WHERE id=? AND result IS NULL AND expires>?",[call,"$now"],"")?
         let run = scalar(host,"SELECT ?->>'run'",row,"")?
         if work=="" || (held(host,work) ?? true) || marked(host,"stopped-run:$run")? { return "" }
     }
     if action=="decline" {
-        run_sql(host,"UPDATE desktop_signins SET status='declined' WHERE id=?",[id])?
+        run_sql(session_store(host)?,"UPDATE desktop_signins SET status='declined' WHERE id=?",[id])?
         return "declined"
     }
-    run_sql(host,"UPDATE desktop_signins SET status='opening' WHERE id=?",[id.clone()])?
-    run_sql(host,"INSERT INTO desktop_outbox SELECT ?1->>'channel',?1->'command'",[row])?
+    run_sql(session_store(host)?,"UPDATE desktop_signins SET status='opening' WHERE id=?",[id.clone()])?
+    run_sql(session_store(host)?,"INSERT INTO desktop_outbox SELECT ?1->>'channel',?1->'command'",[row])?
     id
 }
 

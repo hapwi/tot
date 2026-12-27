@@ -133,37 +133,37 @@ priv fn eval_lag(mut h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
 }
 
 test "eval fresh reports and conversation recall" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_reports")? })?
     }
 }
 
 test "eval schedules a routine through the chat tool" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_schedule")? })?
     }
 }
 
 test "eval scheduled routine reaches the conversation" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_clock")? })?
     }
 }
 
 test "eval profile correction and forgetting" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_profile")? })?
     }
 }
 
 test "eval plain conversation uses no tools" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_plain")? })?
     }
 }
 
 test "eval task list follows worker state" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_lag")? })?
     }
 }
@@ -307,7 +307,7 @@ priv fn eval_provider(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena 
 }
 
 test "eval provider scenario" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         if std.sys.Env.var("TOT_EVAL_CASE").is_some() && std.sys.Env.var("TOT_EVAL_CLI").is_some() {
             std.r#test.with_temp_dir("tot-eval", |dir: str| -> () { wh_case(dir,"eval_provider")? })?
         } else {

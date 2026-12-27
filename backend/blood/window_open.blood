@@ -5,7 +5,7 @@ fn window_device(device: str) -> str {
 }
 
 fn window_now(host: Tx) -> i64 needs { SQLite } fails { DbError } {
-    std.text.parse_i64(first(host,"SELECT CAST(unixepoch('subsec')*1000 AS INTEGER)",[],"")?) ?? 0i64
+    std.text.parse_i64(first(host,"SELECT CAST(unixepoch('now','subsec')*1000 AS INTEGER)",[],"")?) ?? 0i64
 }
 
 // Called under the host and execution locks, after checking the provider

@@ -1,8 +1,8 @@
 namespace tot
 
 test "live snapshot uses verified current runs and public activity with stable reply identifiers" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -38,8 +38,8 @@ test "live snapshot uses verified current runs and public activity with stable r
 }
 
 test "live snapshot and history keep fact envelopes private while preserving user text and quotes" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

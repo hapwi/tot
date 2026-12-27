@@ -10,9 +10,9 @@ priv fn change_get(host: Tx, workspace: str, query: str) -> http.Response
 }
 
 test "workbench changes isolate literal paths, hidden renames and branch ranges" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-changes", |dir: str| -> () {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
@@ -53,9 +53,9 @@ test "workbench changes isolate literal paths, hidden renames and branch ranges"
 }
 
 test "workbench changes cap patches, report binary files and isolate inventory failures" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-changed", |dir: str| -> () {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             initialize(db)?

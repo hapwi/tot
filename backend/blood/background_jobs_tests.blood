@@ -1,8 +1,8 @@
 namespace tot
 
 test "live user events coalesce edits, skip rollback and assistant rows, and include reply and photo metadata" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         let h = Tx { db }
@@ -28,8 +28,8 @@ test "live user events coalesce edits, skip rollback and assistant rows, and inc
 }
 
 test "native push requires pairing, preserves category preferences, and never revives ended activities" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         let h = Tx { db }
@@ -55,8 +55,8 @@ test "native push requires pairing, preserves category preferences, and never re
 }
 
 test "push outbox deduplicates, retries throttling, and quarantines ambiguous delivery" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         init_execution(db)?
@@ -94,8 +94,8 @@ test "platform OpenSSL signs an offline APNs token with a disposable P-256 key" 
 }
 
 test "Live Activity holds across unreadable inventory and ends after confirmed absence" {
-    provide { SQLite } {
-        let h = Tx { db: SQLite.open(c":memory:") }
+    provide { std.sys.Host, SQLite.Blood } {
+        let h = Tx { db: SQLite.open(":memory:") }
         defer { let _ = SQLite.close(h.db) }
         init_push(h,"null")?
         run_sql(h,"INSERT INTO native_live_activities(activity_id,device_id,token,project_key,created_at) VALUES('a','d','token','project:env:p',100)",[])?
@@ -139,8 +139,8 @@ test "deployment history only accepts an enabled Source sync with a valid GitHub
 }
 
 test "deployment catch-up baselines silently, advances production evidence and queues once" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let h = Tx { db }
         initialize(db)?
@@ -173,8 +173,8 @@ test "deployment catch-up baselines silently, advances production evidence and q
 }
 
 test "deployment catch-up resumes a pending batch saved as text and restores the array" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let h = Tx { db }
         let saved = r#"{"version":1,"repository":"org/project","highWater":5000000000,"latestSuccess":{},"pending":"[{\"id\":4}]"}"#
@@ -188,8 +188,8 @@ test "deployment catch-up resumes a pending batch saved as text and restores the
 }
 
 test "background jobs gate local maintenance and collect only pending mandatory questions" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let h = Tx { db }
         initialize(db)?
@@ -205,9 +205,9 @@ test "background jobs gate local maintenance and collect only pending mandatory 
         background_reviews(h,h,"env")?
         cleanup_dismissed(h,h,"env")?
         background_recovery(h,h)?
-        let start = live_changes(h,h)?
+        let start = live_changes(h)?
         run_sql(h,"INSERT INTO tot_review_projects VALUES('p','',100)",[])?
-        assert live_changes(h,h)?.pulls!=start.pulls
+        assert live_changes(h)?.pulls!=start.pulls
         run_sql(h,"INSERT INTO native_push_subscriptions VALUES('d','token',10,0)",[])?
         run_sql(h,r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status)
             VALUES('q','env','worker','run','id','hash','[]','title','now','pending'),

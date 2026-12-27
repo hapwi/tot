@@ -1,36 +1,21 @@
 namespace tot
 
-// The loopback HTTP reactor calls handlers synchronously on one SQLite connection.
-shareable extern service SQLite {
-    fn open(path: std.ffi.CStr) -> u64 = "tot_open";
-    fn open_source(path: std.ffi.CStr) -> u64 = "tot_open_source";
-    fn backup(source: u64, target: u64) -> i32 = "tot_backup";
-    fn close(db: u64) -> i32 = "sqlite3_close";
-    fn exec(db: u64, sql: std.ffi.CStr) -> i32 = "tot_exec";
-    fn prepare(db: u64, sql: [u8]) -> u64 = "tot_prepare";
-    fn bind(stmt: u64, index: i32, value: [u8]) -> i32 = "tot_bind";
-    fn bind_blob(stmt: u64, index: i32, value: [u8]) -> i32 = "tot_bind_blob";
-    fn count(stmt: u64) -> i32 = "sqlite3_bind_parameter_count";
-    fn step(stmt: u64) -> i32 = "sqlite3_step";
-    fn size(stmt: u64, column: i32) -> i32 = "sqlite3_column_bytes";
-    fn copy(stmt: u64, column: i32, mut buf_out: [u8]) -> i32 = "tot_copy";
-    fn finish(stmt: u64) -> i32 = "sqlite3_finalize";
-}
-
 struct Tx { db: u64 }
 struct DbError { code: i32 }
 
-// Test the linked library before creating either store. Some SQLite builds
-// accept ORDER BY but turn the sorted JSON objects into quoted strings.
-fn host_sqlite_supported() -> bool needs { SQLite } {
-    let db = SQLite.open(c":memory:")
-    if db == 0 { return false }
-    defer { let _ = SQLite.close(db) }
-    let ordered = first(Tx { db }, r#"WITH sample(n) AS (VALUES(2),(1))
-        SELECT json_group_array(json_object('n',n) ORDER BY n) FROM sample
-        WHERE EXISTS (SELECT 1 FROM pragma_module_list WHERE name='fts5')"#, [], "") ?? ""
-    ordered == r#"[{"n":1},{"n":2}]"#
+fn session_store(tx: Tx) -> Tx needs { SQLite } fails { DbError } {
+    let db = SQLite.temporary(tx.db)
+    if db==0 { fail DbError { code: 14 } }
+    Tx { db }
 }
+
+fn memory_store(tx: Tx) -> bool needs { SQLite } fails { DbError } {
+    let rows = prepare(tx,"PRAGMA database_list")?
+    defer { let _ = SQLite.finish(rows) }
+    next_row(rows)? && column(rows,2)?==""
+}
+
+priv fn storage_contention(code: i32) -> bool { (code & 255)==5 || (code & 255)==6 }
 
 fn check_db(code: i32) fails { DbError } {
     if code != 0 { fail DbError { code } }
@@ -39,16 +24,27 @@ fn check_db(code: i32) fails { DbError } {
 fn transaction<T>(db: u64, write: bool, body: |mut Tx| -> T from { body } fails E) -> T
     needs { SQLite } fails { DbError, E } {
     let tx = Tx { db }
-    check_db(SQLite.exec(db, if write { c"BEGIN IMMEDIATE" } else { c"BEGIN" }))?
+    // Host and execution operations in one request share a connection.
+    // Only the outer scope may commit. A caught inner failure undoes just
+    // its changes, including session data and notification counters.
+    let nested = SQLite.in_transaction(db)
+    check_db(SQLite.exec(db, if nested { "SAVEPOINT tot_call" } else if write { "BEGIN IMMEDIATE" } else { "BEGIN" }))?
     let committed = false
-    defer { if !committed { let _ = SQLite.exec(db, c"ROLLBACK") } }
+    defer {
+        if !committed {
+            if nested {
+                let _ = SQLite.exec(db,"ROLLBACK TO tot_call")
+                let _ = SQLite.exec(db,"RELEASE tot_call")
+            } else { let _ = SQLite.exec(db,"ROLLBACK") }
+        }
+    }
     let out = body(mut tx)?
-    check_db(SQLite.exec(db, c"COMMIT"))?
+    check_db(SQLite.exec(db,if nested { "RELEASE tot_call" } else { "COMMIT" }))?
     committed = true
     out
 }
 
-// The host and V2 execution store have independent reader versions.
+// Host and V2 execution tables retain their own schema reader versions.
 // Unversioned Tot host stores are upgraded in place inside initialize.
 fn check_host_reader(tx: Tx) needs { SQLite } fails { DbError } {
     if first(tx,"SELECT 1 FROM sqlite_schema WHERE name='tot_host_schema'",[],"")?=="" { return }
@@ -59,32 +55,32 @@ fn check_host_reader(tx: Tx) needs { SQLite } fails { DbError } {
 }
 
 fn initialize(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
-    check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(db, "PRAGMA busy_timeout=3000"))?
     check_host_reader(Tx { db })?
-    check_db(SQLite.exec(db, c"PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON"))?
-    check_db(SQLite.exec(db, c"CREATE TEMP TABLE invitations(hash TEXT PRIMARY KEY, expires INTEGER, grant_json TEXT NOT NULL)"))?
+    check_db(SQLite.exec(db, "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON"))?
+    check_db(SQLite.exec(session_store(Tx { db })?.db, "CREATE TABLE invitations(hash TEXT PRIMARY KEY, expires INTEGER, grant_json TEXT NOT NULL)"))?
     transaction(db, true, |mut tx: Tx| -> () {
         check_host_reader(tx)?
         provide { std.mem.Arena } {
-            check_db(SQLite.exec(tx.db, std.ffi.CStr.from_str(SCHEMA)?))?
+            check_db(SQLite.exec(tx.db, SCHEMA))?
         }
         init_photo_archive(tx.db)?
         init_routines(tx.db)?
         reconcile_stash_files(tx)?
-        if first(tx, "SELECT name FROM pragma_table_info('knowledge') WHERE name='details'", [], "")? == "" {
-            check_db(SQLite.exec(tx.db, c"ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"))?
+        if !has_column(tx,"knowledge","details")? {
+            check_db(SQLite.exec(tx.db, "ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"))?
         }
         run_sql(tx,r#"CREATE TABLE IF NOT EXISTS tot_host_schema (
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             schema_version INTEGER NOT NULL, min_reader_version INTEGER NOT NULL)"#,[])?
         run_sql(tx,"INSERT INTO tot_host_schema(singleton,schema_version,min_reader_version) SELECT 1,1,1 WHERE NOT EXISTS (SELECT 1 FROM tot_host_schema)",[])?
-        check_db(SQLite.exec(tx.db, c"INSERT OR IGNORE INTO worker_wakes(key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*'; DELETE FROM settings WHERE key GLOB 'worker-wake:*'"))?
+        check_db(SQLite.exec(tx.db, "INSERT OR IGNORE INTO worker_wakes(key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*'; DELETE FROM settings WHERE key GLOB 'worker-wake:*'"))?
     })?
 }
 
 fn prepare(tx: Tx, query: str) -> u64 needs { SQLite } fails { DbError } {
-    let stmt = SQLite.prepare(tx.db, std.bytes.of_str(query))
-    if stmt == 0 { fail DbError { code: 1 } }
+    let (rc,stmt) = SQLite.prepare(tx.db, std.bytes.of_str(query))
+    check_db(rc)?
     stmt
 }
 
@@ -125,6 +121,7 @@ fn statement(tx: Tx, query: str, args: [str]) -> u64 needs { SQLite } fails { Db
 }
 
 fn run_sql(tx: Tx, query: str, args: [str]) needs { SQLite } fails { DbError } {
+    if args.len==0 && savepoint_sql(query) { return check_db(SQLite.exec(tx.db,query))? }
     let stmt = statement(tx, query, args)?
     defer { let _ = SQLite.finish(stmt) }
     let code = SQLite.step(stmt)

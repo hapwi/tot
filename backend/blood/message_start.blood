@@ -249,12 +249,11 @@ fn finish_start_with_handoff(tx: Tx, cmd: std.json.Value, body: str, provider: s
     // A manual continuation can overtake queued runs. Reserve the next
     // transcript block in execution order while retaining cancelled gaps.
     let position = first(tx,r#"INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-        SELECT ?1,?2,max(coalesce(max(i.ordinal)/1000000,0)+1,
+        SELECT ?1,?2,max(coalesce((SELECT max(i.ordinal) FROM orchestration_v2_turn_item_positions i
+            WHERE i.thread_id=?1)/1000000,0)+1,
           r.ordinal-(SELECT count(*) FROM orchestration_v2_projection_runs q
-            WHERE q.thread_id=r.thread_id AND q.status='queued' AND q.ordinal<r.ordinal))*1000000+1
-        FROM orchestration_v2_projection_runs r LEFT JOIN orchestration_v2_turn_item_positions i
-          ON i.thread_id=r.thread_id
-        WHERE r.thread_id=?1 AND r.run_id=?3 GROUP BY r.ordinal RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
+            WHERE q.thread_id=?1 AND q.status='queued' AND q.ordinal<r.ordinal))*1000000+1
+        FROM orchestration_v2_projection_runs r WHERE r.thread_id=?1 AND r.run_id=?3 RETURNING ordinal"#,[thread.clone(),item.clone(),run.clone()],"")?
     if position == "" { fail DbError { code: 19 } }
     if handoff is .Some(prep) {
         if prep.handoff_id != "" {

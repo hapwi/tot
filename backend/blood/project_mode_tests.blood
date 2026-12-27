@@ -1,18 +1,18 @@
 namespace tot
 
 test "project lead preserves its binding across mode changes and refuses a revoked resume" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-modes", |dir: str| -> () {
             std.sys.write_text("$dir/project-chat","on")?
             std.sys.write_text("$dir/resume-worker","on")?
             let child = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move child)
             let origin = read_origin(mut child)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            let settings = SQLite.open("$dir/tot.db")
             defer { let _ = SQLite.close(settings) }
-            for conn in [db,settings] { check_db(SQLite.exec(conn,c"PRAGMA busy_timeout=3000"))? }
+            for conn in [db,settings] { check_db(SQLite.exec(conn,"PRAGMA busy_timeout=3000"))? }
             let h = HandoffHost { root: dir.clone(), repo: dir.clone(), origin, host: Tx { db: settings }, tx: Tx { db } }
             let registration = scalar(h.tx,"SELECT json_object('title','Offline project','workspaceRoot',?)",dir,"")?
             let _ = wh_call(h,"projects/add",registration,200)?

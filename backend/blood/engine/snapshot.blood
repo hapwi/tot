@@ -1,0 +1,38 @@
+namespace bsqlite
+
+// Offline upgrades and update backups read only committed file snapshots.
+// Follow the pager's WAL overlay while holding its lease. A file may be much
+// larger than the query memory budget, so copy one database page at a time.
+priv fn copy_snapshot(mut db: Database, path: str) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    if in_transaction(db.session.pager) || db.session.pager.lease.scope is .PrivateVolume { fail Error.Transaction }
+    db_idle(db)?
+    defer release_tx_locks(mut db.session.pager)
+    ensure_fresh_session_in(mut db.session,db.shm.view_linear())?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384u32)?
+    errdefer { let _ = try std.sys.Fs.remove(path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let pages = page_count(db.session.pager)
+    for pg in 1..(pages+1) {
+        let token = fetch(mut db.session.pager,PageId { raw: pg.to_u32() },.Committed,.Scan)?
+        let bytes = page_view(db.session.pager,token)?
+        if pg==1 && bytes[18]==2 && bytes[19]==2 {
+            // The copy is self-contained and has no companion WAL.
+            std.sys.Fs.write_all(fd,bytes[0..18])?
+            std.sys.Fs.write_all(fd,[1u8,1u8])?
+            std.sys.Fs.write_all(fd,bytes[20..])?
+        } else {
+            std.sys.Fs.write_all(fd,bytes)?
+        }
+    }
+    check_lease(db.session.pager)?
+    std.sys.Fs.sync(fd,.Stable)?
+}
+
+pub fn snapshot(db: u64, path: str) -> i32 needs { std.sys.Fs } {
+    let held = match claim_db(db) { .Err(rc) => return rc, .Ok(c) => move c }
+    defer put_db(move held)
+    try { copy_snapshot(mut held.data[0].db,path)?; ABI_OK } catch {
+        std.sys.IoError { .. } => ABI_IO,
+        e => abi_code(e),
+    }
+}

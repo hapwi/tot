@@ -1,8 +1,8 @@
 namespace tot
 
 test "agent stream rechecks native access and returns scoped recent history" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -14,8 +14,8 @@ test "agent stream rechecks native access and returns scoped recent history" {
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_threads VALUES
             ('worker','p','Task','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex'),
             ('tot-project-bot:p','p','Lead','codex','approval-required','default',NULL,'now','now',NULL,NULL,'{}','codex')"#,[])?
-        run_sql(tx,r#"WITH RECURSIVE input(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM input WHERE n<11)
-            INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            WITH RECURSIVE input(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM input WHERE n<11)
             SELECT 'item-'||n,'worker',n*100,CASE WHEN n=11 THEN 'checkpoint' ELSE 'assistant_message' END,'completed','now',
                 json_object('text','message '||n,'private','hidden') FROM input"#,[])?
         assert agent_stream(tx,tx,"worker","env","",false)? == "threads"
@@ -55,8 +55,8 @@ test "agent stream rechecks native access and returns scoped recent history" {
 }
 
 test "agent stream bounds large tails without cutting the latest item" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }

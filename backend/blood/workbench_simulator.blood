@@ -18,7 +18,7 @@ fn workbench_simulator_routes(mut b: http.RouterBuilder) fails { http.RouteConfl
 
 fn init_workbench_simulator(db: u64) needs { SQLite } fails { DbError } {
     // Shared with the slow request lanes. A restart invalidates every viewer.
-    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_sim_streams; CREATE TABLE tot_sim_streams(id TEXT PRIMARY KEY); DROP TABLE IF EXISTS tot_sim_viewers; CREATE TABLE tot_sim_viewers(id TEXT PRIMARY KEY,owner TEXT,env TEXT,adapter TEXT,host TEXT,device TEXT,session TEXT,owned INTEGER,UNIQUE(host,device))"))?
+    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_sim_streams; CREATE TABLE tot_sim_streams(id TEXT PRIMARY KEY); DROP TABLE IF EXISTS tot_sim_viewers; CREATE TABLE tot_sim_viewers(id TEXT PRIMARY KEY,owner TEXT,env TEXT,adapter TEXT,host TEXT,device TEXT,session TEXT,owned INTEGER,UNIQUE(host,device))"))?
 }
 
 fn sim_active(host: Tx, access: SimAccess) -> bool needs { SQLite, std.sys.Clock } fails { DbError, std.json.Bad } {

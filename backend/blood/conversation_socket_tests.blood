@@ -11,8 +11,8 @@ priv fn socket_text(data: std.bytes.Bytes) -> str {
 }
 
 test "conversation upgrade validates a one-use grant, masks, ack pacing and revocation" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         init_execution(db)?
@@ -65,8 +65,8 @@ test "conversation upgrade validates a one-use grant, masks, ack pacing and revo
 }
 
 test "conversation limits use only current scoped readings" {
-    provide { SQLite } {
-        let h = Tx { db: SQLite.open(c":memory:") }
+    provide { std.sys.Host, SQLite.Blood } {
+        let h = Tx { db: SQLite.open(":memory:") }
         defer { let _ = SQLite.close(h.db) }
         run_sql(h,"CREATE TABLE tot_limits(env TEXT,snapshot TEXT,expires INTEGER,binding TEXT)",[])?
         run_sql(h,r#"INSERT INTO tot_limits VALUES('env','{"accounts":[{"label":"Codex","provider":"codex","checkedAt":"now","windows":[{"usedPercent":37}]}]}',unixepoch()+30,'private')"#,[])?
@@ -99,9 +99,9 @@ test "conversation limits use only current scoped readings" {
 }
 
 test "native socket dispatch commits once and uses a durable receipt for retries" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
-        let execution = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
+        let execution = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
         initialize(db)?
         init_execution(execution)?
@@ -173,14 +173,14 @@ test "native socket dispatch commits once and uses a durable receipt for retries
 }
 
 test "native history pages a large thread with tied timestamps and child activity" {
-    provide { SQLite } {
-        let t = Tx { db: SQLite.open(c":memory:") }
+    provide { std.sys.Host, SQLite.Blood } {
+        let t = Tx { db: SQLite.open(":memory:") }
         defer { let _ = SQLite.close(t.db) }
         initialize(t.db)?
         init_execution(t.db)?
         pending_owner_fixture(t)?
-        run_sql(t,r#"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<505)
-            INSERT INTO orchestration_v2_projection_messages
+        run_sql(t,r#"INSERT INTO orchestration_v2_projection_messages
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<505)
             SELECT 'reply:'||x,'tot-chat:s','run','root','assistant',0,'then','then',json_object('text',printf('%06000d',x)) FROM n"#,[])?
         run_sql(t,r#"INSERT INTO orchestration_v2_projection_threads VALUES('child','tot-chat-project:env','Child','codex',
             'approval-required','default',NULL,'now','now',NULL,NULL,'{"lineage":{"relationshipToParent":"subagent","parentThreadId":"tot-chat:s"}}','codex')"#,[])?
@@ -204,8 +204,8 @@ test "native history pages a large thread with tied timestamps and child activit
 }
 
 test "queued promotion requires exact eligible runs and replays the saved receipt" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         initialize(db)?
         init_execution(db)?

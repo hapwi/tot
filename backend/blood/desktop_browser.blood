@@ -4,7 +4,7 @@ namespace tot
 // grant, pending ticket, tab binding and reply, even for the same device ID.
 fn desktop_browser_init(host: Tx) needs { SQLite } fails { DbError } {
     provider_browser_init(host)?
-    check_db(SQLite.exec(host.db,c"CREATE TEMP TABLE desktop_clients(id TEXT PRIMARY KEY,device TEXT,engine TEXT,hosting INTEGER,ticket TEXT UNIQUE,expires INTEGER,endpoint TEXT,auth TEXT,channel TEXT UNIQUE,live_auth TEXT,live_endpoint TEXT); CREATE TEMP TABLE desktop_tabs(client TEXT,thread TEXT,tab TEXT PRIMARY KEY,local TEXT,control TEXT,revision INTEGER,UNIQUE(client,local)); CREATE TEMP TABLE desktop_outbox(channel TEXT,body TEXT); CREATE TEMP TABLE desktop_signins(id TEXT PRIMARY KEY,channel TEXT,thread TEXT,run TEXT,tab TEXT,revision INTEGER,url TEXT,expires INTEGER,status TEXT)"))?
+    check_db(SQLite.exec(session_store(host)?.db,"CREATE TABLE desktop_clients(id TEXT PRIMARY KEY,device TEXT,engine TEXT,hosting INTEGER,ticket TEXT UNIQUE,expires INTEGER,endpoint TEXT,auth TEXT,channel TEXT UNIQUE,live_auth TEXT,live_endpoint TEXT); CREATE TABLE desktop_tabs(client TEXT,thread TEXT,tab TEXT PRIMARY KEY,local TEXT,control TEXT,revision INTEGER,UNIQUE(client,local)); CREATE TABLE desktop_outbox(channel TEXT,body TEXT); CREATE TABLE desktop_signins(id TEXT PRIMARY KEY,channel TEXT,thread TEXT,run TEXT,tab TEXT,revision INTEGER,url TEXT,expires INTEGER,status TEXT)"))?
 }
 
 fn desktop_browser_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -23,7 +23,7 @@ priv fn desktop_register(host: Tx, input: std.json.Value, device: str, auth: str
         engine!="" && engine!="rune-webkit" && engine!="rune-chromium" { return "" }
     let client = digest("$device:$key")
     let ticket = secret()?
-    let id = first(host,r#"INSERT INTO desktop_clients(id,device,engine,hosting,ticket,expires,endpoint,auth)
+    let id = first(session_store(host)?,r#"INSERT INTO desktop_clients(id,device,engine,hosting,ticket,expires,endpoint,auth)
         SELECT ?1,?2,?3,?4='yes',?5,?6,?7,?8 WHERE (SELECT count(*) FROM desktop_clients)<64
           OR EXISTS(SELECT 1 FROM desktop_clients WHERE id=?1)
         ON CONFLICT(id) DO UPDATE SET ticket=excluded.ticket,expires=excluded.expires,
@@ -51,30 +51,30 @@ priv fn desktop_event(host: Tx, channel: str, event: std.json.Value) -> bool nee
     let thread = attr(event,"threadId")
     let tab = attr(event,"tabId")
     if kind=="managed-tabs" {
-        run_sql(host,"UPDATE desktop_wait SET reply=? WHERE channel=? AND id=? AND reply IS NULL AND card IS NULL",
+        run_sql(session_store(host)?,"UPDATE desktop_wait SET reply=? WHERE channel=? AND id=? AND reply IS NULL AND card IS NULL",
             [std.json.encode(event.get("result") ?? std.json.Value.Null),channel.clone(),attr(event,"requestId")])?
         let result = attr(event.get("result") ?? std.json.Value.Null,"status")
-        run_sql(host,"UPDATE desktop_signins SET status=? WHERE channel=? AND id=? AND status='opening'",
+        run_sql(session_store(host)?,"UPDATE desktop_signins SET status=? WHERE channel=? AND id=? AND status='opening'",
             [if result=="revealed" { "waitingForUser" } else { "unavailable" },channel.clone(),attr(event,"requestId")])?
         return true
     }
     if thread=="" || tab=="" || channel=="" { return false }
-    let owner = scalar(host,"SELECT coalesce(c.channel,'') FROM desktop_tabs t JOIN desktop_clients c ON t.client=c.id WHERE t.tab=?",tab,"")?
+    let owner = scalar(session_store(host)?,"SELECT coalesce(c.channel,'') FROM desktop_tabs t JOIN desktop_clients c ON t.client=c.id WHERE t.tab=?",tab,"")?
     if owner=="" { return kind=="closed" || kind=="detached" || kind=="control-changed" || kind=="attached" }
-    if owner!=channel || scalar(host,"SELECT thread FROM desktop_tabs WHERE tab=?",tab,"")?!=thread { return false }
+    if owner!=channel || scalar(session_store(host)?,"SELECT thread FROM desktop_tabs WHERE tab=?",tab,"")?!=thread { return false }
     if kind=="closed" || kind=="error" {
-        run_sql(host,"DELETE FROM desktop_tabs WHERE tab=?",[tab])?
+        run_sql(session_store(host)?,"DELETE FROM desktop_tabs WHERE tab=?",[tab])?
         return true
     }
     if kind=="detached" {
-        run_sql(host,"UPDATE desktop_tabs SET control=NULL WHERE tab=?",[tab])?
+        run_sql(session_store(host)?,"UPDATE desktop_tabs SET control=NULL WHERE tab=?",[tab])?
         return true
     }
     if kind!="attached" && kind!="control-changed" { return false }
     let local = attr(event,"localTabId")
     let revision = (event.get("controlRevision") ?? std.json.Value.Null).as_i64() ?? -1i64
     if !valid_window_key(local) || revision<0 { return false }
-    first(host,r#"UPDATE desktop_tabs SET local=?1,control=?2,revision=?3 WHERE tab=?4
+    first(session_store(host)?,r#"UPDATE desktop_tabs SET local=?1,control=?2,revision=?3 WHERE tab=?4
         AND (local IS NULL OR local=?1) AND (revision IS NULL OR revision<=CAST(?3 AS INTEGER)) RETURNING tab"#,
         [local,attr(event,"controlledBy"),"$revision",tab],"")? != ""
 }
@@ -92,14 +92,14 @@ fn desktop_browser_http(host: Tx, tx: Tx, req: http.Request, endpoint: str, inst
         return http.Response.json(200,std.json.decode<std.json.Value>(result)?)
     }
     let client = attr(input,"clientId")
-    let channel = first(host,"SELECT channel FROM desktop_clients WHERE id=? AND device=? AND channel IS NOT NULL",
+    let channel = first(session_store(host)?,"SELECT channel FROM desktop_clients WHERE id=? AND device=? AND channel IS NOT NULL",
         [client.clone(),device],"")?
-    if channel=="" || scalar(host,"SELECT live_auth FROM desktop_clients WHERE channel=?",channel,"")?!=request_hash(req) {
+    if channel=="" || scalar(session_store(host)?,"SELECT live_auth FROM desktop_clients WHERE channel=?",channel,"")?!=request_hash(req) {
         return denied(409,"Reconnect this computer's browser.")
     }
     if action=="events" {
         let events = input.get("events") ?? std.json.Value.Null
-        if !events.is_array() || events.len()>64 || scalar(host,"SELECT engine FROM desktop_clients WHERE id=?",client,"")?!="" {
+        if !events.is_array() || events.len()>64 || scalar(session_store(host)?,"SELECT engine FROM desktop_clients WHERE id=?",client,"")?!="" {
             return denied(400,"Use the active browser channel.")
         }
         for i in 0..events.len() {
@@ -115,15 +115,15 @@ fn desktop_browser_http(host: Tx, tx: Tx, req: http.Request, endpoint: str, inst
     let local = attr(input,"localTabId")
     if thread=="" || profile!="" && profile!="default" || local!="" && !valid_window_key(local) ||
         url!="" && url!="about:blank" && !url.starts_with("https://") && !url.starts_with("http://") || url.len()>8192 ||
-        scalar(host,"SELECT count(*)>=32 FROM desktop_tabs WHERE client=?",client,"")?=="1" {
+        scalar(session_store(host)?,"SELECT count(*)>=32 FROM desktop_tabs WHERE client=?",client,"")?=="1" {
         return denied(409,"Choose an available browser tab and active conversation.")
     }
     let tab = std.Uuid.v4()?.text()
     let binding = first(host,"SELECT json_object('threadId',?,'tabId',?,'clientId',?,'claimed',json('false'),'agentCreated',json('false'))",
         [thread.clone(),tab.clone(),client.clone()],"")?
-    if first(host,"INSERT OR IGNORE INTO desktop_tabs(client,thread,tab,local) VALUES(?,?,?,nullif(?,'')) RETURNING tab",
+    if first(session_store(host)?,"INSERT OR IGNORE INTO desktop_tabs(client,thread,tab,local) VALUES(?,?,?,nullif(?,'')) RETURNING tab",
         [client,thread,tab,local.clone()],"")?=="" { return denied(409,"This tab is already bound.") }
-    run_sql(host,"INSERT INTO desktop_outbox VALUES(?,json_set(?,'$.type','open','$.url',nullif(?,''),'$.localTabId',nullif(?,'')))",
+    run_sql(session_store(host)?,"INSERT INTO desktop_outbox VALUES(?,json_set(?,'$.type','open','$.url',nullif(?,''),'$.localTabId',nullif(?,'')))",
         [channel,binding.clone(),url,local])?
     http.Response.json(200,std.json.decode<std.json.Value>(binding)?)
 }

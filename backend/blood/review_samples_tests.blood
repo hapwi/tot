@@ -1,8 +1,8 @@
 namespace tot
 
 test "review samples choose the latest safe completed evidence from one worker run" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?
@@ -37,8 +37,8 @@ test "review samples choose the latest safe completed evidence from one worker r
 }
 
 test "review separates failed checks from evidence and keeps redirected checks in this run" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

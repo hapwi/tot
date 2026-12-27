@@ -1,8 +1,8 @@
 namespace tot
 
 test "worker model request overrides saved defaults and retains compatible inherited options" {
-    provide { SQLite, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

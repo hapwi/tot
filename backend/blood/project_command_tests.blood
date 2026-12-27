@@ -1,9 +1,9 @@
 namespace tot
 
 test "project dispatch survives reopen, conflicts, rollback and replay" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("projects", |dir: str| -> () {
-            let file = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let file = "$dir/execution.sqlite"
             let create = std.json.decode<std.json.Value>(r#"{"type":"project.create","commandId":"a","projectId":"p","title":"One","workspaceRoot":"/one"}"#)?
             let now = "2026-01-01T00:00:00.000Z"
             let first_db = SQLite.open(file)

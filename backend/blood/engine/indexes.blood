@@ -1,0 +1,41 @@
+namespace bsqlite
+
+// Preserve existing SQLite expression indexes in place. Both the initial
+// build and subsequent updates must derive the exact same on-disk key.
+priv fn encode_index_row(t: Table,row: WriteRow,spec: TreeSpec,mut out: Encoded) fails { Error } {
+    if spec.expressions.len()==0 { return encode_record_into(row,spec.slots.view_of(),mut out)? }
+    let tuple = mu_tuple(t,row)?
+    let source = mu_view(writable_ref(t),tuple,row.id,[],SqlState {})
+    source.sql.schema = true
+    let tmp = std.bytes.Bytes.new()
+    let fields: Vec<OwnedVal> = []
+    for i in 0..spec.slots.len() {
+        let found = for expr in spec.expressions {
+            if expr.0!=i { continue }
+            fields.push(eval_generated(expr.1,source,.None,mut tmp)?)
+            break true
+        } else { false }
+        if found { continue }
+        match spec.slots[i] {
+            .Rowid => fields.push(.Int(row.id)),
+            .Column(c) => fields.push(row.vals[c.raw].clone()),
+            .NullAlias => fail Error.Corrupt,
+        }
+    }
+    put_record(fields.view_of(),row.id,[],mut out.bytes)?
+}
+
+// Match complete tokens so different identifiers, values or clauses never
+// acquire Tot's migration semantics merely by sharing a trigger name.
+priv fn timeline_increment(sql: str) -> bool {
+    let pattern = "INSERT INTO tot_timeline_counts VALUES (new.thread_id, new.ordinal >> 10, 1) ON CONFLICT(thread_id,bucket) DO UPDATE SET items=items+1"
+    let a = Ddl { b:sql, at:0 }
+    let b = Ddl { b:pattern, at:0 }
+    loop {
+        let x = a.take()
+        let y = b.take()
+        if x.kind!=y.kind || x.kind==TK_BAD { return false }
+        if x.kind==TK_END { return true }
+        if !name_eq(raw_text(sql,x),raw_text(pattern,y)) { return false }
+    }
+}

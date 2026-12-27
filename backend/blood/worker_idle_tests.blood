@@ -1,8 +1,8 @@
 namespace tot
 
 test "idle deletion inspects all runs and waits for steering, decisions and child work" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

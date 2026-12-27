@@ -32,10 +32,10 @@ priv fn bench_request(tx: Tx, workspace: str, route: u32, path: str) -> http.Res
 }
 
 test "workbench files list directories first and serve typed text and images" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bench-http", |dir: str| -> () {
             let root = std.sys.Fs.resolve(dir)?
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }

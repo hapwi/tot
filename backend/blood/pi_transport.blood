@@ -640,62 +640,56 @@ priv fn pi_receive_ui_request(
 
         let item_id = if valid_id(native_id) { native_id.clone() } else { "pi-perm-${digest(native_id)[0..16]}" }
         let rpc_id_json = std.json.encode(native_id)
-        let settings = SQLite.open(c"tot-dev.sqlite")
-        if settings == 0 { fail DbError { code: 14 } }
-        defer { let _ = SQLite.close(settings) }
-        check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
 
-        let queued = transaction(settings, false, |mut host: Tx| -> bool {
-            transaction(db, true, |mut tx: Tx| -> bool {
-                if !decision_authorized(host, tx, plan)? { return false }
-                if delegated_permission(plan, true) &&
-                   (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
-                    return false
-                }
-                let _ = active_provider_run(tx, plan, started)?
-                let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
-                    [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
-                let title = if is_cmd {
-                    let cmd_text = pi_extract_command_from_message(message_raw)
-                    if cmd_text == "" { return false }
-                    "Run once in ${plan.cwd}\n$cmd_text"
-                } else if is_file {
-                    let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
-                    if fpath == "" { return false }
-                    let changes = first(tx, "SELECT json_array(json_object('operation','update','path',?))", [fpath.clone()], "[]")?
-                    "Allow a file change in ${plan.cwd}\n$changes"
-                } else {
-                    let label = if title_raw != "" { title_raw.clone() } else { "tool action" }
-                    "Allow $label in ${plan.cwd}"
-                }
-                if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
-                let hash = digest("[]")
-                let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
-                if existing != "" {
-                    return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
-                        AND status IN ('pending','answering','sent')"#,
-                        [key.clone(), item_id.clone(), hash, title], "")? == "1"
-                }
-                let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
-                    schema_hash,questions,title,created_at,status,native_thread,native_turn)
-                    SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
-                    WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
-                      AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
-                    [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
-                     worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
-                if inserted {
-                    run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), r#"["accept","decline","cancel"]"#])?
-                    pending.insert(key, PiPendingPrompt {
-                        native_id: native_id.clone(),
-                        method: "confirm",
-                        is_question: false,
-                        is_file,
-                        file_paths: file_paths.clone(),
-                        question_id: native_id.clone()
-                    })
-                }
-                inserted
-            })?
+        let queued = transaction(db, true, |mut tx: Tx| -> bool {
+            if !decision_authorized(tx, tx, plan)? { return false }
+            if delegated_permission(plan, true) &&
+               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)?) {
+                return false
+            }
+            let _ = active_provider_run(tx, plan, started)?
+            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+            let title = if is_cmd {
+                let cmd_text = pi_extract_command_from_message(message_raw)
+                if cmd_text == "" { return false }
+                "Run once in ${plan.cwd}\n$cmd_text"
+            } else if is_file {
+                let fpath = if file_paths.len() > 0 { file_paths[0].clone() } else { title_raw.clone() }
+                if fpath == "" { return false }
+                let changes = first(tx, "SELECT json_array(json_object('operation','update','path',?))", [fpath.clone()], "[]")?
+                "Allow a file change in ${plan.cwd}\n$changes"
+            } else {
+                let label = if title_raw != "" { title_raw.clone() } else { "tool action" }
+                "Allow $label in ${plan.cwd}"
+            }
+            if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+            let hash = digest("[]")
+            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+            if existing != "" {
+                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='permission' AND title=?
+                    AND status IN ('pending','answering','sent')"#,
+                    [key.clone(), item_id.clone(), hash, title], "")? == "1"
+            }
+            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+                schema_hash,questions,title,created_at,status,native_thread,native_turn)
+                SELECT ?1,id,?2,?3,?4->>'$',?4,'permission',?5,?6,'[]',?7,?8,'pending',?9,?10 FROM tot_environment
+                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash, title,
+                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+            if inserted {
+                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), r#"["accept","decline","cancel"]"#])?
+                pending.insert(key, PiPendingPrompt {
+                    native_id: native_id.clone(),
+                    method: "confirm",
+                    is_question: false,
+                    is_file,
+                    file_paths: file_paths.clone(),
+                    question_id: native_id.clone()
+                })
+            }
+            inserted
         })?
         return if queued { .None } else { .Some(pi_ui_confirm_json(native_id, false)) }
     }
@@ -712,64 +706,58 @@ priv fn pi_receive_ui_request(
     } else {
         header.clone()
     }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
 
-    let queued = transaction(settings, false, |mut host: Tx| -> bool {
-        transaction(db, true, |mut tx: Tx| -> bool {
-            if !decision_authorized(host, tx, plan)? { return false }
-            let _ = active_provider_run(tx, plan, started)?
-            let options_json = if method == "select" {
-                first(tx, r#"SELECT coalesce(json_group_array(json_object(
-                    'label', CASE WHEN length(o.value)>0 THEN o.value ELSE 'Empty value' END,
-                    'description', o.value
-                )), '[]') FROM json_each(?1,'$.options') o WHERE o.type='text'"#, [raw_event.clone()], "[]")?
-            } else {
-                r#"[{"label":"Submit empty value","description":"Send an empty string to the extension."}]"#
-            }
-            let allow_custom = method != "select" || options_json == "[]"
-            if options_json == "[]" {
-                options_json = r#"[{"label":"OK","description":"Continue"}]"#
-            }
-            let questions = first(tx, r#"SELECT json_array(json_object(
-                'id', ?1,
-                'header', ?2,
-                'question', ?3,
-                'multiSelect', json('false'),
-                'options', json(?4),
-                'allowCustomAnswer', json(?5)
-            ))"#, [native_id.clone(), header.clone(), question_text.clone(), options_json, std.json.encode(allow_custom)], "")?
-            if questions == "" || questions.len() > 131072 { return false }
-            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
-                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
-            let hash = digest(questions)
-            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
-            if existing != "" {
-                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
-                    AND status IN ('pending','answering','sent')"#,
-                    [key.clone(), item_id.clone(), hash], "")? == "1"
-            }
-            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
-                schema_hash,questions,title,created_at,status,native_thread,native_turn)
-                SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
-                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
-                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
-                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
-                 questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
-            if inserted {
-                pending.insert(key, PiPendingPrompt {
-                    native_id: native_id.clone(),
-                    method: method.clone(),
-                    is_question: true,
-                    is_file: false,
-                    file_paths: Vec.new(),
-                    question_id: native_id.clone()
-                })
-            }
-            inserted
-        })?
+    let queued = transaction(db, true, |mut tx: Tx| -> bool {
+        if !decision_authorized(tx, tx, plan)? { return false }
+        let _ = active_provider_run(tx, plan, started)?
+        let options_json = if method == "select" {
+            first(tx, r#"SELECT coalesce(json_group_array(json_object(
+                'label', CASE WHEN length(o.value)>0 THEN o.value ELSE 'Empty value' END,
+                'description', o.value
+            )), '[]') FROM json_each(?1,'$.options') o WHERE o.type='text'"#, [raw_event.clone()], "[]")?
+        } else {
+            r#"[{"label":"Submit empty value","description":"Send an empty string to the extension."}]"#
+        }
+        let allow_custom = method != "select" || options_json == "[]"
+        if options_json == "[]" {
+            options_json = r#"[{"label":"OK","description":"Continue"}]"#
+        }
+        let questions = first(tx, r#"SELECT json_array(json_object(
+            'id', ?1,
+            'header', ?2,
+            'question', ?3,
+            'multiSelect', json('false'),
+            'options', json(?4),
+            'allowCustomAnswer', json(?5)
+        ))"#, [native_id.clone(), header.clone(), question_text.clone(), options_json, std.json.encode(allow_custom)], "")?
+        if questions == "" || questions.len() > 131072 { return false }
+        let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+            [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc_id_json.clone()], "")?)
+        let hash = digest(questions)
+        let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+        if existing != "" {
+            return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind='question'
+                AND status IN ('pending','answering','sent')"#,
+                [key.clone(), item_id.clone(), hash], "")? == "1"
+        }
+        let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+            schema_hash,questions,title,created_at,status,native_thread,native_turn)
+            SELECT ?1,id,?2,?3,?4->>'$',?4,'question',?5,?6,?7,'Question',?8,'pending',?9,?10 FROM tot_environment
+            WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+              AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+            [key.clone(), plan.thread.clone(), plan.run.clone(), rpc_id_json.clone(), item_id.clone(), hash,
+             questions, worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+        if inserted {
+            pending.insert(key, PiPendingPrompt {
+                native_id: native_id.clone(),
+                method: method.clone(),
+                is_question: true,
+                is_file: false,
+                file_paths: Vec.new(),
+                question_id: native_id.clone()
+            })
+        }
+        inserted
     })?
     if queued { .None } else { .Some(pi_ui_cancel_json(native_id)) }
 }
@@ -787,50 +775,44 @@ priv fn take_pi_decision(
         fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
     }
     let .Some(meta) = pending.lookup(key) else { return .None }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
-        transaction(db, true, |mut tx: Tx| -> Option<str> {
-            let _ = active_provider_run(tx, plan, started)?
-            if !decision_authorized(host, tx, plan)? { return .None }
-            if delegated_permission(plan, permission) &&
-               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
-                fail DbError { code: 19 }
-            }
-            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
-                [key.clone(), if permission { "permission" } else { "question" }], "")?
-            if response == "" { return .None }
-            let wire_frame = if permission {
-                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
-                if choice == "accept" {
-                    if !plan.thread.starts_with("tot-chat:") && meta.is_file {
-                        if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
-                        for p in meta.file_paths {
-                            if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
-                        }
+    let payload_opt: Option<str> = transaction(db, true, |mut tx: Tx| -> Option<str> {
+        let _ = active_provider_run(tx, plan, started)?
+        if !decision_authorized(tx, tx, plan)? { return .None }
+        if delegated_permission(plan, permission) &&
+           !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)? {
+            fail DbError { code: 19 }
+        }
+        let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+            [key.clone(), if permission { "permission" } else { "question" }], "")?
+        if response == "" { return .None }
+        let wire_frame = if permission {
+            let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+            if choice == "accept" {
+                if !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                    if meta.file_paths.len() == 0 { fail DbError { code: 19 } }
+                    for p in meta.file_paths {
+                        if !claude_worker_file_safe(plan.cwd, p) { fail DbError { code: 19 } }
                     }
-                    pi_ui_confirm_json(meta.native_id, true)
-                } else if choice == "cancel" {
-                    pi_ui_cancel_json(meta.native_id)
-                } else {
-                    pi_ui_confirm_json(meta.native_id, false)
                 }
+                pi_ui_confirm_json(meta.native_id, true)
+            } else if choice == "cancel" {
+                pi_ui_cancel_json(meta.native_id)
             } else {
-                build_pi_ui_question_response(PiQuestionRef {
-                    native_id: meta.native_id.clone(),
-                    method: meta.method.clone(),
-                    question_id: meta.question_id.clone()
-                }, response)?
+                pi_ui_confirm_json(meta.native_id, false)
             }
-            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
-                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
-                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
-                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
-            if updated != key { return .None }
-            .Some(wire_frame)
-        })?
+        } else {
+            build_pi_ui_question_response(PiQuestionRef {
+                native_id: meta.native_id.clone(),
+                method: meta.method.clone(),
+                question_id: meta.question_id.clone()
+            }, response)?
+        }
+        let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+            WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+              AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+            [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+        if updated != key { return .None }
+        .Some(wire_frame)
     })?
     let .Some(wire_frame) = payload_opt else { return .None }
     let _ = pending.remove(key)
@@ -1251,10 +1233,10 @@ priv fn pi_stream(
 
 priv fn pi_catalog_model_context_window(instance_id: str, model_slug: str) -> Option<i64>
     needs { SQLite } {
-    let settings = SQLite.open(c"tot-dev.sqlite")
+    let settings = SQLite.open(PRIMARY_STORE)
     if settings == 0 { return .None }
     defer { let _ = SQLite.close(settings) }
-    let _ = SQLite.exec(settings, c"PRAGMA busy_timeout=3000")
+    let _ = SQLite.exec(settings, "PRAGMA busy_timeout=3000")
     let raw = first(Tx { db: settings }, r#"SELECT coalesce(m.value->>'contextWindowTokens','')
         FROM settings s, json_each(s.value,'$.providers') p, json_each(p.value,'$.models') m
         WHERE s.key='chat-catalog' AND p.value->>'instanceId'=?1 AND m.value->>'slug'=?2 LIMIT 1"#,
@@ -1311,9 +1293,7 @@ fn execute_pi(
     }
 
     let spec = {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db }, plan.instance, fallbacks, host_home, path_env)? else {
             fail CodexError { reason: "Provider instance is not configured." }
         }
         if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
@@ -1451,9 +1431,7 @@ fn execute_pi(
 
     // Delivery boundary commit before sending `prompt` / `compact`.
     if direct {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        commit_direct_codex(settings, db, claim, plan, plan.mode, session_file)?
+        commit_direct_codex(db, claim, plan, plan.mode, session_file)?
     } else {
         if !verify_delegation(tx, plan)? {
             fail CodexError { reason: "Worker access changed before turn start." }

@@ -35,7 +35,7 @@ fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Mal
     require(std.sys.Fs.lstat(packages)?.kind==.Dir,"Fetch locked Blood packages first.")?
     std.sys.Fs.create_dir_mode("$cwd/.blood",448u32)?
     run("cp",["-R",packages,"$cwd/.blood/pkgs"],".")?
-    sqlite_inputs(cwd,false)?
+    engine_inputs(cwd,false)?
     run("blood",["pkg","fetch","--offline","--frozen"],cwd)?
     let binary = "$work/tot-host"
     run("blood",["build","--release","-o",binary.clone()],cwd)?

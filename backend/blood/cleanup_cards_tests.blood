@@ -1,11 +1,11 @@
 namespace tot
 
 test "cleanup cards bind the active session, reject changed files and replay an exact removal" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-cleanup", |dir: str| -> () {
             let root = checkout_fixture(dir)?
             let .Some(w) = allocate_worker_checkout(root,"worker") else { assert false; return }
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             initialize(db)?

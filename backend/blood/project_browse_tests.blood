@@ -34,8 +34,8 @@ test "folder picker handles home and absolute paths without following symlinks" 
 }
 
 test "inspection counts current project activity and refuses internal and deleted projects" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

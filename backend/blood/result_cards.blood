@@ -31,15 +31,15 @@ fn sleeper_cards(host: Tx, league: str, now: i64) -> http.Response
     fails { DbError, std.json.Bad } {
     let empty = http.Response.json(200,std.json.ObjectBuilder.finish(std.json.object()))
     if !league_id(league) { return empty }
-    run_sql(host,"CREATE TEMP TABLE IF NOT EXISTS tot_league_images(league TEXT PRIMARY KEY,expires INTEGER,images TEXT)",[])?
-    let cached = first(host,"SELECT images FROM temp.tot_league_images WHERE league=? AND expires>?",[league.clone(),std.json.encode(now)],"")?
+    run_sql(session_store(host)?,"CREATE TABLE IF NOT EXISTS tot_league_images(league TEXT PRIMARY KEY,expires INTEGER,images TEXT)",[])?
+    let cached = first(session_store(host)?,"SELECT images FROM tot_league_images WHERE league=? AND expires>?",[league.clone(),std.json.encode(now)],"")?
     if cached!="" { return http.Response.json(200,std.json.decode<std.json.Value>(cached)?) }
     let .Ok(reply) = try outbound_http(.Get,"https://api.sleeper.app/v1/league/$league/users",[],"",4000,false,1048576) else { return empty }
     if reply.status<200 || reply.status>=300 || !reply.body.trim().starts_with("[") ||
         scalar(host,"SELECT json_valid(?)",reply.body,"")?!="1" { return empty }
     let images = league_avatars(host,reply.body)?
-    run_sql(host,"INSERT OR REPLACE INTO temp.tot_league_images VALUES(?,?,?)",[league.clone(),std.json.encode(now+1800000),images.clone()])?
-    run_sql(host,"DELETE FROM temp.tot_league_images WHERE rowid IN (SELECT rowid FROM temp.tot_league_images ORDER BY rowid DESC LIMIT -1 OFFSET 64)",[])?
+    run_sql(session_store(host)?,"INSERT OR REPLACE INTO tot_league_images VALUES(?,?,?)",[league.clone(),std.json.encode(now+1800000),images.clone()])?
+    run_sql(session_store(host)?,"DELETE FROM tot_league_images WHERE rowid IN (SELECT rowid FROM tot_league_images ORDER BY rowid DESC LIMIT -1 OFFSET 64)",[])?
     http.Response.json(200,std.json.decode<std.json.Value>(images)?)
 }
 

@@ -78,7 +78,7 @@ fn native_host_fresh_setup() {
     owner.close(&["tot-local.service"]);
     let spec: Value = serde_json::from_str(&unit).unwrap();
     let data = base.join("native/state");
-    let host = data.join("tot-dev.sqlite");
+    let host = data.join("tot.db");
     let run = || {
         Command::new(base.join("native/host/bin/tot-host"))
             .current_dir(base.join("native/host"))
@@ -322,7 +322,7 @@ fn native_host_migrates_a_stopped_installation() {
         fs::read_to_string(base.join("native/previous").join(UNIT)).unwrap(),
         unit
     );
-    let copied = base.join("native/state/tot-dev.sqlite");
+    let copied = base.join("native/state/tot.db");
     assert_eq!(
         sql(
             &copied,
@@ -363,8 +363,7 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
     let instance = current["instanceId"].as_str().unwrap().to_string();
     let origin = current["origin"].as_str().unwrap().to_string();
     let data = base.join("native/state");
-    let database = data.join("tot-dev.sqlite");
-    let execution = data.join("tot-dev.execution.sqlite");
+    let database = data.join("tot.db");
     let candidate = home.join("host");
     let mut meta = stage_bundle(&release(), &candidate, None, false).unwrap();
     meta["version"] = json!("99.0.0");
@@ -401,7 +400,7 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
         r#"INSERT INTO settings(key,value) VALUES('update-test','"preserved"')"#,
     );
     sql(
-        &execution,
+        &database,
         r#"INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,provider_instance_id,status,requested_at,payload_json)
         VALUES('held','test',1,'codex','codex','queued','now','{"queueHeld":true}')"#,
     );
@@ -412,7 +411,7 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
     verify(&current, &origin).unwrap();
     assert_eq!(fs::read(&record).unwrap(), original);
     sql(
-        &execution,
+        &database,
         "UPDATE orchestration_v2_projection_runs SET status='completed' WHERE run_id='held'",
     );
     // Fail preparation after the old process has released its lease.
@@ -422,7 +421,7 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
         stable_return: false,
     };
     let blocked = Candidate::stage(&candidate, &directory, home, 0, &request).unwrap();
-    let collision = blocked.slot.join("previous/tot-dev.sqlite");
+    let collision = blocked.slot.join("previous/tot.db");
     fs::write(collision, b"occupied").unwrap();
     let error = replace(&owner, &directory, home, bin.as_os_str(), blocked);
     assert!(error.is_err());
@@ -450,17 +449,21 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
         fs::read(previous.join("installation.json")).unwrap(),
         original
     );
-    for db in [&database, &previous.join("tot-dev.sqlite")] {
+    for db in [&database, &previous.join("tot.db")] {
         assert_eq!(
             sql(db, "SELECT value FROM settings WHERE key='update-test'"),
             r#""preserved""#
         );
+        assert_eq!(
+            sql(
+                db,
+                "SELECT status FROM orchestration_v2_projection_runs WHERE run_id='held'"
+            ),
+            "completed"
+        );
     }
     assert_eq!(
-        sql(
-            &previous.join("tot-dev.execution.sqlite"),
-            "PRAGMA integrity_check"
-        ),
+        sql(&previous.join("tot.db"), "PRAGMA integrity_check"),
         "ok"
     );
     owner.prepare_native_quit(&instance).unwrap();
@@ -470,4 +473,73 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
     verify(&after, &origin).unwrap();
     reopened.prepare_native_quit(&instance).unwrap();
     reopened.close(&["tot-local.service"]);
+}
+
+#[test]
+fn split_upgrade_uses_the_published_receipt_for_recovery() {
+    let tmp = TempHome::new();
+    let data = tmp.0.join("state");
+    let previous = tmp.0.join("previous");
+    private_dir(&data).unwrap();
+    private_dir(&previous).unwrap();
+    let mut old = Installed {
+        bytes: vec![],
+        config: None,
+        receipt: json!({"runtime": "blood"}),
+        unit: String::new(),
+        spec: Value::Null,
+        data: data.clone(),
+        native: true,
+    };
+    for name in [
+        "tot-dev.sqlite",
+        "tot-dev.execution.sqlite",
+        "tot-dev.sqlite-wal",
+    ] {
+        fs::write(data.join(name), name).unwrap();
+    }
+    fs::write(data.join("tot.db"), "unconfirmed").unwrap();
+    fs::write(data.join("tot.db-wal"), "unconfirmed WAL").unwrap();
+    // Without a transition marker another database must be left alone.
+    assert!(preserve_unconfirmed(&old).is_err());
+    private_dir(&data.join("tot.db.partial")).unwrap();
+    preserve_unconfirmed(&old).unwrap();
+    let failed = fs::read_dir(&tmp.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("unconfirmed-")
+        })
+        .unwrap();
+    assert_eq!(fs::read(failed.join("tot.db")).unwrap(), b"unconfirmed");
+    assert_eq!(
+        fs::read(failed.join("tot.db-wal")).unwrap(),
+        b"unconfirmed WAL"
+    );
+    assert!(!data.join("tot.db").exists());
+    assert!(!data.join("tot.db-wal").exists());
+    assert_eq!(
+        fs::read(data.join("tot-dev.sqlite")).unwrap(),
+        b"tot-dev.sqlite"
+    );
+    // A later attempt was selected, but the process died before archival.
+    fs::write(data.join("tot.db"), "selected").unwrap();
+    old.receipt["database"] = json!("tot.db");
+    preserve_unconfirmed(&old).unwrap();
+    archive_originals(&data, &previous).unwrap();
+    for name in [
+        "tot-dev.sqlite",
+        "tot-dev.execution.sqlite",
+        "tot-dev.sqlite-wal",
+    ] {
+        assert_eq!(
+            fs::read(previous.join("originals").join(name)).unwrap(),
+            name.as_bytes()
+        );
+        assert!(!data.join(name).exists());
+    }
+    assert_eq!(fs::read(data.join("tot.db")).unwrap(), b"selected");
 }

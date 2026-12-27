@@ -7,9 +7,9 @@ priv fn scoped_terminal(tx: Tx, plan: CodexStart, args: str) -> str
 }
 
 test "worker terminal scope follows live delegation, checkout and continuation" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-terminal", |dir: str| -> () {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             initialize(db)?

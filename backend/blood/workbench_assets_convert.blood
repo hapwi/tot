@@ -8,7 +8,7 @@ fn viewer_worker_request(req: http.Request) -> bool {
 
 fn init_viewer_worker(db: u64) needs { SQLite } fails { DbError } {
     init_workbench_assets(db,"")?
-    check_db(SQLite.exec(db,c"CREATE TEMP TABLE viewer_worker(ready INTEGER)"))?
+    check_db(SQLite.exec(session_store(Tx { db })?.db,"CREATE TABLE viewer_worker(ready INTEGER)"))?
 }
 
 priv fn office_suffix(name: str) -> str {

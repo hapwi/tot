@@ -1,8 +1,8 @@
 namespace tot
 
 test "terminal scripts preserve explicit overrides, reset and folded defaults" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -27,8 +27,8 @@ test "terminal scripts preserve explicit overrides, reset and folded defaults" {
 }
 
 test "terminal scripts require an active native thread and matching live project" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?

@@ -1,0 +1,191 @@
+namespace tot
+
+// The new name is also the commit point. A reader must never see a half
+// imported database or mistake either input for the new installation.
+const PRIMARY_STORE: str = "tot.db"
+const OLD_HOST: str = "tot-dev.sqlite"
+const OLD_EXECUTION: str = "tot-dev.execution.sqlite"
+
+priv fn quoted_column(name: str) -> str {
+    let escaped = name.replace("\"","\"\"")
+    "\"$escaped\""
+}
+
+priv fn copy_table(source: Tx, target: Tx, table: bsqlite.TransferTable) needs { SQLite } fails { DbError } {
+    if table_exists(target,table.name)? { fail DbError { code: 26 } }
+    let name = quoted_column(table.name)
+    let columns: Vec<str> = []
+    let params: Vec<str> = []
+    for col in table.columns {
+        columns.push(quoted_column(col))
+        params.push("?")
+    }
+    let fields = std.text.join(columns,",")
+    let values = std.text.join(params,",")
+    run_sql(target,table.sql,[])?
+    let rows = prepare(source,"SELECT $fields FROM $name")?
+    defer { let _ = SQLite.finish(rows) }
+    let insert = prepare(target,"INSERT INTO $name ($fields) VALUES ($values)")?
+    defer { let _ = SQLite.finish(insert) }
+    let copied = 0u64
+    while next_row(rows)? {
+        check_db(SQLite.transfer(rows,insert))?
+        let code = SQLite.step(insert)
+        if code!=101 { fail DbError { code } }
+        copied+=1
+    }
+    if first(target,"SELECT count(*) FROM $name",[],"")?!="$copied" { fail DbError { code: 11 } }
+}
+
+fn copy_host_tables(source: Tx, target: Tx) needs { SQLite } fails { DbError } {
+    check_host_reader(source)?
+    let .Some(tables) = SQLite.tables(source.db) else { fail DbError { code: 26 } }
+    for table in tables { copy_table(source,target,table)? }
+    // Preserve AUTOINCREMENT high water marks, even after rows were deleted.
+    // The execution tables already have their own entries here.
+    if table_exists(source,"sqlite_sequence")? {
+        let rows = prepare(source,"SELECT name,seq FROM sqlite_sequence")?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            let name = column(rows,0)?
+            if !table_exists(source,name)? { fail DbError { code: 26 } }
+            run_sql(target,"DELETE FROM sqlite_sequence WHERE name=?",[name.clone()])?
+            run_sql(target,"INSERT INTO sqlite_sequence(name,seq) VALUES(?,CAST(? AS INTEGER))",[name,column(rows,1)?])?
+        }
+    }
+    // Build secondary indexes and install triggers after the rows. Import
+    // must not replay writes, send notifications or fire the search triggers.
+    let ddl = prepare(source,r#"SELECT sql FROM sqlite_schema WHERE type IN ('index','view','trigger')
+        AND sql IS NOT NULL ORDER BY rowid"#)?
+    defer { let _ = SQLite.finish(ddl) }
+    while next_row(ddl)? { run_sql(target,column(ddl,0)?,[])? }
+}
+
+// Start with a committed snapshot of the execution log, including its WAL.
+// The original databases are always opened read-only under the owner lock.
+fn combine_stores(host: u64, execution: u64, destination: str) needs { SQLite } fails { DbError } {
+    require_v2_store(Tx { db: execution })?
+    copy_store(execution,destination)?
+    let db = SQLite.open(destination)
+    if db==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    transaction(host,false,|mut source: Tx| -> () {
+        if !table_exists(source,"settings")? || !table_exists(source,"messages")? { fail DbError { code: 26 } }
+        transaction(db,true,|mut target: Tx| -> () { copy_host_tables(source,target)? })?
+    })?
+}
+
+// Reopen the finished file on its own, after the last writer checkpointed
+// and closed. Never publish a database that still depends on a staged WAL.
+fn verify_consolidation(path: str, instance: str, environment: str)
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.json.Bad } {
+    if std.sys.Fs.exists("$path-wal")? && std.sys.Fs.lstat("$path-wal")?.len!=0 { fail DbError { code: 11 } }
+    let db = SQLite.open(path)
+    if db==0 { fail DbError { code: 14 } }
+    defer { let _ = SQLite.close(db) }
+    let tx = Tx { db }
+    check_host_reader(tx)?
+    let _ = check_blood_execution_version(tx)?
+    if !bound_host(tx,tx,instance,environment)? { fail DbError { code: 26 } }
+    if first(tx,"PRAGMA integrity_check",[],"")?!="ok" { fail DbError { code: 11 } }
+    // Tables can arrive before their parents during import. Check references
+    // once the entire schema and all rows are present, before publication.
+    if first(tx,"PRAGMA foreign_key_check",[],"")?!="" { fail DbError { code: 19 } }
+}
+
+// Until the rename, this directory contains only a disposable copy. Keep the
+// inputs in place so the previous supervised release can restart on failure.
+const COMBINE_STAGE: str = "tot.db.partial"
+
+fn split_installation() -> bool needs { std.sys.Fs } fails { std.sys.IoError, DbError } {
+    // The presence of an invalid primary must never trigger rollback.
+    match try std.sys.Fs.lstat(PRIMARY_STORE) {
+        .Ok(meta) => {
+            if meta.kind!=.File || meta.len==0 { fail DbError { code: 14 } }
+            return false
+        },
+        .Err(e) => if !(e.kind is .NotFound) { fail e },
+    }
+    let host = false
+    let execution = false
+    let pending = false
+    for file in std.sys.Fs.list(".")? {
+        if file.name==OLD_HOST || file.name==OLD_EXECUTION {
+            if file.kind!=.File || std.sys.Fs.lstat(file.name)?.len==0 { fail DbError { code: 14 } }
+            if file.name==OLD_HOST { host=true } else { execution=true }
+        }
+        if file.name==COMBINE_STAGE { pending=true }
+        if file.name.starts_with("tot.db-") || file.name=="previous-stores" || file.name=="tot.sqlite" {
+            fail DbError { code: 14 }
+        }
+    }
+    if host!=execution || (pending && !host) { fail DbError { code: 14 } }
+    host
+}
+
+priv fn reset_consolidation() needs { std.sys.Fs } fails { DbError, std.sys.IoError } {
+    if (try std.sys.Fs.lstat(COMBINE_STAGE)) is .Ok(meta) {
+        if meta.kind!=.Dir || (meta.mode & 63u16)!=0 { fail DbError { code: 14 } }
+        for file in std.sys.Fs.list(COMBINE_STAGE)? {
+            if file.kind!=.File || (file.name!=PRIMARY_STORE && file.name!="tot.db-journal" &&
+                file.name!="tot.db-shm" && file.name!="tot.db-wal") { fail DbError { code: 14 } }
+        }
+        std.sys.Fs.remove_tree(COMBINE_STAGE)?
+    }
+    std.sys.Fs.create_dir_mode(COMBINE_STAGE,448u32)?
+}
+
+// Called with the exclusive service lock. Finish the copy during update
+// preparation, before Rune starts its timed health check.
+fn consolidate_split(pinned: Option<str>, expected: Option<str>, backup: Option<str>)
+    needs { SQLite, std.sys.Fs } fails { DbError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let host = open_store(OLD_HOST)?
+    defer { let _ = SQLite.close(host) }
+    let execution = open_store(OLD_EXECUTION)?
+    defer { let _ = SQLite.close(execution) }
+    let settings = Tx { db: host }
+    let tx = Tx { db: execution }
+    check_host_reader(settings)?
+    require_v2_store(tx)?
+    let _ = check_blood_execution_version(tx)?
+    let bound = pinned.is_some() || expected.is_some()
+    let instance = if bound { pinned.clone() ?? "" } else { stored_json(settings,"pairing:instanceId")?.as_str() ?? "" }
+    let environment = if bound { expected.clone() ?? "" } else { worker_environment(settings,tx)? }
+    if !bound_host(settings,tx,instance,environment)? { fail DbError { code: 26 } }
+    if backup is .Some(previous) {
+        save_update_store(host,OLD_HOST,previous)?
+        save_update_store(execution,OLD_EXECUTION,previous)?
+    }
+    reset_consolidation()?
+    let path = "$COMBINE_STAGE/$PRIMARY_STORE"
+    combine_stores(host,execution,path)?
+    {
+        let db = SQLite.open(path)
+        if db==0 { fail DbError { code: 14 } }
+        defer { let _ = SQLite.close(db) }
+        init_execution(db)?
+        initialize(db)?
+        check_db(SQLite.exec(db,"PRAGMA wal_checkpoint(TRUNCATE)"))?
+    }
+    verify_consolidation(path,instance,environment)?
+    if (try std.sys.Fs.lstat(PRIMARY_STORE)).is_ok() { fail DbError { code: 14 } }
+    std.sys.Fs.rename(path,PRIMARY_STORE)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("."))?
+}
+
+// A standalone host has no supervisor receipt. Retire the inputs only after
+// publication, keeping their original names and any WAL files for recovery.
+fn retire_split() needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.sys.Fs.lstat("previous-stores")).is_ok() { return }
+    std.sys.Fs.rename(COMBINE_STAGE,"previous-stores")?
+    for name in [OLD_HOST,OLD_EXECUTION,"tot-dev.usage.sqlite"] {
+        for suffix in ["","-wal","-shm","-journal"] {
+            let path = "$name$suffix"
+            if (try std.sys.Fs.lstat(path)) is .Ok(meta) && meta.kind==.File {
+                std.sys.Fs.rename(path,"previous-stores/$path")?
+            }
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("previous-stores"))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("."))?
+}

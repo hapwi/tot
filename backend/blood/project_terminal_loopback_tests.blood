@@ -38,7 +38,7 @@ priv fn project_pty_loopback(local: DeviceClient, host: Tx, tx: Tx, root: str, w
 }
 
 test "compiled host requires a full-access project lead before a project PTY can launch" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-terminal",|root: str| -> () { pty_loopback(root,true)? })?
     }
 }

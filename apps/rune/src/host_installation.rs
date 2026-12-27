@@ -127,6 +127,8 @@ pub(super) fn validate_unit(
             || spec["args"] != json!([root.join(BINARY)])
             || env["TOT_NATIVE_INSTANCE"] != record["instanceId"]
             || env["TOT_NATIVE_ENVIRONMENT"] != record["chatEnvironmentId"]
+            || env["TOT_NATIVE_DATABASE"] != record["database"]
+            || (!record["database"].is_null() && record["database"] != "tot.db")
             || record["dataDir"] != json!(base.join("native/state"))
         {
             return Err(io::Error::other(CHANGED));

@@ -4,8 +4,8 @@ namespace tot
 // Its targetSetupAck and sourceAcks cannot establish a Tot Chat origin or prove that
 // the external source and its accepted children are still quiescent.
 test "legacy provider handoff receipts cannot transfer an external run into Tot Chat" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

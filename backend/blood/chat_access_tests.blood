@@ -1,11 +1,11 @@
 namespace tot
 
 test "chat access changes are explicit and idle and survive execution replay" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
-        let execution = SQLite.open(c":memory:")
+        let execution = SQLite.open(":memory:")
         assert execution!=0
         defer { let _ = SQLite.close(execution) }
         initialize(db)?

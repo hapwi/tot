@@ -1,9 +1,9 @@
 namespace tot
 
 test "thread dispatch binds native identity, rolls back conflicts and preserves visits across replay" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("thread", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let path = "$dir/execution.sqlite"
             let db = SQLite.open(path)
             assert db != 0
             init_execution(db)?

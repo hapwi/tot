@@ -104,7 +104,7 @@ fn usage_limits(host: Tx, execution: Tx, req: http.Request, fallbacks: ProviderF
     if first(host,"INSERT OR IGNORE INTO tot_limit_lock VALUES(1) RETURNING id",[],"")?=="" {
         return denied(409,"An account limit request is already in progress.")
     }
-    defer { let _ = SQLite.exec(host.db,c"DELETE FROM tot_limit_lock") }
+    defer { let _ = SQLite.exec(host.db,"DELETE FROM tot_limit_lock") }
     if req.route_id()==112 {
         let .Ok(doc) = try std.json.Doc.parse_bytes(req.body_bytes()) else { return denied(400,"Invalid JSON.") }
         let credit = field(doc.root(),"creditId")

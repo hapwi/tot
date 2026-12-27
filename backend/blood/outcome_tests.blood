@@ -1,8 +1,8 @@
 namespace tot
 
 test "outcome normalizes lead criteria and preserves the exact assignment header" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -19,8 +19,8 @@ test "outcome normalizes lead criteria and preserves the exact assignment header
 }
 
 test "outcome rejects invalid proof, effort, blank or duplicate lines and UTF-16 overflow" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }

@@ -1,7 +1,7 @@
 namespace tot
 
 test "github offline pull request reader and actions" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-github", |dir: str| -> () { wh_case(dir,"github")? })?
     }
 }

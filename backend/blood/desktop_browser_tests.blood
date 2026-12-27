@@ -1,8 +1,8 @@
 namespace tot
 
 test "Rune browser tickets are single use, origin scoped and superseded on registration" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
@@ -24,7 +24,7 @@ test "Rune browser tickets are single use, origin scoped and superseded on regis
             assert (accepted!="")==(reg==second)
             assert desktop_attach(host,req,endpoint,"i","2",3)?==""
         }
-        run_sql(host,"INSERT INTO desktop_tabs(client,thread,tab) VALUES(?,'t','tab')",[client])?
+        run_sql(session_store(host)?,"INSERT INTO desktop_tabs(client,thread,tab) VALUES(?,'t','tab')",[client])?
         let event = std.json.decode<std.json.Value>(r#"{"type":"attached","threadId":"t","tabId":"tab","localTabId":"22222222-2222-4222-8222-222222222222","controlledBy":"tot","controlRevision":1}"#)?
         assert !desktop_event(host,"2",event)?
         assert desktop_event(host,"1",event)?
@@ -33,16 +33,16 @@ test "Rune browser tickets are single use, origin scoped and superseded on regis
 }
 
 test "Rune sign-in requires the current run, binding and confirmation from the same socket" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
         desktop_browser_init(host)?
         run_sql(host,"CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,run_id TEXT,status TEXT)",[])?
         run_sql(host,"INSERT INTO orchestration_v2_projection_runs VALUES('t','r','running')",[])?
-        run_sql(host,"INSERT INTO desktop_clients(id,engine,channel) VALUES('client','rune-webkit','one')",[])?
-        run_sql(host,"INSERT INTO desktop_tabs VALUES('client','t','tab','local','tot',5)",[])?
+        run_sql(session_store(host)?,"INSERT INTO desktop_clients(id,engine,channel) VALUES('client','rune-webkit','one')",[])?
+        run_sql(session_store(host)?,"INSERT INTO desktop_tabs VALUES('client','t','tab','local','tot',5)",[])?
         let url = "https://example.invalid/login"
         assert desktop_signin_request(host,host,"client","t","other","tab",url,100)?==""
         let id = desktop_signin_request(host,host,"client","t","r","tab",url,100)?
@@ -50,23 +50,23 @@ test "Rune sign-in requires the current run, binding and confirmation from the s
         let raw = scalar(host,"SELECT json_object('id',?,'threadId','t','action','open')",id,"")?
         let input = std.json.decode<std.json.Value>(raw)?
         assert desktop_answer(host,host,std.json.decode<std.json.Value>(scalar(host,"SELECT json_set(?,'$.secret','never')",raw,"")?)?,101)?==""
-        run_sql(host,"UPDATE desktop_tabs SET revision=6",[])?
+        run_sql(session_store(host)?,"UPDATE desktop_tabs SET revision=6",[])?
         assert desktop_answer(host,host,input,101)?==""
-        run_sql(host,"UPDATE desktop_tabs SET revision=5",[])?
+        run_sql(session_store(host)?,"UPDATE desktop_tabs SET revision=5",[])?
         assert desktop_answer(host,host,input,101)?==id
         assert desktop_answer(host,host,input,101)?==""
-        assert first(host,"SELECT body->>'expectedUrl' FROM desktop_outbox WHERE channel='one'",[],"")?==url
+        assert first(session_store(host)?,"SELECT body->>'expectedUrl' FROM desktop_outbox WHERE channel='one'",[],"")?==url
         let reply = std.json.decode<std.json.Value>(scalar(host,"SELECT json_object('type','managed-tabs','requestId',?,'result',json_object('status','revealed'))",id,"")?)?
         assert desktop_event(host,"other",reply)?
-        assert first(host,"SELECT status FROM desktop_signins",[],"")?=="opening"
+        assert first(session_store(host)?,"SELECT status FROM desktop_signins",[],"")?=="opening"
         assert desktop_event(host,"one",reply)?
-        assert first(host,"SELECT status FROM desktop_signins",[],"")?=="waitingForUser"
+        assert first(session_store(host)?,"SELECT status FROM desktop_signins",[],"")?=="waitingForUser"
     }
 }
 
 test "Provider Rune calls stay on the initiating desktop and private cards show only the origin" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
@@ -76,23 +76,23 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
         run_sql(host,"CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,run_id TEXT,status TEXT)",[])?
         run_sql(host,"INSERT INTO orchestration_v2_projection_runs VALUES('t','r','running')",[])?
         save_setting(host,"connection",r#"{"owner":"tot","environmentId":"env"}"#)?
-        save_setting(host,"work-client:w",first(host,"SELECT json_object('bootId',id,'clientId','window','environmentId','env','nativePreview',json('true'),'pendingBrowser',json_object('id','client','deviceId','local')) FROM temp.window_boot",[],"")?)?
-        run_sql(host,"INSERT INTO desktop_clients(id,device,engine,channel) VALUES('client','local','rune-webkit','one')",[])?
+        save_setting(host,"work-client:w",first(session_store(host)?,"SELECT json_object('bootId',id,'clientId','window','environmentId','env','nativePreview',json('true'),'pendingBrowser',json_object('id','client','deviceId','local')) FROM window_boot",[],"")?)?
+        run_sql(session_store(host)?,"INSERT INTO desktop_clients(id,device,engine,channel) VALUES('client','local','rune-webkit','one')",[])?
         let now = window_now(host)?
-        run_sql(host,"INSERT INTO tot_windows(client,device,environment,token_hash,expires,data) SELECT 'window','local','env','hash',?,json_object('bootId',id,'pendingBrowserId','client') FROM temp.window_boot",["${now+30000}"])?
+        run_sql(host,"INSERT INTO tot_windows(client,device,environment,token_hash,expires,data) VALUES('window','local','env','hash',?,json_object('bootId',?,'pendingBrowserId','client'))",["${now+30000}",first(session_store(host)?,"SELECT id FROM window_boot",[],"")?])?
         let plan = CodexStart { thread: "tot-chat:s", run: "r", message: "w", instance: "codex",
             binding: "binding", model: "offline", native: "", cwd: "/chat", effort: "", mode: "full-access",
             interaction: "default", text: "request" }
         let tools = provider_browser_tools(host,host,plan,r#"[{"name":"existing"}]"#)?
         assert scalar(host,"SELECT json_array_length(?)",tools,"")?=="9"
         assert tools.contains("tot_browser_request_sign_in") && tools.contains("existing")
-        let before = counter_snapshot(host,"live_host")?
+        let before = live_changes(host)?
         assert browser_arguments(host,"open",r#"{"url":"https://example.invalid"}"#)?
         assert !browser_arguments(host,"open",r#"{"url":"https://user@example.invalid"}"#)?
         assert !browser_arguments(host,"request_sign_in",r#"{"tabId":"tab","secret":"never"}"#)?
         run_sql(host,r#"INSERT INTO tot_browser_calls VALUES('tab','w','t','r','open','{"url":"https://example.invalid"}',?,'queued',NULL)"#,["${now+15000}"])?
         desktop_provider_tick(host,host,now)?
-        assert first(host,"SELECT body->>'type' FROM desktop_outbox WHERE channel='one'",[],"")?=="open"
+        assert first(session_store(host)?,"SELECT body->>'type' FROM desktop_outbox WHERE channel='one'",[],"")?=="open"
         assert desktop_event(host,"one",std.json.decode<std.json.Value>(r#"{"type":"attached","threadId":"t","tabId":"tab","localTabId":"22222222-2222-4222-8222-222222222222","controlledBy":"tot","controlRevision":1}"#)?)?
         desktop_provider_tick(host,host,now)?
         assert first(host,"SELECT result->>'tabId' FROM tot_browser_calls",[],"")?=="tab"
@@ -102,16 +102,16 @@ test "Provider Rune calls stay on the initiating desktop and private cards show 
         let event = std.json.decode<std.json.Value>(r#"{"type":"managed-tabs","requestId":"signin","result":{"status":"acted","data":{"loading":false,"url":"https://example.invalid/login?private=test","tabId":"tab"}}}"#)?
         assert desktop_event(host,"other",event)?
         desktop_provider_tick(host,host,now)?
-        assert first(host,"SELECT count(*) FROM desktop_signins",[],"")?=="0"
+        assert first(session_store(host)?,"SELECT count(*) FROM desktop_signins",[],"")?=="0"
         assert desktop_event(host,"one",event)?
         desktop_provider_tick(host,host,now)?
         let cards: Vec<std.json.Value> = Vec.new()
         desktop_private_cards(host,host,mut cards)?
         assert cards.len()==1
-        assert counter_snapshot(host,"live_host")?.activity!=before.activity
+        assert live_changes(host)?.activity!=before.activity
         assert std.json.encode(cards).contains("example.invalid")
         assert !std.json.encode(cards).contains("login")
-        let answer = first(host,"SELECT json_object('action','decline','id',id) FROM desktop_signins",[],"")?
+        let answer = first(session_store(host)?,"SELECT json_object('action','decline','id',id) FROM desktop_signins",[],"")?
         assert desktop_answer(host,host,std.json.decode<std.json.Value>(answer)?,now)?=="declined"
         desktop_provider_tick(host,host,now)?
         assert first(host,"SELECT result FROM tot_browser_calls WHERE id='signin'",[],"")?==r#"{"status":"declined"}"#

@@ -96,11 +96,11 @@ priv fn flight_controls(host: Tx, task: str, context: str, rows: str, pending: s
     let status = attr(item,"status")
     let category = attr(item,"category")
     let protected = if env=="" { "Connect to your Tot host to manage attention." }
-    else if scalar(host,r#"SELECT 1 FROM json_each(?1) r JOIN settings s
-        ON s.key='stop:'||(r.value->>'id') OR s.key IN (
+    else if scalar(host,r#"SELECT 1 FROM json_each(?1) r,settings s
+        WHERE (s.key='stop:'||(r.value->>'id') OR s.key IN (
           SELECT 'stopped-run:'||(w.value->>'runId') FROM settings k,json_each(k.value) w
-          WHERE k.key='workers:'||(r.value->>'id'))
-        WHERE s.value NOT IN ('null','false','0','""') LIMIT 1"#,rows,"")?=="1" {
+          WHERE k.key='workers:'||(r.value->>'id')))
+        AND s.value NOT IN ('null','false','0','""') LIMIT 1"#,rows,"")?=="1" {
         "This work was stopped. Review the stop in its original conversation."
     } else if attr(item,"check")=="yes" || first(host,r#"SELECT 1 FROM json_each(?1) q
         WHERE q.value->>'environmentId'=?2 AND q.value->>'threadId' IN (

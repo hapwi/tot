@@ -143,10 +143,10 @@ priv fn open_remote(host: Tx, feed: RemoteFeed, slots: str)
 // by request id, rebuilding the subscriptions whenever their owners change.
 priv fn remote_lane(slot: str, slots: str)
     needs { SQLite, RemoteRead, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    let db = SQLite.open(c"tot-dev.sqlite")
+    let db = SQLite.open(PRIMARY_STORE)
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
-    if SQLite.exec(db,c"PRAGMA busy_timeout=3000")!=0 { return }
+    if SQLite.exec(db,"PRAGMA busy_timeout=3000")!=0 { return }
     let host = Tx { db }
     let delay = 1u64
     while !std.tasks.scope_cancelled() && (remote_slots(host,remote_now()) ?? "")==slots {
@@ -198,10 +198,10 @@ fn expire_remote_grants(host: Tx, now: i64) needs { SQLite } fails { DbError } {
 fn serve_environment_streams()
     needs { std.tasks.Tasks, SQLite, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Env } {
-    let db = SQLite.open(c"tot-dev.sqlite")
+    let db = SQLite.open(PRIMARY_STORE)
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
-    if SQLite.exec(db,c"PRAGMA busy_timeout=3000")!=0 { return }
+    if SQLite.exec(db,"PRAGMA busy_timeout=3000")!=0 { return }
     let vars = std.sys.Env.vars()
     let fixed = std.sys.EnvMap.from(vars.view_of()) ?? return
     while !std.tasks.scope_cancelled() {

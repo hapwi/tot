@@ -23,8 +23,8 @@ fn remote_notification(host: Tx, session: std.json.Value, now: i64) -> str
     if sid=="" || attr(session,"epoch")=="" || stored_json(host,"chat-current-session")?.as_str()!=.Some(sid.clone()) { return "" }
     let rows = statement(host,r#"SELECT key,value FROM worker_wakes
         WHERE phase='pending' AND environment_id!=?1 AND value->>'streamGrant' IS NOT NULL
-        AND value->>'confirmedAt' BETWEEN cast(?2 AS integer)-30000 AND cast(?2 AS integer)
-        AND value->>'observedMs' BETWEEN cast(?2 AS integer)-86400000 AND cast(?2 AS integer)
+        AND value->>'confirmedAt'>=cast(?2 AS integer)-30000 AND value->>'confirmedAt'<=cast(?2 AS integer)
+        AND value->>'observedMs'>=cast(?2 AS integer)-86400000 AND value->>'observedMs'<=cast(?2 AS integer)
         ORDER BY observed_at,rowid"#,[attr(session,"environmentId"),"$now"])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {

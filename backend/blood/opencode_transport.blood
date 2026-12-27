@@ -655,102 +655,96 @@ priv fn opencode_receive_decision(
     mut pending: Map<str, OpenCodePendingDecision>
 ) -> bool needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
     if native_id == "" || !valid_id(native_id) { return false }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-    transaction(settings, false, |mut host: Tx| -> bool {
-        transaction(db, true, |mut tx: Tx| -> bool {
-            if !decision_authorized(host, tx, plan)? { return false }
-            if delegated_permission(plan, !is_question) &&
-               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
-                return false
-            }
-            let _ = active_provider_run(tx, plan, started)?
-            let rpc = std.json.encode(native_id)
-            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
-                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc.clone()], "")?)
-            let questions = "[]"
-            let qmeta = ""
-            let title = "Question"
-            let choices = "[]"
-            let is_file = false
-            let file_path = ""
-            if is_question {
-                let built = if is_v2 {
-                    opencode_v2_form_questions(tx, raw_obj)?
-                } else {
-                    opencode_v1_questions(tx, raw_obj)?
-                }
-                questions = built.0
-                qmeta = built.1
-                if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
-                title = scalar(tx, "SELECT ?->>'$[0].header'", questions, "")?
+    transaction(db, true, |mut tx: Tx| -> bool {
+        if !decision_authorized(tx, tx, plan)? { return false }
+        if delegated_permission(plan, !is_question) &&
+           (plan.mode != "auto-accept-edits" || !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)?) {
+            return false
+        }
+        let _ = active_provider_run(tx, plan, started)?
+        let rpc = std.json.encode(native_id)
+        let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+            [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc.clone()], "")?)
+        let questions = "[]"
+        let qmeta = ""
+        let title = "Question"
+        let choices = "[]"
+        let is_file = false
+        let file_path = ""
+        if is_question {
+            let built = if is_v2 {
+                opencode_v2_form_questions(tx, raw_obj)?
             } else {
-                choices = r#"["accept","decline","cancel"]"#
-                is_file = opencode_is_file_permission(perm_name)
-                let first_pat = scalar(tx, "SELECT coalesce(?->>'$[0]','')", patterns_json, "")?
-                let pat_summary = scalar(tx, "SELECT coalesce((SELECT group_concat(value, ', ') FROM json_each(?)), '')", patterns_json, "")?
-                if is_file {
-                    file_path = first_pat.clone()
-                    if file_path.trim() == "" {
-                        let meta_obj = raw_obj.get("metadata") ?? std.json.Value.Null
-                        file_path = attr(meta_obj, "filepath")
-                        if file_path == "" { file_path = attr(meta_obj, "filePath") }
-                        if file_path == "" { file_path = attr(meta_obj, "path") }
-                    }
-                    if file_path.trim() == "" { return false }
-                    if !plan.thread.starts_with("tot-chat:") && !claude_worker_file_safe(plan.cwd, file_path) {
-                        return false
-                    }
-                    title = "Allow a file change in ${plan.cwd}\n$file_path"
-                } else if std.text.lower(perm_name) == "bash" || std.text.lower(perm_name) == "shell" {
-                    let cmd_text = pat_summary.clone()
-                    if cmd_text.trim() == "" {
-                        let meta_obj = raw_obj.get("metadata") ?? std.json.Value.Null
-                        cmd_text = attr(meta_obj, "command")
-                    }
-                    if cmd_text.trim() == "" { return false }
-                    title = "Run once in ${plan.cwd}\n$cmd_text"
-                } else {
-                    title = if pat_summary != "" {
-                        "Allow $perm_name in ${plan.cwd}\n$pat_summary"
-                    } else {
-                        "Allow $perm_name in ${plan.cwd}"
-                    }
+                opencode_v1_questions(tx, raw_obj)?
+            }
+            questions = built.0
+            qmeta = built.1
+            if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
+            title = scalar(tx, "SELECT ?->>'$[0].header'", questions, "")?
+        } else {
+            choices = r#"["accept","decline","cancel"]"#
+            is_file = opencode_is_file_permission(perm_name)
+            let first_pat = scalar(tx, "SELECT coalesce(?->>'$[0]','')", patterns_json, "")?
+            let pat_summary = scalar(tx, "SELECT coalesce((SELECT group_concat(value, ', ') FROM json_each(?)), '')", patterns_json, "")?
+            if is_file {
+                file_path = first_pat.clone()
+                if file_path.trim() == "" {
+                    let meta_obj = raw_obj.get("metadata") ?? std.json.Value.Null
+                    file_path = attr(meta_obj, "filepath")
+                    if file_path == "" { file_path = attr(meta_obj, "filePath") }
+                    if file_path == "" { file_path = attr(meta_obj, "path") }
                 }
-                if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+                if file_path.trim() == "" { return false }
+                if !plan.thread.starts_with("tot-chat:") && !claude_worker_file_safe(plan.cwd, file_path) {
+                    return false
+                }
+                title = "Allow a file change in ${plan.cwd}\n$file_path"
+            } else if std.text.lower(perm_name) == "bash" || std.text.lower(perm_name) == "shell" {
+                let cmd_text = pat_summary.clone()
+                if cmd_text.trim() == "" {
+                    let meta_obj = raw_obj.get("metadata") ?? std.json.Value.Null
+                    cmd_text = attr(meta_obj, "command")
+                }
+                if cmd_text.trim() == "" { return false }
+                title = "Run once in ${plan.cwd}\n$cmd_text"
+            } else {
+                title = if pat_summary != "" {
+                    "Allow $perm_name in ${plan.cwd}\n$pat_summary"
+                } else {
+                    "Allow $perm_name in ${plan.cwd}"
+                }
             }
-            let hash = digest(questions)
-            let kind = if is_question { "question" } else { "permission" }
-            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
-            if existing != "" {
-                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
-                    AND status IN ('pending','answering','sent')"#,
-                    [key.clone(), native_id.clone(), hash, kind, title], "")? == "1"
-            }
-            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
-                schema_hash,questions,title,created_at,status,native_thread,native_turn)
-                SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
-                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
-                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
-                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc, kind, native_id.clone(), hash, questions, title,
-                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
-            if inserted && !is_question {
-                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices])?
-            }
-            if inserted {
-                pending.insert(key, OpenCodePendingDecision {
-                    native_id: native_id.clone(),
-                    is_question,
-                    is_v2,
-                    is_file,
-                    file_path,
-                    question_meta: qmeta
-                })
-            }
-            inserted
-        })?
+            if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+        }
+        let hash = digest(questions)
+        let kind = if is_question { "question" } else { "permission" }
+        let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+        if existing != "" {
+            return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
+                AND status IN ('pending','answering','sent')"#,
+                [key.clone(), native_id.clone(), hash, kind, title], "")? == "1"
+        }
+        let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+            schema_hash,questions,title,created_at,status,native_thread,native_turn)
+            SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
+            WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+              AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+            [key.clone(), plan.thread.clone(), plan.run.clone(), rpc, kind, native_id.clone(), hash, questions, title,
+             worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+        if inserted && !is_question {
+            run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices])?
+        }
+        if inserted {
+            pending.insert(key, OpenCodePendingDecision {
+                native_id: native_id.clone(),
+                is_question,
+                is_v2,
+                is_file,
+                file_path,
+                question_meta: qmeta
+            })
+        }
+        inserted
     })?
 }
 
@@ -770,64 +764,58 @@ priv fn take_opencode_decision(
         fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
     }
     let .Some(meta) = pending.lookup(key) else { return .None }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-    let wire_opt: Option<(str, str, str)> = transaction(settings, false, |mut host: Tx| -> Option<(str, str, str)> {
-        transaction(db, true, |mut tx: Tx| -> Option<(str, str, str)> {
-            let _ = active_provider_run(tx, plan, started)?
-            if !decision_authorized(host, tx, plan)? { return .None }
-            if delegated_permission(plan, permission) &&
-               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
-                fail DbError { code: 19 }
+    let wire_opt: Option<(str, str, str)> = transaction(db, true, |mut tx: Tx| -> Option<(str, str, str)> {
+        let _ = active_provider_run(tx, plan, started)?
+        if !decision_authorized(tx, tx, plan)? { return .None }
+        if delegated_permission(plan, permission) &&
+           !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)? {
+            fail DbError { code: 19 }
+        }
+        let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+            [key.clone(), if permission { "permission" } else { "question" }], "")?
+        if response == "" { return .None }
+        let req_id_enc = opencode_percent_encode(meta.native_id)
+        let sid_enc = opencode_percent_encode(started.native_thread)
+        let target = if permission {
+            let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+            if choice == "accept" && !plan.thread.starts_with("tot-chat:") && meta.is_file {
+                if !claude_worker_file_safe(plan.cwd, meta.file_path) { fail DbError { code: 19 } }
             }
-            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
-                [key.clone(), if permission { "permission" } else { "question" }], "")?
-            if response == "" { return .None }
-            let req_id_enc = opencode_percent_encode(meta.native_id)
-            let sid_enc = opencode_percent_encode(started.native_thread)
-            let target = if permission {
-                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
-                if choice == "accept" && !plan.thread.starts_with("tot-chat:") && meta.is_file {
-                    if !claude_worker_file_safe(plan.cwd, meta.file_path) { fail DbError { code: 19 } }
-                }
-                let body = if choice == "accept" {
-                    r#"{"reply":"once"}"#
-                } else if choice == "decline" {
-                    r#"{"reply":"reject","message":"The user declined this request."}"#
-                } else {
-                    r#"{"reply":"reject"}"#
-                }
-                let path = if meta.is_v2 {
-                    "/api/session/$sid_enc/permission/$req_id_enc/reply"
-                } else {
-                    "/permission/$req_id_enc/reply?directory=$dir_q"
-                }
-                ("POST", path, body)
-            } else if meta.is_v2 {
-                let ans_obj = first(tx, r#"SELECT coalesce(json_group_object(m.value->>'key',
-                    CASE WHEN m.value->>'type'='multiselect'
-                      THEN json(coalesce(json_extract(?1, '$.answers."' || (m.value->>'key') || '".answers'), '[]'))
-                      ELSE coalesce((SELECT group_concat(a.value, ', ')
-                          FROM json_each(coalesce(json_extract(?1, '$.answers."' || (m.value->>'key') || '".answers'), '[]')) a), '')
-                    END), '{}') FROM json_each(?2) m"#, [response.clone(), meta.question_meta.clone()], "{}")?
-                let body = first(tx, "SELECT json_object('answers', json(?1))", [ans_obj], "{}")?
-                ("POST", "/api/session/$sid_enc/form/$req_id_enc/reply", body)
+            let body = if choice == "accept" {
+                r#"{"reply":"once"}"#
+            } else if choice == "decline" {
+                r#"{"reply":"reject","message":"The user declined this request."}"#
             } else {
-                let ans_arr = first(tx, r#"SELECT coalesce(json_group_array(
-                    json(coalesce(json_extract(?1, '$.answers."' || q.value || '".answers'), '[]'))
-                ), '[]') FROM json_each(?2) q"#, [response.clone(), meta.question_meta.clone()], "[]")?
-                let body = first(tx, "SELECT json_object('answers', json(?1))", [ans_arr], "{}")?
-                ("POST", "/question/$req_id_enc/reply?directory=$dir_q", body)
+                r#"{"reply":"reject"}"#
             }
-            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
-                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
-                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
-                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
-            if updated != key { return .None }
-            .Some(target)
-        })?
+            let path = if meta.is_v2 {
+                "/api/session/$sid_enc/permission/$req_id_enc/reply"
+            } else {
+                "/permission/$req_id_enc/reply?directory=$dir_q"
+            }
+            ("POST", path, body)
+        } else if meta.is_v2 {
+            let ans_obj = first(tx, r#"SELECT coalesce(json_group_object(m.value->>'key',
+                CASE WHEN m.value->>'type'='multiselect'
+                  THEN json(coalesce(json_extract(?1, '$.answers."' || (m.value->>'key') || '".answers'), '[]'))
+                  ELSE coalesce((SELECT group_concat(a.value, ', ')
+                      FROM json_each(coalesce(json_extract(?1, '$.answers."' || (m.value->>'key') || '".answers'), '[]')) a), '')
+                END), '{}') FROM json_each(?2) m"#, [response.clone(), meta.question_meta.clone()], "{}")?
+            let body = first(tx, "SELECT json_object('answers', json(?1))", [ans_obj], "{}")?
+            ("POST", "/api/session/$sid_enc/form/$req_id_enc/reply", body)
+        } else {
+            let ans_arr = first(tx, r#"SELECT coalesce(json_group_array(
+                json(coalesce(json_extract(?1, '$.answers."' || q.value || '".answers'), '[]'))
+            ), '[]') FROM json_each(?2) q"#, [response.clone(), meta.question_meta.clone()], "[]")?
+            let body = first(tx, "SELECT json_object('answers', json(?1))", [ans_arr], "{}")?
+            ("POST", "/question/$req_id_enc/reply?directory=$dir_q", body)
+        }
+        let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+            WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+              AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+            [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+        if updated != key { return .None }
+        .Some(target)
     })?
     let .Some(wire) = wire_opt else { return .None }
     let _ = pending.remove(key)
@@ -922,7 +910,7 @@ priv fn opencode_record_live_tokens(tx: Tx, plan: CodexStart, started: CodexStar
 }
 
 priv fn opencode_lookup_context_window(instance_id: str, model_slug: str) -> Option<i64> needs { SQLite } {
-    let settings = SQLite.open(c"tot-dev.sqlite")
+    let settings = SQLite.open(PRIMARY_STORE)
     if settings == 0 { return .None }
     defer { let _ = SQLite.close(settings) }
     let raw = try {
@@ -2043,9 +2031,7 @@ priv fn opencode_run_session(
     // Re-check startup cancellation right before the durable delivery boundary commit.
     if scalar(tx, "SELECT 1 FROM tot_codex_starts WHERE effect_id=?", claim.id, "")? == "" { return }
     if direct {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        commit_direct_codex(settings, db, claim, plan, plan.mode, session_id)?
+        commit_direct_codex(db, claim, plan, plan.mode, session_id)?
     } else {
         if !verify_delegation(tx, plan)? {
             fail CodexError { reason: "Worker access changed before turn start." }
@@ -2115,9 +2101,7 @@ fn execute_opencode(
     }
 
     let spec = {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db }, plan.instance, fallbacks, host_home, path_env)? else {
             fail CodexError { reason: "Provider instance is not configured." }
         }
         if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }

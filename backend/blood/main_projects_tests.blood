@@ -1,7 +1,7 @@
 namespace tot
 
 test "project catalog refreshes an old Codex chat and registers folders from the same conversation" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-catalog", |dir: str| -> () { wh_case(dir,"project_catalog")? })?
     }
 }
@@ -50,9 +50,9 @@ fn project_catalog_case(mut h: HandoffHost)
 }
 
 test "main tools expose only current local projects and keep checkout paths out of the catalog" {
-    provide { SQLite } {
-        let settings = SQLite.open(c":memory:")
-        let execution = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let settings = SQLite.open(":memory:")
+        let execution = SQLite.open(":memory:")
         assert settings != 0 && execution != 0
         defer { let _ = SQLite.close(settings) }
         defer { let _ = SQLite.close(execution) }

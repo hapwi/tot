@@ -56,20 +56,20 @@ priv fn transcript(origin: str, query: str) -> str needs { std.sys.Process } fai
 }
 
 test "compiled worker owns starts, serves HTTP and recovers without duplicate delivery" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker", |dir: str| -> () {
             let cmd = worker_host(dir)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
-            assert db != 0
-            defer { let _ = SQLite.close(db) }
-            let tx = Tx { db }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
             let status = "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?"
-            {
+            let db = {
                 let host = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
                 assert origin.starts_with("http://127.0.0.1:")
+                let db = SQLite.open("$dir/tot.db")
+                assert db != 0
+                errdefer { let _ = SQLite.close(db) }
+                let tx = Tx { db }
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
                 let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
                     'title','Project','workspaceRoot',?)"#,dir,"")?
                 let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
@@ -95,7 +95,10 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
                 defer std.sys.IoChild.abort(move other)
                 assert other.wait_within(2_000_000_000)? is .Some(.Code { code: 1 })
                 assert scalar(tx,status,"stop","")? == "running"
+                db
             }
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
             let restarted = std.sys.spawn_io(cmd,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move restarted)
             let base = read_origin(mut restarted)?
@@ -155,8 +158,8 @@ test "compiled worker owns starts, serves HTTP and recovers without duplicate de
                 WHERE m.streaming=0 AND m.payload_json->>'text'='partial' AND n.status='failed' AND i.status='failed'"#,[],"")? == "2"
             assert first(tx,"SELECT count(*) FROM tot_codex_starts",[],"")? == "0"
             assert std.sys.Fs.read_text("$dir/deliveries")? == "finish\ndisconnect\nstop\n"
-            let host_db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(host_db,c"PRAGMA busy_timeout=3000"))?
+            let host_db = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(host_db,"PRAGMA busy_timeout=3000"))?
             assert host_db != 0
             defer { let _ = SQLite.close(host_db) }
             let settings = Tx { db: host_db }
@@ -293,7 +296,7 @@ priv fn activity_fixture(origin: str, path: str, instance: str, token: str) -> s
 }
 
 test "compiled worker resumes in order and replays Git checkpoint projections" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-checkpoint", |dir: str| -> () {
             let repo = "$dir/repository"
             private_dir(repo)?
@@ -305,16 +308,16 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
             assert origin.starts_with("http://127.0.0.1:")
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
                 'title','Git','workspaceRoot',?)"#,repo,"")?
             let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
-            let host_db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(host_db,c"PRAGMA busy_timeout=3000"))?
+            let host_db = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(host_db,"PRAGMA busy_timeout=3000"))?
             assert host_db != 0
             defer { let _ = SQLite.close(host_db) }
             let settings = Tx { db: host_db }
@@ -490,8 +493,8 @@ test "compiled worker resumes in order and replays Git checkpoint projections" {
                 [small,feed],"")? == "8"
             // More than one page of events after the last reply. A hidden
             // reasoning item must consume a position without leaking content.
-            run_sql(tx,r#"WITH RECURSIVE series(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM series WHERE i<52)
-                INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+                WITH RECURSIVE series(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM series WHERE i<52)
                 SELECT 'fixture-'||i,'git',6000000+i,CASE WHEN i=22 THEN 'reasoning' ELSE 'checkpoint' END,
                   'completed','now',json_object('text','private-content','files',json_array('private-file')) FROM series"#,[])?
             let recent = activity_fixture(origin,history,"","")?
@@ -531,22 +534,22 @@ priv fn wait_fixture_file(path: str) needs { std.sys.Fs, std.sys.Clock } fails {
 }
 
 test "compiled worker stops before delivery and binds an interrupt to a delayed native turn" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-start-stop", |dir: str| -> () {
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
-            assert db != 0
-            defer { let _ = SQLite.close(db) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-            let tx = Tx { db }
-            {
+            let db = {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
+                let db = SQLite.open("$dir/tot.db")
+                assert db != 0
+                errdefer { let _ = SQLite.close(db) }
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
                 let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
                     'title','Project','workspaceRoot',?)"#,dir,"")?
                 let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                let settings = SQLite.open("$dir/tot.db")
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
                 let local = Tx { db: settings }
@@ -593,7 +596,10 @@ test "compiled worker stops before delivery and binds an interrupt to a delayed 
                 submit_fixture(db,"lost-ack")?
                 wait_fixture_file("$dir/awaiting-ack")?
                 assert stop_fixture(origin,std.text.replace(stop,"opening","lost-ack"))?.contains(r#""status":"pending""#)
+                db
             }
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
             let restarted = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move restarted)
             assert read_origin(mut restarted)?.starts_with("http://127.0.0.1:")
@@ -607,24 +613,24 @@ test "compiled worker stops before delivery and binds an interrupt to a delayed 
 }
 
 test "compiled worker pauses and resumes once through native control" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         for mode in ["empty","queued","held"] {
             std.r#test.with_temp_dir("tot-resume", |dir: str| -> () {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let raw = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
                     'title','Project','workspaceRoot',?)"#,dir,"")?
                 let _ = dispatch_project(db,std.json.decode<std.json.Value>(raw)?,"project","2026-01-01T00:00:00.000Z")?
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                let settings = SQLite.open("$dir/tot.db")
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 let local = Tx { db: settings }
                 let env = worker_environment(local,tx)?
                 refresh_projects(local,tx,env)?
@@ -728,19 +734,19 @@ test "compiled worker pauses and resumes once through native control" {
 }
 
 test "compiled project chat accepts direct and ordered messages once" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-chat", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let env = worker_environment(local,tx)?
@@ -773,16 +779,18 @@ test "compiled project chat accepts direct and ordered messages once" {
             save_setting(local,"provider-current-session",std.json.encode("retained"))?
             assert post_fixture(origin,select_path,choice,"","")?.ends_with("409")
             save_setting(local,"provider-current-session","null")?
-            // Reject only COMMIT, after the execution database has committed.
+            // Reject COMMIT after both the session and its execution thread have been written.
             run_sql(local,"CREATE TABLE fail_commit(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
             run_sql(local,"CREATE TRIGGER reject_session AFTER INSERT ON settings WHEN NEW.key='chat-current-session' BEGIN INSERT INTO fail_commit VALUES('missing'); END",[])?
             assert post_fixture(origin,select_path,choice,"","")?.ends_with("500")
             assert !marked(local,"chat-current-session")?
-            let original = first(tx,"SELECT session_id FROM tot_chat_origin",[],"")?
-            assert original != ""
+            assert first(tx,"SELECT session_id FROM tot_chat_origin",[],"")? == ""
+            assert first(tx,"SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id GLOB 'tot-chat:*'",[],"")? == ""
             run_sql(local,"DROP TRIGGER reject_session",[])?
             let selection = post_fixture(origin,select_path,choice,"","")?
             assert selection.ends_with("200") && selection.contains("Offline") && selection.contains(env)
+            let original = first(tx,"SELECT session_id FROM tot_chat_origin",[],"")?
+            assert original != ""
             assert post_fixture(origin,select_path,choice,"","")? == selection
             assert stored_json(local,"chat-current-session")?.as_str() == .Some(original.clone())
             let session = stored_json(local,"chat-session:$original")?
@@ -987,19 +995,19 @@ test "compiled project chat accepts direct and ordered messages once" {
 }
 
 test "compiled composer context expands provider input only for main and project chat" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-context", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let env = worker_environment(local,tx)?
@@ -1076,19 +1084,19 @@ test "compiled composer context expands provider input only for main and project
 }
 
 test "compiled main chat recovers deliveries and pages native replies" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-main-chat", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let env = worker_environment(local,tx)?
@@ -1113,10 +1121,11 @@ test "compiled main chat recovers deliveries and pages native replies" {
             run_sql(local,"CREATE TRIGGER reject_work AFTER INSERT ON work BEGIN INSERT INTO fail_commit VALUES('missing'); END",[])?
             assert post_fixture(origin,"message",body,"","")?.ends_with("500")
             assert first(local,"SELECT count(*) FROM work",[],"")? == "0"
-            assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "1"
+            assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "0"
             run_sql(local,"DROP TRIGGER reject_work",[])?
             let response = post_fixture(origin,"message",body,"","")?
             assert response.ends_with("202") && response.contains(thread) && response.contains("tot-t3:$sid")
+            assert first(tx,"SELECT count(*) FROM tot_chat_delivery",[],"")? == "1"
             let status = "SELECT status FROM orchestration_v2_projection_runs WHERE payload_json->>'userMessageId'=?"
             wait_record(tx,status,first_id,"running")?
             assert post_fixture(origin,"message",std.text.replace(body,"fourth","changed"),"","")?.ends_with("409")
@@ -1176,10 +1185,11 @@ test "compiled main chat recovers deliveries and pages native replies" {
             run_sql(local,"CREATE TRIGGER reject_reply AFTER INSERT ON settings WHEN NEW.key='message-reply:request-00000003' BEGIN INSERT INTO fail_commit VALUES('missing'); END",[])?
             assert post_fixture(origin,"message",quoted,"","")?.ends_with("500")
             assert !marked(local,"message-reply:$active_id")?
-            assert scalar(tx,"SELECT target_id FROM tot_chat_replies WHERE message_id=?",active_id,"")? == target
+            assert scalar(tx,"SELECT count(*) FROM tot_chat_replies WHERE message_id=?",active_id,"")? == "0"
             run_sql(local,"DROP TRIGGER reject_reply",[])?
             assert post_fixture(origin,"message",quoted,"","")?.ends_with("202")
             assert post_fixture(origin,"message",std.text.replace(quoted,"replyTo","replyToMessageId"),"","")?.ends_with("202")
+            assert scalar(tx,"SELECT target_id FROM tot_chat_replies WHERE message_id=?",active_id,"")? == target
             assert post_fixture(origin,"message",r#"{"id":"request-00000003","text":"quick"}"#,"","")?.ends_with("409")
             wait_record(tx,status,active_id,"running")?
             wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=? ORDER BY rowid DESC LIMIT 1",thread,"running")?
@@ -1238,19 +1248,19 @@ test "compiled main chat recovers deliveries and pages native replies" {
 }
 
 test "compiled chat attachments preserve bytes and reject reuse" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-photo", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let _ = worker_environment(local,tx)?
@@ -1334,19 +1344,19 @@ priv fn upload_bytes_fixture(origin: str, dir: str, fixture: str, mime: str, nam
 }
 
 test "compiled project models bind each request across queues and replay" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-models", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let env = worker_environment(local,tx)?
@@ -1411,20 +1421,20 @@ test "compiled project models bind each request across queues and replay" {
 }
 
 test "compiled main models defer switches through queues and recover a lost mirror" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-main-models", |dir: str| -> () {
             {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                let settings = SQLite.open("$dir/tot.db")
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 let _ = worker_environment(local,tx)?
@@ -1458,14 +1468,14 @@ test "compiled main models defer switches through queues and recover a lost mirr
                 assert scalar(local,applied,"chat-session:$sid","")? == "alternate"
                 run_sql(local,"DROP TRIGGER reject_switch",[])?
             }
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
@@ -1490,21 +1500,21 @@ test "compiled main models defer switches through queues and recover a lost mirr
 }
 
 test "compiled preferences preserve partial updates and user guidance across restart" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-prefs", |dir: str| -> () {
             let path = "preferences"
             {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                let settings = SQLite.open("$dir/tot.db")
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 let _ = worker_environment(local,tx)?
@@ -1540,8 +1550,8 @@ test "compiled preferences preserve partial updates and user guidance across res
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            let db = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             assert db != 0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
@@ -1560,20 +1570,20 @@ test "compiled preferences preserve partial updates and user guidance across res
 }
 
 test "compiled delegation binds a live project turn to idempotent model-specific workers" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-delegate", |dir: str| -> () {
             {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                let settings = SQLite.open("$dir/tot.db")
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 let env = worker_environment(local,tx)?
@@ -1670,14 +1680,14 @@ test "compiled delegation binds a live project turn to idempotent model-specific
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let sid = stored_json(local,"chat-current-session")?.as_str() ?? ""
@@ -1687,14 +1697,22 @@ test "compiled delegation binds a live project turn to idempotent model-specific
             wait_record(tx,"SELECT status FROM orchestration_v2_projection_provider_turns WHERE thread_id=? ORDER BY rowid DESC LIMIT 1",thread,"running")?
             assert scalar(local,"SELECT value->>'paused' FROM settings WHERE key=?","chat-automation:$sid","")? == "0"
             assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "3"
-            // Fail the host COMMIT after the report and both receipt links commit in execution.
+            // A deferred failure must roll back the report and all three worker receipts.
+            check_db(SQLite.exec(db,"PRAGMA foreign_keys=ON"))?
             run_sql(local,"CREATE TABLE missing_owner(key TEXT REFERENCES settings(key) DEFERRABLE INITIALLY DEFERRED)",[])?
             run_sql(local,"CREATE TRIGGER reject_report AFTER INSERT ON work WHEN NEW.id GLOB 'worker:*' BEGIN INSERT INTO missing_owner VALUES('missing'); END",[])?
             std.sys.write_text("$workspace/release-model-held","ok")?
-            wait_record(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id GLOB ?","worker:*","3")?
+            wait_record(local,"SELECT status FROM work WHERE id=?","request-00000002","completed")?
+            let rejected = try {
+                let _ = deliver_worker_results(db)?
+                false
+            } catch { DbError { code } => code==19, _ => ? }
+            assert rejected
+            assert first(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id IS NULL",[],"")? == "3"
             assert first(local,"SELECT count(*) FROM work WHERE id GLOB 'worker:*'",[],"")? == "0"
             assert !std.sys.Fs.exists("$workspace/report-arrived")?
             run_sql(local,"DROP TRIGGER reject_report",[])?
+            wait_record(tx,"SELECT count(*) FROM tot_worker_results WHERE message_id GLOB ?","worker:*","3")?
             wait_fixture_file("$workspace/report-arrived")?
             assert first(local,"SELECT count(*) FROM work WHERE id GLOB 'worker:*'",[],"")? == "1"
             std.sys.write_text("$workspace/release-worker-report","ok")?
@@ -1713,20 +1731,20 @@ test "compiled delegation binds a live project turn to idempotent model-specific
 }
 
 test "compiled main chat delegates through one project lead and reports after the reply" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         for mode in ["shared","worktree","edit","revoked","swapped"] {
             std.r#test.with_temp_dir("tot-direct", |dir: str| -> () {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                let settings = SQLite.open("$dir/tot.db")
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 let env = worker_environment(local,tx)?
@@ -1924,19 +1942,19 @@ test "compiled main chat delegates through one project lead and reports after th
 }
 
 test "compiled decisions separate permissions, question answers and provider acknowledgements" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-decisions", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let _ = worker_environment(local,tx)?
@@ -1992,19 +2010,19 @@ test "compiled decisions separate permissions, question answers and provider ack
 }
 
 test "compiled decisions expire on interruption and isolated host recovery" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         for scenario in ["decision-stop","decision-restart"] {
             std.r#test.with_temp_dir("tot-decisions", |dir: str| -> () {
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
-                assert db!=0
-                defer { let _ = SQLite.close(db) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-                let tx = Tx { db }
                 let status = "SELECT status FROM tot_pending_inputs WHERE request_id=?"
-                {
+                let db = {
                     let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                     defer std.sys.IoChild.abort(move host)
                     let origin = read_origin(mut host)?
+                    let db = SQLite.open("$dir/tot.db")
+                    assert db!=0
+                    errdefer { let _ = SQLite.close(db) }
+                    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                    let tx = Tx { db }
                     let choice = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"approval-required"}"#
                     assert post_fixture(origin,"chat/selection",choice,"","")?.ends_with("200")
                     let message = scalar(tx,"SELECT json_object('id','request-00000001','text',?)",scenario,"")?
@@ -2015,7 +2033,10 @@ test "compiled decisions expire on interruption and isolated host recovery" {
                         assert post_fixture(origin,"chat/interrupt",r#"{"messageId":"request-00000001"}"#,"","")?.ends_with("200")
                         wait_record(tx,status,"91","cancelled")?
                     }
+                    db
                 }
+                defer { let _ = SQLite.close(db) }
+                let tx = Tx { db }
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
@@ -2029,19 +2050,19 @@ test "compiled decisions expire on interruption and isolated host recovery" {
 }
 
 test "compiled optional questions allow progress and queue follow-ups until provider resolution" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-decisions", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            let settings = SQLite.open("$dir/tot.db")
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let _ = worker_environment(local,tx)?
@@ -2074,20 +2095,20 @@ test "compiled optional questions allow progress and queue follow-ups until prov
 }
 
 test "compiled main runtime changes preserve the native thread and restrict each delivery" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-runtime", |dir: str| -> () {
             let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            let settings = SQLite.open("$dir/tot.db")
             assert settings!=0
             defer { let _ = SQLite.close(settings) }
             let local = Tx { db: settings }
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
+            let db = SQLite.open("$dir/tot.db")
             assert db!=0
             defer { let _ = SQLite.close(db) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let thread = ""
             for mode in ["auto-accept-edits","auto","full-access","approval-required"] {
@@ -2128,27 +2149,23 @@ priv fn submit_project_fixture(db: u64, project: str, thread: str, text: str)
 }
 
 test "compiled restart recovery delivers unclaimed local starts once and enforces gates" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-restart-recovery", |dir: str| -> () {
             let missing = "$dir/removed-checkout"
             private_dir(missing)?
             private_dir("$missing/.git")?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
-            assert db != 0
-            defer { let _ = SQLite.close(db) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-            let tx = Tx { db }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
-            assert settings != 0
-            defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-            let local = Tx { db: settings }
             let status = "SELECT status FROM orchestration_v2_projection_runs WHERE thread_id=?"
             let outbox = "SELECT status||':'||attempt_count FROM orchestration_v2_effect_outbox WHERE thread_id=? AND effect_type='provider-turn.start'"
-            {
+            let db = {
                 let host = std.sys.spawn_io(worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 assert read_origin(mut host)?.starts_with("http://127.0.0.1:")
+                let db = SQLite.open("$dir/tot.db")
+                assert db != 0
+                errdefer { let _ = SQLite.close(db) }
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                let tx = Tx { db }
+                let local = Tx { db }
                 let env = worker_environment(local,tx)?
                 let p1 = scalar(tx,r#"SELECT json_object('type','project.create','commandId','p','projectId','p',
                     'title','Project','workspaceRoot',?)"#,dir,"")?
@@ -2187,7 +2204,10 @@ test "compiled restart recovery delivers unclaimed local starts once and enforce
                     assert scalar(tx,outbox,pending,"")? == "pending:0"
                 }
                 assert !std.sys.Fs.exists("$dir/deliveries")?
+                db
             }
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
             std.sys.Fs.remove("$dir/hold-thread-start")?
             std.sys.Fs.remove_tree(missing)?
             // Configuration gate: restarting without TOT_BLOOD_CODEX must neither deliver nor drop pending local starts.

@@ -72,7 +72,7 @@ priv fn feed_history(local: DeviceClient, tx: Tx, env: str)
 }
 
 test "compiled host streams paired permissions, native messages and scoped history deltas" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-live",|root: str| -> () {
             let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
             cmd.cwd=root.clone()
@@ -81,9 +81,9 @@ test "compiled host streams paired permissions, native messages and scoped histo
             defer std.sys.IoChild.abort(move child)
             let origin = read_origin(mut child)?
             assert origin.starts_with("http://127.0.0.1:")
-            let db = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?)
+            let db = SQLite.open("$root/tot.db")
             defer { let _ = SQLite.close(db) }
-            let execution = SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?)
+            let execution = SQLite.open("$root/tot.db")
             defer { let _ = SQLite.close(execution) }
             let host = Tx { db }
             let tx = Tx { db: execution }

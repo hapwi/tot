@@ -12,8 +12,8 @@ priv fn native_browser_req(route: u32, path: str, headers: str, body: str) -> ht
 }
 
 test "native browser session scopes bootstrap, ticket replay and input association to the active conversation" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -60,8 +60,8 @@ test "native browser session scopes bootstrap, ticket replay and input associati
 }
 
 test "native browser session requires full device control and honors revocation and the shorter paired expiry" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -97,8 +97,8 @@ test "native browser session requires full device control and honors revocation 
 }
 
 test "native browser session late link window refuses stale work and preserves the original sender" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

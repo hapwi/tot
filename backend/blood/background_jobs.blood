@@ -53,15 +53,11 @@ priv fn start_background_lane(environment: str, forge: bool, fixed: std.sys.EnvM
 
 priv fn background_lane(environment: str, forge: bool)
     needs { SQLite, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
-    let db = SQLite.open(c"tot-dev.sqlite")
+    let db = SQLite.open(PRIMARY_STORE)
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
-    let execution = SQLite.open(c"tot-dev.execution.sqlite")
-    if execution==0 { return }
-    defer { let _ = SQLite.close(execution) }
-    for handle in [db,execution] {
-        if SQLite.exec(handle,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON")!=0 { return }
-    }
+    if SQLite.exec(db,"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON")!=0 { return }
+    let execution = db
     let host = Tx { db }
     let tx = Tx { db: execution }
     let reviews = std.sys.Clock.now()+60000000000
@@ -83,7 +79,7 @@ priv fn background_lane(environment: str, forge: bool)
         if forge && now>=reviews {
             reviews = now+60000000000
             try { background_reviews(host,tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry pull request refresh.") }
-            try { maintain_worktrees(host,tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry project checkout maintenance.") }
+            try { maintain_worktrees(tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry project checkout maintenance.") }
             try { cleanup_dismissed(host,tx,environment)? } catch { _ => std.sys.Stdio.eprintln("Tot will retry dismissed worker cleanup.") }
         }
         let wall = std.sys.Clock.wall().ns/1000000

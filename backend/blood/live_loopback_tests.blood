@@ -73,7 +73,7 @@ priv fn feed_access(local: DeviceClient, host: Tx)
     let feed = feed_open(local,"/api/events?userMessages=1&native=1",mut c)?
     defer std.sys.IoChild.abort(move feed)
     let _ = feed_event(mut feed,mut c,"agent-terminals")?
-    check_db(SQLite.exec(host.db,c"BEGIN; INSERT INTO messages VALUES('live-user','p','user','Hello from iPhone',NULL,'now'); INSERT INTO settings VALUES('message-reply-target:live-user',json_object('messageId','parent')); COMMIT"))?
+    check_db(SQLite.exec(host.db,"BEGIN; INSERT INTO messages VALUES('live-user','p','user','Hello from iPhone',NULL,'now'); INSERT INTO settings VALUES('message-reply-target:live-user',json_object('messageId','parent')); COMMIT"))?
     let incoming = feed_event(mut feed,mut c,"user-message")?
     assert attr(incoming,"text")=="Hello from iPhone" && attr(incoming,"reply_to_message_id")=="parent"
     assert std.json.encode(feed_event(mut feed,mut c,"change")?.get("topics")?).contains("\"messages\"")

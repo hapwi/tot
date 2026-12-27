@@ -1,13 +1,13 @@
 namespace tot
 
 test "default wait reviews a normal result while its sibling runs and sends one combined report" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-first", |dir: str| -> () { wh_case(dir,"wait_first")? })?
     }
 }
 
 test "explicit all lets a worker question reach the lead while its sibling runs" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-worker-batch", |dir: str| -> () { wh_case(dir,"wait_batch")? })?
     }
 }

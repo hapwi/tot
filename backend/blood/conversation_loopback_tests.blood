@@ -125,8 +125,9 @@ priv fn phone_seed(host: Tx, peer: PhonePeer, root: str)
         'title','Chat','runtimeMode','approval-required','interactionMode','default','modelSelection',json_object(
         'instanceId','codex','model','offline'),'createdAt','now','updatedAt','now','providerInstanceId','codex'),'codex')"#,[project])?
     let image = r#"{"id":"photo","type":"image","name":"image.png","mimeType":"image/png"}"#
-    run_sql(tx,r#"WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<504)
-        INSERT INTO orchestration_v2_projection_messages SELECT cast(x AS text),'tot-chat:s',NULL,NULL,'assistant',0,'now','now',
+    run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages
+        WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<504)
+        SELECT cast(x AS text),'tot-chat:s',NULL,NULL,'assistant',0,'now','now',
         json_object('text',CASE WHEN x=504 THEN ? ELSE cast(x AS text) END,
             'attachments',json(CASE WHEN x=504 THEN json_array(json(?)) ELSE '[]' END)) FROM n"#,
         ["![Image]($root/linked.png)",image.clone()])?
@@ -144,7 +145,7 @@ priv fn phone_seed(host: Tx, peer: PhonePeer, root: str)
 }
 
 test "native conversation loopback reconnect, bounded replay, media, oversized history and dispatch" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-socket",|root: str| -> () {
             let cmd = std.sys.command(std.sys.Fs.resolve(std.sys.Env.var("TOT_TEST_HOST") ?? "./tot")?)
             cmd.cwd=root.clone()
@@ -153,11 +154,11 @@ test "native conversation loopback reconnect, bounded replay, media, oversized h
             defer std.sys.IoChild.abort(move child)
             let origin = read_origin(mut child)?
             let port = std.num.parse_u16(std.text.strip_prefix(origin,"http://127.0.0.1:")?)?
-            let host = Tx { db: SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.sqlite")?) }
-            let tx = Tx { db: SQLite.open(std.ffi.CStr.from_str("$root/tot-dev.execution.sqlite")?) }
+            let host = Tx { db: SQLite.open("$root/tot.db") }
+            let tx = Tx { db: SQLite.open("$root/tot.db") }
             defer { let _ = SQLite.close(host.db); let _ = SQLite.close(tx.db) }
-            check_db(SQLite.exec(host.db,c"PRAGMA busy_timeout=3000"))?
-            check_db(SQLite.exec(tx.db,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(host.db,"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(tx.db,"PRAGMA busy_timeout=3000"))?
             let peer = PhonePeer { port, cookie:"", tx: Tx { db: tx.db } }
             phone_seed(host,peer,root)?
             let bootstrap = phone_http(peer,"/api/chat/bootstrap",true,200)?

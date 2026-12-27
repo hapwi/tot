@@ -4,7 +4,7 @@ namespace tot
 // database, the provider queue, or the pool of unclaimed drafts.
 fn init_photo_archive(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
     provide { std.mem.Arena } {
-        check_db(SQLite.exec(db,std.ffi.CStr.from_str(r#"
+        check_db(SQLite.exec(db,r#"
             CREATE TABLE IF NOT EXISTS tot_photo_archive(
                 id TEXT PRIMARY KEY, message_id TEXT NOT NULL, source TEXT NOT NULL,
                 preview TEXT NOT NULL, data BLOB NOT NULL
@@ -65,7 +65,7 @@ fn init_photo_archive(db: u64) needs { SQLite } fails { DbError, std.Malformed }
                 JOIN tot_project_photo_receipts r ON r.id=a.id
                 JOIN tot_project_photo_claims c ON c.id=a.id AND c.source=a.message_id AND c.receipt=r.receipt
                 JOIN settings p ON p.key='photo:'||a.id AND p.value=a.source;
-        "#)?))?
+        "#))?
     }
 }
 

@@ -1,8 +1,8 @@
 namespace tot
 
 test "managed terminal store scopes reads and isolates restarts, stop and boot" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         init_execution(db)?
@@ -45,16 +45,17 @@ test "managed terminal store scopes reads and isolates restarts, stop and boot" 
 }
 
 test "managed terminal store bounds active jobs and history" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
         terminal_init(tx)?
         assert terminal_queue(tx,"env","t","unsafe:name","/app","command",false,"source","")?==""
         assert terminal_queue(tx,"env","t","good","/app","two\ncommands",false,"source","")?==""
-        run_sql(tx,r#"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
-            INSERT INTO tot_terminals(terminal,status,updated) SELECT 'old-'||i,'exited','2000' FROM n"#,[])?
+        run_sql(tx,r#"INSERT INTO tot_terminals(terminal,status,updated)
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64)
+            SELECT 'old-'||i,'exited','2000' FROM n"#,[])?
         for i in 0..4 {
             assert terminal_queue(tx,"env","t","job$i","/app","run",false,"source","")?!=""
         }

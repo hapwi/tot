@@ -1,4 +1,4 @@
-//! Blood prepares the release, stores and identity. Rune owns the private
+//! Blood prepares the release, database and identity. Rune owns the private
 //! supervisor, validates the replacement and publishes the installation.
 use crate::host_session::Change;
 use tot_rune::HostUpdateInstallError;
@@ -376,6 +376,9 @@ impl Candidate {
         if let Some(old) = &self.old {
             if old.native {
                 prepare.env("TOT_NATIVE_BACKUP", self.slot.join("previous"));
+                if old.receipt["database"] == "tot.db" {
+                    prepare.env("TOT_NATIVE_DATABASE", "tot.db");
+                }
             } else {
                 self.copy_old_data(old, home, path)?;
                 if old.config.is_some() {
@@ -512,7 +515,16 @@ impl Candidate {
                 fs::hard_link(&pending, &published)?;
                 let _ = fs::remove_file(pending);
             }
-            let _ = fs::File::open(base).and_then(|dir| dir.sync_all());
+            // Keep the originals in place until the new receipt is durable.
+            // An interrupted cleanup leaves only inactive recovery files.
+            if fs::File::open(base).and_then(|dir| dir.sync_all()).is_ok()
+                && let Some(old) = &self.old
+                && old.native
+                && receipt["database"] == "tot.db"
+                && old.receipt["database"].is_null()
+            {
+                let _ = archive_originals(&old.data, &self.slot.join("previous"));
+            }
             Ok(())
         });
         if result.is_err() {
@@ -546,6 +558,57 @@ pub(super) fn install(
     replace(owner, &directory, home, path, next)
 }
 
+// Preserve the file and its journal together, in a new private directory.
+fn move_store(data: &Path, destination: &Path, name: &str) -> io::Result<()> {
+    for suffix in ["-journal", "-wal", "-shm", ""] {
+        let file = format!("{name}{suffix}");
+        let source = data.join(&file);
+        match source.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Ok(info) if info.is_file() => fs::rename(source, destination.join(file))?,
+            _ => return Err(io::Error::other(PRESERVE)),
+        }
+    }
+    fs::File::open(destination)?.sync_all()
+}
+
+fn archive_originals(data: &Path, previous: &Path) -> io::Result<()> {
+    let originals = previous.join("originals");
+    private_dir(&originals)?;
+    for name in [
+        "tot-dev.sqlite",
+        "tot-dev.execution.sqlite",
+        "tot-dev.usage.sqlite",
+    ] {
+        move_store(data, &originals, name)?;
+    }
+    fs::remove_dir(data.join("tot.db.partial"))?;
+    fs::File::open(data)?.sync_all()
+}
+
+// A failed candidate or a crash before publishing the new receipt leaves
+// the old pair authoritative. Never reuse a candidate after the old host
+// could have written more data. Keep it for recovery instead.
+fn preserve_unconfirmed(old: &Installed) -> io::Result<()> {
+    let data = &old.data;
+    if !old.native || !old.receipt["database"].is_null() || !data.join("tot.db").try_exists()? {
+        return Ok(());
+    }
+    if !data.join("tot.db.partial").symlink_metadata()?.is_dir()
+        || !data.join("tot-dev.sqlite").symlink_metadata()?.is_file()
+        || !data
+            .join("tot-dev.execution.sqlite")
+            .symlink_metadata()?
+            .is_file()
+    {
+        return Err(io::Error::other(PRESERVE));
+    }
+    let destination = data.with_file_name(format!("unconfirmed-{}", uuid::Uuid::new_v4().simple()));
+    private_dir(&destination)?;
+    move_store(data, &destination, "tot.db")?;
+    fs::File::open(data)?.sync_all()
+}
+
 fn replace(
     owner: &Supervisor,
     directory: &Path,
@@ -560,10 +623,16 @@ fn replace(
         .filter(|old| old.native)
         .and_then(|old| old.receipt["instanceId"].as_str());
     let _guard = owner.begin_change(running)?;
+    if let Some(old) = &next.old {
+        old.unchanged(directory.parent().unwrap()).map_err(error)?;
+        preserve_unconfirmed(old).map_err(error)?;
+    }
     if let Err(failure) = next.activate(owner, directory, home, path) {
         if let Some(old) = &next.old
             && old.native
         {
+            old.unchanged(directory.parent().unwrap()).map_err(error)?;
+            preserve_unconfirmed(old).map_err(error)?;
             let generation = owner.start_native_setup(&old.unit)?;
             if verify(&old.receipt, string(&old.receipt, "origin").map_err(error)?).is_err() {
                 owner.stop_native_setup(generation);

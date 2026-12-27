@@ -1,8 +1,8 @@
 namespace tot
 
 test "agent inventory verifies local owners and separates paused and running workers" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -58,8 +58,8 @@ test "agent inventory verifies local owners and separates paused and running wor
 }
 
 test "agent inventory prioritizes verified worker permissions over blocking questions" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

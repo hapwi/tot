@@ -1,12 +1,12 @@
 namespace tot
 
 test "direct project access follows the exact accepted input, registration and active grant" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-project-access", |dir: str| -> () {
             let cwd = std.sys.Fs.resolve(dir)?
             for mode in ["approval-required","auto-accept-edits","auto","full-access"] {
-                let db = SQLite.open(c":memory:")
-                let execution = SQLite.open(c":memory:")
+                let db = SQLite.open(":memory:")
+                let execution = SQLite.open(":memory:")
                 assert db!=0 && execution!=0
                 defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
                 initialize(db)?

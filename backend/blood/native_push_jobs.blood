@@ -92,19 +92,23 @@ fn collect_push(host: Tx, tx: Tx, now: i64) needs { SQLite } fails { DbError, st
 
 fn claim_alert(host: Tx, now: i64) -> str needs { SQLite } fails { DbError } {
     // Claim before I/O. A crash leaves an uncertain delivery, never a replay.
-    first(host,r#"WITH due AS (SELECT d.rowid FROM native_push_deliveries d
-        WHERE state IN ('queued','retry') AND attempts<5 AND (attempted_at=0 OR ?1-attempted_at>=min(300000,10000<<attempts))
-        ORDER BY attempted_at,rowid LIMIT 1)
-        UPDATE native_push_deliveries SET state='sending',attempts=attempts+1,attempted_at=?1
-        WHERE rowid IN due RETURNING json_object('row',rowid,'payload',payload,'token',(
+    transaction(host.db,true,|mut h: Tx| -> str {
+        let row = scalar(h,r#"UPDATE native_push_deliveries SET state='sending',attempts=attempts+1,attempted_at=?1
+            WHERE rowid IN (SELECT d.rowid FROM native_push_deliveries d
+            WHERE state IN ('queued','retry') AND attempts<5 AND (attempted_at=0 OR ?1-attempted_at>=min(300000,10000<<attempts))
+            ORDER BY attempted_at,rowid LIMIT 1) RETURNING rowid"#,"$now","")?
+        if row=="" { return "" }
+        first(h,r#"SELECT json_object('row',d.rowid,'payload',d.payload,'token',(
             SELECT s.token FROM native_push_subscriptions s LEFT JOIN native_push_preferences p USING(device_id)
             JOIN settings a ON a.key='pairing:devices' JOIN json_each(a.value) c ON c.value->>'deviceId'=s.device_id
-            WHERE s.device_id=native_push_deliveries.device_id AND c.value->>'revokedAt' IS NULL
+            WHERE s.device_id=d.device_id AND c.value->>'revokedAt' IS NULL
               AND coalesce(c.value->>'expiresAt',9223372036854775807)>CAST(?1 AS INTEGER)
-              AND c.value->>'instanceId'=payload->>'$.tot.instanceId'
-              AND (p.categories IS NULL OR CASE payload->>'$.tot.kind' WHEN 'completed' THEN 'projects' WHEN 'failed' THEN 'projects'
+              AND c.value->>'instanceId'=d.payload->>'$.tot.instanceId'
+              AND (p.categories IS NULL OR CASE d.payload->>'$.tot.kind' WHEN 'completed' THEN 'projects' WHEN 'failed' THEN 'projects'
                 WHEN 'reply' THEN 'replies' WHEN 'routine-failed' THEN 'routines' WHEN 'routine-succeeded' THEN 'routines'
-                ELSE 'attention' END IN (SELECT value FROM json_each(p.categories)))))"#,["$now"],"")?
+                ELSE 'attention' END IN (SELECT value FROM json_each(p.categories)))))
+            FROM native_push_deliveries d WHERE d.rowid=?2"#,["$now",row],"")?
+    })?
 }
 
 fn finish_alert(host: Tx, row: str, token: str, code: i64) needs { SQLite } fails { DbError } {

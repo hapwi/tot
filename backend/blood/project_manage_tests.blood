@@ -59,8 +59,8 @@ test "repository group remote identity and folder sanitization match contract" {
 }
 
 test "import disconnect clears credentials while keeping history and external references" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -89,8 +89,8 @@ test "import disconnect clears credentials while keeping history and external re
 }
 
 test "project overrides preserve nested objects for colon-delimited project ids" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

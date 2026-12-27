@@ -81,20 +81,20 @@ priv fn manage_restart(mut h: HandoffHost, group: str, beta: str, fresh: str) ne
 }
 
 test "project management permissions and restart persistence" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("manage", |root: str| -> () {
             manage_files(root)?
             let child = std.sys.spawn_io(wh_start(root)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move child)
             let origin = read_origin(mut child)?
             assert origin.starts_with("http://127.0.0.1:")
-            let db = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.sqlite")?)
+            let db = SQLite.open("$root/host/tot.db")
             defer { let _ = SQLite.close(db) }
-            let exec = SQLite.open(std.ffi.CStr.from_str("$root/host/tot-dev.execution.sqlite")?)
+            let exec = SQLite.open("$root/host/tot.db")
             defer { let _ = SQLite.close(exec) }
             assert db!=0 && exec!=0
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=5000"))?
-            check_db(SQLite.exec(exec,c"PRAGMA busy_timeout=5000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=5000"))?
+            check_db(SQLite.exec(exec,"PRAGMA busy_timeout=5000"))?
             let h = HandoffHost { root: root.clone(), repo: "$root/repos", origin, host: Tx { db }, tx: Tx { db: exec } }
             let env = first(h.tx,"SELECT id FROM tot_environment",[],"")?
             let reader = manage_pair(h,"read")?

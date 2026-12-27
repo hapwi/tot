@@ -126,8 +126,8 @@ test "antigravity executable detection, profile settings and isolated environmen
 }
 
 test "antigravity session models, thought_level descriptors, interaction questions and mode mapping" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -208,7 +208,7 @@ test "antigravity session models, thought_level descriptors, interaction questio
 }
 
 test "antigravity client file containment, quota step-17 detection and worker selection" {
-    provide { SQLite, std.sys.Host } {
+    provide { SQLite.Blood, std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("tot-agy-fs-")?
         defer { std.r#test.TempDir.close(move dir) ?? () }
         let root = std.sys.Fs.resolve(dir.path())?
@@ -233,7 +233,7 @@ test "antigravity client file containment, quota step-17 detection and worker se
         std.sys.Fs.make_dir_all(conv_dir)?
         let conv_db_path = "$conv_dir/sess-q1.db"
         let cdb = provide { std.mem.Arena } {
-            SQLite.open(std.ffi.CStr.from_str(conv_db_path)?)
+            SQLite.open(conv_db_path)
         }
         assert cdb != 0
         run_sql(Tx { db: cdb }, "CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)", [])?
@@ -245,14 +245,14 @@ test "antigravity client file containment, quota step-17 detection and worker se
         assert !antigravity_detect_quota_exhausted_step(profile, "sess-q1", base_idx)
 
         let cdb2 = provide { std.mem.Arena } {
-            SQLite.open(std.ffi.CStr.from_str(conv_db_path)?)
+            SQLite.open(conv_db_path)
         }
         run_sql(Tx { db: cdb2 }, "INSERT INTO steps VALUES(2, 17, CAST('RESOURCE_EXHAUSTED (code 429): reason: QUOTA_EXHAUSTED' AS BLOB))", [])?
         let _ = SQLite.close(cdb2)
         assert antigravity_detect_quota_exhausted_step(profile, "sess-q1", base_idx)
 
         // Worker selection with ready Antigravity instance in chat-catalog
-        let host_db = SQLite.open(c":memory:")
+        let host_db = SQLite.open(":memory:")
         assert host_db != 0
         defer { let _ = SQLite.close(host_db) }
         initialize(host_db)?

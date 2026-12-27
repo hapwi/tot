@@ -1,0 +1,17 @@
+namespace bsqlite
+
+// The same dependent subquery evaluation used for a projection also applies
+// to input rows of a filter or aggregate. Evaluate before LIMIT and grouping.
+priv fn sub_in_filter(q: Query, target: ExprId) -> bool {
+    q.filter is .Some(fe) && expr_reaches(q,fe,enclosing_sub_target(q,target),0)
+}
+
+priv fn sub_in_row(q: Query, target: ExprId) -> bool {
+    if sub_in_filter(q,target) { return true }
+    let root = enclosing_sub_target(q,target)
+    for spec in q.agg_args {
+        if spec.arg is .Some(arg) && expr_reaches(q,arg,root,0) { return true }
+        if spec.filter is .Some(fe) && expr_reaches(q,fe,root,0) { return true }
+    }
+    false
+}

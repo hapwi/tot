@@ -3,8 +3,8 @@ namespace tot
 // The dedicated viewer connection owns the grants. They disappear when the
 // host closes, never enter backups and cannot be reused across host instances.
 fn init_workbench_assets(db: u64, resources: str) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,c"CREATE TEMP TABLE viewer_root(path TEXT); CREATE TEMP TABLE viewer_grants(key TEXT PRIMARY KEY,kind TEXT,origin TEXT,device TEXT,expires INTEGER,path TEXT,project TEXT,thread TEXT,root TEXT,revision TEXT,stamp TEXT,selection TEXT,data BLOB)"))?
-    run_sql(Tx { db },"INSERT INTO viewer_root VALUES(?)",[if resources=="" { "" } else { "$resources/dist" }])?
+    check_db(SQLite.exec(session_store(Tx { db })?.db,"CREATE TABLE viewer_root(path TEXT); CREATE TABLE viewer_grants(key TEXT PRIMARY KEY,kind TEXT,origin TEXT,device TEXT,expires INTEGER,path TEXT,project TEXT,thread TEXT,root TEXT,revision TEXT,stamp TEXT,selection TEXT,data BLOB)"))?
+    run_sql(session_store(Tx { db })?,"INSERT INTO viewer_root VALUES(?)",[if resources=="" { "" } else { "$resources/dist" }])?
 }
 
 fn workbench_assets_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -34,7 +34,7 @@ fn workbench_assets_http(db: u64, execution: u64, req: http.Request, endpoint: s
     if req.header("Origin")!=.Some(endpoint.clone()) || req.header("X-Tot-Request")!=.Some("1") || credential_query(req) {
         return denied(403,"Open this document from Tot.")
     }
-    run_sql(host,"DELETE FROM temp.viewer_grants WHERE expires<=CAST(? AS INTEGER)",["$now"])?
+    run_sql(session_store(host)?,"DELETE FROM viewer_grants WHERE expires<=CAST(? AS INTEGER)",["$now"])?
     // The browser viewer uses credentials:omit. Its sole authority is a
     // short-lived same-origin capability, with a live check on its issuer.
     if id>=342 {
@@ -47,7 +47,7 @@ fn workbench_assets_http(db: u64, execution: u64, req: http.Request, endpoint: s
         office_issue(host,Tx { db: execution },req,endpoint,device,now)?
     } else if id==341 {
         let key = digest(req.header("X-Tot-Selection") ?? "")
-        let text = first(host,"DELETE FROM temp.viewer_grants WHERE kind='selection' AND key=? AND origin=? AND device=? RETURNING selection",[key,endpoint.clone(),device],"")?
+        let text = first(session_store(host)?,"DELETE FROM viewer_grants WHERE kind='selection' AND key=? AND origin=? AND device=? RETURNING selection",[key,endpoint.clone(),device],"")?
         if text=="" { return denied(404,"Select the passage again.") }
         parity_json(scalar(host,"SELECT json_object('text',?)",text,"")?)?
     } else {
@@ -74,7 +74,7 @@ priv fn viewer_asset(host: Tx, req: http.Request) -> http.Response needs { SQLit
         if query_arg(req,"pdf-preview","absent")=="absent" { return http.Response.status(404) }
         name = "pdf-preview.html"
     }
-    let root = first(host,"SELECT path FROM temp.viewer_root",[],"")?
+    let root = first(session_store(host)?,"SELECT path FROM viewer_root",[],"")?
     if root=="" || bench_path(name)!=.Some(name.clone()) { return http.Response.status(404) }
     let .Some(raw) = bench_bytes(root,"tot-client-build.json",1048576) else { return http.Response.status(404) }
     let manifest = std.bytes.to_str(raw.view_of()) ?? ""

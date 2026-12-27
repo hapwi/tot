@@ -93,11 +93,6 @@ priv fn clean_head(root: str) -> str needs { std.sys.Process } {
     head
 }
 
-fn allocate_worker_checkout(root: str, thread: str) -> Option<WorkerCheckout>
-    needs { std.sys.Process, std.sys.Fs } {
-    create_worker_checkout(root,thread,integration_head(root))
-}
-
 priv fn create_worker_checkout(root: str, thread: str, head: str) -> Option<WorkerCheckout>
     needs { std.sys.Process, std.sys.Fs } {
     if !full_commit(head) { return .None }

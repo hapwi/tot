@@ -306,9 +306,7 @@ fn codex_start(db: u64, claim: EffectClaim, mut child: std.sys.IoChild, mut wire
     } else if plan.interaction != "default" { fail CodexError { reason: "unknown interaction mode" } }
     let payload = std.json.decode<std.json.Value>(turn)?
     if direct {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        commit_direct_codex(settings,db,claim,plan,mode,native)?
+        commit_direct_codex(db,claim,plan,mode,native)?
     } else {
         if !verify_delegation(tx,plan)? {
             fail CodexError { reason: "Worker access changed before turn start." }

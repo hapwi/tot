@@ -98,8 +98,8 @@ test "pi launch args validation, restriction filtering and environment isolation
 }
 
 test "pi model discovery, thinking capability clamping and disjoint token accounting" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -193,8 +193,8 @@ test "pi model discovery, thinking capability clamping and disjoint token accoun
 }
 
 test "pi worker selection and active steering eligibility" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -227,7 +227,7 @@ test "pi worker selection and active steering eligibility" {
 }
 
 test "pi offline zero-prompt probe handles ready, outdated, unauthenticated and invalid args" {
-    provide { SQLite, std.sys.Host } {
+    provide { SQLite.Blood, std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("tot-pi-probe-")?
         defer { std.r#test.TempDir.close(move dir) ?? () }
         let root = std.sys.Fs.resolve(dir.path())?
@@ -239,7 +239,7 @@ test "pi offline zero-prompt probe handles ready, outdated, unauthenticated and 
         let _ = std.sys.Fs.copy_file_with(".blood/provider_probe",ready_bin,std.sys.CopyOptions { mode: .Preserve })?
         let _ = std.sys.Fs.copy_file_with(".blood/provider_probe",old_bin,std.sys.CopyOptions { mode: .Preserve })?
         let _ = std.sys.Fs.copy_file_with(".blood/provider_probe",unauth_bin,std.sys.CopyOptions { mode: .Preserve })?
-        let db = SQLite.open(c":memory:")
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

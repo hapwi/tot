@@ -84,7 +84,7 @@ fn profile_for(tx: Tx, scope: str, query: str, terms: Terms, secrets: regex.Matc
         let key = std.text.lower(std.text.trim(query))
         let exact = regex.Matcher.compile(r#"^[a-z0-9-]+(?:\.[a-z0-9-]+)+$"#, .{})?
         let preferred = if regex.is_match(exact, key) { key } else { "" }
-        let active = "((kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=entity AND f.status IN ('current','open'))) OR (kind='journal' AND EXISTS (SELECT 1 FROM memory_journal j WHERE j.id=entity AND j.kind NOT IN ('profile','preference','decision','commitment','project'))))"
+        let active = "((kind='fact' AND EXISTS (SELECT 1 FROM memory_facts f WHERE f.scope=memory_search.scope AND f.key=memory_search.entity AND f.status IN ('current','open'))) OR (kind='journal' AND EXISTS (SELECT 1 FROM memory_journal j WHERE j.id=memory_search.entity AND j.kind NOT IN ('profile','preference','decision','commitment','project'))))"
         hits = json_rows(tx, "SELECT json_object('scope',scope,'kind',kind,'entity',entity,'text',text),text FROM memory_search WHERE memory_search MATCH ?2 AND scope IN $VISIBLE AND $SCOPE_FILTER AND $active ORDER BY CASE WHEN kind='fact' AND entity=?3 THEN CASE WHEN scope=?1 THEN 0 ELSE 1 END ELSE 2 END, rank LIMIT 6", [scope.clone(), terms.phrase.clone(), preferred], secrets, true)?
         let join_hits = r#" FROM json_each(?) h JOIN memory_facts f ON f.scope=json_extract(h.value,'$.scope') AND f.key=json_extract(h.value,'$.entity') WHERE json_extract(h.value,'$.kind')='fact' ORDER BY h.key"#
         facts = json_rows(tx, "SELECT $FACT_JSON$join_hits", [std.json.encode(hits)], secrets, true)?

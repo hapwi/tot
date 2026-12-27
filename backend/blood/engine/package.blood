@@ -1,0 +1,4 @@
+Package {
+    name: "bsqlite"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+}

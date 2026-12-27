@@ -19,8 +19,8 @@ priv fn action_fixture(tx: Tx) -> str needs { SQLite, std.sys.Random } fails { D
 }
 
 test "window action acknowledgement stays bound to the visible originating client and preserves its first receipt" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -49,8 +49,8 @@ test "window action acknowledgement stays bound to the visible originating clien
 }
 
 test "window action expiry records final failure on stale source or disconnected window" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -84,9 +84,9 @@ test "window action expiry records final failure on stale source or disconnected
 }
 
 test "preview compatibility requires the original work, project and visible window" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-preview",|dir: str| -> () {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db!=0
             defer { let _ = SQLite.close(db) }
             initialize(db)?

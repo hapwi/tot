@@ -427,21 +427,14 @@ fn sync_chat(host: Tx, tx: Tx, session: std.json.Value) needs { SQLite } fails {
     sync_run_usage(host,tx,thread)?
 }
 
-// Lock the host before execution, matching the request handler.
 fn sync_main_turn(db: u64, thread: str) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if !thread.starts_with("tot-chat:") { return }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
-    transaction(settings,true,|mut host: Tx| -> () {
-        transaction(db,true,|mut tx: Tx| -> () {
-            apply_chat_model(host,tx)?
-            let session = chat_owner(host,tx)?
-            if session != "" {
-                let record = std.json.decode<std.json.Value>(session)?
-                if attr(record,"threadId") == thread { sync_chat(host,tx,record)? }
-            }
-        })?
+    transaction(db,true,|mut tx: Tx| -> () {
+        apply_chat_model(tx,tx)?
+        let session = chat_owner(tx,tx)?
+        if session != "" {
+            let record = std.json.decode<std.json.Value>(session)?
+            if attr(record,"threadId") == thread { sync_chat(tx,tx,record)? }
+        }
     })?
 }

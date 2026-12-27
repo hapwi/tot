@@ -1,8 +1,8 @@
 namespace tot
 
 test "subscription windows use the provider's units and drop expired or invalid allowances" {
-    provide { SQLite } {
-        let host = Tx { db: SQLite.open(c":memory:") }
+    provide { std.sys.Host, SQLite.Blood } {
+        let host = Tx { db: SQLite.open(":memory:") }
         defer { let _ = SQLite.close(host.db) }
         let go = subscription_windows(host,"opencode",r#"{"usage":{
             "rolling":{"percent":13.2,"resetsAt":"2099-01-01T00:00:00Z"},
@@ -29,8 +29,8 @@ test "subscription billing respects local auth selection and excludes custom Gro
 }
 
 test "Antigravity quota converts remaining fractions and excludes disabled and broken buckets" {
-    provide { SQLite } {
-        let host = Tx { db: SQLite.open(c":memory:") }
+    provide { std.sys.Host, SQLite.Blood } {
+        let host = Tx { db: SQLite.open(":memory:") }
         defer { let _ = SQLite.close(host.db) }
         let windows = subscription_windows(host,"antigravity",r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
             {"name":"Models","buckets":[{"id":"gemini-x","name":"A","window":"5h","remaining_fraction":0.25},

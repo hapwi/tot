@@ -36,8 +36,8 @@ fn permission_owner_fixture(tx: Tx) needs { SQLite } fails { DbError, std.json.B
 }
 
 test "worker permission requires a current isolated grant and exact decision target" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -77,8 +77,8 @@ test "worker permission requires a current isolated grant and exact decision tar
 }
 
 test "project permission binds a one-time answer to the live project grant and exact item" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

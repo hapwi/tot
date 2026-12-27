@@ -680,8 +680,8 @@ fn claude_models_for_version(host: Tx, version: str) -> str needs { SQLite } fai
 
 fn compile_claude_model_selection(tx: Tx, model: str, options_json: str) -> CompiledClaudeSelection
     needs { SQLite } fails { DbError } {
-    let entry = first(tx, r#"SELECT value FROM json_each(?1)
-        WHERE value->>'slug'=?2 OR EXISTS(SELECT 1 FROM json_each(value,'$.aliases') a WHERE lower(a.value)=lower(?2))
+    let entry = first(tx, r#"SELECT m.value FROM json_each(?1) m
+        WHERE m.value->>'slug'=?2 OR EXISTS(SELECT 1 FROM json_each(m.value,'$.aliases') a WHERE lower(a.value)=lower(?2))
         LIMIT 1"#, [CLAUDE_MODEL_MANIFEST_JSON, model.clone()], "")?
     let slug = if entry != "" { scalar(tx, "SELECT ?->>'slug'", entry, model)? } else { model.clone() }
     let opt_map = first(tx, r#"SELECT CASE

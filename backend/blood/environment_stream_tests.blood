@@ -16,8 +16,8 @@ priv layer FakeRemoteRead(revoked: bool): RemoteRead {
 }
 
 test "remote environment stream resumes exact runs, rolls back bad chunks and respects revocation" {
-    provide { SQLite, FakeRemoteRead(false) } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood, FakeRemoteRead(false) } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -73,9 +73,9 @@ test "remote environment stream resumes exact runs, rolls back bad chunks and re
 }
 
 test "remote environment stream delivers only a fresh verified result after the current reply" {
-    provide { SQLite, std.sys.Host, FakeRemoteRead(false) } {
-        let db = SQLite.open(c":memory:")
-        let execution = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, FakeRemoteRead(false) } {
+        let db = SQLite.open(":memory:")
+        let execution = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db); let _ = SQLite.close(execution) }
         initialize(db)?
         init_execution(execution)?

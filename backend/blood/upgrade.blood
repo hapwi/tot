@@ -1,13 +1,13 @@
 namespace tot
 
 // One-shot adoption of an existing Tot installation into an empty directory.
-// The original is only read, so rolling back is reopening it. The new pair is
+// The original is only read, so rolling back is reopening it. The new database is
 // built aside and published last; `upgrade.partial` marks an unfinished copy.
 
 const UPGRADE_STAGE: str = "upgrade.partial"
-// Everything an upgrade publishes, in order. The host store comes last, because
+// Everything an upgrade publishes, in order. The database comes last, because
 // its presence marks a finished upgrade.
-priv const UPGRADE_FILES: [str; 8] = ["act-as","photos","proof","skills","tailnet","tot-dev.execution","tot-dev.execution.sqlite","tot-dev.sqlite"]
+priv const UPGRADE_FILES: [str; 7] = ["act-as","photos","proof","skills","tailnet","tot-dev.execution",PRIMARY_STORE]
 
 @derive(std.Json)
 struct UpgradeReport {
@@ -15,10 +15,7 @@ struct UpgradeReport {
 }
 
 priv fn open_store(path: str) -> u64 needs { SQLite } fails { DbError } {
-    let db = provide { std.mem.Arena } {
-        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
-        SQLite.open_source(name)
-    }
+    let db = SQLite.open_source(path)
     if db == 0 { fail DbError { code: 14 } }
     db
 }
@@ -26,23 +23,20 @@ priv fn open_store(path: str) -> u64 needs { SQLite } fails { DbError } {
 // The running server holds this file exclusively. A busy file means its data
 // is still changing; a killed server releases it without any cleanup.
 priv fn hold_owner(path: str) -> u64 needs { SQLite } fails { DbError, std.sys.IoError } {
-    let db = provide { std.mem.Arena } {
-        let .Ok(name) = try std.ffi.CStr.from_str(path) else { fail DbError { code: 14 } }
-        SQLite.open(name)
-    }
-    if db == 0 { fail DbError { code: 14 } }
+    let (code,db) = SQLite.open_nowait(path)
+    check_db(code)?
     let held = false
     defer { if !held { let _ = SQLite.close(db) } }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=0; BEGIN EXCLUSIVE"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=0; BEGIN EXCLUSIVE"))?
     held = true
     db
 }
 
-priv fn copy_store(source: u64, name: std.ffi.CStr) needs { SQLite } fails { DbError } {
+priv fn copy_store(source: u64, name: str) needs { SQLite } fails { DbError } {
+    check_db(SQLite.backup(source,name))?
     let target = SQLite.open(name)
     if target == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(target) }
-    check_db(SQLite.backup(source,target))?
     if first(Tx { db: target },"PRAGMA integrity_check",[],"")? != "ok" { fail DbError { code: 11 } }
 }
 
@@ -247,14 +241,11 @@ priv fn build_upgrade(source: str, target: str) -> UpgradeReport
     let owner = hold_owner("$data/server-owner.sqlite")?
     defer { let _ = SQLite.close(owner) }
     {
-        let from = open_store("$source/tot.sqlite")?
-        defer { let _ = SQLite.close(from) }
-        copy_store(from,c"tot-dev.sqlite")?
-    }
-    {
-        let from = open_store("$data/statev2.sqlite")?
-        defer { let _ = SQLite.close(from) }
-        copy_store(from,c"tot-dev.execution.sqlite")?
+        let host = open_store("$source/tot.sqlite")?
+        defer { let _ = SQLite.close(host) }
+        let execution = open_store("$data/statev2.sqlite")?
+        defer { let _ = SQLite.close(execution) }
+        combine_stores(host,execution,PRIMARY_STORE)?
     }
     copy_folder("$source/photos","photos")?
     copy_folder("$source/proof","proof")?
@@ -269,41 +260,38 @@ priv fn build_upgrade(source: str, target: str) -> UpgradeReport
     }
     std.sys.Fs.create_dir_mode("tot-dev.execution",448u32)?
     copy_folder("$data/attachments","tot-dev.execution/attachments")?
-    let db = SQLite.open(c"tot-dev.sqlite")
+    let db = SQLite.open(PRIMARY_STORE)
     if db == 0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
-    let execution = SQLite.open(c"tot-dev.execution.sqlite")
-    if execution == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(execution) }
-    require_v2_store(Tx { db: execution })?
     let missing_memory = first(Tx { db },"SELECT 1 FROM sqlite_schema WHERE name='memory_search'",[],"")?==""
+    init_execution(db)?
     initialize(db)?
-    init_execution(execution)?
     let report = transaction(db,true,|mut host: Tx| -> Option<UpgradeReport> {
-        transaction(execution,true,|mut tx: Tx| -> Option<UpgradeReport> {
-            let now = worker_now(tx)?
-            let workspace = upgrade_connection(host,tx,source,environment,"$target/tot-dev.execution",now)?
-            if workspace == "" { return .None }
-            // A download or restart requested from the old desktop can
-            // never own this installation. Keep the user's update policy.
-            run_sql(host,"DELETE FROM settings WHERE key='host-app-update'",[])?
-            // External-content FTS tables can exist with no backing index in
-            // an old export. Rebuild on the copy before replaying any messages.
-            run_sql(host,"INSERT INTO memory_message_search(memory_message_search) VALUES('rebuild')",[])?
-            if missing_memory {
-                run_sql(host,"INSERT INTO memory_search SELECT scope,'fact',key,key||' '||value FROM memory_facts",[])?
-                run_sql(host,"INSERT INTO memory_search SELECT scope,'journal',id,text FROM memory_journal",[])?
-            }
-            // Provider conversations are tied to this exact folder. Link to it
-            // so they resume and the user's files stay in one place.
-            std.sys.Fs.symlink(workspace,"tot-dev.execution/workspace")?
-            let stopped = stop_abandoned_runs(tx,now)?
-            adopt_conversations(host,tx,environment)?
-            close_group_routes(host)?
-            let workers = adopt_workers(host,tx,environment,std.json.encode(stopped))?
-            let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
-            .Some(UpgradeReport { environment: environment.clone(), instance, stopped, workers, photos: 0u64, skipped: 0u64 })
-        })?
+        let tx = Tx { db }
+        let now = worker_now(tx)?
+        let workspace = upgrade_connection(host,tx,source,environment,"$target/tot-dev.execution",now)?
+        if workspace == "" { return .None }
+        // A download or restart requested from the old desktop can
+        // never own this installation. Keep the user's update policy.
+        run_sql(host,"DELETE FROM settings WHERE key='host-app-update'",[])?
+        // External-content FTS tables can exist with no backing index in
+        // an old export. Rebuild on the copy before replaying any messages.
+        run_sql(host,"DROP TABLE memory_message_search",[])?
+        run_sql(host,"CREATE VIRTUAL TABLE memory_message_search USING fts5(text, content='messages', content_rowid='rowid')",[])?
+        run_sql(host,"INSERT INTO memory_message_search(rowid,text) SELECT rowid,text FROM messages",[])?
+        if missing_memory {
+            run_sql(host,"INSERT INTO memory_search SELECT scope,'fact',key,key||' '||value FROM memory_facts",[])?
+            run_sql(host,"INSERT INTO memory_search SELECT scope,'journal',id,text FROM memory_journal",[])?
+        }
+        // Provider conversations are tied to this exact folder. Link to it
+        // so they resume and the user's files stay in one place.
+        std.sys.Fs.symlink(workspace,"tot-dev.execution/workspace")?
+        let stopped = stop_abandoned_runs(tx,now)?
+        adopt_conversations(host,tx,environment)?
+        close_group_routes(host)?
+        let workers = adopt_workers(host,tx,environment,std.json.encode(stopped))?
+        let instance = stored_json(host,"pairing:instanceId")?.as_str() ?? ""
+        .Some(UpgradeReport { environment: environment.clone(), instance, stopped, workers, photos: 0u64, skipped: 0u64 })
     })?
     let .Some(done) = report else {
         std.sys.Stdio.eprintln("This installation uses an execution host Tot does not own, so it cannot be upgraded.")
@@ -314,14 +302,13 @@ priv fn build_upgrade(source: str, target: str) -> UpgradeReport
         done.photos = photos.added
         done.skipped = photos.skipped
     }
-    check_db(SQLite.exec(db,c"PRAGMA wal_checkpoint(TRUNCATE)"))?
-    check_db(SQLite.exec(execution,c"PRAGMA wal_checkpoint(TRUNCATE)"))?
+    check_db(SQLite.exec(db,"PRAGMA wal_checkpoint(TRUNCATE)"))?
     done
 }
 
 priv fn upgrade_file(name: str) -> bool {
     for known in UPGRADE_FILES { if known == name { return true } }
-    name == "tot-dev.execution.lock"
+    name == "tot-dev.execution.lock" || name == OLD_EXECUTION
 }
 
 fn upgrade_host(path: str) -> u8
@@ -339,9 +326,9 @@ fn upgrade_host(path: str) -> u8
         return 1u8
     }
     let retry = std.sys.Fs.exists(UPGRADE_STAGE)?
-    // The host database is published last. Never erase a completed pair on
+    // The database is published last. Never erase a completed upgrade on
     // retry, even if a crash or a stray marker left upgrade.partial behind.
-    if retry && (std.sys.Fs.lstat(UPGRADE_STAGE)?.kind != .Dir || std.sys.Fs.exists("tot-dev.sqlite")?) {
+    if retry && (std.sys.Fs.lstat(UPGRADE_STAGE)?.kind != .Dir || std.sys.Fs.exists(OLD_HOST)? || std.sys.Fs.exists(PRIMARY_STORE)?) {
         std.sys.Stdio.eprintln("The upgrade target may already contain a completed installation. Its files were preserved.")
         return 1u8
     }
@@ -355,7 +342,11 @@ fn upgrade_host(path: str) -> u8
     if retry { clear_upgrade()? }
     std.sys.Fs.create_dir_mode(UPGRADE_STAGE,448u32)?
     enter_folder(UPGRADE_STAGE)?
-    let report = try { build_upgrade(source,target)? } catch {
+    let report = try {
+        let copied = build_upgrade(source,target)?
+        verify_consolidation(PRIMARY_STORE,copied.instance,copied.environment)?
+        move copied
+    } catch {
         DbError { code } => {
             enter_folder(target)?
             clear_upgrade()?
@@ -373,6 +364,7 @@ fn upgrade_host(path: str) -> u8
     for name in UPGRADE_FILES {
         if std.sys.Fs.exists("$UPGRADE_STAGE/$name")? { std.sys.Fs.rename("$UPGRADE_STAGE/$name",name)? }
     }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("."))?
     std.sys.Fs.remove_tree(UPGRADE_STAGE)?
     std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
     0u8
@@ -386,5 +378,6 @@ priv fn enter_folder(path: str) needs { std.sys.Fs, ServiceProcess } fails { std
 
 priv fn clear_upgrade() needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in UPGRADE_FILES { std.sys.Fs.remove_tree(name)? }
+    std.sys.Fs.remove_tree(OLD_EXECUTION)?
     std.sys.Fs.remove_tree(UPGRADE_STAGE)?
 }

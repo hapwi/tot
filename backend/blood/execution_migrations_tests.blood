@@ -1,8 +1,8 @@
 namespace tot
 
 test "execution photo sets keep attachment order and one row per message after reopening" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         init_execution(db)?
         let tx = Tx { db }
@@ -54,18 +54,18 @@ priv fn seed_ts_ledger(tx: Tx, through: i64) needs { SQLite } fails { DbError } 
 }
 
 test "execution migration refuses pre-V2 stores without changing their data or ledger" {
-    provide { SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         for version in [0i64,52i64,53i64,54i64] {
-            let db = SQLite.open(c":memory:")
+            let db = SQLite.open(":memory:")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             let tx = Tx { db }
             if version>0 { seed_ts_ledger(tx,version)? }
             run_sql(tx,"CREATE TABLE projection_threads(thread_id TEXT PRIMARY KEY)",[])?
             run_sql(tx,"INSERT INTO projection_threads VALUES('keep')",[])?
-            let schema = first(tx,"SELECT schema_version FROM pragma_schema_version",[],"")?
+            let schema = first(tx,"PRAGMA schema_version",[],"")?
             assert init_error_code(db)==26
-            assert first(tx,"SELECT schema_version FROM pragma_schema_version",[],"")?==schema
+            assert first(tx,"PRAGMA schema_version",[],"")?==schema
             assert first(tx,"SELECT thread_id FROM projection_threads",[],"")?=="keep"
             if version>0 {
                 assert first(tx,"SELECT max(migration_id) FROM effect_sql_migrations",[],"")?=="$version"
@@ -75,8 +75,8 @@ test "execution migration refuses pre-V2 stores without changing their data or l
 }
 
 test "execution migration upgrades pre-foundation V2 tables, legacy V2 log, outbox CHECK and Blood columns" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -185,7 +185,10 @@ test "execution migration upgrades pre-foundation V2 tables, legacy V2 log, outb
         assert init_error_code(db) == 26
         assert first(tx, "SELECT extra FROM orchestration_v2_effect_outbox WHERE rowid=73", [], "")? == "keep"
         run_sql(tx, "ALTER TABLE orchestration_v2_effect_outbox DROP COLUMN extra", [])?
+        run_sql(tx, "CREATE TABLE unrelated(id INTEGER)", [])?
+        run_sql(tx, "CREATE TRIGGER other_trigger AFTER INSERT ON unrelated BEGIN SELECT 1; END", [])?
         init_execution(db)?
+        assert first(tx,"SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='other_trigger'",[],"")?=="1"
         // Repeat call must remain idempotent.
         init_execution(db)?
 
@@ -222,9 +225,9 @@ test "execution migration upgrades pre-foundation V2 tables, legacy V2 log, outb
 }
 
 test "execution migration reconciles V2 preview 53 and 54, rolls back on error, and rejects divergent ledgers" {
-    provide { SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         // 1. Preview 53 reconciliation + transactional rollback on injected failure + retry.
-        let db = SQLite.open(c":memory:")
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         let tx = Tx { db }
@@ -252,10 +255,10 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         assert first(tx, "SELECT created_at FROM effect_sql_migrations WHERE migration_id=55 AND name='OrchestrationV2'", [], "")? == "2026-09-15 00:00:00"
         assert first(tx, "SELECT count(*) || ':' || max(migration_id) FROM effect_sql_migrations", [], "")? == "72:72"
         assert first(tx, "SELECT imported_message_count FROM orchestration_v2_legacy_imports WHERE thread_id='preview-thread'", [], "")? == "42"
-        assert first(tx, "SELECT 1 FROM pragma_table_info('projection_threads') WHERE name='auto_settle_disabled_at'", [], "")? == "1"
+        assert has_column(tx,"projection_threads","auto_settle_disabled_at")?
 
         // 2. Preview 54 with index cleanup 55 -> renumbered to 55 & 56, completed to 72.
-        let db54 = SQLite.open(c":memory:")
+        let db54 = SQLite.open(":memory:")
         assert db54 != 0
         defer { let _ = SQLite.close(db54) }
         let tx54 = Tx { db: db54 }
@@ -268,7 +271,7 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         assert first(tx54, "SELECT name FROM effect_sql_migrations WHERE migration_id=56", [], "")? == "RemoveRedundantProjectionIndexes"
 
         // 3. Preview with unexpected fork is refused atomically.
-        let fork = SQLite.open(c":memory:")
+        let fork = SQLite.open(":memory:")
         assert fork != 0
         defer { let _ = SQLite.close(fork) }
         let ftx = Tx { db: fork }
@@ -278,7 +281,7 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         assert first(ftx, "SELECT group_concat(migration_id || ':' || name ORDER BY migration_id) FROM effect_sql_migrations WHERE migration_id >= 53", [], "")? == "53:OrchestrationV2,54:UnknownFork"
 
         // 4. Conflicting V2 migration id (55 taken by another migration) is refused atomically.
-        let clash = SQLite.open(c":memory:")
+        let clash = SQLite.open(":memory:")
         assert clash != 0
         defer { let _ = SQLite.close(clash) }
         let ctx = Tx { db: clash }
@@ -288,7 +291,7 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         assert first(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'orchestration_v2_%'", [], "")? == "0"
 
         // 5. Skipped V2 migrations (73 recorded without 55..72) is refused atomically.
-        let skipped = SQLite.open(c":memory:")
+        let skipped = SQLite.open(":memory:")
         assert skipped != 0
         defer { let _ = SQLite.close(skipped) }
         let stx = Tx { db: skipped }
@@ -298,7 +301,7 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
         assert first(stx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name LIKE 'orchestration_v2_%'", [], "")? == "0"
 
         // 6. Pre-52 incomplete TS ledger is refused atomically.
-        let ancient = SQLite.open(c":memory:")
+        let ancient = SQLite.open(":memory:")
         assert ancient != 0
         defer { let _ = SQLite.close(ancient) }
         let atx = Tx { db: ancient }
@@ -310,9 +313,9 @@ test "execution migration reconciles V2 preview 53 and 54, rolls back on error, 
 }
 
 test "execution migration handles additive rollback safely and refuses breaking future schemas" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("mig-rollback", |dir: str| -> () {
-            let path = std.ffi.CStr.from_str("$dir/execution.sqlite")?
+            let path = "$dir/execution.sqlite"
             let db = SQLite.open(path)
             assert db != 0
             let tx = Tx { db }
@@ -344,9 +347,7 @@ test "execution migration handles additive rollback safely and refuses breaking 
                 ('ti1', 't1', 'r1', 'n1', NULL, NULL, NULL, 2048, 'assistant_message', 'completed',
                  '2026-06-20T00:00:00.000Z', '{"id":"ti1"}')"#, [])?
             assert first(rtx, "SELECT items FROM tot_timeline_counts WHERE thread_id='t1' AND bucket=2", [], "")? == "1"
-            if first(rtx, "SELECT sqlite_compileoption_used('ENABLE_FTS5')", [], "0")? == "1" {
-                assert first(rtx, "SELECT count(*) FROM tot_message_search WHERE tot_message_search MATCH 'sea AND rch'", [], "")? == "1"
-            }
+            assert first(rtx, "SELECT count(*) FROM tot_message_search WHERE tot_message_search MATCH 'sea AND rch'", [], "")? == "1"
 
             // Now simulate a breaking future Blood schema (min_reader_version = 2 > 1).
             run_sql(rtx, "UPDATE tot_execution_schema SET schema_version=2, min_reader_version=2 WHERE singleton=1", [])?

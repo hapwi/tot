@@ -112,7 +112,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     let user_cursor = if general && query_arg(req,"userMessages","")=="1" { live_message_cursor(host)? } else { "" }
     let reader = Reader { id,user_cursor,endpoint: endpoint.clone(),origin: req_origin.clone(),terminal_hash: "",host_update_hash: "",token_hash,thread,project,env: env.clone(),chat,fleet,live: (general && query_arg(req,"native","")!="1") || (chat && query_arg(req,"live","")=="1"),
         view: if query_arg(req,"content","")=="recent" { query_arg(req,"view","") } else { "" },
-        messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(host,tx)? }
+        messages_only: query_arg(req,"detail","")=="messages",last: "", compact: query_arg(req,"delta","")=="1", page: "", sequence: 0, observed: live_changes(tx)? }
     let content = if fleet { "" } else { live_content(host,tx,reader)? }
     if scoped && content=="" { return .Some(denied(403,"This conversation is unavailable.")) }
     let cookie = browser_session(host,req,endpoint,instance,std.sys.Clock.wall().ns / 1000000)?
@@ -152,7 +152,7 @@ priv fn subscribe(host: Tx, tx: Tx, req: http.Request, id: http.ConnId, endpoint
     .None
 }
 
-priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move public_origin: str, move instance: str, move release: str, move hostname: str,
+priv layer LiveHost(db: u64, move endpoint: str, move public_origin: str, move instance: str, move release: str, move hostname: str,
     state: std.sync.Shared<std.sync.Mutex<Subscribers>>, jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, wake: std.sys.Waker): http.StreamApp needs { http.App, SQLite, std.sys.Clock, std.sys.Net, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         http.App.routes(mut b)?
@@ -163,6 +163,7 @@ priv layer LiveHost(db: u64, execution: u64, move endpoint: str, move public_ori
     }
     fn check_head(req: http.Request) -> http.HeadVerdict { http.HeadVerdict.for_head(req.head) }
     fn handle(id: http.ConnId, mut req: http.Request, date: [u8], close: bool, mut tx: std.bytes.Bytes) -> http.StreamAction {
+        let execution = db
         let mode = if req.method()==.Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
         let transport = request_endpoint(db,req,endpoint,public_origin)
         if transport=="" {
@@ -379,21 +380,21 @@ priv fn refresh_readers(mut reactor: http.Reactor, sockets: http.SocketTransport
     subs.clients = keep
 }
 
-fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, execution: u64, port: u16, instance: str, release: str, hostname: str, leased: bool, control: LeaseInput, public_origin: str,
+fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, port: u16, instance: str, release: str, hostname: str, leased: bool, control: LeaseInput, public_origin: str,
     jobs: std.sync.Channel<SlowJob>, viewers: std.sync.Channel<SlowJob>, replies: std.sync.Channel<SlowReply>, enabled: bool)
     needs { http.App, SQLite, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, DbError } {
     let endpoint = "http://127.0.0.1:$port"
     let state = std.sync.Shared.new_mutex(Subscribers { pipes: Vec.new(), conversations: Vec.new(), clients: Vec.new(), revision: 1, intake: Vec.new() })
     defer std.sync.Shared.release_mutex(move state)
     let host = Tx { db }
-    let tx = Tx { db: execution }
+    let tx = Tx { db }
     defer {
         std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
             desktop_shutdown(mut subs.pipes)
             conversation_poll(host,tx,mut subs.conversations,instance,0,enabled,true)
         })
     }
-    let _ = live_changes(host,tx)?
+    let _ = live_changes(tx)?
     std.sys.Net.set_nonblocking(listener,true)?
     let fd = listener.borrow().raw_fd()
     let sockets = http.SocketTransport { listener: fd }
@@ -402,7 +403,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, executio
     let wake = reactor.waker()?
     defer std.sys.Waker.release(move wake)
     let sending: Vec<http.ConnId> = Vec.new()
-    provide { LiveHost(db,execution,endpoint.clone(),public_origin.clone(),instance.clone(),release.clone(),hostname.clone(),state,jobs,viewers,wake) } {
+    provide { LiveHost(db,endpoint.clone(),public_origin.clone(),instance.clone(),release.clone(),hostname.clone(),state,jobs,viewers,wake) } {
         let router = http.compile_stream_app()?
         let dates = http.DateCache.new()
         let next = 0u64
@@ -431,8 +432,8 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, executio
                         command.push_bytes(bytes.view_of())
                         let line = command.to_str() ?? ""
                         if line.ends_with("\n") || command.len()>128 {
-                            if control is .Supervisor && prepare_native_quit(db,execution,instance,line) { break }
-                            if control is .DevReload && prepare_dev_reload(db,execution,instance,line) { break }
+                            if control is .Supervisor && prepare_native_quit(db,instance,line) { break }
+                            if control is .DevReload && prepare_dev_reload(db,instance,line) { break }
                             command.clear()
                         }
                     }
@@ -460,7 +461,7 @@ fn serve_live(listener: std.os.Fd, options: http.ServeOptions, db: u64, executio
             }
             if now.ms<next { continue }
             next = now.ms+120
-            let seen: Option<LiveChanges> = try live_changes(host,tx)
+            let seen: Option<LiveChanges> = try live_changes(tx)
             std.sync.Shared.with_mutex(state,|mut subs: Subscribers| {
                 refresh_readers(mut reactor,sockets,mut subs,host,tx,instance,release,hostname,now.ms,seen)
             })

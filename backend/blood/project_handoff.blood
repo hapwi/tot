@@ -53,7 +53,7 @@ priv fn report_request(host: Tx, tx: Tx, plan: CodexStart, project: str, env: st
         WHERE h.report IS NOT NULL AND (?5!='' OR h.report=?1) AND (?6='' OR h.origin=?6)
           AND b.project_id=?2 AND b.environment_id=?3 AND d.thread_id=?4
           AND NOT EXISTS(SELECT 1 FROM tot_chat_steers s WHERE s.run_id=d.run_id AND NOT EXISTS(
-            SELECT 1 FROM tot_confirmed_steers c WHERE c.thread_id=d.thread_id AND c.message_id=s.message_id))
+            SELECT 1 FROM tot_confirmed_steers c WHERE c.thread_id=?4 AND c.message_id=s.message_id))
           AND h.input_id=coalesce((SELECT message_id FROM tot_confirmed_steers
             WHERE thread_id=d.thread_id AND run_id=d.run_id ORDER BY position DESC LIMIT 1),h.origin)
           AND NOT EXISTS(SELECT 1 FROM tot_project_chat next LEFT JOIN tot_project_handoffs link USING(source_id)

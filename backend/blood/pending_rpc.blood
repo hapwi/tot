@@ -95,26 +95,20 @@ priv fn delegated_permission(plan: CodexStart, permission: bool) -> bool {
 
 fn receive_decision(db: u64, plan: CodexStart, started: CodexStarted, frame: std.json.Value) -> bool
     needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad } {
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings==0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-    transaction(settings,false,|mut host: Tx| -> bool {
-        transaction(db,true,|mut tx: Tx| -> bool {
-            if !decision_authorized(host,tx,plan)? { return false }
-            if delegated_permission(plan,attr(frame,"method")!="item/tool/requestUserInput") &&
-               (plan.mode!="auto-accept-edits" || !worker_edit_authorized(host,tx,connected_environment(host)?,plan.thread,plan.run)?) {
-                return false
-            }
-            let ok = register_decision(tx,plan,started,frame)?
-            // An invalid reuse of a request ID must not leave the earlier card live.
-            if !ok {
-                run_sql(tx,r#"UPDATE tot_pending_inputs SET status='cancelled',title='',response='',questions='[]'
-                    WHERE run_id=? AND thread_id=? AND rpc_id=? AND status IN ('pending','answering')"#,
-                    [plan.run.clone(),plan.thread.clone(),std.json.encode(frame.get("id") ?? std.json.Value.Null)])?
-            }
-            ok
-        })?
+    transaction(db,true,|mut tx: Tx| -> bool {
+        if !decision_authorized(tx,tx,plan)? { return false }
+        if delegated_permission(plan,attr(frame,"method")!="item/tool/requestUserInput") &&
+           (plan.mode!="auto-accept-edits" || !worker_edit_authorized(tx,tx,connected_environment(tx)?,plan.thread,plan.run)?) {
+            return false
+        }
+        let ok = register_decision(tx,plan,started,frame)?
+        // An invalid reuse of a request ID must not leave the earlier card live.
+        if !ok {
+            run_sql(tx,r#"UPDATE tot_pending_inputs SET status='cancelled',title='',response='',questions='[]'
+                WHERE run_id=? AND thread_id=? AND rpc_id=? AND status IN ('pending','answering')"#,
+                [plan.run.clone(),plan.thread.clone(),std.json.encode(frame.get("id") ?? std.json.Value.Null)])?
+        }
+        ok
     })?
 }
 
@@ -180,14 +174,8 @@ fn take_decision(db: u64, plan: CodexStart, started: CodexStarted) -> str
     if delegated_permission(plan,permission) && (plan.mode!="auto-accept-edits" || !verify_delegation(Tx { db },plan)?) {
         fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
     }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings==0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-    transaction(settings,false,|mut host: Tx| -> str {
-        transaction(db,true,|mut tx: Tx| -> str {
-            pending_reply(host,tx,plan,started,key,permission)?
-        })?
+    transaction(db,true,|mut tx: Tx| -> str {
+        pending_reply(tx,tx,plan,started,key,permission)?
     })?
 }
 

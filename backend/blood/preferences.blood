@@ -55,20 +55,22 @@ fn preference_model(host: Tx, raw: str, worker: bool) -> str needs { SQLite } fa
     let env = connected_environment(host)?
     let choice = raw.clone()
     if worker {
+        // The public choice uses an array. Saved choices already have an options object.
+        let selection = std.json.decode<std.json.Value>(raw)?
+        let options = member(selection,"options")
+        if options.is_array() {
+            if options.len()>8 { return "" }
+            let normalized = std.json.object()
+            for i in 0u64..options.len() {
+                let .Ok(item) = try options.at(i) else { return "" }
+                let .Some(id) = member(item,"id").as_str() else { return "" }
+                let value = member(item,"value")
+                if item.len()!=2 || (value.as_str().is_none() && value.as_bool().is_none()) { return "" }
+                normalized.push(id,value)
+            }
+            choice = std.json.encode(with_member(selection,"options",std.json.ObjectBuilder.finish(move normalized)))
+        }
         // Worker defaults prefer high reasoning where the provider advertises it.
-        choice = first(host,r#"
-            SELECT CASE WHEN json_type(?1,'$.options')='array' THEN json_set(?1,'$.options',json((
-                SELECT json_group_object(value->>'id',
-                    CASE WHEN json_type(value,'$.value')='true' THEN json('true')
-                         WHEN json_type(value,'$.value')='false' THEN json('false')
-                         ELSE value->>'value' END)
-                FROM json_each(?1,'$.options'))))
-              ELSE ?1 END WHERE NOT EXISTS(SELECT 1 FROM json_each(?1,'$.options') opt WHERE json_type(?1,'$.options')='array'
-                AND CASE WHEN opt.type!='object' THEN 1 ELSE json_type(opt.value,'$.id') IS NOT 'text'
-                  OR json_type(opt.value,'$.value') NOT IN ('text','true','false')
-                  OR (SELECT count(*) FROM json_each(opt.value))!=2 END)
-              AND coalesce(json_array_length(?1,'$.options'),0)<=8"#,[choice],"")?
-        if choice == "" { return "" }
         choice = scalar(host,r#"WITH effort AS (
             SELECT d.value->>'id' AS opt_id,
                 coalesce((SELECT 'high' FROM json_each(d.value,'$.options') WHERE value->>'id'='high'),

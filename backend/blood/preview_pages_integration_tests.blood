@@ -1,7 +1,7 @@
 namespace tot
 
 test "preview pages discover checkout worktree and reachable remote addresses" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-pages", |dir: str| -> () { offline_project(dir,true)? })?
     }
 }
@@ -48,13 +48,19 @@ fn preview_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) needs { std.
     let outside = preview_listener("$root/elsewhere","page","127.0.0.1")?
     defer std.sys.IoChild.abort(move outside)
     assert read_origin(mut outside)?!=""
+    // IPv4 and IPv6 listeners can share a port. Identify each page by its URL.
+    let web_url = "http://127.0.0.1:$page/"
+    let ipv6_url = "http://[::1]:$six/"
+    let wide_url = "http://127.0.0.1:$wide/"
     let now = preview_fresh(h,servers)?
     assert first(h.host,r#"SELECT count(*)=3 AND count(DISTINCT value->>'url')=3 AND min(value->>'title'='Café & Co')
         AND min(value->>'url' IN (?2,?3,?4)) AND ?1->'incomplete'='false' FROM json_each(?1,'$.servers')"#,
-        [now,"http://127.0.0.1:$page/","http://[::1]:$six/","http://127.0.0.1:$wide/"],"")?=="1"
-    assert first(h.host,r#"SELECT count(*)=4 AND count(DISTINCT value->>'port')=4 AND min(
-        (value->>'projectId'=?2 AND value->'port' IN (?3,?4,?5)) OR (value->>'projectId'=?6 AND value->'port'=?7))
-        FROM json_each(?1)"#,[preview_fresh(h,live)?,h.project.clone(),page.clone(),six.clone(),wide.clone(),other,nested],"")?=="1"
+        [now,web_url.clone(),ipv6_url.clone(),wide_url.clone()],"")?=="1"
+    assert first(h.host,r#"SELECT count(*)=4 AND count(DISTINCT value->>'url')=4
+        AND sum(value->>'url' LIKE '%:'||(value->>'port')||'/')=4 AND min(
+        (value->>'projectId'=?2 AND value->>'url' IN (?3,?4,?5)) OR (value->>'projectId'=?6 AND value->>'url'=?7))
+        FROM json_each(?1)"#,
+        [preview_fresh(h,live)?,h.project.clone(),web_url,ipv6_url,wide_url,other,"http://127.0.0.1:$nested/"],"")?=="1"
     let tree = "$root/tree"
     run_sql(h.tx,r#"INSERT INTO orchestration_v2_projection_threads SELECT 'thread-tree',?1,title,default_provider,
         runtime_mode,interaction_mode,active_provider_thread_id,created_at,updated_at,NULL,NULL,
@@ -63,14 +69,21 @@ fn preview_scenario(mut h: HandoffHost, mut child: std.sys.IoChild) needs { std.
     let linked = preview_listener(tree,"page","127.0.0.1")?
     defer std.sys.IoChild.abort(move linked)
     let port = read_origin(mut linked)?
-    assert first(h.host,"SELECT value->>'threadId' FROM json_each(?) WHERE value->'port'=?",[preview_fresh(h,live)?,port.clone()],"")?=="thread-tree"
-    assert first(h.host,"SELECT 1 FROM json_each(?,'$.servers') WHERE value->'port'=?",[preview_fresh(h,servers)?,port.clone()],"")?==""
+    let tree_url = "http://127.0.0.1:$port/"
+    assert first(h.host,"SELECT value->>'threadId' FROM json_each(?) WHERE value->>'url'=?",[preview_fresh(h,live)?,tree_url.clone()],"")?=="thread-tree"
+    assert first(h.host,"SELECT 1 FROM json_each(?,'$.servers') WHERE value->>'url'=?",[preview_fresh(h,servers)?,tree_url],"")?==""
     let dns = "desk.example.ts.net"
     let public = "https://$dns:9443"
+    // Exercise both proxy forms, using localhost only for an unambiguous port.
+    let proxies: Vec<str> = if port==six {
+        ["http://localhost:$page","http://127.0.0.1:$port/"]
+    } else {
+        ["http://127.0.0.1:$page","http://localhost:$port/"]
+    }
     std.sys.write_text("$root/bin/serve.json",first(h.host,r#"SELECT json_object('Web',json_object(
         'desk.example.ts.net:443',json_object('Handlers',json_object('/app',json_object('Proxy',?))),
         'desk.example.ts.net:8443',json_object('Handlers',json_object('/',json_object('Proxy',?)))))"#,
-        ["http://127.0.0.1:$page","http://localhost:$port/"],"")?)?
+        proxies.view_of(),"")?)?
     wh_stop(mut child)?
     let next = std.sys.spawn_io(offline_command(root,"$root/bin:/usr/bin:/bin",public)?,std.sys.SpawnOptions.piped())?
     defer std.sys.IoChild.abort(move next)

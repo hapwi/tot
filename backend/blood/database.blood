@@ -1,0 +1,114 @@
+namespace tot
+
+// bsqlite's handle API consists of ordinary Blood functions. Handles can move
+// between the reactor and worker tasks, while each transaction has one owner.
+shareable service SQLite {
+    fn open(path: str) -> u64;
+    fn open_nowait(path: str) -> (i32,u64);
+    fn open_source(path: str) -> u64;
+    fn backup(source: u64, target: str) -> i32;
+    fn temporary(db: u64) -> u64;
+    fn in_transaction(db: u64) -> bool;
+    fn tables(db: u64) -> Option<Vec<bsqlite.TransferTable>>;
+    fn transfer(source: u64, target: u64) -> i32;
+    fn changes(db: u64) -> Option<bsqlite.ChangeCounts>;
+    fn close(db: u64) -> i32;
+    fn exec(db: u64, sql: str) -> i32;
+    fn prepare(db: u64, sql: [u8]) -> (i32,u64);
+    fn bind(stmt: u64, index: i32, value: [u8]) -> i32;
+    fn bind_blob(stmt: u64, index: i32, value: [u8]) -> i32;
+    fn count(stmt: u64) -> i32;
+    fn step(stmt: u64) -> i32;
+    fn size(stmt: u64, column: i32) -> i32;
+    fn copy(stmt: u64, column: i32, mut buf_out: [u8]) -> i32;
+    fn finish(stmt: u64) -> i32;
+}
+
+fn savepoint_sql(sql: str) -> bool {
+    sql.starts_with("SAVEPOINT ") || sql.starts_with("ROLLBACK TO ") || sql.starts_with("RELEASE ")
+}
+
+priv fn db_status(rc: i32) -> i32 {
+    if rc == bsqlite.ABI_OK { return 0 }
+    if rc == bsqlite.ABI_FILE_BUSY { return 5 }
+    if rc < 0 { return -rc }
+    if rc == bsqlite.ABI_TRAP { return 1 }
+    rc
+}
+
+priv fn open_database(path: str, mode: u32, wait: bool) -> (i32,u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if path != ":memory:" {
+        match try std.sys.Fs.lstat(path) {
+            .Ok(meta) => if meta.kind!=.File { return (14,0) },
+            .Err(e) => {
+                if mode!=bsqlite.ABI_WRITER || !(e.kind is .NotFound) { return (14,0) }
+                let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.ReadWriteCreateNoFollow,384u32) else { return (14,0) }
+                std.sys.Fs.close_quiet(move fd)
+            }
+        }
+    }
+    let (code,db) = bsqlite.connect(path,mode,wait)
+    (db_status(code),db)
+}
+
+layer SQLite.Blood: SQLite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    fn open(path: str) -> u64 { open_database(path,bsqlite.ABI_WRITER,true).1 }
+    fn open_nowait(path: str) -> (i32,u64) { open_database(path,bsqlite.ABI_WRITER,false) }
+    fn open_source(path: str) -> u64 { open_database(path,bsqlite.ABI_READER,true).1 }
+    fn backup(source: u64, target: str) -> i32 {
+        db_status(bsqlite.snapshot(source,target))
+    }
+    fn temporary(db: u64) -> u64 { bsqlite.temporary(db,true) }
+    fn in_transaction(db: u64) -> bool { bsqlite.active_transaction(db) }
+    fn tables(db: u64) -> Option<Vec<bsqlite.TransferTable>> { bsqlite.transfer_tables(db) }
+    fn transfer(source: u64, target: u64) -> i32 { db_status(bsqlite.transfer_row(source,target)) }
+    fn changes(db: u64) -> Option<bsqlite.ChangeCounts> { bsqlite.watch_changes(db) }
+    fn close(db: u64) -> i32 { db_status(bsqlite.c_bs_close(db)) }
+    fn exec(db: u64, sql: str) -> i32 {
+        // A session store first used inside a savepoint must already have
+        // the matching savepoint when it receives its first write.
+        if sql.starts_with("SAVEPOINT ") && bsqlite.temporary(db,true)==0 { return 14 }
+        let rc = db_status(bsqlite.c_bs_exec(db,std.bytes.of_str(sql)))
+        if sql=="BEGIN" || sql=="BEGIN IMMEDIATE" || sql=="COMMIT" || sql=="ROLLBACK" || savepoint_sql(sql) {
+            let temp = bsqlite.temporary(db,false)
+            if temp!=0 && (rc==0 || sql=="ROLLBACK") {
+                let local = db_status(bsqlite.c_bs_exec(temp,std.bytes.of_str(sql)))
+                if local!=0 && sql.starts_with("BEGIN") { let _ = bsqlite.c_bs_exec(db,b"ROLLBACK") }
+                if rc==0 { return local }
+            }
+        }
+        rc
+    }
+    fn prepare(db: u64, sql: [u8]) -> (i32,u64) {
+        let stmt = 0u64
+        let rc = bsqlite.c_bs_prepare(db,sql,mut stmt)
+        (db_status(rc),stmt)
+    }
+    fn bind(stmt: u64, index: i32, value: [u8]) -> i32 {
+        db_status(bsqlite.c_bs_bind_text(stmt,index.to_u32(),value))
+    }
+    fn bind_blob(stmt: u64, index: i32, value: [u8]) -> i32 {
+        db_status(bsqlite.c_bs_bind_blob(stmt,index.to_u32(),value))
+    }
+    fn count(stmt: u64) -> i32 {
+        let n = 0u32
+        if bsqlite.c_bs_bind_parameter_count(stmt,mut n)!=bsqlite.ABI_OK { return -1 }
+        n.to_i32()
+    }
+    fn step(stmt: u64) -> i32 {
+        db_status(bsqlite.c_bs_step(stmt))
+    }
+    fn size(stmt: u64, column: i32) -> i32 {
+        let out: [u8;0] = []
+        let n = 0u64
+        if bsqlite.c_bs_column_text(stmt,column.to_u32(),mut out,mut n)!=bsqlite.ABI_OK || n>2147483647 { return -1 }
+        n.to_i32()
+    }
+    fn copy(stmt: u64, column: i32, mut buf_out: [u8]) -> i32 {
+        let n = 0u64
+        let rc = db_status(bsqlite.c_bs_column_text(stmt,column.to_u32(),mut buf_out,mut n))
+        if rc==0 && n!=buf_out.len { return 1 }
+        rc
+    }
+    fn finish(stmt: u64) -> i32 { db_status(bsqlite.c_bs_finalize(stmt)) }
+}

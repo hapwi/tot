@@ -55,7 +55,8 @@ export default defineWorkflow('ci', {
       { name: 'Build the document viewers', run: `${asUser} ${client('bun run build')}` },
       {
         name: 'Package the Blood host and run delivery, recovery and integration tests',
-        run: `${asUser} PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19 bash scripts/ci-blood.sh bash -euc 'scripts/tot check-host && scripts/tot suite host'`,
+        // Each integration test launches a host with its own worker pool.
+        run: `${asUser} PATH="/usr/lib/llvm-19/bin:$PATH" BLOOD_CC=/usr/bin/clang-19 bash scripts/ci-blood.sh bash -euc 'scripts/tot check-host && BLOOD_JOBS=4 scripts/tot suite host'`,
       },
     ],
   })

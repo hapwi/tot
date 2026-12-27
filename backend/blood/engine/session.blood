@@ -1,0 +1,54 @@
+namespace bsqlite
+
+// Each connection owns a private in-memory store for short-lived grants,
+// invitations and session secrets. It never shares a pager with the file.
+pub fn temporary(db: u64, create: bool) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(held) = claim_db(db) else { return 0 }
+    defer put_db(move held)
+    if held.data[0].temporary==0 && create {
+        let child = 0u64
+        if c_bs_open(b":memory:",ABI_WRITER,mut child)!=ABI_OK { return 0 }
+        if c_bs_set_real_clock(child,1)!=ABI_OK ||
+            (held.data[0].db.is_in_transaction() && c_bs_exec(child,b"BEGIN")!=ABI_OK) {
+            let _ = c_bs_close(child)
+            return 0
+        }
+        held.data[0].temporary = child
+    }
+    held.data[0].temporary
+}
+
+// File admission and schema validation can briefly contend with another
+// worker opening or checkpointing the same WAL, before busy_timeout applies.
+pub fn connect(path: str, mode: u32, wait: bool) -> (i32,u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let db = 0u64
+    if path==":memory:" {
+        let rc = c_bs_open(b":memory:",mode,mut db)
+        if rc!=ABI_OK { return (rc,0) }
+    } else {
+        let .Ok(key) = try std.crypto.SipKey.random() else { return (ABI_IO,0) }
+        let deadline = std.sys.Clock.now()+3000000000
+        loop {
+            let opened = if mode==ABI_READER { try Database.open_with_key(path,key) } else { try Database.open_writer_with_key(path,"",key) }
+            match move opened {
+                .Ok(c) => {
+                    let rc = publish_db(move c,mut db)
+                    if rc!=ABI_OK { return (rc,0) }
+                    break
+                }
+                .Err(Error.Busy) => {
+                    if !wait || std.sys.Clock.now()>=deadline { return (ABI_FILE_BUSY,0) }
+                    std.sys.Clock.sleep(std.time.millis(10))
+                }
+                .Err(e) => return (abi_code(e),0),
+            }
+        }
+    }
+    let rc = c_bs_set_real_clock(db,1)
+    if rc!=ABI_OK {
+        let _ = c_bs_close(db)
+        return (rc,0)
+    }
+    (ABI_OK,db)
+}

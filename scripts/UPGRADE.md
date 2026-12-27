@@ -27,7 +27,9 @@ The host folder is `~/Library/Application Support/tot-host` on Mac and
 `${XDG_DATA_HOME:-$HOME/.local/share}/tot-host` on Linux. The original
 `installation.json` identifies the old data folder. Keep both folders.
 The upgrade saves the previous receipt and service under `native/previous`,
-keeps the original databases and uses `native/state` for Blood.
+keeps the original databases and combines their data in `native/state/tot.db`.
+The Blood host uses this one file for chat, settings and project execution.
+Attachments and project workspaces stay in their own folders.
 
 The old service's explicit values take precedence over `host.env`. Tot reads
 the private origin, external project endpoint, APNs settings, webhook wake
@@ -52,10 +54,18 @@ trial below. Never delete a database or installation record to force setup.
 
 Use Settings → Updates. The desktop verifies the package. Blood prepares a
 private release folder before the running host gives up its port. Busy hosts
-defer replacement. Tot takes consistent snapshots of both databases under
+defer replacement. Tot saves a consistent snapshot of `tot.db` under
 `native/update-*/previous` and checks the replacement before switching the
 receipt. On failure Tot tries to reopen the previously selected Blood host.
 Keep the backup until you have verified your work.
+
+If you already use a Blood host with `tot-dev.sqlite` and
+`tot-dev.execution.sqlite`, the first update backs up both files. Allow room
+for the backup and the combined database. Tot checks the installation IDs,
+copies the committed data to a private staging folder and verifies the new
+file before selecting it. The previous host can still open its original
+files if the update fails. After a successful switch, use only `tot.db`.
+The usage chart can rebuild its cache from local session logs.
 
 ## Recovery
 
@@ -63,9 +73,10 @@ Quit Tot and confirm its host is offline before restoring anything. Preserve
 the entire current installation separately. Restore the pre-upgrade app,
 host folder, service definitions and data together from your private backup.
 Reopen the previous application and verify its instance and conversation.
-Changes made only in the new databases remain in the saved copy. Changing
-databases cannot undo changes to shared files or remote provider sessions.
-Never mix an old database with a newer execution store or its WAL files.
+Changes made only in the new database remain in the saved copy. Restoring
+a backup cannot undo changes to shared files or remote provider sessions.
+Keep each database with its own journal files. When restoring an earlier
+two-file installation, restore the matching pair from the same backup.
 
 ## Isolated trial for a manually managed host
 
@@ -92,8 +103,8 @@ Keep the two hosts offline from one another.
 
 3. Require a successful exit. Compare the reported instance and environment
    with the old host. Review stopped runs and skipped photos. On failure,
-   preserve both folders. Never delete an upgrade marker or open a partial
-   pair of databases. Use a new destination for another attempt.
+   preserve both folders. Never delete an upgrade marker or open a partially
+   copied database. Use a new destination for another attempt.
 4. To try the copy, stay in the bundle directory. Supply the exact IDs from
    the report and an absolute path to Codex. Use a free loopback port. Starting
    the copy can resume scheduled work. Keep the old host stopped.
@@ -111,4 +122,4 @@ Finish pending work and stop the trial process. Confirm it has exited. Preserve
 the new directory separately. Reopen the previous application with its original
 host and verify the original instance and environment before sending a message.
 Work recorded only in Blood stays in the new directory. Do not point the old
-server at the Blood databases or copy individual database files between them.
+server at the Blood database or copy individual files between installations.

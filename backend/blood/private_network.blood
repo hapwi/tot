@@ -6,7 +6,7 @@ namespace tot
 priv const NETWORK_SETTING: str = "private-network"
 
 fn init_network(db: u64, managed: bool) needs { SQLite } fails { DbError } {
-    check_db(SQLite.exec(db,c"DROP TABLE IF EXISTS tot_tailnet; DROP TABLE IF EXISTS tot_network_setup; CREATE TABLE tot_network_setup(id INTEGER PRIMARY KEY); CREATE TABLE tot_tailnet(id INTEGER PRIMARY KEY,available INTEGER,state TEXT,address TEXT,auth TEXT,error TEXT,published TEXT,probe TEXT,seen INTEGER,reachable INTEGER)"))?
+    check_db(SQLite.exec(db,"DROP TABLE IF EXISTS tot_tailnet; DROP TABLE IF EXISTS tot_network_setup; CREATE TABLE tot_network_setup(id INTEGER PRIMARY KEY); CREATE TABLE tot_tailnet(id INTEGER PRIMARY KEY,available INTEGER,state TEXT,address TEXT,auth TEXT,error TEXT,published TEXT,probe TEXT,seen INTEGER,reachable INTEGER)"))?
     run_sql(Tx { db },"INSERT INTO tot_tailnet(id,available,state,address,auth,error) VALUES(1,0,'disabled','','','')",[])?
     if managed { run_sql(Tx { db },"DELETE FROM tot_tailnet",[])? }
 }
@@ -264,12 +264,12 @@ priv fn tailnet_wanted(host: Tx) -> str needs { SQLite } fails { DbError } {
 // Keeps the helper running while private networking is on. Its sign-in link
 // only goes to Settings, never to a log.
 fn serve_tailnet(program: str, local: str, relay_hints: std.sync.Channel<u8>) needs { SQLite, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
-    let db = SQLite.open(c"tot-dev.sqlite")
+    let db = SQLite.open(PRIMARY_STORE)
     if db==0 { return }
     defer { let _ = SQLite.close(db) }
     try {
         let host = Tx { db }
-        check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
+        check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
         if first(host,"SELECT 1 FROM tot_tailnet",[],"")?=="" { return }
         defer { let _ = release_listener(host,local) ?? () }
         if program!="" { run_sql(host,"UPDATE tot_tailnet SET available=1 WHERE id=1",[])? }

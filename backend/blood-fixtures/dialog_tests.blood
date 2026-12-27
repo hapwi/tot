@@ -73,11 +73,11 @@ priv fn retry(started: u64) needs { std.sys.Clock } {
 priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(50)) }
 priv fn db(d: str,query: str) -> str needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed } {
-    run(cmd(["sqlite3","-batch","-bail","-cmd",".timeout 5000","tot-dev.sqlite",query.clone()],"$d/host"))?
+    run(cmd(["sqlite3","-batch","-bail","-cmd",".timeout 5000","tot.db",query.clone()],"$d/host"))?
 }
 priv fn runs(d: str,query: str) -> str needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed } {
-    run(cmd(["sqlite3","-readonly","-cmd",".timeout 5000","tot-dev.execution.sqlite",query.clone()],"$d/host"))?
+    run(cmd(["sqlite3","-readonly","-cmd",".timeout 5000","tot.db",query.clone()],"$d/host"))?
 }
 priv fn request(o: str,path: str,body: str,status: str,headers: [str]) -> std.json.Value needs { std.sys.Host }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -869,7 +869,7 @@ priv fn signed_events(d: str,o: str,pid: str) needs { std.sys.Host }
     let changed = schedule.replace("main","next")
     let _ = api(o,"routines","{\"action\":\"update\",\"id\":\"$id\",\"schedule\":$changed}")?
     let _ = github(o,path,key,"00000000-0000-4000-8000-000000000003","401")?
-    let check = cmd(["stat","-c","%y","host/tot-dev.sqlite-wal"],d)
+    let check = cmd(["stat","-c","%y","host/tot.db-wal"],d)
     let before = run(check)?
     std.sys.Clock.sleep(std.time.millis(1000))
     assert run(check)?==before

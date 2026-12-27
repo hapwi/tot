@@ -49,8 +49,8 @@ priv fn environment_test_req(path: str, route: u32) -> http.Request fails { http
 }
 
 test "remote environment approval binds slot, callback, project inventory and separate read pairing" {
-    provide { SQLite, std.sys.Host, TestEnvironmentPeer(false) } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, TestEnvironmentPeer(false) } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -103,8 +103,8 @@ test "remote environment approval binds slot, callback, project inventory and se
 }
 
 test "remote environment approval never adds a remote workspace to owned discovery or changes a saved run" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

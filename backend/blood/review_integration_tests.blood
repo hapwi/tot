@@ -1,7 +1,7 @@
 namespace tot
 
 test "offline review queue decisions feedback proof and worker branches" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-review", |dir: str| -> () { offline_project(dir,false)? })?
     }
 }
@@ -201,7 +201,7 @@ priv fn offline_review_proof(mut h: HandoffHost) needs { std.sys.Host, SQLite, s
     assert attr(proof,"name")=="shot.png" && attr(proof,"type")=="image" && proof.get("sizeBytes")?.as_i64()==.Some(13i64)
     assert wh_download(h,"/api/review/proof?id=${attr(proof,"id")}",200,"")?==png
     assert std.text.lower(std.sys.Fs.read_text("$root/headers")?).contains("content-type: image/png")
-    for id in ["0000000000000000000000000000000000000000000000000000000000000000.png","../tot-dev.sqlite"] {
+    for id in ["0000000000000000000000000000000000000000000000000000000000000000.png","../tot.db"] {
         let _ = wh_download(h,"/api/review/proof?id=$id",404,"")?
     }
     let bad = wh_tool(mut h,"Send that.","tot_attach_file","{\"paths\":[\"${h.repo}/x.md\"],\"prUrl\":\"https://example.com/1\"}",false)?

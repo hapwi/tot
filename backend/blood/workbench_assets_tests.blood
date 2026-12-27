@@ -13,8 +13,8 @@ priv fn viewer_test_call(db: u64, route: u32, extra: str, body: str, now: i64) -
 }
 
 test "viewer PDF grants expire and are consumed only once" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
         init_workbench_assets(db,"")?
@@ -28,7 +28,7 @@ test "viewer PDF grants expire and are consumed only once" {
         assert viewer_test_call(db,346,"",expired,60103)?.status==404
         run_sql(host,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)",[])?
         let .Text(revoked) = viewer_test_call(db,39,"X-Tot-Document-Preview: 1\r\n","",61000)?.body else { assert false; return }
-        run_sql(host,"UPDATE temp.viewer_grants SET device='removed-device'",[])?
+        run_sql(session_store(host)?,"UPDATE viewer_grants SET device='removed-device'",[])?
         assert viewer_test_call(db,346,"",revoked,61001)?.status==404
         run_sql(host,"UPDATE tot_downloadable_photos SET data=CAST('invalid' AS BLOB)",[])?
         assert viewer_test_call(db,39,"X-Tot-Document-Preview: 1\r\n","",61002)?.status==422
@@ -36,8 +36,8 @@ test "viewer PDF grants expire and are consumed only once" {
 }
 
 test "viewer Office validates archives and rotates tickets before selection" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
         let host = Tx { db }
         init_workbench_assets(db,"")?
@@ -81,7 +81,7 @@ test "viewer Office fallback recognizes only declared Office or generic extensio
 }
 
 test "viewer conversion runs only on its worker and returns a one-use PDF" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-preview",|root: str| -> () {
             let dir = std.sys.Fs.resolve(root)?
             let command = "$dir/soffice"
@@ -99,7 +99,7 @@ printf '%%PDF-1.7' > document.pdf
             let _ = std.sys.Process.run_status(chmod)?
             let variables = std.sys.EnvMap.from([("TOT_SOFFICE",command.clone())])?
             provide { std.sys.Env.Fixed(variables) } {
-                let db = SQLite.open(c":memory:")
+                let db = SQLite.open(":memory:")
                 defer { let _ = SQLite.close(db) }
                 let host = Tx { db }
                 init_viewer_worker(db)?
@@ -111,7 +111,7 @@ printf '%%PDF-1.7' > document.pdf
                 let pdf = viewer_test_call(db,346,"",ticket,300)?
                 assert pdf.status==200 && pdf.content_type=="application/pdf"
                 assert viewer_test_call(db,346,"",ticket,301)?.status==404
-                run_sql(host,"DROP TABLE temp.viewer_worker",[])?
+                run_sql(session_store(host)?,"DROP TABLE viewer_worker",[])?
                 assert viewer_test_call(db,39,headers,"",302)?.status==503
             }
             let file = PreviewFile { name: "a.rtf", mime: "application/rtf", bytes: [1u8] }

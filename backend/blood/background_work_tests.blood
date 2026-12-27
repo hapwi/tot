@@ -63,11 +63,11 @@ priv fn bg_complete_user_turn(host: Tx, tx: Tx, session: std.json.Value, msg_id:
 }
 
 test "unfinished-request checks queue after reply, respect pause, deduplicate, batch and recover" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         assert exec != 0
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
@@ -199,11 +199,11 @@ test "unfinished-request checks queue after reply, respect pause, deduplicate, b
 }
 
 test "cut-off turn triggers unfinished-request check while user-stopped turn does not" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         assert exec != 0
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
@@ -259,10 +259,10 @@ test "cut-off turn triggers unfinished-request check while user-stopped turn doe
         assert first(tx,"SELECT count(*) FROM tot_background_deliveries WHERE kind='request-control'",[],"")? == "1"
 
         // Now verify a user-stopped turn (WITH run_interrupt_request) pauses automation and never queues a check!
-        let db2 = SQLite.open(c":memory:")
+        let db2 = SQLite.open(":memory:")
         assert db2 != 0
         defer { let _ = SQLite.close(db2) }
-        let exec2 = SQLite.open(c":memory:")
+        let exec2 = SQLite.open(":memory:")
         assert exec2 != 0
         defer { let _ = SQLite.close(exec2) }
         initialize(db2)?
@@ -280,11 +280,11 @@ test "cut-off turn triggers unfinished-request check while user-stopped turn doe
 }
 
 test "durable notification delivery preserves external references and respects dismissal, ownership and dedup" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         assert exec != 0
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
@@ -368,11 +368,11 @@ test "durable notification delivery preserves external references and respects d
 }
 
 test "settle_told_tasks and settle_finished_task_requests respect told reports, dismissal and dedup" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         assert exec != 0
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
@@ -418,10 +418,10 @@ test "settle_told_tasks and settle_finished_task_requests respect told reports, 
 }
 
 test "ordered follow-through waits for exact user evidence and delivers one server notification per revision" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?
@@ -485,10 +485,10 @@ test "ordered follow-through waits for exact user evidence and delivers one serv
 }
 
 test "addressed image-only replies reach Tot once without treating progress or uploads as answers" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         defer { let _ = SQLite.close(db) }
-        let exec = SQLite.open(c":memory:")
+        let exec = SQLite.open(":memory:")
         defer { let _ = SQLite.close(exec) }
         initialize(db)?
         init_execution(exec)?
@@ -496,12 +496,13 @@ test "addressed image-only replies reach Tot once without treating progress or u
         let tx = Tx { db: exec }
         for run in ["images","text","empty","failed"] {
             run_sql(tx,"INSERT INTO tot_project_chat VALUES(?1,'hash','env','artist','p','thread',?1,?1,'now')",[run.clone()])?
-            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs VALUES
-                (?1,'thread',(SELECT count(*) FROM tot_project_chat),'codex','codex',NULL,
-                 CASE WHEN ?1='failed' THEN 'failed' ELSE 'completed' END,'now','now','{}')"#,[run.clone()])?
+            run_sql(tx,r#"INSERT INTO orchestration_v2_projection_runs
+                SELECT ?1,'thread',count(*),'codex','codex',NULL,
+                 CASE WHEN ?1='failed' THEN 'failed' ELSE 'completed' END,'now','now','{}' FROM tot_project_chat"#,[run.clone()])?
             save_setting(host,"persona-relay:$run",r#"{"name":"Artist","bot":"artist","thread":"thread","told":[]}"#)?
         }
-        run_sql(tx,r#"WITH items(id,run,ord,kind,phase,body) AS (VALUES
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            WITH items(id,run,ord,kind,phase,body) AS (VALUES
             ('art','images',1,'assistant_message','commentary','front.png, back.png'),
             ('detail','images',2,'assistant_message','commentary','Close-up'),
             ('progress','images',3,'assistant_message','commentary','Still working'),
@@ -510,14 +511,14 @@ test "addressed image-only replies reach Tot once without treating progress or u
             ('upload','empty',6,'user_message',NULL,'My photo'),
             ('update','empty',7,'assistant_message','commentary','Looking'),
             ('partial','failed',8,'assistant_message','commentary','Incomplete'))
-            INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
             SELECT id,'thread',run,ord,kind,'completed','now',json_object('messageId',id,'status','completed','phase',phase,'text',body) FROM items"#,[])?
         run_sql(tx,r#"INSERT INTO orchestration_v2_projection_messages
             SELECT turn_item_id,thread_id,run_id,NULL,'assistant',0,'now','now',payload_json
             FROM orchestration_v2_projection_turn_items WHERE type='assistant_message'"#,[])?
-        run_sql(tx,r#"WITH photos(id,msg,pos) AS (VALUES ('back','art',1),('front','art',0),('draft','draft',0),
+        run_sql(tx,r#"INSERT INTO tot_photos
+            WITH photos(id,msg,pos) AS (VALUES ('back','art',1),('front','art',0),('draft','draft',0),
             ('mine','upload',0),('unfinished','partial',0),('close','detail',0))
-            INSERT INTO tot_photos SELECT id,CASE WHEN id='mine' THEN 'user' ELSE 'published' END,0,
+            SELECT id,CASE WHEN id='mine' THEN 'user' ELSE 'published' END,0,
             json_object('id',id,'type','image','name',id||'.png'),'bytes','thread',msg,pos FROM photos"#,[])?
 
         assert relay_answers(host,tx,true)?

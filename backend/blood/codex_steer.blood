@@ -28,7 +28,7 @@ fn steer_candidates(tx: Tx, thread: str, active: str) -> str needs { SQLite } fa
         JOIN orchestration_v2_projection_runs q USING(thread_id,run_id)
         JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
         JOIN tot_composer_context_ok ctx_ok ON ctx_ok.thread_id=m.thread_id AND ctx_ok.message_id=m.message_id
-        JOIN orchestration_v2_projection_threads t USING(thread_id)
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=l.thread_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id AND r.run_id=?2
         JOIN orchestration_v2_projection_messages u ON u.thread_id=t.thread_id AND u.run_id=r.run_id
           AND u.message_id=r.payload_json->>'userMessageId'
@@ -275,30 +275,26 @@ priv fn claim_project_steer_row(execution: Tx, plan: CodexStart, started: CodexS
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if scalar(execution,r#"SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=?
         AND status='pending' AND effect_type='provider-turn.steer' LIMIT 1"#,plan.thread,"")?=="" { return .None }
-    let settings = launch_settings()?
-    defer { let _ = SQLite.close(settings) }
-    transaction(settings,true,|mut host: Tx| -> Option<SteerClaim> {
-        transaction(execution.db,true,|mut tx: Tx| -> Option<SteerClaim> {
-            let .Some(claim) = claim_steer_row(tx,plan,started)? else { return .None }
-            let effect = claim.effect.clone()
-            let session = chat_owner(host,tx)?
-            if session!="" && plan.mode==chat_access_mode(host)? && project_turn_authorized(host,tx,plan.thread,plan.run)? {
-                let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
-                    'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
-                    FROM orchestration_v2_effect_outbox e JOIN tot_project_inputs b
-                      ON b.thread_id=e.thread_id AND b.message_id=e.payload_json->>'messageId'
-                    JOIN tot_project_grants g ON g.thread_id=b.thread_id AND g.message_id=b.message_id
-                    JOIN orchestration_v2_projection_messages m ON m.thread_id=b.thread_id AND m.message_id=b.message_id
-                    JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id AND t.project_id=b.project_id
-                    WHERE e.effect_id=?1 AND m.run_id=?2 AND b.environment_id=?3->>'environmentId'
-                      AND g.mode=?4 AND g.session_id=?3->>'id' AND g.epoch=CAST(?3->>'epoch' AS TEXT)"#,
-                    [effect.clone(),plan.run.clone(),session.clone(),plan.mode.clone()],"")?
-                if record!="" && project_input_authorized(host,session,record,plan.thread,connected_environment(host)?,
-                    scalar(tx,"SELECT ?->>'project'",record,"")?)? { return .Some(claim) }
-            }
-            finish_steers(tx,plan.thread,plan.run,effect,"failed",worker_now(tx)?)?
-            .None
-        })?
+    transaction(execution.db,true,|mut tx: Tx| -> Option<SteerClaim> {
+        let .Some(claim) = claim_steer_row(tx,plan,started)? else { return .None }
+        let effect = claim.effect.clone()
+        let session = chat_owner(tx,tx)?
+        if session!="" && plan.mode==chat_access_mode(tx)? && project_turn_authorized(tx,tx,plan.thread,plan.run)? {
+            let record = first(tx,r#"SELECT json_object('source',b.source_id,'project',b.project_id,'bot',b.bot_id,
+                'message',b.message_id,'hash',b.identity_hash,'text',m.payload_json->>'text')
+                FROM orchestration_v2_effect_outbox e JOIN tot_project_inputs b
+                  ON b.thread_id=e.thread_id AND b.message_id=e.payload_json->>'messageId'
+                JOIN tot_project_grants g ON g.thread_id=b.thread_id AND g.message_id=b.message_id
+                JOIN orchestration_v2_projection_messages m ON m.thread_id=b.thread_id AND m.message_id=b.message_id
+                JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id AND t.project_id=b.project_id
+                WHERE e.effect_id=?1 AND m.run_id=?2 AND b.environment_id=?3->>'environmentId'
+                  AND g.mode=?4 AND g.session_id=?3->>'id' AND g.epoch=CAST(?3->>'epoch' AS TEXT)"#,
+                [effect.clone(),plan.run.clone(),session.clone(),plan.mode.clone()],"")?
+            if record!="" && project_input_authorized(tx,session,record,plan.thread,connected_environment(tx)?,
+                scalar(tx,"SELECT ?->>'project'",record,"")?)? { return .Some(claim) }
+        }
+        finish_steers(tx,plan.thread,plan.run,effect,"failed",worker_now(tx)?)?
+        .None
     })?
 }
 

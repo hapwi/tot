@@ -354,7 +354,15 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails {
         return
     }
     let now = worker_now(host)?
-    let rows = statement(tx, r#"SELECT v.thread_id, a.run_id, v.payload_json
+    let rows = statement(tx, r#"WITH owned(thread_id,project_id) AS (
+            SELECT thread_id,'tot-chat-project:' || ?1 FROM tot_chat_origin
+            WHERE environment_id=?1 AND thread_id='tot-chat:' || session_id
+            UNION
+            SELECT thread_id,project_id FROM tot_project_chat WHERE environment_id=?1
+            UNION
+            SELECT thread_id,binding->>'projectId' FROM tot_delegations WHERE environment_id=?1
+        )
+        SELECT v.thread_id, a.run_id, v.payload_json
         FROM orchestration_v2_projection_provider_turns v
         JOIN orchestration_v2_projection_run_attempts a
           ON a.attempt_id = v.run_attempt_id AND a.thread_id = v.thread_id
@@ -364,30 +372,13 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails {
           ON p.provider_thread_id = v.provider_thread_id AND p.thread_id = v.thread_id
         JOIN orchestration_v2_projection_threads t
           ON t.thread_id = v.thread_id
+        JOIN owned o ON o.thread_id=t.thread_id AND o.project_id=t.project_id
         WHERE (?2 = '' OR v.thread_id = ?2)
           AND v.status IN ('completed', 'failed', 'interrupted', 'cancelled')
           AND v.run_attempt_id IS NOT NULL
           AND p.driver IN ('codex', 'claudeAgent', 'opencode', 'grok', 'pi', 'antigravity')
           AND p.owner_node_id IS NULL
           AND coalesce(t.payload_json->>'historyOrigin', 'native') = 'native'
-          AND (
-            EXISTS (
-              SELECT 1 FROM tot_chat_origin o
-              WHERE o.thread_id = t.thread_id AND o.environment_id = ?1
-                AND t.thread_id = 'tot-chat:' || o.session_id
-                AND t.project_id = 'tot-chat-project:' || ?1
-            )
-            OR EXISTS (
-              SELECT 1 FROM tot_project_chat b
-              WHERE b.thread_id = t.thread_id AND b.environment_id = ?1
-                AND b.project_id = t.project_id
-            )
-            OR EXISTS (
-              SELECT 1 FROM tot_delegations d
-              WHERE d.thread_id = t.thread_id AND d.environment_id = ?1
-                AND d.binding->>'projectId' = t.project_id
-            )
-          )
         ORDER BY v.completed_at, v.rowid"#, [env.clone(), thread_filter.clone()])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
@@ -400,15 +391,8 @@ fn sync_run_usage(host: Tx, tx: Tx, thread_filter: str) needs { SQLite } fails {
     }
 }
 
-// Lock host before execution, matching all request handlers.
 fn sync_thread_usage(db: u64, thread: str) needs { SQLite } fails { DbError, std.json.Bad } {
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON"))?
-    transaction(settings, true, |mut host: Tx| -> () {
-        transaction(db, false, |mut tx: Tx| -> () {
-            sync_run_usage(host, tx, thread)?
-        })?
+    transaction(db, true, |mut tx: Tx| -> () {
+        sync_run_usage(tx, tx, thread)?
     })?
 }

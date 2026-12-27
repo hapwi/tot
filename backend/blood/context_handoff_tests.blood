@@ -1,7 +1,7 @@
 namespace tot
 
 priv fn seed_handoff_test_db() -> u64 needs { SQLite } fails { DbError, std.Malformed } {
-    let db = SQLite.open(c":memory:")
+    let db = SQLite.open(":memory:")
     if db == 0 { fail DbError { code: 14 } }
     initialize(db)?
     init_execution(db)?
@@ -9,7 +9,7 @@ priv fn seed_handoff_test_db() -> u64 needs { SQLite } fails { DbError, std.Malf
 }
 
 test "context handoff full summary, delta return, and replay" {
-    provide { std.sys.Host, SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         let db = seed_handoff_test_db()?
         defer { let _ = SQLite.close(db) }
         let now = "2026-12-23T12:00:00.000Z"
@@ -162,7 +162,7 @@ test "context handoff full summary, delta return, and replay" {
 }
 
 test "context handoff uncertain pending delivery forces fresh native thread" {
-    provide { std.sys.Host, SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         let db = seed_handoff_test_db()?
         defer { let _ = SQLite.close(db) }
         let now = "2026-12-23T12:00:00.000Z"
@@ -230,7 +230,7 @@ test "context handoff uncertain pending delivery forces fresh native thread" {
 }
 
 test "host handoff pause, resume, epoch fencing, and legacy refusal" {
-    provide { std.sys.Host, SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         let db = seed_handoff_test_db()?
         defer { let _ = SQLite.close(db) }
         let now = "2026-12-23T12:00:00.000Z"
@@ -318,7 +318,7 @@ test "host handoff pause, resume, epoch fencing, and legacy refusal" {
 }
 
 test "context handoff bounded budget preserves earliest user, latest user, and latest assistant" {
-    provide { std.sys.Host, SQLite } {
+    provide { std.sys.Host, SQLite.Blood } {
         let db = seed_handoff_test_db()?
         defer { let _ = SQLite.close(db) }
         let now = "2026-12-23T12:00:00.000Z"

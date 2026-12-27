@@ -23,7 +23,7 @@ priv struct TsLedgerState {
 
 priv fn exec_sql(tx: Tx, sql: str) needs { SQLite } fails { DbError, std.Malformed } {
     provide { std.mem.Arena } {
-        check_db(SQLite.exec(tx.db, std.ffi.CStr.from_str(sql)?))?
+        check_db(SQLite.exec(tx.db, sql))?
     }
 }
 
@@ -32,7 +32,11 @@ priv fn table_exists(tx: Tx, name: str) -> bool needs { SQLite } fails { DbError
 }
 
 priv fn has_column(tx: Tx, table: str, col: str) -> bool needs { SQLite } fails { DbError } {
-    first(tx, "SELECT 1 FROM pragma_table_info(?) WHERE name=?", [table.clone(), col.clone()], "")? == "1"
+    let safe = table.replace("'","''")
+    let rows = prepare(tx,"PRAGMA table_info('$safe')")?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { if column(rows,1)?==col { return true } }
+    false
 }
 
 priv fn parse_positive_i64(raw: str) -> i64 fails { DbError } {
@@ -340,24 +344,47 @@ priv fn upgrade_pre_foundation_v2_tables(tx: Tx) needs { SQLite } fails { DbErro
 }
 
 // Upgrade pre-EffectCancellation outbox tables whose CHECK constraint excludes 'cancelled'.
-priv fn upgrade_effect_outbox_constraint(tx: Tx) needs { SQLite } fails { DbError } {
+priv fn stage_legacy_outbox(tx: Tx) -> bool needs { SQLite } fails { DbError } {
     let ddl = first(tx, "SELECT sql FROM sqlite_schema WHERE type='table' AND name='orchestration_v2_effect_outbox'", [], "")?
-    if ddl == "" || ddl.contains("'cancelled'") { return }
+    if ddl == "" || ddl.contains("'cancelled'") { return false }
     // Rebuilding a customized outbox could discard extension data or
     // cascade into another table. Only replace the known legacy layout.
-    if first(tx, r#"SELECT 1 WHERE
-        (SELECT count(*) FROM pragma_table_xinfo('orchestration_v2_effect_outbox')) != 14
-        OR EXISTS (SELECT 1 FROM sqlite_schema WHERE tbl_name='orchestration_v2_effect_outbox'
+    if first(tx,r#"SELECT 1 FROM sqlite_schema WHERE tbl_name='orchestration_v2_effect_outbox'
           AND (type='trigger' OR (type='index' AND sql IS NOT NULL AND name NOT IN (
             'orchestration_v2_effect_outbox_claim_idx','orchestration_v2_effect_outbox_command_idx',
-            'orchestration_v2_effect_outbox_thread_status_idx'))))
-        OR EXISTS (SELECT 1 FROM pragma_index_list('orchestration_v2_effect_outbox') WHERE origin='u')
-        OR EXISTS (SELECT 1 FROM pragma_foreign_key_list('orchestration_v2_effect_outbox'))
-        OR EXISTS (SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) fk
-          WHERE s.type='table' AND fk."table"='orchestration_v2_effect_outbox' COLLATE NOCASE)"#, [], "")? != "" {
+            'orchestration_v2_effect_outbox_thread_status_idx')))"#, [], "")? != "" {
         fail DbError { code: 26 }
     }
-    // Drop dependent view before renaming; EFFECT_SCHEMA recreates it in the same transaction.
+    {
+        let info = prepare(tx,"PRAGMA table_xinfo('orchestration_v2_effect_outbox')")?
+        defer { let _ = SQLite.finish(info) }
+        let columns = 0u64
+        while next_row(info)? { columns+=1 }
+        if columns!=14 { fail DbError { code: 26 } }
+    }
+    {
+        let indexes = prepare(tx,"PRAGMA index_list('orchestration_v2_effect_outbox')")?
+        defer { let _ = SQLite.finish(indexes) }
+        while next_row(indexes)? { if column(indexes,3)?=="u" { fail DbError { code: 26 } } }
+    }
+    let tables: Vec<str> = []
+    {
+        let all = prepare(tx,"SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'")?
+        defer { let _ = SQLite.finish(all) }
+        while next_row(all)? { tables.push(column(all,0)?) }
+    }
+    for table in tables {
+        let safe = table.replace("'","''")
+        let keys = prepare(tx,"PRAGMA foreign_key_list('$safe')")?
+        defer { let _ = SQLite.finish(keys) }
+        while next_row(keys)? {
+            if table=="orchestration_v2_effect_outbox" || std.text.lower(column(keys,2)?)=="orchestration_v2_effect_outbox" {
+                fail DbError { code: 26 }
+            }
+        }
+    }
+    // bsqlite rejects table renames in a database with triggers. Stage rows
+    // inside this transaction and let EFFECT_SCHEMA rebuild the table and view.
     run_sql(tx, "DROP VIEW IF EXISTS tot_provider_jobs", [])?
     run_sql(tx, r#"CREATE TABLE orchestration_v2_effect_outbox_next (
         effect_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, thread_id TEXT NOT NULL,
@@ -376,10 +403,7 @@ priv fn upgrade_effect_outbox_constraint(tx: Tx) needs { SQLite } fails { DbErro
         created_at, updated_at, completed_at, last_error
     FROM orchestration_v2_effect_outbox"#, [])?
     run_sql(tx, "DROP TABLE orchestration_v2_effect_outbox", [])?
-    run_sql(tx, "ALTER TABLE orchestration_v2_effect_outbox_next RENAME TO orchestration_v2_effect_outbox", [])?
-    run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_claim_idx ON orchestration_v2_effect_outbox(status,available_at,lease_expires_at,created_at)", [])?
-    run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_command_idx ON orchestration_v2_effect_outbox(command_id,effect_id)", [])?
-    run_sql(tx, "CREATE INDEX IF NOT EXISTS orchestration_v2_effect_outbox_thread_status_idx ON orchestration_v2_effect_outbox(thread_id,status,effect_type)", [])?
+    true
 }
 
 priv fn upgrade_legacy_blood_tables(tx: Tx) needs { SQLite } fails { DbError } {
@@ -711,45 +735,43 @@ priv fn complete_ts_migrations(tx: Tx, latest_id: i64) needs { SQLite } fails { 
         record_ts_migration(tx, 71, "TimelineReadIndexes")?
     }
     if latest_id < 72 {
-        if first(tx, "SELECT sqlite_compileoption_used('ENABLE_FTS5')", [], "0")? == "1" {
-            let fresh_search = !table_exists(tx, "tot_search_keys")?
-            run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_search_keys(id INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE)", [])?
-            run_sql(tx, r#"CREATE VIRTUAL TABLE IF NOT EXISTS tot_message_search USING fts5(
-                text, tokenize='trigram', content='', contentless_delete=1, detail=none
-            )"#, [])?
-            if fresh_search {
-                run_sql(tx, r#"INSERT INTO tot_search_keys(message_id)
-                    SELECT message_id FROM orchestration_v2_projection_messages
-                    WHERE streaming = 0 AND role IN ('user','assistant') AND json_valid(payload_json)"#, [])?
-                run_sql(tx, r#"INSERT INTO tot_message_search(rowid, text)
-                    SELECT keys.id, json_extract(messages.payload_json, '$.text')
-                    FROM tot_search_keys AS keys
-                    JOIN orchestration_v2_projection_messages AS messages USING(message_id)"#, [])?
-            }
-            exec_sql(tx, r#"
-                CREATE TRIGGER IF NOT EXISTS tot_search_insert AFTER INSERT ON orchestration_v2_projection_messages
-                WHEN new.streaming = 0 BEGIN
-                    INSERT INTO tot_search_keys(message_id) SELECT new.message_id
-                      WHERE new.streaming = 0 AND new.role IN ('user','assistant') AND json_valid(new.payload_json);
-                    INSERT INTO tot_message_search(rowid, text)
-                      SELECT id, json_extract(new.payload_json, '$.text') FROM tot_search_keys WHERE message_id = new.message_id;
-                END;
-                CREATE TRIGGER IF NOT EXISTS tot_search_delete AFTER DELETE ON orchestration_v2_projection_messages
-                WHEN old.streaming = 0 BEGIN
-                    DELETE FROM tot_message_search WHERE rowid = (SELECT id FROM tot_search_keys WHERE message_id = old.message_id);
-                    DELETE FROM tot_search_keys WHERE message_id = old.message_id;
-                END;
-                CREATE TRIGGER IF NOT EXISTS tot_search_update AFTER UPDATE OF message_id, payload_json, streaming, role
-                ON orchestration_v2_projection_messages WHEN old.streaming = 0 OR new.streaming = 0 BEGIN
-                    DELETE FROM tot_message_search WHERE rowid = (SELECT id FROM tot_search_keys WHERE message_id = old.message_id);
-                    DELETE FROM tot_search_keys WHERE message_id = old.message_id;
-                    INSERT INTO tot_search_keys(message_id) SELECT new.message_id
-                      WHERE new.streaming = 0 AND new.role IN ('user','assistant') AND json_valid(new.payload_json);
-                    INSERT INTO tot_message_search(rowid, text)
-                      SELECT id, json_extract(new.payload_json, '$.text') FROM tot_search_keys WHERE message_id = new.message_id;
-                END;
-            "#)?
+        let fresh_search = !table_exists(tx, "tot_search_keys")?
+        run_sql(tx, "CREATE TABLE IF NOT EXISTS tot_search_keys(id INTEGER PRIMARY KEY, message_id TEXT NOT NULL UNIQUE)", [])?
+        run_sql(tx, r#"CREATE VIRTUAL TABLE IF NOT EXISTS tot_message_search USING fts5(
+            text, tokenize='trigram', content='', contentless_delete=1, detail=none
+        )"#, [])?
+        if fresh_search {
+            run_sql(tx, r#"INSERT INTO tot_search_keys(message_id)
+                SELECT message_id FROM orchestration_v2_projection_messages
+                WHERE streaming = 0 AND role IN ('user','assistant') AND json_valid(payload_json)"#, [])?
+            run_sql(tx, r#"INSERT INTO tot_message_search(rowid, text)
+                SELECT keys.id, json_extract(messages.payload_json, '$.text')
+                FROM tot_search_keys AS keys
+                JOIN orchestration_v2_projection_messages AS messages USING(message_id)"#, [])?
         }
+        exec_sql(tx, r#"
+            CREATE TRIGGER IF NOT EXISTS tot_search_insert AFTER INSERT ON orchestration_v2_projection_messages
+            WHEN new.streaming = 0 BEGIN
+                INSERT INTO tot_search_keys(message_id) SELECT new.message_id
+                  WHERE new.streaming = 0 AND new.role IN ('user','assistant') AND json_valid(new.payload_json);
+                INSERT INTO tot_message_search(rowid, text)
+                  SELECT id, json_extract(new.payload_json, '$.text') FROM tot_search_keys WHERE message_id = new.message_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS tot_search_delete AFTER DELETE ON orchestration_v2_projection_messages
+            WHEN old.streaming = 0 BEGIN
+                DELETE FROM tot_message_search WHERE rowid = (SELECT id FROM tot_search_keys WHERE message_id = old.message_id);
+                DELETE FROM tot_search_keys WHERE message_id = old.message_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS tot_search_update AFTER UPDATE OF message_id, payload_json, streaming, role
+            ON orchestration_v2_projection_messages WHEN old.streaming = 0 OR new.streaming = 0 BEGIN
+                DELETE FROM tot_message_search WHERE rowid = (SELECT id FROM tot_search_keys WHERE message_id = old.message_id);
+                DELETE FROM tot_search_keys WHERE message_id = old.message_id;
+                INSERT INTO tot_search_keys(message_id) SELECT new.message_id
+                  WHERE new.streaming = 0 AND new.role IN ('user','assistant') AND json_valid(new.payload_json);
+                INSERT INTO tot_message_search(rowid, text)
+                  SELECT id, json_extract(new.payload_json, '$.text') FROM tot_search_keys WHERE message_id = new.message_id;
+            END;
+        "#)?
         record_ts_migration(tx, 72, "MessageSearch")?
     }
 }
@@ -769,14 +791,14 @@ fn require_v2_store(tx: Tx) needs { SQLite } fails { DbError } {
     // In-memory callers can share a single fresh database across both stores.
     if table_exists(tx,"tot_host_schema")? && !table_exists(tx,"projection_threads")? &&
        !table_exists(tx,"orchestration_events")? &&
-       first(tx,"SELECT 1 FROM pragma_database_list WHERE name='main' AND file=''",[],"")?=="1" { return }
+       memory_store(tx)? { return }
     if first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' LIMIT 1",[],"")? != "" {
         fail DbError { code: 26 }
     }
 }
 
 fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } {
-    check_db(SQLite.exec(db, c"PRAGMA busy_timeout=3000"))?
+    check_db(SQLite.exec(db, "PRAGMA busy_timeout=3000"))?
     transaction(db, true, |mut tx: Tx| -> () {
         require_v2_store(tx)?
         let blood_state = check_blood_execution_version(tx)?
@@ -789,16 +811,31 @@ fn migrate_execution(db: u64) needs { SQLite } fails { DbError, std.Malformed } 
         let migrate_bindings = !table_exists(tx, "orchestration_v2_projection_provider_session_bindings")?
         let migrate_positions = !table_exists(tx, "orchestration_v2_turn_item_positions")?
         upgrade_pre_foundation_v2_tables(tx)?
-        upgrade_effect_outbox_constraint(tx)?
+        let staged_outbox = stage_legacy_outbox(tx)?
         exec_sql(tx, THREAD_SCHEMA)?
         exec_sql(tx, RUN_SCHEMA)?
         // Rebuild only the original two-revision table. Keep command IDs,
         // ownership, evidence and accepted revisions intact in this transaction.
         let capped = first(tx,"SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tot_review_revisions' AND sql LIKE '%CHECK(revision BETWEEN 1 AND 2)%'",[],"")?=="1"
-        if capped { run_sql(tx,"ALTER TABLE tot_review_revisions RENAME TO tot_capped_revisions",[])? }
-        exec_sql(tx, EFFECT_SCHEMA)?
         if capped {
-            run_sql(tx,"INSERT INTO tot_review_revisions(task_id,revision,source_run,run_id,decision,prompt) SELECT task_id,revision,source_run,run_id,decision,prompt FROM tot_capped_revisions",[])?
+            run_sql(tx,r#"CREATE TABLE tot_capped_revisions (
+                task_id TEXT, revision INTEGER, source_run TEXT, run_id TEXT, decision TEXT, prompt TEXT)"#,[])?
+            run_sql(tx,r#"INSERT INTO tot_capped_revisions(rowid,task_id,revision,source_run,run_id,decision,prompt)
+                SELECT rowid,task_id,revision,source_run,run_id,decision,prompt FROM tot_review_revisions"#,[])?
+            run_sql(tx,"DROP TABLE tot_review_revisions",[])?
+        }
+        exec_sql(tx, EFFECT_SCHEMA)?
+        if staged_outbox {
+            run_sql(tx,r#"INSERT INTO orchestration_v2_effect_outbox (
+                rowid, effect_id, command_id, thread_id, effect_type, payload_json, status,
+                attempt_count, available_at, lease_owner, lease_expires_at,
+                created_at, updated_at, completed_at, last_error
+            ) SELECT rowid,* FROM orchestration_v2_effect_outbox_next"#,[])?
+            run_sql(tx,"DROP TABLE orchestration_v2_effect_outbox_next",[])?
+        }
+        if capped {
+            run_sql(tx,r#"INSERT INTO tot_review_revisions(rowid,task_id,revision,source_run,run_id,decision,prompt)
+                SELECT rowid,* FROM tot_capped_revisions"#,[])?
             run_sql(tx,"DROP TABLE tot_capped_revisions",[])?
         }
         exec_sql(tx, FOLLOWUP_SCHEMA)?

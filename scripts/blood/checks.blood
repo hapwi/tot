@@ -11,7 +11,7 @@ fn host_targets(group: str) -> Vec<str> fails { Failure } {
         }
     }
     if group=="milestone" || all {
-        for name in ["first_turn","worker","live_snapshot","coordinator_handoff","context_handoff",
+        for name in ["database","first_turn","worker","live_snapshot","coordinator_handoff","context_handoff",
             "execution_migrations","host_release","native_update","parallel_updates","worker_selection","native_cards","pending_owner","result_cards"] {
             tests.push("${name}_tests.blood")
         }
@@ -38,7 +38,9 @@ fn host_targets(group: str) -> Vec<str> fails { Failure } {
 
 fn prepare_tests() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
     dependencies()?
-    run("blood",["build","--dev","-o","./tot"],"backend/blood")?
+    // The database engine is compiled with the host. Run the integration
+    // fixtures with optimized queries and the dev build's runtime checks.
+    run("blood",["build","--dev","--opt","1","-o","./tot"],"backend/blood")?
     run("blood",["build","--dev","relay.main","-o",".blood/tot-relay"],"backend/blood")?
     fixtures()?
 }

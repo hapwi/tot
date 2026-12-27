@@ -102,7 +102,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 Tot does not collect product usage analytics, create analytics identifiers, or send diagnostic logs, metrics, or traces to a collector. Keep troubleshooting diagnostics on the Tot host when adapting upstream code.
 
 - The hosting desktop owns the lifetime of the Blood process and verifies replacement before activating updates.
-- Blood owns chat, native provider sessions, event streaming, project execution and recovery. The execution store preserves its versioned migration history. The upstream license and provenance remain in `backend/`.
+- Blood owns chat, native provider sessions, event streaming, project execution and recovery. One database holds conversations, host settings and project execution, including the versioned execution history. The upstream license and provenance remain in `backend/`.
 - A separate T3 Code installation is optional. Existing external references never become local work by changing a setting.
 - Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and its own desktop browser. Browsing opens directly and is independent of projects; project-page discovery is optional. Keep Tot's own visual design while matching T3's familiar address/search, navigation, tabs and native input behavior. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.

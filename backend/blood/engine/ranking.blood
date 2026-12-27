@@ -1,0 +1,107 @@
+namespace bsqlite
+
+// Tot binds an OR of quoted phrases. Keep phrases intact (including a literal
+// "OR") and use the engine's existing AND and prefix parser inside each group.
+priv fn match_groups(tok: FtsTokenizer, raw: [u8], mut retained: u64) -> (Vec<FtsPhrase>, bool) fails { Error } {
+    let out: Vec<FtsPhrase> = []
+    let start = 0u64
+    let i = 0u64
+    let quoted = false
+    while i <= raw.len {
+        if i < raw.len {
+            if raw[i]=='"' { quoted = !quoted }
+            if quoted || i==0 || !fts_is_q_space(raw[i-1]) || i+2>=raw.len ||
+                raw[i]!='O' || raw[i+1]!='R' || !fts_is_q_space(raw[i+2]) {
+                i+=1
+                continue
+            }
+        }
+        let (phrases, empty) = fts_parse_match(tok,raw[start..i],mut retained)?
+        if !empty {
+            phrases[0].starts_or = out.len()!=0
+            for phrase in move phrases { out.push(move phrase) }
+        }
+        i+=2
+        start=i
+    }
+    let empty=out.len()==0
+    (out,empty)
+}
+
+priv fn union_ids(a: [i64], b: [i64]) -> Vec<i64> fails { Error } {
+    let out: Vec<i64> = []
+    let i=0u64
+    let j=0u64
+    while i<a.len || j<b.len {
+        if out.len()>=MAX_RETAINED/8 { fail Error.ResourceLimit }
+        if i<a.len && (j==b.len || a[i]<b[j]) { out.push(a[i]); i+=1 }
+        else {
+            if i<a.len && a[i]==b[j] { i+=1 }
+            out.push(b[j])
+            j+=1
+        }
+    }
+    out
+}
+
+// FTS5's default BM25 uses the number of matching *documents* for IDF
+// and the number of phrase positions in each document for term frequency.
+// Cache the document length normalization across phrases in one MATCH.
+priv fn score_phrase(mut p: Pager, sh: FtsShadows, ncols: u64, hits: [FtsTokenHit],
+    mut ranks: std.SecureMap<i64,(f64,f64)>, mut d: Decode, mut retained: u64)
+    needs { std.sys.Fs } fails { Error } {
+    if hits.len==0 { return }
+    let avg=fts_read_avg(mut p,sh,ncols,mut d)?
+    let tokens=0.0
+    for n in avg.sums { tokens+=n.to_f64() }
+    if tokens<=0.0 || avg.n_row<hits.len { fail Error.Corrupt }
+    let mean=tokens/avg.n_row.to_f64()
+    let idf=std.f64.ln(((avg.n_row-hits.len).to_f64()+0.5)/(hits.len.to_f64()+0.5))
+    if idf<=0.0 { idf=0.000001 }
+    for hit in hits {
+        let (norm,score)=match ranks.get_cloned(hit.rowid) {
+            .Some(v) => v,
+            .None => {
+                charge(mut retained,64)?
+                if retained>MAX_RETAINED { fail Error.ResourceLimit }
+                let .Some(raw)=fts_get_blob(mut p,sh.docsize,hit.rowid,mut d)? else { fail Error.Corrupt }
+                let len=0.0
+                let at=0u64
+                for _ in 0..ncols {
+                    let (n,next)=varint(raw.view_of(),at)?
+                    len+=n.to_f64()
+                    at=next
+                }
+                if at!=raw.len() { fail Error.Corrupt }
+                (1.2*(0.25+0.75*len/mean),0.0f64)
+            }
+        }
+        let freq=hit.positions.len().to_f64()
+        ranks.insert(hit.rowid,(norm,score-idf*(freq*2.2/(freq+norm))))
+    }
+}
+
+priv fn match_ids(mut p: Pager, sh: FtsShadows, segs: [FtsSeg], ncols: u64, phrases: [FtsPhrase],
+    filter: Option<u32>, ranked: bool, mut ranks: std.SecureMap<i64,(f64,f64)>, mut d: Decode, mut retained: u64)
+    -> Vec<i64> needs { std.sys.Fs } fails { Error } {
+    let result: Vec<i64> = []
+    let group: Option<Vec<i64>> = .None
+    for phrase in phrases {
+        if phrase.starts_or {
+            if group is .Some(prev) { result=union_ids(result.view_of(),prev.view_of())? }
+            group=.None
+        }
+        if group is .Some(prev) && prev.len()==0 { continue }
+        let hits=fts_eval_phrase(mut p,sh,segs,phrase,filter,ranked,mut d)?
+        if ranked { score_phrase(mut p,sh,ncols,hits.view_of(),mut ranks,mut d,mut retained)? }
+        let ids: Vec<i64> = Vec.with_capacity(hits.len())
+        for h in hits { ids.push(h.rowid) }
+        group=match move group {
+            .None => .Some(move ids),
+            .Some(prev) => .Some(fts_intersect_ids(prev.view_of(),ids.view_of())),
+        }
+    }
+    let last=group ?? []
+    if result.len()==0 { return last }
+    union_ids(result.view_of(),last.view_of())?
+}

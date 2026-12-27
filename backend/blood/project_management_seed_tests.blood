@@ -57,9 +57,9 @@ fn manage_seed(db: Tx, project: str, env: str) needs { SQLite } fails { DbError 
 }
 
 fn manage_threads(db: Tx, project: str) needs { SQLite } fails { DbError } {
-    run_sql(db,r#"WITH threads(id,archived) AS (VALUES('thr-b-active',NULL),('thr-b-arch','2026-12-20T00:00:00Z'))
-        INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,
+    run_sql(db,r#"INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,
             created_at,updated_at,archived_at,deleted_at,payload_json,provider_instance_id)
+        WITH threads(id,archived) AS (VALUES('thr-b-active',NULL),('thr-b-arch','2026-12-20T00:00:00Z'))
         SELECT id,?1,id,'codex','approval-required','default','2026-12-20T00:00:00Z','2026-12-20T00:00:00Z',archived,NULL,
             json_object('id',id,'projectId',?1,'title',id,'providerInstanceId','codex','runtimeMode','approval-required','interactionMode','default',
             'createdAt','2026-12-20T00:00:00Z','updatedAt','2026-12-20T00:00:00Z','archivedAt',archived,'deletedAt',NULL),'codex' FROM threads"#,[project.clone()])?

@@ -15,7 +15,7 @@ priv fn stash_entry(origin: str, file: std.json.Value)
 }
 
 test "compiled host keeps saved files independent across retry, restart and restore" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-stash-file", |dir: str| -> () {
             let route = "prompt-stash/file"
             let payload: Vec<u8> = []
@@ -42,7 +42,7 @@ test "compiled host keeps saved files independent across retry, restart and rest
                 id = attr(std.json.decode<std.json.Value>(upload[0..upload.len()-3])?,"id")
                 assert id != ""
                 let save = "{\"action\":\"save\",\"photoId\":\"$id\"}"
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
                 let tx = Tx { db }
@@ -84,7 +84,7 @@ test "compiled host keeps saved files independent across retry, restart and rest
             let _ = stash_post(origin,route,restore,"409")?
             let _ = stash_post(origin,"prompt-stash",r#"{"remove":["prompt"]}"#,"200")?
             let _ = stash_post(origin,route,restore,"409")?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
             assert first(Tx { db },"SELECT count(*) FROM tot_stash_files",[],"")? == "0"

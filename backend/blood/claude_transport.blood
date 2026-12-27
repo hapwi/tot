@@ -456,82 +456,76 @@ priv fn claude_receive_can_use_tool(
 ) -> bool needs { SQLite, std.sys.Random, std.sys.Fs } fails { DbError, std.json.Bad, std.os.Errno } {
     if request_id == "" || !valid_id(tool_use_id) { return false }
     let is_question = tool_name == "AskUserQuestion"
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-    transaction(settings, false, |mut host: Tx| -> bool {
-        transaction(db, true, |mut tx: Tx| -> bool {
-            if !decision_authorized(host, tx, plan)? { return false }
-            if delegated_permission(plan, !is_question) &&
-               (plan.mode != "auto-accept-edits" || !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)?) {
-                return false
-            }
-            let _ = active_provider_run(tx, plan, started)?
-            let rpc = std.json.encode(request_id)
-            let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
-                [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc.clone()], "")?)
-            let questions = "[]"
-            let title = "Question"
-            let choices = "[]"
-            if is_question {
-                questions = claude_questions_from_input(tx, input)?
-                if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
-                title = scalar(tx, "SELECT ?->>'$[0].header'", questions, "")?
-            } else {
-                claude_record_tool_start(tx, plan, started, tool_use_id, tool_name, input)?
-                choices = r#"["accept","decline","cancel"]"#
-                let is_file = tool_name == "Write" || tool_name == "Edit" || tool_name == "MultiEdit" || tool_name == "NotebookEdit"
-                if tool_name == "Bash" {
-                    let cmd_text = attr(input, "command")
-                    if cmd_text.trim() == "" { return false }
-                    title = "Run once in ${plan.cwd}\n$cmd_text"
-                } else if is_file {
-                    let fpath = attr(input, "file_path")
-                    if fpath == "" { fpath = attr(input, "notebook_path") }
-                    if fpath.trim() == "" { return false }
-                    let op = if tool_name == "Write" { "add" } else { "update" }
-                    let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
-                    if !plan.thread.starts_with("tot-chat:") && !claude_worker_file_safe(plan.cwd, fpath) {
-                        return false
-                    }
-                    let item_id = "turn-item:provider:claudeAgent:native-item:${provider_component(tool_use_id)}"
-                    let live = scalar(tx, "SELECT coalesce(payload_json->>'diffStr','') FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", item_id, "")?
-                    title = if live != "" { "Allow a file change in ${plan.cwd}\n$changes\n$live" } else { "Allow a file change in ${plan.cwd}\n$fpath" }
-                } else {
-                    title = "Allow $tool_name in ${plan.cwd}"
+    transaction(db, true, |mut tx: Tx| -> bool {
+        if !decision_authorized(tx, tx, plan)? { return false }
+        if delegated_permission(plan, !is_question) &&
+           (plan.mode != "auto-accept-edits" || !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)?) {
+            return false
+        }
+        let _ = active_provider_run(tx, plan, started)?
+        let rpc = std.json.encode(request_id)
+        let key = digest(first(tx, "SELECT json_array(?,?,?,?)",
+            [plan.thread.clone(), plan.run.clone(), started.provider_turn.clone(), rpc.clone()], "")?)
+        let questions = "[]"
+        let title = "Question"
+        let choices = "[]"
+        if is_question {
+            questions = claude_questions_from_input(tx, input)?
+            if questions == "" || questions == "[]" || questions.len() > 131072 { return false }
+            title = scalar(tx, "SELECT ?->>'$[0].header'", questions, "")?
+        } else {
+            claude_record_tool_start(tx, plan, started, tool_use_id, tool_name, input)?
+            choices = r#"["accept","decline","cancel"]"#
+            let is_file = tool_name == "Write" || tool_name == "Edit" || tool_name == "MultiEdit" || tool_name == "NotebookEdit"
+            if tool_name == "Bash" {
+                let cmd_text = attr(input, "command")
+                if cmd_text.trim() == "" { return false }
+                title = "Run once in ${plan.cwd}\n$cmd_text"
+            } else if is_file {
+                let fpath = attr(input, "file_path")
+                if fpath == "" { fpath = attr(input, "notebook_path") }
+                if fpath.trim() == "" { return false }
+                let op = if tool_name == "Write" { "add" } else { "update" }
+                let changes = first(tx, "SELECT json_array(json_object('operation',?,'path',?))", [op, fpath.clone()], "[]")?
+                if !plan.thread.starts_with("tot-chat:") && !claude_worker_file_safe(plan.cwd, fpath) {
+                    return false
                 }
-                if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+                let item_id = "turn-item:provider:claudeAgent:native-item:${provider_component(tool_use_id)}"
+                let live = scalar(tx, "SELECT coalesce(payload_json->>'diffStr','') FROM orchestration_v2_projection_turn_items WHERE turn_item_id=?", item_id, "")?
+                title = if live != "" { "Allow a file change in ${plan.cwd}\n$changes\n$live" } else { "Allow a file change in ${plan.cwd}\n$fpath" }
+            } else {
+                title = "Allow $tool_name in ${plan.cwd}"
             }
-            let hash = digest(questions)
-            let kind = if is_question { "question" } else { "permission" }
-            let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
-            if existing != "" {
-                return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
-                    AND status IN ('pending','answering','sent')"#,
-                    [key.clone(), tool_use_id.clone(), hash, kind, title], "")? == "1"
-            }
-            let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
-                schema_hash,questions,title,created_at,status,native_thread,native_turn)
-                SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
-                WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
-                  AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
-                [key.clone(), plan.thread.clone(), plan.run.clone(), rpc, kind, tool_use_id.clone(), hash, questions, title,
-                 worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
-            if inserted && !is_question {
-                run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices])?
-            }
-            if inserted {
-                pending_tools.insert(key, ClaudePendingTool {
-                    request_id: request_id.clone(),
-                    tool_use_id: tool_use_id.clone(),
-                    tool_name: tool_name.clone(),
-                    input_json: std.json.encode(input),
-                    is_question
-                })
-            }
-            inserted
-        })?
+            if units(title) > 2000 || regex.is_match(activity_filter()?, title) { return false }
+        }
+        let hash = digest(questions)
+        let kind = if is_question { "question" } else { "permission" }
+        let existing = scalar(tx, "SELECT status FROM tot_pending_inputs WHERE key=?", key, "")?
+        if existing != "" {
+            return first(tx, r#"SELECT 1 FROM tot_pending_inputs WHERE key=? AND item=? AND schema_hash=? AND kind=? AND title=?
+                AND status IN ('pending','answering','sent')"#,
+                [key.clone(), tool_use_id.clone(), hash, kind, title], "")? == "1"
+        }
+        let inserted = first(tx, r#"INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,rpc_id,kind,item,
+            schema_hash,questions,title,created_at,status,native_thread,native_turn)
+            SELECT ?1,id,?2,?3,?4->>'$',?4,?5,?6,?7,?8,?9,?10,'pending',?11,?12 FROM tot_environment
+            WHERE NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items WHERE run_id=?3 AND type='run_interrupt_request')
+              AND (SELECT count(*) FROM tot_pending_inputs WHERE run_id=?3)<128 RETURNING key"#,
+            [key.clone(), plan.thread.clone(), plan.run.clone(), rpc, kind, tool_use_id.clone(), hash, questions, title,
+             worker_now(tx)?, started.native_thread.clone(), started.provider_turn.clone()], "")? == key
+        if inserted && !is_question {
+            run_sql(tx, "INSERT INTO tot_permission_choices VALUES(?,?)", [key.clone(), choices])?
+        }
+        if inserted {
+            pending_tools.insert(key, ClaudePendingTool {
+                request_id: request_id.clone(),
+                tool_use_id: tool_use_id.clone(),
+                tool_name: tool_name.clone(),
+                input_json: std.json.encode(input),
+                is_question
+            })
+        }
+        inserted
     })?
 }
 
@@ -548,53 +542,47 @@ priv fn take_claude_decision(
         fail CodexError { reason: "Worker checkout or edit access changed before permission delivery." }
     }
     let .Some(meta) = pending_tools.lookup(key) else { return .None }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-    let payload_opt: Option<str> = transaction(settings, false, |mut host: Tx| -> Option<str> {
-        transaction(db, true, |mut tx: Tx| -> Option<str> {
-            let _ = active_provider_run(tx, plan, started)?
-            if !decision_authorized(host, tx, plan)? { return .None }
-            if delegated_permission(plan, permission) &&
-               !worker_edit_authorized(host, tx, connected_environment(host)?, plan.thread, plan.run)? {
-                fail DbError { code: 19 }
-            }
-            let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
-                [key.clone(), if permission { "permission" } else { "question" }], "")?
-            if response == "" { return .None }
-            let wire_payload = if permission {
-                let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
-                if choice == "accept" {
-                    let is_file = meta.tool_name == "Write" || meta.tool_name == "Edit" || meta.tool_name == "MultiEdit" || meta.tool_name == "NotebookEdit"
-                    if !plan.thread.starts_with("tot-chat:") && is_file {
-                        let fpath = scalar(tx, "SELECT coalesce(?1->>'file_path',?1->>'notebook_path','')", meta.input_json, "")?
-                        if !claude_worker_file_safe(plan.cwd, fpath) { fail DbError { code: 19 } }
-                    }
-                    first(tx, r#"SELECT json_object('behavior','allow','updatedInput',json(?1),
-                        'toolUseID',?2,'decisionClassification','user_temporary')"#,
-                        [meta.input_json.clone(), meta.tool_use_id.clone()], "")?
-                } else if choice == "cancel" {
-                    claude_deny_tool_json(meta.tool_use_id, "User cancelled tool execution.", true)
-                } else {
-                    claude_deny_tool_json(meta.tool_use_id, "User declined tool execution.", false)
+    let payload_opt: Option<str> = transaction(db, true, |mut tx: Tx| -> Option<str> {
+        let _ = active_provider_run(tx, plan, started)?
+        if !decision_authorized(tx, tx, plan)? { return .None }
+        if delegated_permission(plan, permission) &&
+           !worker_edit_authorized(tx, tx, connected_environment(tx)?, plan.thread, plan.run)? {
+            fail DbError { code: 19 }
+        }
+        let response = first(tx, "SELECT response FROM tot_pending_inputs WHERE key=? AND status='answering' AND kind=?",
+            [key.clone(), if permission { "permission" } else { "question" }], "")?
+        if response == "" { return .None }
+        let wire_payload = if permission {
+            let choice = scalar(tx, "SELECT ?->>'decision'", response, "")?
+            if choice == "accept" {
+                let is_file = meta.tool_name == "Write" || meta.tool_name == "Edit" || meta.tool_name == "MultiEdit" || meta.tool_name == "NotebookEdit"
+                if !plan.thread.starts_with("tot-chat:") && is_file {
+                    let fpath = scalar(tx, "SELECT coalesce(?1->>'file_path',?1->>'notebook_path','')", meta.input_json, "")?
+                    if !claude_worker_file_safe(plan.cwd, fpath) { fail DbError { code: 19 } }
                 }
+                first(tx, r#"SELECT json_object('behavior','allow','updatedInput',json(?1),
+                    'toolUseID',?2,'decisionClassification','user_temporary')"#,
+                    [meta.input_json.clone(), meta.tool_use_id.clone()], "")?
+            } else if choice == "cancel" {
+                claude_deny_tool_json(meta.tool_use_id, "User cancelled tool execution.", true)
             } else {
-                // Convert Tot {"answers":{q:{"answers":[...]}}} to Claude AskUserQuestion {questions, answers: {q: joined}}.
-                let flat = scalar(tx, r#"SELECT coalesce(json_group_object(e.key,
-                    coalesce((SELECT group_concat(a.value, ', ') FROM json_each(e.value,'$.answers') a), '')), '{}')
-                    FROM json_each(?1,'$.answers') e"#, response, "{}")?
-                first(tx, r#"SELECT json_object('behavior','allow',
-                    'updatedInput', json_object('questions', json(?1->'questions'), 'answers', json(?2)),
-                    'toolUseID', ?3)"#, [meta.input_json.clone(), flat, meta.tool_use_id.clone()], "")?
+                claude_deny_tool_json(meta.tool_use_id, "User declined tool execution.", false)
             }
-            let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
-                WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
-                  AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
-                [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
-            if updated != key { return .None }
-            .Some(wire_payload)
-        })?
+        } else {
+            // Convert Tot {"answers":{q:{"answers":[...]}}} to Claude AskUserQuestion {questions, answers: {q: joined}}.
+            let flat = scalar(tx, r#"SELECT coalesce(json_group_object(e.key,
+                coalesce((SELECT group_concat(a.value, ', ') FROM json_each(e.value,'$.answers') a), '')), '{}')
+                FROM json_each(?1,'$.answers') e"#, response, "{}")?
+            first(tx, r#"SELECT json_object('behavior','allow',
+                'updatedInput', json_object('questions', json(?1->'questions'), 'answers', json(?2)),
+                'toolUseID', ?3)"#, [meta.input_json.clone(), flat, meta.tool_use_id.clone()], "")?
+        }
+        let updated = first(tx, r#"UPDATE tot_pending_inputs SET status='answered', response=?1
+            WHERE key=?2 AND status='answering' AND thread_id=?3 AND run_id=?4
+              AND environment_id=(SELECT id FROM tot_environment) RETURNING key"#,
+            [digest(response), key.clone(), plan.thread.clone(), plan.run.clone()], "")?
+        if updated != key { return .None }
+        .Some(wire_payload)
     })?
     let .Some(payload) = payload_opt else { return .None }
     let _ = pending_tools.remove(key)
@@ -926,9 +914,7 @@ fn execute_claude(
     }
 
     let spec = {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db: settings }, plan.instance, fallbacks, host_home, path_env)? else {
+        let .Some(s) = provider_launch_spec_with_fallbacks(Tx { db }, plan.instance, fallbacks, host_home, path_env)? else {
             fail CodexError { reason: "Provider instance is not configured." }
         }
         if !s.enabled { fail CodexError { reason: "Provider instance is disabled." } }
@@ -987,9 +973,7 @@ fn execute_claude(
     let user_frame = claude_user_message_json(tx, plan, files.prompt, compiled.prompt_effort)?
     // Delivery boundary commit before writing the prompt to stdin.
     if direct {
-        let settings = launch_settings()?
-        defer { let _ = SQLite.close(settings) }
-        commit_direct_codex(settings, db, claim, plan, mode, session_id)?
+        commit_direct_codex(db, claim, plan, mode, session_id)?
     } else {
         if !verify_delegation(tx, plan)? {
             fail CodexError { reason: "Worker access changed before turn start." }

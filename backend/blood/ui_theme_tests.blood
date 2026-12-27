@@ -12,8 +12,8 @@ test "custom UI theme rejects remote loads and allows quoted text and local URLs
 }
 
 test "custom UI theme compares originals, preserves undo on no-op and projects native preferences" {
-    provide { SQLite, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

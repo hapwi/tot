@@ -1,0 +1,182 @@
+namespace tot
+
+test "Blood storage orders nested JSON and preserves nulls, strings and blobs" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE items(k TEXT,n INTEGER,v TEXT)",[])?
+        run_sql(tx,"INSERT INTO items VALUES('b',2,'[]'),('a',1,NULL),('c',2,'{}')",[])?
+        assert first(tx,"SELECT json_group_array(json_object('k',k,'v',v) ORDER BY n,k DESC) FROM items",[],"")? ==
+            r#"[{"k":"a","v":null},{"k":"c","v":"{}"},{"k":"b","v":"[]"}]"#
+        assert first(tx,"SELECT json_group_object(k,json(v) ORDER BY k) FROM items",[],"")? == r#"{"a":null,"b":[],"c":{}}"#
+        assert first(tx,"SELECT json_object('a',json_group_array(k),'b',json_group_object(k,v)) FROM items WHERE 0",[],"")? == r#"{"a":[],"b":{}}"#
+        assert first(tx,"SELECT json_group_array(v ORDER BY k) FROM items",[],"")? == r#"[null,"[]","{}"]"#
+        assert first(tx,"SELECT group_concat(k,'|' ORDER BY k DESC) FROM items",[],"")? == "c|b|a"
+        let read = prepare(tx,"SELECT ?")?
+        defer { let _ = SQLite.finish(read) }
+        let payload: [u8;3] = [0,255,0]
+        check_db(SQLite.bind_blob(read,1,payload))?
+        assert next_row(read)?
+        assert file_bytes(read,0)?.view_of()==payload
+    }
+}
+
+test "a Blood snapshot preserves committed WAL pages, stays private and never replaces a file" {
+    provide { std.sys.Host, SQLite.Blood } {
+        std.r#test.with_temp_dir("tot-snapshot", |dir: str| -> () {
+            let path = "$dir/host"
+            let db = SQLite.open(path)
+            assert db!=0
+            defer { let _ = SQLite.close(db) }
+            let tx = Tx { db }
+            check_db(SQLite.exec(db,"PRAGMA journal_mode=WAL; CREATE TABLE items(id INTEGER PRIMARY KEY,v BLOB)"))?
+            run_sql(tx,"INSERT INTO items VALUES(1,zeroblob(40000))",[])?
+            let reader = SQLite.open_source(path)
+            assert reader!=0
+            defer { let _ = SQLite.close(reader) }
+            let dest = "$dir/copy"
+            copy_store(reader,dest)?
+            assert (std.sys.Fs.lstat(dest)?.mode & 63u16)==0
+            run_sql(tx,"DELETE FROM items",[])?
+            assert SQLite.backup(reader,dest)!=0
+            let copy = SQLite.open_source(dest)
+            assert copy!=0
+            defer { let _ = SQLite.close(copy) }
+            assert first(Tx { db: copy },"SELECT length(v) FROM items WHERE id=1",[],"")?=="40000"
+            std.sys.Fs.symlink(path,"$dir/link")?
+            assert SQLite.open("$dir/link")==0 && SQLite.open_source("$dir/link")==0
+        })?
+    }
+}
+
+test "dependent predicates run before limits and ordered aggregate inputs" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE entries(name TEXT,ref TEXT)",[])?
+        run_sql(tx,"INSERT INTO entries VALUES('b','missing'),('a','b'),('c','a')",[])?
+        assert first(tx,r#"SELECT e.name FROM entries e WHERE EXISTS(
+            SELECT 1 FROM entries x WHERE x.name=e.ref AND x.name!=e.name) LIMIT 1"#,[],"")?=="a"
+        assert first(tx,r#"SELECT json_group_array((SELECT x.ref FROM entries x
+            WHERE x.name=e.ref AND x.name!=e.name) ORDER BY e.name) FROM entries e"#,[],"")?==r#"["missing",null,"b"]"#
+    }
+}
+
+test "Blood recall ranks multiple phrases, follows edits and filters private or inactive facts" {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        let tx = Tx { db }
+        run_sql(tx,r#"INSERT INTO memory_facts(scope,key,category,value,status,source,created_at,updated_at) VALUES
+            ('__workspace__','one','project','apple','current','{}','1','1'),
+            ('__workspace__','two','project','pear apple','current','{}','2','2'),
+            ('__workspace__','three','project','pear','completed','{}','3','3'),
+            ('__workspace__','four','project','apple password=hidden','current','{}','4','4'),
+            ('missing','five','project','pear apple','current','{}','5','5')"#,[])?
+        let words = search_terms("pear apple")?
+        let secrets = regex.Matcher.compile(SECRET_PATTERN,.{})?
+        let results = profile_for(tx,WORKSPACE,"pear apple",words,secrets)?
+        assert results.retrieved.len()==2 && results.facts.len()==2
+        assert attr(results.facts[0],"key")=="two" && attr(results.facts[1],"key")=="one"
+        run_sql(tx,"UPDATE memory_facts SET value='mango' WHERE key='two'",[])?
+        let edited = profile_for(tx,WORKSPACE,"pear apple",words,secrets)?
+        assert edited.facts.len()==1 && attr(edited.facts[0],"key")=="one"
+        let all = profile_for(tx,WORKSPACE,"",search_terms("")?,secrets)?
+        assert all.facts.len()==2
+        run_sql(tx,r#"INSERT INTO messages VALUES
+            ('a','__workspace__','user','pear',NULL,'1'),
+            ('b','__workspace__','user','apple pear',NULL,'2'),
+            ('c','__workspace__','user','apple',NULL,'3')"#,[])?
+        let ranked = "SELECT group_concat(m.id ORDER BY rank) FROM memory_message_search s JOIN messages m ON m.rowid=s.rowid WHERE memory_message_search MATCH ?"
+        assert scalar(tx,ranked,words.phrase,"")?=="b,a,c"
+        run_sql(tx,"DELETE FROM messages WHERE id='b'",[])?
+        assert scalar(tx,ranked,words.phrase,"")?=="a,c"
+    }
+}
+
+test "local usage dates use the host offset at the time of the sample" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db!=0
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        run_sql(tx,"CREATE TABLE tot_usage_samples(file TEXT,session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)",[])?
+        run_sql(tx,"INSERT INTO tot_usage_samples VALUES('one','a',1735705800000,'m','s',10),('two','a',1751344200000,'m','s',20)",[])?
+        let report = sidebar_json(tx,true,false)?
+        assert scalar(tx,"SELECT json_extract(?,'$.ranges[2].tokens')",report,"")?=="30"
+        let offset = usage_offset(tx,std.time.Timestamp { ns: 1767225600000000000 })?
+        for ms in [1735705800000i64,1751344200000i64] {
+            let actual = scalar(tx,"SELECT date(ms/1000.0+($offset),'unixepoch') FROM tot_usage_samples WHERE ms=?","$ms","")?
+            assert actual==local_day(std.time.Timestamp { ns: ms*1000000 })
+        }
+    }
+}
+
+test "combining stores preserves typed values, row ids, sequences and triggers" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let source = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(source) }
+        let target = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(target) }
+        check_db(SQLite.exec(source,r#"
+          CREATE TABLE items(id INTEGER PRIMARY KEY AUTOINCREMENT,v BLOB,n REAL,x TEXT,z INTEGER);
+          INSERT INTO items VALUES(4,x'0001ff',3.25,NULL,9223372036854775807),(23,NULL,0,'gone',0);
+          DELETE FROM items WHERE id=23;
+          CREATE TABLE log(label TEXT);
+          INSERT INTO log(rowid,label) VALUES(12,'start');
+          CREATE TABLE labels(label TEXT PRIMARY KEY) WITHOUT ROWID;
+          INSERT INTO labels VALUES('first');
+          CREATE UNIQUE INDEX names ON log(label);
+          CREATE TRIGGER record AFTER INSERT ON items BEGIN INSERT INTO log VALUES('added'); END;
+        "#))?
+        check_db(SQLite.exec(target,"CREATE TABLE runs(id INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO runs VALUES(7)"))?
+        let tx = Tx { db: target }
+        transaction(source,false,|mut from: Tx| -> () {
+            transaction(target,true,|mut to: Tx| -> () { copy_host_tables(from,to)? })?
+        })?
+        assert first(tx,"SELECT 1 FROM items WHERE id=4 AND hex(v)='0001FF' AND n=3.25 AND x IS NULL AND z=9223372036854775807",[],"")?=="1"
+        assert first(tx,"SELECT label FROM log WHERE rowid=12",[],"")?=="start"
+        assert first(tx,"SELECT label FROM labels",[],"")?=="first"
+        assert first(tx,"SELECT count(*) FROM log",[],"")?=="1"
+        run_sql(tx,"INSERT INTO items(v) VALUES(NULL)",[])?
+        assert first(tx,"SELECT max(id) FROM items",[],"")?=="24"
+        assert first(tx,"SELECT seq FROM sqlite_sequence WHERE name='runs'",[],"")?=="7"
+        assert first(tx,"SELECT label FROM log WHERE rowid=13",[],"")?=="added"
+    }
+}
+
+test "host and execution changes share rollback including nested session writes" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        defer { let _ = SQLite.close(db) }
+        let tx = Tx { db }
+        check_db(SQLite.exec(db,"CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE runs(id INTEGER PRIMARY KEY)"))?
+        transaction(db,true,|mut host: Tx| -> () {
+            save_setting(host,"record","keep")?
+            let inner: Option<()> = try transaction(host.db,true,|mut execution: Tx| -> () {
+                run_sql(execution,"INSERT INTO runs VALUES(1)",[])?
+                run_sql(session_store(execution)?,"CREATE TABLE transient(token TEXT)",[])?
+                fail DbError { code: 19 }
+            })
+            assert inner.is_none() && !table_exists(session_store(host)?,"transient")?
+            run_sql(host,"INSERT INTO runs VALUES(2)",[])?
+        })?
+        let outer: Option<()> = try transaction(db,true,|mut host: Tx| -> () {
+            save_setting(host,"record","undo")?
+            transaction(host.db,true,|mut execution: Tx| -> () {
+                run_sql(execution,"INSERT INTO runs VALUES(3)",[])?
+                run_sql(session_store(execution)?,"CREATE TABLE transient(token TEXT)",[])?
+            })?
+            fail DbError { code: 19 }
+        })
+        assert outer.is_none()
+        assert !table_exists(session_store(tx)?,"transient")? && setting(tx,"record","")?=="keep"
+        assert first(tx,"SELECT group_concat(id) FROM runs",[],"")?=="2"
+    }
+}

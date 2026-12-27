@@ -25,22 +25,23 @@ fn enter_host_state(path: str, fresh: bool, bound: bool) -> bool needs { std.sys
     let entries = std.sys.Fs.list(".")?
     if entries.len()==0 { return !bound }
     if fresh { return false }
+    let primary = false
     let host = false
     let execution = false
     // Only another upgrade can finish this; main refuses to serve from it.
     if std.sys.Fs.exists(UPGRADE_STAGE)? { return !bound }
     for entry in entries {
         if entry.name=="tot.sqlite" || entry.name.starts_with("tot.sqlite-") { return false }
-        if entry.name=="tot-dev.sqlite" { host=entry.kind==.File }
-        if entry.name=="tot-dev.execution.sqlite" { execution=entry.kind==.File }
+        if entry.name==PRIMARY_STORE { primary=entry.kind==.File }
+        if entry.name==OLD_HOST { host=entry.kind==.File }
+        if entry.name==OLD_EXECUTION { execution=entry.kind==.File }
     }
-    host && execution && std.sys.Fs.lstat("tot-dev.sqlite")?.len>0 &&
-        std.sys.Fs.lstat("tot-dev.execution.sqlite")?.len>0 &&
+    (primary || (host && execution)) &&
         std.sys.Fs.lstat("tot-dev.execution")?.kind==.Dir &&
         std.sys.Fs.stat(std.sys.Fs.resolve("tot-dev.execution/workspace")?)?.kind==.Dir
 }
 
-// A supervised installation is bound to both stores. Verify before migrations,
+// A supervised installation is bound to both identities. Verify before migrations,
 // terminal recovery or opening intake. Never rebuild a missing installed store.
 fn bound_host(host: Tx, tx: Tx, instance: str, environment: str) -> bool
     needs { SQLite } fails { DbError, std.json.Bad } {
@@ -112,9 +113,9 @@ fn prepare_host(host: Tx, release: str, root: str, executable: str, port: u16, i
     let unit = first(host,r#"SELECT json_object('args',json_array(?1||'/bin/tot-host'),'cwd',?1,
         'restart','on-failure','restartSec',2,'environment',json_patch(json_object(
         'HOME',?2,'PATH',?3,'TOT_HOST_RELEASE','1','TOT_PORT',?4,'TOT_DATA_DIR',?5,
-        'TOT_BLOOD_CODEX',?6,'TOT_SUPERVISOR',?7,'TOT_NATIVE_INSTANCE',?8,'TOT_NATIVE_ENVIRONMENT',?9),?10))"#,
+        'TOT_BLOOD_CODEX',?6,'TOT_SUPERVISOR',?7,'TOT_NATIVE_INSTANCE',?8,'TOT_NATIVE_ENVIRONMENT',?9,'TOT_NATIVE_DATABASE','tot.db'),?10))"#,
         [root.clone(),home,path.clone(),"$port",data.clone(),executable.clone(),supervisor,instance.clone(),env.clone(),extra],"")?
-    first(host,r#"SELECT json_object('unit',?1,'receipt',json_object('product','Tot','runtime','blood',
+    first(host,r#"SELECT json_object('unit',?1,'receipt',json_object('product','Tot','runtime','blood','database','tot.db',
         'version',?2->>'version','sourceCommit',?2->>'sourceCommit','root',?3,'unitSha256',?4,
         'origin','http://127.0.0.1:'||?5,'port',CAST(?5 AS INTEGER),'dataDir',?6,'servicePath',?7,
         'environment',json_object(),'instanceId',?8,'chatEnvironmentId',?9,'workerEnvironmentId',?9))"#,

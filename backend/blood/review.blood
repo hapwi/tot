@@ -39,7 +39,8 @@ priv fn review_read(host: Tx, key: str, prior: str, tool: str, call: str, args: 
     let next = first(host,r#"WITH reads AS (SELECT value item FROM json_each(?1,'$.reads')
         UNION ALL SELECT json_object('id',?2,'inspectedWith',?3,'at',?4,'contentHash',?5)
         WHERE NOT EXISTS(SELECT 1 FROM json_each(?1,'$.reads') WHERE value->>'id'=?2)),
-        recent AS (SELECT item FROM reads LIMIT -1 OFFSET max(0,(SELECT count(*) FROM reads)-6))
+        ranked AS (SELECT item,row_number() OVER () pos FROM reads),
+        recent AS (SELECT item FROM (SELECT item,pos FROM ranked ORDER BY pos DESC LIMIT 6) ORDER BY pos)
         SELECT json_set(?1,'$.reads',json_group_array(json(item)),'$.directIds',json_group_array(item->>'id'))
         FROM recent"#,[prior.clone(),"review-read:$hash",tool.clone(),worker_now(host)?,digest(result)],"")?
     save_setting(host,key,next)?

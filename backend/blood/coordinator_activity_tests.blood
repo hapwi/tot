@@ -9,8 +9,8 @@ priv fn activity_get(tx: Tx, query: str) -> http.Response needs { SQLite } fails
 }
 
 test "coordinator activity pages native positions without disclosing commands or unrelated runs" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -18,8 +18,8 @@ test "coordinator activity pages native positions without disclosing commands or
         let tx = Tx { db }
         pending_owner_fixture(tx)?
         sync_chat(tx,tx,stored_json(tx,"chat-session:s")?)?
-        run_sql(tx,r#"WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<51)
-            INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        run_sql(tx,r#"INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+            WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<51)
             SELECT 'item-'||i,'tot-chat:s',CASE i WHEN 50 THEN 'other' ELSE 'run' END,i*1000,
                 CASE i WHEN 49 THEN 'assistant_message' ELSE 'command_execution' END,
                 CASE i WHEN 51 THEN 'private data' ELSE 'completed' END,'now',
@@ -48,8 +48,8 @@ test "coordinator activity pages native positions without disclosing commands or
 }
 
 test "coordinator activity restores saved provider events for only the exact work and epoch" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -74,8 +74,8 @@ test "coordinator activity restores saved provider events for only the exact wor
 }
 
 test "coordinator activity requires a matching local coordinator project" {
-    provide { SQLite } {
-        let db = SQLite.open(c":memory:")
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

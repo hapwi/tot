@@ -10,19 +10,19 @@ priv fn bg_worker_host(dir: str) -> std.sys.Command needs { std.sys.Fs, std.sys.
 }
 
 test "compiled host runs unfinished-request checks after reply with the chat access" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bg-requests", |dir: str| -> () {
             let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
             defer std.sys.IoChild.abort(move host)
             let origin = read_origin(mut host)?
-            let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+            let db = SQLite.open("$dir/tot.db")
             assert db != 0
             defer { let _ = SQLite.close(db) }
-            let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+            let settings = SQLite.open("$dir/tot.db")
             assert settings != 0
             defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-            check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+            check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
             let tx = Tx { db }
             let local = Tx { db: settings }
             let select = r#"{"providerId":"codex","modelId":"offline","runtimeMode":"full-access"}"#
@@ -48,7 +48,7 @@ test "compiled host runs unfinished-request checks after reply with the chat acc
 }
 
 test "compiled host delivers durable notifications after reply across pause, dismissal, restart and external refs" {
-    provide { std.sys.Host, SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-bg-wakes", |dir: str| -> () {
             let root = "$dir/project"
             std.sys.Fs.create_dir_mode(root,448u32)?
@@ -69,14 +69,14 @@ test "compiled host delivers durable notifications after reply across pause, dis
                 let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                let settings = SQLite.open("$dir/tot.db")
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 let registration = scalar(tx,"SELECT json_object('title','BG Project','workspaceRoot',?)",root,"")?
@@ -115,14 +115,14 @@ test "compiled host delivers durable notifications after reply across pause, dis
                 let host = std.sys.spawn_io(bg_worker_host(dir)?,std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move host)
                 let origin = read_origin(mut host)?
-                let db = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.execution.sqlite")?)
+                let db = SQLite.open("$dir/tot.db")
                 assert db != 0
                 defer { let _ = SQLite.close(db) }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                let settings = SQLite.open("$dir/tot.db")
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
-                check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000"))?
-                check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
+                check_db(SQLite.exec(settings,"PRAGMA busy_timeout=3000"))?
                 let tx = Tx { db }
                 let local = Tx { db: settings }
                 // Still paused across restart!
@@ -162,7 +162,7 @@ test "compiled host delivers durable notifications after reply across pause, dis
                     assert std.sys.Fs.read_text("$workspace/deliveries")? == "launch-two-workers\nunpause-check\nworker-notification\n"
                     wait_for_probe(deadline)
                 }
-                let settings = SQLite.open(std.ffi.CStr.from_str("$dir/tot-dev.sqlite")?)
+                let settings = SQLite.open("$dir/tot.db")
                 assert settings != 0
                 defer { let _ = SQLite.close(settings) }
                 let local = Tx { db: settings }

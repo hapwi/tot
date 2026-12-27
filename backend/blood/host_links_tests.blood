@@ -54,8 +54,8 @@ test "parse_pairing_link validates tot-pairing-v1 fragment links" {
 }
 
 test "host-addressed invitations approve cross-origin exchange and bearer without setting browser cookies" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
+        let db = SQLite.open(":memory:")
         assert db != 0
         defer { let _ = SQLite.close(db) }
         initialize(db)?

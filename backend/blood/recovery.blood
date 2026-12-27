@@ -49,11 +49,14 @@ fn held(tx: Tx, id: str) -> bool needs { SQLite } fails { DbError, std.json.Bad 
             if !(active_change && column(gates, 1)? == "deferred") { return true }
         }
     }
+    // Build the stop sets once per check. Correlated scans would parse every
+    // worker list again for every work item while the write lock is held.
     let rows = prepare(tx, r#"SELECT w.id FROM work w WHERE w.status IN ('interrupted','cancelled','rolled_back')
-        OR EXISTS(SELECT 1 FROM settings s WHERE s.key='stop:'||w.id AND s.value NOT IN ('null','false','0','""'))
-        OR EXISTS(SELECT 1 FROM settings s,json_each(s.value) child WHERE s.key='workers:'||w.id AND
+        OR 'stop:'||w.id IN (SELECT key FROM settings WHERE key GLOB 'stop:*' AND value NOT IN ('null','false','0','""'))
+        OR 'workers:'||w.id IN (SELECT s.key FROM settings s,json_each(s.value) child WHERE s.key GLOB 'workers:*' AND
           (json_extract(child.value,'$.status') IN ('interrupted','cancelled','rolled_back')
-          OR EXISTS(SELECT 1 FROM settings t WHERE t.key='stopped-run:'||json_extract(child.value,'$.runId') AND t.value NOT IN ('null','false','0','""'))))"#)?
+          OR 'stopped-run:'||json_extract(child.value,'$.runId') IN
+            (SELECT key FROM settings WHERE key GLOB 'stopped-run:*' AND value NOT IN ('null','false','0','""'))))"#)?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         if owner_id(tx, column(rows, 0)?)? == root { return true }

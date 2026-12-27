@@ -48,7 +48,7 @@ priv fn usage_line(tx: Tx, mut state: Rollout, line: str) needs { SQLite } fails
     }
     // Reasoning is included in output. Cache reads and writes are normally
     // included in input, but may also be reported without an input total.
-    run_sql(tx,r#"WITH counts AS (
+    run_sql(tx,r#"INSERT INTO staging WITH counts AS (
         SELECT key,cast(value AS INTEGER) n FROM json_each(?1)
         WHERE type IN ('integer','real') AND value BETWEEN 0 AND 9007199254740991
     ), parts AS (
@@ -58,7 +58,7 @@ priv fn usage_line(tx: Tx, mut state: Rollout, line: str) needs { SQLite } fails
             coalesce(max(n) FILTER(WHERE key='output_tokens'),0) outp,
             coalesce(max(n) FILTER(WHERE key='reasoning_output_tokens'),0) reasoning FROM counts
     )
-    INSERT INTO staging SELECT ?2,?3,?4,json_array(max(0,inp-cached-written),cached,written,outp,min(outp,reasoning)),
+    SELECT ?2,?3,?4,json_array(max(0,inp-cached-written),cached,written,outp,min(outp,reasoning)),
         max(inp,cached+written)+outp FROM parts WHERE max(inp,cached+written)+outp>0"#,
         [raw,state.session.clone(),"$ms",state.model.clone()])?
 }
@@ -68,9 +68,10 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
     if before.kind!=.File { return false }
     let key = digest(target)
     let stamp = "${before.len}:${before.modified.ns}"
-    let previous = scalar(tx,"SELECT stamp FROM files WHERE file=?",key,"")?
+    let local = session_store(tx)?
+    let previous = scalar(tx,"SELECT stamp FROM tot_usage_files WHERE file=?",key,"")?
     if previous==stamp || previous=="$stamp:partial" {
-        run_sql(tx,"INSERT INTO seen VALUES(?)",[key])?
+        run_sql(local,"INSERT INTO seen VALUES(?)",[key])?
         return previous==stamp
     }
     let .Ok(fd) = try std.sys.Fs.open(target,.ReadNonBlockNoFollow) else { return false }
@@ -78,7 +79,7 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
     if !bench_pinned(fd,target) { return false }
     let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
     if info!=before { return false }
-    run_sql(tx,"DELETE FROM staging",[])?
+    run_sql(local,"DELETE FROM staging",[])?
     let state = Rollout {}
     let line = std.bytes.Bytes.new()
     let block = std.bytes.Bytes.new()
@@ -101,7 +102,7 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
             if !skip { line.push_bytes(bytes[start..end]) }
             if end<n || offset==info.len {
                 if !skip {
-                    if (try line.to_str()) is .Ok(text) { usage_line(tx,mut state,text)? }
+                    if (try line.to_str()) is .Ok(text) { usage_line(local,mut state,text)? }
                 }
                 line.clear()
                 skip=false
@@ -113,16 +114,22 @@ priv fn scan_rollout(tx: Tx, target: str) -> bool needs { SQLite, std.sys.Fs } f
     if info!=after || !bench_pinned(fd,target) { return false }
     let saved = if truncated { "$stamp:partial" } else { stamp.clone() }
     transaction(tx.db,true,|mut cache: Tx| -> () {
-        run_sql(cache,"DELETE FROM samples WHERE file=?",[key.clone()])?
-        run_sql(cache,"INSERT INTO samples SELECT ?,* FROM staging",[key.clone()])?
-        run_sql(cache,"INSERT OR REPLACE INTO files VALUES(?,?)",[key.clone(),saved.clone()])?
-        run_sql(cache,"INSERT INTO seen VALUES(?)",[key.clone()])?
+        run_sql(cache,"DELETE FROM tot_usage_samples WHERE file=?",[key.clone()])?
+        let rows = prepare(local,"SELECT session,ms,model,signature,tokens FROM staging")?
+        defer { let _ = SQLite.finish(rows) }
+        while next_row(rows)? {
+            run_sql(cache,"INSERT INTO tot_usage_samples VALUES(?,?,?,?,?,?)",
+                [key.clone(),column(rows,0)?,column(rows,1)?,column(rows,2)?,column(rows,3)?,column(rows,4)?])?
+        }
+        run_sql(cache,"INSERT OR REPLACE INTO tot_usage_files VALUES(?,?)",[key.clone(),saved.clone()])?
+        run_sql(local,"INSERT INTO seen VALUES(?)",[key.clone()])?
     })?
     !truncated
 }
 
 priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs } fails { DbError } {
-    run_sql(tx,"DELETE FROM seen",[])?
+    let local = session_store(tx)?
+    run_sql(local,"DELETE FROM seen",[])?
     let pending: Vec<str> = [""]
     let partial = false
     while pending.len()>0 {
@@ -135,24 +142,27 @@ priv fn scan_sessions(tx: Tx, root: str) -> bool needs { SQLite, std.sys.Fs } fa
             else if entry.name.ends_with(".jsonl") && !scan_rollout(tx,"$root/$path")? { partial=true }
         }
     }
-    run_sql(tx,"DELETE FROM samples WHERE file NOT IN (SELECT file FROM seen)",[])?
-    run_sql(tx,"DELETE FROM files WHERE file NOT IN (SELECT file FROM seen)",[])?
+    let seen = first(local,"SELECT json_group_array(file) FROM seen",[],"[]")?
+    run_sql(tx,"DELETE FROM tot_usage_samples WHERE file NOT IN (SELECT value FROM json_each(?))",[seen.clone()])?
+    run_sql(tx,"DELETE FROM tot_usage_files WHERE file NOT IN (SELECT value FROM json_each(?))",[seen])?
     partial
 }
 
 priv fn usage_worker(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock } fails { DbError } {
-    let db = sidebar_open()?
+    let db = SQLite.open(PRIMARY_STORE)
+    if db==0 { fail DbError { code: 14 } }
     defer { let _ = SQLite.close(db) }
-    check_db(SQLite.exec(db,c"PRAGMA busy_timeout=3000; CREATE TEMP TABLE seen(file TEXT PRIMARY KEY); CREATE TEMP TABLE staging(session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)"))?
+    check_db(SQLite.exec(db,"PRAGMA busy_timeout=3000"))?
     let tx = Tx { db }
+    check_db(SQLite.exec(session_store(tx)?.db,"CREATE TABLE seen(file TEXT PRIMARY KEY); CREATE TABLE staging(session TEXT,ms INTEGER,model TEXT,signature TEXT,tokens INTEGER)"))?
     while !std.tasks.scope_cancelled() {
-        if first(tx,"SELECT requested FROM report",[],"")?=="1" {
+        if first(tx,"SELECT requested FROM tot_usage_report",[],"")?=="1" {
             let readable = root.starts_with("/") && (std.sys.Fs.resolve(root) ?? "")==root && is_folder(root)
             let snapshot = if readable {
                 let partial = scan_sessions(tx,root)?
                 sidebar_json(tx,true,partial)?
             } else { sidebar_json(tx,false,false)? }
-            run_sql(tx,"UPDATE report SET requested=0,snapshot=?,expires=unixepoch()+60",[snapshot])?
+            run_sql(tx,"UPDATE tot_usage_report SET requested=0,snapshot=?,expires=unixepoch()+60",[snapshot])?
         }
         std.sys.Clock.sleep(std.time.millis(200))
     }
@@ -163,9 +173,9 @@ fn serve_usage(root: str) needs { SQLite, std.sys.Fs, std.sys.Clock, std.sys.Std
         try { usage_worker(root)? } catch { _ => {
             if std.tasks.scope_cancelled() { return }
             std.sys.Stdio.eprintln("Usage history scan failed.")
-            let db = SQLite.open(c"tot-dev.usage.sqlite")
+            let db = SQLite.open(PRIMARY_STORE)
             if db!=0 {
-                let _ = SQLite.exec(db,c"UPDATE report SET requested=0,expires=unixepoch()+5,snapshot=json_set(snapshot,'$.partial',json('true'))")
+                let _ = SQLite.exec(db,"UPDATE tot_usage_report SET requested=0,expires=unixepoch()+5,snapshot=json_set(snapshot,'$.partial',json('true'))")
                 let _ = SQLite.close(db)
             }
             std.sys.Clock.sleep(std.time.millis(1000))

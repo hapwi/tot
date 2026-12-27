@@ -1,14 +1,14 @@
 namespace tot
 
 test "workbench pull lists stay on the registered origin and expose a bounded continuation" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-pulls",|dir: str| -> () {
             let root = checkout_fixture(dir)?
             assert checkout_git(root,["remote","add","origin","https://source.tanstack.com/team/app.git"]).is_some()
             assert checkout_git(root,["remote","add","github","git@github.com:mirror/app.git"]).is_some()
             let origin = pull_origin(root)
             assert origin.0=="source.tanstack.com" && origin.1=="team/app"
-            let host = Tx { db: SQLite.open(c":memory:") }
+            let host = Tx { db: SQLite.open(":memory:") }
             defer { let _ = SQLite.close(host.db) }
             let item = LocalProject { entry: MainProject { id:"project",title:"Project" }, root }
             let data = first(host,r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<21)

@@ -1,8 +1,8 @@
 namespace tot
 
 test "worker pull watch deduplicates changes, isolates chats and distinguishes pending checks from merge readiness" {
-    provide { SQLite, std.sys.Host } {
-        let db = SQLite.open(c":memory:")
+    provide { SQLite.Blood, std.sys.Host } {
+        let db = SQLite.open(":memory:")
         assert db!=0
         defer { let _ = SQLite.close(db) }
         initialize(db)?
@@ -34,13 +34,13 @@ test "worker pull watch deduplicates changes, isolates chats and distinguishes p
 }
 
 test "worker notifications require the actual branch head, matching origin and current chat" {
-    provide { SQLite, std.sys.Host, std.mem.Arena } {
+    provide { SQLite.Blood, std.sys.Host, std.mem.Arena } {
         std.r#test.with_temp_dir("tot-pr-watch",|dir: str| -> () {
             let root = checkout_fixture(dir)?
             assert checkout_git(root,["remote","add","origin","https://github.com/team/project.git"]).is_some()
             assert checkout_git(root,["branch","worker-pr"]).is_some()
             let head = worktree_ref(root,"HEAD")
-            let h = Tx { db: SQLite.open(c":memory:") }
+            let h = Tx { db: SQLite.open(":memory:") }
             defer { let _ = SQLite.close(h.db) }
             initialize(h.db)?
             init_execution(h.db)?

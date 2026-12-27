@@ -1,0 +1,68 @@
+namespace bsqlite
+
+// Store each sort key with its SQLite ordering rules. A row's JSON is
+// encoded before sorting so quoted text and nested objects stay distinct.
+priv struct OrderedKey {
+    value: OwnedVal, desc: bool, nulls: NullPlacement, coll: Collation,
+}
+
+priv struct OrderedItem {
+    keys: Vec<OrderedKey>, text: std.bytes.Bytes, sep: std.bytes.Bytes,
+}
+
+priv fn buffer_ordered(q: Query,row: RowView,spec: AggArg,v: Val,sep: Val,coll: Collation,
+                       mut tmp: std.bytes.Bytes,mut a: AggState,mut aux: AggAux,mut retained: u64)
+    fails { Error } {
+    if v is .Null { return }
+    if spec.distinct && !add_distinct(v,row.buf(q,tmp),coll,mut a,mut aux,mut retained)? { return }
+    let item = OrderedItem { keys: [], text: std.bytes.Bytes.new(), sep: std.bytes.Bytes.new() }
+    if spec.separator is .None { item.sep.push_byte(',') }
+    else { push_val(sep,row.buf(q,tmp),mut item.sep) }
+    if spec.func is .GroupObject {
+        let data = val_bytes(v,row.buf(q,tmp))
+        if data.len < 2 { fail Error.Corrupt }
+        item.text.push_bytes(data[1..data.len-1])
+    } else { push_val(v,row.buf(q,tmp),mut item.text) }
+    charge(mut retained,96+item.text.len()+item.sep.len())?
+    for k in 0..spec.terms.to_u64() {
+        let term = q.agg_order[spec.ordering.to_u64()+k]
+        let x = eval_expr(q,row,term.expr,mut tmp)?
+        charge(mut retained,48+val_bytes(x,row.buf(q,tmp)).len)?
+        item.keys.push(OrderedKey { value: owned_of(x,row.buf(q,tmp)), desc: term.desc,
+                                    nulls: term.nulls, coll: expr_coll(q,term.expr) })
+    }
+    if a.ordered_id==0 {
+        aux.ordered.push([])
+        a.ordered_id=aux.ordered.len().to_u32()
+    }
+    aux.ordered[a.ordered_id.to_u64()-1].push(move item)
+    a.count+=1
+}
+
+priv fn collect_group(a: AggState,func: Aggregate,aux: AggAux,mut tmp: std.bytes.Bytes) -> Val fails { Error } {
+    let out = std.bytes.Bytes.new()
+    if func is .GroupArray { out.push_byte('[') }
+    if func is .GroupObject { out.push_byte('{') }
+    if a.ordered_id!=0 {
+        let entries = aux.ordered[a.ordered_id.to_u64()-1].view_of()
+        let order: Vec<u64> = []
+        for i in 0..entries.len { order.push(i) }
+        std.slice.sort_unstable_by(mut order,|x: u64,y: u64| -> Ordering {
+            for k in 0..entries[x].keys.len() {
+                let cmp = compare_owned_term(entries[x].keys[k].nulls,entries[x].keys[k].desc,entries[x].keys[k].coll,entries[x].keys[k].value,entries[y].keys[k].value)
+                if cmp!=.Equal { return cmp }
+            }
+            x.cmp(y)
+        })
+        for i in 0..order.len() {
+            let j = order[i]
+            if i!=0 { out.push_bytes(entries[j].sep.view_of()) }
+            out.push_bytes(entries[j].text.view_of())
+            if out.len()>MAX_BUFFERED_RECORD { fail Error.ResourceLimit }
+        }
+    } else if a.text_id!=0 { out.push_bytes(aux.texts[a.text_id.to_u64()-1].view_of()) }
+    if func is .GroupArray { out.push_byte(']') }
+    if func is .GroupObject { out.push_byte('}') }
+    if func is .Concat { return computed(out.view_of(),true,mut tmp)? }
+    computed_json(out.view_of(),mut tmp)?
+}

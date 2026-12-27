@@ -196,14 +196,10 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     if !permitted || attr(params,"threadId") != started.native_thread ||
        attr(params,"turnId") != started.native_turn || attr(params,"namespace")!="" ||
        !valid_id(attr(params,"callId")) { return "" }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
     if tool=="tot_project_apply_worker" {
-        return apply_project_worker(settings,db,plan,started,params.get("arguments") ?? std.json.Value.Null)?
+        return apply_project_worker(db,db,plan,started,params.get("arguments") ?? std.json.Value.Null)?
     }
-    let result = accept_tool(settings,db,plan,started,params,.None)?
+    let result = accept_tool(db,plan,started,params,.None)?
     if (tool!="tot_thread_start" && tool!="thread_launch") || result == "" || result.starts_with("{") { return result }
     // Git may take time. Recheck the live turn and host registration after
     // checkout creation without holding a database lock across the process.
@@ -215,15 +211,15 @@ priv fn dispatch_tool(db: u64, plan: CodexStart, started: CodexStarted, params: 
     let args = params.get("arguments") ?? .Null
     let project = if plan.thread.starts_with("tot-chat:") { attr(args,"projectId") }
         else { scalar(tx,"SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id=?",plan.thread,"")? }
-    let failure = prepare_checkout(tx,root,result,refresh_worktree(Tx { db: settings },project)?,attr(args,"baseRef"))?
+    let failure = prepare_checkout(tx,root,result,refresh_worktree(Tx { db },project)?,attr(args,"baseRef"))?
     if failure!="" { return failure }
-    accept_tool(settings,db,plan,started,params,.Some(repo))?
+    accept_tool(db,plan,started,params,.Some(repo))?
 }
 
-priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStarted,
+priv fn accept_tool(db: u64, plan: CodexStart, started: CodexStarted,
     params: std.json.Value, checkout: Option<WorkerCheckout>) -> str
     needs { SQLite, std.sys.Random, std.sys.Fs, std.sys.Process } fails { DbError, std.json.Bad, std.os.Errno } {
-    transaction(settings,true,|mut host: Tx| -> str {
+    transaction(db,true,|mut host: Tx| -> str {
         transaction(db,true,|mut tx: Tx| -> str {
             // Another bot asked, not the user. This turn may only talk.
             if direct_bot_thread(plan.thread) && stored_json(host,"persona-request-kind:${plan.thread}:${plan.message}")?.as_str() == .Some("room-peer") { return "" }
@@ -347,11 +343,7 @@ priv fn accept_tool(settings: u64, db: u64, plan: CodexStart, started: CodexStar
 fn session_with_app_tools(tx: Tx, plan: CodexStart, original_tools_json: str) -> str
     needs { SQLite, std.sys.Clock, std.sys.Fs } fails { DbError } {
     let merged_opt: Option<str> = try {
-        let settings = SQLite.open(c"tot-dev.sqlite")
-        if settings == 0 { return original_tools_json.clone() }
-        defer { let _ = SQLite.close(settings) }
-        check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-        let host = Tx { db: settings }
+        let host = Tx { db: tx.db }
         if first(host, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'", [], "")? != "1" {
             return original_tools_json.clone()
         }
@@ -393,11 +385,7 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
                 [std.json.encode(frame), "This service is disconnected or is not granted to this exact agent session."], "")?
         }
         let app_call_res: Result<str, str> = try {
-            let settings = SQLite.open(c"tot-dev.sqlite")
-            if settings == 0 { fail DbError { code: 14 } }
-            defer { let _ = SQLite.close(settings) }
-            check_db(SQLite.exec(settings, c"PRAGMA busy_timeout=3000"))?
-            let env = transaction(settings, false, |mut host: Tx| -> str {
+            let env = transaction(db, false, |mut host: Tx| -> str {
                 if direct_bot_thread(plan.thread) && stored_json(host, "persona-request-kind:${plan.thread}:${plan.message}")?.as_str() == .Some("room-peer") {
                     return ""
                 }
@@ -416,7 +404,7 @@ fn tool_response(db: u64, plan: CodexStart, started: CodexStarted, frame: std.js
                     let args_json = std.json.encode(params.get("arguments") ?? std.json.Value.Null)
                     let home = std.sys.Env.var("HOME") ?? ""
                     let now = std.sys.Clock.wall().ns / 1000000
-                    app_connection_call_tool(settings, env, plan.thread, plan.instance, req_tool, args_json, home, now)?
+                    app_connection_call_tool(db, env, plan.thread, plan.instance, req_tool, args_json, home, now)?
                 }
             }
         } catch {
@@ -504,14 +492,10 @@ fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.P
         // Standalone in-memory protocol fixtures have no host. A persistent
         // execution store must always have a matching local owner.
         if env == "" {
-            return first(tx,"SELECT 1 FROM pragma_database_list WHERE name='main' AND file=''",[],"")?=="1"
+            return memory_store(tx)?
         }
-        if !(std.sys.Fs.exists("tot-dev.sqlite") ?? false) { return false }
-        let settings = SQLite.open(c"tot-dev.sqlite")
-        if settings == 0 { fail DbError { code: 14 } }
-        defer { let _ = SQLite.close(settings) }
-        check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-        return transaction(settings,false,|mut host: Tx| -> bool {
+        if !table_exists(tx,"settings")? { return false }
+        return transaction(tx.db,false,|mut host: Tx| -> bool {
             connected_environment(host)? == env &&
                 !marked(host,"stopped-run:${plan.run}")? &&
                 !marked(host,"closed-worker:$env:${plan.thread}")? &&
@@ -538,11 +522,7 @@ fn verify_delegation(tx: Tx, plan: CodexStart) -> bool needs { SQLite, std.sys.P
             if !writable_checkout(root,thread,plan.cwd,branch) { return false }
         } else if !verify_worker_checkout(root,thread,plan.cwd,branch) { return false }
     }
-    let settings = SQLite.open(c"tot-dev.sqlite")
-    if settings == 0 { fail DbError { code: 14 } }
-    defer { let _ = SQLite.close(settings) }
-    check_db(SQLite.exec(settings,c"PRAGMA busy_timeout=3000"))?
-    transaction(settings,true,|mut host: Tx| -> bool {
+    transaction(tx.db,true,|mut host: Tx| -> bool {
         if connected_environment(host)? != env || attr(entry,"threadId")!=thread ||
            marked(host,"closed-worker:$env:$thread")? || marked(host,"dismissed-worker:$env:$thread")? ||
            marked(host,"stopped-run:${plan.run}")? || marked(host,"stop:$origin")? || held(host,origin)? { return false }

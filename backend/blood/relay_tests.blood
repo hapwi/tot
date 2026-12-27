@@ -26,7 +26,7 @@ priv fn relay_due(db: u64, now: i64) -> RelayJob needs { SQLite } fails { DbErro
 }
 
 test "relay wakes never bypass retry after or replace an active request" {
-    provide { SQLite, std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood, std.mem.Arena } {
         let db=relay_open(":memory:")?
         defer { let _=SQLite.close(db) }
         let limits=RelayLimits {pending:2,receipts:1}
@@ -54,7 +54,7 @@ test "relay wakes never bypass retry after or replace an active request" {
 }
 
 test "relay key holds and per-item failures preserve dead letters for explicit recovery" {
-    provide { SQLite,std.mem.Arena } {
+    provide { std.sys.Host, SQLite.Blood,std.mem.Arena } {
         let db=relay_open(":memory:")?
         defer { let _=SQLite.close(db) }
         let limits=RelayLimits {attempts:2,min_delay:1000,age:60000}
@@ -132,7 +132,7 @@ priv fn relay_roundtrip(dir: str) needs { std.sys.Host,SQLite,std.mem.Arena }
 }
 
 test "relay acknowledges before delivery and replays its private queue after restart" {
-    provide { std.sys.Host,SQLite,std.mem.Arena } {
+    provide { std.sys.Host,SQLite.Blood,std.mem.Arena } {
         std.r#test.with_temp_dir("tot-relay", |dir: str| -> () { relay_roundtrip(dir)? })?
     }
 }

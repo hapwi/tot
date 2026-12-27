@@ -13,13 +13,12 @@ test "only clean matching viewer assets enter the staged host" {
             std.sys.write_text("$root/$file",file)?
         }
         std.sys.write_text("$root/package.json",r#"{"version":"1.2.3"}"#)?
-        let sqlite = "$root/backend/blood/.blood/sqlite"
-        std.sys.Fs.make_dir_all(sqlite)?
+        let engine = "$root/backend/blood/engine"
+        std.sys.Fs.make_dir_all("$engine/src")?
         let hash = sha(std.bytes.of_str("source fixture"))
-        for name in ["sqlite3.c","sqlite3.h"] { std.sys.write_text("$sqlite/$name","source fixture")? }
-        let lock = r#"{"revision":"REV","sqlite3.c":"HASH","sqlite3.h":"HASH"}"#.replace("REV",commit).replace("HASH",hash)
-        std.sys.write_text("$root/backend/blood/sqlite.lock",lock)?
-        run("tar",["-cf","source.tar","backend/blood/sqlite.lock","package.json","scripts/UPGRADE.md","vendor","LICENSE","backend/blood/Blood-NOTICES.txt"],root)?
+        std.sys.write_text("$engine/src/database.blood","source fixture")?
+        std.sys.write_text("$engine/sources.sha256","$hash  database.blood\n")?
+        run("tar",["-cf","source.tar","backend/blood/engine/sources.sha256","package.json","scripts/UPGRADE.md","vendor","LICENSE","backend/blood/Blood-NOTICES.txt"],root)?
         let files = std.json.object()
         for file in ["office.html","pdf-preview.html","static/viewer.js"] {
             std.sys.write_text("$root/dist/$file",file)?
@@ -47,10 +46,9 @@ esac
 "#)?
         run("chmod",["700","tools/git","tools/blood"],root)?
         let host = "$root/host"
-        for name in ["changed-sqlite","host","tampered","missing"] {
-            if name=="changed-sqlite" {
-                if !(std.os.target() is .Linux) { continue }
-                std.sys.write_text("$sqlite/sqlite3.c","modified")?
+        for name in ["changed-engine","host","tampered","missing"] {
+            if name=="changed-engine" {
+                std.sys.write_text("$engine/src/database.blood","modified")?
             }
             if name=="missing" { run("rm",["dist/tot-client-build.json"],root)? }
             let cmd = std.sys.command(cli)
@@ -62,9 +60,9 @@ esac
             if name!="host" {
                 assert !(result.status is .Code { code:0 })
                 assert !std.sys.Fs.exists("$root/$name")?
-                if name=="changed-sqlite" {
-                    assert result.stderr.contains("changed SQLite input sqlite3.c")
-                    std.sys.write_text("$sqlite/sqlite3.c","source fixture")?
+                if name=="changed-engine" {
+                    assert result.stderr.contains("changed bsqlite input database.blood")
+                    std.sys.write_text("$engine/src/database.blood","source fixture")?
                 }
                 if name=="tampered" { assert result.stderr.contains("asset changed") }
                 continue

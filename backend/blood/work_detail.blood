@@ -34,8 +34,8 @@ priv fn work_native(tx: Tx, work: str) -> str needs { SQLite } fails { DbError }
             AND t.deleted_at IS NULL AND p.deleted_at IS NULL)))
         FROM tot_chat_origin o JOIN tot_environment e ON e.id=o.environment_id
         JOIN tot_chat_inputs i ON i.thread_id=o.thread_id
-        JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
-        JOIN orchestration_v2_projection_messages m USING(thread_id,run_id,message_id)
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=i.thread_id AND r.run_id=i.run_id
+        JOIN orchestration_v2_projection_messages m ON m.thread_id=i.thread_id AND m.run_id=i.run_id AND m.message_id=i.message_id
         WHERE o.environment_id=?1->>'environmentId' AND o.environment_id=?1->>'$.source.environmentId'
           AND o.session_id=?1->>'$.source.sessionId' AND o.epoch=?1->>'$.source.epoch'
           AND o.thread_id=?1->>'$.source.threadId' AND o.thread_id=?1->>'thread_id'
