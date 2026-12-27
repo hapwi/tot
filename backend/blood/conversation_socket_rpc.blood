@@ -73,12 +73,18 @@ fn conversation_page(tx: Tx, thread: str, cursor: str) -> str needs { SQLite } f
             // Match the provider transport's 16 MiB frame bound.
             if encoded>16777216 { return "" }
         }
-        let body = if id=="" { "" } else {
-            first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
-                [thread.clone(),id.clone()],"")?
+        let item = if id!="" && column(rows,2)?=="user" {
+            first(tx,r#"SELECT json_set(?1,'$.text',coalesce((SELECT payload_json->>'text'
+                FROM orchestration_v2_projection_messages WHERE thread_id=?2 AND message_id=?3),''))"#,
+                [column(rows,0)?,thread.clone(),id.clone()],"")?
+        } else {
+            let text = if id=="" { "" } else {
+                let body = first(tx,"SELECT payload_json->>'text' FROM orchestration_v2_projection_messages WHERE thread_id=? AND message_id=?",
+                    [thread.clone(),id.clone()],"")?
+                live_reply_text(body)
+            }
+            first(tx,"SELECT json_set(?,'$.text',?)",[column(rows,0)?,text],"")?
         }
-        let text = if column(rows,2)?=="assistant" { live_reply_text(body) } else { body }
-        let item = first(tx,"SELECT json_set(?,'$.text',?)",[column(rows,0)?,text],"")?
         if size+item.len()>420000 {
             if items.len()>0 { more=true; break }
             // The phone reads complete items, not partial strings. Defer this

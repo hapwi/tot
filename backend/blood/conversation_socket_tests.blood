@@ -19,6 +19,9 @@ test "conversation upgrade validates a one-use grant, masks, ack pacing and revo
         let h = Tx { db }
         init_windows(h)?
         pending_owner_fixture(h)?
+        let request = r#"{"request":["hello",true,null]}"#
+        run_sql(h,"UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.text',?) WHERE message_id='msg'",
+            [request.clone()])?
         run_sql(h,r#"INSERT INTO orchestration_v2_projection_messages VALUES('reply','tot-chat:s','run','root','assistant',
             0,'then','then','{"text":"visible <tot-facts>private</tot-facts>","attachments":[{"type":"image","id":"image","path":"hidden"}]}')"#,[])?
         let endpoint = "http://127.0.0.1:4317"
@@ -42,9 +45,10 @@ test "conversation upgrade validates a one-use grant, masks, ack pacing and revo
         assert conversation_frames(h,h,mut c,"instance",1200,false)?
         conversation_refresh(h,h,mut c)?
         let chunk = socket_text(c.output)
-        assert chunk.contains("synchronized") && chunk.contains("visibleTurnItems") && chunk.contains("request")
+        assert chunk.contains("synchronized") && chunk.contains("visibleTurnItems")
         assert chunk.contains("\"visible\"") && !chunk.contains("private") && !chunk.contains("hidden")
         assert scalar(h,"SELECT ?->>'$.values[0].projection.visibleTurnItems[0].item.messageId'",chunk,"")?=="msg"
+        assert scalar(h,"SELECT ?->'$.values[0].projection.visibleTurnItems[0].item.text'",chunk,"")?==std.json.encode(request)
         c.output.clear()
         c.revision=""
         conversation_refresh(h,h,mut c)?
