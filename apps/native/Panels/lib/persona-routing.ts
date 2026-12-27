@@ -12,7 +12,7 @@ export function actAsReply(text: string) {
   return match ? { id: match[1]!, text: text.slice(match[0].length) } : null;
 }
 
-// Saved project messages from earlier versions. See backend/LICENSE (MIT).
+// Saved project messages from earlier versions. See vendor/t3/LICENSE (MIT).
 /** Project bot messages saved before runtime guidance carried Tot's brief in the message body. */
 export function projectBotMessageText(text: string) {
   return text

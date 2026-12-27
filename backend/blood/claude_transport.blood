@@ -4,7 +4,7 @@ namespace tot
 // Speaks the supported Claude CLI stream-json stdio protocol
 // (--output-format stream-json --verbose --input-format stream-json) directly,
 // with zero Node host or SDK fallback.
-// Mirrors backend/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts (MIT, backend/LICENSE).
+// Mirrors backend/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts (MIT, vendor/t3/LICENSE).
 
 // Only advertise capabilities actually implemented by this native Blood transport.
 const CLAUDE_CAPABILITIES: str = r#"{

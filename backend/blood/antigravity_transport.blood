@@ -14,7 +14,7 @@ namespace tot
 // detection, and live context meter + `run-usage:*` receipts.
 // Zero Node host or legacy backend fallback.
 // Mirrors AntigravityAdapterV2, AntigravityProtocol, AntigravityAcpSupport,
-// AntigravityClientFiles, and AntigravityTurnOutcome (MIT, backend/LICENSE).
+// AntigravityClientFiles, and AntigravityTurnOutcome (MIT, vendor/t3/LICENSE).
 
 const ANTIGRAVITY_CLIENT_FILE_MAX_BYTES: u64 = 8388608
 

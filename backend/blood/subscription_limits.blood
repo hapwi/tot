@@ -1,6 +1,6 @@
 namespace tot
 
-// Match provider-grok and provider-opencode usageLimits.ts (MIT, backend/LICENSE).
+// Match provider-grok and provider-opencode usageLimits.ts (MIT, vendor/t3/LICENSE).
 // Use only the configured local account and the provider's fixed billing origin.
 priv fn limit_env(entries: [str], key: str) -> str {
     for entry in entries {

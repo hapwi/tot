@@ -65,4 +65,4 @@ Development happens on [TanStack Source](https://source.tanstack.com/@hapwi/tot)
 
 ## License
 
-Tot’s code is [MIT licensed](LICENSE). Third-party code and assets retain their own terms, including the [T3 Code baseline](backend/LICENSE), [Hapstack](vendor/hapstack/LICENSE) and [Linux media components](docs/linux-browser-media.md#distribution). The [screenshots](docs/images/README.md) use fictional projects.
+Tot’s code is [MIT licensed](LICENSE). Third-party code and assets retain their own terms, including the [portions adapted from T3 Code](vendor/t3/LICENSE), [Hapstack](vendor/hapstack/LICENSE) and [Linux media components](docs/linux-browser-media.md#distribution). The [screenshots](docs/images/README.md) use fictional projects.

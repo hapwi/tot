@@ -1,6 +1,6 @@
 namespace tot
 
-// Mirror src/shared/theme-css.ts (adapted from T3 Code, MIT, backend/LICENSE).
+// Mirror src/shared/theme-css.ts (adapted from T3 Code, MIT, vendor/t3/LICENSE).
 // This is early feedback. The renderer also checks the parsed declarations.
 priv fn theme_uncomment(css: str) -> str {
     let out = ""

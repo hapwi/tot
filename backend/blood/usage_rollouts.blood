@@ -1,6 +1,6 @@
 namespace tot
 
-// Codex transcript semantics from Drivers/codexUsage.ts (MIT, backend/LICENSE).
+// Codex transcript semantics from Drivers/codexUsage.ts (MIT, vendor/t3/LICENSE).
 // Keep the first session identity and carry model changes across token events.
 priv struct Rollout {
     model: str = "", session: str = "", prior: str = "", meta: bool = false,

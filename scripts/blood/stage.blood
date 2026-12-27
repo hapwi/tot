@@ -19,7 +19,7 @@ fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Mal
     let work = scratch()?
     defer { let _ = try std.sys.Fs.remove_tree(work) }
     let archive = "$work/source.tar"
-    run("git",["archive","--format=tar","--output=$archive",commit.clone(),"backend/blood","backend/LICENSE","scripts/UPGRADE.md","LICENSE","network/tailnet","package.json","vendor/hapstack","vendor/shadcn",":(exclude)vendor/hapstack/**/*.test.ts"],".")?
+    run("git",["archive","--format=tar","--output=$archive",commit.clone(),"backend/blood","vendor/t3/LICENSE","scripts/UPGRADE.md","LICENSE","network/tailnet","package.json","vendor/hapstack","vendor/shadcn",":(exclude)vendor/hapstack/**/*.test.ts"],".")?
     run("tar",["-xf",archive.clone()],work)?
     let version = attr(std.json.decode<std.json.Value>(std.sys.Fs.read_text("$work/package.json")?)?,"version")
     require(stage_version(version),"Invalid package version.")?
@@ -45,7 +45,7 @@ fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Mal
     let output = std.sys.Fs.resolve(dest)?
     std.sys.Fs.create_dir_mode("$output/bin",493u32)?
     std.sys.Fs.create_dir_mode("$output/resources",493u32)?
-    for pair in [(binary.clone(),"bin/tot-host"),("$work/LICENSE","LICENSE"),("$work/backend/LICENSE","backend-LICENSE"),
+    for pair in [(binary.clone(),"bin/tot-host"),("$work/LICENSE","LICENSE"),("$work/vendor/t3/LICENSE","backend-LICENSE"),
         ("$cwd/Blood-NOTICES.txt","Blood-NOTICES.txt"),("$work/scripts/UPGRADE.md","resources/UPGRADE.md")] {
         let _ = std.sys.Fs.copy_file_with(pair.0,"$output/${pair.1}",std.sys.CopyOptions { mode:.Preserve })?
     }

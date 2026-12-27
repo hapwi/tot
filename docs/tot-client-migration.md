@@ -1,4 +1,4 @@
-> Backend source follow-up: Tot now owns and builds `backend/` directly. Its T3 lineage and MIT attribution remain in `backend/UPSTREAM.json` and `backend/LICENSE`. Archive-and-patch descriptions below record the earlier client migration, not the current build process. `t3-tot-checker` is read-only reference material.
+> Tot builds its own host from `backend/blood/`. The [source history](t3-chat-baseline.md) and [T3 MIT notice](../vendor/t3/LICENSE) cover earlier adaptations. The archive and patch steps below describe the old migration. The local `t3-tot-checker` checkout is a read-only reference.
 
 # Tot-owned chat client
 
@@ -34,7 +34,7 @@ The second application adds a separate boot and render path. Source inspection e
 
 ## Source to reuse
 
-Use the matching pinned revision `16918b57d6754d6f145e9b6367c825aa31a740da` from `backend/UPSTREAM.json` first. The adjacent upstream checkout may explain newer techniques, but its HEAD is not the contract for Tot's current backend.
+For this migration, the reference was [T3 Code at the October 18 revision](https://github.com/pingdotgg/t3code/tree/16918b57d6754d6f145e9b6367c825aa31a740da). Tot's Blood host defines the current backend contract.
 
 Port focused, editable modules into Tot's source, retaining provenance and license notices:
 

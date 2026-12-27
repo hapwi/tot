@@ -3,7 +3,7 @@ namespace tot
 // Native Blood Pi provider probing, CLI/RPC model & thinking-capability normalization,
 // launch-argument validation/sanitization, environment isolation (`PI_CODING_AGENT_DIR`),
 // and disjoint token accounting over Pi's JSONL RPC protocol (`pi --mode rpc`).
-// Mirrors backend/packages/provider-pi (MIT, backend/LICENSE) without Node or SDK fallback.
+// Mirrors backend/packages/provider-pi (MIT, vendor/t3/LICENSE) without Node or SDK fallback.
 
 const PI_DEFAULT_MODEL_SLUG: str = "default"
 const PI_MINIMUM_VERSION: str = "0.80.5"

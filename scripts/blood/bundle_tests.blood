@@ -6,10 +6,10 @@ test "only clean matching viewer assets enter the staged host" {
         defer { let _ = try std.sys.Fs.remove_tree(root) }
         let cli = std.sys.Fs.resolve(".blood/tot-tools")?
         let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        for dir in ["tools","dist/static","vendor/hapstack","vendor/shadcn","scripts","backend/blood/.blood/pkgs"] {
+        for dir in ["tools","dist/static","vendor/hapstack","vendor/shadcn","vendor/t3","scripts","backend/blood/.blood/pkgs"] {
             std.sys.Fs.make_dir_all("$root/$dir")?
         }
-        for file in ["scripts/UPGRADE.md","LICENSE","backend/LICENSE","backend/blood/Blood-NOTICES.txt","vendor/hapstack/SOURCE.json","vendor/shadcn/SOURCE.json"] {
+        for file in ["scripts/UPGRADE.md","LICENSE","vendor/t3/LICENSE","backend/blood/Blood-NOTICES.txt","vendor/hapstack/SOURCE.json","vendor/shadcn/SOURCE.json"] {
             std.sys.write_text("$root/$file",file)?
         }
         std.sys.write_text("$root/package.json",r#"{"version":"1.2.3"}"#)?
@@ -19,7 +19,7 @@ test "only clean matching viewer assets enter the staged host" {
         for name in ["sqlite3.c","sqlite3.h"] { std.sys.write_text("$sqlite/$name","source fixture")? }
         let lock = r#"{"revision":"REV","sqlite3.c":"HASH","sqlite3.h":"HASH"}"#.replace("REV",commit).replace("HASH",hash)
         std.sys.write_text("$root/backend/blood/sqlite.lock",lock)?
-        run("tar",["-cf","source.tar","backend/blood/sqlite.lock","package.json","scripts/UPGRADE.md","vendor","LICENSE","backend/LICENSE","backend/blood/Blood-NOTICES.txt"],root)?
+        run("tar",["-cf","source.tar","backend/blood/sqlite.lock","package.json","scripts/UPGRADE.md","vendor","LICENSE","backend/blood/Blood-NOTICES.txt"],root)?
         let files = std.json.object()
         for file in ["office.html","pdf-preview.html","static/viewer.js"] {
             std.sys.write_text("$root/dist/$file",file)?
@@ -72,6 +72,8 @@ esac
             if !(result.status is .Code { code:0 }) { std.sys.Stdio.eprintln(result.stderr) }
             assert result.status is .Code { code:0 }
             verify_host(host)?
+            assert std.sys.Fs.read_text("$host/LICENSE")?=="LICENSE"
+            assert std.sys.Fs.read_text("$host/backend-LICENSE")?=="vendor/t3/LICENSE"
             let dist = "$host/resources/dist"
             assert std.sys.Fs.list("$host/bin")?.len()==1
             assert std.sys.Fs.list(dist)?.len()==4

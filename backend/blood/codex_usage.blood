@@ -1,6 +1,6 @@
 namespace tot
 
-// Mirror of backend/apps/server/src/provider/CodexTurnTokenUsage.ts (MIT, backend/LICENSE)
+// Mirror of backend/apps/server/src/provider/CodexTurnTokenUsage.ts (MIT, vendor/t3/LICENSE)
 // and per-run receipt sync matching src/run-usage.ts.
 
 const MAX_SAFE_TOKENS: i64 = 9007199254740991
@@ -254,7 +254,7 @@ priv struct LiveProviderTurnTokenUsage {
     @std.Json(rename: "updatedAt") updated_at: str
 }
 
-// Mirror of codexProviderTurnTokenUsage in CodexAdapterV2.ts (MIT, backend/LICENSE).
+// Mirror of codexProviderTurnTokenUsage in CodexAdapterV2.ts (MIT, vendor/t3/LICENSE).
 // Uses the latest call window (`last`), never the cumulative thread total.
 // Missing, null, or invalid modelContextWindow remains null (unavailable limit).
 fn parse_codex_live_token_usage(usage: std.json.Value, now: str) -> Option<str> {

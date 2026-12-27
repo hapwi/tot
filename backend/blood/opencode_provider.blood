@@ -2,7 +2,7 @@ namespace tot
 
 // Native Blood OpenCode provider HTTP/SSE client, probing, model catalog,
 // and token accounting for OpenCode 1.x (>= 1.14.19) and OpenCode 2.x (>= 2.0.0).
-// Mirrors backend/packages/provider-opencode (MIT, backend/LICENSE).
+// Mirrors backend/packages/provider-opencode (MIT, vendor/t3/LICENSE).
 // Zero Node host or SDK fallback.
 
 const OPENCODE_MIN_V1_VERSION: str = "1.14.19"

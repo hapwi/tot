@@ -1,6 +1,6 @@
 import { bundledThemes, type AppThemeId } from "../../../../src/shared/app-themes.ts";
 
-// Native visual tokens adapted from T3 Code themePalettes and htmlRender (MIT, backend/LICENSE).
+// Native visual tokens adapted from T3 Code themePalettes and htmlRender (MIT, vendor/t3/LICENSE).
 type ThemeAppearance = "light" | "dark";
 const LIGHT_DEFAULTS = {
   errorForeground: "#c10007",

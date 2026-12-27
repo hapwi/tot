@@ -5,7 +5,7 @@ namespace tot
 // and OpenCode 2.x HTTP+SSE (/api/session, /api/event, /api/experimental/mcp) directly
 // over std.sys.Net with an ephemeral loopback HTTP MCP server for native Tot tools.
 // Zero Node host or SDK fallback.
-// Mirrors backend/packages/provider-opencode (MIT, backend/LICENSE).
+// Mirrors backend/packages/provider-opencode (MIT, vendor/t3/LICENSE).
 
 // Only advertise capabilities genuinely implemented by this native Blood transport.
 const OPENCODE_CAPABILITIES: str = r#"{

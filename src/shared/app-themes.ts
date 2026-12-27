@@ -1,5 +1,5 @@
 // Tot is the default. T3 Code and T3 Chat are adapted from T3 Code's
-// packages/shared/src/themePalettes.ts (MIT, see backend/LICENSE) at
+// packages/shared/src/themePalettes.ts (MIT, see vendor/t3/LICENSE) at
 // commit c48825322d and reduced to the colour roles Tot maps onto its own tokens.
 
 export const appThemeRoles = [

@@ -7,7 +7,7 @@ namespace tot
 // selection, native active steering (`streamingBehavior: "steer"`), `/compact`, `abort`
 // interrupts, and disjoint token accounting for context meter and `run-usage:*` receipts.
 // Zero Node host or legacy backend fallback.
-// Mirrors backend/packages/provider-pi (MIT, backend/LICENSE).
+// Mirrors backend/packages/provider-pi (MIT, vendor/t3/LICENSE).
 
 // Only advertise capabilities genuinely implemented by this native Blood transport.
 const PI_CAPABILITIES: str = r#"{

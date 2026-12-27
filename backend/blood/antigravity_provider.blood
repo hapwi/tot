@@ -6,7 +6,7 @@ namespace tot
 // sanitization, per-model `thought_level` discovery, token accounting, and
 // `/api/providers/antigravity` setup endpoints over Antigravity's ACP stdio protocol.
 // Mirrors backend/apps/server/src/provider/{AntigravityDriver,AntigravityProvider,
-// AntigravityInstallation,antigravityAuthSupport}.ts (MIT, backend/LICENSE)
+// AntigravityInstallation,antigravityAuthSupport}.ts (MIT, vendor/t3/LICENSE)
 // without Node or legacy backend fallback.
 
 const ANTIGRAVITY_DEFAULT_MODEL_SLUG: str = "antigravity-default"

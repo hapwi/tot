@@ -1,5 +1,5 @@
 // Wire types used by the native thread and usage panels. Based on Tot's
-// October 18 RPC contracts (MIT, backend/LICENSE). No server dependencies.
+// October 18 RPC contracts (MIT, vendor/t3/LICENSE). No server dependencies.
 import type { JsonValue } from "../../../../src/shared/json.ts";
 type ChatRecord7 = {
   [key: string]: unknown;

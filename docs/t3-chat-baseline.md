@@ -13,23 +13,18 @@ The combined model/effort popup follows `ProviderModelPicker.tsx` and `ComposerC
 
 ## Historical embedded client
 
-This document records the historical embedded-client implementation and its preserved
-behavior. The intended Tot-owned UI direction is in the [client migration
-plan](tot-client-migration.md); the framed client is not a permanent product
-requirement. Tot is a separate application with its own backend, built using
-T3's open-source server code, and controls normal T3 Code through MCP.
+The original embedded client ran a separate T3 instance with Tot's project-lead
+harness and companion shell. It connected to the user's regular T3 Code app
+through MCP. Each instance kept its own thread IDs and server authorization.
+The [client migration plan](tot-client-migration.md) documents that transition.
 
-Tot Code is a separate T3 instance with Tot's project-lead harness and companion
-shell. The regular T3 Code app remains the user's project environment, reached
-through its supported MCP connection. Neither instance borrows the other's
-thread IDs or server authorization.
-
-Tot now owns the engine as editable files in `backend/`, derived from T3 commit
-`16918b57d6754d6f145e9b6367c825aa31a740da` with Tot's changes applied once.
-`backend/UPSTREAM.json` records that lineage and `backend/LICENSE` retains MIT
-attribution. Builds consume these files directly; the former vendor archive and
-patches have been retired. Runtime artifact field names remain compatible with
-installed readers; the former patch digest now identifies the backend source tree.
+Tot now builds its own runtime from `backend/blood/`. The October 18, 2026
+baseline came from [T3 Code at revision `16918b57d6`](https://github.com/pingdotgg/t3code/tree/16918b57d6754d6f145e9b6367c825aa31a740da).
+The retired archive had SHA-256
+`51c2540e488574cc7f8f0f69ac0e49cd443fe55a72d8ad018f4ea228f89f5f56`.
+The host package includes the [T3 MIT notice](../vendor/t3/LICENSE) for adapted code.
+Runtime artifact field names remain compatible with installed readers.
+The former patch digest now identifies the backend source tree.
 The local `t3-tot-checker` checkout is a read-only reference, never a build input.
 
 ## Source trace

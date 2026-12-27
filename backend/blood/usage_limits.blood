@@ -1,6 +1,6 @@
 namespace tot
 
-// Match CodexProvider and codexUsageLimits (MIT, backend/LICENSE). Only the
+// Match CodexProvider and codexUsageLimits (MIT, vendor/t3/LICENSE). Only the
 // main allowance belongs to the account. Never expose a raw account or RPC.
 priv fn codex_limit_snapshot(host: Tx, account: str, result: str) -> str needs { SQLite } fails { DbError } {
     first(host,r#"WITH reading AS (

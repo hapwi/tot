@@ -4,7 +4,7 @@ namespace tot
 // and token accounting.
 // Mirrors backend/apps/server/src/provider/ClaudeProvider.ts,
 // ClaudeModelCatalog.ts, ClaudeHome.ts, ClaudeTurnTokenUsage.ts, and
-// claudeModelOptions.ts (MIT, backend/LICENSE).
+// claudeModelOptions.ts (MIT, vendor/t3/LICENSE).
 
 // Bundled Claude Agent model manifest used as fallback and for extra details (context window,
 // legacy models, min version) when the live CLI probe fails or for models not in the probe.
@@ -1112,7 +1112,7 @@ fn probe_claude_instance(host: Tx, spec: ProviderLaunchSpec, workspace: str, hos
     }
 }
 
-// Mirror of claudeProviderTurnTokenUsage in ClaudeAdapterV2.ts (MIT, backend/LICENSE).
+// Mirror of claudeProviderTurnTokenUsage in ClaudeAdapterV2.ts (MIT, vendor/t3/LICENSE).
 fn parse_claude_live_token_usage(usage: std.json.Value, max_tokens: Option<i64>, now: str) -> Option<str> {
     if !usage.is_object() { return .None }
     let .Some(uncached) = safe_token_count(usage, "input_tokens") else { return .None }
@@ -1135,7 +1135,7 @@ fn parse_claude_live_token_usage(usage: std.json.Value, max_tokens: Option<i64>,
     .Some(std.json.encode(std.json.ObjectBuilder.finish(move obj)))
 }
 
-// Mirror of normalizeClaudeTurnTokenUsage in ClaudeTurnTokenUsage.ts (MIT, backend/LICENSE).
+// Mirror of normalizeClaudeTurnTokenUsage in ClaudeTurnTokenUsage.ts (MIT, vendor/t3/LICENSE).
 fn normalize_claude_turn_token_usage(subtype: str, usage: std.json.Value, has_subagents: bool, terminal_status: str) -> str {
     if !usage.is_object() {
         return unavailable_codex_turn_token_usage(has_subagents)

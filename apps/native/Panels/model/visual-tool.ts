@@ -1,4 +1,4 @@
-// Tool naming follows T3 Code's t3McpToolPresentation (MIT, backend/LICENSE).
+// Tool naming follows T3 Code's t3McpToolPresentation (MIT, vendor/t3/LICENSE).
 export function isHtmlRenderTool(toolName: string | null | undefined) {
   const name = toolName?.replace(/\s+(?:complete|completed)\s*$/i, "").trim();
   if (!name) return false;

@@ -4,7 +4,7 @@ namespace tot
 // environment isolation (`GROK_HOME`, `GROK_OAUTH2_REFERRER`, `GROK_DISABLE_AUTOUPDATER`),
 // launch-flag sanitization, and token accounting over Grok CLI's ACP stdio protocol
 // (`grok agent stdio`).
-// Mirrors backend/packages/provider-grok (MIT, backend/LICENSE) without Node or SDK fallback.
+// Mirrors backend/packages/provider-grok (MIT, vendor/t3/LICENSE) without Node or SDK fallback.
 
 const GROK_DEFAULT_MODEL_SLUG: str = "grok-build"
 const GROK_OAUTH2_REFERRER_VALUE: str = "t3code"

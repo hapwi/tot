@@ -1,5 +1,5 @@
 // Subscription-limit pooling adapted from T3 Code's packages/shared/src/usageLimits.ts
-// (MIT, backend/LICENSE), narrowed to one Tot host and its usage-limit sources.
+// (MIT, vendor/t3/LICENSE), narrowed to one Tot host and its usage-limit sources.
 import type { LimitConfig as Config, ResetCreditInput } from "./chat-contracts.ts";
 
 type RawProvider = NonNullable<Config["providers"][number]>;

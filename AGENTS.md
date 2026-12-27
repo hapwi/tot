@@ -34,7 +34,7 @@ Workspace access does not expand the user's requested scope. Preserve explicit a
 
 ## Integration
 
-Tot owns its Blood backend in `backend/blood/`, with offline peers in `backend/blood-fixtures/` and the Blood dev launcher in `scripts/blood/`. Build and change these directly. Keep the retired execution server and Node host out of the build. Its T3 Oct 18 source lineage is recorded in `backend/UPSTREAM.json`, with the upstream MIT license in `backend/LICENSE`. Use `/home/hapwi/github/t3-tot-checker` only as a read-only engineering reference. Compare relevant upstream behavior before adapting beneficial code and practices, preserving attribution and Tot's product boundaries and backend contracts. Never modify that reference checkout as part of Tot work.
+Tot owns its Blood backend in `backend/blood/`, with offline peers in `backend/blood-fixtures/` and the Blood dev launcher in `scripts/blood/`. Build and change these directly. Keep the retired execution server and Node host out of the build. The historical T3 source reference is documented in `docs/t3-chat-baseline.md`. Preserve the upstream MIT notice in `vendor/t3/LICENSE`. Use `/home/hapwi/github/t3-tot-checker` only as a read-only engineering reference. Compare relevant upstream behavior before adapting beneficial code and practices, preserving attribution and Tot's product boundaries and backend contracts. Never modify that reference checkout as part of Tot work.
 
 For Yoji interface references, use the local checkout at `/home/hapwi/github/yogi-tot-checker`. Its renderer lives in `src/renderer/src/`. Keep Tot adaptations in Tot and preserve applicable upstream license and attribution notices when bringing over source.
 

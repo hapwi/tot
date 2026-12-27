@@ -7,7 +7,7 @@ namespace tot
 // `session/set_model` reasoning-effort updates, `x.ai/session/prompt_complete` /
 // `turn_completed` settlement, and `session/cancel` (`cancelTrigger: "ctrl_c"`) interrupts.
 // Zero Node host or SDK fallback.
-// Mirrors backend/packages/provider-grok and backend/packages/provider-acp (MIT, backend/LICENSE).
+// Mirrors backend/packages/provider-grok and backend/packages/provider-acp (MIT, vendor/t3/LICENSE).
 
 // Only advertise capabilities genuinely implemented by this native Blood transport.
 const GROK_CAPABILITIES: str = r#"{
