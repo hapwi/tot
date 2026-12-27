@@ -250,8 +250,9 @@ fn accept_followup(host: Tx, tx: Tx, target: WorkerTarget, owner: std.json.Value
 }
 
 // Restarts go first. Messages then run in the order Tot accepted them.
-priv fn next_followup(tx: Tx) -> str needs { SQLite } fails { DbError } {
-    first(tx,r#"SELECT json_group_array(command_id) FROM (SELECT f.command_id FROM tot_worker_followups f
+priv fn next_followup(tx: Tx) -> Vec<str> needs { SQLite } fails { DbError } {
+    let commands: Vec<str> = Vec.new()
+    let rows = statement(tx,r#"SELECT f.command_id FROM tot_worker_followups f
         JOIN tot_delegations d ON d.thread_id=f.thread_id AND d.environment_id=f.environment_id
         LEFT JOIN tot_worker_continuations c ON c.worker_run=d.run_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id=d.thread_id AND r.run_id=coalesce(c.run_id,d.run_id)
@@ -261,7 +262,10 @@ priv fn next_followup(tx: Tx) -> str needs { SQLite } fails { DbError } {
           AND NOT EXISTS(SELECT 1 FROM tot_local_captures WHERE thread_id=f.thread_id)
           AND f.rowid=(SELECT x.rowid FROM tot_worker_followups x WHERE x.thread_id=f.thread_id AND x.status='pending'
             ORDER BY x.delivery!='restart',x.rowid LIMIT 1)
-        ORDER BY f.rowid)"#,[],"[]")?
+        ORDER BY f.rowid"#,[])?
+    defer { let _ = SQLite.finish(rows) }
+    while next_row(rows)? { commands.push(column(rows,0)?) }
+    commands
 }
 
 // Every lane calls this between jobs. The index is empty except during a
@@ -269,14 +273,7 @@ priv fn next_followup(tx: Tx) -> str needs { SQLite } fails { DbError } {
 fn start_pending_followups(db: u64) -> bool
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     if first(Tx { db },"SELECT 1 FROM tot_worker_followups WHERE status='pending' LIMIT 1",[],"")? == "" { return false }
-    let ready = next_followup(Tx { db })?
-    if ready == "[]" { return false }
-    let commands: Vec<str> = Vec.new()
-    {
-        let rows = statement(Tx { db },"SELECT value FROM json_each(?)",[ready])?
-        defer { let _ = SQLite.finish(rows) }
-        while next_row(rows)? { commands.push(column(rows,0)?) }
-    }
+    let commands = next_followup(Tx { db })?
     for command in commands {
         let blocked = transaction(db,false,|mut host: Tx| -> str {
             followup_blocker(host,host,command)?
