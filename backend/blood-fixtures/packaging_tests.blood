@@ -47,13 +47,17 @@ priv fn lease(mut child: std.sys.IoChild, request: str, expected: str) fails { s
     assert reply.to_str()? == expected
 }
 
+priv fn sqlite_cli() -> str needs { std.sys.Env } {
+    std.sys.Env.var("TOT_TEST_SQLITE") ?? "sqlite3"
+}
+
 priv fn sql(path: str, query: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound } {
     // Apple's read-only CLI cannot recreate missing WAL sidecars after a clean
     // shutdown. Allow sidecars, but require an existing DB and forbid SQL writes.
     if std.os.target() is .MacOs {
-        return run(cmd(["sqlite3","-batch","-bail","-cmd",".timeout 3000","file:$path?mode=rw","PRAGMA query_only=ON; $query"],std.path.parent(path)?))?
+        return run(cmd([sqlite_cli(),"-batch","-bail","-cmd",".timeout 3000","file:$path?mode=rw","PRAGMA query_only=ON; $query"],std.path.parent(path)?))?
     }
-    run(cmd(["sqlite3","-readonly","-batch","-bail","-cmd",".timeout 3000",path.clone(),query.clone()],std.path.parent(path)?))?
+    run(cmd([sqlite_cli(),"-readonly","-batch","-bail","-cmd",".timeout 3000",path.clone(),query.clone()],std.path.parent(path)?))?
 }
 
 priv fn api(origin: str, path: str, body: str) -> std.json.Value needs { std.sys.Host }
@@ -194,11 +198,11 @@ test "packaged service lifecycle" {
                         "UPDATE $runs SET status='running' WHERE run_id='held'",
                         "UPDATE $runs SET status='completed' WHERE run_id='held'; INSERT INTO tot_pending_inputs(key,environment_id,thread_id,run_id,request_id,schema_hash,questions,title,created_at,status) VALUES('key','$env','test','held','req','hash','[]','Decision','now','pending')"
                     ] {
-                        let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",state.clone(),statement.clone()],dir))?
+                        let _ = run(cmd([sqlite_cli(),"-cmd",".timeout 3000",state.clone(),statement.clone()],dir))?
                         lease(mut child,query,"N")?
                         assert api(origin,"machines?identity=1","")?==info
                     }
-                    let _ = run(cmd(["sqlite3","-cmd",".timeout 3000",state.clone(),"UPDATE tot_pending_inputs SET status='answered' WHERE key='key'"],dir))?
+                    let _ = run(cmd([sqlite_cli(),"-cmd",".timeout 3000",state.clone(),"UPDATE tot_pending_inputs SET status='answered' WHERE key='key'"],dir))?
                     lease(mut child,query,"Y")?
                     lease(mut child,"X","N")?
                     assert api(origin,"machines?identity=1","")?==info
@@ -446,7 +450,7 @@ priv fn upgrade_fixture(root: str, fixture: str) -> std.json.Value needs { std.s
     let _ = run(cmd(["cp","$fixture/marker.png","$old/photos/$photo.png"],root))?
     for pair in [("store","$old/tot.sqlite"),("execution","$data/statev2.sqlite")] {
         let input = std.sys.Fs.read_text("$fixture/${pair.0}.sql")?.replace("@ROOT@",escaped.replace("'","''"))
-        let writer = std.sys.spawn_io(cmd(["sqlite3","-bail","-batch",pair.1.clone()],root),std.sys.SpawnOptions.piped())?
+        let writer = std.sys.spawn_io(cmd([sqlite_cli(),"-bail","-batch",pair.1.clone()],root),std.sys.SpawnOptions.piped())?
         defer std.sys.IoChild.abort(move writer)
         writer.write_all(std.bytes.of_str(input))?
         writer.close_stdin()
@@ -466,11 +470,14 @@ test "packaged service lifecycle offline migration and next update" {
             let backup = "$dir/previous"
             let original = "$dir/source/tot"
             let made = upgrade_fixture(dir,required("TOT_TEST_UPGRADE")?)?.get("source")?
-            let _ = run(cmd(["sqlite3","-bail","$original/tot.sqlite",r#"INSERT OR REPLACE INTO settings(key,value) VALUES
+            let _ = run(cmd([sqlite_cli(),"-bail","$original/tot.sqlite",r#"INSERT OR REPLACE INTO settings(key,value) VALUES
                 ('host-app-update','{"request":{"phase":"installing"}}'),
                 ('host-app-update-policy','{"approved":false}')"#],dir))?
             std.sys.Fs.create_dir_mode(target,448u32)?
             std.sys.Fs.create_dir_mode(backup,448u32)?
+            for db in ["$original/tot.sqlite","$original/chat/backend-data/userdata/statev2.sqlite"] {
+                assert sql(db,"PRAGMA integrity_check")?=="ok"
+            }
             let report = std.json.decode<std.json.Value>(run(upgrade(host,original,target))?)?
             let instance = field(report,"instance")?
             let environment = field(made,"environmentId")?
@@ -533,7 +540,7 @@ test "packaged upgrade and rollback" {
             std.sys.write_text("$old/skills/manifest.json",r#"{"version":1,"skills":["brand"]}"#)?
             let before = snapshot(old)?
             {
-                let lock = std.sys.spawn_io(cmd(["sqlite3","$data/server-owner.sqlite"],dir),std.sys.SpawnOptions.piped())?
+                let lock = std.sys.spawn_io(cmd([sqlite_cli(),"$data/server-owner.sqlite"],dir),std.sys.SpawnOptions.piped())?
                 defer std.sys.IoChild.abort(move lock)
                 send(mut lock,"BEGIN EXCLUSIVE;\n.print locked\n")?
                 assert receive(mut lock)?=="locked"
@@ -737,27 +744,28 @@ test "packaged service lifecycle consolidates a split installation only once" {
             reject(prepare)?
             assert !std.sys.Fs.exists(execution)? && !std.sys.Fs.exists(primary)?
             std.sys.Fs.rename("$dir/source/tot/chat/backend-data/userdata/statev2.sqlite",execution)?
-            let _ = run(cmd(["sqlite3","-bail",execution.clone(),
+            let _ = run(cmd([sqlite_cli(),"-bail",execution.clone(),
                 "CREATE TABLE tot_environment(singleton INTEGER PRIMARY KEY,id TEXT NOT NULL); INSERT INTO tot_environment VALUES(1,'wrong')"],dir))?
             reject(prepare)?
             assert !std.sys.Fs.exists(primary)? && std.sys.Fs.list(backup)?.len()==0
-            let _ = run(cmd(["sqlite3","-bail",execution.clone(),"UPDATE tot_environment SET id='$env'"],dir))?
-            let _ = run(cmd(["sqlite3","-bail",settings.clone(),
+            let _ = run(cmd([sqlite_cli(),"-bail",execution.clone(),"UPDATE tot_environment SET id='$env'"],dir))?
+            let _ = run(cmd([sqlite_cli(),"-bail",settings.clone(),
                 "CREATE TABLE tot_host_schema(singleton INTEGER PRIMARY KEY,schema_version INTEGER,min_reader_version INTEGER); INSERT INTO tot_host_schema VALUES(1,99,99)"],dir))?
             reject(prepare)?
             assert !std.sys.Fs.exists(primary)? && std.sys.Fs.list(backup)?.len()==0
-            let _ = run(cmd(["sqlite3","-bail",settings.clone(),"UPDATE tot_host_schema SET schema_version=1,min_reader_version=1"],dir))?
+            let _ = run(cmd([sqlite_cli(),"-bail",settings.clone(),"UPDATE tot_host_schema SET schema_version=1,min_reader_version=1"],dir))?
             // A well-formed file with a broken reference must not be published.
-            let _ = run(cmd(["sqlite3","-bail",settings.clone(),
+            let _ = run(cmd([sqlite_cli(),"-bail",settings.clone(),
                 "PRAGMA foreign_keys=OFF; CREATE TABLE orphan(k TEXT REFERENCES settings(key)); INSERT INTO orphan VALUES('missing')"],dir))?
             let broken = (hash_file(dir,settings)?,hash_file(dir,execution)?)
             reject(prepare)?
             assert !std.sys.Fs.exists(primary)? && (hash_file(dir,settings)?,hash_file(dir,execution)?)==broken
-            let _ = run(cmd(["sqlite3","-bail",settings.clone(),"DROP TABLE orphan"],dir))?
+            let _ = run(cmd([sqlite_cli(),"-bail",settings.clone(),"DROP TABLE orphan"],dir))?
             std.sys.Fs.rename(backup,"$dir/rejected-backup")?
             std.sys.Fs.create_dir_mode(backup,448u32)?
             let before = (hash_file(dir,settings)?,hash_file(dir,execution)?)
             let partial = "$data/tot.db.partial"
+            assert std.sys.Fs.exists(partial)?
             std.sys.Fs.rename(partial,"$dir/rejected-copy")?
             std.sys.Fs.symlink(backup,partial)?
             reject(prepare)?
@@ -776,7 +784,7 @@ test "packaged service lifecycle consolidates a split installation only once" {
             assert sql(primary,chats)?==sql(settings,chats)? && sql(primary,events)?==sql(execution,events)?
             assert sql("$backup/tot-dev.sqlite",chats)?==sql(settings,chats)?
             assert sql("$backup/tot-dev.execution.sqlite",events)?==sql(execution,events)?
-            let _ = run(cmd(["sqlite3","-bail",primary.clone(),"INSERT INTO settings VALUES('new-write','true')"],dir))?
+            let _ = run(cmd([sqlite_cli(),"-bail",primary.clone(),"INSERT INTO settings VALUES('new-write','true')"],dir))?
             std.sys.Fs.rename(backup,"$dir/second-backup")?
             std.sys.Fs.create_dir_mode(backup,448u32)?
             let _ = run(prepare)?

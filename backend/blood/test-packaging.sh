@@ -10,7 +10,8 @@ trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
 # macOS TMPDIR commonly starts with the /var symlink. Give both SQLite
 # and the host the physical path used after changing working directories.
-export TMPDIR="$(cd "$scratch" && pwd -P)"
+scratch=$(cd "$scratch" && pwd -P)
+export TMPDIR="$scratch"
 unset BLOOD_DB BLOOD_DAEMON BLOOD_TARGET
 cp "$fixtures/package.blood" "$fixtures/fixture_io.blood" "$fixtures/packaging_tests.blood" "$scratch/"
 usage() {
@@ -55,8 +56,14 @@ case $1 in
         test -x "$peer" || usage
         set -- "TOT_TEST_BUNDLE=$input" "TOT_TEST_UPGRADE=$fixtures/upgrade" "TOT_TEST_STRICT_CODEX=$peer" ;;
 esac
+# Resolve the independent SQLite CLI before tests restrict child PATH.
+if [ "$case_name" != "packaged archive integrity" ]; then
+    sqlite=$(command -v sqlite3)
+    echo "Fixture SQLite: $sqlite ($("$sqlite" --version))" >&2
+    set -- "TOT_TEST_SQLITE=$sqlite" "$@"
+fi
 cd "$scratch"
-set -- env -i "HOME=$HOME" "PATH=$PATH" "TMPDIR=$scratch" "$@" \
+set -- env -i "HOME=$HOME" "PATH=$PATH" "TMPDIR=$TMPDIR" "$@" \
     blood test --dev packaging_tests.blood -k "$case_name" --timeout 240 --show-output
 case $case_name in
     "packaged desktop archive"|"packaged upgrade and rollback")

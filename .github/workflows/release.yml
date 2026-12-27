@@ -106,9 +106,12 @@ jobs:
       - name: Install native browser development libraries
         if: matrix.target == 'linux-x64'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libasound2-dev libsqlite3-dev clang sqlite3 socat curl
-      - name: Provide the host smoke test relay
+      - name: Provide the host smoke test relay and SQLite CLI
         if: matrix.target == 'darwin-arm64'
-        run: command -v socat || brew install socat
+        run: |
+          command -v socat || brew install socat
+          test -x "$(brew --prefix sqlite)/bin/sqlite3" || brew install sqlite
+          echo "$(brew --prefix sqlite)/bin" >> "$GITHUB_PATH"
       - name: Install locked dependencies without lifecycle scripts
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Prepare the pinned Blood compiler and locked host packages
