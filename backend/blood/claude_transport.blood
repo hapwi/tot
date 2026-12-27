@@ -984,7 +984,7 @@ fn execute_claude(
     wire.startup_db = 0
     wire.startup_effect = ""
 
-    let provider_turn_id = "provider-turn:provider:claudeAgent:run:${provider_component(plan.run)}:attempt:1"
+    let provider_turn_id = "provider-turn:provider:claudeAgent:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
     codex_send(mut child, user_frame, deadline)?
 

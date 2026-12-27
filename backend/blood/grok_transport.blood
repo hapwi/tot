@@ -1424,7 +1424,7 @@ fn execute_grok(
     wire.startup_db = 0
     wire.startup_effect = ""
 
-    let provider_turn_id = "provider-turn:provider:grok:run:${provider_component(plan.run)}:attempt:1"
+    let provider_turn_id = "provider-turn:provider:grok:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
 
     let prompt_id = "tot-xai-prompt-${plan.run}"

@@ -157,3 +157,56 @@ test "local start recovery preserves unclaimed starts and blocks claimed, gated 
         assert claim_next(db,"third","provider-turn.start",later,5000,false,true)?.is_none()
     }
 }
+
+test "update continues a running turn once on its original native session" {
+    provide { std.sys.Host, SQLite.Blood } {
+        let db = SQLite.open(":memory:")
+        assert db != 0
+        defer { let _ = SQLite.close(db) }
+        initialize(db)?
+        init_execution(db)?
+        let tx = Tx { db }
+        terminal_init(tx)?
+        save_setting(tx,"pairing:instanceId",r#""instance""#)?
+        let session = bg_test_setup(tx,tx)?
+        let now = worker_now(tx)?
+        let cmd = scalar(tx,r#"SELECT json_object('type','message.dispatch','commandId','tot-chat:msg',
+            'threadId',?,'messageId','msg','text','task','attachments',json_array(),
+            'createdBy','user','creationSource','web','dispatchMode',json_object('type','start_immediately'))"#,
+            attr(session,"threadId"),"")?
+        let _ = start_native_turn(tx,std.json.decode<std.json.Value>(cmd)?,
+            AdapterTarget { driver: "codex", instance: "codex", shared_session: true },now)?
+        run_sql(tx,"INSERT INTO tot_chat_delivery(message_id,thread_id,run_id,identity_hash,device_id) SELECT 'msg',thread_id,run_id,?,'' FROM tot_codex_starts",[digest(cmd)])?
+        sync_chat(tx,tx,session)?
+        let .Some(job) = claim_effect(db,"worker","provider-turn.start",now,5000,false)? else { assert false; return }
+        let plan = load_codex_start(tx,job)?
+        assert update_runs(tx)? == "[]"
+        commit_codex_running(db,job,plan,"native")?
+        commit_codex_turn(db,job,plan,"turn")?
+        let runs = update_runs(tx)?
+        assert runs != "[]"
+        assert !native_idle(tx,"instance")?
+        assert native_idle(tx,"instance",runs)?
+        run_sql(tx,"INSERT INTO tot_terminal_leases VALUES('term','gen')",[])?
+        assert !native_idle(tx,"instance",runs)?
+        run_sql(tx,"DELETE FROM tot_terminal_leases",[])?
+        transaction(db,true,|mut t: Tx| -> () {
+            run_sql(t,"INSERT INTO tot_quit_guard VALUES(1)",[])?
+            pause_update_runs(t,runs)?
+        })?
+        let started = CodexStarted { native_thread: "native", native_turn: "turn", provider_turn: "provider-turn:provider:codex:native-turn:turn" }
+        assert claim_interrupt(tx,plan,started)?
+        assert claim_provider_job(db,"old","chat","provider-turn.start")?.is_none()
+        run_sql(tx,"DELETE FROM tot_quit_guard",[])?
+        recover_local_starts(db)?
+        recover_effects(db,worker_now(tx)?)?
+        let .Some(next) = claim_effect(db,"new","provider-turn.start",worker_now(tx)?,5000,false)? else { assert false; return }
+        let resumed = load_codex_start(tx,next)?
+        assert resumed.attempt==2 && resumed.native=="native" && resumed.run==plan.run && resumed.text!=plan.text
+        assert next.id!=job.id && next.command==job.command
+        commit_codex_running(db,next,resumed,"native")?
+        commit_codex_turn(db,next,resumed,"next")?
+        assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_run_attempts",[],"")?=="2"
+        assert first(tx,"SELECT count(*) FROM orchestration_v2_projection_messages",[],"")?=="1"
+    }
+}

@@ -671,14 +671,14 @@ fn evaluate_host_view(
             let detail = match req.phase.as_str() {
                 "queued" => "Queued…".to_owned(),
                 "committing" => "Ready files accepted · waiting to install…".to_owned(),
+                "installing" | "downloading" if req.detail.as_deref() == Some(self_update::WAITING_FOR_PROVIDER_SESSION) =>
+                    "Preparing…".to_owned(),
                 "downloading" if req.detail.as_deref().is_some_and(|stage| stage != "downloading") =>
                     format!("{}…", req.detail.as_deref().unwrap_or("Preparing")),
                 "downloading" => match progress {
                     Some(pct) => format!("Downloading · {pct}%"),
                     None => "Downloading…".to_owned(),
                 },
-                "installing" if req.detail.as_deref() == Some(super::self_update::WAITING_FOR_PROVIDER_SESSION) =>
-                    super::self_update::WAITING_FOR_PROVIDER_SESSION.to_owned(),
                 _ => {
                     if backend_matches && !app_matches {
                         "Waiting for host app to reopen…".to_owned()
@@ -2101,8 +2101,11 @@ impl DesktopSurfacesState {
                         stage,
                     } if desktop.matches_offer(offer) => {
                         let next = StepStatus::Running {
-                            detail: stage.label().to_owned(),
-                            progress: Some(*progress),
+                            detail: match stage {
+                                self_update::DownloadStage::WaitingForProviderSession => "Preparing…",
+                                _ => stage.label(),
+                            }.to_owned(),
+                            progress: (*stage != self_update::DownloadStage::WaitingForProviderSession).then_some(*progress),
                             request_id: None,
                             ambiguous_start: false,
                         };

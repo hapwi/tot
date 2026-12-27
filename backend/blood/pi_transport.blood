@@ -1441,7 +1441,7 @@ fn execute_pi(
     wire.startup_db = 0
     wire.startup_effect = ""
 
-    let provider_turn_id = "provider-turn:provider:pi:run:${provider_component(plan.run)}:attempt:1"
+    let provider_turn_id = "provider-turn:provider:pi:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
 
     if compact_spec.matched {

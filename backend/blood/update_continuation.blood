@@ -1,0 +1,41 @@
+namespace tot
+
+// Only live local turns with a confirmed native session can be continued.
+// The supervisor holds the write transaction from this snapshot through commit.
+fn update_runs(tx: Tx) -> str needs { SQLite } fails { DbError } {
+    first(tx,r#"SELECT json_group_array(r.run_id)
+        FROM tot_codex_starts s JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+        JOIN orchestration_v2_projection_run_attempts a USING(thread_id,run_id,attempt_id)
+        JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=r.thread_id AND p.provider_thread_id=r.provider_thread_id
+        JOIN orchestration_v2_projection_provider_turns v ON v.thread_id=r.thread_id AND v.provider_thread_id=p.provider_thread_id
+            AND v.run_attempt_id=a.attempt_id AND v.provider_turn_id=a.provider_turn_id
+        JOIN orchestration_v2_effect_outbox e ON e.thread_id=s.thread_id AND e.effect_id=s.effect_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id
+        WHERE r.status='running' AND r.payload_json->>'activeAttemptId'=a.attempt_id
+          AND a.status='running' AND v.status='running' AND v.node_id=r.payload_json->>'rootNodeId'
+          AND p.owner_node_id IS NULL AND p.provider_thread_id=t.active_provider_thread_id
+          AND p.payload_json->>'$.nativeThreadRef.strength'='strong'
+          AND p.payload_json->>'$.nativeThreadRef.driver'=p.driver
+          AND p.payload_json->>'$.nativeThreadRef.nativeId'=a.payload_json->>'nativeThreadId'
+          AND length(a.payload_json->>'nativeThreadId')>0
+          AND e.status='succeeded' AND e.effect_type='provider-turn.start' AND e.payload_json->>'runId'=r.run_id
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id NOT GLOB 'tot-voice-call:*'
+          AND t.payload_json->>'settledAt' IS NULL AND t.payload_json->>'settledOverride' IS NOT 'settled'
+          AND coalesce(t.payload_json->>'historyOrigin','native')='native'
+          AND NOT EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items i WHERE i.run_id=r.run_id
+              AND i.type IN ('run_interrupt_request','run_interrupt_result'))"#,[],"[]")?
+}
+
+fn pause_update_runs(tx: Tx, runs: str) needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
+    for run in std.json.decode<Vec<str>>(runs)? {
+        let plan = std.json.decode<CodexStart>(scalar(tx,r#"SELECT json_object('thread',s.thread_id,'run',s.run_id,
+            'binding',p.provider_thread_id,'native',p.payload_json->>'$.nativeThreadRef.nativeId',
+            'instance',p.provider_instance_id,'driver',p.driver,'model','','cwd','','message','','effort','','mode','','interaction','','text','')
+            FROM tot_codex_starts s JOIN orchestration_v2_projection_runs r USING(thread_id,run_id)
+            JOIN orchestration_v2_projection_provider_threads p ON p.thread_id=s.thread_id AND p.provider_thread_id=r.provider_thread_id
+            WHERE s.run_id=?"#,run,"")?)?
+        let turn = scalar(tx,"SELECT provider_turn_id FROM tot_codex_starts JOIN orchestration_v2_projection_run_attempts USING(attempt_id) WHERE tot_codex_starts.run_id=?",run,"")?
+        let started = CodexStarted { native_thread: plan.native.clone(), native_turn: "", provider_turn: turn }
+        settle_codex(tx,plan,started,"interrupted",unavailable_codex_turn_token_usage(false),true)?
+    }
+}

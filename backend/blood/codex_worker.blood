@@ -192,6 +192,7 @@ priv fn claim_pending_job(db: u64, owner: str, lane: str, kind: str) -> Option<E
     if first(Tx { db },"SELECT 1 FROM tot_provider_jobs WHERE lane=? AND effect_type=? AND status='pending' LIMIT 1",
         [lane.clone(),kind.clone()],"")? == "" { return .None }
     transaction(db,true,|mut tx: Tx| -> Option<EffectClaim> {
+        if first(tx,"SELECT 1 FROM tot_quit_guard",[],"")? != "" { return .None }
         let eligible: Vec<str> = Vec.new()
         let rows = statement(tx,"SELECT effect_id,cwd,thread_id FROM tot_provider_jobs WHERE lane=? AND effect_type=? AND status='pending'",
             [lane.clone(),kind.clone()])?

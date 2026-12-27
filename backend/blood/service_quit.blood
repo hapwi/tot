@@ -2,29 +2,32 @@ namespace tot
 
 // Check all intake and execution state inside the same write transaction.
 // Archived and held runs still own work even if the visible chat is idle.
-fn native_idle(tx: Tx, instance: str) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
+fn native_idle(tx: Tx, instance: str, runs: str="[]") -> bool needs { SQLite } fails { DbError, std.json.Bad } {
     if instance=="" || stored_json(tx,"pairing:instanceId")?.as_str()!=.Some(instance.clone()) { return false }
     let _ = worker_environment(tx,tx)?
     if setting(tx,"chat-current-session","null")? != "null" {
         let session = chat_owner(tx,tx)?
-        if session=="" || scalar(tx,r#"SELECT 1 WHERE ?1->>'state'='idle'
-            AND ?1->>'activeRunId' IS NULL AND ?1->>'activeInputId' IS NULL"#,session,"")? != "1" { return false }
+        if session=="" || first(tx,r#"SELECT 1 WHERE (?1->>'state'='idle'
+            AND ?1->>'activeRunId' IS NULL AND ?1->>'activeInputId' IS NULL)
+            OR (?1->>'state'='running' AND ?1->>'activeRunId' IN (SELECT value FROM json_each(?2)))"#,[session,runs.clone()],"")? != "1" { return false }
     }
     if first(tx,"SELECT 1 FROM settings WHERE key LIKE 'stop:%' AND value->>'completed'=0 LIMIT 1",[],"")? != "" { return false }
     if first(tx,r#"SELECT 1 WHERE
         EXISTS(SELECT 1 FROM orchestration_v2_projection_runs
-            WHERE status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
-        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_threads
-            WHERE payload_json->>'activeRunId' IS NOT NULL OR payload_json->>'status' IN ('preparing','queued','starting','running','waiting')
+            WHERE run_id NOT IN (SELECT value FROM json_each(?1)) AND status NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
+        OR EXISTS(SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE ((payload_json->>'activeRunId' IS NOT NULL OR payload_json->>'status' IN ('preparing','queued','starting','running','waiting'))
+                AND (t.thread_id NOT IN (SELECT thread_id FROM tot_codex_starts WHERE run_id IN (SELECT value FROM json_each(?1)))
+                OR t.payload_json->>'activeRunId' NOT IN (SELECT value FROM json_each(?1))))
             OR json_array_length(payload_json,'$.pendingBackgroundTasks')>0)
         OR EXISTS(SELECT 1 FROM tot_pending_inputs WHERE status IN ('pending','answering','sent'))
-        OR EXISTS(SELECT 1 FROM tot_codex_starts)
+        OR EXISTS(SELECT 1 FROM tot_codex_starts WHERE run_id NOT IN (SELECT value FROM json_each(?1)))
         OR EXISTS(SELECT 1 FROM tot_local_captures)
         OR EXISTS(SELECT 1 FROM tot_terminals WHERE status IN ('starting','running'))
         OR EXISTS(SELECT 1 FROM tot_terminal_leases)
         OR EXISTS(SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending','running')
             AND effect_type IN ('provider-turn.start','provider-turn.steer','provider-turn.restart',
-                'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))"#,[],"")? != "" { return false }
+                'provider-turn.interrupt','checkpoint.capture','runtime-request.respond'))"#,[runs.clone()],"")? != "" { return false }
     for table in ["orchestration_v2_projection_subagents","orchestration_v2_projection_runtime_requests"] {
         if scalar(tx,"SELECT 1 FROM sqlite_schema WHERE name=?",table,"")? == "" { continue }
         let condition = if table=="orchestration_v2_projection_subagents" {
@@ -53,9 +56,12 @@ fn prepare_dev_reload(db: u64, instance: str, request: str) -> bool needs { SQLi
 // Keep HTTP intake paused and writes locked until Rune accepts with a commit byte.
 // If Rune abandons the request, resume without cancelling any work.
 fn prepare_native_quit(db: u64, instance: str, request: str) -> bool
-    needs { SQLite, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
+    needs { SQLite, std.sys.Random, std.sys.Poll, std.sys.Stdio, std.os.Libc } {
     let result: Option<bool> = try transaction(db,true,|mut host: Tx| -> bool {
-        if request!="quit $instance\n" || !native_idle(host,instance)? { return false }
+        let update = request=="update $instance\n"
+        if !update && request!="quit $instance\n" { return false }
+        let runs = if update { update_runs(host)? } else { "[]" }
+        if !native_idle(host,instance,runs)? { return false }
         let poll = std.sys.Poll.open()?
         defer { std.sys.Poll.close(mut poll) ?? () }
         std.sys.Poll.register(mut poll,0,std.sys.Token { raw: 1u64 },std.sys.Interest.of(.Readable))?
@@ -65,6 +71,7 @@ fn prepare_native_quit(db: u64, instance: str, request: str) -> bool
         let bytes = std.bytes.Bytes.new()
         if std.sys.Stdio.read_in(mut bytes)?!=1 || (bytes.to_str() ?? "")!="C" { return false }
         run_sql(host,"INSERT INTO tot_quit_guard VALUES(1)",[])?
+        if update { pause_update_runs(host,runs)? }
         true
     })
     if result is .Some(true) {

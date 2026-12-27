@@ -1698,7 +1698,7 @@ fn execute_antigravity(
     wire.startup_db = 0
     wire.startup_effect = ""
 
-    let provider_turn_id = "provider-turn:provider:antigravity:run:${provider_component(plan.run)}:attempt:1"
+    let provider_turn_id = "provider-turn:provider:antigravity:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
 
     wire.serial += 1

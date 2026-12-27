@@ -6,7 +6,7 @@ namespace tot
 struct CodexStart {
     thread: str, run: str, binding: str, native: str, model: str, cwd: str,
     message: str, effort: str, mode: str, interaction: str, text: str, instance: str,
-    driver: str = "codex", options: str = "[]"
+    driver: str = "codex", options: str = "[]", attempt: i64 = 1
 }
 
 struct CodexStarted { native_thread: str, native_turn: str, provider_turn: str = "" }
@@ -23,10 +23,12 @@ fn codex_command(executable: str, cwd: str) -> std.sys.Command {
 fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } fails { DbError, std.json.Bad, CodexError } {
     // Restricted leads review read-only. A full-access lead can retain its
     // mode only after review_wake_origin revalidates the original grant.
-    let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,
+    let raw = first(tx,r#"SELECT json_object('thread',t.thread_id,'run',r.run_id,'binding',p.provider_thread_id,'attempt',a.attempt_ordinal,
         'native',coalesce(p.payload_json->>'$.nativeThreadRef.nativeId',''),'model',r.payload_json->>'$.modelSelection.model',
         'cwd',s.payload_json->>'cwd','mode',CASE WHEN wake.run_id IS NOT NULL AND t.runtime_mode!='full-access' THEN 'approval-required' ELSE t.runtime_mode END,
-        'interaction',t.interaction_mode,'text',CASE WHEN wake.run_id IS NOT NULL THEN m.payload_json->>'text'
+        'interaction',t.interaction_mode,'text',CASE WHEN e.payload_json->>'updateFrom' IS NOT NULL THEN
+          'Tot restarted for an update. Continue the interrupted task in this session. Check current state before retrying anything and do not repeat completed actions.'
+          WHEN wake.run_id IS NOT NULL THEN m.payload_json->>'text'
           ELSE coalesce(CASE WHEN h.context_handoff_id IS NOT NULL THEN 'Context handoff ('||h.strategy||'):'||char(10)||(h.payload_json->>'summaryText')||char(10,10)||'User message:'||char(10) END,'')||
             input.prompt||coalesce((SELECT char(10,10)||'First-run setup in this checkout: '||b.setup
               FROM tot_worktree_bases b JOIN tot_delegations d USING(thread_id)
@@ -77,9 +79,16 @@ fn load_codex_start(tx: Tx, claim: EffectClaim) -> CodexStart needs { SQLite } f
           AND p.driver IN ('codex','claudeAgent','opencode','grok','pi','antigravity') AND p.owner_node_id IS NULL AND a.status='pending' AND a.provider_thread_id=p.provider_thread_id
           AND (p.payload_json->>'nativeThreadRef' IS NULL OR (p.payload_json->>'$.nativeThreadRef.driver'=p.driver
             AND p.payload_json->>'$.nativeThreadRef.strength'='strong' AND length(p.payload_json->>'$.nativeThreadRef.nativeId')>0))
-          AND (r.payload_json->>'contextHandoffId' IS NULL OR (h.context_handoff_id IS NOT NULL
+          AND (e.payload_json->>'updateFrom' IS NULL OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_provider_turns prior
+            JOIN orchestration_v2_projection_run_attempts old ON old.attempt_id=prior.run_attempt_id
+            WHERE prior.provider_turn_id=e.payload_json->>'updateFrom' AND prior.thread_id=r.thread_id
+              AND prior.provider_thread_id=p.provider_thread_id AND prior.node_id=a.root_node_id
+              AND prior.status='interrupted' AND old.status='interrupted' AND old.run_id=r.run_id
+              AND old.attempt_ordinal+1=a.attempt_ordinal AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
+          AND (e.payload_json->>'updateFrom' IS NOT NULL OR r.payload_json->>'contextHandoffId' IS NULL OR (h.context_handoff_id IS NOT NULL
             AND h.status='ready' AND coalesce(h.payload_json->>'$.delivery.status','')!='inline'))
-          AND (r.ordinal=1 OR EXISTS (
+          AND (e.payload_json->>'updateFrom' IS NOT NULL OR r.ordinal=1 OR EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs prev JOIN orchestration_v2_projection_run_attempts old
               ON old.run_id=prev.run_id AND old.thread_id=prev.thread_id AND old.attempt_id=prev.payload_json->>'activeAttemptId'
             LEFT JOIN tot_worker_followup_links follow ON follow.thread_id=t.thread_id AND follow.run_id=r.run_id

@@ -78,6 +78,15 @@ fn request_interrupt(tx: Tx, thread: str, run: str, now: str) -> bool
 // Check the durable provider binding again before writing native IDs.
 fn claim_interrupt(tx: Tx, plan: CodexStart, started: CodexStarted) -> bool needs { SQLite } fails { DbError } {
     if started.provider_turn == "" && started.native_turn == "" { return false }
+    // The replacement attempt is already durable. Stop only the old turn,
+    // without recording a user stop against the continuing run.
+    if first(tx,"SELECT 1 FROM tot_quit_guard",[],"")? != "" {
+        return first(tx,r#"SELECT 1 FROM tot_codex_starts s JOIN orchestration_v2_effect_outbox e USING(effect_id)
+            JOIN orchestration_v2_projection_provider_turns v ON v.provider_turn_id=e.payload_json->>'updateFrom'
+            WHERE s.thread_id=?1 AND s.run_id=?2 AND v.thread_id=s.thread_id AND v.provider_thread_id=?3
+              AND (?4='' OR v.provider_turn_id=?4) AND (?5='' OR v.payload_json->>'$.nativeTurnRef.nativeId'=?5)"#,
+            [plan.thread.clone(),plan.run.clone(),plan.binding.clone(),started.provider_turn.clone(),started.native_turn.clone()],"")?=="1"
+    }
     let command = interrupt_command(tx,plan.thread,plan.run)?
     if scalar(tx,"SELECT 1 FROM orchestration_v2_effect_outbox WHERE command_id=? AND status='pending'",command,"")? == "" {
         return false

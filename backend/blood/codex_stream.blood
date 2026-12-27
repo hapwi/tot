@@ -234,7 +234,7 @@ fn assistant_item(tx: Tx, plan: CodexStart, started: CodexStarted, native: str, 
     let _ = emit_thread(tx,cmd,"turn-item.updated",item,plan.instance,plan.driver,now)?
 }
 
-fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str)
+fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, turn_usage: str, updating: bool=false)
     needs { SQLite, std.sys.Random } fails { DbError, std.json.Bad, std.os.Errno } {
     let run = active_provider_run(tx,plan,started)?
     let now = first(tx,"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],"")?
@@ -247,6 +247,7 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
     close_codex_tools(tx,cmd,plan.run,plan.instance,status,now)?
     close_partial_replies(tx,cmd,plan.run,plan.instance,plan.driver,status,now)?
     for kind in ["provider-turn.updated","run-attempt.updated","node.updated","run.updated"] {
+        if updating && (kind == "node.updated" || kind == "run.updated") { continue }
         let payload = match kind {
             "provider-turn.updated" => turn.clone(),
             "run-attempt.updated" => attempt.clone(),
@@ -263,6 +264,28 @@ fn settle_codex(tx: Tx, plan: CodexStart, started: CodexStarted, status: str, tu
         let _ = emit_thread(tx,cmd,kind,data,plan.instance,plan.driver,now)?
     }
     let _ = emit_thread(tx,cmd,"provider-thread.updated",provider,plan.instance,plan.driver,now)?
+    if updating {
+        // Retain the original run, owner, checkpoint scope and command. A new
+        // effect fences late callbacks from the retiring provider process.
+        let next = scalar(tx,r#"SELECT json_set(?1,'$.id','attempt:update:'||(?1->>'runId')||':'||((?1->>'attemptOrdinal')+1),
+            '$.attemptOrdinal',(?1->>'attemptOrdinal')+1,'$.reason','restart','$.status','pending',
+            '$.providerTurnId',NULL,'$.nativeThreadId',NULL,'$.startedAt',NULL,'$.completedAt',NULL)"#,attempt,"")?
+        let id = scalar(tx,"SELECT ?->>'id'",next,"")?
+        let pending = scalar(tx,"SELECT json_set(?,'$.status','pending','$.providerTurnId',NULL,'$.startedAt',NULL)",node,"")?
+        let restart = first(tx,"SELECT json_set(?,'$.status','starting','$.activeAttemptId',?,'$.startedAt',NULL)",[run,id.clone()],"")?
+        let _ = emit_thread(tx,cmd,"run-attempt.created",next,plan.instance,"",now)?
+        let _ = emit_thread(tx,cmd,"node.updated",pending,plan.instance,"",now)?
+        let _ = emit_thread(tx,cmd,"run.updated",restart,plan.instance,"",now)?
+        let effect = "effect:$id"
+        let old = scalar(tx,"SELECT effect_id FROM tot_codex_starts WHERE run_id=?",plan.run,"")?
+        let command = scalar(tx,"SELECT command_id FROM orchestration_v2_effect_outbox WHERE effect_id=?",old,"")?
+        let request = first(tx,"SELECT json_set(payload_json,'$.updateFrom',?) FROM orchestration_v2_effect_outbox WHERE effect_id=?",[started.provider_turn.clone(),old.clone()],"")?
+        enqueue_effect(tx,effect,command,plan.thread,request,now,now)?
+        run_sql(tx,"UPDATE tot_codex_starts SET effect_id=?,attempt_id=? WHERE effect_id=?",[effect.clone(),id,old])?
+        // Roll back the entire update if boot recovery would reject any turn.
+        if !preservable_local_start(tx,effect)? { fail DbError { code: 19 } }
+        return
+    }
     finish_steers(tx,plan.thread,plan.run,"","cancelled",now)?
     finish_interrupt(tx,plan.thread,plan.run,if status == "interrupted" { "succeeded" } else { "cancelled" },now)?
     if status != "failed" {

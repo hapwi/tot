@@ -2038,7 +2038,7 @@ priv fn opencode_run_session(
         }
         commit_codex_running(db, claim, plan, session_id)?
     }
-    let provider_turn_id = "provider-turn:provider:opencode:run:${provider_component(plan.run)}:attempt:1"
+    let provider_turn_id = "provider-turn:provider:opencode:run:${provider_component(plan.run)}:attempt:${plan.attempt}"
     commit_provider_turn(db, claim, plan, "", provider_turn_id)?
     let started = CodexStarted {
         native_thread: session_id.clone(),

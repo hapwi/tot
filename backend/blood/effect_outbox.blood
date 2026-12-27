@@ -443,16 +443,24 @@ fn preservable_local_start(tx: Tx, effect: str) -> bool needs { SQLite } fails {
           AND m.role='user' AND m.streaming=0
           AND ui.payload_json->>'inputIntent'='turn_start'
           AND ui.payload_json->>'messageId'=m.message_id AND ui.ordinal/1000000>=1
-          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns v
+          AND ((e.payload_json->>'updateFrom' IS NOT NULL AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_provider_turns v
+            JOIN orchestration_v2_projection_run_attempts old ON old.attempt_id=v.run_attempt_id AND old.thread_id=v.thread_id
+            WHERE v.provider_turn_id=e.payload_json->>'updateFrom' AND v.thread_id=s.thread_id
+              AND v.provider_thread_id=p.provider_thread_id AND v.node_id=n.node_id AND v.status='interrupted'
+              AND old.run_id=s.run_id AND old.status='interrupted' AND old.attempt_ordinal+1=a.attempt_ordinal
+              AND old.payload_json->>'nativeThreadId'=p.payload_json->>'$.nativeThreadRef.nativeId'))
+          OR (e.payload_json->>'updateFrom' IS NULL AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns v
             WHERE v.thread_id=s.thread_id AND (v.run_attempt_id=s.attempt_id OR v.node_id=n.node_id))
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages am
             WHERE am.thread_id=s.thread_id AND am.run_id=s.run_id AND am.role!='user')
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_nodes cn
-            WHERE cn.thread_id=s.thread_id AND cn.run_id=s.run_id AND cn.node_id!=n.node_id)
+            WHERE cn.thread_id=s.thread_id AND cn.run_id=s.run_id AND cn.node_id!=n.node_id)))
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items ti
             WHERE ti.thread_id=s.thread_id AND ti.run_id=s.run_id
               AND ti.type IN ('run_interrupt_request','run_interrupt_result'))
-          AND NOT EXISTS (SELECT 1 FROM tot_pending_inputs pi WHERE pi.run_id=s.run_id)
+          AND NOT EXISTS (SELECT 1 FROM tot_pending_inputs pi WHERE pi.run_id=s.run_id
+            AND (e.payload_json->>'updateFrom' IS NULL OR pi.status IN ('pending','answering','sent')))
           AND NOT EXISTS (SELECT 1 FROM tot_local_captures cap WHERE cap.run_id=s.run_id)
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_effect_outbox o
             WHERE o.thread_id=s.thread_id AND o.effect_id!=e.effect_id

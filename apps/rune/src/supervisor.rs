@@ -261,7 +261,7 @@ impl Supervisor {
         if state.closed || state.changing {
             return Err(SHUTTING_DOWN.into());
         }
-        if !Self::idle_check(&mut state, instance, false)? {
+        if !Self::shutdown_check(&mut state, instance, false, true)? {
             return Err(HostUpdateInstallError::WaitingForWork {
                 reason: "Finish active work before updating Tot.".into(),
             });
@@ -270,7 +270,7 @@ impl Supervisor {
     }
 
     // The owner serializes installs. Fence shared start requests while replacing
-    // the process and reject busy hosts without interrupting any work.
+    // the process and leave non-resumable work alone.
     pub fn begin_change(&self, instance: Option<&str>) -> Result<HostChange<'_>, HostUpdateInstallError> {
         let mut state = self.inner.state.lock().unwrap();
         if state.closed || state.changing {
@@ -278,7 +278,7 @@ impl Supervisor {
         }
         let unit = "tot-local.service";
         if let Some(instance) = instance {
-            if !Self::idle_check(&mut state, instance, true)? {
+            if !Self::shutdown_check(&mut state, instance, true, true)? {
                 return Err(HostUpdateInstallError::WaitingForWork {
                     reason: "Finish active work before updating Tot.".into(),
                 });
@@ -328,14 +328,14 @@ impl Supervisor {
     // the shared supervisor request socket or the loopback HTTP listener.
     pub fn prepare_native_quit(&self, instance: &str) -> Result<(), String> {
         let mut state = self.inner.state.lock().unwrap();
-        if !Self::idle_check(&mut state, instance, true)? {
+        if !Self::shutdown_check(&mut state, instance, true, false)? {
             return Err("Tot couldn’t confirm the selected host is idle. Finish active work and try again.".into());
         }
         state.closed = true;
         Ok(())
     }
 
-    fn idle_check(state: &mut State, instance: &str, commit: bool) -> Result<bool, String> {
+    fn shutdown_check(state: &mut State, instance: &str, commit: bool, update: bool) -> Result<bool, String> {
         let unit = "tot-local.service";
         let socket = state.running.get_mut(unit)
             .and_then(|entry| entry.lease.as_mut())
@@ -349,6 +349,12 @@ impl Supervisor {
             writeln!(socket, "quit {instance}")?;
             let mut reply = [0u8; 1];
             socket.read_exact(&mut reply)?;
+            // Idle hosts, including older versions, understand quit. Only an
+            // update may ask a busy host to persist continuations.
+            if update && reply == *b"N" {
+                writeln!(socket, "update {instance}")?;
+                socket.read_exact(&mut reply)?;
+            }
             if reply != *b"Y" {
                 return Ok(false);
             }
