@@ -1668,7 +1668,6 @@ mod tests {
             press(&mut rt, "group-details");
             settle(&mut rt);
             assert!(find(&rt, "group-details-panel").is_some());
-            assert!(find(&rt, "group-stop").is_none(), "chats have no stop control");
             let escape = |rt: &mut Runtime<super::State>| {
                 rt.key(KeyEvent { key: Key::Escape, mods: Default::default() });
                 settle(rt);

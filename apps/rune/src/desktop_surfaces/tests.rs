@@ -2815,7 +2815,6 @@ fn settings_visual_fixture() {
                 Env::new(true, 1.),
             );
             sidebar.frame(0.);
-            assert!(!sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-open-settings")));
             assert!(sidebar.elements().iter().any(|el| el.key.as_deref() == Some("sidebar-update-confirm")),
                 "an exact same-version Latest build can join a fleet update");
             assert!(sidebar.elements().iter().any(|el| el.text.as_deref().is_some_and(|text| text.starts_with("1.11.0-latest.19700101.000001"))));

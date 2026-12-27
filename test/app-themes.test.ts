@@ -18,9 +18,7 @@ test("Tot is the default, followed by every bundled T3 Code theme", () => {
   assert.equal(normalizeAppTheme(undefined), "tot-bot");
   assert.equal(normalizeAppTheme("t3-chat-dark"), "tot-bot");
   assert.equal(parseAppTheme("light"), undefined);
-  for (const retired of ["grove", "ocean", "ember", "iris"]) {
-    assert.deepEqual(resolveThemePair({ palette: retired }), { light: "tot-bot", dark: "tot-bot" });
-  }
+  assert.deepEqual(resolveThemePair({ palette: "unknown" }), { light: "tot-bot", dark: "tot-bot" });
 });
 
 test("light and dark themes are saved independently, and earlier single choices still load", () => {

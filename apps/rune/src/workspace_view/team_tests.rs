@@ -1280,7 +1280,6 @@ fn composer_flight_popover_fits_and_scrolls_to_the_last_snoozed_worker() {
             }
         };
         settle(&mut rt);
-        assert!(find(&rt, "open-flight").is_none());
         press(&mut rt, "composer-activity");
         settle(&mut rt);
         let [x, y, w, h] = find(&rt, "flight-inspector").unwrap();

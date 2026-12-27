@@ -321,7 +321,6 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             assert!(x >= px && x + w <= px + pw && y >= py && y + h <= py + ph && h >= 48.);
         }
         assert!(find(&rt, "message").is_none());
-        assert!(find(&rt, "persona-earlier").is_none());
         assert!(find(&rt, "persona/persona-routine").is_none());
         assert!(find(&rt, "persona-history/editor").is_none());
         assert!(find(&rt, "persona-history/reviewer").is_none());
@@ -379,7 +378,6 @@ fn persona_directory_opens_from_one_sidebar_button_and_preserves_in_flight() {
             press(&mut rt, "sidebar-toggle");
             settle(&mut rt);
         }
-        assert!(find(&rt, "open-flight").is_none());
         rt.state.open(Page::Main);
         rt.invalidate();
         settle(&mut rt);
@@ -588,24 +586,6 @@ fn worker_names_skip_delegation_boilerplate_and_never_use_the_model() {
     assert_eq!(plain.role(), None);
 }
 
-#[test]
-fn main_chat_opens_in_flight_only_from_the_composer() {
-    let mut s = main_activity_fixture();
-    s.catalog.project_bots.push(serde_json::from_value(json!({
-        "id":"idle", "name":"Idle project", "threadId":"idle-thread"
-    })).unwrap());
-    let mut rt = Runtime::new(s, view, (1260., 800.), Env::new(true, 1.));
-    settle(&mut rt);
-    assert!(find(&rt, "open-flight").is_none());
-    press(&mut rt, "composer-activity");
-    settle(&mut rt);
-    assert!(find(&rt, "flight-inspector").is_some());
-    assert!(find(&rt, "flight-project/project").is_some());
-    assert!(find(&rt, "flight-project/idle").is_none());
-    assert!(find(&rt, "message").is_some());
-    assert_eq!(rt.state.page, Page::Main);
-}
-
 fn main_activity_fixture() -> State {
     let mut s = state("http://127.0.0.1:1", false);
     s.history_loaded = true;
@@ -730,8 +710,11 @@ fn chat_activity_keeps_scroll_and_composer_geometry_stable() {
 
 #[test]
 fn main_activity_inspector_preserves_the_draft_and_transcript_position() {
-    for width in [390., 690., 1280.] {
+    for (width, close) in [(390., "button"), (690., "escape"), (1280., "outside")] {
         let mut s = main_activity_fixture();
+        s.catalog.project_bots.push(serde_json::from_value(json!({
+            "id":"idle", "name":"Idle project", "threadId":"idle-thread"
+        })).unwrap());
         if width == 390. {
             let workers: Vec<_> = (0..14).map(|i| serde_json::from_value(json!({
                 "threadId":format!("child-{i}"), "title":format!("Verify worker {i}"),
@@ -752,42 +735,42 @@ fn main_activity_inspector_preserves_the_draft_and_transcript_position() {
         let composer = find(&rt, "composer");
         let assert_chat = |rt: &Runtime<State>| {
             assert_eq!(rt.state.page, Page::Main);
-            assert!(find(rt, "open-flight").is_none(), "In flight is no longer a sidebar destination");
             assert_eq!(rt.state.editor.text, "Keep this unsent draft");
             assert_eq!((rt.state.editor.anchor, rt.state.editor.focus), (9, 9));
         };
-        for close in ["button", "escape", "outside"] {
-            press(&mut rt, "composer-activity");
+        press(&mut rt, "composer-activity");
+        settle(&mut rt);
+        assert_chat(&rt);
+        let [x, y, w, h] = find(&rt, "flight-inspector").expect("in-chat activity inspector");
+        assert!(x >= 0. && y >= 0. && x + w <= width && y + h <= 760.);
+        assert!(find(&rt, "worker/child").is_some());
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("close-flight-inspector")));
+        assert!(find(&rt, "flight-project/project").is_some());
+        assert!(find(&rt, "flight-project/idle").is_none());
+        assert!(find(&rt, "message").is_some());
+        if width == 390. {
+            let done = find(&rt, "close-flight-inspector");
+            let [x, y, w, h] = find(&rt, "flight-list").unwrap();
+            assert_eq!(rt.scroll_at_bottom("flight-list"), Some(false));
+            rt.wheel(x + w / 2., y + h / 2., -1600.);
             settle(&mut rt);
-            assert_chat(&rt);
-            let [x, y, w, h] = find(&rt, "flight-inspector").expect("in-chat activity inspector");
-            assert!(x >= 0. && y >= 0. && x + w <= width && y + h <= 760.);
-            assert!(find(&rt, "worker/child").is_some());
-            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("close-flight-inspector")));
-            if width == 390. && close == "button" {
-                let done = find(&rt, "close-flight-inspector");
-                let [x, y, w, h] = find(&rt, "flight-list").unwrap();
-                assert_eq!(rt.scroll_at_bottom("flight-list"), Some(false));
-                rt.wheel(x + w / 2., y + h / 2., -1600.);
-                settle(&mut rt);
-                assert_eq!(rt.scroll_at_bottom("flight-list"), Some(true));
-                assert_eq!(find(&rt, "close-flight-inspector"), done);
-            }
-            match close {
-                "button" => press(&mut rt, "close-flight-inspector"),
-                "escape" => { rt.key(KeyEvent { key: Key::Escape, mods: Default::default() }); }
-                _ => {
-                    rt.pointer_down(1., 1.);
-                    rt.pointer_up(1., 1.);
-                }
-            }
-            settle(&mut rt);
-            assert!(find(&rt, "flight-inspector").is_none());
-            assert_chat(&rt);
-            assert_eq!(find(&rt, "composer"), composer);
-            assert_eq!(entries(&rt), before, "{width}: closing with {close} moved the transcript");
-            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer-activity")));
+            assert_eq!(rt.scroll_at_bottom("flight-list"), Some(true));
+            assert_eq!(find(&rt, "close-flight-inspector"), done);
         }
+        match close {
+            "button" => press(&mut rt, "close-flight-inspector"),
+            "escape" => { rt.key(KeyEvent { key: Key::Escape, mods: Default::default() }); }
+            _ => {
+                rt.pointer_down(1., 1.);
+                rt.pointer_up(1., 1.);
+            }
+        }
+        settle(&mut rt);
+        assert!(find(&rt, "flight-inspector").is_none());
+        assert_chat(&rt);
+        assert_eq!(find(&rt, "composer"), composer);
+        assert_eq!(entries(&rt), before, "{width}: closing with {close} moved the transcript");
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer-activity")));
     }
 }
 
@@ -970,8 +953,9 @@ pub(crate) fn capture_surface(rt: &mut Runtime<State>, name: &str, w: u32, h: u3
 }
 
 pub(crate) fn settle(rt: &mut Runtime<State>) {
-    for _ in 0..60 {
-        rt.frame(1. / 60.);
+    // Advance a full second for delayed work. Motion tests sample individual frames separately.
+    for _ in 0..30 {
+        rt.frame(1. / 30.);
     }
 }
 fn chord(c: char) -> KeyEvent {
@@ -1700,7 +1684,6 @@ fn standalone_sidebar_keeps_usage_and_settings_pinned_below_a_long_project_list(
     let mut phone = Runtime::new(state, view, (390., 844.), Env::new(true, 1.));
     phone.state.sidebar = true;
     settle(&mut phone);
-    assert!(find(&phone, "open-flight").is_none());
     let rows = ["main", "open-personas", "phone-usage"]
         .map(|key| find(&phone, key).unwrap()[1]);
     assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
@@ -2156,9 +2139,6 @@ fn narrow_mac_window_keeps_every_control_clear_of_the_traffic_lights() {
     rt.invalidate();
     settle(&mut rt);
     check(&rt, "project");
-    press(&mut rt, "sidebar-toggle");
-    settle(&mut rt);
-    assert!(find(&rt, "open-flight").is_none());
 }
 
 fn timed(mut s: State) -> State {

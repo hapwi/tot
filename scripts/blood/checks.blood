@@ -41,6 +41,10 @@ fn prepare_tests() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Ma
     // The database engine is compiled with the host. Run the integration
     // fixtures with optimized queries and the dev build's runtime checks.
     run("blood",["build","--dev","--opt","1","-o","./tot"],"backend/blood")?
+    prepare_peers()?
+}
+
+fn prepare_peers() needs { std.sys.Host } fails { Failure,std.sys.IoError } {
     run("blood",["build","--dev","relay.main","-o",".blood/tot-relay"],"backend/blood")?
     fixtures()?
 }
@@ -48,17 +52,26 @@ fn prepare_tests() needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Ma
 fn run_host_tests(args: [str]) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
     prepare_tests()?
     let root = std.sys.Fs.resolve(".")?
+    test_with_host(args,"$root/backend/blood/tot")?
+}
+
+fn test_with_host(args: [str], host: str) needs { std.sys.Host } fails { Failure,std.sys.IoError } {
     // Some tests start external fixture peers. A compiler verdict from an
     // earlier executable cannot establish that the current pair works.
-    let command: Vec<str> = ["-u","TOT_EVAL_CASE","-u","TOT_EVAL_CLI","TOT_TEST_HOST=$root/backend/blood/tot","BLOOD_NO_VERDICT_CACHE=1","blood","test"]
+    let command: Vec<str> = ["-u","TOT_EVAL_CASE","-u","TOT_EVAL_CLI","TOT_TEST_HOST=$host","BLOOD_NO_VERDICT_CACHE=1","blood","test"]
     for arg in args { command.push(arg.clone()) }
     run("env",command.view_of(),"backend/blood")?
 }
 
-fn suite(group: str) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+fn suite_args(group: str) -> Vec<str> fails { Failure } {
     let targets = host_targets(group)?
     targets.push("--timeout")
     targets.push("120")
+    targets
+}
+
+fn suite(group: str) needs { std.sys.Host } fails { Failure,std.sys.IoError,std.Malformed,std.json.Bad } {
+    let targets = suite_args(group)?
     run_host_tests(targets.view_of())?
     if group=="local" {
         run("bun",["run","test:client"],".")?

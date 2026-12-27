@@ -78,11 +78,11 @@ priv fn eval_reports(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
         let words=attr(step,"say")
         let report=attr(step,"update")
         let id="eval-report-000$i"
+        let delivery=id.clone()
         let until=wh_deadline()
         if report=="" {
             std.sys.write_text("${h.root}/turns.jsonl",r#"{"match":"original release blocker","reply":"Currency rounding."}"#)?
             eval_post(h,id,words)?
-            while eval_reply(h)?!="Currency rounding." { wh_pause(until) }
         } else {
             std.sys.write_text("${h.repo}/README.md","$report\n")?
             let _=fixture_git(h.repo,["add","README.md"])?
@@ -95,12 +95,22 @@ priv fn eval_reports(h: HandoffHost) needs { std.sys.Host,SQLite,std.mem.Arena }
             ]
             std.sys.write_text("${h.root}/turns.jsonl",std.text.join(choices,"\n"))?
             eval_post(h,id,words)?
-            while scalar(h.tx,"SELECT report FROM tot_project_handoffs WHERE origin=? AND report IS NOT NULL",id,"")?=="" { wh_pause(until) }
-            while eval_reply(h)?!=report { wh_pause(until) }
+            loop {
+                delivery=scalar(h.tx,"SELECT report FROM tot_project_handoffs WHERE origin=? AND report IS NOT NULL",id,"")?
+                if delivery!="" { break }
+                wh_pause(until)
+            }
             assert first(h.tx,r#"SELECT count(*) FROM tot_project_handoffs a JOIN tot_project_chat b USING(source_id)
                 JOIN orchestration_v2_projection_messages m ON m.run_id=b.run_id AND m.role='assistant'
                 WHERE a.origin=? AND b.project_id=? AND m.payload_json->>'text'=?"#,[id.clone(),h.project.clone(),report.clone()],"")?=="1"
         }
+        // An unfinished-request check can append another reply before the next poll.
+        // Match the report delivery (or the recall question) to its own main-chat run.
+        let expected=if report=="" { "Currency rounding." } else { report.clone() }
+        while scalar(h.tx,r#"SELECT m.payload_json->>'text' FROM tot_chat_delivery d
+            JOIN orchestration_v2_projection_messages m USING(thread_id,run_id)
+            WHERE d.message_id=? AND m.thread_id GLOB 'tot-chat:*' AND m.role='assistant' AND m.streaming=0
+            ORDER BY m.rowid DESC LIMIT 1"#,delivery,"")?!=expected { wh_pause(until) }
         wh_idle(h)?
     }
     assert first(h.tx,"SELECT count(*) FROM tot_project_handoffs",[],"")?=="4"

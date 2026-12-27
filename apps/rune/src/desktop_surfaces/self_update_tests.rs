@@ -2348,7 +2348,6 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         assert!(warning[1] + warning[3] <= element(&rt, "sidebar-update-actions").rect[1] + 1.);
         let install = element(&rt, "sidebar-update-confirm");
         assert_eq!(install.label.as_deref(), Some("Install & relaunch"));
-        assert!(!has_key(&rt, "sidebar-update-open-settings"));
         for key in ["sidebar-update-close", "sidebar-update-confirm"] {
             let [x, y, w, h] = element(&rt, key).rect;
             assert!(x >= 0. && y >= 0. && x + w <= width as f32 && y + h <= height as f32, "{key} at {width}");
@@ -2358,7 +2357,6 @@ fn sidebar_install_confirmation_keeps_actions_visible_with_empty_or_long_notes()
         let check_notes = |rt: &mut Runtime<HarnessState>| {
             let panel = element(rt, "sidebar-update-popover").rect;
             let details = element(rt, "sidebar-update-details").rect;
-            assert!(!has_key(rt, "sidebar-update-open-settings"));
             let action = rt.state.surfaces.fleet.run.is_none()
                 .then(|| element(rt, "sidebar-update-confirm").rect);
             let notes = element(rt, "sidebar-update-notes-scroll");

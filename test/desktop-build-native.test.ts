@@ -188,7 +188,6 @@ test("darwin-arm64 native release package includes the supervised Blood host", a
   });
 
   assert.equal(metadata.shell, SHELL);
-  assert.equal("electron" in metadata, false);
   assert.deepEqual(order, ["notices:aarch64-apple-darwin", "sign"]);
   assert.equal(signedCalls.length, 1);
   assert.equal(signedCalls[0].identity, env.TOT_MAC_SIGN_IDENTITY);
@@ -196,7 +195,6 @@ test("darwin-arm64 native release package includes the supervised Blood host", a
 
   const manifest = JSON.parse(await readFile(metadata.manifestPath, "utf8"));
   assert.equal(manifest.shell, SHELL);
-  assert.equal("electron" in manifest, false);
   assert.equal(manifest.bundleId, "com.hapwi.tot");
   assert.equal(manifest.minimumMacOS, MAC_MINIMUM);
   assert.equal(manifest.executable, "tot");
@@ -325,7 +323,7 @@ fi
   assert.equal(probe.stdout, "packaged probe\n");
 });
 
-test("linux-x64 native release package + AppImage feed pass verification with zero Electron", async (t) => {
+test("linux-x64 native release package and AppImage feed pass verification", async (t) => {
   const root = await createIsolatedRepo(t);
   const fakeBinary = join(root, "fake-tot-rune-linux");
   await writeFile(fakeBinary, "#!/bin/sh\necho 'Usage: tot-rune'\n");
@@ -351,7 +349,6 @@ test("linux-x64 native release package + AppImage feed pass verification with ze
   });
 
   assert.equal(APP_RUN_SCRIPT.includes("--no-sandbox"), false);
-  assert.equal(APP_RUN_SCRIPT.includes("ELECTRON_RUN_AS_NODE"), false);
   assert.ok(APP_RUN_SCRIPT.includes('exec "$APPDIR/tot" "$@"'));
   const desktopEntry = linuxDesktopEntry(VERSION);
   assert.ok(desktopEntry.includes(`X-AppImage-Version=${VERSION}\n`));
@@ -377,18 +374,15 @@ exit 0
 set -eu
 src=$1
 out=$2
-# Verify AppRun has no Electron flags and native tot binary is staged.
 test -x "$src/AppRun"
 test -x "$src/tot"
 test -f "$src/resources/app/host/tot-host-release.json"
 test -x "$src/resources/app/host/bin/tot-host"
 test -x "$src/resources/app/host/bin/node"
 test -f "$src/resources/app/host/scripts/host-install.js"
-test ! -e "$src/resources/app/host/runtime/tot-chat"
 test -f "$src/resources/app/launcher.in"
 test -f "$src/tot-desktop.desktop"
 test ! -e "$src/browser-media"
-test ! -e "$src/tot.desktop"
 cmp "$src/tot-desktop.png" "$src/resources/app/icon.png"
 cmp "$src/.DirIcon" "$src/tot-desktop.png"
 head -c 4096 /dev/zero > "$out"

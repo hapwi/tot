@@ -68,7 +68,7 @@ fn stage_host(dest: str) needs { std.sys.Host } fails { std.sys.IoError, std.Mal
     std.sys.Stdio.write_out("$body\n")?
 }
 
-fn check_host() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, Failure, NotFound } {
+fn check_host(with_suite: bool) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad, Failure, NotFound } {
     check_host_sources()?
     dependencies()?
     run("blood",["test"],"scripts/blood")?
@@ -79,5 +79,19 @@ fn check_host() needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, s
     verify_host(bundle)?
     let home = std.sys.Env.var("HOME") ?? ""
     let path = std.sys.Env.var("PATH") ?? ""
-    run("env",["-i","HOME=$home","PATH=$path","TMPDIR=$work","backend/blood/test-packaging.sh","service",bundle],".")?
+    let env: Vec<str> = ["-i","HOME=$home","PATH=$path","TMPDIR=$work"]
+    if with_suite {
+        prepare_peers()?
+        let worker = std.sys.Fs.resolve("backend/blood/worker_fixture")?
+        env.push("TOT_TEST_WORKER=$worker")
+    }
+    env.push("backend/blood/test-packaging.sh")
+    env.push("service")
+    env.push(bundle.clone())
+    run("env",env.view_of(),".")?
+    // Exercise the same verified executable before the temporary bundle is removed.
+    if with_suite {
+        let targets = suite_args("host")?
+        test_with_host(targets.view_of(),"$bundle/bin/tot-host")?
+    }
 }
