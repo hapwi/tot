@@ -37,13 +37,14 @@ priv fn flight_assessments(host: Tx, rows: str, workers: str) -> str needs { SQL
             FROM json_each(s.value))
         FROM json_each(?1) w JOIN settings s ON s.key='workers:'||(w.value->>'id')
         LEFT JOIN settings o ON o.key='provider-outcome:'||(w.value->>'id')
-        LEFT JOIN json_each(?3) q ON q.value->>'workId'=w.value->>'id' AND q.value->>'completion'='assessed_outcome'
+        LEFT JOIN json_each((SELECT value FROM settings WHERE key='queue')) q
+          ON q.value->>'workId'=w.value->>'id' AND q.value->>'completion'='assessed_outcome'
         WHERE coalesce(o.value,q.value) IS NOT NULL AND EXISTS(
             SELECT 1 FROM json_each(s.value) a JOIN json_each(?2) b
               ON a.value->>'environmentId' IS b.value->>'environmentId' AND a.value->>'threadId'=b.value->>'threadId'
              AND a.value->>'runId' IS b.value->>'runId')
         ORDER BY coalesce(o.value->>'assessedAt',q.value->>'completedAt',q.value->>'updatedAt','') DESC"#,
-        [rows.clone(),workers.clone(),setting(host,"queue","[]")?])?
+        [rows.clone(),workers.clone()])?
     defer { let _ = SQLite.finish(data) }
     let accepted: Vec<std.json.Value> = Vec.new()
     while next_row(data)? {
