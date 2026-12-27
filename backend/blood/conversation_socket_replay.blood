@@ -5,12 +5,25 @@ namespace tot
 fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { SQLite } fails { DbError } {
     if raw=="" { return "" }
     if kind=="message.updated" || kind=="turn-item.updated" {
-        let role = first(tx,r#"SELECT CASE WHEN (?2='message.updated' AND ?1->>'role'='assistant') OR (?2='turn-item.updated' AND ?1->>'type'='assistant_message') THEN 'assistant'
-            WHEN ((?2='message.updated' AND ?1->>'role'='user') OR (?2='turn-item.updated' AND ?1->>'type'='user_message')) AND ?1->>'createdBy'='user'
-              AND ?1->'notification' IS NULL AND ?1->'delegatedCompletion' IS NULL THEN 'user' ELSE '' END"#,[raw.clone(),kind.clone()],"")?
+        let (role,body_or_type) = {
+            let (field,assistant,user) = if kind=="message.updated" {
+                ("role","assistant","user")
+            } else {
+                ("type","assistant_message","user_message")
+            }
+            let row = statement(tx,r#"SELECT role,CASE WHEN role!='' THEN ?1->>'text' WHEN ?2='type' THEN ?1->>'type' END
+                FROM (SELECT CASE ?1->>?2 WHEN ?3 THEN 'assistant'
+                    WHEN ?4 THEN CASE WHEN ?1->>'createdBy'='user' AND ?1->'notification' IS NULL
+                        AND ?1->'delegatedCompletion' IS NULL THEN 'user' ELSE '' END ELSE '' END AS role)"#,
+                [raw.clone(),field,assistant,user])?
+            defer { let _ = SQLite.finish(row) }
+            if !next_row(row)? { return "" }
+            let role = column(row,0)?
+            if role=="" && kind=="message.updated" { return "" }
+            (role,column(row,1)?)
+        }
         if role!="" {
-            let body = scalar(tx,"SELECT ?->>'text'",raw,"")?
-            let text = if role=="assistant" { live_reply_text(body) } else { body }
+            let text = if role=="assistant" { live_reply_text(body_or_type) } else { body_or_type }
             return first(tx,r#"SELECT json_object('id',?1->>'id','threadId',?2,'runId',?1->>'runId','nodeId',?1->>'nodeId',
                 'type',?1->>'type','messageId',?1->>'messageId','role',?3,'createdBy',?1->>'createdBy',
                 'creationSource',?1->>'creationSource','inputIntent',?1->>'inputIntent','text',?4,
@@ -21,8 +34,7 @@ fn conversation_event(tx: Tx, thread: str, kind: str, raw: str) -> str needs { S
                         'sizeBytes',value->>'sizeBytes')) FROM json_each(?1,'$.attachments') WHERE value->>'type' IN ('image','file'))))
                 WHERE json_type(?1,'$.text')='text' AND json_type(?1,'$.id')='text'"#,[raw.clone(),thread.clone(),role,text],"")?
         }
-        if kind=="message.updated" { return "" }
-        let item = scalar(tx,"SELECT ?->>'type'",raw,"")?
+        let item = body_or_type
         if item=="user_message" || item=="assistant_message" { return "" }
         if item=="dynamic_tool" {
             let visual = first(tx,"SELECT json_set(json_remove(value,'$.output'),'$.outputOmitted',json('true')) FROM json_each(?) WHERE value->>'id'=?->>'id'",
