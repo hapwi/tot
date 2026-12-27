@@ -7,6 +7,12 @@ const go = {
   sha256: '65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40',
 }
 
+// These checks consume only the Go module and pinned workflow settings.
+// Neither binary leaves the job. Keep installing Go for partial cache hits.
+const transportCache = {
+  inputs: ['network/tailnet/**', '.source/workflows/ci.ts', 'go.work*', 'network/go.work*'],
+}
+
 // JavaScript is confined to viewer and client packaging tools.
 const registry = ['registry.npmjs.org']
 const asUser = 'runuser -u totci -- env HOME=/home/totci FORCE_COLOR=0'
@@ -78,14 +84,17 @@ export default defineWorkflow('ci', {
       },
       {
         name: 'Private transport tests',
+        cache: transportCache,
         run: 'export PATH="$HOME/go/bin:$PATH"\ncd network/tailnet && go test -mod=readonly -timeout 5m ./...',
       },
       {
         name: 'Compile the Linux transport',
+        cache: transportCache,
         run: 'export PATH="$HOME/go/bin:$PATH"\ncd network/tailnet && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /tmp/tot-tailnet .',
       },
       {
         name: 'Compile the Mac transport',
+        cache: transportCache,
         run: 'export PATH="$HOME/go/bin:$PATH"\ncd network/tailnet && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/tot-tailnet-mac .',
       },
     ],
