@@ -179,7 +179,9 @@ fn project_brief_http(host: Tx, req: http.Request, now: i64) -> http.Response
 
     let direction: Vec<BriefFact> = Vec.new()
     let commitments: Vec<BriefFact> = Vec.new()
-    let fstmt = statement(host, r#"SELECT key, category, value, status, source, updated_at FROM memory_facts
+    let fstmt = statement(host, r#"SELECT key, category, value, status,
+        CASE WHEN json_valid(source) THEN coalesce(source->>'kind','') ELSE '' END, updated_at
+        FROM memory_facts
         WHERE scope=? AND status IN ('current','open') AND category IN ('project','decision','commitment')
         ORDER BY corrected DESC, updated_at DESC LIMIT 60"#, [project_id.clone()])?
     defer { let _ = SQLite.finish(fstmt) }
@@ -188,10 +190,9 @@ fn project_brief_http(host: Tx, req: http.Request, now: i64) -> http.Response
         let category = column(fstmt, 1)?
         let value = column(fstmt, 2)?
         let status = column(fstmt, 3)?
-        let source = column(fstmt, 4)?
+        let kind = column(fstmt, 4)?
         let updated_at = column(fstmt, 5)?
         if regex.is_match(secrets, value) { continue }
-        let kind = scalar(host, "SELECT CASE WHEN json_valid(?1) THEN coalesce(?1->>'kind','') ELSE '' END", source, "")?
         let from_user = kind == "user" || kind == "correction"
         if category == "project" || category == "decision" {
             direction.push(BriefFact { key, value, updated_at, from_user })
