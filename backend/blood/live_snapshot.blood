@@ -117,8 +117,11 @@ fn live_snapshot(host: Tx, tx: Tx) -> str needs { SQLite } fails { DbError, std.
             json_object('activityWorkId',?3->>'$'))"#,[column(rows,0)?,work,activity],"")?)
     }
     let runs = "[${std.text.join(entries,",")}]"
-    let replies = live_replies(tx,thread,attr(record,"environmentId"),runs)?
-    let activity = live_activity(tx,thread,runs)?
+    let (replies,activity) = if entries.len()==0 {
+        ("[]","[]")
+    } else {
+        (live_replies(tx,thread,attr(record,"environmentId"),runs)?,live_activity(tx,thread,runs)?)
+    }
     first(tx,r#"SELECT json_object('type','snapshot','threadId',?,'runs',json(?),'replies',json(?),'activity',json(?))"#,
         [thread,runs,replies,activity],"")?
 }
