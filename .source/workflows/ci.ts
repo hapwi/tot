@@ -33,18 +33,27 @@ const prepare = (name: string, packages: string) => ({
   ].join('\n'),
 })
 
+// Source reuses a passing job only within the same PR and always checks
+// the workflow itself. Include new files by default, except for the Go module.
+const docs = ['!docs/**', '!README.md', '!CHANGELOG.md']
+const nativeApps = ['!apps/native/**', '!apps/rune/**']
+const clientInputs = ['**', ...docs, '!backend/blood/**', '!backend/blood-fixtures/**', '!network/tailnet/**']
+
 export default defineWorkflow('ci', {
   on: [pullRequest({ branches: ['main'] }), push({ branches: ['main'] }), manual()],
 })
   .job('milestone', {
     image,
     user: 'nonroot',
+    inputs: [...clientInputs, ...nativeApps],
     egress: registry,
     timeoutMinutes: 10,
     steps: [{ name: 'Check viewer and desktop packaging types', run: client('bun run typecheck') }],
   })
   .job('harness', {
     image,
+    // Desktop packaging tests read Rune assets and Rust sources.
+    inputs: clientInputs,
     egress: ['deb.debian.org', ...registry],
     timeoutMinutes: 15,
     steps: [
@@ -55,6 +64,7 @@ export default defineWorkflow('ci', {
   .job('build', {
     image,
     egress: ['deb.debian.org', 'github.com', 'release-assets.githubusercontent.com', 'codeload.github.com', ...registry],
+    inputs: ['**', ...docs, ...nativeApps],
     timeoutMinutes: 30,
     steps: [
       prepare('Prepare the native toolchain', 'clang-19 lld-19 binutils sqlite3 socat libdigest-sha-perl lsof iproute2 procps'),
@@ -69,6 +79,7 @@ export default defineWorkflow('ci', {
   .job('transport', {
     image,
     user: 'nonroot',
+    inputs: ['network/tailnet/**', 'go.work*', 'network/go.work*'],
     egress: ['go.dev', 'dl.google.com', 'proxy.golang.org', 'sum.golang.org', 'storage.googleapis.com'],
     timeoutMinutes: 15,
     env: { GOTOOLCHAIN: 'local' },
