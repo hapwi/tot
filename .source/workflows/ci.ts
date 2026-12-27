@@ -67,6 +67,16 @@ export default defineWorkflow('ci', {
   })
   .job('build', {
     image,
+    // Compare the full PR with main, or a push with the last green revision.
+    // Missing base (including a shallow checkout) or a diff error runs the job.
+    checkout: { depth: 8 },
+    if: async (ctx) => {
+      if (!ctx.base || ctx.event === 'manual') return true
+      const unrelated = ['apps/rune', 'apps/native', 'docs', 'README.md', 'CHANGELOG.md']
+      const excludes = unrelated.map((path) => `:(top,exclude,literal)${path}`)
+      const diff = await ctx.sh.nothrow`git diff --quiet --no-renames ${ctx.base} ${ctx.head} -- . ${excludes}`
+      return diff.code !== 0
+    },
     egress: ['deb.debian.org', 'github.com', 'release-assets.githubusercontent.com', 'codeload.github.com', ...registry],
     inputs: ['**', ...docs, ...nativeApps],
     timeoutMinutes: 30,
