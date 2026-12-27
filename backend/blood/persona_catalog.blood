@@ -7,9 +7,10 @@ fn persona_entries(host: Tx, tx: Tx, env: str) -> std.json.Value
     let out: Vec<std.json.Value> = Vec.new()
     if env != "" {
         for p in personas()? {
-            let main = stored_json(host,"act-as-thread:${p.id}")?.as_str() ?? ""
+            let (stored,ids) = persona_thread_settings(host,p.id)?
+            let main = stored.as_str() ?? ""
             let threads: Vec<str> = Vec.new()
-            for thread in persona_threads(host,p.id)? {
+            for thread in ids {
                 if marked(host,"group-member-thread:$thread")? { continue }
                 let project = stored_json(host,"act-as-thread-project:$thread")?.as_str() ?? ""
                 if !persona_conversation(host,tx,env,project,thread)? { continue }

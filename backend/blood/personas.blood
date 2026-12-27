@@ -280,20 +280,26 @@ fn save_persona(host: Tx, input: std.json.Value) -> Persona needs { SQLite, std.
     p
 }
 
-fn persona_threads(host: Tx, id: str) -> Vec<str> needs { SQLite } fails { DbError, std.json.Bad } {
+fn persona_thread_settings(host: Tx, id: str) -> (std.json.Value, Vec<str>) needs { SQLite } fails { DbError, std.json.Bad } {
+    let stored = stored_json(host,"act-as-thread:$id")?
+    let main = stored.as_str() ?? ""
     let out: Vec<str> = Vec.new()
-    let main = stored_json(host,"act-as-thread:$id")?.as_str() ?? ""
     if main != "" { out.push(main) }
     for thread in strings_of(stored_json(host,"act-as-threads:$id")?) { if thread != "" && !has_text(out,thread) { out.push(thread.clone()) } }
-    out
+    (stored,out)
+}
+
+fn persona_threads(host: Tx, id: str) -> Vec<str> needs { SQLite } fails { DbError, std.json.Bad } {
+    let (_,threads) = persona_thread_settings(host,id)?
+    threads
 }
 
 fn persona_detail(host: Tx, p: Persona) -> std.json.Value needs { SQLite, std.sys.Fs } fails { DbError, std.json.Bad, std.sys.IoError } {
     let folder = "${std.sys.Fs.resolve(".")?}/act-as/${p.id}"
     let files: Vec<str> = Vec.new()
     for entry in std.sys.Fs.list("act-as/${p.id}")? { if entry.kind == .File && note_name(entry.name) { files.push(entry.name.clone()) } }
-    let threads = persona_threads(host,p.id)?
-    let out = with_member(persona_json(p)?,"threadId",stored_json(host,"act-as-thread:${p.id}")?)
+    let (main,threads) = persona_thread_settings(host,p.id)?
+    let out = with_member(persona_json(p)?,"threadId",main)
     out = with_member(out,"threadIds",text_array(threads)?)
     with_member(with_member(out,"folder",json_text(folder)),"files",text_array(files)?)
 }
