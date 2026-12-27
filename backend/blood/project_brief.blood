@@ -234,7 +234,6 @@ fn project_brief_http(host: Tx, req: http.Request, now: i64) -> http.Response
 
     let goals: Vec<BriefGoal> = Vec.new()
     let outputs: Vec<BriefOutput> = Vec.new()
-    let thread_set = std.Set.new<str>()
     for i in 0..work_ids.len() {
         let wid = work_ids[i].clone()
         if goals.len() < 6 && env != "" {
@@ -255,10 +254,18 @@ fn project_brief_http(host: Tx, req: http.Request, now: i64) -> http.Response
             let acreated = column(art_stmt, 2)?
             if aid != "" { outputs.push(BriefOutput { id: aid, title: atitle, created_at: acreated }) }
         }
-        let thr_stmt = statement(host, r#"SELECT w.value->>'threadId' FROM settings s, json_each(s.value) w
-            WHERE s.key=?1 AND length(coalesce(w.value->>'threadId',''))>0
+    }
+
+    let thread_set = std.Set.new<str>()
+    if !work_ids.is_empty() {
+        // Give bsqlite two columns to join so it can probe the settings key index.
+        let thr_stmt = statement(host, r#"SELECT w.value->>'threadId'
+            FROM (SELECT 'workers:'||value AS worker_key FROM json_each(?1)) ids
+            JOIN settings s ON s.key=ids.worker_key
+            JOIN json_each(s.value) w
+            WHERE length(coalesce(w.value->>'threadId',''))>0
               AND (w.value->>'projectId' IS NULL OR w.value->>'projectId'='' OR w.value->>'projectId'=?2)"#,
-            ["workers:$wid", project_id.clone()])?
+            [std.json.encode(work_ids), project_id.clone()])?
         defer { let _ = SQLite.finish(thr_stmt) }
         while next_row(thr_stmt)? {
             let tid = column(thr_stmt, 0)?
