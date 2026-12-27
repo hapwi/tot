@@ -27,7 +27,10 @@ const prepare = (name: string, packages: string) => ({
     'set -euo pipefail',
     "sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources",
     'apt-get update',
-    `apt-get install -y --no-install-recommends curl git zip unzip ${packages}`,
+    // A transient HTTP 400 on one .deb can cost another full runner queue.
+    // Retry installation once, keeping downloaded packages and the same index.
+    `installTools=(apt-get install -y --no-install-recommends curl git zip unzip ${packages})`,
+    '"${installTools[@]}" || "${installTools[@]}"',
     'useradd --create-home --shell /bin/bash totci',
     'chown -R totci: .',
   ].join('\n'),
