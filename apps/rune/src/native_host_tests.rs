@@ -147,6 +147,16 @@ fn release() -> PathBuf {
 #[test]
 #[ignore = "requires a staged Blood release and sqlite3"]
 fn native_host_migrates_a_stopped_installation() {
+    migration_fixture(false);
+}
+
+#[test]
+#[ignore = "requires a staged Blood release and sqlite3"]
+fn native_host_migrates_from_update_button() {
+    migration_fixture(true);
+}
+
+fn migration_fixture(supervised: bool) {
     let temp = TempHome::new();
     let dir = &temp.0;
     let source = dir.join("source");
@@ -207,7 +217,7 @@ fn native_host_migrates_a_stopped_installation() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     // Only the previous service *record* is present. No old executable is needed.
-    let unit = json!({"args":[program.join("bin/node"),format!("--env-file-if-exists={}",base.join("host.env").display()),program.join("src/server.ts")],
+    let unit = json!({"args":[program.join("bin/node"),format!("--env-file-if-exists={}",base.join("host.env").display()),program.join(if supervised { "src/server.js" } else { "src/server.ts" })],
         "cwd":program,"restart":"on-failure","restartSec":2,"environment":{
             "HOME":home,"PATH":"/usr/bin:/bin","TOT_PORT":port.to_string(),"TOT_DATA_DIR":old,"TOT_HOST_RELEASE":"1",
             "TOT_SUPERVISOR":directory,"NODE_OPTIONS":"never-carry-forward","TOT_APNS_TOPIC":"test.example"
@@ -280,7 +290,82 @@ fn native_host_migrates_a_stopped_installation() {
     assert!(migrate().is_err());
     fs::write(staged.join("import.pending"), sha(receipt.as_bytes())).unwrap();
     // Recovery is available offline even without a provider executable.
-    migrate().unwrap();
+    if supervised {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+        owner.close(&["tot-local.service"]);
+        let socket = UnixListener::bind(directory.join("supervisor.sock")).unwrap();
+        let peer = std::thread::spawn(move || {
+            for expected in [
+                ("host-owner", "tot-local.service"),
+                ("status", "tot-chat.service"),
+                ("host-owner", "tot-local.service"),
+                ("status", "tot-chat.service"),
+                ("stop", "tot-chat.service"),
+                ("start", "tot-chat.service"),
+                ("start", "tot-local.service"),
+                ("host-owner", "tot-local.service"),
+                ("status", "tot-chat.service"),
+                ("stop", "tot-chat.service"),
+                ("host-owner", "tot-local.service"),
+            ] {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["action"], expected.0);
+                assert_eq!(req["unit"], expected.1);
+                writeln!(stream, "{}", json!({"ok":true,"status":"active"})).unwrap();
+            }
+        });
+        private_dir(&program.join("bin")).unwrap();
+        private_dir(&program.join("scripts")).unwrap();
+        write_new(
+            &program.join("scripts/host-install.js"),
+            b"--prepare-quit",
+            0o600,
+        )
+        .unwrap();
+        write_new(
+            &program.join("bin/node"),
+            br#"#!/bin/sh
+[ "$2" = --prepare-quit ] || exit 2
+if [ -f busy ]; then
+  echo '"Tot is still working or waiting for a decision. Try again when idle."'
+  exit 1
+fi
+"#,
+            0o700,
+        )
+        .unwrap();
+        let update = |bundle: &Path| {
+            bridge(
+                bundle,
+                &directory,
+                &home,
+                home.as_os_str(),
+                Change::Migrate {
+                    instance: instance.clone(),
+                    receipt: sha(receipt.as_bytes()),
+                },
+                false,
+            )
+        };
+        fs::write(program.join("busy"), "").unwrap();
+        assert!(matches!(
+            update(&release()),
+            Err(HostUpdateInstallError::WaitingForWork { .. })
+        ));
+        fs::remove_file(program.join("busy")).unwrap();
+        assert!(update(&program).is_err());
+        assert_eq!(fs::read_to_string(&record).unwrap(), receipt);
+        update(&release()).unwrap();
+        peer.join().unwrap();
+    } else {
+        migrate().unwrap();
+        assert!(migrate().is_err());
+        owner.close(&["tot-local.service"]);
+    }
     assert!(base.read_dir().unwrap().any(|e| {
         e.unwrap()
             .file_name()
@@ -288,7 +373,6 @@ fn native_host_migrates_a_stopped_installation() {
             .starts_with("unconfirmed-")
     }));
     assert!(!staged.join("import.pending").exists());
-    assert!(migrate().is_err());
     let selected: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     assert_eq!(selected["instanceId"], instance);
     assert_eq!(selected["runtime"], "blood");
@@ -334,7 +418,6 @@ fn native_host_migrates_a_stopped_installation() {
         original,
         (fs::read(&db).unwrap(), fs::read(&execution).unwrap())
     );
-    owner.close(&["tot-local.service"]);
     let reopened = Supervisor::listen(directory).unwrap();
     reopened.start("tot-local.service").unwrap();
     verify(&selected, selected["origin"].as_str().unwrap()).unwrap();
@@ -420,7 +503,7 @@ fn native_host_updates_only_when_idle_and_recovers_on_failure() {
         receipt: digest.clone(),
         stable_return: false,
     };
-    let blocked = Candidate::stage(&candidate, &directory, home, 0, &request).unwrap();
+    let blocked = Candidate::stage(&candidate, &directory, home, 0, &request, false).unwrap();
     let collision = blocked.slot.join("previous/tot.db");
     fs::write(collision, b"occupied").unwrap();
     let error = replace(&owner, &directory, home, bin.as_os_str(), blocked);

@@ -90,6 +90,15 @@ pub fn request_with_timeout(
     unit: &str,
     timeout: Duration,
 ) -> Result<(), RequestError> {
+    service_request(directory, action, unit, timeout).map(drop)
+}
+
+pub fn service_request(
+    directory: &Path,
+    action: &str,
+    unit: &str,
+    timeout: Duration,
+) -> Result<bool, RequestError> {
     let mut stream =
         UnixStream::connect(directory.join(SOCKET)).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
@@ -111,7 +120,7 @@ pub fn request_with_timeout(
         .map_err(|_| RequestError::Unavailable)?;
     let reply: Value = serde_json::from_str(&line).map_err(|_| RequestError::Unavailable)?;
     match (reply["ok"].as_bool(), reply["error"].as_str()) {
-        (Some(true), _) => Ok(()),
+        (Some(true), _) => Ok(reply["status"] == "active"),
         (Some(false), Some(SHUTTING_DOWN)) => Err(RequestError::Unavailable),
         (Some(false), reason) => Err(RequestError::Refused(
             reason

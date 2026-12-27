@@ -1888,7 +1888,15 @@ pub fn blood_host_release(root: &Path) -> Result<serde_json::Value, String> {
     {
         return Err(invalid.into());
     }
+    let launcher = root.join("bin/node");
+    let marker = root.join("scripts/host-install.js");
+    let bridge = file(&launcher) && dir(&root.join("scripts")) && file(&marker)
+        && fs::metadata(&marker).is_ok_and(|m| m.len() == 0)
+        && fs::read(&launcher).is_ok_and(|b| b == include_bytes!("../../../../scripts/host-update-bridge.sh"));
     for old in ["bin/node", "runtime", "scripts/host-install.js", "scripts/host-install.ts"] {
+        if bridge && matches!(old, "bin/node" | "scripts/host-install.js") {
+            continue;
+        }
         let entry = root.join(old).symlink_metadata();
         if !matches!(entry, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
             return Err(invalid.into());

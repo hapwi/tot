@@ -214,6 +214,7 @@ impl Candidate {
         home: &Path,
         port: u16,
         change: &Change,
+        stable_return: bool,
     ) -> io::Result<Self> {
         if !home.is_absolute() || !directory.symlink_metadata()?.is_dir() {
             return Err(io::Error::other("Invalid supervisor folder."));
@@ -284,7 +285,7 @@ impl Candidate {
                 0o600,
             )?;
         }
-        let stable = matches!(
+        let stable = stable_return || matches!(
             change,
             Change::Update {
                 stable_return: true,
@@ -554,7 +555,7 @@ pub(super) fn install(
     if let Change::Update { instance, .. } = &change {
         owner.check_update_idle(instance)?;
     }
-    let next = Candidate::stage(bundle, &directory, home, port, &change).map_err(error)?;
+    let next = Candidate::stage(bundle, &directory, home, port, &change, false).map_err(error)?;
     replace(owner, &directory, home, path, next)
 }
 
@@ -647,3 +648,98 @@ fn replace(
 #[cfg(test)]
 #[path = "native_host_tests.rs"]
 mod tests;
+
+// The old desktop holds the real supervisor lock until its update helper
+// relaunches Rune. Give the verification process a separate, short-lived
+// lease while preparing the permanent service for the real directory.
+pub(super) fn bridge(
+    bundle: &Path,
+    directory: &Path,
+    home: &Path,
+    path: &OsStr,
+    change: Change,
+    stable_return: bool,
+) -> Result<(), HostUpdateInstallError> {
+    use crate::supervisor::{self, OWNER_STATUS};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let error = |e: io::Error| HostUpdateInstallError::Failed(e.to_string());
+    let service = |action, unit| {
+        supervisor::service_request(directory, action, unit, Duration::from_secs(60))
+            .map_err(|_| "Could not reach the previous Tot supervisor.")
+    };
+    let Change::Migrate { instance, .. } = &change else {
+        return Err("Expected a previous Tot installation.".into());
+    };
+    let base = directory.parent().ok_or(PRESERVE)?;
+    let old = Installed::load(directory, &change, home)
+        .map_err(error)?
+        .ok_or(PRESERVE)?;
+    let root = Path::new(string(&old.receipt, "root").map_err(error)?);
+    let installer = root.join("scripts/host-install.js");
+    let node = root.join("bin/node");
+    if !directory.join(UNIT).is_file()
+        || ![&node, &installer]
+            .iter()
+            .all(|p| p.canonicalize().is_ok_and(|v| v == **p))
+        || !fs::read_to_string(&installer).is_ok_and(|s| s.contains("--prepare-quit"))
+    {
+        return Err("This host needs the manual Upgrade this computer step.".into());
+    }
+    let owner = Supervisor::listen_owned(base.join("upgrade"), Arc::new(AtomicBool::new(true)))
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        if !service(OWNER_STATUS, "tot-local.service")? {
+            return Err("The previous Tot host is no longer running.".into());
+        }
+        let chat_active = service("status", "tot-chat.service")?;
+        old.unchanged(base).map_err(error)?;
+        // The installed helper checks active turns before and after closing
+        // intake. Never run a downloaded Node installer or force a busy quit.
+        let quit = Command::new(node)
+            .arg(installer)
+            .args(["--prepare-quit", instance])
+            .current_dir(root)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", path)
+            .env("TOT_SUPERVISOR", directory)
+            .envs(
+                ["XDG_DATA_HOME", "XDG_CONFIG_HOME"]
+                    .into_iter()
+                    .filter_map(|key| {
+                        old.spec["environment"][key]
+                            .as_str()
+                            .map(|value| (key, value))
+                    }),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .map_err(error)?;
+        if !quit.status.success() {
+            let reason = serde_json::from_slice::<String>(&quit.stdout)
+                .unwrap_or_else(|_| "Could not verify that the previous host is idle.".into());
+            if reason.contains("still working or waiting for a decision") {
+                return Err(HostUpdateInstallError::WaitingForWork { reason });
+            }
+            return Err(reason.into());
+        }
+        let migrate = || {
+            service("stop", "tot-chat.service")?;
+            old.unchanged(base).map_err(error)?;
+            let next = Candidate::stage(bundle, directory, home, 0, &change, stable_return)
+                .map_err(error)?;
+            service(OWNER_STATUS, "tot-local.service")?;
+            replace(&owner, directory, home, path, next)
+        };
+        let result = migrate();
+        if result.is_err() {
+            old.unchanged(base).map_err(error)?;
+            let chat = chat_active.then(|| service("start", "tot-chat.service"));
+            service("start", "tot-local.service")?;
+            chat.transpose()?;
+        }
+        result
+    })();
+    owner.close(&["tot-local.service"]);
+    result
+}

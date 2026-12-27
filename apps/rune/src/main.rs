@@ -9,7 +9,11 @@ mod supervisor;
 
 fn main() -> std::process::ExitCode {
     let mut raw = std::env::args_os().skip(1);
-    if raw.next().is_some_and(|arg| arg == host_session::ARG) {
+    let first = raw.next();
+    if first.as_deref() == Some("--upgrade-supervised-host".as_ref()) {
+        return exit(local_host::upgrade_supervised(raw.collect()));
+    }
+    if first.as_deref() == Some(host_session::ARG.as_ref()) {
         let result = match (raw.next(), raw.next()) {
             (Some(directory), None) if entry::stdin_is_launcher_pipe() => {
                 host_session::run(directory.into())

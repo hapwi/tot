@@ -10,7 +10,15 @@ fn stage_native_host(root: str, release: str) -> u8
     if !root.starts_with("/") || !root.ends_with("/host") || parent.kind!=.Dir ||
         (parent.mode & 63u16)!=0 || std.sys.Fs.lstat("$root/bin")?.kind!=.Dir ||
         std.sys.Fs.lstat("$root/bin/tot-host")?.kind!=.File ||
-        std.sys.Fs.exists("bin/node")? || std.sys.Fs.exists("runtime")? { return 1u8 }
+        std.sys.Fs.exists("runtime")? { return 1u8 }
+    // Desktop archives can carry the fixed Rune launcher for earlier updaters.
+    // Neither the launcher nor the empty marker is copied into the host.
+    if std.sys.Fs.exists("bin/node")? {
+        if std.sys.Fs.lstat("bin/node")?.kind!=.File ||
+            std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("bin/node")?.view_of()))!="9d138d7417f40a5e7d62bb56d865ab5f1f3a6e6723ac2b41d5d0343e84266d34" ||
+            std.sys.Fs.lstat("scripts/host-install.js")?.kind!=.File ||
+            std.sys.Fs.lstat("scripts/host-install.js")?.len!=0 { return 1u8 }
+    }
     let next = std.json.decode<std.json.Value>(release)?
     let previous = std.sys.Env.var("TOT_PREVIOUS_VERSION") ?? ""
     let commit = std.sys.Env.var("TOT_PREVIOUS_COMMIT") ?? ""

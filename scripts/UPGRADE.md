@@ -3,13 +3,25 @@
 Use the computer that hosts your conversations. A paired desktop can upgrade
 its own app independently. It cannot move the host's data.
 
-## First switch from the previous host
+## Update from a desktop-managed host
+
+Choose **Update** on the hosting desktop. A compatible update waits for active
+work and decisions, stops the old services and copies the stores into a private
+folder. Tot checks the new host’s identity and version before switching the
+installation record and reopening the desktop. The original stores stay in
+place. If copying or verification fails, Tot asks the previous supervisor to
+restart the original host. Check the chat and provider connections after
+relaunch. Some providers may need a new session.
+
+## Manual upgrade for older installations
+
+Use these steps for a separately managed service, an older desktop without
+the safe quit check or a package without the update launcher.
 
 1. Finish work, quit the previous desktop and stop its host and chat service.
    Keep a private backup of the app, its host folder, data and workspace.
    Allow room for a second copy of the databases and attachments.
-2. Install the first Blood desktop package manually. The earlier in-app
-   updater requires files that Blood no longer ships. Keep the old app for
+2. Install the Blood desktop package manually. Keep the old app for
    recovery. On Mac, the installer’s `--replace` option saves it alongside
    the new app.
 3. Open the new desktop and choose **Upgrade this computer**. Tot checks the

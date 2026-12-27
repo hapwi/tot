@@ -321,6 +321,50 @@ fn is_host_bundle(root: &Path) -> bool {
     tot_rune::blood_host_release(root).is_ok()
 }
 
+pub fn upgrade_supervised(args: Vec<std::ffi::OsString>) -> Result<(), String> {
+    let current = receipt()?.ok_or("Missing supervised host.")?;
+    let directory = current.base.join("supervisor");
+    let bundle = bundled_host()
+        .ok_or("Missing staged Blood host.")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if current.is_blood
+        || std::env::var_os("TOT_SUPERVISOR").as_deref() != Some(directory.as_os_str())
+        || std::env::current_dir().ok().as_ref() != Some(&bundle)
+        || args.first().map(Path::new) != Some(bundle.join("scripts/host-install.js").as_path())
+        || args.len() > 2
+        || args.get(1).is_some_and(|arg| arg != "--stable-return")
+    {
+        return Err("Expected a staged update from the installed Tot supervisor.".into());
+    }
+    let home = std::env::var_os("HOME").ok_or("Missing HOME.")?;
+    let path = std::env::var_os("PATH").ok_or("Missing PATH.")?;
+    let change = Change::Migrate {
+        instance: current.instance_id,
+        receipt: current.digest,
+    };
+    let result = native_host::bridge(
+        &bundle,
+        &directory,
+        Path::new(&home),
+        &path,
+        change,
+        args.len() == 2,
+    );
+    let mut reply = serde_json::json!({"origin": current.origin});
+    match result {
+        Ok(()) => {}
+        Err(HostUpdateInstallError::WaitingForWork { reason }) => {
+            reply["deferred"] = serde_json::json!({"reason":reason,"retry":"provider-session"});
+        }
+        Err(HostUpdateInstallError::Failed(reason)) => {
+            reply["deferred"] = serde_json::json!({"reason":reason});
+        }
+    }
+    println!("{reply}");
+    Ok(())
+}
+
 pub fn set_up(bundle: &Path) -> Result<(), String> {
     check_native_target(bundle, &host_base()?)?;
     set_up_host(bundle, Change::Setup).map_err(String::from)
@@ -478,7 +522,7 @@ pub fn install_update(
 }
 
 fn supports_host_relaunch(metadata: &serde_json::Value) -> bool {
-    metadata["runeHostRelaunch"].as_u64() == Some(1)
+    matches!(metadata["runeHostRelaunch"].as_u64(), Some(1 | 2))
 }
 
 #[cfg(test)]
@@ -518,7 +562,7 @@ mod tests {
     #[test]
     fn only_a_compatible_replacement_may_hold_host_ownership() {
         use serde_json::json;
-        for (capability, supported) in [(json!(null), false), (json!("1"), false), (json!(2), false), (json!(1), true)] {
+        for (capability, supported) in [(json!(null), false), (json!("1"), false), (json!(3), false), (json!(2), true), (json!(1), true)] {
             assert_eq!(supports_host_relaunch(&json!({ "runeHostRelaunch": capability })), supported);
         }
         assert!(!supports_host_relaunch(&json!({})));

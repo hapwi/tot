@@ -134,12 +134,13 @@ pub(super) fn validate_unit(
             return Err(io::Error::other(CHANGED));
         }
     } else if !root.starts_with(base.join("releases"))
-        || spec["args"]
-            != json!([
+        || !["src/server.ts", "src/server.js"].iter().any(|entry| {
+            spec["args"] == json!([
                 root.join("bin/node"),
                 format!("--env-file-if-exists={}", base.join("host.env").display()),
-                root.join("src/server.ts")
+                root.join(entry)
             ])
+        })
     {
         return Err(io::Error::other(CHANGED));
     }

@@ -1,6 +1,7 @@
+import { verifyHostUpdateBridge } from "./host-update-bridge.ts";
 import { appImageLauncher, LINUX_DESKTOP_ID } from "../src/desktop-support/appimage-launcher.ts";
 import { isRecord } from "../src/shared/json.ts";
-import { constants, existsSync } from "node:fs";
+import { constants } from "node:fs";
 import { cp, mkdir, readFile, writeFile, rename, chmod, access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -37,8 +38,7 @@ export async function installDesktop({
   if (appImage) await access(appImage);
   const host = join(artifact.path, "resources/app/host");
   await access(join(host, "bin/tot-host"), constants.X_OK);
-  if (["bin/node", "runtime", "scripts/host-install.js", "scripts/host-install.ts"].some(path => existsSync(join(host, path))))
-    throw new Error("Unexpected host runtime in this desktop artifact.");
+  await verifyHostUpdateBridge(host);
   const release: unknown = JSON.parse(await readFile(join(host, "tot-host-release.json"), "utf8"));
   if (!isRecord(release) || release.product !== "Tot" || release.hostProgram !== "blood-v1")
     throw new Error("The desktop requires a Blood host.");

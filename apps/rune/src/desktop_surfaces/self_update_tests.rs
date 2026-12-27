@@ -583,6 +583,14 @@ fn packaged_blood_host_must_match_the_desktop_release() {
     fs::write(&path, release.to_string()).unwrap();
     assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
     write_linux_host_fixture(root, "0.81.0");
+    fs::write(host.join("bin/node"), include_bytes!("../../../../scripts/host-update-bridge.sh")).unwrap();
+    assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
+    fs::create_dir_all(host.join("scripts")).unwrap();
+    fs::write(host.join("scripts/host-install.js"), b"").unwrap();
+    verify_packaged_identity(root, &host, &manifest, None).unwrap();
+    fs::write(host.join("scripts/host-install.js"), b"old installer").unwrap();
+    assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
+    fs::write(host.join("scripts/host-install.js"), b"").unwrap();
     fs::write(host.join("bin/node"), b"obsolete").unwrap();
     assert!(verify_packaged_identity(root, &host, &manifest, None).is_err());
 }

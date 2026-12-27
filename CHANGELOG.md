@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On supported desktop-managed hosts, Update waits for active work, copies your data to Blood and verifies the new host before switching. Your original data stays available for recovery.
 - You can send a new message immediately after stopping a reply. Tot starts it once the stopped turn’s checkpoint is saved.
 - Project leads now review results as they arrive while other workers keep going. They can wait for a whole group when results need to be considered together. You still get one combined report.
 - Tot keeps dependent tasks on hold when a prerequisite fails or is cancelled. Independent tasks can still proceed.

@@ -1,3 +1,4 @@
+import { verifyHostUpdateBridge } from "./host-update-bridge.ts";
 import { verifyMacDiskImage } from "./mac-disk-image.ts";
 import { sameSnapshotPreview, snapshotIdentity, snapshotPreview } from "./snapshot-identity.ts";
 import { assertDistributionEntries, assertDistributionTree } from "./packaged-source-maps.ts";
@@ -154,6 +155,7 @@ export async function verifyReleaseAssets({
 
   const hostRoot = dirname(hostPath);
   if (archiveEntries.some(name => name.startsWith(hostRoot + "/") &&
+      name !== hostRoot + "/bin/node" && name !== hostRoot + "/scripts/host-install.js" &&
       /\/(?:bin\/node|runtime|scripts\/host-install\.[jt]s|node_modules|src\/server\.js)(?:\/|$)/.test(name)))
     throw new Error("Legacy Node runtime found in the Blood package.");
 
@@ -186,6 +188,7 @@ export async function verifyReleaseAssets({
         await access(imageHost, fsConstants.X_OK);
         if (hash(await readFile(imageHost)) !== host.binarySha256)
           throw new Error("The AppImage and archive contain different Blood hosts.");
+        await verifyHostUpdateBridge(dirname(dirname(imageHost)), true);
         const fileType = execFileSync("file", ["-b", bin], { encoding: "utf8" }).trim();
         if (!/^ELF 64-bit LSB .*x86-64/.test(fileType))
           throw new Error(`Extracted Linux executable is not x86-64 ELF: ${fileType}`);
@@ -232,6 +235,7 @@ export async function verifyReleaseAssets({
         }
       }
     }
+    await verifyHostUpdateBridge(join(extracted, hostRoot), true);
     const binary = join(extracted, hostRoot, "bin/tot-host");
     await access(binary, fsConstants.X_OK);
     if (hash(await readFile(binary)) !== host.binarySha256)

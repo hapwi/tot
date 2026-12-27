@@ -1,3 +1,4 @@
+import { addHostUpdateBridge } from "./host-update-bridge.ts";
 import { buildMacDiskImage, notarize, type MacNotaryConfig } from "./mac-disk-image.ts";
 import { appImageLauncher } from "../src/desktop-support/appimage-launcher.ts";
 import { updateBlocks } from "./update-blocks.ts";
@@ -467,6 +468,7 @@ export async function packageDesktop({
       await rm(directory, { recursive: true, force: true });
       await mkdir(join(hostDirectory, ".."), { recursive: true });
       await rename(staged, hostDirectory);
+      if (release || snapshot || validation) await addHostUpdateBridge(hostDirectory);
       await mkdir(join(executable, ".."), { recursive: true });
       await cp(binary, executable);
       if (engine) {

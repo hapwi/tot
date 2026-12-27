@@ -126,7 +126,14 @@ else
   host="$workspace/unpacked/Tot.app/Contents/Resources/app/host"
 fi
 [ -x "$host/bin/tot-host" ] && [ -f "$host/tot-host-release.json" ] || fail 'The archive is missing the Blood host.'
-for old in bin/node runtime scripts/host-install.js scripts/host-install.ts; do
+sha256() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d " " -f1; }
+if [ -e "$host/bin/node" ] || [ -L "$host/bin/node" ] || [ -e "$host/scripts/host-install.js" ] || [ -L "$host/scripts/host-install.js" ]; then
+  [ ! -L "$host/bin/node" ] && [ -f "$host/bin/node" ] && [ -x "$host/bin/node" ] &&
+    [ ! -L "$host/scripts" ] && [ ! -L "$host/scripts/host-install.js" ] &&
+    [ -f "$host/scripts/host-install.js" ] && [ ! -s "$host/scripts/host-install.js" ] &&
+    [ "$(sha256 "$host/bin/node")" = "9d138d7417f40a5e7d62bb56d865ab5f1f3a6e6723ac2b41d5d0343e84266d34" ] || fail 'Unexpected host update launcher.'
+fi
+for old in runtime scripts/host-install.ts; do
   [ ! -e "$host/$old" ] && [ ! -L "$host/$old" ] || fail 'Unexpected host runtime in this archive.'
 done
 manifest_value() {
