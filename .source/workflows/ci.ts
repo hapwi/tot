@@ -2,6 +2,7 @@ import { cache, defineWorkflow, manual, pullRequest, push } from '@tanstack-sour
 
 // Checks only. Packaging, signing and releases stay in .github/workflows.
 const image = 'buildpack-deps:bookworm'
+const bloodObjects = 'backend/blood/.blood/ci-objects'
 const go = {
   version: '1.27.3',
   sha256: '65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40',
@@ -15,7 +16,7 @@ const transportCache = {
 
 // JavaScript is confined to viewer and client packaging tools.
 const registry = ['registry.npmjs.org']
-const asUser = 'runuser -u totci -- env HOME=/home/totci FORCE_COLOR=0'
+const asUser = `runuser -u totci -- env HOME=/home/totci FORCE_COLOR=0 BLOOD_OBJ_CACHE="$PWD/${bloodObjects}"`
 const client = (command: string) =>
   `bash scripts/ci-bun.sh bash -euc 'bun install --frozen-lockfile --ignore-scripts && ${command}'`
 
@@ -71,6 +72,16 @@ export default defineWorkflow('ci', {
     timeoutMinutes: 30,
     env: { TOT_CI_FIXTURE_DIR: 'backend/blood-fixtures/.blood/ci-peers' },
     steps: [
+      // Restore before prepare transfers the checkout to the non-root build user.
+      // Blood keys objects by compiler and emitted code. Never reuse test verdicts.
+      {
+        name: 'Restore Blood compiler objects',
+        do: async (ctx) => {
+          const { stdout } = await ctx.sh`git rev-parse HEAD:scripts/ci-blood.sh`
+          const task = Object.values(ctx.matrix).join('-') || 'host'
+          await cache({ key: `blood-objects-${task}-${stdout.trim()}`, paths: [bloodObjects] }).do(ctx)
+        },
+      },
       prepare('Prepare the native toolchain', 'clang-19 lld-19 binutils sqlite3 socat libdigest-sha-perl lsof iproute2 procps'),
       {
         name: 'Restore integration test helpers',
