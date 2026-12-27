@@ -8,7 +8,7 @@ priv struct RoomAct { turn: GroupTurn, kind: str }
 
 // The read-only check the idle loop makes before it takes a write lock.
 fn groups_ready(host: Tx, tx: Tx) -> bool needs { SQLite } fails { DbError, std.json.Bad } {
-    setting(host,"group-room-pending","[]")? != "[]" && next_act(host,tx)?.is_some()
+    setting(host,"group-room-pending","[]")? != "[]" && next_act(host,tx,false)?.is_some()
 }
 
 fn run_groups(host: Tx, tx: Tx) -> bool
@@ -17,7 +17,7 @@ fn run_groups(host: Tx, tx: Tx) -> bool
     let started = false
     // Steps can add turns. The limit keeps one pass short.
     for _ in 0u64..24u64 {
-        let .Some(act) = next_act(host,tx)? else { break }
+        let .Some(act) = next_act(host,tx,true)? else { break }
         started = true
         take_act(host,tx,act)?
     }
@@ -25,7 +25,7 @@ fn run_groups(host: Tx, tx: Tx) -> bool
     started
 }
 
-priv fn next_act(host: Tx, tx: Tx) -> Option<RoomAct> needs { SQLite } fails { DbError, std.json.Bad } {
+priv fn next_act(host: Tx, tx: Tx, include_text: bool) -> Option<RoomAct> needs { SQLite } fails { DbError, std.json.Bad } {
     let rooms = group_rooms(host)?
     let seen: Vec<str> = Vec.new()
     let now = window_now(host)?
@@ -50,7 +50,7 @@ priv fn next_act(host: Tx, tx: Tx) -> Option<RoomAct> needs { SQLite } fails { D
         if turn.queued { return .Some(RoomAct { turn: turn.clone(), kind: "send" }) }
         if turn.thread == "" || turn.message == "" { return .Some(RoomAct { turn: turn.clone(), kind: "lost" }) }
         let waiting = answer_open(tx,turn.thread,turn.message)?
-        for item in answers(tx,turn.thread,turn.message)? {
+        for item in answer_rows(tx,turn.thread,turn.message,include_text)? {
             if !answer_ended(item.status) { waiting = true } else if !has_text(turn.told,item.run) { return .Some(RoomAct { turn: turn.clone(), kind: "answer" }) }
         }
         if !waiting { return .Some(RoomAct { turn: turn.clone(), kind: "drop" }) }

@@ -145,13 +145,20 @@ fn attach_notes(host: Tx, tx: Tx, thread: str, message: str) needs { SQLite } fa
 struct Answer { run: str, status: str, text: str, at: str }
 
 fn answers(tx: Tx, thread: str, message: str) -> Vec<Answer> needs { SQLite } fails { DbError } {
+    answer_rows(tx,thread,message,true)?
+}
+
+// Readiness probes only need run state. Keep the correlated lookup inside CASE
+// so they skip reading turn items, even for answers that were already relayed.
+fn answer_rows(tx: Tx, thread: str, message: str, include_text: bool) -> Vec<Answer> needs { SQLite } fails { DbError } {
     let out: Vec<Answer> = Vec.new()
     let rows = statement(tx,r#"WITH own AS (SELECT run_id FROM tot_project_inputs WHERE thread_id=?1 AND message_id=?2),
         runs AS (SELECT run_id FROM own UNION SELECT w.run_id FROM tot_review_wakes w JOIN own ON w.parent_run=own.run_id WHERE w.run_id IS NOT NULL)
-        SELECT r.run_id,r.status,coalesce(r.completed_at,''),coalesce((SELECT i.payload_json->>'text' FROM orchestration_v2_projection_turn_items i
+        SELECT r.run_id,r.status,coalesce(r.completed_at,''),
+          CASE WHEN ?3='true' THEN coalesce((SELECT i.payload_json->>'text' FROM orchestration_v2_projection_turn_items i
             WHERE i.thread_id=r.thread_id AND i.run_id=r.run_id AND i.type='assistant_message' AND i.payload_json->>'status'='completed'
-              AND coalesce(i.payload_json->>'phase','final_answer')='final_answer' ORDER BY i.ordinal DESC LIMIT 1),'')
-        FROM runs JOIN orchestration_v2_projection_runs r USING(run_id) ORDER BY r.ordinal"#,[thread.clone(),message.clone()])?
+              AND coalesce(i.payload_json->>'phase','final_answer')='final_answer' ORDER BY i.ordinal DESC LIMIT 1),'') ELSE '' END
+        FROM runs JOIN orchestration_v2_projection_runs r USING(run_id) ORDER BY r.ordinal"#,[thread.clone(),message.clone(),"$include_text"])?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? { out.push(Answer { run: column(rows,0)?, status: column(rows,1)?, at: column(rows,2)?, text: column(rows,3)? }) }
     out
@@ -179,7 +186,7 @@ fn relay_answers(host: Tx, tx: Tx, write: bool) -> bool needs { SQLite } fails {
         let list = member(saved,"told")
         for i in 0u64..list.len() { if (list.at(i) ?? std.json.Value.Null).as_str() is .Some(id) { told.push(id.clone()) } }
         let waiting = answer_open(tx,thread,message)?
-        let found = answers(tx,thread,message)?
+        let found = answer_rows(tx,thread,message,write)?
         // A removed conversation can no longer answer.
         for item in found {
             if !answer_ended(item.status) { waiting = true; continue }

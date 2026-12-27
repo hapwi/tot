@@ -521,7 +521,12 @@ test "addressed image-only replies reach Tot once without treating progress or u
             SELECT id,CASE WHEN id='mine' THEN 'user' ELSE 'published' END,0,
             json_object('id',id,'type','image','name',id||'.png'),'bytes','thread',msg,pos FROM photos"#,[])?
 
+        let probe = answer_rows(tx,"thread","text",false)?
+        assert probe.len()==1 && probe[0].run=="text" && probe[0].status=="completed" && probe[0].at=="now" && probe[0].text==""
+        assert relay_answers(host,tx,false)?
+        assert first(host,"SELECT count(*) FROM messages",[],"")?=="0"
         assert relay_answers(host,tx,true)?
+        assert !relay_answers(host,tx,false)?
         assert !relay_answers(host,tx,true)?
         assert first(host,"SELECT count(*) FROM messages",[],"")?=="4"
         assert first(host,"SELECT text FROM messages WHERE id='act-as-reply:images'",[],"")?=="[[act-as:artist]]\n\nfront.png, back.png\nClose-up"
