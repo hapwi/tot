@@ -124,6 +124,15 @@ export default defineWorkflow('ci', {
     inputs: ['network/tailnet/**', 'go.work*', 'network/go.work*'],
     egress: ['go.dev', 'dl.google.com', 'proxy.golang.org', 'sum.golang.org', 'storage.googleapis.com'],
     timeoutMinutes: 15,
+    // A new PR may have no cached result yet. Only skip when Git proves
+    // the module, its workspace and the pinned tools match the base.
+    checkout: { depth: 8 },
+    if: async (ctx) => {
+      if (!ctx.base || ctx.event === 'manual') return true
+      const inputs = ['network/tailnet', ':(glob)go.work*', ':(glob)network/go.work*', '.source/workflows']
+      const diff = await ctx.sh.nothrow`git diff --quiet --no-renames ${ctx.base} ${ctx.head} -- ${inputs}`
+      return diff.code !== 0
+    },
     env: { GOTOOLCHAIN: 'local' },
     steps: [
       {
