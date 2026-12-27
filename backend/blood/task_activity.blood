@@ -90,7 +90,10 @@ fn task_change_current(host: Tx, source_work_id: str, task_id: str) -> str
 }
 
 fn task_change_activity(host: Tx, task_id: str) -> str needs { SQLite } fails { DbError, std.json.Bad } {
-    let rows = prepare(host, "SELECT id FROM work ORDER BY rowid")?
+    let rows = prepare(host, r#"SELECT w.id FROM settings s
+        CROSS JOIN work w ON w.id=substr(s.key,13)
+        WHERE s.key GLOB 'task-change:*' AND s.value NOT IN ('','null')
+        ORDER BY w.rowid"#)?
     defer { let _ = SQLite.finish(rows) }
     while next_row(rows)? {
         let wid = column(rows, 0)?
