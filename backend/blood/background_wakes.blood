@@ -19,13 +19,13 @@ fn background_work_pending(host: Tx, tx: Tx) -> bool needs { SQLite } fails { Db
     }
     let env = first(tx,"SELECT id FROM tot_environment",[],"")?
     if env == "" { return false }
-    let now = worker_now(tx)?
     let now_ms = window_now(host)?
     if first(host,r#"SELECT 1 FROM worker_wakes WHERE key GLOB 'worker-wake:*'
         AND key NOT GLOB 'worker-wake:ordered-*' AND environment_id=?1
         AND (phase IN ('dispatching','uncertain','accepted')
-          OR (phase='pending' AND coalesce(julianday(next_attempt_at),0)<=julianday(?2))) LIMIT 1"#,
-        [env.clone(),now],"")? != "" {
+          OR (phase='pending'
+            AND coalesce(julianday(next_attempt_at),0)<=julianday(strftime('%Y-%m-%dT%H:%M:%fZ','now')))) LIMIT 1"#,
+        [env.clone()],"")? != "" {
         return true
     }
     if first(host,r#"SELECT 1 FROM settings WHERE key GLOB 'chat-request-review:*'
