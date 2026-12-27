@@ -8,7 +8,9 @@ mkdir -p "${TMPDIR:-$HOME/.cache}"
 scratch=$(mktemp -d "${TMPDIR:-$HOME/.cache}/tp.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 trap 'exit 1' HUP INT TERM
-export TMPDIR="$scratch"
+# macOS TMPDIR commonly starts with the /var symlink. Give both SQLite
+# and the host the physical path used after changing working directories.
+export TMPDIR="$(cd "$scratch" && pwd -P)"
 unset BLOOD_DB BLOOD_DAEMON BLOOD_TARGET
 cp "$fixtures/package.blood" "$fixtures/fixture_io.blood" "$fixtures/packaging_tests.blood" "$scratch/"
 usage() {

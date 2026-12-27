@@ -272,6 +272,15 @@ function readGitHub(path: string, paginate = false) {
   }
 }
 
+// Each publish job depends only on its own platform. Keep single-entry
+// matrices so the shared steps and check names also work for artifact reuse.
+function emitJobs(kind: "build" | "publish", jobs: PublicPlan["include"] | PublicPlan["promote"]) {
+  for (const job of jobs) {
+    const platform = job.target === "linux-x64" ? "linux" : "mac";
+    appendFileSync(process.env.GITHUB_OUTPUT!, `${platform}_${kind}=${JSON.stringify({ include: [job] })}\n`);
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
   const sha = git("rev-parse", "HEAD");
@@ -285,7 +294,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     assertSnapshotConfig(process.env);
     if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
         process.env.TOT_LATEST_VERIFY_ONLY === "true") {
-      appendFileSync(process.env.GITHUB_OUTPUT!, `matrix=${JSON.stringify({ include: platforms })}\n`);
+      emitJobs("build", platforms);
       note("Verifying signed packages only. This run does not upload artifacts or publish.");
       process.exit(0);
     }
@@ -327,10 +336,8 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
       }
       ({ include, promote } = plan);
     }
-    if (include.length)
-      appendFileSync(process.env.GITHUB_OUTPUT!, `matrix=${JSON.stringify({ include })}\n`);
-    if (promote.length)
-      appendFileSync(process.env.GITHUB_OUTPUT!, `promote=${JSON.stringify({ include: promote })}\n`);
+    emitJobs("build", include);
+    emitJobs("publish", promote);
     if (include.length || promote.length)
       note(`Latest on ${sha}: ${include.length} platform builds, ${promote.length} planned publications or renewals.`);
     else

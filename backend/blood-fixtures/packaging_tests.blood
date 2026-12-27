@@ -48,6 +48,11 @@ priv fn lease(mut child: std.sys.IoChild, request: str, expected: str) fails { s
 }
 
 priv fn sql(path: str, query: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, NotFound } {
+    // Apple's read-only CLI cannot recreate missing WAL sidecars after a clean
+    // shutdown. Allow sidecars, but require an existing DB and forbid SQL writes.
+    if std.os.target() is .MacOs {
+        return run(cmd(["sqlite3","-batch","-bail","-cmd",".timeout 3000","file:$path?mode=rw","PRAGMA query_only=ON; $query"],std.path.parent(path)?))?
+    }
     run(cmd(["sqlite3","-readonly","-batch","-bail","-cmd",".timeout 3000",path.clone(),query.clone()],std.path.parent(path)?))?
 }
 
@@ -217,6 +222,7 @@ test "packaged service lifecycle" {
 }
 
 priv fn hash_file(dir: str, path: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    if std.os.target() is .MacOs { return run(cmd(["shasum","-a","256","--",path.clone()],dir))?.split(" ")[0].clone() }
     run(cmd(["sha256sum","--",path.clone()],dir))?.split(" ")[0].clone()
 }
 

@@ -28,8 +28,10 @@ jobs:
       checks: read
       contents: read
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      promote: ${{ steps.plan.outputs.promote }}
+      linux_build: ${{ steps.plan.outputs.linux_build }}
+      mac_build: ${{ steps.plan.outputs.mac_build }}
+      linux_publish: ${{ steps.plan.outputs.linux_publish }}
+      mac_publish: ${{ steps.plan.outputs.mac_publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -48,22 +50,22 @@ jobs:
           TOT_LATEST_VERIFY_ONLY: ${{ inputs.verifySigningOnly }}
         run: bun scripts/plan-latest-snapshots.ts
 
-  package:
+  linux_build:
     name: Build Latest snapshot (${{ matrix.target }})
     needs: plan
-    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && needs.plan.outputs.matrix != ''
+    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && needs.plan.outputs.linux_build != ''
     environment: release-signing
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.linux_build) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    env:
+    env: &snapshot_env
       TARGET: ${{ matrix.target }}
       TOT_BUILD_CHANNEL: snapshot
       TOT_SNAPSHOT_PUBLIC_KEY: ${{ vars.TOT_SNAPSHOT_PUBLIC_KEY }}
       TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
@@ -104,12 +106,22 @@ jobs:
       - name: Build the document viewers
         run: bun run build
       # Cache Cargo dependencies only. Rebuild Tot with this commit's embedded identity.
+      # Cargo checks mtimes for path dependencies. Scope even fallback restores
+      # to both exact Git trees before normalizing checkout timestamps.
+      - name: Identify vendored Rust dependencies
+        id: vendor
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "trees=$(git rev-parse HEAD:vendor/rune)-$(git rev-parse HEAD:vendor/browser-pane)" >> "$GITHUB_OUTPUT"
+          git ls-files -z vendor/rune vendor/browser-pane | xargs -0 touch -t 200001010000
       - name: Restore Rust dependencies for the desktop client
         if: github.ref == 'refs/heads/main'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/rune -> ../../out/rune
-          shared-key: tot-desktop-${{ matrix.runner }}-${{ matrix.target }}
+          shared-key: tot-desktop-${{ matrix.runner }}-${{ matrix.target }}-${{ steps.vendor.outputs.trees }}
+          cache-on-failure: true
           cache-bin: false
           cache-workspace-crates: false
       - name: Load the Developer ID signing identity and notarization key
@@ -147,21 +159,34 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  promote:
+  mac_build:
+    name: Build Latest snapshot (${{ matrix.target }})
+    needs: plan
+    if: github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_build != ''
+    environment: release-signing
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.mac_build) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env: *snapshot_env
+    steps: *build_steps
+
+  linux_publish:
     name: Publish Latest snapshot (${{ matrix.target }})
-    needs: [plan, package]
-    # A failed Mac build must not hold back a verified Linux artifact, or vice versa.
-    if: ${{ !cancelled() && inputs.verifySigningOnly != true && github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && vars.TOT_GITHUB_LATEST_ENABLED == 'true' && needs.plan.result == 'success' && needs.plan.outputs.promote != '' }}
+    needs: [plan, linux_build]
+    # A skipped build is expected when reusing an artifact or renewing a pointer.
+    if: ${{ !cancelled() && inputs.verifySigningOnly != true && github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && vars.TOT_GITHUB_LATEST_ENABLED == 'true' && needs.plan.result == 'success' && (needs.linux_build.result == 'success' || needs.linux_build.result == 'skipped') && needs.plan.outputs.linux_publish != '' }}
     environment: release-signing
     permissions:
       actions: read
       contents: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.promote) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.linux_publish) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    steps:
+    steps: &publish_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
@@ -206,3 +231,19 @@ jobs:
           TOT_SNAPSHOT_BASE_URL: ${{ vars.TOT_SNAPSHOT_BASE_URL }}
           TOT_GITHUB_LATEST_ENABLED: ${{ vars.TOT_GITHUB_LATEST_ENABLED }}
         run: bun scripts/publish-github-latest.ts "$TARGET" --renew
+
+  mac_publish:
+    name: Publish Latest snapshot (${{ matrix.target }})
+    needs: [plan, mac_build]
+    # A skipped build is expected when reusing an artifact or renewing a pointer.
+    if: ${{ !cancelled() && inputs.verifySigningOnly != true && github.repository == 'hapwi/tot' && github.ref == 'refs/heads/main' && vars.TOT_GITHUB_LATEST_ENABLED == 'true' && needs.plan.result == 'success' && (needs.mac_build.result == 'success' || needs.mac_build.result == 'skipped') && needs.plan.outputs.mac_publish != '' }}
+    environment: release-signing
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.mac_publish) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps: *publish_steps
